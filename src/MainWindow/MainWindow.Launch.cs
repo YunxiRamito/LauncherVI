@@ -1601,9 +1601,13 @@ public sealed partial class MainWindow
         }
 
         var evidence = LauncherLaunch.ScanVictoryLog(DateTime.Now.AddMinutes(-30), plan.Workdir);
+        // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。
+        var portLog = LauncherPortLog.Scan(DateTime.UtcNow.AddMinutes(-30));
         string detail = $"{diagnosis.Title} (0x{code:X8})";
         if (diagnosis.Hint.Length > 0)
             detail += $"\n{diagnosis.Hint}";
+        if (portLog is { Report.Length: > 0 } crash)
+            detail += $"\n{crash.Report}";
         if (evidence is { Error.Length: > 0 } found)
             detail += $"\n{found.Name}: {found.Error}";
         if (plan.Notes.Count > 0)

@@ -1144,6 +1144,30 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 }
 
 
+// 端口日志摘录：真机上「选完用户就 0xC0000005」其实就是 levels.rpf 的压缩块解不开，
+// 端口写在日志里的话要能原样翻到退出对话框上，而不是只剩一个通用错误码。
+const string damagedPortLog =
+    "2026-12-05T21:03:35.785884Z  WARN darner_hle::modules::dstorage: dstorage: request failed: zlib options=0x1 offset=18304720912 source_size=22018 destination_size=65536 path=\"G:\\\\levels.rpf\" hr=0x8007000d\n" +
+    "2026-12-05T21:03:35.785896Z ERROR darner_hle::modules::dstorage: a game file looks damaged: a compressed part of it does not unpack (the same place fails every run). Check or replace your copy of this file; the game can crash or freeze after this file=\"G:\\\\levels.rpf\" offset=18304720912\n" +
+    "2026-12-05T21:03:35.786419Z  WARN darner_hle::modules::dstorage: dstorage: request failed: zlib options=0x1 offset=18304742944 source_size=14144 destination_size=37648 path=\"G:\\\\levels.rpf\" hr=0x8007000d\n" +
+    "Darner: first-chance exception 0xc0000005 at darner-image-b99f876b74d4a77f.dll+0x7b619c (read 0x0: nothing mapped there)\n";
+string damagedReport = LauncherPortLog.Describe(damagedPortLog);
+Check(damagedReport.Contains("游戏文件有损坏：levels.rpf", StringComparison.Ordinal),
+    "port log damage names the archive without the virtual drive");
+Check(damagedReport.Contains("18,304,720,912", StringComparison.Ordinal),
+    "port log damage keeps the offset the port complained about");
+Check(damagedReport.Contains("2 个压缩块解不开", StringComparison.Ordinal),
+    "port log damage counts every failed read of that file");
+Check(damagedReport.Contains("崩溃点：darner-image-b99f876b74d4a77f.dll+0x7b619c", StringComparison.Ordinal),
+    "port log keeps the crash site when the log has one");
+Check(!LauncherPortLog.Describe("2026-12-05T21:03:35Z  INFO darner: frame presented 121 frames").Contains("损坏", StringComparison.Ordinal),
+    "a healthy port log yields no damage line");
+Check(LauncherPortLog.Describe("Darner: first-chance exception 0xc0000005 at darner-image-abc.dll+0x10 (read 0x0)").StartsWith("崩溃点：darner-image-abc.dll+0x10", StringComparison.Ordinal),
+    "a log with only a crash site does not invent a damaged file");
+Check(LauncherPortLog.Describe(string.Empty).Length == 0,
+    "an empty port log yields an empty report");
+
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {
