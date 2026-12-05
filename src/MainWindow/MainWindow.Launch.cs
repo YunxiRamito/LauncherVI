@@ -1551,6 +1551,17 @@ public sealed partial class MainWindow
     {
         bool forceStopped = false;
         int code;
+        // 标题自己写的转储只有「本次运行之后」的才算数，先把起点记下来。
+        DateTime startedUtc;
+        try
+        {
+            startedUtc = process.StartTime.ToUniversalTime();
+        }
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException
+            or System.ComponentModel.Win32Exception)
+        {
+            startedUtc = DateTime.UtcNow.AddMinutes(-30);
+        }
         try
         {
             await process.WaitForExitAsync(_lifetime.Token);
@@ -1604,6 +1615,10 @@ public sealed partial class MainWindow
         string detail = $"{diagnosis.Title} (0x{code:X8})";
         if (diagnosis.Hint.Length > 0)
             detail += $"\n{diagnosis.Hint}";
+        // 标题（Breakpad）崩之前会自己写转储，就落在端口的临时目录里；抄出来才好交给端口作者。
+        var titleDumps = await Task.Run(() => LauncherTitleDumps.Collect(startedUtc, LauncherPaths.DataDir, LauncherPaths.LogDir)).ConfigureAwait(true);
+        if (titleDumps is { } dumps)
+            detail += $"\n{dumps.Report}";
         if (evidence is { Error.Length: > 0 } found)
             detail += $"\n{found.Name}: {found.Error}";
         if (plan.Notes.Count > 0)
