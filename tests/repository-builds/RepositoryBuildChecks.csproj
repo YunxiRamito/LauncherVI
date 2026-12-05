@@ -25,5 +25,7 @@
     <Compile Include="../../src/Engine/LauncherRepositoryRemoval.cs" Link="LauncherRepositoryRemoval.cs" />
     <!-- 管线预热判据：.NET 8 下真的建目录、写文件来验「什么才算预热产物」，见 Program.cs 尾段。 -->
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
+    <!-- 游戏归档预检：端口只在游戏 exe 旁边找 .rpf，启动器提前判同一份清单。 -->
+    <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
   </ItemGroup>
 </Project>

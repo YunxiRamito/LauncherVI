@@ -1144,6 +1144,69 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 }
 
 
+// 游戏归档预检：端口只在 game_scarlett_master.exe 旁边找 .rpf，
+// 启动器把同一份清单提前判一遍，并把「整套归档在下一层」这种解压形状说清楚。
+string assetsRoot = Path.Combine(Path.GetTempPath(), "launcher-game-assets-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(assetsRoot);
+string assetsExe = Path.Combine(assetsRoot, "game_scarlett_master.exe");
+File.WriteAllBytes(assetsExe, [0]);
+
+void MakeArchives(string dir, params string[] names)
+{
+    Directory.CreateDirectory(dir);
+    foreach (string name in names)
+        File.WriteAllBytes(Path.Combine(dir, name), [0]);
+}
+
+try
+{
+    // 一个归档都没有、子目录里也没有：可能压根不是这份游戏的目录，不拦。
+    Check(LauncherGameAssets.Inspect(assetsExe).Ok,
+        "a game folder without any GTA VI archive is not treated as broken");
+    Check(LauncherGameAssets.Inspect(string.Empty).Ok,
+        "an unset game executable never blocks the launch");
+
+    MakeArchives(assetsRoot, LauncherGameAssets.Archives);
+    Check(LauncherGameAssets.Inspect(assetsExe).Ok,
+        "archives next to the game executable pass the preflight");
+
+    // 半套包：缺的那几个要点名，但不给「别处」目录（那是残缺，不是选错层）。
+    File.Delete(Path.Combine(assetsRoot, "textures.rpf"));
+    var partial = LauncherGameAssets.Inspect(assetsExe);
+    Check(!partial.Ok && partial.Missing.Count == 1 && partial.Missing[0] == "textures.rpf"
+          && partial.ArchiveDir.Length == 0,
+        "a package missing one archive reports exactly that archive");
+    File.WriteAllBytes(Path.Combine(assetsRoot, "textures.rpf"), [0]);
+
+    // 解压多套了一层：exe 在外层，整套归档在子目录 —— 用户报告里的实际形状。
+    string nested = Path.Combine(assetsRoot, "GTA6.Xbox.v1.0.2.1");
+    foreach (string name in LauncherGameAssets.Archives)
+        File.Delete(Path.Combine(assetsRoot, name));
+    MakeArchives(nested, LauncherGameAssets.Archives);
+    var elsewhere = LauncherGameAssets.Inspect(assetsExe);
+    Check(!elsewhere.Ok && elsewhere.ArchiveDir == nested && elsewhere.Missing.Count == LauncherGameAssets.Archives.Length,
+        "archives one folder down are reported as the actual location");
+
+    // 再深一层（解压软件常见的双套目录）也要找得到。
+    string deeper = Path.Combine(nested, "package");
+    foreach (string name in LauncherGameAssets.Archives)
+        File.Delete(Path.Combine(nested, name));
+    MakeArchives(deeper, LauncherGameAssets.Archives);
+    Check(LauncherGameAssets.Inspect(assetsExe).ArchiveDir == deeper,
+        "archives two folders down are still located");
+}
+finally
+{
+    try
+    {
+        Directory.Delete(assetsRoot, true);
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+    {
+        // 临时目录删不掉不影响结论。
+    }
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {
