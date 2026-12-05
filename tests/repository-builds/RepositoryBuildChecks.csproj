@@ -25,5 +25,7 @@
     <Compile Include="../../src/Engine/LauncherRepositoryRemoval.cs" Link="LauncherRepositoryRemoval.cs" />
     <!-- 管线预热判据：.NET 8 下真的建目录、写文件来验「什么才算预热产物」，见 Program.cs 尾段。 -->
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
+    <!-- 端口日志摘录：把「哪个文件坏了、崩在哪」翻成退出对话框上的一行。 -->
+    <Compile Include="../../src/Engine/LauncherPortLog.cs" Link="LauncherPortLog.cs" />
   </ItemGroup>
 </Project>
