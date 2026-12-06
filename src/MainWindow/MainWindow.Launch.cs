@@ -1601,11 +1601,22 @@ public sealed partial class MainWindow
         }
 
         var evidence = LauncherLaunch.ScanVictoryLog(DateTime.Now.AddMinutes(-30), plan.Workdir);
+        var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, DateTime.Now.AddMinutes(-30));
         string detail = $"{diagnosis.Title} (0x{code:X8})";
         if (diagnosis.Hint.Length > 0)
             detail += $"\n{diagnosis.Hint}";
         if (evidence is { Error.Length: > 0 } found)
             detail += $"\n{found.Name}: {found.Error}";
+        if (gameCrash is { File.Length: > 0 } crash)
+        {
+            if (crash.Exception.Length > 0)
+                detail += $"\n{crash.Name}: {crash.Exception}";
+            if (crash.Frame.Length > 0 && !crash.Exception.Contains(crash.Frame, StringComparison.Ordinal))
+                detail += $"\n栈顶: {crash.Frame}";
+            detail += $"\n崩溃日志: {crash.File}";
+            LauncherLog.Write("launch",
+                $"游戏崩溃证据：{crash.File}（{crash.Exception}）");
+        }
         if (plan.Notes.Count > 0)
             detail += "\n" + string.Join("\n", plan.Notes);
         // 进程已经退出了，副标题别再挂着「游戏运行中」。

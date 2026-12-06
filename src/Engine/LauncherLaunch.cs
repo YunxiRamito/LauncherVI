@@ -25,6 +25,20 @@ internal sealed class VictoryLogEvidence
 }
 
 /// <summary>
+/// 端口自己写下的崩溃证据（larp：<c>&lt;数据目录&gt;\&lt;titleId&gt;\crashes.log</c> 与
+/// <c>...\temp\game_*.crash.log</c>）。和 victory 家族的日志不在一处，所以单独扫。
+/// </summary>
+internal sealed class GameCrashEvidence
+{
+    internal string File { get; init; } = string.Empty;
+    internal string Name { get; init; } = string.Empty;
+    /// <summary>例如 <c>0x80000003 at larp-image-*.dll+0x2237178</c>。</summary>
+    internal string Exception { get; init; } = string.Empty;
+    /// <summary>栈顶帧，例如 <c>larp-image-*.dll+0x2237178</c>。</summary>
+    internal string Frame { get; init; } = string.Empty;
+}
+
+/// <summary>
 /// Launch engine.
 /// Builds argv + environment for one deployed port from the launcher settings and
 /// the adapter's launch template, then starts it and mirrors its console.
@@ -644,7 +658,7 @@ internal static class LauncherLaunch
     // ─────────────────────────────────────────────── exit diagnosis ──
     private static readonly Dictionary<uint, (string Title, string Hint)> ExitText = new()
     {
-        [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "运行时或游戏主动触发断点，常见于内存申请失败后自行中断"),
+        [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断"),
         [0xC0000005] = ("EXCEPTION_ACCESS_VIOLATION（0xC0000005）", "访问冲突，多为驱动或运行时读写非法地址"),
         [0xC00000FD] = ("STACK_OVERFLOW（0xC00000FD）", "栈溢出"),
         [0xC0000409] = ("FAST_FAIL（0xC0000409）", "安全 Cookie 被改写或快速失败"),
@@ -681,7 +695,9 @@ internal static class LauncherLaunch
             files = Directory.EnumerateFiles(root, "*.log")
                 .Select(file =>
                 {
-                    try { return (file, Path.GetFileName(file), File.GetLastWriteTimeUtc(file)); }
+                    // 调用方传的是本地时间（DateTime.Now），比较必须用本地时间戳；
+                    // 用 GetLastWriteTimeUtc 会差一个时区偏移，证据永远筛不到。
+                    try { return (file, Path.GetFileName(file), File.GetLastWriteTime(file)); }
                     catch (IOException) { return (file, Path.GetFileName(file), DateTime.MinValue); }
                 })
                 .Where(item => item.Item3 >= since.AddSeconds(-5))
@@ -728,6 +744,90 @@ internal static class LauncherLaunch
             };
         }
         return null;
+    }
+
+    /// <summary>
+    /// 找端口自己写的崩溃日志。victory 家族把日志放在自己的目录里（<see cref="ScanVictoryLog"/>），
+    /// 而 larp 这类端口把 <c>crashes.log</c> 和 <c>temp\game_*.crash.log</c> 写在
+    /// <c>&lt;*_DATA_DIR&gt;\&lt;titleId&gt;\</c> 下面。退出后读一次，把「哪一行、哪个模块」
+    /// 一起带进对话框，免得只剩一句对退出码的猜测。
+    /// </summary>
+    internal static GameCrashEvidence? ScanGameCrashLog(LaunchPlan? plan, DateTime since)
+    {
+        string root = GameDataDir(plan);
+        if (root.Length == 0 || !Directory.Exists(root))
+            return null;
+
+        List<(string Full, string Name, DateTime Modified)> candidates;
+        try
+        {
+            candidates = [];
+            foreach (string titleDir in Directory.EnumerateDirectories(root))
+            {
+                string crashes = Path.Combine(titleDir, "crashes.log");
+                if (File.Exists(crashes))
+                    candidates.Add((crashes, Path.GetFileName(crashes), File.GetLastWriteTime(crashes)));
+
+                string temp = Path.Combine(titleDir, "temp");
+                if (!Directory.Exists(temp))
+                    continue;
+                foreach (string file in Directory.EnumerateFiles(temp, "game_*.crash.log"))
+                    candidates.Add((file, Path.GetFileName(file), File.GetLastWriteTime(file)));
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        // 优先 crashes.log：它才有完整栈；game_*.crash.log 只是状态快照。
+        var newest = candidates
+            .Where(item => item.Modified >= since.AddSeconds(-5))
+            .OrderBy(item => Path.GetFileName(item.Full) == "crashes.log" ? 0 : 1)
+            .ThenByDescending(item => item.Modified)
+            .FirstOrDefault();
+        if (string.IsNullOrEmpty(newest.Full))
+            return null;
+
+        string text;
+        try
+        {
+            using var stream = new FileStream(newest.Full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            long start = Math.Max(0, stream.Length - 256 * 1024);
+            stream.Seek(start, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            text = reader.ReadToEnd();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        var exception = Regex.Match(text, @"unhandled exception\s+(0x[0-9A-Fa-f]+)\s+at\s+(\S+)");
+        var frame = Regex.Match(text, @"^\s*#0\s+(\S+)", RegexOptions.Multiline);
+        return new GameCrashEvidence
+        {
+            File = newest.Full,
+            Name = newest.Name,
+            Exception = exception.Success
+                ? $"{exception.Groups[1].Value} at {exception.Groups[2].Value}"
+                : string.Empty,
+            Frame = frame.Success ? frame.Groups[1].Value : string.Empty,
+        };
+    }
+
+    /// <summary>端口的数据目录：优先取自启动环境里的 <c>*_DATA_DIR</c>，否则用启动器数据目录。</summary>
+    private static string GameDataDir(LaunchPlan? plan)
+    {
+        if (plan is not null)
+        {
+            foreach ((string key, string value) in plan.Env)
+            {
+                if (value.Length > 0 && key.EndsWith("_DATA_DIR", StringComparison.Ordinal))
+                    return value;
+            }
+        }
+        return LauncherPaths.DataDir;
     }
 
     /// <summary>Does this adapter understand the Series S switch?</summary>
