@@ -102,7 +102,7 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
 
     byte[] Sign(byte[] package, string version = "1.1.0", string channel = "stable")
     {
-        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, version, channel, packageFile = $"LauncherVI-{version}.zip", sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(), publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) });
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, version, channel, packageFile = $"LauncherVI-{version}.zip", runtime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55", sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(), publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) });
         byte[] signature = rsa.SignData(body, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
         return JsonSerializer.SerializeToUtf8Bytes(new { payload = Convert.ToBase64String(body), signature = Convert.ToBase64String(signature) });
     }

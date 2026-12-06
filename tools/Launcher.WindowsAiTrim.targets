@@ -1,0 +1,29 @@
+<Project>
+  <!--
+    Windows App SDK 的 AI/ML 资产是 meta 包（Microsoft.WindowsAppSDK）透过
+    Microsoft.WindowsAppSDK.AI → Microsoft.WindowsAppSDK.ML 拉进来的传递依赖：
+
+        onnxruntime.dll                   20.7 MB
+        DirectML.dll                      17.8 MB
+        Microsoft.ML.OnnxRuntime.dll       0.2 MB
+        onnxruntime_providers_shared.dll   0.05 MB
+        NpuDetect\NPUDetect.dll             0.27 MB
+
+    启动器和 InfoHost 都没有用到它们（全仓 grep 不到 Microsoft.Windows.AI / OnnxRuntime
+    / Windows ML 的调用，InfoHost 只做 WinUI 通知窗）。版本铁律 1.8.260710003 与包引用
+    一律不动，只是不把这 39 MB 推理引擎装进发布载荷。
+
+    两边（主工程 + InfoHost）必须用同一份裁剪：它俩共享同一套运行时文件，一边裁一边不裁
+    会让 tools/Sync-InfoHostPayload.ps1 的逐字节校验对不上。
+  -->
+  <Target Name="TrimWindowsAiPayload" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Filename)' == 'onnxruntime' or
+                                        '%(ResolvedFileToPublish.Filename)' == 'onnxruntime_providers_shared' or
+                                        '%(ResolvedFileToPublish.Filename)' == 'DirectML' or
+                                        '%(ResolvedFileToPublish.Filename)' == 'Microsoft.ML.OnnxRuntime' or
+                                        '%(ResolvedFileToPublish.Filename)' == 'NPUDetect'" />
+    </ItemGroup>
+  </Target>
+</Project>

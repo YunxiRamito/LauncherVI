@@ -99,6 +99,18 @@ try
     string releaseComparable = UpdateVersion.Comparable(release.Version);
     if (release.PackageFile != handoff.PackageFile
         || UpdateVersion.Compare(releaseComparable, handoff.InstalledVersion) <= 0) return 64;
+
+    // 自更新 zip 只带启动器自己的东西，运行时还是安装目录里那份。两者对不上就别往上覆盖：
+    // 覆盖完只会得到一个起不来的安装（清单里的运行时版本比本机新/旧），走安装包才是对的答案。
+    string installedRuntime = UpdateRuntimeIdentity.Capture(install);
+    if (!UpdateRuntimeIdentity.Matches(installedRuntime, release.Runtime))
+    {
+        Console.Error.WriteLine(
+            $"Launcher VI update: this update targets runtime '{release.Runtime}' but the installation provides '{installedRuntime}'; "
+            + "the full installer is required for this release.");
+        return 66;
+    }
+
     UpdateInstallTransaction.EnsureNoReparsePoints(package);
 
     var preservedFiles = new Dictionary<string, byte[]>();

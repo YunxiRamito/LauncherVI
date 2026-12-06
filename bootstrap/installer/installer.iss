@@ -59,6 +59,19 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "附加图标"
 
+[InstallDelete]
+; 0.2.1.x 及以前的布局把 InfoHost 的整套运行时放在 info-host\（210 MB）。新版本不再发布这个
+; 目录（InfoHost 与启动器同目录、共享同一份运行时），而 Inno 不会自动删掉旧版本装进去的文件。
+; 不收拾的话，覆盖安装完会在磁盘上留一份 210 MB 的孤儿。
+Type: filesandordirs; Name: "{app}\info-host"
+; 镜像控制台（日志模式）的回显程序从 0.2.1.3 起由启动器自己兼任（同一份自包含运行时），
+; 不再发布 LauncherVI.ConsoleHost.*。旧版本装进去的那几个文件是框架依赖的，一跑就弹
+; 「You must install or update .NET」（0x80008096）；虽然没人再启动它，留着只会误导排查。
+Type: files; Name: "{app}\LauncherVI.ConsoleHost.exe"
+Type: files; Name: "{app}\LauncherVI.ConsoleHost.dll"
+Type: files; Name: "{app}\LauncherVI.ConsoleHost.deps.json"
+Type: files; Name: "{app}\LauncherVI.ConsoleHost.runtimeconfig.json"
+
 [Files]
 Source: "{#AppFiles}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PrereqExe}"; DestDir: "{tmp}"

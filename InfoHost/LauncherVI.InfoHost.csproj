@@ -27,5 +27,7 @@
           DestinationFolder="$(PublishDir)"
           SkipUnchangedFiles="true" />
   </Target>
+  <!-- 与主工程同一份 AI/ML 载荷裁剪：两边共享运行时文件，裁得不一致就对不上。 -->
+  <Import Project="..\tools\Launcher.WindowsAiTrim.targets" />
 </Project>
 

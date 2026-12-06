@@ -34,6 +34,10 @@
     <FileVersion>0.2.1.3</FileVersion>
     <InformationalVersion>0.2.1-alpha.3</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
+         免得又出现「字符串改了但嵌入资源没更新」的静默坑。 -->
+    <LauncherPowerShell Condition="'$(LauncherPowerShell)' == '' and Exists('C:\Program Files\PowerShell\7\pwsh.exe')">C:\Program Files\PowerShell\7\pwsh.exe</LauncherPowerShell>
+    <LauncherPowerShell Condition="'$(LauncherPowerShell)' == ''">powershell.exe</LauncherPowerShell>
   </PropertyGroup>
   <ItemGroup>
     <!-- The application XAML moved under src/, so it has to be declared explicitly:
@@ -103,22 +107,38 @@
           StandardErrorImportance="low" />
   </Target>
 
-  <Target Name="CopyLauncherInfoHostToBuild" AfterTargets="Build">
-    <ItemGroup>
-      <LauncherInfoHostFile Include="$(MSBuildThisFileDirectory)InfoHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/**/*"
-                            Exclude="$(MSBuildThisFileDirectory)InfoHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/publish/**" />
-    </ItemGroup>
-    <Copy SourceFiles="@(LauncherInfoHostFile)"
-          DestinationFiles="@(LauncherInfoHostFile->'$(OutDir)info-host/%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
+  <!--
+    InfoHost 是**独立进程**（WinUI 自带 Application.Start，一个进程只能有一个 Application），
+    崩溃或挂起不带崩主窗口，所以它必须继续是独立 exe。
+    但以前的发布方式是「把 InfoHost 的整个 bin 目录复制到 info-host\」：自包含构建下那份
+    bin 里带着一整套 .NET 运行时 + Windows App SDK + Windows SDK 投影，共 210 MB，其中
+    498 个文件与启动器自己的 payload 逐字节相同，InfoHost 真正自有的只有 8 个文件（2.4 MB）。
+    现在：正经 Publish 一次 InfoHost，只把启动器 payload 里没有的文件补进去，落在 payload
+    根目录 —— InfoHost.exe 与 LauncherVI.exe 同目录，共享同一份自包含运行时。
+    同名文件必须逐字节一致（tools/Sync-InfoHostPayload.ps1 会校验），不一致就让构建失败：
+    两套 Windows App SDK 混在一个目录里是「UI 线程随机崩」的经典成因。
+  -->
+  <PropertyGroup>
+    <LauncherInfoHostPublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'info-host-publish'))</LauncherInfoHostPublishDir>
+    <LauncherInfoHostPublishScript>$(MSBuildThisFileDirectory)tools\Sync-InfoHostPayload.ps1</LauncherInfoHostPublishScript>
+  </PropertyGroup>
+  <Target Name="PublishLauncherInfoHost">
+    <RemoveDir Directories="$(LauncherInfoHostPublishDir)" />
+    <MSBuild Projects="$(MSBuildThisFileDirectory)InfoHost/LauncherVI.InfoHost.csproj"
+             Targets="Publish"
+             RemoveProperties="OutDir;RuntimeIdentifier;SelfContained"
+             Properties="Configuration=$(Configuration);Platform=x64;RuntimeIdentifier=win-x64;LauncherSelfContained=$(LauncherSelfContained);PublishDir=$(LauncherInfoHostPublishDir)" />
   </Target>
-  <Target Name="CopyLauncherInfoHostToPublish" AfterTargets="Publish" DependsOnTargets="PublishLauncherUpdateHelper">
+  <Target Name="CopyLauncherInfoHostToBuild" AfterTargets="Build" DependsOnTargets="PublishLauncherInfoHost">
+    <RemoveDir Directories="$(OutDir)info-host" />
+    <Exec Command="&quot;$(LauncherPowerShell)&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(LauncherInfoHostPublishScript)&quot; -Source &quot;$(LauncherInfoHostPublishDir.TrimEnd('\'))&quot; -Destination &quot;$(OutDir.TrimEnd('\'))&quot; -AllowExistingMismatch"
+          StandardOutputImportance="low" />
+  </Target>
+  <Target Name="CopyLauncherInfoHostToPublish" AfterTargets="Publish" DependsOnTargets="PublishLauncherUpdateHelper;PublishLauncherInfoHost">
     <ItemGroup>
       <!-- The compiled XAML sits next to its sources under src/, so the publish copy has to
            mirror that tree instead of flattening everything into the publish root. -->
       <LauncherXamlResource Include="$(OutDir)**/*.xbf;$(OutDir)$(AssemblyName).pri" />
-      <LauncherInfoHostPublishFile Include="$(MSBuildThisFileDirectory)InfoHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/**/*"
-                            Exclude="$(MSBuildThisFileDirectory)InfoHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/publish/**" />
     </ItemGroup>
     <Copy SourceFiles="@(LauncherXamlResource)" DestinationFiles="@(LauncherXamlResource->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(_LauncherHelperPayload)" DestinationFiles="@(_LauncherHelperPayload->'$(PublishDir)%(RelativePath)')" SkipUnchangedFiles="true" />
@@ -126,9 +146,10 @@
       <Output TaskParameter="Lines" ItemName="_RequiredHelperFile" />
     </ReadLinesFromFile>
     <Error Condition="!Exists('$(PublishDir)%(_RequiredHelperFile.Identity)')" Text="Shared updater dependency missing from publish output: %(_RequiredHelperFile.Identity)" />
-    <Copy SourceFiles="@(LauncherInfoHostPublishFile)"
-          DestinationFiles="@(LauncherInfoHostPublishFile->'$(PublishDir)info-host/%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
+    <!-- 旧布局留下的 info-host\ 目录：新布局不用它了，留着就是一份 210 MB 的死重量。 -->
+    <RemoveDir Directories="$(PublishDir)info-host" />
+    <Exec Command="&quot;$(LauncherPowerShell)&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(LauncherInfoHostPublishScript)&quot; -Source &quot;$(LauncherInfoHostPublishDir.TrimEnd('\'))&quot; -Destination &quot;$(PublishDir.TrimEnd('\'))&quot;"
+          StandardOutputImportance="low" />
   </Target>
   <Target Name="PublishLauncherUpdateHelper" AfterTargets="Build">
     <MSBuild Projects="$(MSBuildThisFileDirectory)Updates/UpdateHelper/UpdateHelper.csproj"
@@ -175,26 +196,17 @@
   </Target>
 
   <!--
-    镜像控制台（日志模式用）：一个自带控制台窗口的小回显程序。
-    Windows 自带的 findstr/more 在 Terminal 托管下是块缓冲的，做不到逐行实时，
-    所以自己带一个；这里把它产出到构建/发布目录。
+    镜像控制台（日志模式用）的回显程序 —— **退役**，不再是独立项目。
+    以前这里把 bootstrap/ConsoleHost 编出来、复制到 OutDir 与 PublishDir。问题是那个小项目
+    按「框架依赖」发布（SelfContained=false），而启动器本体是自包含的：自包含布局把 .NET 摊
+    在 app 根目录，没有 shared\Microsoft.NETCore.App\8.0.x\ 这份共享运行时，于是它一启动就是
+    「You must install or update .NET to run this application」（0x80008096，见用户 0.2.1-alpha.3
+    的安装）。现在回显程序就是启动器自己：同一个 exe 带 console-host 开关启一个子进程
+    （开关的确切拼写见 src/App/ConsoleHostMode.cs 的 Switch/TerminalSwitch 常量 —— XML 注释里
+    写不下那两个连字符），分流在 src/App/Program.cs 的 Main 最前面，实现在 src/App/ConsoleHostMode.cs。
+    同一个 exe 再起一个进程天然用同一份自包含运行时，zip 与安装包里也就没有第二份 .NET 了。
+    别再把它加回发布产物 —— 加回来就是把这条用户撞过的报错重新装一遍。
   -->
-  <Target Name="BuildLauncherConsoleHost" AfterTargets="Build">
-    <MSBuild Projects="$(MSBuildThisFileDirectory)bootstrap/ConsoleHost/LauncherVI.ConsoleHost.csproj"
-             Targets="Restore;Build" Properties="Configuration=$(Configuration)" />
-  </Target>
-  <Target Name="CopyLauncherConsoleHost" AfterTargets="BuildLauncherConsoleHost">
-    <ItemGroup>
-      <LauncherConsoleHostFile Include="$(MSBuildThisFileDirectory)bootstrap/ConsoleHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/LauncherVI.ConsoleHost.*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(LauncherConsoleHostFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
-  </Target>
-  <Target Name="CopyLauncherConsoleHostToPublish" AfterTargets="Publish">
-    <ItemGroup>
-      <LauncherConsoleHostPublishFile Include="$(MSBuildThisFileDirectory)bootstrap/ConsoleHost/bin/$(Configuration)/net8.0-windows10.0.22621.0/win-x64/LauncherVI.ConsoleHost.*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(LauncherConsoleHostPublishFile)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
-  </Target>
 
   <!-- Windows normalizes the application icon to Assets\ while the project's
        physical folder is assets\; both can reach the single-file bundler with the
@@ -236,5 +248,7 @@
     </PropertyGroup>
     <Exec Command="&quot;$(LauncherBuildPowerShell)&quot; -NoLogo -NoProfile -NonInteractive -File &quot;$(MSBuildThisFileDirectory)bootstrap\Publish-Host.ps1&quot; -PublishDir &quot;$([MSBuild]::NormalizePath('$(PublishDir)', '.'))/.&quot; -OriginalHost &quot;$([MSBuild]::NormalizePath('$(OutDir)', 'LauncherVI.exe'))&quot; -WorkDir &quot;$([MSBuild]::NormalizePath('$(IntermediateOutputPath)', 'native-host'))&quot;" />
   </Target>
+    
+  <!-- Windows App SDK 的 AI/ML 载荷裁剪（见 tools\Launcher.WindowsAiTrim.targets）。 -->
+  <Import Project="$(MSBuildThisFileDirectory)tools\Launcher.WindowsAiTrim.targets" />
 </Project>
-

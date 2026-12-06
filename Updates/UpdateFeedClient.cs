@@ -7,9 +7,9 @@ namespace LauncherVI.Updates;
 
 public sealed class UpdateRelease
 {
-    internal UpdateRelease(string version, string comparableVersion, string channel, string packageFile, Uri feedUri, string sha256, long sizeBytes, byte[] envelope)
-        => (Version, ComparableVersion, Channel, PackageFile, FeedUri, Sha256, SizeBytes, Envelope)
-            = (version, comparableVersion, channel, packageFile, feedUri, sha256, sizeBytes, envelope);
+    internal UpdateRelease(string version, string comparableVersion, string channel, string packageFile, Uri feedUri, string runtime, string sha256, long sizeBytes, byte[] envelope)
+        => (Version, ComparableVersion, Channel, PackageFile, FeedUri, Runtime, Sha256, SizeBytes, Envelope)
+            = (version, comparableVersion, channel, packageFile, feedUri, runtime, sha256, sizeBytes, envelope);
 
     /// <summary>清单里写的版本原文（四段版本或 0.1.0-alpha.1 这样的发布标签）。</summary>
     public string Version { get; }
@@ -20,6 +20,13 @@ public sealed class UpdateRelease
     public string Channel { get; }
     public string PackageFile { get; }
     public Uri FeedUri { get; }
+
+    /// <summary>
+    /// 这份包假设安装目录里有哪一套运行时（见 <see cref="UpdateRuntimeIdentity"/>）。
+    /// 自更新 zip 不带运行时，所以覆盖之前必须和本机的指纹对上，否则会得到一个起不来的安装。
+    /// </summary>
+    public string Runtime { get; }
+
     public string Sha256 { get; }
     public long SizeBytes { get; }
     internal byte[] Envelope { get; }
@@ -209,6 +216,14 @@ public sealed class UpdateFeedClient : IDisposable
         string comparableVersion = ComparableVersionOf(version);
         string channel = RequiredString(data, "channel", 24);
         string packageFile = RequiredString(data, "packageFile", 128);
+        // 运行时指纹可以缺（老清单没有这个字段）：缺了就当「不可用于 zip 覆盖」，
+        // 由策略层退化成「请用安装包重装」，而不是让整个更新检查报错。
+        string runtime = string.Empty;
+        if (data.TryGetProperty("runtime", out JsonElement runtimeElement))
+        {
+            if (runtimeElement.ValueKind != JsonValueKind.String) throw new InvalidDataException("Manifest field 'runtime' must be a string.");
+            runtime = runtimeElement.GetString()!;
+        }
         string hash = RequiredString(data, "sha256", 64);
         long size = data.GetProperty("sizeBytes").GetInt64();
         string timestamp = RequiredString(data, "publishedAt", 24);
@@ -219,10 +234,11 @@ public sealed class UpdateFeedClient : IDisposable
         if (data.GetProperty("schema").GetInt32() != 1
             || !System.Text.RegularExpressions.Regex.IsMatch(channel, @"\A[a-z0-9-]{1,24}\z")
             || packageFile != $"LauncherVI-{version}.zip"
+            || (runtime.Length != 0 && !System.Text.RegularExpressions.Regex.IsMatch(runtime, @"\Anet=[0-9.]+;winui=[0-9.]+;sdk=[0-9.]+\z"))
             || !System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z") || size is < 1 or > 2147483648
             || published > now.AddMinutes(10) || published < now.AddDays(-90))
             throw new InvalidDataException("Signed manifest fields are invalid.");
-        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, hash, size, envelopeBytes.ToArray());
+        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray());
     }
 
     private static string ComparableVersionOf(string version)
@@ -259,6 +275,12 @@ public sealed class UpdateFeedClient : IDisposable
 
 internal static class UpdateInstallTransaction
 {
+    /// <summary>
+    /// 旧布局留下的目录：新版本不再发布它们，但覆盖式更新不会自动收拾，留着就是几百 MB 的死重量。
+    /// （0.2.1.x 及以前把 InfoHost 的整套运行时放在 <c>info-host\</c>。）
+    /// </summary>
+    private static readonly string[] LegacyRemovedDirectories = ["info-host"];
+
     internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
@@ -274,6 +296,7 @@ internal static class UpdateInstallTransaction
             await SHA256.HashDataAsync(package, cancellationToken), Convert.FromHexString(release.Sha256)))
             throw new InvalidDataException("Staged package no longer matches the trusted manifest.");
         package.Position = 0;
+        UpdateHelperStaging.EnsureAvailableSpace(parent, checked(package.Length + UpdateHelperStaging.FreeSpaceReserveBytes));
         string lockPath = Path.Combine(parent, ".launchervi-update.lock");
         EnsureNoReparsePoints(lockPath);
         using var installLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
@@ -281,8 +304,7 @@ internal static class UpdateInstallTransaction
         string prepared = Path.Combine(staging, "prepared");
         string backup = Path.Combine(parent, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(prepared);
-        bool originalMoved = false;
-        bool replacementMoved = false;
+        var journal = new OverlayJournal(install, backup);
         try
         {
             ExtractSafeZip(package, prepared, cancellationToken);
@@ -299,26 +321,22 @@ internal static class UpdateInstallTransaction
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(install, backup);
-            originalMoved = true;
-            Directory.Move(prepared, install);
-            replacementMoved = true;
+            // 覆盖式应用：zip 里没有的东西（运行时、SDK、用户拖进来的插件）原地留着。
+            // 以前是「整个目录换掉」，那也是 app-only zip 会立刻把运行时删光的原因。
+            await journal.ApplyAsync(prepared, cancellationToken);
+            journal.PruneLegacyDirectories(LegacyRemovedDirectories, prepared);
             if (!await confirmNewVersionStartedAsync(install, cancellationToken)) throw new InvalidOperationException("New version did not confirm startup.");
+            // 新版本已经确认起来了：旧布局目录的副本没有保留价值 —— 不删的话等于把这 210 MB
+            // 从 info-host\ 挪到备份目录，用户还是没省下空间。
+            journal.DropPrunedLegacyDirectories();
             return backup;
         }
         catch (Exception failure)
         {
-            if (originalMoved)
+            try { journal.Rollback(); }
+            catch (Exception restoreError)
             {
-                try
-                {
-                    if (replacementMoved) Directory.Move(install, Path.Combine(staging, "failed"));
-                    Directory.Move(backup, install);
-                }
-                catch (Exception restoreError)
-                {
-                    throw new IOException($"Update rollback failed; original installation retained at '{backup}'.", new AggregateException(failure, restoreError));
-                }
+                throw new IOException($"Update rollback failed; original files are retained at '{backup}'.", new AggregateException(failure, restoreError));
             }
             throw;
         }
@@ -326,6 +344,151 @@ internal static class UpdateInstallTransaction
         {
             try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// 覆盖式应用的账本：覆盖前把原文件拷进 <c>backup</c>，新建的文件/目录记下来，
+    /// 剪掉的旧目录整体移到 <c>backup</c>。任何一步失败都能按这份账本原样退回去。
+    /// 只有内容真的不一样的文件会写盘 —— 内容相同的直接跳过，这样运行时的 mtime 不会被无谓刷新。
+    /// </summary>
+    internal sealed class OverlayJournal(string installDirectory, string backupDirectory)
+    {
+        private readonly string _install = installDirectory;
+        private readonly string _backup = backupDirectory;
+        private readonly string _installPrefix = installDirectory + Path.DirectorySeparatorChar;
+        private readonly List<string> _createdFiles = [];
+        private readonly List<string> _createdDirectories = [];
+        private readonly List<string> _overwrittenFiles = [];
+        private readonly List<string> _prunedDirectories = [];
+
+        internal async Task ApplyAsync(string prepared, CancellationToken cancellationToken)
+        {
+            string preparedPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(prepared)) + Path.DirectorySeparatorChar;
+            foreach (string source in Directory.EnumerateFiles(prepared, "*", SearchOption.AllDirectories))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string relative = source[preparedPrefix.Length..];
+                string target = Path.GetFullPath(Path.Combine(_install, relative));
+                if (!target.StartsWith(_installPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Package entry escapes the installation directory.");
+                if (Directory.Exists(target))
+                    throw new InvalidDataException("Package entry collides with an existing installation directory.");
+                EnsureNoReparsePoints(target);
+                CreateDirectoryChain(Path.GetDirectoryName(target)!);
+                if (File.Exists(target))
+                {
+                    if (await HasSameContentAsync(source, target, cancellationToken)) continue;
+                    string preserved = Path.Combine(_backup, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(preserved)!);
+                    File.Copy(target, preserved, overwrite: true);
+                    _overwrittenFiles.Add(relative);
+                }
+                else
+                {
+                    _createdFiles.Add(relative);
+                }
+                // 先写临时文件再原子替换：中途被打断也不会留下半个 exe。
+                string temporary = target + ".launchervi-new";
+                File.Copy(source, temporary, overwrite: true);
+                File.Move(temporary, target, overwrite: true);
+            }
+        }
+
+        /// <summary>剪掉旧布局留下的目录（整体移到备份目录，回滚时再移回去）。</summary>
+        internal void PruneLegacyDirectories(IEnumerable<string> names, string prepared)
+        {
+            foreach (string name in names)
+            {
+                string path = Path.Combine(_install, name);
+                if (!Directory.Exists(path)) continue;
+                // 新包里还有这个目录就别剪：那说明它还是当前布局的一部分。
+                if (Directory.Exists(Path.Combine(prepared, name))) continue;
+                string preserved = Path.Combine(_backup, name);
+                if (Directory.Exists(preserved)) continue;
+                Directory.CreateDirectory(_backup);
+                Directory.Move(path, preserved);
+                _prunedDirectories.Add(name);
+            }
+        }
+
+        /// <summary>
+        /// 新版本已确认启动后调用：把剪掉的旧布局目录副本删掉。留着它等于把几百 MB 从
+        /// <c>info-host\</c> 挪到备份目录，用户一点空间都没省下来。
+        /// </summary>
+        internal void DropPrunedLegacyDirectories()
+        {
+            foreach (string name in _prunedDirectories)
+            {
+                string preserved = Path.Combine(_backup, name);
+                try
+                {
+                    if (Directory.Exists(preserved)) Directory.Delete(preserved, recursive: true);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // 删不掉就留着（下次运维/用户清理），但不能再参与回滚。
+                }
+            }
+            _prunedDirectories.Clear();
+        }
+
+        internal void Rollback()        {
+            foreach (string relative in _createdFiles)
+                TryDelete(_install, relative);
+            foreach (string directory in _createdDirectories.OrderByDescending(path => path.Length))
+            {
+                try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: false); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+            foreach (string name in _prunedDirectories)
+            {
+                string preserved = Path.Combine(_backup, name);
+                string restored = Path.Combine(_install, name);
+                if (Directory.Exists(preserved) && !Directory.Exists(restored)) Directory.Move(preserved, restored);
+            }
+            foreach (string relative in _overwrittenFiles)
+            {
+                string preserved = Path.Combine(_backup, relative);
+                if (File.Exists(preserved)) File.Copy(preserved, Path.Combine(_install, relative), overwrite: true);
+            }
+        }
+
+        private void CreateDirectoryChain(string directory)
+        {
+            var pending = new Stack<string>();
+            for (string? candidate = directory;
+                 candidate is not null && !StringComparer.OrdinalIgnoreCase.Equals(candidate, _install) && !Directory.Exists(candidate);
+                 candidate = Path.GetDirectoryName(candidate))
+                pending.Push(candidate);
+            while (pending.Count != 0)
+            {
+                string created = pending.Pop();
+                Directory.CreateDirectory(created);
+                _createdDirectories.Add(created);
+            }
+        }
+
+        private static void TryDelete(string install, string relative)
+        {
+            try
+            {
+                string path = Path.Combine(install, relative);
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+
+        private static async Task<bool> HasSameContentAsync(string first, string second, CancellationToken cancellationToken)
+        {
+            if (new FileInfo(first).Length != new FileInfo(second).Length) return false;
+            try
+            {
+                byte[] left = SHA256.HashData(await File.ReadAllBytesAsync(first, cancellationToken));
+                byte[] right = SHA256.HashData(await File.ReadAllBytesAsync(second, cancellationToken));
+                return CryptographicOperations.FixedTimeEquals(left, right);
+            }
+            catch (IOException) { return false; }
         }
     }
 

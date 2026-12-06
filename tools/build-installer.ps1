@@ -68,18 +68,51 @@ if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6（winget
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
 
-Write-Host "== 4/5 自更新包（zip，根目录必须是 LauncherVI.exe）"
+Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
+. (Join-Path $PSScriptRoot 'LauncherPayload.ps1')
+# 自更新包不带运行时（用户明确的硬需求）：zip 里只有启动器自己的东西，.NET 运行时 /
+# Windows App SDK / Windows SDK 投影仍然用安装目录里已经装好的那一份，
+# 覆盖式更新不会删它们。首次安装靠 setup exe，那份是完整自包含。
+$runtimeIdentity = Get-LauncherRuntimeIdentity -Root $appDir
+$payloadSplit = Split-LauncherPayload -Root $appDir
+Write-Host ("   运行时指纹：{0}" -f $runtimeIdentity)
+Write-Host ("   载荷分类：启动器自有 {0} 个 / 运行时与 SDK {1} 个（后者不进 zip）" -f
+    $payloadSplit.App.Count, $payloadSplit.Runtime.Count)
+
 New-Item -ItemType Directory -Force -Path $feedDir | Out-Null
 $zip = Join-Path $feedDir "LauncherVI-$Version.zip"
-if (Test-Path $zip) { Remove-Item $zip -Force }
-[System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+$zipInfo = Write-LauncherAppOnlyZip -Payload $payloadSplit -Destination $zip
+Write-Host ("   更新包：{0} 个文件 / 未压缩 {1:N1} MB -> {2:N1} MB" -f
+    $zipInfo.Count, ($zipInfo.Bytes / 1MB), ((Get-Item $zip).Length / 1MB))
 
-# 老用户靠这个 zip 更新：根上缺了 exe 或者缺了运行时，他们更新完照样弹「缺运行时」。
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
-try { $zipRootNames = @($archive.Entries.FullName | Where-Object { $_ -notmatch '/' }) }
+# 第二道自包含闸，语义随发布方式改了：
+#   以前 zip 就是整套 payload，所以闸是「根上必须有 hostfxr/WindowsAppRuntime」。
+#   现在 zip 只带启动器自有文件、运行时取安装目录里那一份，于是同一道闸反过来钉：
+#     带了运行时   → 分类跑偏，zip 白胖几百 MB，而且和「不带运行时」的要求直接冲突
+#     缺自有文件   → 更新完缺 dll / 缺 InfoHost，用户升上去就是个坏安装
+$forbiddenInZip = @(
+    'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll',
+    'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
+)
+$requiredInZip = @(
+    'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
+    'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
+    'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
+    'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
+    'plugins/com.launcher.canvas/LauncherV.Canvas.dll', 'plugins/com.launcher.danmaku/LauncherV.Danmaku.dll',
+    'assets/themeplayer/index.html', 'Microsoft.Web.WebView2.Core.dll'
+)
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try { $zipEntries = @($archive.Entries | ForEach-Object { $_.FullName }) }
 finally { $archive.Dispose() }
-foreach ($requiredEntry in 'LauncherVI.exe', 'hostfxr.dll', 'Microsoft.WindowsAppRuntime.dll') {
-    if ($zipRootNames -notcontains $requiredEntry) { throw "更新包根目录缺少 $requiredEntry：$zip" }
+foreach ($requiredEntry in $requiredInZip) {
+    if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
+}
+foreach ($entry in $zipEntries) {
+    if ($forbiddenInZip -contains (Split-Path $entry -Leaf)) {
+        throw ("更新包里带了运行时文件 {0}：自更新包只放启动器自有文件，运行时用安装目录里那份。" -f $entry +
+            '检查 tools\LauncherPayload.ps1 的分类表。')
+    }
 }
 
 Write-Host "== 5/5 签名清单"
@@ -90,6 +123,8 @@ $payload = [ordered]@{
     version     = $Version
     channel     = $Channel
     packageFile = "LauncherVI-$Version.zip"
+    # 客户端拿它比对「本机装着的运行时」：不一致就不用 zip 覆盖，改为提示走安装包。
+    runtime     = $runtimeIdentity
     sha256      = $sha
     sizeBytes   = $size
     publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")

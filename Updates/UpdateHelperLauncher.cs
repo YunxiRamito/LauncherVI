@@ -41,6 +41,12 @@ public static class UpdateHelperLauncher
         UpdateInstallTransaction.EnsureNoReparsePoints(executable);
         if (!File.Exists(Path.Combine(install, "LauncherVI.exe"))) throw new DirectoryNotFoundException("Dedicated Launcher VI installation was not found.");
 
+        // 自更新 zip 不带运行时：本机运行时与清单要求的不一致时立刻停下，别把用户带到一个
+        // 起不来的安装上。助手进程还会再查一次（它才是真正动手的那个）。
+        string installedRuntime = UpdateRuntimeIdentity.Capture(install);
+        if (!UpdateRuntimeIdentity.Matches(installedRuntime, release.Runtime))
+            throw new UpdateRuntimeChangedException(installedRuntime, release.Runtime);
+
         string packageSource = Path.GetFullPath(verifiedPackagePath);
         UpdateInstallTransaction.EnsureNoReparsePoints(packageSource);
         FileInfo packageInfo = new(packageSource);

@@ -56,8 +56,12 @@ internal sealed class LauncherInfoWindowClient : IDisposable
 
     private async Task ShowOneAsync(QueuedNotice notice, CancellationToken cancellation)
     {
-        string directory = Path.Combine(AppContext.BaseDirectory, "info-host");
-        string executable = Path.Combine(directory, "LauncherVI.InfoHost.exe");
+        // InfoHost 与启动器同目录、共享同一份自包含运行时（以前是 info-host\ 里再带一套，
+        // 210 MB 重复）。旧的 info-host\ 布局还留着兼容分支：升级途中两边可能同时存在。
+        string baseDirectory = AppContext.BaseDirectory;
+        string executable = Path.Combine(baseDirectory, "LauncherVI.InfoHost.exe");
+        if (!File.Exists(executable))
+            executable = Path.Combine(baseDirectory, "info-host", "LauncherVI.InfoHost.exe");
         if (!File.Exists(executable))
             throw new FileNotFoundException("Launcher info host is missing.", executable);
 
@@ -69,7 +73,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable
             StartInfo = new ProcessStartInfo
             {
                 FileName = executable,
-                WorkingDirectory = directory,
+                WorkingDirectory = Path.GetDirectoryName(executable)!,
                 UseShellExecute = false,
                 CreateNoWindow = true
             }

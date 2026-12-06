@@ -5,11 +5,24 @@
 1. 构造 UpdateFeedClient(publicKeyPem, "stable", [preferredUri, fallbackUri])。节点 URI 必须是 HTTPS，路径为 /api/launcher/updates/stable/latest。
 2. 清单、程序集 FileVersion 和版本比较统一使用严格四段数值版本 `major.minor.build.revision`；预发布序号作为第四段，省略或为 0 时取 1。映射示例：`0.1.0-alpha.1` → `0.1.0.1`、`0.1.0-rc.1` → `0.1.0.1`、`0.1.2-alpha` → `0.1.2.1`、`0.1.2-rc` → `0.1.2.1`。`CheckAsync(installedVersion, ct)` 返回首个验签通过且四段数值严格较新的 UpdateRelease；若至少有一个可信清单但均无更新，返回 null；全不可用则报错。
 3. DownloadVerifiedAsync(release, stagingDirectory, ct) 下载到受当前用户保护、与安装目录分离的工作目录；主包失败后可回退另一节点。下载与应用均核对签名绑定的文件长度和 SHA-256。
-4. 宿主把 ExportSignedManifest() 的字节、release.FeedUri、已下载 ZIP 路径传给**从安装目录外运行**的受信任更新辅助进程；辅助进程使用相同内置公钥、源与通道，调用 VerifyConfiguredEnvelope(bytes, feedUri)。主进程及 info-host 等占用安装目录的进程应先退出。辅助进程调用 ApplyZipAsync(release, zipPath, installDirectory, installedVersion, confirmNewVersionStartedAsync, ct)。参数 installedVersion 必须由可信宿主从原安装确定，不能由远端提供。
-5. 回调须启动新 exe，等待宿主自定义的有界健康握手（不要仅用 Process.Start 成功判断）。失败、异常或取消时，回调须先停止新进程并等待其释放 Windows 文件句柄，再返回 false 或抛出。事务返回旧版备份路径；不要在首次握手后立刻删除。若回滚被文件占用阻止，错误中保留原版目录；关闭占用进程后由运维恢复。仅对专用应用目录使用；账号、设置和用户数据不得存放在被替换的目录。
+4. 宿主把 ExportSignedManifest() 的字节、release.FeedUri、已下载 ZIP 路径传给**从安装目录外运行**的受信任更新辅助进程；辅助进程使用相同内置公钥、源与通道，调用 VerifyConfiguredEnvelope(bytes, feedUri)。主进程及 InfoHost 等占用安装目录的进程应先退出。辅助进程调用 ApplyZipAsync(release, zipPath, installDirectory, installedVersion, confirmNewVersionStartedAsync, ct)。参数 installedVersion 必须由可信宿主从原安装确定，不能由远端提供。
+5. 回调须启动新 exe，等待宿主自定义的有界健康握手（不要仅用 Process.Start 成功判断）。失败、异常或取消时，回调须先停止新进程并等待其释放 Windows 文件句柄，再返回 false 或抛出。事务返回备份目录（覆盖前被改写的原文件、以及被剪掉的旧布局目录都在里面）；不要在首次握手后立刻删除。若回滚被文件占用阻止，错误中保留备份路径；关闭占用进程后由运维恢复。仅对专用应用目录使用；账号、设置和用户数据不得存放在被替换的目录。
 
-更新助手已接入设置页更新流程。发行包内只交付其 apphost、托管入口、依赖描述和 `LauncherVI.UpdateHelper.files`；.NET 文件与主程序位于同一目录。更新前按构建生成的清单把助手运行环境复制到安装目录以外的独立位置，不从远端另下助手。临时空间不足时停止，不先退出或删除当前安装。启动器健康确认和回滚逻辑保持独立于新包。仍不承诺停电时无缝恢复：目录切换之间存在很短的无安装目录窗口，旧版本备份保留以便恢复。
+更新助手已接入设置页更新流程。发行包内只交付其 apphost、托管入口、依赖描述和 `LauncherVI.UpdateHelper.files`；.NET 文件与主程序位于同一目录。更新前按构建生成的清单把助手运行环境复制到安装目录以外的独立位置，不从远端另下助手。临时空间不足时停止，不先退出或删除当前安装。启动器健康确认和回滚逻辑保持独立于新包。仍不承诺停电时无缝恢复：覆盖过程中被改写的文件逐个原地替换，中途掉电会留下「部分文件是新版」的状态；备份目录保留以便恢复。
 
 专项验证：在 Windows 上对刚发布的 x64 包运行 `tests/shared-updater/Run-Checks.ps1 -Dist <包目录>`（不打开 Launcher UI）。原有更新清单/签名测试仍可用 .NET 9 SDK 运行 `dotnet run --project Updates/test/UpdateChecks.csproj -- <项目内专用临时目录>`。
 
 通过 127.0.0.1:7890 查阅 [Velopack](https://github.com/velopack/velopack) 的安装、更新和重启边界，并参考本机 Dafeiyu-Go 的 UpdateMetadataReader、UpdateSupport、InstallerUpdateService。未引入 Velopack 包，也未复用 Dafeiyu-Go 的未签名回退路径。
+
+## 包的分工（app-only zip）
+
+`LauncherVI-Setup-<ver>.exe` 是**完整自包含** payload（.NET 运行时 + Windows App SDK + 启动器），首次安装靠它。
+`LauncherVI-<ver>.zip` 是**自更新包，不带运行时**：只有启动器自己的文件（exe/dll、插件、资源、InfoHost 自身、更新助手、脚本）。分类表在 `tools/LauncherPayload.ps1`；两边都不沾的文件会让构建失败，避免更新包悄悄漏文件或带着几百 MB 运行时。
+
+因此：
+
+- **覆盖式应用**：`ApplyZipAsync` 只写 zip 里有的文件，内容相同的直接跳过（运行时文件的 mtime 不会被刷新），zip 里没有的东西（运行时、SDK、用户自己拖进来的插件）原地留着。内容不同的文件覆盖前先备份，回滚时按备份还原并删掉这次新建的文件/目录。
+- **运行时指纹**：清单里有 `runtime` 字段（`net=<coreclr 版本>;winui=<WinUI 版本>;sdk=<Windows SDK 投影版本>`，见 `UpdateRuntimeIdentity`）。客户端与助手都拿它比对本机运行时；不一致就拒绝 zip 覆盖（`UpdateRuntimeChangedException` / 助手退出码 66），提示用户走安装包。运行时版本一变就必须换安装包，这是硬约束。
+- **旧布局清理**：`LegacyRemovedDirectories`（当前是 `info-host`）在覆盖时整体移到备份目录；安装器另有 `[InstallDelete]` 负责覆盖安装时清掉它。
+
+旧客户端（0.2.1.3 及以前）没有指纹校验：它们拿到 app-only zip 会整目录替换，但新 exe 起不来，健康握手失败会触发回滚，安装目录保持原样。也就是说这类包不会把旧客户端变砖，只是它们更新不上，需要走安装包。

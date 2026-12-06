@@ -25,7 +25,7 @@ try
 {
     await CheckPublishedHelper(dist, scratch);
     await CheckTransaction(scratch);
-    Console.WriteLine("PASS: published helper payload, independent self-contained startup, occupied-file directory swap, production health protocol, and production rollback");
+    Console.WriteLine("PASS: published helper payload, independent self-contained startup, app-only overlay (runtime untouched), legacy info-host prune, production health protocol, rollback, and runtime identity");
     return 0;
 }
 finally
@@ -56,6 +56,10 @@ static async Task CheckPublishedHelper(string dist, string scratch)
     foreach (string required in new[] { "LauncherVI.UpdateHelper.exe", "LauncherVI.UpdateHelper.dll", "LauncherVI.UpdateHelper.deps.json",
                  "LauncherVI.UpdateHelper.runtimeconfig.json", "LauncherVI.Updates.dll", "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "System.Private.CoreLib.dll" })
         Require(paths.Contains(required, StringComparer.OrdinalIgnoreCase), $"helper manifest omits required private runtime file: {required}");
+
+    string captured = UpdateRuntimeIdentity.Capture(dist);
+    Require(captured.StartsWith("net=", StringComparison.Ordinal) && captured.Contains(";winui=") && captured.Contains(";sdk="),
+        $"published payload must expose a runtime identity, got '{captured}'");
 
     string install = Path.Combine(scratch, "staging-source");
     Directory.CreateDirectory(install);
@@ -94,6 +98,7 @@ static async Task CheckTransaction(string scratch)
     byte[] body = JsonSerializer.SerializeToUtf8Bytes(new
     {
         schema = 1, version = "0.1.1.1", channel = "stable", packageFile = "LauncherVI-0.1.1.1.zip",
+        runtime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55",
         sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(),
         publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture)
     });
@@ -111,25 +116,56 @@ static async Task CheckTransaction(string scratch)
     Directory.CreateDirectory(install);
     string stagingParent = Path.Combine(UpdateHelperStaging.GetRuntimeRoot(install), "staging");
     await File.WriteAllTextAsync(Path.Combine(install, "LauncherVI.exe"), "old-launcher");
-    await File.WriteAllTextAsync(Path.Combine(install, "coreclr.dll"), "old-runtime");
+    string runtimeFile = Path.Combine(install, "coreclr.dll");
+    await File.WriteAllTextAsync(runtimeFile, "old-runtime");
+    DateTime runtimeStamp = new(2024, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+    File.SetLastWriteTimeUtc(runtimeFile, runtimeStamp);
+    // 旧布局（0.2.1.x）留在安装目录里的 info-host\ 必须被覆盖式更新剪掉，否则就是 210 MB 孤儿。
+    string legacy = Path.Combine(install, "info-host");
+    Directory.CreateDirectory(legacy);
+    await File.WriteAllTextAsync(Path.Combine(legacy, "LauncherVI.InfoHost.exe"), "stale-infohost");
     string oldExe = Path.Combine(install, "LauncherVI.exe");
     string backup = await updater.ApplyZipAsync(release, packagePath, install, "0.1.1.0",
         (path, token) => ProductionHealthProbe(path, token, shouldConfirm: true));
     Require(await File.ReadAllTextAsync(oldExe) == "new-launcher", "transaction did not replace LauncherVI.exe");
-    Require(await File.ReadAllTextAsync(Path.Combine(install, "coreclr.dll")) == "new-runtime", "transaction did not replace the occupied runtime file");
+    // 自更新包不带运行时：覆盖之后运行时文件必须原封不动，连 mtime 都不许动。
+    Require(await File.ReadAllTextAsync(Path.Combine(install, "coreclr.dll")) == "old-runtime",
+        "app-only update must not touch the installed runtime files");
+    Require(File.GetLastWriteTimeUtc(runtimeFile) == runtimeStamp,
+        "app-only update must leave the runtime file timestamps untouched");
+    Require(await File.ReadAllTextAsync(Path.Combine(install, "plugins", "extra.dll")) == "extra-plugin",
+        "app-only update must add files from the package");
+    Require(!Directory.Exists(legacy), "app-only update must prune the legacy info-host directory");
     Require(await File.ReadAllTextAsync(Path.Combine(backup, "LauncherVI.exe")) == "old-launcher", "success did not retain the previous install tree");
+    Require(!Directory.Exists(Path.Combine(backup, "info-host")),
+        "success must drop the pruned legacy directory from the backup, otherwise the space is not reclaimed");
     await File.WriteAllTextAsync(oldExe, "rollback-source");
+    File.Delete(Path.Combine(install, "plugins", "extra.dll"));
     UpdateHelperStaging stagedForRollback = await UpdateHelperStaging.CreateAsync(Path.Combine(scratch, "staging-source"), stagingParent);
     FileStream activeLock = UpdateHelperStaging.OpenActiveLock(stagedForRollback.DirectoryPath);
     Directory.SetLastWriteTimeUtc(stagedForRollback.DirectoryPath, DateTime.UtcNow.AddMinutes(-20));
     await Reject<InvalidOperationException>(() => updater.ApplyZipAsync(release, packagePath, install, "0.1.1.0",
         (path, token) => ProductionHealthProbe(path, token, shouldConfirm: false)));
     Require(await File.ReadAllTextAsync(oldExe) == "rollback-source", "failed health confirmation did not restore the original install");
+    Require(!File.Exists(Path.Combine(install, "plugins", "extra.dll")), "rollback did not remove the files created by the failed update");
+    Require(await File.ReadAllTextAsync(Path.Combine(install, "coreclr.dll")) == "old-runtime", "rollback touched the runtime files");
     UpdateHelperStaging.CleanupStale(stagingParent, "helper-", TimeSpan.FromMinutes(10));
     Require(Directory.Exists(stagedForRollback.DirectoryPath), "stale cleanup removed a helper tree with an active lock");
     activeLock.Dispose();
     UpdateHelperStaging.CleanupAfterUse(stagingParent, stagedForRollback.DirectoryPath, "helper-");
     Require(!Directory.Exists(stagedForRollback.DirectoryPath), "stale cleanup did not remove helper staging after releasing its lock");
+
+    // 运行时指纹：自更新包不带运行时，唯一的护栏就是它 —— 归一规则必须和发布脚本一致。
+    Require(UpdateRuntimeIdentity.Normalize("8,0,3126,42015 @Commit: 1219a42122cf") == "8.0.3126.42015",
+        "runtime identity must normalize the comma-separated coreclr version");
+    Require(UpdateRuntimeIdentity.Normalize("3.1.8.2503 (C42BDAF2A0A4)") == "3.1.8.2503",
+        "runtime identity must strip the WinUI build id");
+    Require(UpdateRuntimeIdentity.Normalize("garbage") == string.Empty, "invalid versions must not yield an identity");
+    Require(UpdateRuntimeIdentity.Capture(Path.Combine(scratch, "no-runtime-here")) == string.Empty,
+        "a directory without runtime files must not produce an identity");
+    Require(!UpdateRuntimeIdentity.Matches(string.Empty, "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55"),
+        "an empty identity must never match a manifest");
+    Require(UpdateRuntimeIdentity.Matches("net=1;winui=2;sdk=3", "net=1;winui=2;sdk=3"), "identical identities must match");
 }
 
 static async Task<bool> ProductionHealthProbe(string install, CancellationToken cancellationToken, bool shouldConfirm)
@@ -179,8 +215,9 @@ static byte[] MakeZip()
     using var memory = new MemoryStream();
     using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true))
     {
+        // 自更新包只放启动器自己的东西：没有 coreclr / hostfxr / Windows App Runtime。
         Add(archive, "LauncherVI.exe", "new-launcher");
-        Add(archive, "coreclr.dll", "new-runtime");
+        Add(archive, "plugins/extra.dll", "extra-plugin");
     }
     return memory.ToArray();
 }
