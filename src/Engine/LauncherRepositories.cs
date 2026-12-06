@@ -731,6 +731,9 @@ internal sealed class RepositoryCatalog
 /// <summary>One locally present display adapter, as far as the launcher can tell.</summary>
 internal sealed record GpuAdapter(string Vendor, string Model, string Architecture, string Name)
 {
+    internal long DedicatedMemoryMiB { get; init; }
+    internal string DriverVersion { get; init; } = string.Empty;
+
     internal static GpuAdapter Unknown(string name) => new(string.Empty, string.Empty, string.Empty, name);
 }
 

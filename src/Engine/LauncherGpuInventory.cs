@@ -54,10 +54,16 @@ internal static class LauncherGpuInventory
                 string description = string.Join(' ',
                     (adapter.GetValue("DriverDesc") as string ?? string.Empty).Trim(),
                     (adapter.GetValue("ProviderName") as string ?? string.Empty).Trim());
-                GpuAdapter parsed = Classify(description);
+                GpuAdapter parsed = Classify(description) with
+                {
+                    DedicatedMemoryMiB = adapter.GetValue("HardwareInformation.qwMemorySize") is long bytes && bytes > 0
+                        ? bytes / (1024 * 1024)
+                        : 0,
+                    DriverVersion = adapter.GetValue("DriverVersion") as string ?? string.Empty,
+                };
                 if (parsed.Vendor.Length == 0)
                     continue;
-                if (!seen.Add($"{parsed.Vendor}|{parsed.Model}|{parsed.Name}"))
+                if (!seen.Add($"{description}|{parsed.DedicatedMemoryMiB}"))
                     continue;
                 found.Add(parsed);
             }

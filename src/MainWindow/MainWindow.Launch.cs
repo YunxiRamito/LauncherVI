@@ -467,6 +467,8 @@ public sealed partial class MainWindow
             return true;
         }
 
+        if (!ArchiveCheckDisabled(settings.Params))
+            await ResolveNestedGameDirectoryAsync(job).ConfigureAwait(true);
         if (LauncherRuntime.GameReady())
         {
             string? archiveError = await DescribeArchiveProblemAsync(job).ConfigureAwait(true);
@@ -943,6 +945,17 @@ public sealed partial class MainWindow
                 return;
             }
 
+            if (LauncherExe.IsXboxTitle(plan.Exe))
+            {
+                await FailAsync(_text.Get("launchFailedTitle"), _text.Get("launchXboxTitleAsPort")).ConfigureAwait(true);
+                return;
+            }
+            var larpGpu = LauncherLarpLaunch.IsPackage(plan.Exe) ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
+            plan = LauncherLarpLaunch.Prepare(plan, larpGpu, gameExe, LauncherPaths.DataDir);
+            var larpOutput = LauncherLarpLaunch.IsPackage(plan.Exe) ? new LauncherLarpLaunch.Output() : null;
+            if (larpOutput is not null)
+                await PrepareLarpShaderHeapAsync(plan, larpGpu, token).ConfigureAwait(true);
+
             var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
             if (menuSynced.Count > 0)
                 job.Log($"已同步 F1 菜单配置文件（防止旧保存覆盖启动参数）：{string.Join("；", menuSynced)}");
@@ -998,6 +1011,7 @@ public sealed partial class MainWindow
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
                 {
+                    larpOutput?.Observe(line);
                     gameJob.Log(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
@@ -1017,7 +1031,7 @@ public sealed partial class MainWindow
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get("launchRunning"));
             _watchedGameProcess = _gameProcess;
-            _ = WatchGameExitAsync(_gameProcess, plan, repo);
+            _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu);
         }
         catch (OperationCanceledException)
         {
@@ -1632,7 +1646,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
-    private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo)
+    private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
+        LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false)
     {
         bool forceStopped = false;
         int code;
@@ -1689,10 +1704,16 @@ public sealed partial class MainWindow
             return;
         }
 
+        var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
+        if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
+            && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
+            && TryRestartLarp(recovery, repo, larpGpu))
+            return;
+
         // A startup crash on a Series S-capable port gets one automatic relaunch
         // with the Series S profile before we bother the user with a dialog.
         var adapter = LauncherRuntime.AdapterFor(repo);
-        if (adapter is not null && ShouldRetryWithSeriesS(code, plan, adapter, repo))
+        if (larpOutput is null && adapter is not null && ShouldRetryWithSeriesS(code, plan, adapter, repo))
         {
             await RetryWithSeriesSAsync(plan, adapter, repo);
             return;
@@ -1704,8 +1725,21 @@ public sealed partial class MainWindow
         // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
         var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, DateTime.Now.AddMinutes(-30));
         string detail = $"{diagnosis.Title} (0x{code:X8})";
+        string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
         if (diagnosis.Hint.Length > 0)
             detail += $"\n{diagnosis.Hint}";
+        if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DriverCapability))
+        {
+            reason = _text.Get("launchLarpDriverCapability");
+            if (larpGpu is { DriverVersion.Length: > 0 })
+                detail += $"\n{larpGpu.Name} · {larpGpu.DriverVersion}";
+        }
+        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.OutOfMemory))
+            reason = _text.Get("launchLarpOutOfMemory");
+        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DeviceLost))
+            reason = _text.Get("launchLarpDeviceLost");
+        if (larpFailures != LauncherLarpLaunch.Failure.None)
+            detail += $"\n{reason}";
         if (portLog is { Report.Length: > 0 } crash)
             detail += $"\n{crash.Report}";
         // 标题（Breakpad）崩之前会自己写转储，就落在端口的临时目录里；抄出来才好交给端口作者。
@@ -1731,7 +1765,7 @@ public sealed partial class MainWindow
         // 进程已经退出了，副标题别再挂着「游戏运行中」。
         SetLaunchHint(null);
         // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」。
-        await ShowGameCrashDialogAsync(diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title, code, diagnosticReport).ConfigureAwait(true);
+        await ShowGameCrashDialogAsync(reason, code, diagnosticReport).ConfigureAwait(true);
     }
 
     private static string BuildCrashDiagnosticReport(string repo, int exitCode, string summary, LaunchPlan? plan)

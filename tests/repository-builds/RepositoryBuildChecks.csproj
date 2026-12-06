@@ -29,6 +29,7 @@
     <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
     <!-- 游戏归档预检：端口只在游戏 exe 旁边找 .rpf，启动器提前判同一份清单。 -->
     <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
+    <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" Link="LauncherLarpLaunch.cs" />
     <!-- 端口日志摘录：把「哪个文件坏了、崩在哪」翻成退出对话框上的一行。 -->
     <Compile Include="../../src/Engine/LauncherPortLog.cs" Link="LauncherPortLog.cs" />
     <!-- 标题自带的崩溃转储：退出后从端口临时目录抄进 logs\crashes。 -->

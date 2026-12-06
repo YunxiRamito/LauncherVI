@@ -11,7 +11,7 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal static class LauncherScan
 {
-    internal const string GameExeName = "game_scarlett_master.exe";
+    internal const string GameExeName = LauncherGameAssets.ScarlettExecutable;
 
     private static readonly Regex RootNoise = new(
         @"^\$|windows|program files|programdata|recovery|perflogs|system volume", RegexOptions.IgnoreCase | RegexOptions.Compiled);
