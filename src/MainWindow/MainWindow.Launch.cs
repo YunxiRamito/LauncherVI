@@ -1698,6 +1698,8 @@ public sealed partial class MainWindow
         var evidence = LauncherLaunch.ScanVictoryLog(DateTime.Now.AddMinutes(-30), plan.Workdir);
         // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。
         var portLog = LauncherPortLog.Scan(DateTime.UtcNow.AddMinutes(-30));
+        // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
+        var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, DateTime.Now.AddMinutes(-30));
         string detail = $"{diagnosis.Title} (0x{code:X8})";
         if (diagnosis.Hint.Length > 0)
             detail += $"\n{diagnosis.Hint}";
@@ -1709,6 +1711,17 @@ public sealed partial class MainWindow
             detail += $"\n{dumps.Report}";
         if (evidence is { Error.Length: > 0 } found)
             detail += $"\n{found.Name}: {found.Error}";
+        // 变量名别叫 crash：上面端口日志那一块已经用过这个模式变量名。
+        if (gameCrash is { File.Length: > 0 } crashed)
+        {
+            if (crashed.Exception.Length > 0)
+                detail += $"\n{crashed.Name}: {crashed.Exception}";
+            if (crashed.Frame.Length > 0 && !crashed.Exception.Contains(crashed.Frame, StringComparison.Ordinal))
+                detail += $"\n栈顶: {crashed.Frame}";
+            detail += $"\n崩溃日志: {crashed.File}";
+            LauncherLog.Write("launch",
+                $"游戏崩溃证据：{crashed.File}（{crashed.Exception}）");
+        }
         if (plan.Notes.Count > 0)
             detail += "\n" + string.Join("\n", plan.Notes);
         // 进程已经退出了，副标题别再挂着「游戏运行中」。
