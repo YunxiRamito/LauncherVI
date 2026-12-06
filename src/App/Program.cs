@@ -13,6 +13,10 @@ namespace LauncherVI;
 /// 启动阶段直接崩，用户看不到任何有用信息。这里在碰任何 WinUI 类型之前先查一次，
 /// 缺了就弹一个小窗，问要不要现在打开下载页。
 /// </para>
+/// <para>
+/// 同一个 exe 还兼「镜像控制台宿主」（<c>--console-host</c>，见 <see cref="ConsoleHostMode"/>）：
+/// 那条分支在碰任何 WinUI 类型之前就返回，用的是这份自包含运行时。
+/// </para>
 /// </summary>
 public static class Program
 {
@@ -22,6 +26,13 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // 控制台宿主分流：镜像控制台就是本 exe 的另一个实例（--console-host），
+        // 这样它用的是这份自包含运行时，发布产物里不用再塞第二份 .NET。
+        // 必须放在最前面 —— 只要碰过 WinUI/XAML（Application.Start 一个进程只能来一次），
+        // 这个进程就再也回不到纯控制台了，引导缺运行时的分支也不该在这条路上跑。
+        if (ConsoleHostMode.IsRequest(args))
+            return ConsoleHostMode.Run(args);
+
 #if !LAUNCHER_SELF_CONTAINED
         // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
         // 这时候还去 Bootstrap 等于问系统再要一份并不需要的，系统没有就白弹一个「缺运行时」。

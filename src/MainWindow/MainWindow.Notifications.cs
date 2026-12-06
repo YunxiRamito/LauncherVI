@@ -63,6 +63,52 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// 游戏崩溃弹窗：一句抱歉 + 可能原因 + 一句求助方式，按钮「确定 / 查看日志 / 复制错误报告」。
+    /// 刻意不把整份诊断塞进窗口：用户截图发出去的时候只会截到这三行，
+    /// 真正的证据走「复制错误报告」，这样别人拿到的才是完整信息。
+    /// </summary>
+    private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport)
+    {
+        if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
+            return;
+
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        string body =
+            _text.Get("gameCrashBody") + "\n" +
+            string.Format(_text.Get("gameCrashReasonFormat"), reason, $"0x{exitCode:X8}") + "\n" +
+            _text.Get("gameCrashHelp");
+
+        var dialog = LauncherDialog.Create(xamlRoot, theme, _text.Get("gameCrashTitle"),
+            LauncherDialog.Text(body, theme),
+            primaryButtonText: _text.Get("gameCrashViewLog"),
+            secondaryButtonText: _text.Get("gameCrashCopyReport"),
+            closeButtonText: _text.Get("gameCrashOk"),
+            defaultButton: ContentDialogButton.Close);
+        AttachDialogBackSound(dialog);
+
+        _errorDialogOpen = true;
+        try
+        {
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Primary)
+                LauncherPaths.RevealInExplorer(LauncherPaths.LogDir);
+            else if (result == ContentDialogResult.Secondary)
+                CopyToClipboard(diagnosticReport);
+        }
+        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
+                                          or System.ComponentModel.Win32Exception)
+        {
+            LauncherLog.Write("ui", $"崩溃弹窗失败：{error.Message}");
+        }
+        finally
+        {
+            _errorDialogOpen = false;
+            LaunchButton.Focus(FocusState.Keyboard);
+        }
+    }
+
     private static void CopyToClipboard(string text)
     {
         try

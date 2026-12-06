@@ -13,8 +13,15 @@ namespace LauncherVI.Engine;
 /// </para>
 /// <para>
 /// 优先让 Windows Terminal 承载：<c>wt.exe</c> 不会把启动器的管道句柄透传给子进程，
-/// 所以那条路改用命名管道，由回显程序主动连过来。没有 wt 或者回显程序缺失时才退回
+/// 所以那条路改用命名管道，由回显程序主动连过来。没有 wt 时才退回
 /// 「直接给回显程序一个经典控制台窗口 + stdin 重定向」，再不行退回 cmd 的 findstr。
+/// </para>
+/// <para>
+/// 回显程序就是<b>启动器自己</b>（<c>LauncherVI.exe --console-host …</c>，见
+/// <see cref="LauncherVI.ConsoleHostMode"/>）。以前它是独立的小 exe、按框架依赖发布，
+/// 而这里是自包含布局 —— 那个小 exe 找不到 <c>shared\Microsoft.NETCore.App\8.0.x\</c>，
+/// 一启动就弹「You must install or update .NET」（0x80008096）。同一个 exe 再起一个进程
+/// 天然能用这份自包含运行时，也省掉发布产物里的第二份 .NET。
 /// </para>
 /// <para>
 /// 光看 <c>wt.exe</c> 在不在、能不能拉起来是不够的：Windows Terminal 自己起不来子进程时
@@ -31,6 +38,13 @@ internal sealed class LauncherConsoleMirror : IDisposable
 
     /// <summary>Terminal 从拉起窗口到回显程序连上管道的时间上限；超时按不可用处理。</summary>
     private const int TerminalConnectSeconds = 5;
+
+    /// <summary>
+    /// 回显程序 = 本进程的 exe。自包含布局里它一定在（用的就是同一份运行时），
+    /// 所以「回显程序缺失」这条退路现在只剩 cmd 那一层。
+    /// </summary>
+    private static string HostPath => Environment.ProcessPath
+                                      ?? Path.Combine(AppContext.BaseDirectory, "LauncherVI.exe");
 
     private readonly object _gate = new();
     private readonly Queue<string> _pending = new();
@@ -64,7 +78,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
     /// <summary>Windows Terminal 承载：命名管道 + wt.exe 起回显程序。</summary>
     private bool TryStartInTerminal(string title)
     {
-        string host = Path.Combine(AppContext.BaseDirectory, "LauncherVI.ConsoleHost.exe");
+        string host = HostPath;
         string? terminal = LauncherProcess.SystemTool("wt.exe") ??
                            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                "Microsoft", "WindowsApps", "wt.exe");
@@ -83,8 +97,10 @@ internal sealed class LauncherConsoleMirror : IDisposable
                 CreateNoWindow = true,
             };
             // -w -1：开一个新窗口，别塞进用户已经开着的 Terminal 窗口里。
-            // 回显程序只收位置参数（管道名）——带破折号的会被 wt 当自己的选项吃掉。
-            foreach (string argument in new[] { "-w", "-1", "nt", "--title", title, host, pipeName })
+            // 回显程序只收位置参数（管道名）——带破折号的会被 wt 当自己的选项吃掉，
+            // 所以开关在这条路上用 ConsoleHostMode.TerminalSwitch 这个无破折号拼写。
+            foreach (string argument in new[]
+                     { "-w", "-1", "nt", "--title", title, host, ConsoleHostMode.TerminalSwitch, pipeName })
                 info.ArgumentList.Add(argument);
 
             _process = Process.Start(info);
@@ -179,12 +195,13 @@ internal sealed class LauncherConsoleMirror : IDisposable
     /// <summary>退路一：给回显程序一个经典控制台窗口，stdin 重定向。</summary>
     private bool TryStartWithOwnConsole(string title)
     {
-        string host = Path.Combine(AppContext.BaseDirectory, "LauncherVI.ConsoleHost.exe");
+        string host = HostPath;
         if (!File.Exists(host))
             return false;
 
-        // 位置参数：管道名（"-" = 读 stdin）、窗口标题。
-        return TryStartWithStandardInput(host, ["-", title]);
+        // 位置参数：开关、管道名（"-" = 读 stdin）、窗口标题。
+        // 回显程序是 WinExe，没有现成控制台，它自己 AllocConsole 开窗口（见 ConsoleHostMode）。
+        return TryStartWithStandardInput(host, [ConsoleHostMode.Switch, "-", title]);
     }
 
     /// <summary>退路二：cmd 内置的 findstr 原样转发（可能不是逐行实时，但窗口在）。</summary>

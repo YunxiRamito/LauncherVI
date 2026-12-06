@@ -810,7 +810,15 @@
     "pluginsDanmakuMute": "已被禁言，暂时不能发送弹幕",
     "pluginsDanmakuSendRateLimited": "发送太频繁，稍后再试",
     "pluginsDanmakuRetrySuffix": "（{0} 秒）",
-    "pluginsDanmakuSendRestored": "限制已解除，可以发送了"
+    "pluginsDanmakuSendRestored": "限制已解除，可以发送了",
+    "updateRequiresReinstall": "这次更新需要重新安装：新版本用的运行环境和当前安装的不一致，只能用安装包覆盖安装（数据和设置都保留）。",
+    "gameCrashTitle": "啊哦...游戏好像崩溃了",
+    "gameCrashBody": "很抱歉，但是你的游戏好像出了一丢丢的小问题。",
+    "gameCrashReasonFormat": "可能的原因是：{0} | {1}",
+    "gameCrashHelp": "如果要寻求帮助，请向他人发送错误报告，而不是发送这个窗口的截图。",
+    "gameCrashViewLog": "查看日志",
+    "gameCrashCopyReport": "复制错误报告",
+    "gameCrashOk": "确定"
   },
   "en": {
     "pluginsBuiltIn": "Built-in module",
@@ -1623,7 +1631,15 @@
     "pluginsDanmakuMute": "You are muted right now",
     "pluginsDanmakuSendRateLimited": "Sending too fast. Try again shortly",
     "pluginsDanmakuRetrySuffix": "（{0}s）",
-    "pluginsDanmakuSendRestored": "Restriction lifted. You can send again"
+    "pluginsDanmakuSendRestored": "Restriction lifted. You can send again",
+    "updateRequiresReinstall": "This update needs a reinstall: the new release targets a different runtime than the one installed. Run the installer to overwrite in place (settings and data are kept).",
+    "gameCrashTitle": "Oops... the game seems to have crashed",
+    "gameCrashBody": "Sorry about that — the game hit a small problem.",
+    "gameCrashReasonFormat": "Likely cause: {0} | {1}",
+    "gameCrashHelp": "If you need help, send the error report rather than a screenshot of this window.",
+    "gameCrashViewLog": "Open logs",
+    "gameCrashCopyReport": "Copy error report",
+    "gameCrashOk": "OK"
   },
   "ja": {
     "pluginsBuiltIn": "内蔵モジュール",
@@ -2436,7 +2452,15 @@
     "pluginsDanmakuMute": "現在ミュート中です",
     "pluginsDanmakuSendRateLimited": "送信が早すぎます。少し待ってください",
     "pluginsDanmakuRetrySuffix": "（{0} 秒）",
-    "pluginsDanmakuSendRestored": "制限が解除されました"
+    "pluginsDanmakuSendRestored": "制限が解除されました",
+    "updateRequiresReinstall": "この更新は再インストールが必要です：新しい版は現在のインストールと異なるランタイムを使います。インストーラーで上書きしてください（設定とデータは引き継がれます）。",
+    "gameCrashTitle": "あらら…ゲームがクラッシュしたみたいです",
+    "gameCrashBody": "申し訳ありません。ゲームにちょっとした問題が起きたようです。",
+    "gameCrashReasonFormat": "考えられる原因：{0} | {1}",
+    "gameCrashHelp": "助けを求めるときは、この画面のスクリーンショットではなくエラーレポートを送ってください。",
+    "gameCrashViewLog": "ログを見る",
+    "gameCrashCopyReport": "エラーレポートをコピー",
+    "gameCrashOk": "OK"
   },
   "zh-Hant": {
     "pluginsBuiltIn": "內建模組",
@@ -3249,6 +3273,14 @@
     "pluginsDanmakuMute": "已被禁言，暫時無法發送彈幕",
     "pluginsDanmakuSendRateLimited": "傳送太頻繁，請稍後再試",
     "pluginsDanmakuRetrySuffix": "（{0} 秒）",
-    "pluginsDanmakuSendRestored": "限制已解除，可以發送了"
+    "pluginsDanmakuSendRestored": "限制已解除，可以發送了",
+    "updateRequiresReinstall": "這次更新需要重新安裝：新版本用的執行環境與目前安裝的不一致，只能用安裝程式覆寫安裝（設定與資料都會保留）。",
+    "gameCrashTitle": "啊哦...遊戲好像崩潰了",
+    "gameCrashBody": "很抱歉，但是你的遊戲好像出了一點小問題。",
+    "gameCrashReasonFormat": "可能的原因是：{0} | {1}",
+    "gameCrashHelp": "如果要尋求協助，請向他人發送錯誤報告，而不是發送這個視窗的截圖。",
+    "gameCrashViewLog": "查看日誌",
+    "gameCrashCopyReport": "複製錯誤報告",
+    "gameCrashOk": "確定"
   }
 }

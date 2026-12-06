@@ -1730,7 +1730,8 @@ public sealed partial class MainWindow
         string diagnosticReport = BuildCrashDiagnosticReport(repo, code, detail, plan);
         // 进程已经退出了，副标题别再挂着「游戏运行中」。
         SetLaunchHint(null);
-        await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail, diagnosticReport).ConfigureAwait(true);
+        // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」。
+        await ShowGameCrashDialogAsync(diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title, code, diagnosticReport).ConfigureAwait(true);
     }
 
     private static string BuildCrashDiagnosticReport(string repo, int exitCode, string summary, LaunchPlan? plan)

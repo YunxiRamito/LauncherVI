@@ -301,6 +301,7 @@ public sealed partial class MainWindow
 
             try
             {
+                EnsureUpdateRuntimeMatches(release);
                 using var feed = CreateUpdateOperationClient();
                 _verifiedUpdatePackage = await feed.DownloadVerifiedAsync(release, UpdateStagingDirectory(),
                     download.Token, (received, total) =>
@@ -321,6 +322,12 @@ public sealed partial class MainWindow
                 dialog.Hide();
                 Close();
                 return;
+            }
+            catch (UpdateRuntimeChangedException error)
+            {
+                // 自更新 zip 不带运行时：这次发版的运行时和本机装的不一样，只能走安装包。
+                LauncherLog.Write("update", $"更新需要重新安装（本机 {error.Installed} / 清单 {error.Required}）");
+                ShowLauncherNotice(_text.Get("updates"), _text.Get("updateRequiresReinstall"));
             }
             catch (OperationCanceledException)
             {
@@ -390,6 +397,18 @@ public sealed partial class MainWindow
     }
 
 
+
+    /// <summary>
+    /// 自更新 zip 不带运行时：下载之前先确认这台的运行时就是清单假设的那份。
+    /// 对不上的话下面会抛 <see cref="UpdateRuntimeChangedException"/>，UI 提示走安装包。
+    /// </summary>
+    private static void EnsureUpdateRuntimeMatches(UpdateRelease release)
+    {
+        string installed = UpdateRuntimeIdentity.Capture(AppContext.BaseDirectory);
+        if (!UpdateRuntimeIdentity.Matches(installed, release.Runtime))
+            throw new UpdateRuntimeChangedException(installed, release.Runtime);
+    }
+
     /// <summary>取某个版本的 release notes 原文；取不到返回 null（没有日志不该挡住更新）。</summary>
     private async Task<string?> FetchUpdateNotesAsync(string version, CancellationToken cancellation)
     {
@@ -423,6 +442,7 @@ public sealed partial class MainWindow
             IsWorking: true, SourceConfigured: true));
         try
         {
+            EnsureUpdateRuntimeMatches(release);
             using var feed = CreateUpdateOperationClient();
             _verifiedUpdatePackage = await feed.DownloadVerifiedAsync(release, UpdateStagingDirectory(), action.Token,
                 (received, total) =>
@@ -446,6 +466,19 @@ public sealed partial class MainWindow
             await UpdateHelperLauncher.LaunchAsync(release, _verifiedUpdatePackage, LauncherBuildInfo.Version, action.Token);
             _updateAction = null;
             Close();
+        }
+        catch (UpdateRuntimeChangedException error)
+        {
+            if (!_closed)
+            {
+                installFailed = true;
+                // 自更新 zip 不带运行时：这次发版的运行时和本机装的不一样，只能走安装包。
+                LauncherLog.Write("update", $"更新需要重新安装（本机 {error.Installed} / 清单 {error.Required}）");
+                PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Failed, release.Version,
+                    CanInstall: true, SourceConfigured: true));
+                await ShowErrorDialogAsync(_text.Get("updates"), _text.Get("updateRequiresReinstall"))
+                    .ConfigureAwait(true);
+            }
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
