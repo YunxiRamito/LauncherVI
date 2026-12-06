@@ -14,7 +14,10 @@ public sealed partial class MainWindow
         {
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
             if (_closed || _account?.Uid != accountUid) return;
-            _account = _account with { RankTags = result.Preferences.RankTags ?? result.RankTags };
+            // RankTags = 账号**拥有**的（用于设置页列可选），装备的那几个单独记；
+            // null 表示站点自动档 —— 别拿它去覆盖装备列表，否则界面会把全部称号都挂上。
+            _account = _account with { RankTags = result.RankTags };
+            _wornRankTags = result.Preferences.RankTags;
             UpdateAccountDisplay();
             PreferencesPane.SetAccountPreferences(result);
         }
@@ -36,8 +39,9 @@ public sealed partial class MainWindow
             _account = _account with
             {
                 DanmakuStyle = saved.DanmakuStyle,
-                RankTags = saved.Preferences.RankTags ?? _account.RankTags,
+                RankTags = _account.RankTags,
             };
+            _wornRankTags = saved.Preferences.RankTags;
             UpdateAccountDisplay();
             ApplyAppearance();
             PreferencesPane.SetAccountDanmakuStyle(saved.DanmakuStyle);

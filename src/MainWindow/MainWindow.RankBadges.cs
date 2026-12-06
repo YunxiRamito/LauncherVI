@@ -7,9 +7,39 @@ public sealed partial class MainWindow
 {
     private LauncherRankBadgeData[] _nicknameRankBadges = [];
 
+    /// <summary>
+    /// 账号**当前装备**的称号（站点 preferences.rankTags）。
+    /// null = 站点那个"自动"档：这时只该显示 staff + sponsor 两个，
+    /// 而不是把账号拥有的全部称号一股脑摆出来。
+    /// </summary>
+    private string[]? _wornRankTags;
+
+    /// <summary>
+    /// 该显示哪几个称号：装备了就显示装备的那几个（可能是空 = 一个都不挂），
+    /// 自动档则按站点的规则只给「staff + sponsor」，绝不把拥有的全列出来。
+    /// </summary>
+    private string[] WornRankTagsOfAccount()
+    {
+        if (_wornRankTags is { } worn)
+            return worn;
+        string[] granted = _account?.RankTags ?? [];
+        var auto = new List<string>(2);
+        // 站点 parseItem 只认一个 staff 角色，优先级 owner > admin > moderator。
+        foreach (string staff in new[] { "owner", "admin", "moderator" })
+        {
+            if (granted.Contains(staff, StringComparer.Ordinal))
+            {
+                auto.Add(staff);
+                break;
+            }
+        }
+        if (granted.Contains("sponsor", StringComparer.Ordinal))
+            auto.Add("sponsor");
+        return [.. auto];
+    }
     private bool RefreshNicknameRankBadges()
     {
-        string[] ranks = RankIds.Where(id => _account?.RankTags.Contains(id, StringComparer.Ordinal) == true).ToArray();
+        string[] ranks = RankIds.Where(id => WornRankTagsOfAccount().Contains(id, StringComparer.Ordinal)).ToArray();
         var badges = LauncherRankBadgeData.Create(ranks, _text.Get, _account?.DanmakuStyle?.Id, _highContrast, _reduceMotion);
         if (_nicknameRankBadges.SequenceEqual(badges)) return false;
 
