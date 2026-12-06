@@ -446,8 +446,13 @@ public sealed partial class MainWindow
     /// <summary>
     /// 启动前预检游戏路径。缺失时只在界面上提示去「设置 → 游戏目录」并返回 false ——
     /// 调用方据此直接结束这次启动，端口进程一个都不拉。
+    /// <para>
+    /// 游戏程序在、归档不在时走另一条收尾：归档是端口启动的硬条件（缺一个就 exit 1），
+    /// 而「游戏目录选到了包的外层」这件事只有启动器这边能说清楚，所以直接弹窗，
+    /// 不再让用户等一轮预编译 / 预热之后只拿到一句「代码 1」。
+    /// </para>
     /// </summary>
-    private bool PreflightGamePath(LauncherJob job, string repo, LauncherAdapter? adapter)
+    private async Task<bool> PreflightGamePathAsync(LauncherJob job, string repo, LauncherAdapter? adapter)
     {
         var settings = LauncherRuntime.Settings;
         string wanted = RepositoryPickerPanel.SelectedVersion;
@@ -464,6 +469,14 @@ public sealed partial class MainWindow
 
         if (LauncherRuntime.GameReady())
         {
+            string? archiveError = await DescribeArchiveProblemAsync(job).ConfigureAwait(true);
+            if (archiveError is not null)
+            {
+                // 端口还没拉起来：任务标记失败 + 应用内错误框，和缓存预检失败同一条收尾。
+                job.Finish(LauncherJobState.Failed, null, archiveError);
+                await FailAsync(_text.Get("launchGameArchivesTitle"), archiveError).ConfigureAwait(true);
+                return false;
+            }
             job.Log($"启动前预检：游戏目录就绪 {settings.GameDir}");
             return true;
         }
@@ -477,6 +490,77 @@ public sealed partial class MainWindow
         // 留在这里直到用户处理：状态行本身也会写「游戏目录未设置（设置 → 游戏目录）」，
         // 这条只是把"你刚点的这一下为什么没动"当场说清楚。
         SetLaunchHintSticky(_text.Get(empty ? "launchGameDirMissingHint" : "launchGameDirInvalidHint"));
+        return false;
+    }
+
+    /// <summary>
+    /// 归档预检：游戏程序在、<c>.rpf</c> 不在旁边时返回要说给用户的话；能继续启动时返回 null。
+    /// <para>
+    /// 端口（Darner / VIctory）只在游戏 exe 旁边找归档，缺一个就自己 exit 1，
+    /// 用户看到的是「游戏异常退出（代码 1）」。这里把同一件事提前判掉，并指出
+    /// 整套归档其实在哪一层 —— 常见原因是解压时多套了一个文件夹。
+    /// </para>
+    /// <para>
+    /// 用户在启动参数里显式关掉端口的归档检查（<c>--set DARNER_ARCHIVE_CHECK=0</c>）
+    /// 时不拦：那是给知道自己目录结构的用户留的口子，端口本身也认这个开关。
+    /// </para>
+    /// </summary>
+    private async Task<string?> DescribeArchiveProblemAsync(LauncherJob job)
+    {
+        var settings = LauncherRuntime.Settings;
+        string gameExe = LauncherRuntime.GameExePath();
+        if (gameExe.Length == 0)
+            return null;
+
+        if (ArchiveCheckDisabled(settings.Params))
+        {
+            job.Log("启动前预检：已用 --set DARNER_ARCHIVE_CHECK=0 关掉端口归档检查，跳过归档预检");
+            return null;
+        }
+
+        LauncherGameAssets.ArchiveCheck check;
+        try
+        {
+            // 子目录探测是真的读盘（多套两层时最坏要列几百个目录），别占 UI 线程。
+            check = await Task.Run(() => LauncherGameAssets.Inspect(gameExe)).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            job.Log($"启动前预检：归档检查读盘失败（{error.GetType().Name} {error.Message}），跳过", "warn");
+            return null;
+        }
+
+        if (check.Ok)
+            return null;
+
+        string gameDir = Path.GetDirectoryName(gameExe) ?? settings.GameDir;
+        if (check.ArchiveDir.Length > 0)
+        {
+            job.Log($"启动前预检未通过：{gameDir} 里没有归档，整套 .rpf 在 {check.ArchiveDir}", "error");
+            return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesNestedFormat"),
+                check.ArchiveDir, gameDir);
+        }
+
+        string list = string.Join("、", check.Missing);
+        job.Log($"启动前预检未通过：{gameDir} 缺 {check.Missing.Count} 个归档 —— {list}", "error");
+        return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesPartialFormat"),
+            check.Missing.Count, list, gameDir);
+    }
+
+    /// <summary>用户在启动参数里关掉了端口的归档检查吗（<c>DARNER_ARCHIVE_CHECK=0</c>）。</summary>
+    private static bool ArchiveCheckDisabled(LaunchParamsSettings parameters)
+    {
+        foreach (var entry in LauncherLaunch.EnabledSets(parameters.ExtraSets))
+        {
+            if (string.Equals(entry.Name, "DARNER_ARCHIVE_CHECK", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(entry.Value.Trim(), "0", StringComparison.Ordinal))
+                return true;
+        }
+        foreach (string argument in parameters.ExtraArgs)
+        {
+            if (string.Equals(argument.Trim(), "DARNER_ARCHIVE_CHECK=0", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
         return false;
     }
 
@@ -742,7 +826,7 @@ public sealed partial class MainWindow
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
             // 缺了当场提示去「设置 → 游戏目录」，绝不先把端口拉起来让它在终端里喊找不到游戏。
-            if (!PreflightGamePath(job, repo, adapter))
+            if (!await PreflightGamePathAsync(job, repo, adapter).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
                 return;
