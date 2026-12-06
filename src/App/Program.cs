@@ -23,17 +23,23 @@ public static class Program
     private static int Main(string[] args)
     {
 #if !LAUNCHER_SELF_CONTAINED
-        try
+        // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
+        // 这时候还去 Bootstrap 等于问系统再要一份并不需要的，系统没有就白弹一个「缺运行时」。
+        // 编译期常量没传到主工程时（0.2.1.2 的包就是这样）靠这一条兜住。
+        if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "Microsoft.WindowsAppRuntime.dll")))
         {
-            if (!Bootstrap.TryInitialize(Microsoft.WindowsAppSDK.Release.MajorMinor,
-                    Microsoft.WindowsAppSDK.Release.VersionTag,
-                    new PackageVersion(Microsoft.WindowsAppSDK.Runtime.Version.UInt64),
-                    Bootstrap.InitializeOptions.None, out int error))
-                return ReportMissingRuntime($"0x{error:X8}");
-        }
-        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
-        {
-            return ReportMissingRuntime(error.Message);
+            try
+            {
+                if (!Bootstrap.TryInitialize(Microsoft.WindowsAppSDK.Release.MajorMinor,
+                        Microsoft.WindowsAppSDK.Release.VersionTag,
+                        new PackageVersion(Microsoft.WindowsAppSDK.Runtime.Version.UInt64),
+                        Bootstrap.InitializeOptions.None, out int error))
+                    return ReportMissingRuntime($"0x{error:X8}");
+            }
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                return ReportMissingRuntime(error.Message);
+            }
         }
 #endif
 

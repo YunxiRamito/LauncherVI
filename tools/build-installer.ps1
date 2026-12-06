@@ -36,6 +36,23 @@ if ($LASTEXITCODE -ne 0) { throw "启动器构建失败（退出码 $LASTEXITCOD
 $builtVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $appDir 'LauncherVI.exe')).FileVersion
 if ($builtVersion -cne $Version) { throw "构建产物版本 $builtVersion 与发布版本 $Version 不一致。" }
 
+# 先验产物再往里打：0.2.1.2 就是没验这一层发出去的 —— setup 与 zip 里只有 82 MB 的
+# 框架依赖输出，没装 Windows App Runtime 的机器一启动就弹「无法加载 Windows App Runtime 1.8」。
+$requiredRuntime = 'hostfxr.dll', 'coreclr.dll', 'hostpolicy.dll',
+    'Microsoft.WindowsAppRuntime.dll', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.pri'
+$missingRuntime = @($requiredRuntime | Where-Object { -not (Test-Path (Join-Path $appDir $_)) })
+if ($missingRuntime.Count -gt 0) {
+    throw ("发布产物不是自包含的（缺 " + ($missingRuntime -join ', ') + "）：$appDir`n" +
+        "这就是「装完之后启动器还要运行时」的样子。检查 -p:LauncherSelfContained / WindowsAppSDKSelfContained " +
+        "有没有真的传到主工程，别把框架依赖的输出当自包含包打进去。")
+}
+$runtimeConfig = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $appDir 'LauncherVI.runtimeconfig.json') | ConvertFrom-Json
+if (-not $runtimeConfig.runtimeOptions.includedFrameworks) {
+    throw "LauncherVI.runtimeconfig.json 没有 includedFrameworks：这次发布是框架依赖的，不能当自包含包发。"
+}
+$appFiles = Get-ChildItem $appDir -Recurse -File
+Write-Host ("   产物：{0} 个文件 / {1:N1} MB（自包含 ✓）" -f $appFiles.Count, (($appFiles | Measure-Object Length -Sum).Sum / 1MB))
+
 Write-Host "== 2/5 构建运行时助手"
 & $dotnet publish (Join-Path $root 'bootstrap\Prereq\LauncherVI.Prereq.csproj') -c Release -o $prereqDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "运行库助手构建失败（退出码 $LASTEXITCODE）" }
@@ -56,6 +73,14 @@ New-Item -ItemType Directory -Force -Path $feedDir | Out-Null
 $zip = Join-Path $feedDir "LauncherVI-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+# 老用户靠这个 zip 更新：根上缺了 exe 或者缺了运行时，他们更新完照样弹「缺运行时」。
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try { $zipRootNames = @($archive.Entries.FullName | Where-Object { $_ -notmatch '/' }) }
+finally { $archive.Dispose() }
+foreach ($requiredEntry in 'LauncherVI.exe', 'hostfxr.dll', 'Microsoft.WindowsAppRuntime.dll') {
+    if ($zipRootNames -notcontains $requiredEntry) { throw "更新包根目录缺少 $requiredEntry：$zip" }
+}
 
 Write-Host "== 5/5 签名清单"
 $size = (Get-Item $zip).Length
@@ -85,7 +110,9 @@ $envelope = [ordered]@{
 Copy-Item (Join-Path $feedDir 'manifest.json') (Join-Path $feedDir 'manifest-mirror.json') -Force
 
 Write-Host ""
-Write-Host ("安装包  : " + (Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1).FullName)
+$setupExe = Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1
+if (-not $setupExe) { throw "安装包没生成：$setupDir 里没有 LauncherVI-Setup-$Version.exe" }
+Write-Host ("安装包  : " + $setupExe.FullName + "  ($([math]::Round($setupExe.Length/1MB,1)) MB)")
 Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB)")
 Write-Host ("清单    : " + (Join-Path $feedDir 'manifest.json'))
 Write-Host ""

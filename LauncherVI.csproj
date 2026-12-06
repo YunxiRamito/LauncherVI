@@ -25,14 +25,14 @@
     <AssemblyName>LauncherVI</AssemblyName>
     <RootNamespace>LauncherVI</RootNamespace>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <Version>0.2.1-alpha.2</Version>
+    <Version>0.2.1-alpha.3</Version>
     <!--
       版本号规则见 agent.md：标签 0.2.0-alpha.1 ⇔ 四段 0.2.0.1，第四段就是预发布序号本身。
       清单里的 version 必须与 FileVersion 一致 —— 更新助手装完要拿它校验新 exe。
     -->
-    <AssemblyVersion>0.2.1.2</AssemblyVersion>
-    <FileVersion>0.2.1.2</FileVersion>
-    <InformationalVersion>0.2.1-alpha.2</InformationalVersion>
+    <AssemblyVersion>0.2.1.3</AssemblyVersion>
+    <FileVersion>0.2.1.3</FileVersion>
+    <InformationalVersion>0.2.1-alpha.3</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup>
@@ -213,6 +213,21 @@
       <FilesToBundle Remove="@(FilesToBundle)"
                      Condition="'%(FilesToBundle.Filename)%(FilesToBundle.Extension)' == 'launcher-vi.ico'" />
     </ItemGroup>
+  </Target>
+
+  <!--
+    自包含发布必须真的自带运行时。漏了这一层，包看上去照样打出来了，可装到没装
+    Windows App Runtime 的机器上启动就是「无法加载 Windows App Runtime 1.8」——
+    0.2.1.2 那次就是这么发出去的（打包脚本指到了框架依赖的输出目录）。
+    发布结束时按文件挡一次，缺了就让构建失败，别再靠体积猜。
+  -->
+  <Target Name="VerifySelfContainedPublish" AfterTargets="Publish"
+          Condition="'$(LauncherSelfContained)' == 'true' and '$(MSBuildProjectName)' == 'LauncherVI'">
+    <ItemGroup>
+      <_SelfContainedRequired Include="hostfxr.dll;coreclr.dll;hostpolicy.dll;Microsoft.WindowsAppRuntime.dll;Microsoft.UI.Xaml.dll;Microsoft.WindowsAppRuntime.pri" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(PublishDir)%(_SelfContainedRequired.Identity)')"
+           Text="自包含发布缺少 %(_SelfContainedRequired.Identity)（$(PublishDir)）：这份产物装到没有 Windows App Runtime 的机器上会弹「无法加载 Windows App Runtime 1.8」。" />
   </Target>
 
   <Target Name="InstallNativeRuntimeBootstrap" AfterTargets="CopyLauncherInfoHostToPublish" Condition="'$(SelfContained)' == 'true' and '$(RuntimeIdentifier)' == 'win-x64' and '$(LauncherSkipNativeBootstrap)' != 'true'">
