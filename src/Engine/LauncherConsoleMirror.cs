@@ -17,6 +17,11 @@ namespace LauncherVI.Engine;
 /// 「直接给回显程序一个经典控制台窗口 + stdin 重定向」，再不行退回 cmd 的 findstr。
 /// </para>
 /// <para>
+/// 光看 <c>wt.exe</c> 在不在、能不能拉起来是不够的：Windows Terminal 自己起不来子进程时
+/// （例如系统升级后 ConPTY 失配）进程照样创建成功，只是永远不连管道、桌面上多一个报错窗口。
+/// 所以管道连不上就按「Terminal 不可用」处理：关掉那个窗口，退回自建控制台。
+/// </para>
+/// <para>
 /// 独立进程还有个好处：用户关掉那个窗口只会结束镜像进程，启动器本身不会被带走。
 /// </para>
 /// </summary>
@@ -24,13 +29,18 @@ internal sealed class LauncherConsoleMirror : IDisposable
 {
     private const int PendingLineLimit = 5000;
 
+    /// <summary>Terminal 从拉起窗口到回显程序连上管道的时间上限；超时按不可用处理。</summary>
+    private const int TerminalConnectSeconds = 5;
+
     private readonly object _gate = new();
     private readonly Queue<string> _pending = new();
+    private string _title = string.Empty;
     private Process? _process;
     private StreamWriter? _sink;
     private NamedPipeServerStream? _pipe;
     private bool _closed;
     private bool _disposing;
+    private int _terminalAbandoned;
 
     private LauncherConsoleMirror() { }
 
@@ -43,7 +53,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
     /// <summary>启动镜像控制台；拿不到就返回 null（调用方按「没有窗口」继续跑）。</summary>
     internal static LauncherConsoleMirror? Start(string title)
     {
-        var mirror = new LauncherConsoleMirror();
+        var mirror = new LauncherConsoleMirror { _title = title };
         if (mirror.TryStartInTerminal(title) || mirror.TryStartWithOwnConsole(title) || mirror.TryStartWithCmd(title))
             return mirror;
 
@@ -95,25 +105,75 @@ internal sealed class LauncherConsoleMirror : IDisposable
 
     private async Task AcceptPipeAsync(string pipeName)
     {
+        NamedPipeServerStream? pipe = _pipe;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            await _pipe!.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
-            var writer = new StreamWriter(_pipe, new UTF8Encoding(false)) { AutoFlush = false };
-            lock (_gate)
-            {
-                _sink = writer;
-                while (_pending.Count > 0)
-                {
-                    writer.WriteLine(_pending.Dequeue());
-                }
-                writer.Flush();
-            }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(TerminalConnectSeconds));
+            await pipe!.WaitForConnectionAsync(timeout.Token).ConfigureAwait(false);
+            AttachSink(new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = false });
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            LauncherLog.Write("theme", $"镜像控制台管道没连上：{error.Message}");
+            LauncherLog.Write("theme",
+                $"Windows Terminal {TerminalConnectSeconds} 秒内没连上镜像管道（{error.GetType().Name}），改用启动器自带的控制台");
+            FallbackFromTerminal();
         }
+    }
+
+    /// <summary>接上输出端，并把等管道期间攒下的行补写过去。</summary>
+    private void AttachSink(StreamWriter writer)
+    {
+        lock (_gate)
+        {
+            if (_closed || _sink is not null)
+            {
+                try { writer.Dispose(); } catch (Exception) { }
+                return;
+            }
+            _sink = writer;
+            while (_pending.Count > 0)
+                writer.WriteLine(_pending.Dequeue());
+            try { writer.Flush(); } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+        }
+    }
+
+    /// <summary>
+    /// Terminal 没把管道接上（进程在、子进程起不来）：关掉那个窗口，退回自建控制台。
+    /// 只在第一条管道超时时做一次，避免和正常收尾抢同一个 <see cref="_process"/>。
+    /// </summary>
+    private void FallbackFromTerminal()
+    {
+        if (Interlocked.Exchange(ref _terminalAbandoned, 1) != 0)
+            return;
+
+        Process? terminal;
+        lock (_gate)
+        {
+            if (_disposing || _closed || _sink is not null)
+                return;
+            terminal = _process;
+            _process = null;
+        }
+
+        try
+        {
+            if (terminal is { HasExited: false })
+                terminal.Kill(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                                          or NotSupportedException)
+        {
+        }
+        terminal?.Dispose();
+
+        NamedPipeServerStream? pipe = _pipe;
+        _pipe = null;
+        try { pipe?.Dispose(); } catch (Exception) { }
+        LauncherLog.Write("theme", "Windows Terminal 用不了，改用启动器自带的控制台窗口");
+
+        if (TryStartWithOwnConsole(_title))
+            return;
+        TryStartWithCmd(_title);
     }
 
     /// <summary>退路一：给回显程序一个经典控制台窗口，stdin 重定向。</summary>
@@ -160,7 +220,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
                 return false;
 
             _process = process;
-            _sink = process.StandardInput;
+            AttachSink(process.StandardInput);
             return true;
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException
