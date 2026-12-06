@@ -1229,6 +1229,39 @@ Check(LauncherPortLog.Describe("Darner: first-chance exception 0xc0000005 at dar
 Check(LauncherPortLog.Describe(string.Empty).Length == 0,
     "an empty port log yields an empty report");
 
+// 标题自带的转储：Breakpad 的 .dmp 落在端口的 data\<titleId>\temp 里，退出后要抄进
+// logs\crashes\，否则那份唯一能说明「标题自己死在哪」的文件会随临时目录一起消失。
+string dumpRoot = Path.Combine(Path.GetTempPath(), "vi-title-dumps-" + Guid.NewGuid().ToString("N"));
+string dumpTemp = Path.Combine(dumpRoot, "data", "7952987A", "temp");
+string dumpLogs = Path.Combine(dumpRoot, "logs");
+Directory.CreateDirectory(dumpTemp);
+File.WriteAllBytes(Path.Combine(dumpTemp, "01041624.dmp"), new byte[4096]);
+File.WriteAllText(Path.Combine(dumpTemp, "darner-20261206.crash.log"), "crashcontext");
+string staleDump = Path.Combine(dumpTemp, "stale.dmp");
+File.WriteAllBytes(staleDump, new byte[16]);
+File.SetLastWriteTimeUtc(staleDump, DateTime.UtcNow.AddHours(-2));
+
+var dumps = LauncherTitleDumps.Collect(DateTime.UtcNow.AddMinutes(-5), dumpRoot, dumpLogs);
+Check(dumps is { Count: 2 },
+    "title dumps collect the minidump and the crash context of this run");
+Check(dumps is { } kept && Directory.Exists(kept.Folder) && Directory.GetFiles(kept.Folder).Length == 2,
+    "title dumps land in logs\\crashes\\<time>");
+Check(dumps is { } prefix && Directory.GetFiles(prefix.Folder).All(p => Path.GetFileName(p).StartsWith("7952987A-", StringComparison.Ordinal)),
+    "title dumps keep the title id so two crashes do not overwrite each other");
+Check(dumps is { } skipped && Directory.GetFiles(skipped.Folder).All(p => !p.EndsWith("stale.dmp", StringComparison.Ordinal)),
+    "a dump older than the run is left behind");
+Check(dumps is { } report && report.Report.Contains("2 个文件", StringComparison.Ordinal),
+    "the exit dialog line counts the collected dumps");
+Check(LauncherTitleDumps.Collect(DateTime.UtcNow.AddMinutes(5), dumpRoot, dumpLogs) is null,
+    "a run that wrote no dump adds nothing to the exit dialog");
+try
+{
+    Directory.Delete(dumpRoot, recursive: true);
+}
+catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+{
+    // 临时目录删不掉不影响结论。
+}
 
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
