@@ -241,7 +241,8 @@ public sealed partial class MainWindow
                     if (await picker.PickSingleFolderAsync() is not { } folder)
                         return;
                     executables = await Task.Run(() => Directory.EnumerateFiles(folder.Path, "*.exe")
-                        .Where(IsCustomExecutable).OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray());
+                        .Where(item => IsCustomExecutable(item) && !LauncherExe.IsXboxTitle(item))
+                        .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray());
                     candidates.ItemsSource = executables.Select(item => Path.GetFileName(item)).ToArray();
                     candidates.SelectedIndex = -1;
                     path = file.Text = string.Empty;
@@ -255,6 +256,11 @@ public sealed partial class MainWindow
                     WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
                     if (await picker.PickSingleFileAsync() is not { } selected)
                         return;
+                    if (LauncherExe.IsXboxTitle(selected.Path))
+                    {
+                        ShowStatus("launchXboxTitleAsPort");
+                        return;
+                    }
                     if (!IsCustomExecutable(selected.Path))
                     {
                         ShowStatus("customRepositoryMissing");
@@ -382,38 +388,80 @@ public sealed partial class MainWindow
             await ConfigureCustomRepositoryAsync();
             return;
         }
+        if (LauncherExe.IsXboxTitle(path))
+        {
+            await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), _text.Get("launchXboxTitleAsPort"));
+            return;
+        }
 
+        _launchInFlight = true;
+        _launchFlowStartedAt = DateTime.UtcNow;
         try
         {
             var settings = LauncherRuntime.Settings;
+            bool isLarp = LauncherLarpLaunch.IsPackage(path);
+            if (isLarp)
+                await ResolveNestedGameDirectoryAsync();
+            string gameExe = LauncherRuntime.GameExePath();
             var passThrough = ui.CustomRepositoryPassLaunchParams
                 ? LauncherLaunch.BuildLocalPassThrough(settings.Params)
                 : null;
             var (effectiveArgs, effectiveEnv) = LauncherLocalRepository.BuildEffectiveLaunch(
-                path, ui.CustomRepositoryArguments, settings.GameDir, LauncherRuntime.GameExePath(),
+                path, ui.CustomRepositoryArguments, settings.GameDir, gameExe,
                 ui.CustomRepositoryEnvironment, passThrough);
-            var startInfo = LauncherLocalRepository.StartInfo(path, ui.CustomRepositoryArguments,
-                settings.GameDir, LauncherRuntime.GameExePath(), ui.CustomRepositoryEnvironment, passThrough);
             var localPlan = new LaunchPlan
             {
                 Exe = path,
-                Workdir = startInfo.WorkingDirectory,
+                Workdir = Path.GetDirectoryName(path)!,
                 Args = [.. effectiveArgs],
                 Env = effectiveEnv,
             };
+            var gpu = isLarp ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
+            localPlan = LauncherLarpLaunch.Prepare(localPlan, gpu, gameExe, LauncherPaths.DataDir);
+            if (isLarp && localPlan.Args.Count == 0)
+            {
+                await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), _text.Get("launchGameDirInvalidHint"));
+                return;
+            }
             if (passThrough is not null)
                 LauncherLaunch.SyncRuntimeMenuSettings(localPlan, settings.Params, LauncherPaths.DataDir);
-            var process = Process.Start(startInfo)
-                ?? throw new InvalidOperationException(_text.Get("launchFailedTitle"));
+            var output = isLarp ? new LauncherLarpLaunch.Output() : null;
+            Process? process;
+            if (output is null)
+            {
+                process = Process.Start(LauncherLocalRepository.StartInfo(path, ui.CustomRepositoryArguments,
+                    settings.GameDir, gameExe, ui.CustomRepositoryEnvironment, passThrough));
+            }
+            else
+            {
+                await PrepareLarpShaderHeapAsync(localPlan, gpu, _lifetime.Token);
+                process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
+                    line =>
+                    {
+                        output.Observe(line);
+                        LauncherLog.Write("larp", line);
+                    }, settings.Ui.LogMode);
+            }
+            if (process is null)
+                throw new InvalidOperationException(_text.Get("launchFailedTitle"));
             _gameProcess = _watchedGameProcess = process;
             _forceStoppedByUser = false;
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("customRepositoryRunning"));
-            _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId);
+            _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId, output, gpu);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), error.Message);
+        }
+        finally
+        {
+            _launchInFlight = false;
+            _launchFlowStartedAt = null;
+            UpdateForceStopButton();
         }
     }
 }

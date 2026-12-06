@@ -26,6 +26,7 @@ internal static class LauncherGameAssets
 
     /// <summary>子目录探测的目录数上限：只是给提示用，不值得为一个选错的目录扫全盘。</summary>
     private const int MaxProbeDirs = 256;
+    internal const string ScarlettExecutable = "game_scarlett_master.exe";
 
     private static readonly string[] ProbeNoise =
     [
@@ -84,6 +85,17 @@ internal static class LauncherGameAssets
     /// 只看目录名与文件是否存在，不读文件内容。
     /// </summary>
     internal static string FindNestedArchiveDir(string root, int maxDepth = 2)
+        => FindNestedArchiveDir(root, maxDepth, requireExecutable: false);
+
+    /// <summary>Resolve a complete nested copy only when there is one unambiguous executable.</summary>
+    internal static string FindNestedGameDirectory(string root)
+    {
+        if (File.Exists(Path.Combine(root, ScarlettExecutable)) && MissingArchives(root).Count == 0)
+            return string.Empty;
+        return FindNestedArchiveDir(root, 2, requireExecutable: true);
+    }
+
+    private static string FindNestedArchiveDir(string root, int maxDepth, bool requireExecutable)
     {
         if (root.Length == 0 || !Directory.Exists(root))
             return string.Empty;
@@ -91,13 +103,21 @@ internal static class LauncherGameAssets
         var queue = new Queue<(string Dir, int Depth)>();
         queue.Enqueue((root, 0));
         int visited = 0;
+        string candidate = string.Empty;
         while (queue.Count > 0 && visited < MaxProbeDirs)
         {
             var (dir, depth) = queue.Dequeue();
             visited += 1;
 
-            if (depth > 0 && MissingArchives(dir).Count == 0)
-                return dir;
+            if (depth > 0 && (!requireExecutable || File.Exists(Path.Combine(dir, ScarlettExecutable)))
+                && MissingArchives(dir).Count == 0)
+            {
+                if (!requireExecutable)
+                    return dir;
+                if (candidate.Length > 0)
+                    return string.Empty;
+                candidate = dir;
+            }
 
             if (depth >= maxDepth)
                 continue;
@@ -122,6 +142,8 @@ internal static class LauncherGameAssets
                     var info = new DirectoryInfo(child);
                     if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                         continue;
+                    if (requireExecutable && visited + queue.Count >= MaxProbeDirs)
+                        return string.Empty;
                     queue.Enqueue((child, depth + 1));
                 }
             }
@@ -129,6 +151,6 @@ internal static class LauncherGameAssets
             {
             }
         }
-        return string.Empty;
+        return queue.Count == 0 ? candidate : string.Empty;
     }
 }

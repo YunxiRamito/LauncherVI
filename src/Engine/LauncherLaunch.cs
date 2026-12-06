@@ -679,6 +679,9 @@ internal static class LauncherLaunch
     // ─────────────────────────────────────────────── exit diagnosis ──
     private static readonly Dictionary<uint, (string Title, string Hint)> ExitText = new()
     {
+        [0x887A0005] = ("DXGI_ERROR_DEVICE_REMOVED", "图形设备已失效。是否为显存不足需要结合本次运行日志判断。"),
+        [0x887A0006] = ("DXGI_ERROR_DEVICE_HUNG", "图形设备在执行命令时停止响应。"),
+        [0x887A0007] = ("DXGI_ERROR_DEVICE_RESET", "图形设备被重置。"),
         [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断"),
         [0xC0000005] = ("EXCEPTION_ACCESS_VIOLATION（0xC0000005）", "访问冲突，多为驱动或运行时读写非法地址"),
         [0xC00000FD] = ("STACK_OVERFLOW（0xC00000FD）", "栈溢出"),

@@ -1480,6 +1480,102 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
     // 临时目录删不掉不影响结论。
 }
 
+string recoveryRoot = Path.Combine(Path.GetTempPath(), $"launcher-recovery-{Guid.NewGuid():N}");
+Directory.CreateDirectory(recoveryRoot);
+try
+{
+    string gameDir = Path.Combine(recoveryRoot, "unpacked", "game");
+    Directory.CreateDirectory(gameDir);
+    string titleExe = Path.Combine(gameDir, LauncherGameAssets.ScarlettExecutable);
+    File.WriteAllText(titleExe, string.Empty);
+    MakeArchives(gameDir, LauncherGameAssets.Archives);
+    Check(LauncherGameAssets.FindNestedGameDirectory(recoveryRoot) == gameDir,
+        "a unique complete nested game is repaired without moving its files");
+    Check(LauncherGameAssets.FindNestedGameDirectory(gameDir).Length == 0,
+        "an already complete game directory is kept");
+    string otherGameDir = Path.Combine(recoveryRoot, "other");
+    Directory.CreateDirectory(otherGameDir);
+    MakeArchives(otherGameDir, LauncherGameAssets.Archives);
+    Check(LauncherGameAssets.FindNestedGameDirectory(recoveryRoot) == gameDir,
+        "an archive-only directory is not selected as the game executable's location");
+    File.WriteAllText(Path.Combine(otherGameDir, LauncherGameAssets.ScarlettExecutable), string.Empty);
+    Check(LauncherGameAssets.FindNestedGameDirectory(recoveryRoot).Length == 0,
+        "two complete game copies require an explicit choice");
+
+    string bin = Path.Combine(recoveryRoot, "Larp", "bin");
+    Directory.CreateDirectory(Path.Combine(bin, "shader-replace"));
+    Directory.CreateDirectory(Path.Combine(bin, "dlss"));
+    Directory.CreateDirectory(Path.Combine(bin, "fsr"));
+    File.WriteAllText(Path.Combine(bin, "dlss", "nvngx_dlss.dll"), string.Empty);
+    File.WriteAllText(Path.Combine(bin, "fsr", "amd_fidelityfx_loader_dx12.dll"), string.Empty);
+    File.WriteAllText(Path.Combine(bin, "fsr", "amd_fidelityfx_upscaler_dx12.dll"), string.Empty);
+    var larp = new LaunchPlan { Exe = Path.Combine(bin, "larp.exe"), Workdir = bin };
+    var recoveryNvidia = LauncherGpuInventory.Classify("NVIDIA GeForce RTX 3070 Laptop GPU") with { DedicatedMemoryMiB = 8192 };
+    var recoveryAmd = LauncherGpuInventory.Classify("AMD Radeon RX 6650 XT") with { DedicatedMemoryMiB = 8192 };
+    var integrated = LauncherGpuInventory.Classify("AMD Radeon Graphics") with { DedicatedMemoryMiB = 512 };
+    var intel = LauncherGpuInventory.Classify("Intel Arc A770") with { DedicatedMemoryMiB = 16384 };
+    Check(LauncherLarpLaunch.SelectGpu([integrated, recoveryNvidia]) == recoveryNvidia
+        && LauncherLarpLaunch.SelectGpu([recoveryAmd, recoveryNvidia]) is null,
+        "hybrid laptop is recognized without guessing between two discrete GPUs");
+    Check(LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia) == 1024
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 12288 }) == 2048
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryAmd) == 0 && LauncherLarpLaunch.ShaderHeapMiB(intel) == 0,
+        "NVIDIA shader heap policy is keyed to dedicated memory and vendor");
+
+    var prepared = LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot);
+    Check(prepared.Args.SequenceEqual(["run", titleExe, "--execute", "--console", "series-s", "--stream-budget", "2500"])
+        && prepared.Env.GetValueOrDefault("LARP_UPSCALER") == "dlss"
+        && prepared.Env.GetValueOrDefault("LARP_DLSS_PATH") == Path.Combine(bin, "dlss"),
+        "unconfigured RTX larp uses the bundled DLSS and the smaller console profile");
+    Check(LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.GetValueOrDefault("LARP_UPSCALER") == "fsr",
+        "the AMD path uses the bundled FSR runtime");
+    Check(!LauncherLarpLaunch.Prepare(larp, intel, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER"),
+        "the Intel path leaves the port's upscaler selection in charge");
+    string savedData = Path.Combine(recoveryRoot, "data");
+    string savedTitle = Path.Combine(savedData, "0123ABCD");
+    Directory.CreateDirectory(savedTitle);
+    File.WriteAllText(Path.Combine(savedTitle, "settings.ini"), "upscaler = off ; chosen in the in-game menu");
+    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, savedData).Env.ContainsKey("LARP_UPSCALER"),
+        "a saved in-game upscaler choice wins over the hardware default");
+    var explicitPlan = new LaunchPlan
+    {
+        Exe = larp.Exe, Workdir = bin, Args = ["run", titleExe, "--console=series-x", "--stream-budget=1500"],
+        Env = new() { ["LARP_UPSCALER"] = "off", ["LARP_UPSCALER_SCALE"] = "quality", ["LARP_FRAME_GENERATION"] = "mvfg" },
+    };
+    var explicitPrepared = LauncherLarpLaunch.Prepare(explicitPlan, recoveryNvidia, titleExe, recoveryRoot);
+    Check(explicitPrepared.Args.SequenceEqual(explicitPlan.Args)
+        && explicitPrepared.Env["LARP_UPSCALER"] == "off" && explicitPrepared.Env["LARP_UPSCALER_SCALE"] == "0.667",
+        "explicit launch flags are respected and named scale values are normalized");
+    File.Delete(Path.Combine(bin, "dlss", "nvngx_dlss.dll"));
+    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER"),
+        "absent components do not enable DLSS");
+
+    var output = new LauncherLarpLaunch.Output();
+    output.Observe("[advisor] default shader heap can cause Device Removed (0x887A0005)");
+    Check(output.Failures == LauncherLarpLaunch.Failure.None, "an advisory alone is not evidence of an actual crash");
+    output.Observe("larp: host GPU failure: host GPU device removed (0x887A0005)");
+    Check(output.Failures == LauncherLarpLaunch.Failure.DeviceLost,
+        "generic DXGI device removal is separated from an allocation failure");
+    var recovery = LauncherLarpLaunch.RecoveryPlan(explicitPrepared, recoveryNvidia, 1, output.Failures, false);
+    Check(recovery is not null && recovery.Args.Contains("--stream-budget=1500")
+        && recovery.Env["LARP_FRAME_GENERATION"] == "off" && recovery.Env["LARP_D3D12_DRED"] == "1"
+        && explicitPrepared.Env["LARP_FRAME_GENERATION"] == "mvfg", "recovery is transient and never increases a smaller budget");
+    Check(LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, unchecked((int)0x887A0005),
+        LauncherLarpLaunch.Failure.None, false)?.Args.Last() == "2000", "a DXGI exit code triggers one lower-budget restart");
+    Check(LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, 0, output.Failures, false) is null
+        && LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, 1, output.Failures, true) is null,
+        "a clean exit and a failed retry never restart again");
+    output.Observe("this port requires enhanced barriers; the GPU driver does not support them");
+    Check(LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, 1, output.Failures, false) is null,
+        "unsupported driver capabilities do not cause repeated launches");
+    Check(LauncherLarpLaunch.Classify("E_OUTOFMEMORY (0x8007000E)") == LauncherLarpLaunch.Failure.OutOfMemory,
+        "explicit out-of-memory evidence is detected");
+}
+finally
+{
+    Directory.Delete(recoveryRoot, recursive: true);
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

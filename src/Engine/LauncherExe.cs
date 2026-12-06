@@ -17,7 +17,7 @@ internal static class LauncherExe
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex BoostName = new(
-        "(victory|scarlett|gta|leonida|americas|launcher|port|runtime|xenia|emulator|play)",
+        "(victory|scarlett|gta|larp|leonida|americas|launcher|port|runtime|xenia|emulator|play)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex DemoteName = new(
@@ -37,7 +37,7 @@ internal static class LauncherExe
         if (!string.IsNullOrWhiteSpace(hintedExe))
         {
             string direct = Path.Combine(dir, hintedExe.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(direct))
+            if (!IsXboxTitle(direct) && File.Exists(direct))
                 return direct;
         }
 
@@ -68,7 +68,7 @@ internal static class LauncherExe
         foreach (string file in files)
         {
             string name = Path.GetFileName(file);
-            if (SkipName.IsMatch(name))
+            if (IsXboxTitle(name) || SkipName.IsMatch(name))
                 continue;
             long size = 0;
             try { size = new FileInfo(file).Length; }
@@ -92,6 +92,9 @@ internal static class LauncherExe
             Walk(child, depth + 1, into);
         }
     }
+
+    internal static bool IsXboxTitle(string path) => string.Equals(Path.GetFileName(path),
+        LauncherGameAssets.ScarlettExecutable, StringComparison.OrdinalIgnoreCase);
 
     internal static string RelativeExe(string portDir, string exe)
     {
