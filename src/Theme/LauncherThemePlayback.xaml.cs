@@ -57,13 +57,6 @@ public sealed partial class LauncherThemePlayback : UserControl
     private readonly Dictionary<string, BitmapImage> _frameBitmaps = new(StringComparer.OrdinalIgnoreCase);
     private Grid? _windowRoot;
     private PlaybackRun? _run;
-    /// <summary>
-    /// 场景层淡变的代际号。每停一轮、每起一轮都加一；迟到的 Completed 和迟到的超时收尾
-    /// 都拿它对一次，只有「自己还是当前那一轮」才允许改 Opacity。
-    /// </summary>
-    private int _surfaceGeneration;
-    /// <summary>静止态的底色（全透明）。静止态这层绝不上色，见 <see cref="ApplySurfaceOpacity"/>。</summary>
-    private readonly SolidColorBrush _transparentSurfaceBackground = new(Color.FromArgb(0, 0, 0, 0));
     private Storyboard? _surfaceStoryboard;
     private TaskCompletionSource? _surfaceCompletion;
     private Func<string, string> _text = static key => key;
@@ -1340,21 +1333,6 @@ public sealed partial class LauncherThemePlayback : UserControl
         return bitmap;
     }
 
-    /// <summary>这层淡入淡出用多久（毫秒）。超时收尾的上限也从它算，两处必须同一个数。</summary>
-    private static int SurfaceFadeMilliseconds(bool opening) => opening ? 300 : 240;
-
-    /// <summary>给动画时钟留的额外余量：超过这个上限还没收到 Completed，就认定它不会来了。</summary>
-    private const int SurfaceFadeGraceMilliseconds = 800;
-
-    /// <summary>
-    /// 场景层「静止」时唯一合法的值：真在呈现（已 present 且没在收尾）时是 1，其余一律 0。
-    /// <para>
-    /// 0 和 1 之外的值只可能来自「动画停在被摘掉的那一刻」，而这一层是整窗实色，
-    /// 停在中间就是用户看到的「整窗盖了一层半透明黑」。
-    /// </para>
-    /// </summary>
-    private double RestingSurfaceOpacity => _run is { IsPresented: true, IsClosing: false } ? 1 : 0;
-
     private Task AnimateSurfaceAsync(bool opening, bool reduceMotion)
     {
         // 这一层是整窗的 Grid，Background 是实色：**哪怕 Opacity=0 也照样吃指针**。
@@ -1362,25 +1340,21 @@ public sealed partial class LauncherThemePlayback : UserControl
         // 那几层就收不到滚轮和点击（表现为"列表滚不动、点了没反应"）。
         // 只在真正播放（opening）时接指针，收起时立刻放行。
         PlaybackRoot.IsHitTestVisible = opening;
-        // 先从当前值起淡：Stop() 会把属性打回基值，事后再读就读不到「此刻正半透明」了。
         double from = PlaybackRoot.Opacity;
-        // 摘掉上一轮，但这一轮紧接着要从 from 起新动画，所以**不落值**：
-        // 落值会让属性先跳一次基值，同一拍里就可能被画出去（基值恰好是 1 时，那一下就是发灰）。
-        DetachSurfaceAnimation();
+        StopSurfaceAnimation();
         double target = opening ? 1 : 0;
         if (reduceMotion || Math.Abs(from - target) < 0.001)
         {
-            ApplySurfaceOpacity(target);
+            PlaybackRoot.Opacity = target;
             return Task.CompletedTask;
         }
 
-        int generation = ++_surfaceGeneration;
         var storyboard = new Storyboard();
         var fade = new DoubleAnimation
         {
             From = from,
             To = target,
-            Duration = TimeSpan.FromMilliseconds(SurfaceFadeMilliseconds(opening)),
+            Duration = TimeSpan.FromMilliseconds(opening ? 300 : 240),
             EasingFunction = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn },
         };
         Storyboard.SetTarget(fade, PlaybackRoot);
@@ -1390,16 +1364,13 @@ public sealed partial class LauncherThemePlayback : UserControl
         _surfaceCompletion = completion;
         storyboard.Completed += (_, _) =>
         {
-            // 代际号 + 对象身份双校验：并行/迟到的回调不许改这一轮的 Opacity。
-            if (generation != _surfaceGeneration || !ReferenceEquals(_surfaceStoryboard, storyboard))
+            if (!ReferenceEquals(_surfaceStoryboard, storyboard))
                 return;
             _surfaceStoryboard = null;
             _surfaceCompletion = null;
-            _surfaceGeneration++;
             storyboard.Stop();
-            // Stop 只摘掉动画值，属性会退回基值 —— 而基值可能是上一轮完成回调写进去的 1。
-            // 所以停下之后必须自己按本轮目标显式落一次值。
-            ApplySurfaceOpacity(target);
+            // Stop removes the animated value; retain the final opacity in layout.
+            PlaybackRoot.Opacity = target;
             completion.TrySetResult();
         };
         _surfaceStoryboard = storyboard;
@@ -1410,29 +1381,18 @@ public sealed partial class LauncherThemePlayback : UserControl
         catch (Exception error) when (IsPlaybackError(error))
         {
             StopSurfaceAnimation();
+            PlaybackRoot.Opacity = target;
             Debug.WriteLine($"Theme surface transition skipped: {error.Message}");
-            return completion.Task;
         }
-        // 动画时钟在窗口被遮挡/最小化时会被整轮停掉，Completed 于是永远不来：
-        // 收尾路径就卡在 await 这一句上，场景层停在半透明，要等下一次有帧提交才补完
-        // （用户看到的就是「发灰、还能点、过一会儿自己好」）。
-        // 给它一个上限，静止态就不再依赖动画时钟。
-        _ = SettleSurfaceAnimationLaterAsync(storyboard, generation,
-            SurfaceFadeMilliseconds(opening) + SurfaceFadeGraceMilliseconds);
         return completion.Task;
     }
 
-    /// <summary>
-    /// 把当前这轮淡变摘掉：停表、清引用、代际号加一、放行等它的 await。
-    /// **不落值** —— 调用方要么紧接着自己开新动画（先落值会闪），要么接 <see cref="StopSurfaceAnimation"/>。
-    /// </summary>
-    private void DetachSurfaceAnimation()
+    private void StopSurfaceAnimation()
     {
         var storyboard = _surfaceStoryboard;
         var completion = _surfaceCompletion;
         _surfaceStoryboard = null;
         _surfaceCompletion = null;
-        _surfaceGeneration++;
         try
         {
             storyboard?.Stop();
@@ -1441,56 +1401,6 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             completion?.TrySetResult();
         }
-    }
-
-    /// <summary>
-    /// 停掉淡变，并按**真实呈现状态**落值（呈现中 → 1，否则 0）。
-    /// <para>
-    /// 只 Stop 是不够的：Storyboard.Stop() 不等于「回到静止」，它只是把动画值摘掉、
-    /// 让属性退回基值，而基值可能是上一轮完成回调写进去的 1。所以停完必须显式落一次。
-    /// </para>
-    /// </summary>
-    private void StopSurfaceAnimation()
-    {
-        DetachSurfaceAnimation();
-        ApplySurfaceOpacity(RestingSurfaceOpacity);
-    }
-
-    /// <summary>
-    /// 落一个稳定值，并让底色和它对上：
-    /// <list type="bullet">
-    /// <item>0 —— 底色换成透明。这不只是省一次合成：静止态这层绝不能给整窗上色，
-    /// 所以「别处又漏了一次非 0 的 Opacity」也不会再表现成整窗发灰。</item>
-    /// <item>非 0 —— 保留当前实色（黑 / 主题底色 / loading 兜底色，由 BeginPlayback、SetPalette、ShowStatusPanel 给）。</item>
-    /// </list>
-    /// </summary>
-    private void ApplySurfaceOpacity(double opacity)
-    {
-        PlaybackRoot.Opacity = opacity;
-        bool resting = opacity <= 0.001;
-        if (resting)
-            PlaybackRoot.Background = _transparentSurfaceBackground;
-        bool presented = _run is { IsPresented: true };
-        ThemeLog($"场景层 opacity 落定：opacity={opacity:0.00} background={(resting ? "透明" : "实色")} " +
-            $"presented={presented} closing={_run?.IsClosing ?? false} self={Visibility}");
-    }
-
-    /// <summary>
-    /// 淡变的兜底收尾：到点还没收到 Completed 就自己停表落值。
-    /// 只在「这一轮还是当前那一轮」时动手，被后来的调用收掉就直接返回。
-    /// </summary>
-    private async Task SettleSurfaceAnimationLaterAsync(Storyboard storyboard, int generation, int graceMilliseconds)
-    {
-        await Task.Delay(graceMilliseconds);
-        if (_disposed || generation != _surfaceGeneration)
-            return;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_disposed || generation != _surfaceGeneration || !ReferenceEquals(_surfaceStoryboard, storyboard))
-                return;
-            ThemeLog($"场景层淡变没有自行完成（{graceMilliseconds}ms 上限），强制收尾");
-            StopSurfaceAnimation();
-        });
     }
 
     private void ShowStatusPanel(string titleKey)

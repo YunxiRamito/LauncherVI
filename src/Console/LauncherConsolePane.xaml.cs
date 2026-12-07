@@ -256,16 +256,19 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void ApplySurfaceEffects()
     {
-        // 唯一进 alpha 动画的是这层压在合成表面上的遮罩，所以它必须始终是实色 tint；
-        // 日志面板自己的 AcrylicBrush 只在「完整/极速」之间换引用，永远不参与 opacity 动画。
+        // 整窗遮罩在完整档用毛玻璃：它压在云母上，做成实色 tint 就把桌面糊成一片白，
+        // 用户看到的是「打开面板后背景没有模糊了」。极速档 / 高对比度才退成实色。
         _backdropSpeedTint ??= new SolidColorBrush();
         var backdropTint = _highContrast
             ? LauncherPalette.OpaqueSpeedTint(BackdropAcrylic)
             : LauncherPalette.SpeedTint(BackdropAcrylic);
         if (_backdropSpeedTint.Color != backdropTint)
             _backdropSpeedTint.Color = backdropTint;
-        if (!ReferenceEquals(Backdrop.Background, _backdropSpeedTint))
-            Backdrop.Background = _backdropSpeedTint;
+        Brush backdropWanted = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
+            ? BackdropAcrylic
+            : _backdropSpeedTint;
+        if (!ReferenceEquals(Backdrop.Background, backdropWanted))
+            Backdrop.Background = backdropWanted;
 
         if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
         {

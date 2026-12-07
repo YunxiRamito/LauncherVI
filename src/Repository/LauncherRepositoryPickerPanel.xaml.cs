@@ -195,15 +195,18 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ApplySurfaceEffects()
     {
-        // Fade a solid scrim while keeping the sheet's Acrylic surface out of opacity animation.
+        // 整窗遮罩在完整档用毛玻璃：实色 tint 会把桌面糊成一片白（「打开面板后背景没模糊了」）。
         _scrimSpeedTint ??= new SolidColorBrush();
         var scrimColor = _highContrast
             ? LauncherPalette.WithAlpha(BackdropAcrylic.TintColor, 204)
             : LauncherPalette.SpeedTint(BackdropAcrylic);
         if (_scrimSpeedTint.Color != scrimColor)
             _scrimSpeedTint.Color = scrimColor;
-        if (!ReferenceEquals(Scrim.Background, _scrimSpeedTint))
-            Scrim.Background = _scrimSpeedTint;
+        Brush scrimWanted = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
+            ? BackdropAcrylic
+            : _scrimSpeedTint;
+        if (!ReferenceEquals(Scrim.Background, scrimWanted))
+            Scrim.Background = scrimWanted;
 
         if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
         {

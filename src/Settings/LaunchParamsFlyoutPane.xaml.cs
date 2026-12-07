@@ -193,8 +193,12 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             : LauncherPalette.SpeedTint(BackdropAcrylic);
         if (_backdropSpeedTint.Color != backdropTint)
             _backdropSpeedTint.Color = backdropTint;
-        if (!ReferenceEquals(Backdrop.Background, _backdropSpeedTint))
-            Backdrop.Background = _backdropSpeedTint;
+        // 整窗遮罩在完整档用毛玻璃：实色 tint 会把桌面糊成一片白（「打开面板后背景没模糊了」）。
+        Brush backdropWanted = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
+            ? BackdropAcrylic
+            : _backdropSpeedTint;
+        if (!ReferenceEquals(Backdrop.Background, backdropWanted))
+            Backdrop.Background = backdropWanted;
 
         if (_highContrast)
             return;

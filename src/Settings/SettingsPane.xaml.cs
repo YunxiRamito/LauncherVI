@@ -219,8 +219,9 @@ public sealed partial class SettingsPane : UserControl
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
     {
         bool full = effects == AppearanceMotionEffects.Full || highContrast;
-        // The animated full-window scrim uses a tinted solid brush. Keep Acrylic on the panes.
-        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: highContrast);
+        // 整窗遮罩也要毛玻璃：它压在云母/亚克力上面，做成实色 tint 就会把桌面糊成一片白，
+        // 用户看到的就是「打开面板后背景没有模糊了」。只有极速档 / 高对比度才退成实色。
+        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full, opaque: highContrast);
         ApplyPaneTint(DetailPane, DetailPaneAcrylic, _detailSpeedTint, full, opaque: true);
         ApplyPaneTint(NavigationSurface, PaneAcrylic, _navigationSpeedTint, full, opaque: true);
     }
