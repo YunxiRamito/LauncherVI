@@ -40,20 +40,77 @@ internal static class LauncherPrecompile
         repo.Length > 0 && settings.Installed.TryGetValue(repo, out InstalledPort? port) ? port.Version : string.Empty;
 
     /// <summary>
-    /// 我们自己的缓存根：<c>&lt;数据目录&gt;\ports\&lt;端口&gt;\&lt;版本&gt;\home\cache</c>。
+    /// 我们自己的缓存根：<c>&lt;数据目录&gt;\ports\&lt;端口&gt;\home\cache</c>。
     /// <para>
     /// 刻意不去用端口的全局默认目录（<c>%LOCALAPPDATA%\darner\cache</c>）：那份是"这台机器上所有
     /// 启动器共用的一份缓存"，别的启动器在里面留没留索引、什么时候清掉，都不该左右我们的预热结果，
     /// 我们往里写东西也不该污染它。索引、翻译产物、端口的台账全部收在这一个目录里，
     /// 索引与产物天然同处，换谁都拆不开。
     /// </para>
-    /// <para>按版本分目录：端口换了版本，翻译器也可能换了，宁可重译一遍也不要把两代的索引混在一起。</para>
+    /// <para>
+    /// <b>按端口分、不按版本分</b>（P1-3）。以前这里是 <c>…\&lt;版本&gt;\home\cache</c>，
+    /// 于是每装一个新版本就换一个空目录：larp 那套着色器翻译要 20–30 分钟，换一版全废，
+    /// 而端口自己的缓存其实是按内容寻址的（文件名就是着色器字节的哈希），该不该失效该由端口
+    /// 按自己的翻译器版本判断，不该由目录名判断。真要换版本就清空，那是设置里
+    /// <c>ClearOnVersionChange</c> 的事，用户显式打开才会删。
+    /// </para>
+    /// <para>旧布局的目录不会被搬走、也不会被删：只在日志里说明"从 A 变成 B"，去留交给用户。</para>
+    /// <para>
+    /// 关于「缓存方式」（<c>perPort</c> / <c>shared</c>）：启动器自己的私有根本来就是按端口分的
+    /// （路径里有端口 slug），两种方式在这里落到同一个目录，多出来的那一层只在用户**自己指定**
+    /// 着色器位置时才有意义（见 <see cref="ResolveCacheDir(LauncherSettings, string)"/>）。
+    /// 这也是 P1-3 的取舍：换个版本就换目录，等于把 20–30 分钟的翻译成果扔掉。
+    /// </para>
     /// </summary>
-    internal static string PrivateCacheDir(LauncherSettings settings, string repo, string version)
+    internal static string PrivateCacheDir(string repo) => Path.Combine(PortDataRoot(repo), "home", "cache");
+
+    /// <summary>端口的私有数据根：<c>&lt;数据目录&gt;\ports\&lt;端口&gt;</c>（同一端口的各版本共用）。</summary>
+    private static string PortDataRoot(string repo) =>
+        Path.Combine(LauncherPaths.DataDir, "ports",
+            LauncherPaths.Slugify((repo.Length > 0 ? repo : "port").Replace('/', '-').Replace('\\', '-')));
+
+    /// <summary>旧布局里"当前安装版本"的缓存根（<c>…\&lt;版本&gt;\home\cache</c>）；没装过就是空串。</summary>
+    internal static string VersionScopedCacheDir(LauncherSettings settings, string repo)
     {
-        string slug = LauncherPaths.Slugify((repo.Length > 0 ? repo : "port").Replace('/', '-').Replace('\\', '-'));
-        string versionSegment = LauncherPaths.RepoSegment(version.Length > 0 ? version : "unknown");
-        return Path.Combine(LauncherPaths.DataDir, "ports", slug, versionSegment, "home", "cache");
+        string version = InstalledVersionOf(settings, repo);
+        if (version.Length == 0)
+            return string.Empty;
+        return Path.Combine(PortDataRoot(repo), LauncherPaths.RepoSegment(version), "home", "cache");
+    }
+
+    /// <summary>
+    /// 旧布局：按版本分的缓存根（<c>&lt;数据目录&gt;\ports\&lt;端口&gt;\&lt;版本&gt;\home\cache</c>）。
+    /// 只用来解释"缓存目录从哪变到了哪"，<b>绝不删</b> —— 用户可能还要手动把里面的产物搬过来。
+    /// </summary>
+    internal static IEnumerable<string> VersionScopedCacheDirs(LauncherSettings settings, string repo)
+    {
+        string root = PortDataRoot(repo);
+        List<string> children;
+        try
+        {
+            if (!Directory.Exists(root))
+                yield break;
+            children = Directory.EnumerateDirectories(root).ToList();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            yield break;
+        }
+
+        // 当前安装版本那一个优先：升级之后它才是"上一版的缓存"。
+        string installed = SafeFullPath(VersionScopedCacheDir(settings, repo));
+        if (installed.Length > 0 && Directory.Exists(installed))
+            yield return installed;
+
+        foreach (string child in children.OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            string candidate = Path.Combine(child, "home", "cache");
+            if (!Directory.Exists(candidate))
+                continue;
+            if (installed.Length > 0 && string.Equals(Path.GetFullPath(candidate), installed, StringComparison.OrdinalIgnoreCase))
+                continue;
+            yield return candidate;
+        }
     }
 
     /// <summary>缓存根（不含 per-port 细分）：显式指定就用用户的目录，否则用我们自己的私有根。</summary>
@@ -63,7 +120,7 @@ internal static class LauncherPrecompile
     internal static string ResolveCacheDir(LauncherSettings settings, string repo)
     {
         if (!HasUserCacheDir(settings))
-            return PrivateCacheDir(settings, repo, InstalledVersionOf(settings, repo));
+            return PrivateCacheDir(repo);
 
         // 显式指定时仍是用户的目录，per-port 细分照旧：那是用户自己的选择，
         // 我们只把这一份目录当端口的缓存根，不改它的含义。
@@ -74,7 +131,7 @@ internal static class LauncherPrecompile
     internal static string PortCacheDir(LauncherSettings settings, string repo)
     {
         if (!HasUserCacheDir(settings))
-            return PrivateCacheDir(settings, repo, InstalledVersionOf(settings, repo));
+            return PrivateCacheDir(repo);
         string baseDir = ResolveCacheDir(settings, repo);
         if (settings.Precompile.CacheMode != "perPort")
             return baseDir;
@@ -220,27 +277,46 @@ internal static class LauncherPrecompile
 
     /// <summary>
     /// 本次缓存选择的说明文字（LauncherJob.Log 按换行拆成多条）。
-    /// 重点是把"旧目录有产物、没索引"这件事说清楚：那种目录补不出索引，只能在我们自己的根里重译一遍，
-    /// 而且旧目录原样留着不动 —— 用户磁盘上那几万个文件不是我们该删的东西。
+    /// <para>
+    /// 两件事要说清楚：<br/>
+    /// 1. 旧目录有产物、没索引 —— 那种目录补不出索引，只能在我们自己的根里重译一遍；<br/>
+    /// 2. 缓存目录刚从"按版本分"改成"按端口共用"（P1-3）—— 给出"从 A 变为 B"的原样路径，
+    ///    并明确旧目录没删。用户可能想自己把里面几万个已翻译的着色器搬过来。
+    /// </para>
     /// </summary>
     internal static string DescribeCacheChoice(LauncherSettings settings, string cacheDir, string repo)
     {
         var lines = new List<string>();
         long bytes = PipelineIndexBytes(cacheDir);
-        if (bytes >= 0)
-            return $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}，直接续用）";
+        lines.Add(bytes >= 0
+            ? $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}，直接续用）"
+            : $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}）");
 
-        lines.Add($"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}）");
         string normalized = SafeFullPath(cacheDir);
-        foreach (string legacy in LegacyCacheDirs(settings, repo))
+        if (bytes < 0)
         {
-            string candidate = SafeFullPath(legacy);
+            foreach (string legacy in LegacyCacheDirs(settings, repo))
+            {
+                string candidate = SafeFullPath(legacy);
+                if (candidate.Length == 0 || string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!HasTranslations(candidate))
+                    continue;
+                lines.Add($"旧缓存 {candidate} 里有翻译产物但没有 {PipelineIndexFile}：索引补不回来，"
+                          + $"已改在 {cacheDir} 重新建立缓存，本次会把着色器重新翻译一遍；旧目录保留，不删");
+            }
+        }
+
+        // 按版本分目录的老布局：现在同一端口所有版本共用一份，这里把"从哪变到哪"写死进日志。
+        // 只报一条（当前安装版本优先），旧目录一律不删。
+        foreach (string versioned in VersionScopedCacheDirs(settings, repo))
+        {
+            string candidate = SafeFullPath(versioned);
             if (candidate.Length == 0 || string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!HasTranslations(candidate))
-                continue;
-            lines.Add($"旧缓存 {candidate} 里有翻译产物但没有 {PipelineIndexFile}：索引补不回来，"
-                      + $"已改在 {cacheDir} 重新建立缓存，本次会把着色器重新翻译一遍；旧目录保留，不删");
+            lines.Add($"缓存目录从 {candidate} 变为 {cacheDir}：同一端口的所有版本现在共用这一份，"
+                      + "换版本不再重译着色器；旧目录原样保留（没有删除），需要的话可以手动把里面的产物搬过来");
+            break;
         }
         return string.Join("\n", lines);
     }
@@ -395,6 +471,25 @@ internal static class LauncherPrecompile
 
     internal static (int Current, int Total)? ParseCounts(string text) => LauncherPrecompileParsing.ParseCounts(text);
 
+    /// <summary>
+    /// 「进程根本没起来」的那两个退出码，翻成一句能照做的中文。
+    /// <para>
+    /// <c>0xC0000135</c> = STATUS_DLL_NOT_FOUND（缺依赖 DLL；现场是 Darner 的预编译 exe 缺
+    /// <c>libstdc++-6.dll</c>），<c>0xC000007B</c> = STATUS_INVALID_IMAGE_FORMAT（无效映像，
+    /// 多半 32/64 位搞错或缺 DLL）。这两种退出码说明进程连 main 都没进，跟端口自己的逻辑无关；
+    /// 日志里只留一个 <c>-1073741515</c> 的话，用户只会以为端口坏了。
+    /// </para>
+    /// 不适用时返回空串，调用方沿用原来的「预编译进程退出（代码 N）」。
+    /// 启动那条路（游戏进程退出）的表在 <see cref="LauncherLaunch.DescribeExitCode"/>，措辞各按各的主语。
+    /// </summary>
+    internal static string DescribeRuntimeDependencyHint(int exitCode) => unchecked((uint)exitCode) switch
+    {
+        0xC0000135 => "预编译进程缺 DLL 无法启动，通常是缺 VC++ / MinGW 运行库；请补装该版本的可选文件",
+        0xC000007B => "预编译进程启动失败（0xC000007B 无效映像）：位数不匹配或缺 DLL，"
+                      + "通常是缺 VC++ / MinGW 运行库；请确认位数一致并补装该版本的可选文件",
+        _ => string.Empty,
+    };
+
     /// <summary>Run the precompile step for one deployed port.</summary>
     internal static async Task<(bool Ok, string Error, string CacheDir, int ExitCode)> RunAsync(LauncherJob job,
         LauncherAdapter adapter,
@@ -448,12 +543,13 @@ internal static class LauncherPrecompile
         job.Attach(process);
         if (mirror is not null)
         {
-            // 日志模式下这个窗口就是控制面：用户把它关掉，就等于要结束这次编译。
-            mirror.WindowClosed += () =>
-            {
-                job.Log("日志模式的命令行窗口被关闭，结束预编译进程");
-                LauncherJob.KillTree(process);
-            };
+            // 控制台只是观察窗口，不是这次编译的生命线（P1-4）：窗口被关、宿主退出、管道断开
+            // 都只停镜像，编译继续跑完。以前这里接的是 KillTree —— 用户顺手关掉日志窗口，
+            // 20–30 分钟的着色器翻译就白做了，症状和「控制台宿一起不来就杀游戏」一模一样。
+            // 真要中止只有两条路：启动器里点「取消/强行停止」（job 取消 → Attach 的进程树被带走），
+            // 或关闭启动器主窗口。
+            mirror.ConsoleClosed += () =>
+                job.Log("控制台已关闭，编译继续，日志继续写入文件");
         }
 
         double lastPercent = 0;
@@ -552,6 +648,14 @@ internal static class LauncherPrecompile
         if (process.ExitCode != 0)
         {
             string detail = errorLines.Count > 0 ? $"：{errorLines[^1]}" : string.Empty;
+            // 0xC0000135 / 0xC000007B 不是端口自己的问题：进程连 main 都没进（缺 DLL / 位数不对）。
+            // 裸的 -1073741515 只会让人以为端口坏了，这里换成一句能照做的话。
+            string hint = DescribeRuntimeDependencyHint(process.ExitCode);
+            if (hint.Length > 0)
+            {
+                job.Log(hint, "error");
+                return (false, $"{hint}（退出码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
+            }
             return (false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
         }
 

@@ -535,11 +535,26 @@ internal static class LauncherLaunch
         return string.Empty;
     }
 
-    internal static LaunchPlan BuildLaunch(LauncherAdapter adapter, LauncherSettings settings, InstalledPort installed,
+    internal static LaunchPlan? BuildLaunch(LauncherAdapter adapter, LauncherSettings settings, InstalledPort installed,
         string gameExe, string cacheDir)
     {
         var launch = adapter.Launch ?? throw new InvalidOperationException("该仓库没有启动配置");
         var context = BuildContext(adapter, settings, installed, gameExe, cacheDir);
+
+        // 适配清单那条路同样会踩 P0-3：模板里写了 {gameExe}、游戏程序却没登记时，命令行上会少一整项
+        // （victory 就变成光秃秃的 `play`），端口只能以 exit 2 收场。和契约那条路一样，不发启动。
+        // 契约那条路已经把同一句话交给调用方显示；这里没有 out 参数可回，所以直接落日志。
+        string missing = DescribeMissingGamePath(launch, context);
+        if (missing.Length > 0)
+        {
+            // 设置页的预览每次刷新都会走到这里，同一句话只记一次，别把日志刷满。
+            if (!string.Equals(Volatile.Read(ref _missingGamePathNote), missing, StringComparison.Ordinal))
+            {
+                Volatile.Write(ref _missingGamePathNote, missing);
+                LauncherLog.Write("launch", "没有启动：" + missing);
+            }
+            return null;
+        }
 
         var args = new List<string>();
         args.AddRange(ExpandTemplate(launch.ArgsTemplate, context));
@@ -611,6 +626,29 @@ internal static class LauncherLaunch
             Notes = notes,
             Workdir = exe.Length > 0 ? Path.GetDirectoryName(exe) ?? installed.PortDir : installed.PortDir,
         };
+    }
+
+    /// <summary>上一次因为"游戏路径占位符展开为空"落过的那句日志（同一条只写一次，预览刷新不会刷屏）。</summary>
+    private static string? _missingGamePathNote;
+
+    /// <summary>
+    /// 适配清单的参数模板里写了游戏路径占位符、展开后却是空串吗？是的话返回一句人话。
+    /// 只认 <c>{gameExe}</c> / <c>{gameDir}</c>：别的占位符在适配清单里都有兜底取值，不会变空。
+    /// </summary>
+    private static string DescribeMissingGamePath(AdapterLaunch launch,
+        IReadOnlyDictionary<string, string> context)
+    {
+        foreach (string name in new[] { "gameExe", "gameDir" })
+        {
+            bool expanded = context.TryGetValue(name, out string? value) && value.Length > 0;
+            if (expanded)
+                continue;
+            if (!TemplateMentions(launch.ArgsTemplate, name) && !TemplateMentions(launch.AlwaysArgs, name))
+                continue;
+            return LauncherVersionContract.GamePathVariableMessage(name)
+                   + $"（占位符 {{{name}}}，出现在适配清单的启动参数里）";
+        }
+        return string.Empty;
     }
 
     /// <summary>
@@ -687,7 +725,8 @@ internal static class LauncherLaunch
         [0xC00000FD] = ("STACK_OVERFLOW（0xC00000FD）", "栈溢出"),
         [0xC0000409] = ("FAST_FAIL（0xC0000409）", "安全 Cookie 被改写或快速失败"),
         [0xC0000094] = ("EXCEPTION_INT_DIVIDE_BY_ZERO（0xC0000094）", "整数除零"),
-        [0xC0000135] = ("STATUS_DLL_NOT_FOUND（0xC0000135）", "缺少依赖 DLL：游戏镜像引用的某个 DLL 端口没有提供 shim（常见于尚不支持的商业游戏）"),
+        [0xC0000135] = ("STATUS_DLL_NOT_FOUND（0xC0000135）", "缺少依赖 DLL：游戏镜像引用的某个 DLL 端口没有提供 shim（常见于尚不支持的商业游戏）；若是端口或预编译程序自己缺运行库（VC++ / MinGW，例如 libstdc++-6.dll），补装该版本的可选文件即可"),
+        [0xC000007B] = ("STATUS_INVALID_IMAGE_FORMAT（0xC000007B）", "无效映像：多半是 32/64 位不匹配或缺 DLL（常见于缺 VC++ / MinGW 运行库）；请确认端口与它依赖的 DLL 位数一致，或补装该版本的可选文件"),
         [0xC0000139] = ("STATUS_ENTRYPOINT_NOT_FOUND（0xC0000139）", "DLL 入口点不匹配"),
         [0xC0000142] = ("STATUS_DLL_INIT_FAILED（0xC0000142）", "DLL 初始化失败"),
     };

@@ -102,6 +102,126 @@ internal static class LauncherVersionContract
         return result;
     }
 
+    // ─────────────────────────────────────────── 空占位符拦截（P0-3）──
+
+    private static readonly Regex PlaceholderToken = new(@"\{([A-Za-z0-9_:\-\.]+)\}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// 命令行里必须展开成实值、展开成空串就会生成坏命令的占位符 → 这一次的取值。
+    /// <para>
+    /// <c>{jobs}</c> / <c>{mode}</c> 故意不在这里：它们展开为空表示"让端口自己决定"，
+    /// <see cref="ExpandAll"/> 会把前面的开关一起摘掉，命令仍然成立（那是既有行为，别弄坏）。
+    /// </para>
+    /// </summary>
+    private static Dictionary<string, string> RequiredPlaceholders(VersionContractContext context) =>
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["installDir"] = context.InstallDir,
+            ["gameDir"] = context.GameDir,
+            ["gameExe"] = context.GameExe,
+            ["cacheDir"] = context.CacheDir,
+            ["dataDir"] = context.DataDir,
+            ["userCacheDir"] = context.UserCacheDir,
+            ["repoSlug"] = context.RepoSlug,
+        };
+
+    /// <summary>一条模板里"现在展开成空串"的必填占位符名（<c>{gameExe}</c> → <c>gameExe</c>）。</summary>
+    private static IEnumerable<string> EmptyPlaceholders(string? template,
+        IReadOnlyDictionary<string, string> values)
+    {
+        if (string.IsNullOrEmpty(template))
+            yield break;
+        foreach (Match match in PlaceholderToken.Matches(template))
+        {
+            string name = match.Groups[1].Value;
+            if (values.TryGetValue(name, out string? value) && value.Length == 0)
+                yield return name;
+        }
+    }
+
+    /// <summary>
+    /// 「这个版本要用游戏路径，但启动器没有记录到」这句人话（<c>gameExe</c> / <c>gameDir</c> 共用，
+    /// 适配清单那条路也用它，免得两处措辞不一致）。
+    /// </summary>
+    internal static string GamePathVariableMessage(string name) => name switch
+    {
+        "gameExe" => "这个版本要用游戏程序路径，但启动器没有记录到，请先在设置里指定游戏目录",
+        "gameDir" => "这个版本要用游戏目录，但启动器没有记录到，请先在设置里指定游戏目录",
+        _ => $"这个版本的启动命令要用 {name}，但启动器这一侧算出来是空的，请检查设置",
+    };
+
+    /// <summary>把"哪个占位符空了、空在哪一项上"写成一句能照做的人话。</summary>
+    private static string DescribeMissingPlaceholder(string name, string where) =>
+        $"{GamePathVariableMessage(name)}（占位符 {{{name}}}，出现在 {where}）";
+
+    /// <summary>启动契约里会被拼进命令行的模板：程序名、工作目录、参数。</summary>
+    private static IEnumerable<(string Where, string? Template)> LaunchCommandTemplates(RepositoryVersion version)
+    {
+        yield return ("launch.executable", version.Launch.Executable);
+        yield return ("launch.workingDirectory", version.Launch.WorkingDirectory);
+        foreach (string argument in version.Launch.Arguments)
+            yield return ("launch.arguments", argument);
+    }
+
+    /// <summary>预编译契约里会被拼进命令行的模板。</summary>
+    private static IEnumerable<(string Where, string? Template)> PrecompileCommandTemplates(RepositoryVersion version)
+    {
+        if (version.ShaderCache.Precompile is not { } precompile)
+            yield break;
+        yield return ("shaderCache.precompile.workingDirectory", precompile.WorkingDirectory);
+        foreach (string argument in precompile.Arguments)
+            yield return ("shaderCache.precompile.arguments", argument);
+    }
+
+    /// <summary>
+    /// 这条启动命令会不会因为"占位符展开成空串"而变成空壳。
+    /// <para>
+    /// 现场：用户没登记游戏程序时 <c>run {gameExe} --execute</c> 被展开成 <c>run --execute</c>，
+    /// 端口以 exit 2 退出，日志里只有一行「代码 2」—— 看起来像端口坏了。
+    /// 这种命令不该发出去：返回一句人话，调用方据此取消这次启动。
+    /// </para>
+    /// </summary>
+    internal static string DescribeUnlaunchableCommand(RepositoryVersion version, VersionContractContext context)
+    {
+        var values = RequiredPlaceholders(context);
+        foreach (var (where, template) in LaunchCommandTemplates(version))
+        {
+            foreach (string name in EmptyPlaceholders(template, values))
+                return DescribeMissingPlaceholder(name, where);
+        }
+        return string.Empty;
+    }
+
+    /// <summary>同上，看的是预编译契约：<c>preload {gameDir}</c> 少了 gameDir 会退化成 <c>preload --all</c>。</summary>
+    internal static string DescribeUnbuildablePrecompile(RepositoryVersion version, VersionContractContext context)
+    {
+        var values = RequiredPlaceholders(context);
+        foreach (var (where, template) in PrecompileCommandTemplates(version))
+        {
+            foreach (string name in EmptyPlaceholders(template, values))
+                return DescribeMissingPlaceholder(name, where);
+        }
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// 环境变量里的必填占位符展开成空串时，那个变量会被整条丢掉（端口于是回落到它自己的
+    /// 全局默认值）。这不会生成坏命令，所以只记一条说明，不拦启动。
+    /// </summary>
+    internal static IEnumerable<string> DescribeDroppedEnvironment(RepositoryVersion version,
+        VersionContractContext context)
+    {
+        var values = RequiredPlaceholders(context);
+        foreach (var (key, value) in version.Launch.Environment)
+        {
+            foreach (string name in EmptyPlaceholders(value, values))
+            {
+                yield return $"环境变量 {key} 引用的占位符 {{{name}}} 展开为空，这一条没有传给端口";
+                break;
+            }
+        }
+    }
+
     /// <summary>版本声明的设置表 → key/当前值（默认值 + 用户覆盖），占位符已展开。</summary>
     internal static IReadOnlyDictionary<string, string> ResolveSettings(RepositoryVersion version,
         VersionContractContext context)
@@ -321,6 +441,16 @@ internal static class LauncherVersionContract
     {
         error = string.Empty;
         RepositoryLaunchSpec launch = version.Launch;
+
+        // 先看命令行会不会是个空壳（`run --execute`）：这种命令发出去只会换来一个 exit 2，
+        // 而且解释错方向（用户以为端口坏了）。给一句人话，这次启动到此为止。
+        string broken = DescribeUnlaunchableCommand(version, context);
+        if (broken.Length > 0)
+        {
+            error = broken;
+            return null;
+        }
+
         if (launch.Executable.Length == 0)
         {
             error = "version.json 没有声明启动程序";
@@ -355,6 +485,12 @@ internal static class LauncherVersionContract
         args.AddRange(settingArgs);
 
         var notes = new List<string>();
+        // 这次用的是哪一份缓存（缓存目录已经改成按端口共用，换版本不再换目录；旧目录的去留也在这里说清）。
+        if (context.CacheNote.Length > 0)
+            notes.Add(context.CacheNote);
+        // 环境变量里引用的占位符展开为空时，那条变量会被整条丢掉 —— 记一笔，别让端口悄悄回落到自己的全局默认值。
+        notes.AddRange(DescribeDroppedEnvironment(version, context));
+
         if (extras is not null && !extras.GuiOnly)
         {
             if (extras.Env is not null)
@@ -439,6 +575,16 @@ internal static class LauncherVersionContract
         if (version.Executable?.EntryPoint is not { Length: > 0 } entryPoint)
         {
             error = "version.json 没有声明 entryPoint，无法定位预编译程序";
+            return null;
+        }
+
+        // `preload {gameDir}` 少了 gameDir 会退化成 `preload --all`：端口报
+        // 「no paths given and none configured」然后退出 0，看起来像"已经预热好了"。
+        // 与其空跑一趟还记账，不如这次就别跑，把原因写清楚。
+        string broken = DescribeUnbuildablePrecompile(version, context);
+        if (broken.Length > 0)
+        {
+            error = broken;
             return null;
         }
 
