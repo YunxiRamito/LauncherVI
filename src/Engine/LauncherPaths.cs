@@ -671,29 +671,31 @@ internal static class LauncherPaths
         try
         {
             string fullPath = Path.GetFullPath(path.Trim());
-            ProcessStartInfo start = new()
-            {
-                FileName = "explorer.exe",
-                UseShellExecute = true,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            };
             if (File.Exists(fullPath))
-                start.Arguments = $"/select,\"{fullPath}\"";
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{fullPath}\"",
+                    UseShellExecute = true,
+                });
+            }
             else if (Directory.Exists(fullPath))
-                start.Arguments = $"\"{fullPath}\"";
+            {
+                // Let the shell broker open directories. Starting explorer.exe
+                // directly from a low-integrity launcher can create a second
+                // low-integrity Explorer process, which then exits with
+                // 0xC0000142 instead of opening the folder.
+                Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+            }
             else
                 return;
-            Process.Start(start);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException
                                           or IOException or ArgumentException)
         {
-            // Explorer is a shell broker. A low-integrity process can fail to
-            // start it through the normal process path, so retry through the
-            // shell without allowing the error to escape into the UI thread.
-            try { OpenExternal(path); }
-            catch (Exception retryError) when (retryError is System.ComponentModel.Win32Exception
-                                                or InvalidOperationException or IOException or ArgumentException) { }
+            // The shell is best effort. The settings page keeps the path
+            // visible so the user can still copy it if the shell is unavailable.
         }
     }
 }
