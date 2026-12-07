@@ -427,6 +427,115 @@ Check(LauncherVersionContract.Expand("{unknownToken}", contractContext) == strin
 Check(LauncherVersionContract.BuildLaunchPlan(contractless, contractContext, out _) is null,
     "contractless version yields no launch plan");
 
+// ---- P0-3：「必填占位符展开成空串」的命令不许发出去 ----
+// 现场：用户没登记游戏程序时 `run {gameExe} --execute` 变成 `run --execute`，端口只回一个 exit 2，
+// 日志里只有「代码 2」，看起来像端口坏了。这里把「拦不拦得住」「拦下来说什么」钉死。
+const string GamePathContractJson = """
+[
+  {
+    "repo": "gamingwithhomie/larp",
+    "versions": [
+      {
+        "name": "20261207_1",
+        "builds": [
+          { "id": "universal", "executable": { "assetId": "larp-exe", "fileName": "larp.exe", "sizeBytes": 4096, "entryPoint": "larp.exe" } }
+        ],
+        "launch": {
+          "workingDirectory": "{installDir}",
+          "executable": "{installDir}/larp.exe",
+          "arguments": ["run", "{gameExe}", "--execute"],
+          "environment": { "LARP_GAME_DIR": "{gameDir}", "LARP_HOME": "{dataDir}", "LARP_CACHE_DIR": "{cacheDir}" }
+        },
+        "shaderCache": {
+          "supported": false,
+          "precompile": { "arguments": ["shaders", "{gameDir}", "--jobs", "{jobs}"], "workingDirectory": "{installDir}" }
+        },
+        "executable": { "assetId": "larp-exe", "fileName": "larp.exe", "entryPoint": "larp.exe" }
+      }
+    ]
+  }
+]
+""";
+var gamePathVersion = RepositoryCatalog.Parse(GamePathContractJson).Find("gamingwithhomie/larp")!.Versions[0];
+// P1-3 之后私有缓存根不再带版本号：<数据目录>\ports\<端口>\home\cache
+const string sharedPortCache = @"C:\data\LauncherVI\ports\gamingwithhomie-larp\home\cache";
+
+var noGameContext = new VersionContractContext
+{
+    InstallDir = @"C:\port\larp",
+    CacheDir = sharedPortCache,
+    DataDir = @"C:\data\LauncherVI",
+    UserCacheDir = @"C:\data\LauncherVI\cache",
+    RepoSlug = "gamingwithhomie-larp",
+};
+var blockedLaunch = LauncherVersionContract.BuildLaunchPlan(gamePathVersion, noGameContext, out string blockedLaunchError);
+Check(blockedLaunch is null, "P0-3 empty {gameExe} yields no launch plan (never `run --execute`)");
+Check(blockedLaunchError.Contains("这个版本要用游戏程序路径", StringComparison.Ordinal)
+      && blockedLaunchError.Contains("{gameExe}", StringComparison.Ordinal)
+      && blockedLaunchError.Contains("launch.arguments", StringComparison.Ordinal),
+    "P0-3 the refusal is human and names the placeholder: " + blockedLaunchError);
+
+// 同一个契约，游戏程序有、游戏目录空：命令行不缺项（不拦），只把"环境变量被丢掉"记成一条说明。
+var gameExeOnlyContext = new VersionContractContext
+{
+    InstallDir = noGameContext.InstallDir,
+    GameExe = @"D:\Games\GTA6\game_scarlett_master.exe",
+    CacheDir = sharedPortCache,
+    DataDir = noGameContext.DataDir,
+    UserCacheDir = noGameContext.UserCacheDir,
+    RepoSlug = noGameContext.RepoSlug,
+};
+var gameExeOnlyPlan = LauncherVersionContract.BuildLaunchPlan(gamePathVersion, gameExeOnlyContext, out string gameExeOnlyError);
+Check(gameExeOnlyPlan is not null, "P0-3 a resolvable {gameExe} still launches (" + gameExeOnlyError + ")");
+Check(gameExeOnlyPlan!.Args.SequenceEqual(["run", @"D:\Games\GTA6\game_scarlett_master.exe", "--execute"]),
+    "P0-3 argv keeps the game path as its own item: " + string.Join(' ', gameExeOnlyPlan.Args));
+Check(gameExeOnlyPlan.Notes.Any(note => note.Contains("LARP_GAME_DIR", StringComparison.Ordinal)
+                                        && note.Contains("{gameDir}", StringComparison.Ordinal)),
+    "P0-3 an empty placeholder inside an environment variable is reported, not silently dropped");
+
+// 两边都有的正常契约：参数、{cacheDir}、{jobs}=0 的既有行为都不许变。
+var fullGameContext = new VersionContractContext
+{
+    InstallDir = noGameContext.InstallDir,
+    GameDir = @"D:\Games\GTA6",
+    GameExe = @"D:\Games\GTA6\game_scarlett_master.exe",
+    CacheDir = sharedPortCache,
+    DataDir = noGameContext.DataDir,
+    UserCacheDir = noGameContext.UserCacheDir,
+    RepoSlug = noGameContext.RepoSlug,
+};
+var fullGamePlan = LauncherVersionContract.BuildLaunchPlan(gamePathVersion, fullGameContext, out string fullGameError);
+Check(fullGamePlan is not null && fullGamePlan.Args.SequenceEqual(
+        ["run", @"D:\Games\GTA6\game_scarlett_master.exe", "--execute"]),
+    "P0-3 a complete contract expands exactly as before (" + fullGameError + ")");
+Check(fullGamePlan!.Env.TryGetValue("LARP_CACHE_DIR", out string? larpCache) && larpCache == sharedPortCache,
+    "P1-3 {cacheDir} resolves to the port-shared cache root: " + larpCache);
+Check(LauncherVersionContract.ExpandAll(["shaders", "{gameDir}", "--jobs", "{jobs}"], fullGameContext)
+        .SequenceEqual(["shaders", @"D:\Games\GTA6"]),
+    "jobs=0 still drops --jobs together with its empty value");
+
+// 预编译契约同样要拦：`shaders {gameDir} --jobs {jobs}` 少了 gameDir 就会退化成
+// `shaders --jobs`，端口报「no paths given」然后退出 0 —— 看起来像"已经预热好了"。
+var blockedPrecompilePlan = LauncherVersionContract.BuildPrecompilePlan(gamePathVersion, noGameContext,
+    out string blockedPrecompileError);
+Check(blockedPrecompilePlan is null
+      && blockedPrecompileError.Contains("{gameDir}", StringComparison.Ordinal)
+      && blockedPrecompileError.Contains("shaderCache.precompile.arguments", StringComparison.Ordinal),
+    "P0-3 precompile with an empty {gameDir} is refused too: " + blockedPrecompileError);
+var fullPrecompilePlan = LauncherVersionContract.BuildPrecompilePlan(gamePathVersion, fullGameContext,
+    out string fullPrecompileError);
+Check(fullPrecompilePlan is not null && fullPrecompilePlan.Args.SequenceEqual(["shaders", @"D:\Games\GTA6"]),
+    "P0-3 a complete precompile contract expands exactly as before (" + fullPrecompileError + ")");
+
+Console.WriteLine("Darner 启动参数展开（回归对照）：" + string.Join(' ', contractLaunch.Args)
+                  + "｜预编译：" + string.Join(' ', contractPrecompile.Args));
+Console.WriteLine("P0-3 拦下启动：" + blockedLaunchError);
+Console.WriteLine("P0-3 拦下预编译：" + blockedPrecompileError);
+Console.WriteLine("P0-3 环境变量说明：" + string.Join(" ／ ", gameExeOnlyPlan.Notes));
+Console.WriteLine("P1-3 {cacheDir} 展开：" + larpCache);
+Console.WriteLine("jobs=0 展开：" + string.Join(' ',
+    LauncherVersionContract.ExpandAll(["shaders", "{gameDir}", "--jobs", "{jobs}"], fullGameContext)));
+
 // 全局启动参数映射：console <-> seriesS、VIda 分辨率别名 / fsrQuality / frameGeneration，以及运行时环境变量与 F1 配置文件同步。
 var leonidaFixture = RepositoryCatalog.Parse("""
 {
