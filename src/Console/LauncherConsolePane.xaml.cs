@@ -256,15 +256,8 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void ApplySurfaceEffects()
     {
-        if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
-        {
-            if (!ReferenceEquals(Backdrop.Background, BackdropAcrylic))
-                Backdrop.Background = BackdropAcrylic;
-            if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
-                PaneSurface.Background = PaneAcrylic;
-            return;
-        }
-
+        // 唯一进 alpha 动画的是这层压在合成表面上的遮罩，所以它必须始终是实色 tint；
+        // 日志面板自己的 AcrylicBrush 只在「完整/极速」之间换引用，永远不参与 opacity 动画。
         _backdropSpeedTint ??= new SolidColorBrush();
         var backdropTint = _highContrast
             ? LauncherPalette.OpaqueSpeedTint(BackdropAcrylic)
@@ -273,6 +266,13 @@ public sealed partial class LauncherConsolePane : UserControl
             _backdropSpeedTint.Color = backdropTint;
         if (!ReferenceEquals(Backdrop.Background, _backdropSpeedTint))
             Backdrop.Background = _backdropSpeedTint;
+
+        if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
+        {
+            if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
+                PaneSurface.Background = PaneAcrylic;
+            return;
+        }
 
         _paneSpeedTint ??= new SolidColorBrush();
         var paneTint = LauncherPalette.OpaqueSpeedTint(PaneAcrylic);
@@ -295,7 +295,9 @@ public sealed partial class LauncherConsolePane : UserControl
         _openTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
         _animationGeneration++;
         Visibility = Visibility.Visible;
-        OverlayRoot.Opacity = 0;
+        RestoreBackdropBrush();
+        OverlayRoot.Opacity = 1;
+        Backdrop.Opacity = 0;
         PaneTranslation.X = PaneWidthValue;
         StartPump();
         BeginLoad();
@@ -328,9 +330,11 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
+        LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
         if (_reduceMotion)
         {
-            OverlayRoot.Opacity = opening ? 1 : 0;
+            OverlayRoot.Opacity = 1;
+            Backdrop.Opacity = opening ? 1 : 0;
             PaneTranslation.X = opening ? 0 : PaneWidthValue;
             CompleteAnimation(opening, generation);
             return;
@@ -353,12 +357,12 @@ public sealed partial class LauncherConsolePane : UserControl
 
         var fade = new DoubleAnimation
         {
-            From = OverlayRoot.Opacity,
+            From = Backdrop.Opacity,
             To = opening ? 1 : 0,
             Duration = duration,
             EasingFunction = easing,
         };
-        Storyboard.SetTarget(fade, OverlayRoot);
+        Storyboard.SetTarget(fade, Backdrop);
         Storyboard.SetTargetProperty(fade, "Opacity");
         storyboard.Children.Add(fade);
 
@@ -376,11 +380,17 @@ public sealed partial class LauncherConsolePane : UserControl
         {
             PaneTranslation.X = 0;
             OverlayRoot.Opacity = 1;
+            Backdrop.Opacity = 1;
             return;
         }
 
+        // 收尾：实色遮罩归零并摘掉画刷（不留半透明残值），再把整层折叠。
+        // 日志面板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
         PaneTranslation.X = PaneWidthValue;
-        OverlayRoot.Opacity = 0;
+        Backdrop.Opacity = 0;
+        Backdrop.Background = null;
+        OverlayRoot.Opacity = 1;
+        LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
         _isOpen = false;
         _isClosing = false;
         _activeStoryboard = null;
@@ -389,6 +399,25 @@ public sealed partial class LauncherConsolePane : UserControl
         StopPump();
         Dismissed?.Invoke(this, EventArgs.Empty);
         _returnFocus?.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// 返回主界面时背景闪不闪，取决于「谁在做 alpha 动画」。这行日志留下证据：
+    /// 遮罩是不是实色、当前不透明度、日志面板的毛玻璃层有没有被动画碰过。
+    /// </summary>
+    private void LogBackdropState(string stage, bool opening, int generation) =>
+        LauncherLog.Write("backdrop",
+            $"console {stage}: opening={opening} gen={generation} " +
+            $"overlayOpacity={OverlayRoot.Opacity:0.###} scrimOpacity={Backdrop.Opacity:0.###} " +
+            $"scrimBrush={LauncherPaneDiagnostics.DescribeBrush(Backdrop.Background)} " +
+            $"paneBrush={LauncherPaneDiagnostics.DescribeBrush(PaneSurface.Background)} " +
+            $"paneOpacity={PaneSurface.Opacity:0.###}");
+
+    /// <summary>收尾时摘掉了实色遮罩的画刷，重新打开要装回去（颜色由等效实色算好，不重算）。</summary>
+    private void RestoreBackdropBrush()
+    {
+        if (Backdrop.Background is null)
+            ApplySurfaceEffects();
     }
 
     private void StartPump()

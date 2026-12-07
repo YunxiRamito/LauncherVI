@@ -36,7 +36,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private bool _fetching;
     private bool _rebuilding;
     private bool _closing;
-    private bool _animateEntrance;
     private bool _committed;
     private bool _searchOpen;
     private bool _suppressBrandChange;
@@ -50,7 +49,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private bool _highContrast;
     private SolidColorBrush? _scrimSpeedTint;
 
-    /// <summary>遮罩最终不透明度：毛玻璃自身的 TintOpacity 已控制通透感，容器淡入到 1 即可。</summary>
+    /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
     private const double ScrimTargetOpacity = 1.0;
 
     /// <summary>面板收起时下滑的距离，与 XAML 里的初始 Y 保持一致。</summary>
@@ -61,10 +60,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     /// <summary>搜索框展开时从按钮一侧滑进来的距离。</summary>
     private const double SearchExpandFrom = 12;
-
-    /// <summary>列表错峰入场：每项间隔与总延迟上限。</summary>
-    private const int EntranceStaggerMs = 18;
-    private const int EntranceStaggerCapMs = 120;
 
     /// <summary>搜索图标的两个字形：放大镜 / 收起。</summary>
     private const string SearchGlyphCode = "\uE721";
@@ -98,8 +93,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     internal Control? OwnerFocusTarget { get; set; }
 
     /// <summary>
-    /// 由外壳写入的系统"减少动画"设置。为 true 时所有过渡直接落到终态，
-    /// 既不播 Storyboard 也不做错峰入场。
+    /// 由外壳写入的系统"减少动画"设置。为 true 时所有过渡直接落到终态。
     /// </summary>
     internal bool ReduceMotion { get; set; }
 
@@ -201,15 +195,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ApplySurfaceEffects()
     {
-        if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
-        {
-            if (!ReferenceEquals(Scrim.Background, BackdropAcrylic))
-                Scrim.Background = BackdropAcrylic;
-            if (!ReferenceEquals(Sheet.Background, SheetAcrylic))
-                Sheet.Background = SheetAcrylic;
-            return;
-        }
-
+        // Fade a solid scrim while keeping the sheet's Acrylic surface out of opacity animation.
         _scrimSpeedTint ??= new SolidColorBrush();
         var scrimColor = _highContrast
             ? LauncherPalette.WithAlpha(BackdropAcrylic.TintColor, 204)
@@ -218,8 +204,22 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _scrimSpeedTint.Color = scrimColor;
         if (!ReferenceEquals(Scrim.Background, _scrimSpeedTint))
             Scrim.Background = _scrimSpeedTint;
+
+        if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
+        {
+            if (!ReferenceEquals(Sheet.Background, SheetAcrylic))
+                Sheet.Background = SheetAcrylic;
+            return;
+        }
         if (!ReferenceEquals(Sheet.Background, _seatBrush))
             Sheet.Background = _seatBrush;
+    }
+
+    /// <summary>收起后摘掉了实色遮罩的画刷，重新打开要装回去（颜色由等效实色算好，不重算）。</summary>
+    private void RestoreScrimBrush()
+    {
+        if (Scrim.Background is null)
+            ApplySurfaceEffects();
     }
 
     /// <summary>跟随启动器的圆角 / 直角设置：面板、搜索框、下拉、行与状态标签一起换。</summary>
@@ -252,7 +252,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _committed = false;
         ApplyLevelChrome();
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
-        Rebuild(_animateEntrance);
+        Rebuild();
         if (previous is not null)
             RestoreSelection(previous);
         _ = FetchRepositoriesAsync();
@@ -264,12 +264,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool alreadyOpen = Visibility == Visibility.Visible && !_closing;
         _closing = false;
         _generation++;
-        _animateEntrance = !alreadyOpen;
         if (_searchOpen)
             CollapseSearch(focusTarget: null, clearQuery: true);
         Load(preferredRepo, SelectedVersion);
         SearchBox.Text = string.Empty;
         Visibility = Visibility.Visible;
+        RestoreScrimBrush();
         if (alreadyOpen)
             ApplySheetState(open: true);
         else
@@ -388,7 +388,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         RestoreSelection(previous);
     }
 
-    private void Rebuild(bool animate = false)
+    private void Rebuild()
     {
         if (_text is null)
             return;
@@ -434,23 +434,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         UpdateFooter();
 
-        // 错峰入场只在面板刚打开时播；打字过滤和切层都不逐项动画。
-        if (animate && !ReduceMotion)
-        {
-            _animateEntrance = true;
-            List.LayoutUpdated += StopEntrance;
-        }
-        else
-        {
-            _animateEntrance = false;
-        }
-    }
-
-    /// <summary>布局跑完（容器都已生成）就把错峰入场关掉，后续滚动不再逐项淡入。</summary>
-    private void StopEntrance(object? sender, object args)
-    {
-        _animateEntrance = false;
-        List.LayoutUpdated -= StopEntrance;
     }
 
     /// <summary>打开时先落到当前选择的仓库；没有就落第一行，保证键盘一进来就有焦点目标。</summary>
@@ -1179,28 +1162,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             AutomationProperties.SetAutomationId(args.ItemContainer, item.AutomationId);
             AutomationProperties.SetName(args.ItemContainer, item.AutomationName);
         }
-
-        if (!_animateEntrance || ReduceMotion || args.Phase > 0)
-            return;
-
-        // 错峰入场：按行淡入，每项 18ms、延迟封顶 120ms；只动 Opacity，不参与布局。
-        var container = args.ItemContainer;
-        int delay = Math.Min(args.ItemIndex * EntranceStaggerMs, EntranceStaggerCapMs);
-        container.Opacity = 0;
-        var storyboard = new Storyboard();
-        var fade = new DoubleAnimation
-        {
-            From = 0,
-            To = 1,
-            BeginTime = TimeSpan.FromMilliseconds(delay),
-            Duration = TimeSpan.FromMilliseconds(160),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        Storyboard.SetTarget(fade, container);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        storyboard.Children.Add(fade);
-        storyboard.Completed += (_, _) => container.Opacity = 1;
-        storyboard.Begin();
     }
 
     // ---------------------------------------------------------------- 显卡分类
@@ -1313,6 +1274,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         _sheetStoryboard?.Stop();
         _sheetStoryboard = null;
+        LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
 
         if (ReduceMotion)
         {
@@ -1394,8 +1356,22 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         ApplySheetState(open: false);
         _sheetStoryboard = null;
+        // 收尾：实色遮罩归零并摘掉画刷（不留半透明残值），再把整层折叠。
+        // 面板底板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
+        Scrim.Background = null;
+        LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
         Visibility = Visibility.Collapsed;
         _closing = false;
         Dismissed?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>
+    /// 返回主界面时背景闪不闪，取决于「谁在做 alpha 动画」。这行日志留下证据：
+    /// 遮罩是不是实色、当前不透明度、面板底板的毛玻璃有没有被动画碰过。
+    /// </summary>
+    private void LogBackdropState(string stage, bool opening, int generation) =>
+        LauncherLog.Write("backdrop",
+            $"repository {stage}: opening={opening} gen={generation} panelVisibility={Visibility} " +
+            $"scrimOpacity={Scrim.Opacity:0.###} scrimBrush={LauncherPaneDiagnostics.DescribeBrush(Scrim.Background)} " +
+            $"sheetBrush={LauncherPaneDiagnostics.DescribeBrush(Sheet.Background)} sheetOpacity={Sheet.Opacity:0.###}");
 }

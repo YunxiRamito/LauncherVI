@@ -219,8 +219,8 @@ public sealed partial class SettingsPane : UserControl
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
     {
         bool full = effects == AppearanceMotionEffects.Full || highContrast;
-        // 遮罩层保持半透明压暗（``背景继续保持半透明压暗``），只有抽屉本身要不透明。
-        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full, opaque: false);
+        // The animated full-window scrim uses a tinted solid brush. Keep Acrylic on the panes.
+        ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: highContrast);
         ApplyPaneTint(DetailPane, DetailPaneAcrylic, _detailSpeedTint, full, opaque: true);
         ApplyPaneTint(NavigationSurface, PaneAcrylic, _navigationSpeedTint, full, opaque: true);
     }
@@ -592,7 +592,14 @@ public sealed partial class SettingsPane : UserControl
         // 响应式布局只做尺寸计算与属性赋值（无 IO、无集合重建），留在第一段
         // 保证滑入距离用的是真实面板宽度。
         UpdateResponsiveLayout();
-        if (!wasVisible) { Visibility = Visibility.Visible; OverlayRoot.Opacity = 0; PaneTranslation.X = -PaneWidth; }
+        if (!wasVisible)
+        {
+            Visibility = Visibility.Visible;
+            RestoreBackdropBrush();
+            OverlayRoot.Opacity = 1;
+            Backdrop.Opacity = 0;
+            PaneTranslation.X = -PaneWidth;
+        }
         int generation = _animationGeneration;
         // 直达某个分类时先把内容建好再滑入：否则面板滑到一半还是空白，
         // 等动画结束才填内容，看起来就像掉帧。无分类的导航页内容很轻，仍走延后填充。
@@ -1187,11 +1194,14 @@ public sealed partial class SettingsPane : UserControl
     {
         double offset = DetailWidth;
         PageTranslation.X = show ? -offset : 0;
-        DetailPane.Opacity = show ? 0 : 1;
+        // 二级页的底板是 AcrylicBrush：它一旦参与 opacity 动画，DWM 就得为它重采一次合成
+        // 表面，返回主界面时表现为背景闪一下。所以淡入淡出改挂在 DetailPane 里面那层
+        // 纯内容容器（ContentArea，背景全透明）上，毛玻璃底板始终 opacity 1。
+        ContentArea.Opacity = show ? 0 : 1;
         if (_reduceMotion)
         {
             PageTranslation.X = 0;
-            DetailPane.Opacity = 1;
+            ContentArea.Opacity = 1;
             CompletePageTransition(show);
             return;
         }
@@ -1219,7 +1229,7 @@ public sealed partial class SettingsPane : UserControl
         var storyboard = new Storyboard();
         double offset = DetailWidth;
         AddAnimation(PageTranslation, nameof(TranslateTransform.X), show ? -offset : 0, show ? 0 : -offset, show ? 250 : 240);
-        AddAnimation(DetailPane, nameof(UIElement.Opacity), show ? 0 : 1, show ? 1 : 0, show ? 180 : 150);
+        AddAnimation(ContentArea, nameof(UIElement.Opacity), show ? 0 : 1, show ? 1 : 0, show ? 180 : 150);
         return storyboard;
 
         void AddAnimation(DependencyObject target, string property, double from, double to, int durationMs)
@@ -1276,6 +1286,7 @@ public sealed partial class SettingsPane : UserControl
         ContentArea.Opacity = 1;
         PageTranslation.X = 0;
 
+        // 底板是毛玻璃，永远保持 opacity 1：这里只做「兜回 1」，不给它播 alpha 动画。
         DetailPane.Opacity = 1;
         if (show)
         {
@@ -2029,9 +2040,11 @@ public sealed partial class SettingsPane : UserControl
     private void Animate(bool opening, int generation)
     {
         _activeStoryboard?.Stop(); _activeStoryboard = null;
+        LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
         if (_reduceMotion)
         {
-            OverlayRoot.Opacity = opening ? 1 : 0;
+            OverlayRoot.Opacity = 1;
+            Backdrop.Opacity = opening ? 1 : 0;
             PaneTranslation.X = opening ? 0 : -PaneWidth;
             PageTranslation.X = opening ? 0 : -DetailWidth;
             CompleteAnimation(opening, generation);
@@ -2040,7 +2053,9 @@ public sealed partial class SettingsPane : UserControl
         int durationMs = opening ? 250 : 240;
         var storyboard = new Storyboard();
         AddSpline(PaneTranslation, nameof(TranslateTransform.X), PaneTranslation.X, opening ? 0 : -PaneWidth, durationMs);
-        AddSpline(OverlayRoot, nameof(UIElement.Opacity), OverlayRoot.Opacity, opening ? 1 : 0, opening ? 190 : 150);
+        // 遮罩收尾和抽屉退场用同一个时长：遮罩先归零、抽屉还压在主界面上那段，
+        // 合成基线一直在动，DWM 会多采一次；两端对齐就只剩一个退场动作。
+        AddSpline(Backdrop, nameof(UIElement.Opacity), Backdrop.Opacity, opening ? 1 : 0, opening ? 190 : durationMs);
         if (!opening && DetailPane.Visibility == Visibility.Visible)
             AddSpline(PageTranslation, nameof(TranslateTransform.X), PageTranslation.X, -DetailWidth, durationMs);
         storyboard.Completed += (_, _) => CompleteAnimation(opening, generation);
@@ -2073,6 +2088,7 @@ public sealed partial class SettingsPane : UserControl
         {
             PaneTranslation.X = 0;
             OverlayRoot.Opacity = 1;
+            Backdrop.Opacity = 1;
             // 内容可能还没填：动画路径下第二段早已跑完，直接给焦点；
             // 减少动画路径下 Animate 是同步走到这里的，必须把填充和焦点一起
             // 交给队列，否则「先可见再填内容」就退化回在 Open() 里同步填充。
@@ -2090,7 +2106,40 @@ public sealed partial class SettingsPane : UserControl
             });
             return;
         }
-        PaneTranslation.X = -PaneWidth; PageTranslation.X = 0; DetailPane.Visibility = Visibility.Collapsed; OverlayRoot.Opacity = 0; Visibility = Visibility.Collapsed; _isOpen = false; _isClosing = false; _activeStoryboard = null; Dismissed?.Invoke(this, EventArgs.Empty); _returnFocus?.Focus(FocusState.Programmatic);
+        // 收尾：先让实色遮罩归零并摘掉画刷（不留半透明残值），再整层折叠。
+        // 毛玻璃的两层（左侧抽屉 / 二级页底板）在这里只是被折叠，全程没有参与过 alpha 动画。
+        PaneTranslation.X = -PaneWidth;
+        PageTranslation.X = 0;
+        DetailPane.Visibility = Visibility.Collapsed;
+        Backdrop.Opacity = 0;
+        Backdrop.Background = null;
+        OverlayRoot.Opacity = 1;
+        Visibility = Visibility.Collapsed;
+        LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
+        _isOpen = false; _isClosing = false; _activeStoryboard = null; Dismissed?.Invoke(this, EventArgs.Empty); _returnFocus?.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// 返回主界面时背景会不会闪，取决于「谁在做 alpha 动画」。这行日志就是那份证据：
+    /// 遮罩是不是实色、它现在的不透明度、两个毛玻璃层的 opacity 有没有被动画碰过。
+    /// </summary>
+    private void LogBackdropState(string stage, bool opening, int generation) =>
+        LauncherLog.Write("backdrop",
+            $"settings {stage}: opening={opening} gen={generation} " +
+            $"overlayOpacity={OverlayRoot.Opacity:0.###} scrimOpacity={Backdrop.Opacity:0.###} " +
+            $"scrimBrush={LauncherPaneDiagnostics.DescribeBrush(Backdrop.Background)} " +
+            $"paneBrush={LauncherPaneDiagnostics.DescribeBrush(NavigationSurface.Background)} paneOpacity={PaneSurface.Opacity:0.###} " +
+            $"detailBrush={LauncherPaneDiagnostics.DescribeBrush(DetailPane.Background)} detailOpacity={DetailPane.Opacity:0.###} " +
+            $"detailVisibility={DetailPane.Visibility}");
+
+    /// <summary>
+    /// 收尾时实色遮罩的画刷被摘掉了（不留半透明残值），重新打开要把它装回遮罩层。
+    /// 画刷本身的颜色由 <see cref="ApplyMotionEffects"/> 按材质的等效实色算好，这里不重算。
+    /// </summary>
+    private void RestoreBackdropBrush()
+    {
+        if (Backdrop.Background is null)
+            ApplyMotionEffects(_appearance.MotionEffects, _highContrast);
     }
     private double PaneWidth => PaneSurface.Width > 0 ? PaneSurface.Width : NavigationPaneWidth;
     private double DetailWidth => DetailPane.Width > 0 ? DetailPane.Width : 680;
