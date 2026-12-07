@@ -1067,7 +1067,7 @@ public sealed partial class MainWindow
     /// <summary>打开仓库面板（没选仓库时点击启动按钮就是这一步）。</summary>
     private void OpenRepositoryPicker()
     {
-        RepositoryPicker.Focus(FocusState.Keyboard);
+        RepositoryPicker.FocusTargetButton.Focus(FocusState.Keyboard);
         SuppressNextRepositoryPickerOpenSound();
         RepositoryPickerPanel.Show(SelectedRepository);
     }

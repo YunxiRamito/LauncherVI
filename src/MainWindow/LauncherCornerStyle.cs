@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
@@ -56,6 +57,12 @@ internal static class LauncherCornerStyle
         if (root is null)
             return 0;
 
+        // 焦点视觉是圆角的下游：控件有圆角，系统那个按布局盒画的直角焦点框就已经对不上了。
+        // 顺着这次扫描一起接管（关系统焦点框 + 记住这个控件），各面板「创建控件 → Sweep 一次」
+        // 就把圆角和焦点两条都齐了，不必再去改 XAML 或各写一套（实现见 LauncherFocusVisual：
+        // 焦点态改的是控件自己的 BorderBrush/BorderThickness，不新增任何元素）。
+        LauncherFocusVisual.Adopt(root);
+
         int applied = 0;
         // 三类带 CornerRadius 的元素：Border、靠 Control.CornerRadius 画底的控件
         //（Button/ComboBox/ListViewItem/TextBox…）、以及 Grid。ContentPresenter 故意不碰：
@@ -64,6 +71,10 @@ internal static class LauncherCornerStyle
         {
             case Border border:
                 applied += SweepElement(border, Border.CornerRadiusProperty, rounded);
+                break;
+            case SelectorItem item:
+                applied += SweepElement(item, Control.CornerRadiusProperty, rounded);
+                applied += SweepItemPresenter(item, rounded);
                 break;
             case Control control:
                 applied += SweepElement(control, Control.CornerRadiusProperty, rounded);
@@ -85,6 +96,26 @@ internal static class LauncherCornerStyle
         // 这时顺着逻辑子元素走一遍，否则卡片内部的 Border 要等到下一次整树同步才轮得到。
         foreach (var child in LogicalChildren(root))
             applied += Sweep(child, rounded);
+        return applied;
+    }
+
+    /// <summary>
+    /// 列表行的底是铺在模板里的 <see cref="ListViewItemPresenter"/> 上的，它读主题资源
+    /// <c>ListViewItemCornerRadius</c>（WinUI 写死 4），**不跟** <c>Control.CornerRadius</c> 走 ——
+    /// 只扫行本身的话，直角档下行还是圆的（焦点态那圈边框也会跟着是圆的）。
+    /// presenter 是模板里本来就有的元素，这里只是把它也按同一档位落一次值：设计值取第一次扫到的值。
+    /// </summary>
+    private static int SweepItemPresenter(SelectorItem item, bool rounded)
+    {
+        int applied = 0;
+        int children = VisualTreeHelper.GetChildrenCount(item);
+        for (int index = 0; index < children; index++)
+        {
+            if (VisualTreeHelper.GetChild(item, index) is not ListViewItemPresenter presenter)
+                continue;
+            Apply(presenter, ContentPresenter.CornerRadiusProperty, presenter.CornerRadius, rounded);
+            applied++;
+        }
         return applied;
     }
 

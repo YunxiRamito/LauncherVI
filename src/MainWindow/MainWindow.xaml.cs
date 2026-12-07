@@ -404,8 +404,9 @@ public sealed partial class MainWindow : Window
         if (!_reduceMotion)
         {
             AnimateEntrance(TitleBarContent, TimeSpan.Zero, fadeFrom: 1);
-            AnimateEntrance(GreetingPanel, TimeSpan.Zero, fadeFrom: 0.75);
-            AnimateEntrance(ControlPanel, TimeSpan.FromMilliseconds(20), fadeFrom: 0.75);
+            // Keep the two full-content groups opaque; only translate them on entry.
+            AnimateEntrance(GreetingPanel, TimeSpan.Zero, fadeFrom: 1);
+            AnimateEntrance(ControlPanel, TimeSpan.FromMilliseconds(20), fadeFrom: 1);
         }
         UpdateFocusTargets();
         UpdateCaptionInset();
@@ -453,7 +454,10 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Automation hook for UI verification: LAUNCHER_VI_PROBE=repository opens the
-    /// repository sheet once loaded so a screenshot can capture it headlessly.
+    /// repository sheet once loaded so a screenshot can capture it headlessly;
+    /// <c>crash</c> opens the game crash dialog with the screenshot decoy armed,
+    /// <c>crashraw</c> opens the same dialog without it (the control group for
+    /// proving the capture exclusion actually changed what a screenshot contains).
     /// </summary>
     private void RunUiProbe()
     {
@@ -468,7 +472,30 @@ public sealed partial class MainWindow : Window
                 RepositoryPickerPanel.Show(SelectedRepository);
             else if (string.Equals(probe, "console", StringComparison.OrdinalIgnoreCase))
                 OpenConsolePane();
+            else if (string.Equals(probe, "crash", StringComparison.OrdinalIgnoreCase))
+                _ = RunCrashDialogProbeAsync(decoys: true);
+            else if (string.Equals(probe, "crashraw", StringComparison.OrdinalIgnoreCase))
+                _ = RunCrashDialogProbeAsync(decoys: false);
         });
+    }
+
+    /// <summary>UI 探针专用：等首页画完再弹崩溃弹窗，否则截图会和入场动画抢时间。</summary>
+    private async Task RunCrashDialogProbeAsync(bool decoys)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), _lifetime.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (_closed)
+            return;
+        LauncherLog.Write("ui", $"UI 探针：打开崩溃弹窗（截图诱饵={(decoys ? "开" : "关")}）");
+        await ShowGameCrashDialogAsync("UI 探针模拟的崩溃原因", unchecked((int)0xC0000005),
+            "UI 探针模拟的错误报告正文", decoys).ConfigureAwait(true);
+        LauncherLog.Write("ui", "UI 探针：崩溃弹窗已关闭");
     }
 
     private void ContentRoot_Changed(XamlRoot root, XamlRootChangedEventArgs args)
@@ -573,9 +600,14 @@ public sealed partial class MainWindow : Window
 
     private void ConfigureSpatialNavigation()
     {
+        // 登记表必须和「Tab 能停下来的控件」一一对应：漏一个，焦点停在它上面时方向键
+        // 就整段失效（SpatialControl_PreviewKeyDown 只认这张表，不在表里就没人接），
+        // 用户看到的就是「方向键不按预期走、回车打开的不是仓库列表」。
+        // 标题栏的「运行日志 / 更新」两个按钮同样是 Tab 目标，之前漏登记了。
         _spatialControls.AddRange(new Control[]
         {
-            GreetingAvatarButton, RepositoryPicker, SettingsButton, LaunchButton, ForceStopButton, ParamsButton
+            GreetingAvatarButton, RepositoryPicker.FocusTargetButton, SettingsButton, LaunchButton, ForceStopButton,
+            ParamsButton, ConsoleButton, UpdateChip
         });
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
@@ -583,8 +615,11 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
         _mainFocusFrost.Attach(ParamsButton);
+        _mainFocusFrost.Attach(ConsoleButton);
+        _mainFocusFrost.Attach(UpdateChip);
         _mainFocusFrost.Attach(SettingsRailButton);
-        Stage.PreviewKeyDown += SpatialControl_PreviewKeyDown;
+        Root.PreviewKeyDown += SpatialControl_PreviewKeyDown;
+        HookRepositoryKeyboardDiagnostics();
         foreach (Control control in _spatialControls)
         {
             control.GotFocus += FocusControl_GotFocus;
@@ -658,8 +693,13 @@ public sealed partial class MainWindow : Window
         if (ReferenceEquals(source, SettingsButton) && direction == FocusNavigationDirection.Left)
             return SettingsButton.Visibility == Visibility.Visible ? GreetingAvatarButton : null;
 
+        // The repository selector sits directly above the primary action. Make that
+        // keyboard route explicit so Up works consistently with the wide custom button.
+        if (ReferenceEquals(source, LaunchButton) && direction == FocusNavigationDirection.Up)
+            return RepositoryPicker.FocusTargetButton;
+
         // Moving down from the wide repository selector should land on the primary action.
-        if (ReferenceEquals(source, RepositoryPicker) && direction == FocusNavigationDirection.Down)
+        if (ReferenceEquals(source, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Down)
             return LaunchButton;
 
         Point sourceCenter = GetCenter(source);

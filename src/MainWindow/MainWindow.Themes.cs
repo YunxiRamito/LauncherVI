@@ -237,7 +237,7 @@ public sealed partial class MainWindow
     private void SetLaunchButtonState(bool starting)
     {
         if (starting && LaunchButton.FocusState != FocusState.Unfocused)
-            RepositoryPicker.Focus(FocusState.Programmatic);
+            RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
         LaunchButton.IsEnabled = !starting;
         LaunchLabel.Text = _text.Get(starting ? "themeLoadingInlineLabel" : "launch");
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
