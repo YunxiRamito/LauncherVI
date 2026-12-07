@@ -9,7 +9,6 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI.ViewManagement;
 using WinRT;
 using Color = Windows.UI.Color;
@@ -58,22 +57,12 @@ public sealed partial class MainWindow
         ParamsFlyout.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ParamsFlyout);
         ConsolePane.Loaded += (_, _) => SyncCornerRadiiAfterLayout(ConsolePane);
         RepositoryPickerPanel.Loaded += (_, _) => SyncCornerRadiiAfterLayout(RepositoryPickerPanel);
-        // 系统材质的「输入中」外观跟着窗口激活状态走。上一轮把它固定成 true 是一次未经
-        // 有效手工验证的实验，用户复测仍是闪，而且固定在 true 会让窗口失焦时材质还按
-        // 激活态着色 —— 那不是这个问题的修法，所以按原样还原。每一次变化都留日志：
-        // 判断闪烁是不是「激活变化导致的材质重着色」,必须能在时间线上对齐到面板退场的帧。
         Activated += (_, args) =>
         {
-            bool active = args.WindowActivationState != WindowActivationState.Deactivated;
-            if (active == _windowActive)
-                return;
-
-            _windowActive = active;
+            _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
             if (_backdropConfiguration is not null)
                 _backdropConfiguration.IsInputActive = _windowActive;
-            LauncherLog.Write("backdrop", $"input active={_windowActive} controller={DescribeBackdrop()}");
         };
-        WireBackdropDiagnostics();
         ApplyAppearance();
     }
 
@@ -226,11 +215,6 @@ public sealed partial class MainWindow
         ApplyDashboardCardsPalette(_palette, _highContrast);
         ApplyRepositoryPickerPalette(_palette, _highContrast);
         RefreshNicknameRankBadges();
-        _backdropCurtainBrush.Color = _palette.Background;
-        // 材质在覆盖层打开期间被切成纯色：没有系统合成表面可交接了，接管层立刻撤掉。
-        if (_backdropController is null && _curtainHolding)
-            SetBackdropCurtain(false, "材质切换");
-        LogBackdropSurface("应用外观");
     }
 
     private static void SetBrush(ResourceDictionary resources, string key, Color color)
@@ -471,10 +455,7 @@ public sealed partial class MainWindow
         _backdropConfiguration = new SystemBackdropConfiguration { IsInputActive = _windowActive, Theme = theme };
         controller.SetSystemBackdropConfiguration(_backdropConfiguration);
         if (controller.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>()))
-        {
-            LogBackdropSurface("连接系统材质");
             return true;
-        }
 
         ReleaseBackdrop();
         return false;
@@ -486,141 +467,7 @@ public sealed partial class MainWindow
         _backdropController = null;
         _backdropConfiguration = null;
         (controller as IDisposable)?.Dispose();
-        if (controller is not null)
-            LogBackdropSurface("释放系统材质");
     }
-
-    // ── 系统材质交接层（背景闪烁修复） + 取证日志 ─────────────────────────────
-
-    /// <summary>接管层画刷：颜色取 Mica/Acrylic 的 TintColor（也就是它们的 FallbackColor），
-    /// 交还时那块区域从它渐变回系统材质，色差是这一层能压到最小的上限。</summary>
-    private readonly SolidColorBrush _backdropCurtainBrush = new();
-    private Storyboard? _curtainStoryboard;
-    private bool _curtainHolding;
-    private bool _backdropDiagnosticsWired;
-
-    /// <summary>
-    /// Mica / Acrylic 下内容区里没有应用自己画的不透明底：主界面直接画在系统合成表面上。
-    /// 覆盖层把整块盖住、再整层折叠时，「折叠」那一帧同时也是「这块区域重新交给合成表面」
-    /// 的那一帧 —— DWM 得在同一帧里重采一次，观感就是一闪（纯色材质不闪，因为整窗本来就是
-    /// 应用自己画的）。
-    /// <para>
-    /// 这里的修法是把「交出区域」从折叠那一帧里拿出来：覆盖层一出现，就用一层不透明底把
-    /// 内容区接过来（颜色 = 材质 TintColor）；覆盖层消失之后，动画已经跑完、没有别的属性在
-    /// 动的那几帧里再用 240ms 把它淡掉。折叠仍然是这一帧唯一的突变，交还发生在平稳的帧里。
-    /// 纯色 / 高对比度没有系统材质可交接，这条路径直接跳过，云母、亚克力照旧透出来。
-    /// </para>
-    /// </summary>
-    private void WireBackdropDiagnostics()
-    {
-        if (_backdropDiagnosticsWired)
-            return;
-        _backdropDiagnosticsWired = true;
-
-        // 背景画刷本身的每一处赋值都留痕：时间线上要能看出「谁在哪一帧把 Root/Stage 的
-        // 背景换掉了」,而不是只看到覆盖层的状态机。
-        Root.RegisterPropertyChangedCallback(Panel.BackgroundProperty,
-            (_, _) => LauncherLog.Write("backdrop", $"root background → {LauncherPaneDiagnostics.DescribeBrush(Root.Background)}"));
-        Stage.RegisterPropertyChangedCallback(Panel.BackgroundProperty,
-            (_, _) => LauncherLog.Write("backdrop", $"stage background → {LauncherPaneDiagnostics.DescribeBrush(Stage.Background)}"));
-
-        // 四个覆盖层都用 Visibility 开关自己；只听这一个属性，不碰它们各自的状态机。
-        PreferencesPane.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncBackdropCurtain("设置页"));
-        RepositoryPickerPanel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncBackdropCurtain("仓库面板"));
-        ParamsFlyout.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncBackdropCurtain("画面参数"));
-        ConsolePane.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => SyncBackdropCurtain("运行日志"));
-    }
-
-    private void SyncBackdropCurtain(string source)
-    {
-        bool anyOverlayVisible = PreferencesPane.Visibility == Visibility.Visible
-            || RepositoryPickerPanel.Visibility == Visibility.Visible
-            || ParamsFlyout.Visibility == Visibility.Visible
-            || ConsolePane.Visibility == Visibility.Visible;
-        SetBackdropCurtain(anyOverlayVisible, source);
-    }
-
-    private void SetBackdropCurtain(bool hold, string source)
-    {
-        // 纯色 / 高对比度 / 材质不可用：整窗本来就是应用自己画的，没有区域要交接。
-        bool translucent = _backdropController is not null && !_highContrast;
-        if (hold && !translucent)
-            return;
-        if (!hold && !_curtainHolding)
-            return;
-
-        _curtainHolding = hold;
-        if (_backdropCurtainBrush.Color != _palette.Background)
-            _backdropCurtainBrush.Color = _palette.Background;
-        if (!ReferenceEquals(BackdropCurtain.Background, _backdropCurtainBrush))
-            BackdropCurtain.Background = _backdropCurtainBrush;
-
-        if (!translucent || _reduceMotion)
-        {
-            _curtainStoryboard?.Stop();
-            _curtainStoryboard = null;
-            BackdropCurtain.Opacity = hold ? 1 : 0;
-            BackdropCurtain.Visibility = hold ? Visibility.Visible : Visibility.Collapsed;
-            LauncherLog.Write("backdrop",
-                $"curtain {source}: {(hold ? "接管" : "交还")}（无动画）opacity={BackdropCurtain.Opacity:0.###} " +
-                $"controller={DescribeBackdrop()}");
-            return;
-        }
-
-        double from = BackdropCurtain.Opacity;
-        double to = hold ? 1 : 0;
-        int durationMs = hold ? 160 : 240;
-        var animation = new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = new Duration(TimeSpan.FromMilliseconds(durationMs))
-        };
-        Storyboard.SetTarget(animation, BackdropCurtain);
-        Storyboard.SetTargetProperty(animation, nameof(UIElement.Opacity));
-
-        var storyboard = new Storyboard();
-        storyboard.Children.Add(animation);
-        storyboard.Completed += (_, _) =>
-        {
-            if (!ReferenceEquals(_curtainStoryboard, storyboard))
-                return;
-            _curtainStoryboard = null;
-            BackdropCurtain.Opacity = to;
-            if (!hold)
-                BackdropCurtain.Visibility = Visibility.Collapsed;
-            LauncherLog.Write("backdrop",
-                $"curtain {source}: {(hold ? "接管" : "交还")}动画完成 opacity={BackdropCurtain.Opacity:0.###} " +
-                $"controller={DescribeBackdrop()}");
-        };
-
-        _curtainStoryboard?.Stop();
-        _curtainStoryboard = storyboard;
-        BackdropCurtain.Visibility = Visibility.Visible;
-        storyboard.Begin();
-        LauncherLog.Write("backdrop",
-            $"curtain {source}: {(hold ? "接管" : "交还")} opacity={from:0.###}→{to:0.###} {durationMs}ms " +
-            $"controller={DescribeBackdrop()} stageBrush={LauncherPaneDiagnostics.DescribeBrush(Stage.Background)}");
-    }
-
-    /// <summary>材质控制器的当前身份，日志里用来区分「云母 / 亚克力 / 纯色」三条时间线。</summary>
-    private string DescribeBackdrop() => _backdropController switch
-    {
-        MicaController mica => $"Mica(kind={mica.Kind})",
-        DesktopAcrylicController acrylic => $"Acrylic(kind={acrylic.Kind})",
-        null => "none",
-        var other => other.GetType().Name
-    };
-
-    /// <summary>窗口背景这一层的快照：谁在画、材质是什么、覆盖层各是什么状态。</summary>
-    private void LogBackdropSurface(string stage) =>
-        LauncherLog.Write("backdrop",
-            $"surface {stage}: material={_appliedMaterial} controller={DescribeBackdrop()} " +
-            $"root={LauncherPaneDiagnostics.DescribeBrush(Root.Background)} " +
-            $"stage={LauncherPaneDiagnostics.DescribeBrush(Stage.Background)} " +
-            $"curtain={(_curtainHolding ? "hold" : "release")}/{BackdropCurtain.Opacity:0.###}/{BackdropCurtain.Visibility} " +
-            $"overlays[settings={PreferencesPane.Visibility} repo={RepositoryPickerPanel.Visibility} " +
-            $"params={ParamsFlyout.Visibility} console={ConsolePane.Visibility}]");
 
     private void ApplyStageAppearance()
     {
