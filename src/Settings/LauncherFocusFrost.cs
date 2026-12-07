@@ -24,7 +24,12 @@ internal sealed class LauncherFocusFrost
         public required bool IsPrimaryAccent { get; init; }
         // 极速档用的实色替代笔刷：与 FrostBrush 同色同透明度，只是不再参与模糊合成。
         public SolidColorBrush? FrostTint { get; set; }
+        public SolidColorBrush? FocusBorderBrush { get; set; }
+        public Brush? OriginalBorderBrush { get; set; }
+        public bool HasLocalOriginalBorderBrush { get; set; }
         public long ContentCallbackToken { get; set; }
+        public long CornerRadiusCallbackToken { get; set; }
+        public long BorderThicknessCallbackToken { get; set; }
         public bool IsRewrapping { get; set; }
         public Brush? OriginalBackground { get; set; }
         public Storyboard? OpacityStoryboard { get; set; }
@@ -57,6 +62,48 @@ internal sealed class LauncherFocusFrost
         return false;
     }
 
+    private static bool HasBorder(Thickness border) =>
+        border.Left > 0 || border.Top > 0 || border.Right > 0 || border.Bottom > 0;
+
+    /// <summary>
+    /// Computes the concentric inner corner radius for a FrostLayer laid out inside a Button's
+    /// ContentPresenter border (<c>R_inner = max(0, R_outer - BorderThickness)</c>) so the frosted
+    /// fill stays flush against the button border at every corner with no gap or corner clipping.
+    /// </summary>
+    internal static CornerRadius InnerCornerRadius(CornerRadius outer, Thickness border) => new(
+        Math.Max(0, outer.TopLeft - Math.Max(border.Left, border.Top)),
+        Math.Max(0, outer.TopRight - Math.Max(border.Right, border.Top)),
+        Math.Max(0, outer.BottomRight - Math.Max(border.Right, border.Bottom)),
+        Math.Max(0, outer.BottomLeft - Math.Max(border.Left, border.Bottom)));
+
+    private static void SyncEntryGeometry(FrostEntry entry)
+    {
+        entry.FrostLayer.CornerRadius = InnerCornerRadius(entry.Button.CornerRadius, entry.Button.BorderThickness);
+        // Bordered buttons already draw their own outer rounded border; adding a second inner border
+        // on FrostLayer creates a bright seam/double-border gap between the outer stroke and fill.
+        entry.FrostLayer.BorderThickness = HasBorder(entry.Button.BorderThickness)
+            ? new Thickness(0)
+            : new Thickness(entry.IsPrimaryAccent ? 1.5 : 1);
+    }
+
+    private static void SaveOriginalBorderBrush(FrostEntry entry)
+    {
+        object local = entry.Button.ReadLocalValue(Control.BorderBrushProperty);
+        entry.HasLocalOriginalBorderBrush = local != DependencyProperty.UnsetValue;
+        entry.OriginalBorderBrush = entry.HasLocalOriginalBorderBrush ? local as Brush : null;
+    }
+
+    private static void RestoreOriginalBorderBrush(FrostEntry entry)
+    {
+        if (entry.FocusBorderBrush is null || !ReferenceEquals(entry.Button.BorderBrush, entry.FocusBorderBrush))
+            return;
+
+        if (entry.HasLocalOriginalBorderBrush)
+            entry.Button.BorderBrush = entry.OriginalBorderBrush;
+        else
+            entry.Button.ClearValue(Control.BorderBrushProperty);
+    }
+
     internal void Attach(Button button, bool isPrimaryAccent = false)
     {
         if (_lookup.TryGetValue(button, out _))
@@ -84,15 +131,20 @@ internal sealed class LauncherFocusFrost
         var frostLayer = new Border
         {
             Background = frostBrush,
-            BorderThickness = new Thickness(1),
+            BorderThickness = HasBorder(button.BorderThickness)
+                ? new Thickness(0)
+                : new Thickness(isPrimaryAccent ? 1.5 : 1),
             BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(110, 255, 255, 255)),
-            CornerRadius = button.CornerRadius,
+            CornerRadius = InnerCornerRadius(button.CornerRadius, button.BorderThickness),
             Opacity = 0,
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch
         };
+        // FrostLayer derives its concentric inner radius from the parent Button; exclude it from
+        // LauncherCornerStyle.Sweep so Root.Loaded / panel sweeps never stomp it back to a stale literal.
+        LauncherCornerStyle.Exclude(frostLayer);
 
         var contentHost = new ContentPresenter
         {
@@ -149,6 +201,11 @@ internal sealed class LauncherFocusFrost
             }
         });
 
+        entry.CornerRadiusCallbackToken = button.RegisterPropertyChangedCallback(
+            Control.CornerRadiusProperty, (_, _) => SyncEntryGeometry(entry));
+        entry.BorderThicknessCallbackToken = button.RegisterPropertyChangedCallback(
+            Control.BorderThicknessProperty, (_, _) => SyncEntryGeometry(entry));
+
         _entries.Add(entry);
         _lookup.Add(button, entry);
 
@@ -176,10 +233,26 @@ internal sealed class LauncherFocusFrost
             return;
 
         entry.OpacityStoryboard?.Stop();
+        RestoreOriginalBorderBrush(entry);
+        if (entry.IsPrimaryAccent && entry.OriginalBackground is not null &&
+            entry.Button.Background is SolidColorBrush { Color.A: 0 })
+        {
+            entry.Button.Background = entry.OriginalBackground;
+        }
         if (entry.ContentCallbackToken != 0)
         {
             button.UnregisterPropertyChangedCallback(ContentControl.ContentProperty, entry.ContentCallbackToken);
             entry.ContentCallbackToken = 0;
+        }
+        if (entry.CornerRadiusCallbackToken != 0)
+        {
+            button.UnregisterPropertyChangedCallback(Control.CornerRadiusProperty, entry.CornerRadiusCallbackToken);
+            entry.CornerRadiusCallbackToken = 0;
+        }
+        if (entry.BorderThicknessCallbackToken != 0)
+        {
+            button.UnregisterPropertyChangedCallback(Control.BorderThicknessProperty, entry.BorderThicknessCallbackToken);
+            entry.BorderThicknessCallbackToken = 0;
         }
         _lookup.Remove(button);
         _entries.Remove(entry);
@@ -197,13 +270,13 @@ internal sealed class LauncherFocusFrost
     internal void SyncCornerRadius(Button button)
     {
         if (_lookup.TryGetValue(button, out var entry))
-            entry.FrostLayer.CornerRadius = button.CornerRadius;
+            SyncEntryGeometry(entry);
     }
 
     internal void SyncAllCornerRadii()
     {
         foreach (var entry in _entries)
-            entry.FrostLayer.CornerRadius = entry.Button.CornerRadius;
+            SyncEntryGeometry(entry);
     }
 
     internal void UpdateTheme(LauncherPalette palette, bool highContrast, bool reduceMotion)
@@ -256,15 +329,23 @@ internal sealed class LauncherFocusFrost
     private void ApplyEntryPalette(FrostEntry entry)
     {
         entry.Button.UseSystemFocusVisuals = _highContrast;
-        entry.FrostLayer.CornerRadius = entry.Button.CornerRadius;
+        SyncEntryGeometry(entry);
 
         if (_highContrast)
         {
+            RestoreOriginalBorderBrush(entry);
             ApplyEntryBrush(entry);
             entry.FrostLayer.Opacity = 0;
             entry.FrostLayer.Visibility = Visibility.Collapsed;
             return;
         }
+
+        Color focusBorderColor = entry.IsPrimaryAccent && _palette.IsDark
+            ? LauncherPalette.Mix(_palette.Accent, Colors.White, 0.30)
+            : _palette.AccentStrong;
+        entry.FocusBorderBrush ??= new SolidColorBrush();
+        if (entry.FocusBorderBrush.Color != focusBorderColor)
+            entry.FocusBorderBrush.Color = focusBorderColor;
 
         if (entry.IsPrimaryAccent)
         {
@@ -276,7 +357,6 @@ internal sealed class LauncherFocusFrost
             entry.FrostBrush.TintOpacity = _palette.IsDark ? 0.46 : 0.44;
             entry.FrostBrush.TintLuminosityOpacity = _palette.IsDark ? 0.56 : 0.62;
             entry.FrostBrush.FallbackColor = LauncherPalette.WithAlpha(tint, 210);
-            entry.FrostLayer.BorderThickness = new Thickness(1.5);
             entry.FrostLayer.BorderBrush = new SolidColorBrush(
                 LauncherPalette.WithAlpha(Colors.White, _palette.IsDark ? (byte)165 : (byte)195));
         }
@@ -290,7 +370,6 @@ internal sealed class LauncherFocusFrost
             entry.FrostBrush.TintOpacity = _palette.IsDark ? 0.46 : 0.38;
             entry.FrostBrush.TintLuminosityOpacity = _palette.IsDark ? 0.56 : 0.68;
             entry.FrostBrush.FallbackColor = LauncherPalette.WithAlpha(tint, _palette.IsDark ? (byte)196 : (byte)184);
-            entry.FrostLayer.BorderThickness = new Thickness(1);
             entry.FrostLayer.BorderBrush = new SolidColorBrush(
                 LauncherPalette.WithAlpha(_palette.AccentStrong, _palette.IsDark ? (byte)115 : (byte)95));
         }
@@ -306,12 +385,32 @@ internal sealed class LauncherFocusFrost
             entry.OpacityStoryboard = null;
             entry.FrostLayer.Opacity = 0;
             entry.FrostLayer.Visibility = Visibility.Collapsed;
+            RestoreOriginalBorderBrush(entry);
             if (entry.IsPrimaryAccent && entry.OriginalBackground is not null)
                 entry.Button.Background = entry.OriginalBackground;
             return;
         }
 
         bool active = entry.IsActive;
+        SyncEntryGeometry(entry);
+        if (HasBorder(entry.Button.BorderThickness) && entry.FocusBorderBrush is not null)
+        {
+            if (active)
+            {
+                if (!ReferenceEquals(entry.Button.BorderBrush, entry.FocusBorderBrush))
+                    SaveOriginalBorderBrush(entry);
+                entry.Button.BorderBrush = entry.FocusBorderBrush;
+            }
+            else
+            {
+                RestoreOriginalBorderBrush(entry);
+            }
+        }
+        else
+        {
+            RestoreOriginalBorderBrush(entry);
+        }
+
         if (entry.IsPrimaryAccent)
         {
             // Let the real AcrylicBrush blur through the button when focused; restore solid accent when unfocused.

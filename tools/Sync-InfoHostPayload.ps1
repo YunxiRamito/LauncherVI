@@ -1,4 +1,4 @@
-# 把 InfoHost 的发布产物并进启动器 payload。
+﻿# 把 InfoHost 的发布产物并进启动器 payload。
 #
 # InfoHost 是独立进程（WinUI 自带 Application.Start，一个进程只能有一个 Application），
 # 但它自包含发布会带一整套 .NET 运行时 + Windows App SDK + Windows SDK 投影 —— 与启动器
