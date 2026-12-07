@@ -31,6 +31,12 @@ internal static class LauncherCornerStyle
 
     // 键弱引用：控件被回收时条目一起消失，列表反复重建也不会把表撑大。
     private static readonly ConditionalWeakTable<DependencyObject, Design> Designs = new();
+    // 内部动态镜像圆角的辅助元素（例如 LauncherFocusFrost.FrostLayer）：Sweep 扫树时必须跳过，
+    // 否则会在 Loaded / 补扫时把构造期尚未对齐的旧圆角写回，造成内外圆角错位。
+    private static readonly ConditionalWeakTable<DependencyObject, object> Excluded = new();
+
+    /// <summary>标记某个内部辅助元素由外部逻辑自行同步圆角，Sweep 扫树时不登记也不覆写。</summary>
+    internal static void Exclude(DependencyObject element) => Excluded.GetValue(element, _ => new object());
 
     /// <summary>
     /// 当前是不是圆角档。判据与 <see cref="LauncherDialogTheme.RoundedFromResources"/> 一致：
@@ -45,7 +51,7 @@ internal static class LauncherCornerStyle
     internal static void Apply(DependencyObject element, DependencyProperty property, CornerRadius design,
         bool rounded)
     {
-        Designs.GetValue(element, _ => new Design(design));
+        Designs.AddOrUpdate(element, new Design(design));
         SetRadius(element, property, rounded ? design : default);
     }
 
@@ -61,21 +67,24 @@ internal static class LauncherCornerStyle
         // 三类带 CornerRadius 的元素：Border、靠 Control.CornerRadius 画底的控件
         //（Button/ComboBox/ListViewItem/TextBox…）、以及 Grid。ContentPresenter 故意不碰：
         // 它的圆角几乎都是 TemplateBinding，写本地值等于把模板链路拆掉。
-        switch (root)
+        if (!Excluded.TryGetValue(root, out _))
         {
-            case Border border:
-                applied += SweepElement(border, Border.CornerRadiusProperty, rounded);
-                break;
-            case SelectorItem item:
-                applied += SweepElement(item, Control.CornerRadiusProperty, rounded);
-                applied += SweepItemPresenter(item, rounded);
-                break;
-            case Control control:
-                applied += SweepElement(control, Control.CornerRadiusProperty, rounded);
-                break;
-            case Grid grid:
-                applied += SweepElement(grid, Grid.CornerRadiusProperty, rounded);
-                break;
+            switch (root)
+            {
+                case Border border:
+                    applied += SweepElement(border, Border.CornerRadiusProperty, rounded);
+                    break;
+                case SelectorItem item:
+                    applied += SweepElement(item, Control.CornerRadiusProperty, rounded);
+                    applied += SweepItemPresenter(item, rounded);
+                    break;
+                case Control control:
+                    applied += SweepElement(control, Control.CornerRadiusProperty, rounded);
+                    break;
+                case Grid grid:
+                    applied += SweepElement(grid, Grid.CornerRadiusProperty, rounded);
+                    break;
+            }
         }
 
         int children = VisualTreeHelper.GetChildrenCount(root);

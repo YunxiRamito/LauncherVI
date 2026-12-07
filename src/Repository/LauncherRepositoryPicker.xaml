@@ -24,7 +24,7 @@
 
     <Button x:Name="PickerButton" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
             Padding="9,0,11,0" Background="{StaticResource PickerSurfaceBrush}"
-            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="7"
+            BorderBrush="{StaticResource PickerLineBrush}" BorderThickness="1" CornerRadius="12"
             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
             FocusVisualPrimaryBrush="{StaticResource PickerFocusBrush}"
             FocusVisualSecondaryBrush="{StaticResource PickerFocusHaloBrush}"

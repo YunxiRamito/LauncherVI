@@ -924,23 +924,29 @@ public sealed partial class SettingsPane : UserControl
         // 窗口风格选 Win10 时整窗直角：外壳已经把 ControlCornerRadius 写成 0，
         // 这里沿用同一个判据，设置页的卡片 / 字段才不会和主界面两套观感。
         bool rounded = LauncherDialogTheme.RoundedFromResources();
-        var surface = new CornerRadius(rounded ? 10 : 0);
+        var surfaceDesign = new CornerRadius(10);
+        var controlDesign = new CornerRadius(6);
+        var badgeDesign = new CornerRadius(4);
         var control = new CornerRadius(rounded ? 6 : 0);
         foreach (var button in _categories)
-            button.CornerRadius = control;
+            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         foreach (var field in _appearanceFields)
-            field.CornerRadius = control;
+            LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
         foreach (var field in _generalAppearanceFields)
-            field.CornerRadius = control;
-        AccountColorComboBox.CornerRadius = AccountTitleModeComboBox.CornerRadius = control;
+            LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
+        LauncherCornerStyle.Apply(AccountColorComboBox, Control.CornerRadiusProperty, controlDesign, rounded);
+        LauncherCornerStyle.Apply(AccountTitleModeComboBox, Control.CornerRadiusProperty, controlDesign, rounded);
         foreach (var card in _appearanceCards)
-            card.CornerRadius = surface;
+            LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
         foreach (var card in _generalAppearanceCards)
-            card.CornerRadius = surface;
-        AccountDetails.CornerRadius = AccountPreferencesCard.CornerRadius = AboutVersionCard.CornerRadius = surface;
-        AboutVersionBadge.CornerRadius = new CornerRadius(rounded ? 4 : 0);
-        BackButton.CornerRadius = AccountActionButton.CornerRadius = OpenAuthorizationButton.CornerRadius =
-            AccountPreferencesSaveButton.CornerRadius = PortCheckNowButton.CornerRadius = PortUpdateAllButton.CornerRadius = control;
+            LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(AccountDetails, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(AccountPreferencesCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(AboutVersionCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
+        foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
+                     AccountPreferencesSaveButton, PortCheckNowButton, PortUpdateAllButton })
+            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
         _focusFrost.SyncAllCornerRadii();
