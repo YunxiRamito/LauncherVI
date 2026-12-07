@@ -39,6 +39,15 @@ internal static class LauncherPaths
     internal static string CacheDir => Path.Combine(DataDir, "cache");
     internal static string IconCacheDir => Path.Combine(CacheDir, "icons");
     internal static string DownloadDir => Path.Combine(DataDir, "downloads");
+
+    /// <summary>
+    /// 端口可选文件（extras）归档的内容缓存：<c>&lt;sha256&gt;.zip</c> + <c>&lt;sha256&gt;.json</c>。
+    /// 为什么不在 <see cref="CacheDir"/> 底下：那份 cache 是"随时可以整个删掉"的派生数据，
+    /// 而这里存的是下载成本很高（larp 一套 18 MB、网络差的机器还会失败）的原始归档，
+    /// 换版本、换端口都要接着用，被一次"清缓存"顺手带走就等于每次都重下。
+    /// </summary>
+    internal static string ExtrasCacheDir => Path.Combine(DataDir, "extras-cache");
+
     internal static string SaveBackupDir => Path.Combine(DataDir, "save-backups");
     internal static string DefaultPortsDir => Path.Combine(DataDir, "ports");
     internal static string SettingsFile => Path.Combine(DataDir, "settings.json");
