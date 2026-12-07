@@ -55,14 +55,22 @@ internal sealed class LauncherConsoleMirror : IDisposable
     private bool _closed;
     private bool _disposing;
     private int _terminalAbandoned;
+    private int _consoleLost;
 
     private LauncherConsoleMirror() { }
 
     /// <summary>
-    /// 用户把镜像窗口关掉了（不是我们正常收尾）。日志模式下这个窗口就是控制面，
-    /// 关窗应当被当成「结束这次启动」，调用方据此结束子进程。
+    /// 镜像控制台没了（窗口被用户关掉、宿主进程退出、管道断开）。
+    /// <para>
+    /// <b>这个事件不是「结束游戏」的信号。</b> 控制台只是观察窗口，不是游戏的生命线：
+    /// 老版本在 <c>LauncherExe</c> 里把它接成「结束子进程」，于是控制台宿主要是一起不来
+    /// （以前那个按框架依赖发布的小 ConsoleHost 在自包含布局里必然起不来），
+    /// 游戏就被我们自己杀掉，用户侧只看到 <c>exit -1</c>。
+    /// 现在这里只负责「停镜像 + 记一条 info」，游戏继续跑；
+    /// 结束游戏只走用户点「强行停止」或关闭启动器主窗口（见 MainWindow.KillTrackedPortProcesses）。
+    /// </para>
     /// </summary>
-    internal event Action? WindowClosed;
+    internal event Action? ConsoleClosed;
 
     /// <summary>启动镜像控制台；拿不到就返回 null（调用方按「没有窗口」继续跑）。</summary>
     internal static LauncherConsoleMirror? Start(string title)
@@ -106,6 +114,10 @@ internal sealed class LauncherConsoleMirror : IDisposable
             _process = Process.Start(info);
             if (_process is null)
                 return false;
+
+            // 注意：这条路上**不能**盯 wt.exe 的退出。wt.exe 只是个客户端，把命令交给
+            // 已经在跑的 Windows Terminal 之后自己就退出了 —— 盯它等于开窗即「控制台已关闭」。
+            // 真正的宿主是 Terminal 里的子进程，只能靠管道（写入失败 / 连不上）发现它没了。
 
             // Terminal 起进程比启动器慢，连接放到后台等；期间到达的行先排队。
             _ = AcceptPipeAsync(pipeName);
@@ -237,6 +249,7 @@ internal sealed class LauncherConsoleMirror : IDisposable
                 return false;
 
             _process = process;
+            WatchHost(process);
             AttachSink(process.StandardInput);
             return true;
         }
@@ -248,10 +261,10 @@ internal sealed class LauncherConsoleMirror : IDisposable
         }
     }
 
-    /// <summary>把一行转发到镜像窗口；窗口被用户关掉之后就静默放弃。</summary>
+    /// <summary>把一行转发到镜像窗口；窗口没了（见 <see cref="ConsoleClosed"/>）之后静默放弃。</summary>
     internal void Write(string line)
     {
-        bool notify = false;
+        bool lost = false;
         lock (_gate)
         {
             if (_closed)
@@ -272,13 +285,62 @@ internal sealed class LauncherConsoleMirror : IDisposable
             catch (Exception error) when (error is IOException or InvalidOperationException
                                               or ObjectDisposedException or System.ComponentModel.Win32Exception)
             {
+                // 管道那头断了（窗口被关、宿主没了）：只停镜像，别去动子进程。
                 _closed = true;
-                notify = !_disposing;
+                lost = true;
             }
         }
 
-        if (notify)
-            WindowClosed?.Invoke();
+        if (lost)
+            NotifyConsoleLost("管道断开");
+    }
+
+    /// <summary>
+    /// 控制台没了：停镜像、记一条 info，然后通知 <see cref="ConsoleClosed"/>。
+    /// 只做一次（<see cref="_consoleLost"/> 保证），正常收尾（<see cref="_disposing"/>）
+    /// 时一声不响 —— 那时候的「宿主退出」是我们自己关管道造成的。
+    /// </summary>
+    private void NotifyConsoleLost(string reason)
+    {
+        if (Interlocked.Exchange(ref _consoleLost, 1) != 0)
+            return;
+
+        lock (_gate)
+        {
+            if (_disposing)
+                return;
+            _closed = true;
+            try { _sink?.Dispose(); } catch (Exception) { }
+            _sink = null;
+        }
+
+        LauncherLog.Write("launch", $"控制台已关闭，日志继续写入文件（{reason}）");
+        ConsoleClosed?.Invoke();
+    }
+
+    /// <summary>
+    /// 盯住镜像宿主进程：它退出就说明窗口没了。不是当前那个宿主的退出事件（
+    /// Terminal 那条路上我们自己把窗口关掉、换成自建控制台）一律忽略。
+    /// </summary>
+    private void WatchHost(Process process)
+    {
+        try
+        {
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) =>
+            {
+                bool current;
+                lock (_gate)
+                    current = !_disposing && !_closed && ReferenceEquals(_process, process);
+                if (current)
+                    NotifyConsoleLost("控制台宿主已退出");
+            };
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                                          or NotSupportedException)
+        {
+            // 挂不上就算了：写入失败那条路还会兜住。
+        }
     }
 
     public void Dispose()

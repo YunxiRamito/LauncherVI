@@ -199,8 +199,13 @@ internal static class LauncherUpdates
     }
 
     /// <summary>
-    /// Check every deployed port against GitHub and persist the result.
+    /// Check every deployed port against its upstream release feed and persist the result.
     /// Ports the user brought in locally ("adopt") are never part of cloud updates.
+    /// <para>
+    /// 上游不再写死 GitHub：先按契约里的 <c>source.url</c> 解析 host（Gitea 也一样），
+    /// 解析不到或者这个 host 没有 releases 接口就跳过 —— 跳过是「没查成」，
+    /// 不是「检查过了」，更不是每次刷一行 404。
+    /// </para>
     /// </summary>
     internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null,
         bool includeSourceBuilds = true)
@@ -210,6 +215,10 @@ internal static class LauncherUpdates
         int skipped = 0;
         // 源码编译功能已移除：第三个参数只为保持既有调用签名，不再影响检查范围。
         _ = includeSourceBuilds;
+
+        // 仓库目录里的上游地址（repo → source.url）；拿不到就是空表，全部退回 github.com。
+        var contracts = await LauncherReleaseSource.ContractSourceUrlsAsync(cancellation).ConfigureAwait(false);
+        var adapters = LauncherRuntime.Adapters;
 
         foreach (var (repo, entry) in settings.Installed.ToArray())
         {
@@ -221,10 +230,32 @@ internal static class LauncherUpdates
                 continue;
 
             result.CheckedCount += 1;
+
+            var source = LauncherReleaseSource.Resolve(repo,
+                contracts.TryGetValue(repo, out string? contractUrl) ? contractUrl : string.Empty,
+                adapters.Get(repo)?.Url);
+            if (!source.Supported)
+            {
+                skipped += 1;
+                log?.Invoke($"{repo} 跳过：{source.SkipReason}");
+                continue;
+            }
+
             try
             {
-                var releases = await LauncherDeploy.FetchReleasesAsync(repo, cancellation).ConfigureAwait(false);
-                var diff = DiffRelease(entry, releases);
+                if (!string.Equals(source.Origin, "default", StringComparison.Ordinal))
+                    log?.Invoke($"{repo}：发布源 {source.Describe()}");
+
+                var query = await LauncherReleaseSource.QueryAsync(source, cancellation).ConfigureAwait(false);
+                if (!query.Ok)
+                {
+                    // 404 / 没有 releases 接口 / 连不上都走这里：一条 info，不写成「检查失败」。
+                    skipped += 1;
+                    log?.Invoke($"{repo} 跳过：{query.Note}");
+                    continue;
+                }
+
+                var diff = DiffRelease(entry, query.Releases);
                 if (diff.Release is null)
                 {
                     skipped += 1;
@@ -249,6 +280,8 @@ internal static class LauncherUpdates
             catch (Exception error) when (error is HttpRequestException or InvalidDataException or ArgumentException
                                               or IOException or OperationCanceledException)
             {
+                if (cancellation.IsCancellationRequested)
+                    throw;
                 log?.Invoke($"{repo} 检查失败：{error.Message}");
             }
         }
@@ -295,6 +328,25 @@ internal static class LauncherUpdates
         // 源码编译功能已移除：所有端口都按 Release 产物重新部署。
         DeployOutcome outcome = await LauncherDeploy.DeployAsync(job, adapter, catalog, preferGithub: true, cancellation)
             .ConfigureAwait(false);
+
+        // 部署链路（LauncherDeploy）目前只认 GitHub Release。上游在 Gitea 的端口现在能查出
+        // 「有新版本」，但一键覆盖落不下来 —— 失败时把原因写清楚，别让用户对着一个
+        // 「GitHub 返回 HTTP 404」猜。（改部署链路不在这条 P1 的文件范围内。）
+        if (!outcome.Ok && !outcome.Skipped && !string.IsNullOrWhiteSpace(outcome.Error))
+        {
+            var contracts = await LauncherReleaseSource.ContractSourceUrlsAsync(cancellation).ConfigureAwait(false);
+            var source = LauncherReleaseSource.Resolve(repo,
+                contracts.TryGetValue(repo, out string? contractUrl) ? contractUrl : string.Empty,
+                adapter.Url);
+            if (source.Kind is not ReleaseHostKind.GitHub && source.Host.Length > 0)
+            {
+                job.Log($"该仓库上游在 {source.Host}，一键更新只支持 GitHub 产物", "warn");
+                return new DeployOutcome
+                {
+                    Error = $"{outcome.Error}（上游在 {source.Host}，一键更新只支持 GitHub 产物，请到上游发布页手动下载）",
+                };
+            }
+        }
 
         if (outcome.Ok)
         {
