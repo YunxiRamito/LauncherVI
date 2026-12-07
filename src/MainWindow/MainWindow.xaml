@@ -231,6 +231,13 @@
         </Border>
 
         <Grid x:Name="ContentViewport" Grid.Row="1">
+          <!-- Mica/Acrylic 下内容区本来直接画在系统合成表面上：覆盖层面板收起时整层折叠那
+               一帧，同时就是这块区域重新交给合成表面的那一帧，DWM 得重采一次 = 闪一下。
+               这层是覆盖层存在期间由应用自己画的不透明底（颜色 = 材质 TintColor），覆盖层
+               消失后再淡掉，交还因此落在平稳的帧里。纯色材质不启用（置 0 且折叠）。
+               放在最底下、不参与命中测试，也不改任何子元素的层级。 -->
+          <Border x:Name="BackdropCurtain" IsHitTestVisible="False" Opacity="0" Visibility="Collapsed"
+                  AutomationProperties.AccessibilityView="Raw" />
           <!-- 官网配置的背景图放在缩放 Viewbox 之外，UniformToFill 才按真实像素裁切；
                放进 Viewbox 后非等比 Stretch="Fill" 会把图片比例压扁。 -->
           <Grid x:Name="BackdropLayer" Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
