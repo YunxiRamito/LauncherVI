@@ -57,12 +57,6 @@ internal static class LauncherCornerStyle
         if (root is null)
             return 0;
 
-        // 焦点视觉是圆角的下游：控件有圆角，系统那个按布局盒画的直角焦点框就已经对不上了。
-        // 顺着这次扫描一起接管（关系统焦点框 + 记住这个控件），各面板「创建控件 → Sweep 一次」
-        // 就把圆角和焦点两条都齐了，不必再去改 XAML 或各写一套（实现见 LauncherFocusVisual：
-        // 焦点态改的是控件自己的 BorderBrush/BorderThickness，不新增任何元素）。
-        LauncherFocusVisual.Adopt(root);
-
         int applied = 0;
         // 三类带 CornerRadius 的元素：Border、靠 Control.CornerRadius 画底的控件
         //（Button/ComboBox/ListViewItem/TextBox…）、以及 Grid。ContentPresenter 故意不碰：

@@ -22,6 +22,14 @@ namespace LauncherVI;
 public sealed partial class MainWindow : Window
 {
     private readonly List<Control> _spatialControls = new();
+
+    /// <summary>
+    /// 方向键导航用的控件中心缓存。`TransformToVisual` 是布局相关操作，
+    /// 每次按键对「源 + 每个候选项」各算一遍的话，快速连按就是几百次变换 → 界面卡。
+    /// 布局变了就整体作废（下面 LayoutUpdated / SizeChanged 里置 false）。
+    /// </summary>
+    private readonly Dictionary<Control, Point> _spatialCenters = new();
+    private bool _spatialCentersValid;
     private readonly LauncherFocusFrost _mainFocusFrost = new();
     // 语言 = 设置里的覆盖（空串跟随系统）交给 LauncherText 解析；它按系统区域收敛到四张词表之一。
     private readonly LauncherText _text = new(CultureInfo.CurrentUICulture, LauncherRuntime.Settings.Ui.Language);
@@ -625,6 +633,24 @@ public sealed partial class MainWindow : Window
             control.GotFocus += FocusControl_GotFocus;
             control.LostFocus += FocusControl_LostFocus;
         }
+
+        // 窗口失焦再回来时，XAML 常把焦点清掉：用户看到的是「原来那个选中框没了，
+        // 还得重新 Tab 一次」。激活回来时若焦点不在任何可导航控件上，就把上一次的
+        // 键盘焦点还给它；已经在别的可导航控件上就不动（别抢用户的选择）。
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated)
+                return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed || Root.XamlRoot is not { } xamlRoot)
+                    return;
+                if (FocusManager.GetFocusedElement(xamlRoot) is Control current && _spatialControls.Contains(current))
+                    return;
+                if (_lastKeyboardFocus is { IsLoaded: true, Visibility: Visibility.Visible } restore)
+                    restore.Focus(FocusState.Keyboard);
+            });
+        };
     }
 
     private void UpdateFocusTargets()
@@ -737,8 +763,14 @@ public sealed partial class MainWindow : Window
 
     private Point GetCenter(FrameworkElement element)
     {
+        if (_spatialCentersValid && element is Control cached && _spatialCenters.TryGetValue(cached, out Point known))
+            return known;
+
         GeneralTransform transform = element.TransformToVisual(ControlPanel);
-        return transform.TransformPoint(new Point(element.ActualWidth / 2, element.ActualHeight / 2));
+        Point center = transform.TransformPoint(new Point(element.ActualWidth / 2, element.ActualHeight / 2));
+        if (element is Control control)
+            _spatialCenters[control] = center;
+        return center;
     }
 
     private void SpatialControl_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
@@ -760,16 +792,47 @@ public sealed partial class MainWindow : Window
 
         // Consume arrows even at the edge so a closed ComboBox cannot change its selection.
         args.Handled = true;
-        FindSpatialNeighbor(focused, direction.Value)?.Focus(FocusState.Keyboard);
+        // 主界面的「选择」音在这里发：方向键的焦点移动就发生在这一句，而本处理器是 Root 隧道阶段
+        // 最先跑的一个（注册早于音效判定的订阅），轮到时焦点已经挪完、Handled 也已是 true，
+        // 音效判定那条「焦点变了没变」的比对永远是 false。谁移动焦点谁出声，前后才不会一边没声、
+        // 一边又叠两声。（481d339 把注册从 Stage 挪到 Root 之后，主界面这段「选择」音就是断在这儿。）
+        // 每按一次按键最多重算一轮中心点：缓存一整轮，下一次按键再重新算。
+        _spatialCenters.Clear();
+        _spatialCentersValid = true;
+        Control? neighbor = FindSpatialNeighbor(focused, direction.Value);
+        _spatialCentersValid = false;
+        bool moved = neighbor is not null && neighbor.Focus(FocusState.Keyboard);
+        ThemeKeySoundDiag($"主界面移动 key={args.Key} from={DescribeElement(focused)} " +
+                          $"to={DescribeElement(neighbor)} moved={moved}");
+        if (moved)
+            PlayThemeSound("select");
     }
+
+    /// <summary>最近一次拿到键盘焦点的内容控件：窗口失焦再回来时用它恢复。</summary>
+    private Control? _lastKeyboardFocus;
+
+    /// <summary>上一次焦点缩放动画的时间戳：快速连按时用它做节流。</summary>
+    private DateTime _lastFocusPop;
 
     private void FocusControl_GotFocus(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement element)
             return;
 
-        if (!_reduceMotion)
-            AnimateFocus(element, 1.025, TimeSpan.FromMilliseconds(150));
+        if (element is Control focusedControl)
+            _lastKeyboardFocus = focusedControl;
+
+        if (_reduceMotion)
+            return;
+
+        // 快速连按方向键时，每跳一格都起一个 Storyboard（缩放 1.025）会把合成队列塞满，
+        // 表现就是「多次按下界面会卡」。120ms 内的连续跳格只做位移、不做放大。
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastFocusPop).TotalMilliseconds < 120)
+            return;
+        _lastFocusPop = now;
+
+        AnimateFocus(element, 1.025, TimeSpan.FromMilliseconds(150));
     }
 
     private void FocusControl_LostFocus(object sender, RoutedEventArgs args)
