@@ -382,7 +382,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             bool installed = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
             var item = new ComboBoxItem
             {
-                Content = $"{version.Name} · {(installed ? Get("repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
+                Content = $"{version.DisplayName} · {(installed ? Get("repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
                 Tag = version,
                 FontSize = 11,
                 Foreground = installed ? _installedBrush : _availableBrush,
@@ -630,7 +630,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             });
             installed = true;
             job.SetProgress(100, "完成", outcome.File);
-            row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.Name);
+            row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";
         }
         catch (RepositoryQuotaException error)

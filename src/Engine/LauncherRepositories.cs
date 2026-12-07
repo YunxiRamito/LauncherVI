@@ -57,7 +57,17 @@ internal sealed class RepositoryBuild
 
 internal sealed class RepositoryVersion
 {
+    /// <summary>内部版本标识（形如 <c>20261206_3</c>）：目录名、安装记录、比较全用它，别改。</summary>
     internal string Name { get; init; } = string.Empty;
+
+    /// <summary>
+    /// 给人看的版本标签（<c>v0.7.0</c> / <c>amd-4.5.1</c> 这种）。
+    /// 目录里没写就退回 <see cref="Name"/>，界面只用这个属性，别拿 Name 当显示名。
+    /// </summary>
+    internal string Label { get; init; } = string.Empty;
+
+    internal string DisplayName => Label.Length > 0 ? Label : Name;
+
     internal string BuiltAt { get; init; } = string.Empty;
     /// <summary>version.json 声明的可调设置（分辨率、超分、缓存目录…）。</summary>
     internal IReadOnlyList<RepositorySetting> Settings { get; init; } = [];
@@ -347,6 +357,7 @@ internal sealed class RepositoryCatalog
                     versions.Add(new RepositoryVersion
                     {
                         Name = Text(versionObject["name"]),
+                Label = Text(versionObject["label"]),
                         BuiltAt = Text(versionObject["builtAt"]),
                         Builds = builds,
                         // version.json 契约：设置表、启动、着色器缓存、入口点。

@@ -542,7 +542,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool deployable = version.Builds.Any(build => build.Asset.IsUsable);
         string builds = string.Join(" · ", version.Builds.Select(build => build.Label(_text.Language)));
         string status = installed
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), version.Name)
+            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), version.DisplayName)
             : deployable
                 ? _text.Get("repositoryRowAvailableNoStars")
                 : _text.Get("repositoryRowUnavailable");
@@ -552,7 +552,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             Key = $"{_versionRepo}|{version.Name}",
             Repo = _versionRepo,
             Version = version.Name,
-            Title = DescribeVersion(_text, version.Name, version.BuiltAt),
+            Title = DescribeVersion(_text, version.DisplayName, version.BuiltAt),
             Summary = builds.Length > 0 ? builds : version.BuiltAt,
             Status = status,
             StatusBrush = StatusBrush(installed, deployable),

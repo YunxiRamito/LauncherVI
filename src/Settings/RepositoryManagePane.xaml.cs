@@ -335,7 +335,7 @@ public sealed partial class RepositoryManagePane : UserControl
                     {
                         Repo = repo,
                         Version = build.Version,
-                        Title = DescribeVersion(build.Version, BuiltAtOf(record, build.Version)),
+                        Title = DescribeVersion(LabelOf(record, build.Version), BuiltAtOf(record, build.Version)),
                     };
                     repository.Versions.Add(version);
                 }
@@ -360,7 +360,7 @@ public sealed partial class RepositoryManagePane : UserControl
                     Directory = port.PortDir,
                     SizeBytes = port.SizeBytes,
                     InstalledAt = port.DeployedAt,
-                    Title = DescribeVersion(port.Version, BuiltAtOf(record, port.Version)),
+                    Title = DescribeVersion(LabelOf(record, port.Version), BuiltAtOf(record, port.Version)),
                 };
                 if (port.PortDir.Length > 0)
                     orphan.Directories.Add(port.PortDir);
@@ -1094,6 +1094,12 @@ public sealed partial class RepositoryManagePane : UserControl
     /// 版本名的展示写法与首页面板一致：<c>20261203_1</c> → <c>2026-12-03 第1次构建</c>；
     /// 不符合规律的名字原样显示。直接复用面板的静态方法，两处文案永远一致。
     /// </summary>
+    /// <summary>
+    /// 目录里给这个版本写了 label 就用 label，否则用原始版本号。
+    /// 文件路径与安装记录仍然只认 RepositoryVersion.Name，这里只管显示。
+    /// </summary>
+    private static string LabelOf(RepositoryRecord? record, string versionName) =>
+        record?.Versions.FirstOrDefault(version => Same(version.Name, versionName))?.DisplayName ?? versionName;
     private string DescribeVersion(string version, string builtAt) =>
         LauncherRepositoryPickerPanel.DescribeVersion(_launcherText, version, builtAt);
 
