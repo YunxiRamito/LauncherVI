@@ -409,3 +409,47 @@ curl.exe -sS -r 0-65535 -o NUL "https://console.vi.ramirinko.top/api/launcher/do
   头像接口并 404
 - 汉化只有带 `locales/` 的仓库能做（Darner）；victory 系（ReVIctory、VIda、Mandy、jaxe、foxhound）
   没有 i18n，界面文字只能等上游
+---
+
+## 12. 调试副本：只留一份，别再往 C 盘堆
+
+自包含产物**一份就 ~0.56 GB**（自带 .NET + Windows App SDK）。过去每验证一次就在
+`%LOCALAPPDATA%` 下新建一个 `LauncherVI-xxx` 副本，跑十几次就吃掉七八个 GB，
+而且没人回收 —— 用户侧看到的就是「C 盘反复被填满」。
+
+### 12.1 固定位置（一个副本 + 多个小数据目录）
+
+```
+%LOCALAPPDATA%\LauncherVI-devtools\app          唯一一份 payload，用脚本刷新
+%LOCALAPPDATA%\LauncherVI-devtools\data-<名字>   每次测试一个，几百 KB
+```
+
+```powershell
+# 构建后刷新那一份（增量，只补变化的文件）
+pwsh -NoProfile -File tools\Update-DevCopy.ps1
+
+# 跑一次验证：换数据目录即可，不要再复制 payload
+$env:LAUNCHER_VI_DATA         = "$env:LOCALAPPDATA\LauncherVI-devtools\data-test1"
+$env:LAUNCHER_APPEARANCE_DIR  = "$env:LOCALAPPDATA\LauncherVI-devtools\data-test1"
+Start-Process "$env:LOCALAPPDATA\LauncherVI-devtools\app\LauncherVI.exe"
+```
+
+### 12.2 为什么副本必须在 C 盘
+
+`G:\DeepSeek DSH` 带 Low 完整性标签：从那里启动的进程是 Low IL，写不了
+`%LOCALAPPDATA%`，会误报「安装位置受限 / 日志无法写入」。所以副本放 C 盘，
+但**只需要一份**。
+
+### 12.3 收尾
+
+```powershell
+pwsh -NoProfile -File tools\Clean-DevCopies.ps1 -DryRun   # 先看能省多少
+pwsh -NoProfile -File tools\Clean-DevCopies.ps1            # 真删（不含正式 LauncherVI 与 devtools）
+```
+
+### 12.4 规矩
+
+- **禁止**再写 `Copy-Item bin\... %LOCALAPPDATA%\LauncherVI-<随意名字>`；要跑就复用上面那份
+- 每个 agent 用**自己的数据目录名**（`data-<agent>`），互不干扰
+- 验证完把 `data-*` 删掉，`app` 留着
+- 交付报告里如果 mention 了副本路径，必须是 `LauncherVI-devtools` 下那一份
