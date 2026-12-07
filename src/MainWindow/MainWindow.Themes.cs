@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -97,6 +98,8 @@ public sealed partial class MainWindow
             _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
         ApplyAppearance();
+        // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PreloadThemeSoundPlayers);
     }
 
     private static bool IsThemeStoreError(Exception error) => error is LauncherThemePackStoreException or IOException or
@@ -373,6 +376,20 @@ public sealed partial class MainWindow
         PreferencesPane.SetThemePacks(_installedThemePacks);
         ThemePlayback.SetPalette(_palette, _highContrast,
             _appearance.UseThemeColorOverride ? _activeThemePack?.DanmakuAccent : null);
+        PreloadThemeSoundPlayers();
+    }
+
+    /// <summary>
+    /// 把当前音效档位的播放器提前建好（不发声）。「建 MediaPlayer + 开音频文件」是一次性重活，
+    /// 留在第一次按键上会变成一次 ~130ms 的卡顿尖峰；放后台线程做掉，键盘路径就只剩 Seek+Play。
+    /// </summary>
+    private void PreloadThemeSoundPlayers()
+    {
+        LauncherThemePack? pack = _activeThemePack;
+        string? profileId = _appearance.SelectedKeySoundProfileId;
+        if (pack is null || string.IsNullOrEmpty(profileId))
+            return;
+        _ = Task.Run(() => _themeSoundPlayer.Preload(pack, profileId));
     }
     private void InlineLaunch_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
@@ -405,6 +422,11 @@ public sealed partial class MainWindow
         if (_themeSoundKeyScopes.TryGetValue(scope, out _))
             return;
         _themeSoundKeyScopes.Add(scope, new object());
+        // 注意主界面：空间导航（SpatialControl_PreviewKeyDown）也挂在 Root 上，且注册得比这里早，
+        // 隧道阶段它会先把方向键吃掉（Handled=true）并把焦点挪走。所以这里不可能也不该处理主界面
+        // 的方向键——「选择」音由真正移动焦点的那个人发（见 SpatialControl_PreviewKeyDown），
+        // 保持一来一回各一声。改成 handledEventsToo 反而会让焦点快照取到「已经挪过去」的那个，
+        // 判定必然 moved=False，照样没声音（0.2.1-alpha.5 之后的排查记录）。
         scope.PreviewKeyDown += ThemeNavigation_PreviewKeyDown;
         scope.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler((_, _) => _pendingThemeKeySound = null), handledEventsToo: true);
@@ -414,6 +436,8 @@ public sealed partial class MainWindow
     {
         if (args.Handled || _closed || Root.XamlRoot is not { } xamlRoot)
             return;
+
+        ThemeKeySoundDiag($"进入判定 key={args.Key} focus={DescribeFocusedElement()}");
 
         _pendingThemeKeySound = null;
         var previousFocus = FocusManager.GetFocusedElement(xamlRoot) as DependencyObject;
@@ -463,9 +487,35 @@ public sealed partial class MainWindow
                 return dropdownWasOpen && key == VirtualKey.Tab && currentFocus is not null &&
                     !Equals(combo, FindThemeSoundSelector(currentFocus));
             }
-            return (currentFocus is not null && !Equals(previousFocus, currentFocus)) ||
-                selector?.SelectedIndex != previousIndex;
+            bool moved = currentFocus is not null && !Equals(previousFocus, currentFocus);
+            bool selectorMoved = selector?.SelectedIndex != previousIndex;
+            ThemeKeySoundDiag(
+                $"判定结果 key={key} moved={moved} selectorMoved={selectorMoved} " +
+                $"prev={DescribeElement(previousFocus)} cur={DescribeElement(currentFocus)}");
+            return moved || selectorMoved;
         });
+    }
+
+    /// <summary>
+    /// 逐键音效诊断。默认不写：常开会把 launcher.log 刷满。
+    /// 排查「按键该响没响」时设 <c>LAUNCHER_VI_KEY_SOUND_DIAG=1</c> 再启动。
+    /// </summary>
+    private static void ThemeKeySoundDiag(string message)
+    {
+        if (Environment.GetEnvironmentVariable("LAUNCHER_VI_KEY_SOUND_DIAG") == "1")
+            LauncherLog.Write("sound", $"诊断 {message}");
+    }
+
+    private static string DescribeElement(DependencyObject? element)
+    {
+        if (element is null)
+            return "null";
+        if (element is not FrameworkElement framework)
+            return element.GetType().Name;
+        string id = AutomationProperties.GetAutomationId(framework);
+        string name = AutomationProperties.GetName(framework);
+        return $"{framework.GetType().Name}[id={(string.IsNullOrWhiteSpace(id) ? "-" : id)}, " +
+               $"name={(string.IsNullOrWhiteSpace(name) ? "-" : name)}]";
     }
 
     private static Selector? FindThemeSoundSelector(DependencyObject? element) =>
@@ -480,7 +530,10 @@ public sealed partial class MainWindow
     private void QueueThemeKeySound(string actionId, Func<bool> didNavigate)
     {
         if (_appearance.SelectedKeySoundProfileId is not { } profileId || FindThemeSoundPack(profileId) is not { } soundTheme)
+        {
+            ThemeKeySoundDiag($"跳过 {actionId}：档位={_appearance.SelectedKeySoundProfileId ?? "无"}");
             return;
+        }
 
         // Navigation may complete after PreviewKeyDown. Only the newest still-current input may speak.
         var request = new object();
