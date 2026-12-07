@@ -823,6 +823,12 @@
     "gameCrashHelp": "如果要寻求帮助，请向他人发送错误报告，而不是发送这个窗口的截图。",
     "gameCrashViewLog": "查看日志",
     "gameCrashCopyReport": "复制错误报告",
+    "gameCrashDecoyAdvicePrefix": "如果要寻求帮助，请",
+    "gameCrashDecoyAdviceStrong": "务必",
+    "gameCrashDecoyAdviceSuffix": "向他人发送错误报告，而不是发送这个窗口的截图。",
+    "gameCrashDecoyNotice": "截图这个报错弹窗的话，除非对方会算卦，否则大概率永远也无法解决您的问题。",
+    "gameCrashDecoyShout": "你刚刚截图了对吧？",
+    "gameCrashDecoyTitle": "！？猪猪？！",
     "gameCrashOk": "确定"
   },
   "en": {
@@ -1649,6 +1655,12 @@
     "gameCrashHelp": "If you need help, send the error report rather than a screenshot of this window.",
     "gameCrashViewLog": "Open logs",
     "gameCrashCopyReport": "Copy error report",
+    "gameCrashDecoyAdvicePrefix": "If you need help, ",
+    "gameCrashDecoyAdviceStrong": "always",
+    "gameCrashDecoyAdviceSuffix": " send the error report instead of a screenshot of this window.",
+    "gameCrashDecoyNotice": "Screenshot this error window and, unless the other person can read fortunes, they will most likely never be able to solve your problem.",
+    "gameCrashDecoyShout": "You just took a screenshot, didn't you?",
+    "gameCrashDecoyTitle": "!? Piggy!?",
     "gameCrashOk": "OK"
   },
   "ja": {
@@ -2475,6 +2487,12 @@
     "gameCrashHelp": "助けを求めるときは、この画面のスクリーンショットではなくエラーレポートを送ってください。",
     "gameCrashViewLog": "ログを見る",
     "gameCrashCopyReport": "エラーレポートをコピー",
+    "gameCrashDecoyAdvicePrefix": "助けを求めるなら、",
+    "gameCrashDecoyAdviceStrong": "必ず",
+    "gameCrashDecoyAdviceSuffix": "この画面のスクリーンショットではなくエラーレポートを送ってください。",
+    "gameCrashDecoyNotice": "このエラー画面をスクリーンショットで送っても、相手が占い師でもない限り、まず問題は解決できません。",
+    "gameCrashDecoyShout": "いまスクリーンショットを撮りましたね？",
+    "gameCrashDecoyTitle": "！？ぶたさん？！",
     "gameCrashOk": "OK"
   },
   "zh-Hant": {
@@ -3301,6 +3319,12 @@
     "gameCrashHelp": "如果要尋求協助，請向他人發送錯誤報告，而不是發送這個視窗的截圖。",
     "gameCrashViewLog": "查看日誌",
     "gameCrashCopyReport": "複製錯誤報告",
+    "gameCrashDecoyAdvicePrefix": "如果要尋求協助，請",
+    "gameCrashDecoyAdviceStrong": "務必",
+    "gameCrashDecoyAdviceSuffix": "向他人發送錯誤報告，而不是發送這個視窗的截圖。",
+    "gameCrashDecoyNotice": "截圖這個報錯彈窗的話，除非對方會算卦，否則大概率永遠也無法解決您的問題。",
+    "gameCrashDecoyShout": "你剛剛截圖了對吧？",
+    "gameCrashDecoyTitle": "！？豬豬？！",
     "gameCrashOk": "確定"
   }
 }

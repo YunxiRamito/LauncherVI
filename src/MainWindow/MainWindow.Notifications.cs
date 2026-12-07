@@ -67,8 +67,16 @@ public sealed partial class MainWindow
     /// 游戏崩溃弹窗：一句抱歉 + 可能原因 + 一句求助方式，按钮「确定 / 查看日志 / 复制错误报告」。
     /// 刻意不把整份诊断塞进窗口：用户截图发出去的时候只会截到这三行，
     /// 真正的证据走「复制错误报告」，这样别人拿到的才是完整信息。
+    /// <para>
+    /// 弹窗开着的时候还会套一层 <see cref="LauncherCrashDecoy"/>：主窗口在这期间不进截图，
+    /// 截图里露出来的是压在它下面的诱饵窗口（「！？猪猪？！ / 你刚刚截图了对吧？」），
+    /// 屏幕上看到的还是原来的弹窗。关窗（正常、异常、整个 App 退出）都会把
+    /// <c>WDA_NONE</c> 还回去。
+    /// </para>
     /// </summary>
-    private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport)
+    /// <param name="decoys">false 时只显示弹窗本身（给 UI 验证留一个对照组）。</param>
+    private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport,
+        bool decoys = true)
     {
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
@@ -89,6 +97,20 @@ public sealed partial class MainWindow
         AttachDialogBackSound(dialog);
 
         _errorDialogOpen = true;
+        // 截图排除 + 诱饵：先抓底图、支好诱饵、再申请排除，然后才弹 —— 截图里从一开始就看不到
+        // 弹窗本体，露出的是「启动器 + 诱饵」。老系统上返回 null（静默降级），这里什么都不用改。
+        LauncherCrashDecoy? decoy = decoys
+            ? await LauncherCrashDecoy.TryShowAsync(this, new LauncherCrashDecoyContent(
+                _text.Get("gameCrashDecoyTitle"),
+                _text.Get("gameCrashDecoyShout"),
+                _text.Get("gameCrashDecoyNotice"),
+                _text.Get("gameCrashDecoyAdvicePrefix"),
+                _text.Get("gameCrashDecoyAdviceStrong"),
+                _text.Get("gameCrashDecoyAdviceSuffix"),
+                _text.Get("gameCrashViewLog"),
+                _text.Get("gameCrashCopyReport"),
+                _text.Get("gameCrashOk")), _palette, theme.Rounded).ConfigureAwait(true)
+            : null;
         try
         {
             var result = await dialog.ShowAsync();
@@ -104,6 +126,9 @@ public sealed partial class MainWindow
         }
         finally
         {
+            // 无论怎么退出这段（正常关窗、ShowAsync 抛异常、窗口已经被关掉），
+            // 都要把 WDA_NONE 恢复回去并收掉诱饵，否则启动器以后所有截图里都没有它。
+            decoy?.Dispose();
             _errorDialogOpen = false;
             LaunchButton.Focus(FocusState.Keyboard);
         }
