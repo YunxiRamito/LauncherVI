@@ -2,57 +2,57 @@
 
 # Launcher VI
 
-**A Windows desktop launcher for organizing compatible community builds, deployment tasks, themes, and updates.**
+**面向 Windows 的桌面启动器，集中管理兼容的社区构建、部署、主题与更新。**
 
-[![Version](https://img.shields.io/github/v/tag/YunxiRamito/LauncherVI?sort=semver&label=version)](https://github.com/YunxiRamito/LauncherVI/tags)
+[![版本](https://img.shields.io/github/v/tag/YunxiRamito/LauncherVI?sort=semver&label=版本)](https://github.com/YunxiRamito/LauncherVI/tags)
 [![WinUI 3](https://img.shields.io/badge/UI-WinUI%203-0f6cbd)](https://learn.microsoft.com/windows/apps/winui/)
 [![Windows 10](https://img.shields.io/badge/Windows-10-0078d4)](https://www.microsoft.com/windows/windows-10-specifications)
 [![Windows 11](https://img.shields.io/badge/Windows-11-5b5fc7)](https://www.microsoft.com/windows/windows-11)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512bd4)](https://dotnet.microsoft.com/download/dotnet/8.0)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-6b5cff)](./LICENSE.md)
+[![许可证](https://img.shields.io/badge/许可证-PolyForm%20Noncommercial%201.0.0-6b5cff)](./LICENSE.md)
 
-<img src="assets/readme/launcher-home.webp" alt="Launcher VI home screen with a selected community build and deployment action" width="100%">
+<img src="assets/readme/launcher-home.webp" alt="Launcher VI 主页，显示已选择的社区构建和部署操作" width="100%">
 
 </div>
 
 ---
 
-## What it is
+## 项目介绍
 
-Launcher VI is a WinUI 3 desktop client for bringing a community build catalog, account-linked personalization, deployment tools, theme packs, connection settings, and update information into one Windows application.
+Launcher VI 是一款基于 WinUI 3 的 Windows 桌面客户端，将社区构建目录、账号个性化设置、部署工具、主题包、连接设置与更新信息集中在一个应用中。
 
-It is designed for people who want one calm place to choose a build, prepare its local installation, manage launcher settings, and keep the client up to date.
+你可以在同一处选择构建、准备本地部署、管理启动器设置，并保持客户端更新。
 
-The version badge above reads the newest semver-sorted Git tag from GitHub. It is intentionally not hard-coded in this README.
+上方版本徽章会从 GitHub 自动读取按语义版本排序后的最新标签，README 中无需手动维护版本号。
 
-## What you can do
+## 主要功能
 
-- **Browse build sources** — view repository metadata, build variants, hardware notes, and release information.
-- **Deploy compatible builds** — select a build, download its published artifacts, verify them, and register the local deployment.
-- **Personalize the client** — use account-linked accent colors, window sizing, appearance settings, theme packs, keyboard sounds, and animated launch scenes.
-- **Stay connected** — configure connection sources, proxy settings, account authorization, notifications, and signed updates.
-- **Keep local data under your control** — game paths, saves, caches, and deployment roots are selected from the client settings and remain on the local machine.
+- **浏览构建来源**：查看仓库资料、构建变体、硬件说明和发布信息。
+- **部署兼容构建**：选择构建、下载已发布的制品、验证文件并登记本地部署。
+- **个性化启动器**：使用与账号关联的主题色、窗口尺寸和外观设置，并管理主题包、键盘音效和启动动画。
+- **管理连接与更新**：配置连接来源、代理、账号授权、通知和签名更新。
+- **管理本地数据**：在客户端设置游戏路径、存档、缓存和部署目录。
 
-## Screenshots
+## 界面截图
 
-### Home
+### 主页
 
-<img src="assets/readme/launcher-home.webp" alt="Launcher VI home screen showing a selected TrustNo1/Darner build and a one-click deployment button" width="100%">
+<img src="assets/readme/launcher-home.webp" alt="Launcher VI 主页，显示已选择的 TrustNo1/Darner 构建和一键部署按钮" width="100%">
 
-### Deployment state
+### 部署中
 
-<img src="assets/readme/launcher-loading.webp" alt="Launcher VI showing a build deployment in progress with a stop control" width="100%">
+<img src="assets/readme/launcher-loading.webp" alt="Launcher VI 正在部署构建，并显示停止操作按钮" width="100%">
 
-## Quick start
+## 快速开始
 
-### Requirements
+### 运行要求
 
-- Windows 10 version 1809 or later
+- Windows 10 版本 1809 或更高版本
 - Windows 11
-- .NET 8 Desktop Runtime
-- Windows App SDK runtime required by the selected build
+- .NET 8 桌面运行时
+- 当前版本所需的 Windows App SDK 运行时
 
-### Build from source
+### 从源码构建
 
 ~~~powershell
 $env:DOTNET_CLI_HOME = Join-Path $PWD '.build-state/dotnet-home'
@@ -61,9 +61,9 @@ $env:NUGET_PACKAGES = Join-Path $PWD '.build-state/nuget-packages'
 dotnet build .\LauncherVI.csproj -c Debug
 ~~~
 
-The build uses the framework-dependent WinUI configuration by default. Build output and package caches stay inside the project directory.
+默认构建使用框架依赖的 WinUI 配置。构建输出和 NuGet 包缓存保存在项目目录中。
 
-### Run targeted checks
+### 运行定向检查
 
 ~~~powershell
 node --test .\server\test\server.test.js .\server\test\vi-console.test.js
@@ -75,32 +75,32 @@ dotnet run --project .\tests\adapter-contract\AdapterContractChecks.csproj -c De
 dotnet run --project .\tests\precompile-progress\PrecompileProgressChecks.csproj -c Debug
 ~~~
 
-The checks run locally and do not deploy services or modify production accounts.
+这些检查在本机运行，不会部署服务或修改生产账号。
 
-## Project layout
+## 目录结构
 
-- <code>src/MainWindow/</code> — home screen, account area, notifications, settings entry points, themes, and updates.
-- <code>src/Repository/</code> — build catalog, repository picker, deployment actions, saves, and local deployment management.
-- <code>src/Engine/</code> — catalog parsing, build selection, downloads, archive handling, adapters, and deployment logic.
-- <code>src/Connection/</code> — connection sources, proxy settings, and routing.
-- <code>src/Theme/</code> — theme packs, playback, keyboard sounds, and theme assets.
-- <code>src/Shared/</code> — account client, protocol activation, window geometry, and shared services.
-- <code>server/</code> — companion console, public landing page, and read-only update service.
-- <code>Updates/</code> — signed update manifest verification and update helper.
-- <code>tests/</code> — focused checks for the client contracts and repository pipeline.
+- <code>src/MainWindow/</code>：主页、账号区、通知、设置入口、主题和更新。
+- <code>src/Repository/</code>：构建目录、仓库选择器、部署操作、存档和本地部署管理。
+- <code>src/Engine/</code>：目录解析、构建选择、下载、归档处理、适配器和部署逻辑。
+- <code>src/Connection/</code>：连接来源、代理设置和路由。
+- <code>src/Theme/</code>：主题包、播放、键盘音效和主题资源。
+- <code>src/Shared/</code>：账号客户端、协议激活、窗口尺寸和共享服务。
+- <code>server/</code>：配套控制台、公开介绍页和只读更新服务。
+- <code>Updates/</code>：签名更新清单验证和更新助手。
+- <code>tests/</code>：客户端契约和仓库部署流程的定向检查。
 
-## Boundaries
+## 能力边界
 
-Launcher VI does not include game executables, game assets, or proprietary media. Published build artifacts remain subject to their own upstream licenses and distribution terms.
+仓库不包含游戏可执行文件、游戏资源或未确认可再分发权利的媒体。已发布的社区构建制品仍受其上游许可证和分发条款约束。
 
-The update service accepts packages signed by a trusted publisher. Signing keys, production credentials, host configuration, and release artifacts are kept outside this source repository.
+更新服务只接受受信发布者签名的程序包。签名密钥、生产凭据、主机配置和正式发布制品均不存放在此源码仓库中。
 
-## License
+## 许可证
 
-The source code is licensed under the [PolyForm Noncommercial License 1.0.0](./LICENSE.md). Third-party components retain their own licenses. See [InfoHost/THIRD-PARTY-NOTICES.txt](./InfoHost/THIRD-PARTY-NOTICES.txt) for the notification host notices.
+源码采用 [PolyForm 非商业许可证 1.0.0](./LICENSE.md)。第三方组件继续遵循各自的许可证。通知窗口相关声明见 [InfoHost/THIRD-PARTY-NOTICES.txt](./InfoHost/THIRD-PARTY-NOTICES.txt)。
 
-## Links
+## 相关链接
 
-- [Launcher VI website](https://vi.ramirinko.top/launcher/)
-- [Theme Center](https://1813561458.share.123pan.cn/123pan/posSVv-tp9Z)
-- [Releases and tags](https://github.com/YunxiRamito/LauncherVI/tags)
+- [Launcher VI 介绍页](https://vi.ramirinko.top/launcher/)
+- [主题中心](https://1813561458.share.123pan.cn/123pan/posSVv-tp9Z)
+- [GitHub Releases 与标签](https://github.com/YunxiRamito/LauncherVI/tags)
