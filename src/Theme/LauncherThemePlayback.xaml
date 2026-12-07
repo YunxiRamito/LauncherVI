@@ -17,7 +17,9 @@
             <SolidColorBrush x:Key="TextBrush" Color="#FFF8F7FA" />
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid x:Name="PlaybackRoot" Background="Black" Opacity="0" IsHitTestVisible="False" Tapped="PlaybackRoot_Tapped">
+    <!-- 底色默认透明：这层是整窗 Grid，静止态只要还带着实色，任何一次「opacity 没落回 0」
+         都会表现成整窗发灰。实色由 BeginPlayback / ShowStatusPanel 在真正要呈现时再给。 -->
+    <Grid x:Name="PlaybackRoot" Background="Transparent" Opacity="0" IsHitTestVisible="False" Tapped="PlaybackRoot_Tapped">
         <Grid x:Name="SceneHost" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
             <Image x:Name="SceneFront" Stretch="UniformToFill" Visibility="Collapsed" />
             <Image x:Name="SceneBack" Stretch="UniformToFill" Visibility="Collapsed" Opacity="0" />
