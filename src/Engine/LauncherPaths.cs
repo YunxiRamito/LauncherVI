@@ -306,7 +306,10 @@ internal static class LauncherPaths
         }
         catch (Exception error) when (IsProbeFailure(error))
         {
-            throw new InvalidOperationException($"目标目录不可写：{error.Message}", error);
+            string hint = LauncherIntegrity.IsLow
+                ? "当前启动器以低完整性运行，请从普通用户目录重新启动后再选择目标目录。"
+                : "请确认当前用户拥有该目录的写入权限。";
+            throw new InvalidOperationException($"目标目录不可写：{error.Message} {hint}", error);
         }
         finally
         {
@@ -375,8 +378,18 @@ internal static class LauncherPaths
             return path.Exists && path.ResolveLinkTarget(true) is { } target ? target.FullName : path.FullName;
         }
 
-        string relative = Path.GetRelativePath(ResolveDirectory(new DirectoryInfo(AppContext.BaseDirectory)),
-            ResolveDirectory(new DirectoryInfo(dataDirectory)));
+        string installation = ResolveDirectory(new DirectoryInfo(AppContext.BaseDirectory));
+        string target = ResolveDirectory(new DirectoryInfo(dataDirectory));
+
+        // Debug builds are launched from a nested bin folder. Treat both that
+        // folder and its containing project/install directory as installation
+        // space, so selecting the launcher folder itself cannot become the data
+        // root and later be replaced by an update.
+        if (IsInside(target, installation) || IsInside(installation, target))
+            throw new InvalidOperationException("数据目录不能位于启动器安装目录内或包含安装目录，请选择独立文件夹。\n"
+                + $"当前安装目录：{installation}");
+
+        string relative = Path.GetRelativePath(installation, target);
         if (!Path.IsPathRooted(relative) && relative != ".."
             && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new InvalidOperationException("更新会替换安装目录。请在设置的目录页选择安装目录以外的数据目录，再重启启动器。");
@@ -657,13 +670,30 @@ internal static class LauncherPaths
             return;
         try
         {
-            if (File.Exists(path))
-                Process.Start("explorer.exe", $"/select,\"{path}\"");
-            else if (Directory.Exists(path))
-                Process.Start("explorer.exe", $"\"{path}\"");
+            string fullPath = Path.GetFullPath(path.Trim());
+            ProcessStartInfo start = new()
+            {
+                FileName = "explorer.exe",
+                UseShellExecute = true,
+                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            };
+            if (File.Exists(fullPath))
+                start.Arguments = $"/select,\"{fullPath}\"";
+            else if (Directory.Exists(fullPath))
+                start.Arguments = $"\"{fullPath}\"";
+            else
+                return;
+            Process.Start(start);
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException
+                                          or IOException or ArgumentException)
         {
+            // Explorer is a shell broker. A low-integrity process can fail to
+            // start it through the normal process path, so retry through the
+            // shell without allowing the error to escape into the UI thread.
+            try { OpenExternal(path); }
+            catch (Exception retryError) when (retryError is System.ComponentModel.Win32Exception
+                                                or InvalidOperationException or IOException or ArgumentException) { }
         }
     }
 }

@@ -617,7 +617,8 @@ public sealed partial class MainWindow
                     button.Click -= ThemeSound_Click;
                     if (!ReferenceEquals(button, LaunchButton) &&
                         !ReferenceEquals(button, ForceStopButton) &&
-                        automationId != "SettingsBackButton" && button.Name != "BackButton")
+                        automationId != "SettingsBackButton" && automationId != "ParamsCloseButton" &&
+                        button.Name != "BackButton")
                     {
                         button.Click += ThemeSound_Click;
                     }

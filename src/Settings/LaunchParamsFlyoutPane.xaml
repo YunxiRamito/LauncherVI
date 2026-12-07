@@ -69,6 +69,7 @@
 
         <Border x:Name="PaneSurface" Width="360" HorizontalAlignment="Right" VerticalAlignment="Stretch"
                 BorderThickness="1,0,0,0" BorderBrush="{StaticResource FpLineBrush}"
+                CornerRadius="10,0,0,10"
                 RenderTransformOrigin="1,0.5">
             <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="360" /></Border.RenderTransform>
             <Border.Background>
@@ -98,7 +99,8 @@
                             Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpMutedBrush}"
                             FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}"
                             FocusVisualSecondaryBrush="{StaticResource FpAccentSoftBrush}"
-                            AutomationProperties.AutomationId="ParamsCloseButton" Click="CloseButton_Click">
+                            AutomationProperties.AutomationId="ParamsCloseButton" Click="CloseButton_Click"
+                            KeyDown="CloseButton_KeyDown">
                         <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
                     </Button>
                 </Grid>
@@ -240,7 +242,8 @@
                             Foreground="{StaticResource FpTitleBrush}"
                             FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}"
                             FocusVisualSecondaryBrush="{StaticResource FpAccentSoftBrush}"
-                            AutomationProperties.AutomationId="ParamsApplyButton" Click="ApplyButton_Click">
+                            AutomationProperties.AutomationId="ParamsApplyButton" Click="ApplyButton_Click"
+                            KeyDown="ApplyButton_KeyDown">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <ContentPresenter x:Name="ApplyPresenter"

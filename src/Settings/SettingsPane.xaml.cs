@@ -129,6 +129,10 @@ public sealed partial class SettingsPane : UserControl
             PluginsChevron, AboutChevron];
         foreach (var button in _categories)
             _focusFrost.Attach(button);
+        PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
+        PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
+        _focusFrost.Attach(PluginsControl.InstallButtonControl);
+        _focusFrost.Attach(PluginsControl.OpenFolderButtonControl);
         _focusFrost.Attach(BackButton);
         _focusFrost.Attach(AccountActionButton);
         _focusFrost.Attach(OpenAuthorizationButton, isPrimaryAccent: true);
@@ -1119,6 +1123,9 @@ public sealed partial class SettingsPane : UserControl
                     ? PrecompileControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, UpdatesButton) ? UpdateControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GeneralButton) ? GeneralSettingsFocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, GameDirectoryButton) ? GameDirectoryControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, LaunchParamsButton) ? LaunchParamsControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, PluginsButton) ? PluginsControl.FocusStops().FirstOrDefault() ?? BackButton
                 : BackButton;
 
     private void ReturnToNavigation()
@@ -1742,11 +1749,17 @@ public sealed partial class SettingsPane : UserControl
         bool generalPage = _selectedIndex == Array.IndexOf(_categories, GeneralButton);
         bool repositoryPage = ReferenceEquals(_categories[_selectedIndex], SavesButton);
         bool updatesPage = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
+        bool gameDirectoryPage = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
+        bool launchParamsPage = _selectedIndex == Array.IndexOf(_categories, LaunchParamsButton);
+        bool pluginsPage = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
         if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
             return; // The native popup owns arrows, Tab and Escape while open.
         var previewStops = generalPage ? GeneralSettingsFocusStops()
             : repositoryPage ? RepositorySettingsControl.FocusStops()
-            : updatesPage ? UpdateFocusStops() : Array.Empty<Control>();
+            : updatesPage ? UpdateFocusStops()
+            : gameDirectoryPage ? GameDirectoryControl.FocusStops()
+            : launchParamsPage ? LaunchParamsControl.FocusStops()
+            : pluginsPage ? PluginsControl.FocusStops() : Array.Empty<Control>();
         var previewField = FindSettingsFocusStop(focused, previewStops);
         if (openCombo is not null)
             return;
@@ -1773,7 +1786,8 @@ public sealed partial class SettingsPane : UserControl
                 int target = Array.IndexOf(previewStops, previewField) + direction;
                 var sameRow = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
-                    : UpdateControl.FindHorizontalStop(previewField, direction);
+                    : updatesPage ? UpdateControl.FindHorizontalStop(previewField, direction)
+                    : null;
                 if (target >= 0 && target < previewStops.Length && ReferenceEquals(previewStops[target], sameRow))
                     target += direction;
                 FocusControl(target >= 0 && target < previewStops.Length ? previewStops[target] : _categories[_selectedIndex]);
@@ -1957,6 +1971,12 @@ public sealed partial class SettingsPane : UserControl
             stops.AddRange(AccountPreferenceStops());
         else if (_selectedIndex == Array.IndexOf(_categories, UpdatesButton))
             stops.AddRange(UpdateFocusStops());
+        else if (_selectedIndex == Array.IndexOf(_categories, GameDirectoryButton))
+            stops.AddRange(GameDirectoryControl.FocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
+        else if (_selectedIndex == Array.IndexOf(_categories, LaunchParamsButton))
+            stops.AddRange(LaunchParamsControl.FocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
+        else if (_selectedIndex == Array.IndexOf(_categories, PluginsButton))
+            stops.AddRange(PluginsControl.FocusStops());
 
         int index = stops.IndexOf(field ?? focused as Control ?? BackButton);
         // 焦点落在仓库列表的某一行上时，行本身不是一个焦点站：按它所在的列表算。

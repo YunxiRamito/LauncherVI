@@ -169,11 +169,24 @@ pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
 ## 7. 提交前自检
 
 ```
-dotnet build LauncherVI.csproj -c Debug            # 0 error 0 warning
+dotnet restore LauncherVI.csproj --runtime win-x64
+dotnet build LauncherVI.csproj -c Debug            # 0 error；记录并区分环境警告
 dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
 dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
 pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
 ```
+
+构建被正在运行的启动器锁住时，不要为了验证去杀掉用户正在看的预览窗口。使用项目盘临时输出目录，避免污染 `bin`：
+
+```powershell
+$env:DOTNET_ROOT = "G:\DeepSeek DSH\.tools\dotnet"
+$env:NUGET_PACKAGES = "G:\DeepSeek DSH\.nuget-packages"
+$env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+dotnet build LauncherVI.csproj -c Debug --no-restore `
+  -p:OutDir=".tmp\buildout\" -p:IntermediateOutputPath=".tmp\obj-main\"
+```
+
+`NU1900` 这类 NuGet 漏洞索引缓存权限警告不等同于代码编译失败，要在交付记录中注明。`NETSDK1112`、缺少 SDK/runtime 包和锁文件属于环境阻断，不能写成“已验证”。
 
 然后真机看一眼：**Win11 与 Win10 各切一次**，确认这张表里没有一项是坏的：
 
@@ -193,9 +206,9 @@ pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
 
 | 位置 | 取值 | 例子 |
 |---|---|---|
-| `<Version>` / `<InformationalVersion>` | 发布标签 | `0.2.0-alpha.1` |
-| `<AssemblyVersion>` / `<FileVersion>` | 四段内部版本 | `0.2.0.1` |
-| 清单 `version` / 包文件名 | 与 `FileVersion` 一致 | `0.2.0.1` |
+| `<Version>` / `<InformationalVersion>` | 发布标签 | `0.2.2-alpha.1` |
+| `<AssemblyVersion>` / `<FileVersion>` | 四段内部版本 | `0.2.2.1` |
+| 清单 `version` / 包文件名 | 与 `FileVersion` 一致 | `0.2.2.1` |
 
 **映射规则（`Updates/UpdateVersion.MapReleaseLabel`）**：
 
@@ -207,20 +220,20 @@ X.Y.Z-alpha    →  X.Y.Z.1     （不写序号按 1）
 
 第四段就是预发布序号本身，**不区分 alpha / rc**。所以：
 
-- 出包时标签 `0.2.0-alpha.1` 对应的四段版本一律是 `0.2.0.1`，不用心算
-- 下一个预发布 → `0.2.0-alpha.2` / `0.2.0.2`，依次递增
+- 出包时标签 `0.2.2-alpha.1` 对应的四段版本一律是 `0.2.2.1`，不用心算
+- 下一个预发布 → `0.2.2-alpha.2` / `0.2.2.2`，依次递增
 - 更新客户端靠这个比较：清单标签先归一成四段，再和本机 `FileVersion` 比
 
 出包命令（`-Version` 必须给**四段**版本，因为更新包的包名要匹配
 `LauncherVI-[四段].zip`，更新助手会按这个正则校验）：
 
 ```powershell
-pwsh -File tools\build-installer.ps1 -Version 0.2.0.1
-pwsh -File tools\publish-update.ps1 -Version 0.2.0.1 -Channel alpha -Proxy http://127.0.0.1:7890
-pwsh -File tools\sync-gtahub.ps1 -Action release -Version 0.2.0.1 -Prerelease -ChangelogFile <说明.md>
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.2.1
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.2.1 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -Label 0.2.2-alpha.1 -Prerelease -ChangelogFile <说明.md>
 ```
 
-GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.0-alpha.1`。
+GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.2-alpha.1`。
 ---
 
 ## 9. 运行时依赖：能不变就不变（铁律）
@@ -249,12 +262,14 @@ GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.0-alpha.1`。
 
 ### 10.1 改版本号
 
-按第 8 节：标签 `0.2.0-alpha.2` ⇔ 四段 `0.2.0.2`。三个文件一起改：
+按第 8 节：标签 `0.2.2-alpha.1` ⇔ 四段 `0.2.2.1`。三个文件一起改：
 
 ```
-LauncherVI.csproj                      Version / AssemblyVersion / FileVersion / InformationalVersion
+LauncherVI.csproj                           Version / AssemblyVersion / FileVersion / InformationalVersion
 bootstrap/Prereq/LauncherVI.Prereq.csproj   Version
 ```
+
+发版前先确认工作树只包含本轮已审阅的代码、资源和文档，远端 `origin/main` 已 fetch 并与本地提交关系明确。不要把 `.preview/`、`.tmp/`、`tools/secrets/`、运行日志或用户数据提交进仓库。
 
 ### 10.2 出包
 
@@ -267,27 +282,29 @@ $env:DOTNET_ROOT="G:\DeepSeek DSH\.tools\dotnet"
 $env:NUGET_PACKAGES="G:\DeepSeek DSH\.nuget-packages"
 $env:PATH="$env:DOTNET_ROOT;$env:PATH"
 
-pwsh -File tools\build-installer.ps1 -Version 0.2.0.2
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.2.1
 ```
 
 产物（`.preview\publish\` 下）：
 
 ```
-setup\LauncherVI-Setup-0.2.0.2.exe
-feed\LauncherVI-0.2.0.2.zip          更新包，根目录必须是 LauncherVI.exe
+setup\LauncherVI-Setup-0.2.2.1.exe
+feed\LauncherVI-0.2.2.1.zip          更新包，根目录必须是 LauncherVI.exe
 feed\manifest.json                   已签名清单
 ```
+
+当前 `build-installer.ps1` 生成自包含安装包，安装包带 .NET/Windows App SDK 运行时。自更新 zip 按 `LauncherPayload.ps1` 分类，只带启动器自有文件，运行时留在安装目录。不要根据旧版 release 的体积或“全量更新包”描述手工改包内容，先以脚本的闸门和 zip 条目检查为准。
 
 ### 10.3 发到 R2（更新源）
 
 ```powershell
-pwsh -File tools\publish-update.ps1 -Version 0.2.0.2 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.2.1 -Channel alpha -Proxy http://127.0.0.1:7890
 ```
 
 它会：
 
-1. 传 `launcher/packages/LauncherVI-0.2.0.2.zip` + 两个清单
-2. 传 `launcher/setup/LauncherVI-Setup-0.2.0.2.exe`，**并且**写一份固定链接 `LauncherVI-Setup-latest.exe`
+1. 传 `launcher/packages/LauncherVI-0.2.2.1.zip` + 两个清单
+2. 传 `launcher/setup/LauncherVI-Setup-0.2.2.1.exe`，**并且**写一份固定链接 `LauncherVI-Setup-latest.exe`
 3. **清掉旧版本**：`packages/` 只留当前 zip，`setup/` 只留当前 exe 与 latest
 4. 校验公网可读 + 包长度
 
@@ -298,26 +315,29 @@ pwsh -File tools\publish-update.ps1 -Version 0.2.0.2 -Channel alpha -Proxy http:
 **标签用发布标签，附件名用四段版本** —— 更新助手的包名正则是四段，附件名不能带 `-alpha`：
 
 ```powershell
-gh release create "v0.2.0-alpha.2" `
-  --title "Launcher VI 0.2.0-alpha.2" `
-  --notes-file .preview\release-notes-0.2.0.2.md `
+gh release create "v0.2.2-alpha.1" `
+  --title "Launcher VI 0.2.2-alpha.1" `
+  --notes-file .preview\release-notes-0.2.2.1.md `
   --prerelease --target main `
-  .preview\publish\setup\LauncherVI-Setup-0.2.0.2.exe `
-  .preview\publish\feed\LauncherVI-0.2.0.2.zip `
+  .preview\publish\setup\LauncherVI-Setup-0.2.2.1.exe `
+  .preview\publish\feed\LauncherVI-0.2.2.1.zip `
   .preview\publish\feed\manifest.json
 ```
+
+GitHub 最新的 `v0.2.1-alpha.5` release 已核对，实际约定是：目标为 `main`，标记为 Pre-release，标签使用 `v0.2.1-alpha.5`，附件使用四段文件版本 `LauncherVI-0.2.1.5.zip`、`LauncherVI-Setup-0.2.1.5.exe` 和 `manifest.json`。附件中不放带 `-alpha` 的文件名。发布说明开头同时写发布标签和清单/文件版本，并分为“新增”“修复”“更新说明”“累积内容”等小节。新版本照此结构生成说明，不能把 GitHub 标签直接当作 `-Version` 参数。
 
 ### 10.5 gtahub
 
 先 mirror（把 main 与 tag 推过去），再建 release：
 
 ```powershell
-pwsh -File tools\sync-gtahub.ps1 -Action mirror -Proxy http://127.0.0.1:7890
-pwsh -File tools\sync-gtahub.ps1 -Action release -Version 0.2.0.2 -Label 0.2.0-alpha.2 `
-     -Prerelease -ChangelogFile .preview\release-notes-0.2.0.2.md -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action verify -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action mirror -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -Label 0.2.2-alpha.1 `
+     -Prerelease -ChangelogFile .preview\release-notes-0.2.2.1.md -Proxy http://127.0.0.1:7890
 ```
 
-`-Version` 管包名，`-Label` 管 tag 与标题。**tag 是 gh 那边创建的，本地没有** —— mirror 前先 `git fetch --tags`，否则推不过去。
+`-Version` 管包名，`-Label` 管 tag 与标题。Forgejo 端若已有同名 release，默认不重建，需明确加 `-Update` 才更新文案或预发布标记。`-Action verify` 是只读前置检查。mirror 前先 `git fetch --tags`，再确认远端 main 和 tag 的提交关系。
 
 ### 10.6 踩过的坑
 
@@ -326,17 +346,18 @@ pwsh -File tools\sync-gtahub.ps1 -Action release -Version 0.2.0.2 -Label 0.2.0-a
 | `MSB3027 文件被 LauncherVI(N) 锁定` | 启动器还开着，先杀进程再构建 |
 | `sdk-not-found` / `NETSDK1045` | 没设 `DOTNET_ROOT` 与 `PATH`，脚本里调的是裸 `dotnet` |
 | gtahub 返回 **HTTP 503 Maintenance** | 站点维护，不是我们的问题；过一会儿重试，GitHub 那边不受影响 |
-| drift：R2 与 GitHub 附件字节不同 | 重新 build 会让 zip 字节变化。**以 R2 为准**（更新走 R2），GitHub/gtahub 附件需要重新上传（`gh release delete-asset` 后 `--clobber`） |
+| drift：R2 与 GitHub 附件字节不同 | 重新 build 会让 zip 字节变化。以本次最终构建产物为准，重新上传所有渠道，并用 SHA-256 校验；不要让 GitHub release、R2 和 gtahub 指向不同构建 |
 | `launcher-strings.json.gz` 冲突 | 二进制资源不手工合并，跑 `tools\Compress-Resources.ps1 -Root "."` 重新生成 |
 | `.preview\publish\setup` 里的安装包忽然没了 | 有脚本/清理把它当临时文件删了。出包后立刻发版，别隔太久 |
 
 ### 10.7 发版后自检
 
-1. R2：`manifest.json` 的 `version` / `sha256` 与本地一致；`packages/` 与 `setup/` 只剩当前版本
-2. 老版本启动器点「检查更新」能收到（清单版本大于本机 `FileVersion`）
-3. 装完版本角标显示发布标签（`0.2.0-alpha.2`），不是四段
-4. GitHub 与 gtahub 的 release 附件齐全（exe / zip / manifest）
-5. 群里公告的下载链接用 `LauncherVI-Setup-latest.exe`，不要贴带版本号的那条
+1. R2：`manifest.json` 的 payload `version` / `sha256` / `sizeBytes` 与本地 zip 一致，固定安装包链接可读，旧包清理结果符合脚本输出
+2. 老版本启动器点「检查更新」能收到（清单版本大于本机 `FileVersion`），并能区分安装包与自更新 zip 的 runtime 指纹
+3. 安装后版本角标显示发布标签（`0.2.2-alpha.1`），文件属性和清单使用四段版本 `0.2.2.1`
+4. GitHub 与 gtahub 的 release 均指向 `main` 对应提交，附件齐全且 SHA-256 与本地最终产物一致（exe / zip / manifest）
+5. GitHub release 正文包含标签与文件版本，更新说明、修复和累积内容与实际改动一致
+6. 群里公告的下载链接用 `LauncherVI-Setup-latest.exe`，不要贴带版本号的那条
 ---
 
 ## 11. 仓库维护：端口 EXE 发布到 Cloudflare R2

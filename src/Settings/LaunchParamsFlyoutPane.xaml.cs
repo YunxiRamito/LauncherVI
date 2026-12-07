@@ -50,10 +50,17 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private Func<string, string> _text = key => key;
     private Control? _returnFocus;
 
+    private readonly Control[] _focusStops;
+
     public LaunchParamsFlyoutPane()
     {
         InitializeComponent();
         PaneTranslation.X = PaneWidthValue;
+        _focusStops = [CloseButton, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
+            TextureQualitySelector, VSyncSelector, FgTypeSelector, FramegenSelector, FpsSlider,
+            SeriesSToggle, ApplyButton];
+        foreach (Control stop in _focusStops)
+            stop.GotFocus += FocusStop_GotFocus;
     }
 
     internal event EventHandler? Dismissed;
@@ -247,7 +254,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         Backdrop.Opacity = 0;
         PaneTranslation.X = PaneWidthValue;
         Animate(opening: true, _animationGeneration);
-        CloseButton.Focus(FocusState.Programmatic);
+        DeferFocus(CloseButton);
     }
 
     /// <summary>
@@ -553,15 +560,86 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     // ApplyButton 保持 Dismiss()：它是「确认」，按规矩不套返回音效。
     private void ApplyButton_Click(object sender, RoutedEventArgs args) => Dismiss();
 
+    private void ApplyButton_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)
+        {
+            args.Handled = true;
+            Dismiss();
+        }
+    }
+
     private void CloseButton_Click(object sender, RoutedEventArgs args) => RequestBack();
+
+    private void CloseButton_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)
+        {
+            args.Handled = true;
+            RequestBack();
+        }
+    }
 
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs args) => RequestBack();
 
     private void Pane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key != VirtualKey.Escape || _isClosing)
+        if (_isClosing)
             return;
-        args.Handled = true;
-        RequestBack();
+        if (args.Key == VirtualKey.Escape)
+        {
+            args.Handled = true;
+            RequestBack();
+            return;
+        }
+
+        if (args.Key == VirtualKey.Tab)
+        {
+            args.Handled = true;
+            bool backwards = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            MoveFocusStop(backwards ? -1 : 1);
+        }
+    }
+
+    private void MoveFocusStop(int delta)
+    {
+        object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+        int index = Array.IndexOf(_focusStops, focused as Control);
+        int start = index < 0 ? (delta > 0 ? -1 : _focusStops.Length) : index;
+        for (int step = 0; step < _focusStops.Length; step++)
+        {
+            index = (start + delta * (step + 1) + _focusStops.Length * 2) % _focusStops.Length;
+            Control candidate = _focusStops[index];
+            if (candidate.Visibility == Visibility.Visible && candidate.IsEnabled && candidate.IsTabStop)
+            {
+                DeferFocus(candidate);
+                return;
+            }
+        }
+    }
+
+    private void FocusStop_GotFocus(object sender, RoutedEventArgs args)
+    {
+        if (sender is Control control && !_reduceMotion)
+            control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true });
+    }
+
+    private void DeferFocus(Control? control, FocusState state = FocusState.Programmatic, int attempts = 2)
+    {
+        if (control is null)
+            return;
+
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (Visibility != Visibility.Visible || _isClosing || !control.IsEnabled)
+                    return;
+                if (control.Focus(state) || attempts <= 1)
+                    return;
+                DeferFocus(control, state, attempts - 1);
+            }))
+        {
+            control.Focus(state);
+        }
     }
 }

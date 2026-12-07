@@ -1032,8 +1032,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private static IEnumerable<string> ShaderDirectoriesFor(LauncherSettings settings, string repo, string version)
     {
-        // 两套真实的缓存位置：预编译按端口一个目录（PortCacheDir），版本契约按 repo/版本一个目录。
-        // shared 模式下 PortCacheDir 就是"所有仓库共用的根"，卸载单个仓库绝不能删它。
+        // 版本隔离模式下按当前仓库和版本清理，所有端口共享时不能随单个仓库卸载。
         if (repo.Length > 0 && settings.Precompile.CacheMode == "perPort")
             yield return LauncherPrecompile.PortCacheDir(settings, repo);
         if (repo.Length > 0 && version.Length > 0)

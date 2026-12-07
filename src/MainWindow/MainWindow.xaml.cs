@@ -775,7 +775,7 @@ public sealed partial class MainWindow : Window
 
     private void SpatialControl_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || PreferencesPane.IsOpen || RepositoryPicker.IsOpen || args.KeyStatus.IsMenuKeyDown)
+        if (args.Handled || PreferencesPane.IsOpen || RepositoryPicker.IsOpen || ParamsFlyout.IsOpen || args.KeyStatus.IsMenuKeyDown)
             return;
 
         FocusNavigationDirection? direction = args.Key switch

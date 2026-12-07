@@ -23,6 +23,7 @@
     <Compile Include="../../src/Theme/LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
     <!-- 卸载链路：路径安全判定与「删干净才清登记」的顺序都在 LauncherRepositoryRemoval 里。 -->
     <Compile Include="../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
+    <Compile Include="../../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
     <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryRemoval.cs" Link="LauncherRepositoryRemoval.cs" />
     <!-- 管线预热判据：.NET 8 下真的建目录、写文件来验「什么才算预热产物」，见 Program.cs 尾段。 -->

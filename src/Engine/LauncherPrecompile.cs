@@ -48,11 +48,7 @@ internal static class LauncherPrecompile
     /// 索引与产物天然同处，换谁都拆不开。
     /// </para>
     /// <para>
-    /// <b>按端口分、不按版本分</b>（P1-3）。以前这里是 <c>…\&lt;版本&gt;\home\cache</c>，
-    /// 于是每装一个新版本就换一个空目录：larp 那套着色器翻译要 20–30 分钟，换一版全废，
-    /// 而端口自己的缓存其实是按内容寻址的（文件名就是着色器字节的哈希），该不该失效该由端口
-    /// 按自己的翻译器版本判断，不该由目录名判断。真要换版本就清空，那是设置里
-    /// <c>ClearOnVersionChange</c> 的事，用户显式打开才会删。
+    /// 版本隔离打开时使用 <c>…\&lt;版本&gt;\home\cache</c>，关闭时使用共享缓存根。
     /// </para>
     /// <para>
     /// 旧布局的目录不会被自动搬走、也不会被自动删：只在日志里说明"从 A 变成 B"，去留交给用户。
@@ -60,10 +56,7 @@ internal static class LauncherPrecompile
     /// 那是用户显式点的，且只删 <c>&lt;版本&gt;\home\cache</c> 这一棵，登记版本与最新版本一律保留。
     /// </para>
     /// <para>
-    /// 关于「缓存方式」（<c>perPort</c> / <c>shared</c>）：启动器自己的私有根本来就是按端口分的
-    /// （路径里有端口 slug），两种方式在这里落到同一个目录，多出来的那一层只在用户**自己指定**
-    /// 着色器位置时才有意义（见 <see cref="ResolveCacheDir(LauncherSettings, string)"/>）。
-    /// 这也是 P1-3 的取舍：换个版本就换目录，等于把 20–30 分钟的翻译成果扔掉。
+    /// <c>perPort</c> 是旧配置值，现作为“版本隔离”开关的开启状态保留，以兼容已有设置文件。
     /// </para>
     /// </summary>
     internal static string PrivateCacheDir(string repo) => Path.Combine(PortDataRoot(repo), "home", "cache");
@@ -123,30 +116,29 @@ internal static class LauncherPrecompile
         }
     }
 
-    /// <summary>缓存根（不含 per-port 细分）：显式指定就用用户的目录，否则用我们自己的私有根。</summary>
+    /// <summary>所有端口共享的默认缓存根。</summary>
+    private static string SharedCacheDir => Path.Combine(LauncherPaths.DataDir, "shader-cache");
+
+    /// <summary>缓存根：开关打开时按端口和版本隔离，关闭时所有端口共用一份。</summary>
     internal static string ResolveCacheDir(LauncherSettings settings) =>
         ResolveCacheDir(settings, settings.Ui.SelectedRepo);
 
     internal static string ResolveCacheDir(LauncherSettings settings, string repo)
     {
-        if (!HasUserCacheDir(settings))
-            return PrivateCacheDir(repo);
+        if (settings.Precompile.CacheMode != "perPort")
+            return HasUserCacheDir(settings) ? settings.ShaderRoot : SharedCacheDir;
 
-        // 显式指定时仍是用户的目录，per-port 细分照旧：那是用户自己的选择，
-        // 我们只把这一份目录当端口的缓存根，不改它的含义。
-        string baseDir = settings.ShaderRoot;
-        return settings.Precompile.CacheMode == "perPort" ? Path.Combine(baseDir, "per-port") : baseDir;
+        string version = InstalledVersionOf(settings, repo);
+        if (!HasUserCacheDir(settings))
+            return version.Length > 0 ? VersionScopedCacheDir(settings, repo) : PrivateCacheDir(repo);
+
+        string repoSegment = LauncherPaths.RepoSegment(repo.Length > 0 ? repo : "port");
+        string versionSegment = LauncherPaths.RepoSegment(version.Length > 0 ? version : "unknown");
+        return Path.Combine(settings.ShaderRoot, "per-version", repoSegment, versionSegment);
     }
 
     internal static string PortCacheDir(LauncherSettings settings, string repo)
-    {
-        if (!HasUserCacheDir(settings))
-            return PrivateCacheDir(repo);
-        string baseDir = ResolveCacheDir(settings, repo);
-        if (settings.Precompile.CacheMode != "perPort")
-            return baseDir;
-        return Path.Combine(baseDir, PortFolder(repo));
-    }
+        => ResolveCacheDir(settings, repo);
 
     // ---------------------------------------------------------------- 旧版缓存清理（P1-3 之前按版本分的目录）
 
@@ -349,8 +341,8 @@ internal static class LauncherPrecompile
     /// <para>
     /// 两件事要说清楚：<br/>
     /// 1. 旧目录有产物、没索引 —— 那种目录补不出索引，只能在我们自己的根里重译一遍；<br/>
-    /// 2. 缓存目录刚从"按版本分"改成"按端口共用"（P1-3）—— 给出"从 A 变为 B"的原样路径，
-    ///    并明确旧目录没删。用户可能想自己把里面几万个已翻译的着色器搬过来。
+    /// 2. 缓存目录在版本隔离和共享之间切换时，给出"从 A 变为 B"的原样路径，
+    ///    并明确旧目录没删。用户可能想自己搬运已翻译的着色器。
     /// </para>
     /// </summary>
     internal static string DescribeCacheChoice(LauncherSettings settings, string cacheDir, string repo)
@@ -376,15 +368,15 @@ internal static class LauncherPrecompile
             }
         }
 
-        // 按版本分目录的老布局：现在同一端口所有版本共用一份，这里把"从哪变到哪"写死进日志。
         // 只报一条（当前安装版本优先），旧目录一律不删。
         foreach (string versioned in VersionScopedCacheDirs(settings, repo))
         {
             string candidate = SafeFullPath(versioned);
             if (candidate.Length == 0 || string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase))
                 continue;
-            lines.Add($"缓存目录从 {candidate} 变为 {cacheDir}：同一端口的所有版本现在共用这一份，"
-                      + "换版本不再重译着色器；旧目录原样保留（没有删除），需要的话可以手动把里面的产物搬过来");
+            string layout = settings.Precompile.CacheMode == "perPort" ? "版本隔离" : "所有端口共享";
+            lines.Add($"缓存目录从 {candidate} 变为 {cacheDir}：当前设置为{layout}，"
+                      + "旧目录原样保留（没有删除），需要的话可以手动把里面的产物搬过来");
             break;
         }
         return string.Join("\n", lines);

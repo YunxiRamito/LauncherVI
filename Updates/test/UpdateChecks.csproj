@@ -8,6 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../UpdateHelper/UpdateParentProcess.cs" />
-    <Compile Include="Checks.cs.in;../UpdateFeedClient.cs;../UpdateVersion.cs;../UpdateTrustConfiguration.cs;../UpdateUiSnapshot.cs;../UpdateHelperProtocol.cs" />
+    <Compile Include="Checks.cs.in;../UpdateFeedClient.cs;../UpdateVersion.cs;../UpdateTrustConfiguration.cs;../UpdateUiSnapshot.cs;../UpdateHelperProtocol.cs;../UpdateHelperStaging.cs" />
   </ItemGroup>
 </Project>

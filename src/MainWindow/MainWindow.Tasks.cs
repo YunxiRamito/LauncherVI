@@ -19,6 +19,15 @@ public sealed partial class MainWindow
         SyncCornerRadiiAfterLayout(ParamsFlyout);
     }
 
+    private void ParamsButton_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key is Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.GamepadA or Windows.System.VirtualKey.Space)
+        {
+            args.Handled = true;
+            ParamsButton_Click(sender, new RoutedEventArgs());
+        }
+    }
+
     /// <summary>
     /// 打开运行日志的二级界面。日志不再是独立窗口：它和设置面板一样叠在主窗口里，
     /// 打开期间主界面降级为不可交互，关闭后焦点回到触发它的按钮。

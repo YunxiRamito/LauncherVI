@@ -392,18 +392,21 @@ internal static class LauncherAccountClient
         string returnLinkText, string language, CancellationToken cancellation)
     {
         string status = valid ? "200 OK" : "400 Bad Request";
+        string nonce = Base64Url(RandomNumberGenerator.GetBytes(16));
         string label = WebUtility.HtmlEncode(valid ? returnText : "Invalid Launcher VI callback.");
+        string stateClass = approved ? "success" : valid ? "pending" : "error";
+        string icon = approved ? "✓" : valid ? "…" : "!";
         // The scheme only brings the launcher to the foreground. No callback data goes in the link.
-        string link = valid ? $"<p><a href=\"{LauncherProtocol.ReturnLink}\">{WebUtility.HtmlEncode(returnLinkText)}</a></p>" : string.Empty;
-        string nonce = approved ? Base64Url(RandomNumberGenerator.GetBytes(16)) : string.Empty;
+        string link = valid ? $"<a class=\"action\" href=\"{LauncherProtocol.ReturnLink}\">{WebUtility.HtmlEncode(returnLinkText)}</a>" : string.Empty;
         string script = approved ? $"<script nonce=\"{nonce}\">window.location.replace('{LauncherProtocol.ReturnLink}');</script>" : string.Empty;
+        string style = ":root{color-scheme:dark;font-family:Segoe UI,system-ui,sans-serif;background:#090d16;color:#f7f8fc}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 15% 10%,#1f3158 0,#111a2c 34%,#090d16 72%)}main{width:min(100%,480px);position:relative;overflow:hidden;border:1px solid #34415b;border-radius:22px;background:rgba(18,25,41,.94);box-shadow:0 24px 70px #0008;animation:rise .5s cubic-bezier(.2,.8,.2,1)}main:before{content:\"\";display:block;height:5px;background:linear-gradient(90deg,#76b8ff,#b58cff,#ef8fb4)}.inner{padding:38px 36px 34px;text-align:center}.brand{display:inline-flex;align-items:center;gap:10px;color:#dbe6ff;font-weight:700;letter-spacing:.08em;font-size:14px;text-transform:uppercase}.mark{width:34px;height:34px;display:grid;place-items:center;border-radius:11px;background:linear-gradient(135deg,#78baff,#967cff);color:white;font-weight:800;box-shadow:0 8px 24px #6f9dff55}.status{width:72px;height:72px;margin:28px auto 20px;display:grid;place-items:center;border-radius:50%;font-size:40px;font-weight:700;color:#fff;background:#34415b}.success .status{background:#2c9b7a}.pending .status{background:#b97938}.error .status{background:#b24c65}h1{margin:0;font-size:25px;line-height:1.25;letter-spacing:-.02em}p{margin:14px 0 0;color:#b8c2d6;line-height:1.65;font-size:15px}.action{display:inline-flex;align-items:center;justify-content:center;margin-top:28px;min-height:46px;padding:0 22px;border-radius:13px;color:white;text-decoration:none;font-weight:700;background:linear-gradient(110deg,#5e9fff,#9576ef);box-shadow:0 10px 26px #628fff3d;transition:transform .2s ease,box-shadow .2s ease,filter .2s ease}.action:hover,.action:focus-visible{transform:translateY(-2px);filter:brightness(1.08);box-shadow:0 14px 32px #628fff66}.action:focus-visible{outline:3px solid #c7d8ff;outline-offset:3px}.hint{margin-top:18px;color:#7f8da8;font-size:12px}@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}@media(max-width:520px){body{padding:16px}.inner{padding:32px 24px 28px}main{border-radius:18px}}@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}";
+        string bodyHtml = $"<!doctype html><html lang=\"{WebUtility.HtmlEncode(language)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Launcher VI</title><style nonce=\"{nonce}\">{style}</style></head><body><main class=\"{stateClass}\" aria-live=\"polite\"><div class=\"inner\"><div class=\"brand\"><span class=\"mark\">VI</span><span>Launcher VI</span></div><div class=\"status\" aria-hidden=\"true\">{icon}</div><h1>{label}</h1>{link}</div></main>{script}</body></html>";
+        byte[] body = Encoding.UTF8.GetBytes(bodyHtml);
         string scriptPolicy = approved ? $"script-src 'nonce-{nonce}'; " : string.Empty;
-        byte[] body = Encoding.UTF8.GetBytes($"<!doctype html><html lang=\"{WebUtility.HtmlEncode(language)}\">" +
-            $"<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-            $"<title>Launcher VI</title><p>{label}</p>{link}{script}</html>");
+        string csp = $"default-src 'none'; style-src 'nonce-{nonce}'; {scriptPolicy}frame-ancestors 'none'";
         byte[] header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n" +
             $"Content-Length: {body.Length}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
-            $"Content-Security-Policy: default-src 'none'; {scriptPolicy}frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+            $"Content-Security-Policy: {csp}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(header, cancellation).ConfigureAwait(false);
         await stream.WriteAsync(body, cancellation).ConfigureAwait(false);
     }

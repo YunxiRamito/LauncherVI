@@ -19,16 +19,23 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class PluginsPane : UserControl
 {
+    internal Button InstallButtonControl => InstallButton;
+    internal Button OpenFolderButtonControl => OpenFolderButton;
     /// <summary>Raised when a plugin was enabled, disabled, installed or removed.</summary>
     internal event EventHandler? PluginsChanged;
 
     /// <summary>面板不自己播音效，只发事件，由主窗口统一播（见 agent.md 第 4 节）。</summary>
     internal event EventHandler<string>? SoundRequested;
 
+    /// <summary>通知设置外壳把动态创建的可聚焦控件接入焦点霜化。</summary>
+    internal event Action<Button>? FocusButtonCreated;
+    internal event Action<Button>? FocusButtonRemoved;
+
     private Func<string, string> _text = static key => key;
     private LauncherText? _textSource;
     private LauncherPluginHost? _host;
     private bool _busy;
+    private readonly List<Control> _focusStops = new();
 
     private Brush _cardBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     private Brush _lineBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -85,13 +92,33 @@ public sealed partial class PluginsPane : UserControl
         if (PluginList is null)
             return;
 
+        foreach (var button in _focusStops.OfType<Button>())
+            FocusButtonRemoved?.Invoke(button);
         PluginList.Children.Clear();
+        _focusStops.Clear();
 
         var plugins = _host?.Plugins ?? [];
         EmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         foreach (var plugin in plugins)
             PluginList.Children.Add(BuildRow(plugin));
+    }
+
+    internal Control[] FocusStops()
+    {
+        var controls = new List<Control> { InstallButton, OpenFolderButton };
+        controls.AddRange(_focusStops);
+        return controls.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled)
+            .Distinct()
+            .ToArray();
+    }
+
+    private T RegisterFocusStop<T>(T control) where T : Control
+    {
+        _focusStops.Add(control);
+        if (control is Button button)
+            FocusButtonCreated?.Invoke(button);
+        return control;
     }
 
     private FrameworkElement BuildRow(LoadedPlugin plugin)
@@ -167,14 +194,15 @@ public sealed partial class PluginsPane : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        var toggle = new ToggleSwitch
+        var toggle = RegisterFocusStop(new ToggleSwitch
         {
             IsOn = plugin.Enabled,
             MinWidth = 0,
             OnContent = string.Empty,
             OffContent = string.Empty,
             IsEnabled = !_busy,
-        };        AutomationProperties.SetAutomationId(toggle, $"PluginToggle_{manifest.Id}");
+        });
+        AutomationProperties.SetAutomationId(toggle, $"PluginToggle_{manifest.Id}");
         AutomationProperties.SetName(toggle,
             string.Format(CultureInfo.CurrentCulture, _text("pluginsToggle"), displayName));
         string pluginId = manifest.Id;
@@ -198,10 +226,10 @@ public sealed partial class PluginsPane : UserControl
             Refresh();
             PluginsChanged?.Invoke(this, EventArgs.Empty);
         };
-        actions.Children.Add(BuildMoreButton(plugin, displayName));
+        actions.Children.Add(RegisterFocusStop(BuildMoreButton(plugin, displayName)));
         actions.Children.Add(toggle);
 
-        var remove = new Button
+        var remove = RegisterFocusStop(new Button
         {
             Content = _text("pluginsRemove"),
             MinHeight = 30,
@@ -213,7 +241,7 @@ public sealed partial class PluginsPane : UserControl
             Foreground = _accentBrush,
             IsEnabled = !_busy,
             Visibility = plugin.IsBuiltIn ? Visibility.Collapsed : Visibility.Visible,
-        };
+        });
         AutomationProperties.SetAutomationId(remove, $"PluginRemove_{manifest.Id}");
         AutomationProperties.SetName(remove,
             string.Format(CultureInfo.CurrentCulture, _text("pluginsRemove"), displayName));
@@ -276,7 +304,7 @@ public sealed partial class PluginsPane : UserControl
             Foreground = _accentBrush,
             IsEnabled = !_busy,
         };
-        AutomationProperties.SetAutomationId(button, "PluginsMoreButton");
+        AutomationProperties.SetAutomationId(button, $"PluginsMore_{plugin.Manifest.Id}");
         AutomationProperties.SetName(button,
             string.Format(CultureInfo.CurrentCulture, _text("pluginsMore"), displayName));
 

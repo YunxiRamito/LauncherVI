@@ -2,7 +2,7 @@
 #
 # 凭据从 tools\secrets\cloudflare-r2.token 读（不进版本库）；也可以直接用环境变量
 # CLOUDFLARE_API_TOKEN 覆盖。用法：
-#   pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.0.2
+#   pwsh -NoProfile -File tools\publish-update.ps1 -Version <四段 FileVersion>
 #   加上 -Proxy http://127.0.0.1:7890 走代理（本机直连 R2 只有 180 KB/s 左右）
 param(
     [string]$Version = '',

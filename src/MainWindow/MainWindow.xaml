@@ -411,6 +411,7 @@
                             Template="{StaticResource SolidSurfaceButtonTemplate}"
                             FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                             AutomationProperties.AutomationId="ParamsButton" Click="ParamsButton_Click"
+                            KeyDown="ParamsButton_KeyDown"
                             ToolTipService.ToolTip="画面参数">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                         <FontIcon Glyph="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
