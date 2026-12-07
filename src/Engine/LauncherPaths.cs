@@ -18,16 +18,57 @@ internal static class LauncherPaths
     private static readonly Regex SlugNoise = new(@"[^a-z0-9._-]+", RegexOptions.Compiled);
     private static readonly Regex SlugTrim = new(@"^-+|-+$", RegexOptions.Compiled);
 
+    /// <summary>数据目录是从哪儿来的：环境变量 &gt; 锚点文件 &gt; 默认目录，逐级回落。</summary>
+    internal enum DataDirOrigin
+    {
+        Default = 0,
+        AnchorFile = 1,
+        Environment = 2,
+    }
+
     /// <summary>
-    /// 数据根目录：启动器自己管理的一切文件都在这里。可在「目录」页改到别的盘，
+    /// 数据根目录：启动器自己管理的一切文件都在这里。可在「设置 → 通用 → 数据目录」改到别的盘，
     /// 改完把指针写进固定位置的 data-root.txt，下次启动按指针解析。
     /// </summary>
     private static string? _dataDir;
+    private static string? _configuredDataDir;
+    private static DataDirOrigin _origin = DataDirOrigin.Default;
+
     internal static string DataDir
     {
-        get => _dataDir ??= ResolveDataDir();
+        get
+        {
+            EnsureResolved();
+            return _dataDir!;
+        }
         private set => _dataDir = value;
     }
+
+    /// <summary>用户选过（或环境变量指定）的路径；没设过是空串。它可能已经不在了。</summary>
+    internal static string ConfiguredDataDir
+    {
+        get
+        {
+            EnsureResolved();
+            return _configuredDataDir ?? string.Empty;
+        }
+    }
+
+    /// <summary>这次会话的数据目录是谁定的（界面据此说明"为什么改了不生效"）。</summary>
+    internal static DataDirOrigin Origin
+    {
+        get
+        {
+            EnsureResolved();
+            return _origin;
+        }
+    }
+
+    /// <summary>
+    /// 配置过但在磁盘上找不到、于是回落到默认目录时的说明；正常是 null。
+    /// 不抛、不崩，只留一句话给界面与日志。
+    /// </summary>
+    internal static string? DataDirWarning { get; private set; }
 
     /// <summary>免管理员的默认数据目录（%LOCALAPPDATA%\LauncherVI）。</summary>
     internal static string DefaultDataDir { get; } = ResolveDefaultDataDir();
@@ -71,86 +112,256 @@ internal static class LauncherPaths
         return Path.Combine(local, "LauncherVI");
     }
 
-    private static string ResolveDataDir()
+    /// <summary>
+    /// 解析一次就记下来（含"配置了但目录没了"这条 warning）。
+    /// <para>
+    /// 写日志在这之后：<see cref="LauncherLog"/> 自己也要算 <c>DataDir</c> 下的路径，
+    /// 先赋值再写日志，日志才不会反过来触发解析形成递归。
+    /// </para>
+    /// </summary>
+    private static void EnsureResolved()
     {
+        if (_dataDir is not null)
+            return;
+        var (dir, configured, origin, warning) = ResolveDataDir();
+        _dataDir = dir;
+        _configuredDataDir = configured;
+        _origin = origin;
+        DataDirWarning = warning.Length > 0 ? warning : null;
+        if (DataDirWarning is { } note)
+            LauncherLog.Write("paths", note);
+    }
+
+    private static (string Dir, string Configured, DataDirOrigin Origin, string Warning) ResolveDataDir()
+    {
+        // 环境变量是压过一切的开关（测试机、多个数据目录并行验证都靠它）。
         string? overridden = Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA");
         if (!string.IsNullOrWhiteSpace(overridden) && Path.IsPathFullyQualified(overridden.Trim()))
-            return Path.GetFullPath(overridden.Trim());
+        {
+            string env = Path.GetFullPath(overridden.Trim());
+            return (env, env, DataDirOrigin.Environment, string.Empty);
+        }
 
+        string saved = string.Empty;
         try
         {
             if (File.Exists(DataRootAnchorFile))
-            {
-                string saved = File.ReadAllText(DataRootAnchorFile).Trim();
-                if (saved.Length > 0 && Path.IsPathFullyQualified(saved))
-                    return Path.GetFullPath(saved);
-            }
+                saved = File.ReadAllText(DataRootAnchorFile).Trim();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
             // 指针坏了就回落到默认目录，不让启动失败。
+            saved = string.Empty;
         }
-        return DefaultDataDir;
+
+        if (saved.Length > 0 && Path.IsPathFullyQualified(saved))
+        {
+            string anchor = Path.GetFullPath(saved);
+            if (Directory.Exists(anchor))
+                return (anchor, anchor, DataDirOrigin.AnchorFile, string.Empty);
+
+            // 设过之后又被手动删了：回落默认目录 + 一条 warning，绝不因为"目录没了"起不来。
+            return (DefaultDataDir, anchor, DataDirOrigin.Default,
+                $"数据目录已配置为 {anchor}，但这个目录不存在（可能被手动删除了）；"
+                + $"本次回落到默认目录 {DefaultDataDir}。把目录建回来、或在设置里重新选择位置即可恢复。");
+        }
+
+        return (DefaultDataDir, string.Empty, DataDirOrigin.Default, string.Empty);
     }
 
     /// <summary>
-    /// 把当前数据目录整棵树复制到 <paramref name="target"/>，然后写指针。
-    /// 被占用的单个文件跳过并计数，不让整次迁移失败；旧目录保留作备份。
-    /// 返回复制的文件数。多数缓存已按旧路径加载，界面上要提示重启才生效。
+    /// 把当前数据目录整棵树复制到 <paramref name="target"/>，然后写指针（旧入口，保留给「目录」页）。
+    /// 新代码请直接用 <see cref="SetDataDir"/> 并显式决定要不要复制。
     /// </summary>
-    internal static int MigrateData(string target)
+    internal static int MigrateData(string target) => SetDataDir(target, copyExisting: true);
+
+    /// <summary>
+    /// 把数据目录指向 <paramref name="target"/>，只写锚点文件（<c>%LOCALAPPDATA%\LauncherVI\data-root.txt</c>），
+    /// <b>默认不动历史数据</b>；<paramref name="copyExisting"/> 为真时先整棵树复制过去。
+    /// <para>
+    /// 旧目录一律保留：调用方负责告诉用户"旧目录仍在 X，确认没问题后可自行删除"。
+    /// 缓存与设置仍按旧路径加载着，所以改完必须重启才全生效。
+    /// </para>
+    /// <para>
+    /// 保护：必须是绝对路径、不能是盘符根、不能在安装目录里、不能与仓库/游戏目录互相嵌套、
+    /// 不能在默认或当前数据目录里面，并且当场建目录 + 试写一个文件确认可写。
+    /// </para>
+    /// </summary>
+    /// <param name="forbiddenRoots">额外禁止的目录（安装位置 deployRoot、游戏目录等）。</param>
+    /// <returns>复制的文件数（不复制时是 0）。</returns>
+    internal static int SetDataDir(string target, bool copyExisting, IEnumerable<string>? forbiddenRoots = null)
     {
         if (string.IsNullOrWhiteSpace(target))
             throw new ArgumentException("数据目录不能为空", nameof(target));
-        string root = Path.GetFullPath(target.Trim());
+
+        string text = target.Trim();
+        if (!Path.IsPathFullyQualified(text))
+            throw new InvalidOperationException("请填绝对路径，例如 D:\\LauncherVI（不能是相对路径）。");
+
+        string root = Path.GetFullPath(text);
+        if (string.Equals(root, Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("不能把数据目录设成盘符根目录（例如 D:\\），请选一个文件夹。");
+
         EnsureDataOutsideInstallation(root);
+
         string current = DataDir;
         if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar), current.TrimEnd(Path.DirectorySeparatorChar),
                 StringComparison.OrdinalIgnoreCase))
             return 0;
-        if (root.StartsWith(current + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("不能迁移到当前数据目录的子目录");
-        if (root.StartsWith(DefaultDataDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
-            current != DefaultDataDir)
-            throw new InvalidOperationException("不能迁移到默认数据目录的子目录");
 
-        Directory.CreateDirectory(root);
-        int copied = 0;
-        if (Directory.Exists(current))
+        // 选中的就是默认目录：等于"恢复默认位置"，把指针撤掉而不是报错 —— 用户从别的盘搬回来
+        // 走的正是这一条，不能因为"目标是默认目录"就把人挡在门外。
+        if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
+                DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
         {
-            string[] sources;
-            try
-            {
-                sources = Directory.GetFileSystemEntries(current, "*", SearchOption.AllDirectories);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                sources = [];
-            }
-            foreach (string source in sources)
-            {
-                string destination = Path.Combine(root, Path.GetRelativePath(current, source));
-                try
-                {
-                    if (Directory.Exists(source))
-                    {
-                        Directory.CreateDirectory(destination);
-                        continue;
-                    }
-                    Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? root);
-                    File.Copy(source, destination, overwrite: true);
-                    copied++;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    // 正在写的日志、被占用的缓存：跳过，用户重启后仍可用旧目录里的那份。
-                }
-            }
+            RestoreDefaultDataDir();
+            return 0;
         }
+
+        if (IsInside(DefaultDataDir, root))
+            throw new InvalidOperationException("不能设在默认数据目录里面：默认目录只放指向自定义位置的指针文件。");
+        if (IsInside(current, root))
+            throw new InvalidOperationException("不能设在当前数据目录里面（换位置要选另一个目录）。");
+
+        foreach (string raw in forbiddenRoots ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            string forbidden = Path.GetFullPath(raw.Trim());
+            if (IsInside(forbidden, root))
+                throw new InvalidOperationException($"不能设在 {forbidden} 里面（那是安装/仓库目录），请另选一个目录。");
+            if (IsInside(root, forbidden))
+                throw new InvalidOperationException(
+                    $"不能把数据目录设在包含 {forbidden} 的上级目录里，请另选一个目录。");
+        }
+
+        EnsureWritable(root);
+
+        int copied = 0;
+        if (copyExisting)
+            copied = CopyDataTree(current, root);
 
         Directory.CreateDirectory(DefaultDataDir);
         File.WriteAllText(DataRootAnchorFile, root);
         DataDir = root;
+        _configuredDataDir = root;
+        _origin = DataDirOrigin.AnchorFile;
+        DataDirWarning = null;
+        LauncherLog.Write("paths",
+            $"数据目录改为 {root}（{(copied > 0 ? $"已复制 {copied} 个文件" : "未复制历史数据")}）；旧目录 {current} 保留未删。"
+            + "缓存与设置仍按旧路径加载，重启启动器后才完全生效。");
+        return copied;
+    }
+
+    /// <summary>
+    /// 撤掉锚点文件，回到免管理员的默认目录 <c>%LOCALAPPDATA%\LauncherVI</c>。
+    /// 返回是否删掉了指针（本来就在默认目录时是 false）。同样要重启才全生效。
+    /// </summary>
+    internal static bool RestoreDefaultDataDir()
+    {
+        bool removed = false;
+        try
+        {
+            if (File.Exists(DataRootAnchorFile))
+            {
+                File.Delete(DataRootAnchorFile);
+                removed = true;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("paths", $"删除数据目录指针失败：{error.Message}");
+        }
+
+        string previous = DataDir;
+        DataDir = DefaultDataDir;
+        _configuredDataDir = string.Empty;
+        _origin = DataDirOrigin.Default;
+        DataDirWarning = null;
+        LauncherLog.Write("paths",
+            $"数据目录恢复默认 {DefaultDataDir}（原来 {previous}）；重启启动器后才完全生效。");
+        return removed;
+    }
+
+    /// <summary>建目录 + 真写一个文件再删掉：权限不足要在选目录那一刻就说清楚，而不是启动后才炸。</summary>
+    private static void EnsureWritable(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+        }
+        catch (Exception error) when (IsProbeFailure(error))
+        {
+            throw new InvalidOperationException($"目标目录无法创建：{error.Message}", error);
+        }
+
+        string probe = Path.Combine(dir, $".launchervi-data-probe-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.WriteByte(0x56);
+                stream.Flush(true);
+            }
+        }
+        catch (Exception error) when (IsProbeFailure(error))
+        {
+            throw new InvalidOperationException($"目标目录不可写：{error.Message}", error);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(probe))
+                    File.Delete(probe);
+            }
+            catch (Exception error) when (IsProbeFailure(error))
+            {
+                // 试写文件删不掉只是留一个 0 字节垃圾，不影响"能不能用"这个结论。
+            }
+        }
+    }
+
+    private static bool IsProbeFailure(Exception error) =>
+        error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
+            or PathTooLongException or System.Security.SecurityException;
+
+    /// <summary>整棵树复制；被占用的单个文件跳过并计数，不让整次迁移失败。</summary>
+    private static int CopyDataTree(string source, string destination)
+    {
+        int copied = 0;
+        if (!Directory.Exists(source))
+            return copied;
+
+        string[] sources;
+        try
+        {
+            sources = Directory.GetFileSystemEntries(source, "*", SearchOption.AllDirectories);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            sources = [];
+        }
+
+        foreach (string entry in sources)
+        {
+            string target = Path.Combine(destination, Path.GetRelativePath(source, entry));
+            try
+            {
+                if (Directory.Exists(entry))
+                {
+                    Directory.CreateDirectory(target);
+                    continue;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(target) ?? destination);
+                File.Copy(entry, target, overwrite: true);
+                copied++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // 正在写的日志、被占用的缓存：跳过，用户重启后仍可用旧目录里的那份。
+            }
+        }
         return copied;
     }
 

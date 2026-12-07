@@ -453,3 +453,64 @@ pwsh -NoProfile -File tools\Clean-DevCopies.ps1            # 真删（不含正�
 - 每个 agent 用**自己的数据目录名**（`data-<agent>`），互不干扰
 - 验证完把 `data-*` 删掉，`app` 留着
 - 交付报告里如果 mention 了副本路径，必须是 `LauncherVI-devtools` 下那一份
+
+---
+
+## 13. 数据目录：能搬走，旧版缓存能清
+
+启动器私有的一切（设置、日志、端口私有着色器缓存）都在**数据目录**里，默认
+`%LOCALAPPDATA%\LauncherVI`。端口缓存的具体位置是
+`<数据目录>\ports\<端口>\home\cache`（`LauncherPrecompile.PrivateCacheDir`），
+部署目录（deployRoot）在别的盘也挡不住这一份落在 C 盘 —— 所以数据目录必须能搬。
+
+### 13.1 搬的机制（只有指针文件）
+
+```
+%LOCALAPPDATA%\LauncherVI\data-root.txt     指向自定义数据目录的固定指针，永远留在默认目录
+```
+
+解析优先级（`LauncherPaths.ResolveDataDir`）：
+
+```
+LAUNCHER_VI_DATA 环境变量  >  data-root.txt  >  默认目录
+```
+
+- 界面入口：**设置 → 通用 →「数据目录」**（`SettingsPane.Storage.cs` → `LauncherPaths.SetDataDir`）
+- **只写指针，默认不复制历史数据**；勾了「把现有数据复制过去」才整棵树复制（占用中的文件跳过并计数）
+- **旧目录一律不删**，界面上明写「旧目录仍在 X，确认没问题后可自行删除」
+- **重启才生效**：缓存、日志、设置文件路径都是启动时定的，中途切换只影响此后的写入
+- 「恢复默认位置」= 删掉 `data-root.txt`（`LauncherPaths.RestoreDefaultDataDir`）
+- 指针指向的目录**被手动删了**：回落到默认目录 + 一条 `[paths]` warning（不崩、不清指针，
+  把目录建回来或重新选位置即可恢复）
+
+保护（`LauncherPaths.SetDataDir`，全部拒绝并回一句人话）：
+
+| 拒绝 | 原因 |
+|---|---|
+| 非绝对路径 / 盘符根 | 一眼看错就写进 `D:\` 的风险 |
+| 安装目录（含子目录） | 更新会整个替换安装目录 |
+| deployRoot / 游戏目录 / 仓库·着色器位置，及其上级 | 清缓存时容易连带伤到端口与存档 |
+| 默认数据目录里面 / 当前数据目录里面 | 指针链与"搬到子目录"都会自指 |
+| 建不出目录、写不进文件 | 当场试写一个文件再删，权限问题在选择那一刻暴露 |
+
+### 13.2 旧版缓存：保留谁、清谁
+
+P1-3 之前缓存按版本分：`<数据目录>\ports\<端口>\<版本>\home\cache`。
+现在同端口所有版本共用 `<端口>\home\cache`，旧的那几份再也不会被读到，只剩占地方。
+
+- 判定与保护**只在 `LauncherDataCleanup` 里**（`TryParseVersionCachePath` / `IsSafeToDelete`），
+  别在各处再抄一遍：路径必须正好是 `<ports>\<端口>\<版本>\home\cache` 四级，
+  新布局（没有版本那一段）、`<ports>` 之外的目录一律不算
+- **保留**：`launcher-builds.json` 或 `settings.json` 的 `Installed` 里登记过的版本
+  （`LauncherPrecompile.OldCacheKeepVersions`）+ 该端口下版本名最新的一份（有缓存的那几份里取最新）
+- **可删**：其余版本的那份 `home\cache`。只删这一棵：端口本体、`home` 下的其它内容、配置、存档不碰
+- 两个入口：
+  - 设置 → 通用 →「旧版缓存」：先列将删路径与可省空间，确认后才删，结果写日志
+  - 启动日志一句 `[cleanup] 发现可清理的旧版缓存 N 份 / X`（**只报不删**，后台线程量大小）
+- 删除逐条写日志（路径 / MB / 保留原因），失败只 warn 不抛
+
+### 13.3 文案
+
+新键（`settingsDataDir*` / `settingsOldCache*`）要合进 `launcher-strings.json` 四语表再
+`tools\Compress-Resources.ps1`；缺键时界面用 `SettingsPane.Storage.cs` 里 `StorageText(key, 兜底)`
+的中文默认值，不会露出裸键名。

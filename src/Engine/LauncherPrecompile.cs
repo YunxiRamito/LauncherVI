@@ -54,7 +54,11 @@ internal static class LauncherPrecompile
     /// 按自己的翻译器版本判断，不该由目录名判断。真要换版本就清空，那是设置里
     /// <c>ClearOnVersionChange</c> 的事，用户显式打开才会删。
     /// </para>
-    /// <para>旧布局的目录不会被搬走、也不会被删：只在日志里说明"从 A 变成 B"，去留交给用户。</para>
+    /// <para>
+    /// 旧布局的目录不会被自动搬走、也不会被自动删：只在日志里说明"从 A 变成 B"，去留交给用户。
+    /// 要清的时候有入口：设置 → 通用 → 旧版缓存（<see cref="OldCacheCleanupPlan"/>），
+    /// 那是用户显式点的，且只删 <c>&lt;版本&gt;\home\cache</c> 这一棵，登记版本与最新版本一律保留。
+    /// </para>
     /// <para>
     /// 关于「缓存方式」（<c>perPort</c> / <c>shared</c>）：启动器自己的私有根本来就是按端口分的
     /// （路径里有端口 slug），两种方式在这里落到同一个目录，多出来的那一层只在用户**自己指定**
@@ -64,10 +68,16 @@ internal static class LauncherPrecompile
     /// </summary>
     internal static string PrivateCacheDir(string repo) => Path.Combine(PortDataRoot(repo), "home", "cache");
 
+    /// <summary>端口在数据目录里的文件夹名（带端口 slug）。目录扫描与路径拼装共用这一处。</summary>
+    internal static string PortFolder(string? repo)
+    {
+        string cleaned = (repo ?? string.Empty).Trim();
+        return LauncherPaths.Slugify(cleaned.Length > 0 ? cleaned.Replace('/', '-').Replace('\\', '-') : "port");
+    }
+
     /// <summary>端口的私有数据根：<c>&lt;数据目录&gt;\ports\&lt;端口&gt;</c>（同一端口的各版本共用）。</summary>
     private static string PortDataRoot(string repo) =>
-        Path.Combine(LauncherPaths.DataDir, "ports",
-            LauncherPaths.Slugify((repo.Length > 0 ? repo : "port").Replace('/', '-').Replace('\\', '-')));
+        Path.Combine(LauncherPaths.DataDir, "ports", PortFolder(repo));
 
     /// <summary>旧布局里"当前安装版本"的缓存根（<c>…\&lt;版本&gt;\home\cache</c>）；没装过就是空串。</summary>
     internal static string VersionScopedCacheDir(LauncherSettings settings, string repo)
@@ -135,7 +145,66 @@ internal static class LauncherPrecompile
         string baseDir = ResolveCacheDir(settings, repo);
         if (settings.Precompile.CacheMode != "perPort")
             return baseDir;
-        return Path.Combine(baseDir, LauncherPaths.Slugify(repo.Replace('/', '-').Replace('\\', '-')));
+        return Path.Combine(baseDir, PortFolder(repo));
+    }
+
+    // ---------------------------------------------------------------- 旧版缓存清理（P1-3 之前按版本分的目录）
+
+    /// <summary>
+    /// 清理计划用的"必须保留"版本表：端口文件夹名 → 版本集合。
+    /// 来源两处：<c>launcher-builds.json</c>（下载/安装登记）与 <c>settings.json</c> 的
+    /// <c>Installed</c>（当前部署的版本）。两处都要认，否则只登记了其中一处的版本会被误删。
+    /// </summary>
+    internal static Dictionary<string, IReadOnlyCollection<string>> OldCacheKeepVersions(LauncherSettings settings)
+    {
+        var keeps = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        void Keep(string? repo, string? version)
+        {
+            if (string.IsNullOrWhiteSpace(repo) || string.IsNullOrWhiteSpace(version))
+                return;
+            string key = PortFolder(repo);
+            if (!keeps.TryGetValue(key, out HashSet<string>? set))
+                keeps[key] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            set.Add(version.Trim());
+        }
+
+        foreach (var (repo, port) in settings.Installed)
+            Keep(repo, port?.Version);
+        foreach (var build in LauncherInstalledBuilds.Load())
+            Keep(build.Repo, build.Version);
+
+        return keeps.ToDictionary(entry => entry.Key,
+            entry => (IReadOnlyCollection<string>)entry.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>旧布局按版本分的缓存清理计划（只读：枚举 + 量大小，不删任何东西）。</summary>
+    internal static CacheCleanupPlan OldCacheCleanupPlan(LauncherSettings settings) =>
+        LauncherDataCleanup.Scan(LauncherPaths.DefaultPortsDir, OldCacheKeepVersions(settings));
+
+    /// <summary>按计划真删（用户点「清理旧版缓存」之后）；逐条写日志，失败只 warn。</summary>
+    internal static CacheCleanupOutcome CleanOldCache(LauncherSettings settings) =>
+        LauncherDataCleanup.Run(OldCacheCleanupPlan(settings));
+
+    /// <summary>
+    /// 启动时在日志里报一句「发现可清理的旧缓存 N 份 / X」——**只报不删**。
+    /// 量目录大小是真 IO，放到后台线程，不挡启动。
+    /// </summary>
+    internal static void LogOldCacheHint(LauncherSettings settings)
+    {
+        if (!LauncherDataCleanup.ClaimStartupHint())
+            return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                LauncherDataCleanup.LogHint(OldCacheCleanupPlan(settings));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // 目录读不了就少一句提示，绝不影响启动。
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 缓存目录预检

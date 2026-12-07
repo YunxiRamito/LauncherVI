@@ -955,7 +955,14 @@ internal static class LauncherSettingsStore
                 string text = File.ReadAllText(LauncherPaths.SettingsFile);
                 var parsed = JsonSerializer.Deserialize<LauncherSettings>(text, Json);
                 if (parsed is not null)
-                    return parsed.Normalize();
+                {
+                    var settings = parsed.Normalize();
+                    // 旧布局按版本分的缓存留在 <数据目录>\ports\<端口>\<版本>\home\cache 里白占地方。
+                    // 这里只在日志里报一句"发现可清理的 N 份 / X"（后台线程量大小），绝不自动删：
+                    // 清理入口是设置 → 通用 → 旧版缓存，用户点了才动磁盘。
+                    LauncherPrecompile.LogOldCacheHint(settings);
+                    return settings;
+                }
             }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException

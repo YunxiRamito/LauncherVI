@@ -266,6 +266,56 @@
                                         </ComboBox>
                                     </Grid>
                                 </Border>
+                                <!-- 数据目录：启动器私有缓存/日志/设置都落在 <数据目录> 下（默认
+                                     %LOCALAPPDATA%\LauncherVI）。改位置只写固定位置的指针文件
+                                     data-root.txt，**默认不搬历史数据**，旧目录一律不删。 -->
+                                <Border x:Name="StorageDataCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <StackPanel Spacing="10">
+                                        <StackPanel Spacing="3">
+                                            <TextBlock x:Name="StorageDataLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                            <TextBlock x:Name="StorageDataDescription" Style="{StaticResource PreviewLocationValueStyle}"
+                                                       TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="StorageDataValue" FontSize="12" FontFamily="Consolas"
+                                                   Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True"
+                                                   AutomationProperties.AutomationId="SettingsDataDirValue"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="10">
+                                            <Button x:Name="StorageChangeButton" MinHeight="34" Padding="14,6"
+                                                    Click="StorageChange_Click" AutomationProperties.AutomationId="SettingsDataDirChangeButton"/>
+                                            <Button x:Name="StorageResetButton" MinHeight="34" Padding="14,6"
+                                                    Click="StorageReset_Click" AutomationProperties.AutomationId="SettingsDataDirResetButton"/>
+                                            <Button x:Name="StorageOpenButton" MinHeight="34" Padding="14,6"
+                                                    Click="StorageOpen_Click" AutomationProperties.AutomationId="SettingsDataDirOpenButton"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="StorageCopyExistingCheck" MinWidth="0"
+                                                  AutomationProperties.AutomationId="SettingsDataDirCopyCheckBox"/>
+                                        <TextBlock x:Name="StorageStatusText" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    </StackPanel>
+                                </Border>
+                                <!-- 旧版缓存：P1-3 之前缓存按版本分（…\<端口>\<版本>\home\cache），
+                                     现在同端口共用一份。这里只列清单、用户点了才删，且只删 home\cache 这一棵。 -->
+                                <Border x:Name="StorageCacheCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <StackPanel Spacing="10">
+                                        <StackPanel Spacing="3">
+                                            <TextBlock x:Name="StorageCacheLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+                                            <TextBlock x:Name="StorageCacheDescription" Style="{StaticResource PreviewLocationValueStyle}"
+                                                       TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="StorageCacheSummary" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap"/>
+                                        <StackPanel x:Name="StorageCacheList" Spacing="3"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="10">
+                                            <Button x:Name="StorageCacheScanButton" MinHeight="34" Padding="14,6"
+                                                    Click="StorageCacheScan_Click" AutomationProperties.AutomationId="SettingsOldCacheScanButton"/>
+                                            <Button x:Name="StorageCacheCleanButton" MinHeight="34" Padding="14,6"
+                                                    Click="StorageCacheClean_Click" AutomationProperties.AutomationId="SettingsOldCacheCleanButton"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="StorageCacheStatus" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    </StackPanel>
+                                </Border>
                                 <!-- 端口更新的自动检查选项与可用更新列表从「更新」页移到这里：
                                      它们属于后台行为设置，和快捷栏 / 窗口比例同属「通用」，
                                      与 GeneralSettingsFocusStops() 的顺序保持一致。 -->

@@ -154,8 +154,12 @@ public sealed partial class SettingsPane : UserControl
             RailGeneralCheckBox, RailAccountCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox,
             RailLaunchParamsCheckBox, RailSavesCheckBox, RailPrecompileCheckBox,
             RailPersonalizationCheckBox, RailAboutCheckBox,
+            StorageChangeButton, StorageResetButton, StorageOpenButton, StorageCopyExistingCheck,
+            StorageCacheScanButton, StorageCacheCleanButton,
             PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortCheckNowButton, PortUpdateAllButton];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, PortUpdateOptionsCard, PortUpdateListCard];
+        // 顺序与 GeneralSettingsContent 的视觉顺序一致：语言 → 快捷栏 → 窗口比例 → 数据目录 → 旧版缓存 → 端口更新。
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, StorageDataCard, StorageCacheCard,
+            PortUpdateOptionsCard, PortUpdateListCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -170,6 +174,7 @@ public sealed partial class SettingsPane : UserControl
         UiScaleNumberBox.Minimum = LauncherAppearanceSettings.MinimumUiScale;
         UiScaleNumberBox.Maximum = LauncherAppearanceSettings.MaximumUiScale;
         AboutVersionValue.Text = LauncherBuildInfo.DisplayVersion;
+        InitStorageCard();
     }
 
     public event EventHandler? Dismissed;
@@ -689,6 +694,8 @@ public sealed partial class SettingsPane : UserControl
         AboutVersionLabel.Text = _text("aboutVersion");
         // 通用页的语言下拉框：标签、说明、候选与选中项都跟着词表重设（换语言时也走这里）。
         UpdateLanguageControls();
+        // 通用页的数据目录 / 旧版缓存：标签与（可能已经变了的）当前路径都要重刷一次。
+        ApplyStorageLocalization();
         SettingsRailLabel.Text = _text("settingsRailLabel");
         SettingsRailDescription.Text = _text("settingsRailDescription");
         SettingsRailPagesHeading.Text = _text("settingsRailPages");
@@ -1389,6 +1396,9 @@ public sealed partial class SettingsPane : UserControl
         {
             GeneralSettingsScrollViewer.ChangeView(null, 0, null, true);
             DashboardCardsSettingsControl.AnimateEntrance(reduceMotion: true);
+            // 数据目录可能被「目录」页或环境变量改过；旧版缓存也可能刚被清掉，进页重扫一次。
+            RefreshStorageCard();
+            ScheduleStorageScan();
         }
         if (connection)
         {

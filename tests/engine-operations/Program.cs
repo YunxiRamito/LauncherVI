@@ -240,6 +240,90 @@ try
         }
     }
 
+    // ---------------------------------------------------------------- 旧布局按版本缓存：识别 / 保留 / 删除边界
+    string dataRoot = Path.Combine(root, "data");
+    string portsRoot = Path.Combine(dataRoot, "ports");
+    string portBody = Path.Combine(portsRoot, "trustno1-darner");
+    string[] versions = ["20261129_2", "20261204_3", "20261204_4", "20261207_1"];
+    string CacheOf(string version) => Path.Combine(portBody, version, "home", "cache");
+    foreach (string version in versions)
+    {
+        Directory.CreateDirectory(CacheOf(version));
+        for (int index = 0; index < 3; index += 1)
+            await File.WriteAllBytesAsync(Path.Combine(CacheOf(version), $"shader-{index}.bin"), new byte[4096]);
+        // 端口本体与 home 下的其它内容：清理绝不能碰。
+        Directory.CreateDirectory(Path.Combine(portBody, version, "payload", "bin"));
+        await File.WriteAllTextAsync(Path.Combine(portBody, version, "payload", "bin", "port.exe"), "port");
+        await File.WriteAllTextAsync(Path.Combine(portBody, version, "home", "settings.json"), "{}");
+    }
+    // 假存档 + 数据目录里的设置与日志：清理只删 home\cache，这些都得还在。
+    string fakeSave = Path.Combine(dataRoot, "save-backups", "slot-1", "v1", "0");
+    Directory.CreateDirectory(Path.GetDirectoryName(fakeSave)!);
+    await File.WriteAllTextAsync(fakeSave, "save payload");
+    await File.WriteAllTextAsync(Path.Combine(dataRoot, "settings.json"), "{\"schema\":1}");
+
+    var keep = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["trustno1-darner"] = new[] { "20261207_1" },
+    };
+    var plan = LauncherDataCleanup.Scan(portsRoot, keep);
+    Check(plan.HasWork && plan.Count == 3
+          && plan.Removable.Select(item => item.Version).OrderBy(value => value, StringComparer.Ordinal)
+              .SequenceEqual(["20261129_2", "20261204_3", "20261204_4"])
+          && plan.Removable.All(item => item.Bytes == 3 * 4096)
+          && plan.RemovableBytes == 3 * 3 * 4096,
+        "scan keeps the registered version (and the newest) and lists only the other version caches");
+    Check(plan.Kept.Count == 1 && plan.Kept[0].Version == "20261207_1",
+        "the registered version is reported as kept with a reason");
+    Check(plan.Removable.All(item => item.CacheDir.EndsWith(Path.Combine("home", "cache"), StringComparison.OrdinalIgnoreCase)),
+        "every removable path ends with \\ports\\<port>\\<version>\\home\\cache");
+    Check(LauncherDataCleanup.Describe(plan).Contains("3 份", StringComparison.Ordinal),
+        "the plan summary states how many caches are removable");
+
+    // 保护 1：形状不对的目录（新布局 / 不在 ports 下）一份都不能列进来。
+    string newLayout = Path.Combine(portBody, "home", "cache");
+    Directory.CreateDirectory(newLayout);
+    string outsidePorts = Path.Combine(root, "not-ports", "port", "20260101_1", "home", "cache");
+    Directory.CreateDirectory(outsidePorts);
+    var shapePlan = LauncherDataCleanup.Scan(portsRoot, keep);
+    Check(!shapePlan.Removable.Any(item => item.CacheDir == newLayout || item.CacheDir == outsidePorts),
+        "the new per-port layout and anything outside <ports> is never a cleanup candidate");
+    Check(!LauncherDataCleanup.TryParseVersionCachePath(portsRoot, newLayout, out _, out _) &&
+          !LauncherDataCleanup.TryParseVersionCachePath(portsRoot, outsidePorts, out _, out _) &&
+          LauncherDataCleanup.TryParseVersionCachePath(portsRoot, CacheOf("20261129_2"), out var parsedPort, out var parsedVersion)
+          && parsedPort == "trustno1-darner" && parsedVersion == "20261129_2",
+        "path shape check accepts only <ports>\\<port>\\<version>\\home\\cache");
+
+    // 保护 2：登记版本与"最新版本"都不能删；计划外的路径也不能删。
+    Check(!LauncherDataCleanup.IsSafeToDelete(plan, CacheOf("20261207_1"), "trustno1-darner", "20261207_1", out _),
+        "a registered version is refused even when someone hands it to the deleter");
+    Check(!LauncherDataCleanup.IsSafeToDelete(plan, Path.Combine(portBody, "20261204_3", "payload"),
+            "trustno1-darner", "20261204_3", out _) &&
+          !LauncherDataCleanup.IsSafeToDelete(plan, newLayout, "trustno1-darner", "home", out _),
+        "the port body and the new layout are refused by the delete guard");
+
+    var outcome = LauncherDataCleanup.Run(plan);
+    Check(outcome.Deleted == 3 && outcome.Failed == 0 && outcome.FreedBytes == 9 * 4096,
+        "cleanup deletes exactly the three stale caches and reports the freed bytes");
+    Check(versions.Where(version => version != "20261207_1").All(version => !Directory.Exists(CacheOf(version)))
+          && Directory.Exists(CacheOf("20261207_1")),
+        "stale home\\cache folders are gone while the registered version's cache survives");
+    Check(File.Exists(Path.Combine(portBody, "20261204_3", "payload", "bin", "port.exe"))
+          && File.Exists(Path.Combine(portBody, "20261204_3", "home", "settings.json"))
+          && File.Exists(fakeSave) && File.Exists(Path.Combine(dataRoot, "settings.json")),
+        "the port body, its settings and the save archive are untouched");
+    Check(Directory.Exists(Path.Combine(portBody, "20261204_3", "home")),
+        "only home\\cache is removed, the home folder itself stays");
+
+    var again = LauncherDataCleanup.Run(plan);
+    Check(again.Deleted == 0 && again.Failed == 3,
+        "replaying a stale plan deletes nothing (its paths are already gone)");
+
+    var noRegistration = LauncherDataCleanup.Scan(portsRoot, keepVersions: null);
+    Check(!noRegistration.Removable.Any(item => item.Version == "20261207_1")
+          && noRegistration.Kept.Any(item => item.Version == "20261207_1"),
+        "without any registration the newest version is still kept");
+
     Console.WriteLine($"PASS: {passed} engine operation checks");
 }
 finally
