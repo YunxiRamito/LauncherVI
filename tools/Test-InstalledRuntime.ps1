@@ -28,9 +28,21 @@ $runtimeConfig = Join-Path $appDir 'LauncherVI.runtimeconfig.json'
 if (-not (Test-Path $runtimeConfig)) { throw 'Missing LauncherVI.runtimeconfig.json.' }
 $config = Get-Content $runtimeConfig -Raw | ConvertFrom-Json
 if (-not $config.runtimeOptions.includedFrameworks) { throw 'App publish is not self-contained.' }
-foreach ($required in @('Microsoft.WindowsAppRuntime.dll', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.pri')) {
-    if (-not (Test-Path (Join-Path $appDir $required))) { throw "Missing Windows App SDK file: $required" }
+$requiredRuntime = @(
+    'hostfxr.dll',
+    'hostpolicy.dll',
+    'coreclr.dll',
+    'Microsoft.WindowsAppRuntime.dll',
+    'Microsoft.UI.Xaml.dll',
+    'Microsoft.WindowsAppRuntime.pri',
+    'WinRT.Runtime.dll'
+)
+foreach ($required in $requiredRuntime) {
+    if (-not (Test-Path (Join-Path $appDir $required))) { throw "Missing self-contained runtime file: $required" }
 }
+$sizeMB = [math]::Round(((Get-ChildItem $appDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+Write-Host ("Self-contained app payload size: {0:N1} MB" -f $sizeMB)
+if ($sizeMB -lt 80) { throw "Payload only $sizeMB MB - runtime appears missing." }
 Write-Host "Installed app output: $appDir"
 Write-Host "Prerequisite checker output: $prereqDir"
 Write-Host 'PASS: bundled .NET + Windows App SDK; no machine-wide Windows App Runtime required.'

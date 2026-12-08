@@ -582,10 +582,21 @@ public sealed partial class MainWindow
             return null;
         }
 
-        if (check.Ok)
-            return null;
-
         string gameDir = Path.GetDirectoryName(gameExe) ?? settings.GameDir;
+        if (check.Ok)
+        {
+            if (string.Equals(Path.GetFileName(gameExe), LauncherGameAssets.ScarlettExecutable, StringComparison.OrdinalIgnoreCase)
+                && LauncherGameAssets.MissingArchives(gameDir).Count < LauncherGameAssets.Archives.Length)
+            {
+                var missingDlls = LauncherGameAssets.MissingTitleDlls(gameDir);
+                if (missingDlls.Count > 0)
+                {
+                    job.Log($"启动前预检警告：{gameDir} 缺少 {missingDlls.Count} 个随附标题 DLL（{string.Join("、", missingDlls)}），" +
+                            "运行时可能报 missing binding 并在初始化阶段崩溃", "warn");
+                }
+            }
+            return null;
+        }
         if (check.ArchiveDir.Length > 0)
         {
             job.Log($"启动前预检未通过：{gameDir} 里没有归档，整套 .rpf 在 {check.ArchiveDir}", "error");
@@ -1626,6 +1637,12 @@ public sealed partial class MainWindow
                 && extra.SkipWhen.Any(skip => string.Equals(skip, current, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
+            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, LauncherGpuInventory.Detect(), out string gpuSkipReason))
+            {
+                job.Log($"可选文件 {extra.Id}：{gpuSkipReason}", "debug");
+                continue;
+            }
+
             string target = LauncherVersionContract.Expand(extra.Target, context);
             if (target.Length == 0)
             {
@@ -1676,19 +1693,33 @@ public sealed partial class MainWindow
             {
                 var theme = LauncherDialogTheme.FromPalette(_palette,
                     _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                string extraTitle = Localized(extra.Titles,
+                    string.Format(CultureInfo.CurrentCulture, _text.Get("extraDownloadTitle"), extra.Id));
+                string baseBody = Localized(extra.Bodies, _text.Get("extraDownloadChoice"));
+                long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
+                string body = extraBytes > 0
+                    ? $"{baseBody}\n\n{string.Format(CultureInfo.CurrentCulture, _text.Get("extraDownloadSizeFormat"), LauncherPaths.FormatBytes(extraBytes))}"
+                    : baseBody;
                 var dialog = LauncherDialog.Create(xamlRoot, theme,
-                    string.Format(CultureInfo.CurrentCulture, _text.Get("extraDownloadTitle"), extra.Id),
-                    LauncherDialog.Text(_text.Get("extraDownloadChoice"), theme),
+                    extraTitle,
+                    LauncherDialog.Text(body, theme),
                     primaryButtonText: _text.Get("extraDownloadNow"),
+                    secondaryButtonText: _text.Get("extraDownloadSkipForever"),
                     closeButtonText: _text.Get("extraDownloadSkip"),
                     defaultButton: ContentDialogButton.Close);
                 using var dismiss = token.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
                 var choice = await dialog.ShowAsync();
                 token.ThrowIfCancellationRequested();
+                if (choice == ContentDialogResult.Secondary)
+                {
+                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.SkipState);
+                    job.Log($"可选文件 {extra.Id}：用户选择不再自动安装", "info");
+                    continue;
+                }
                 if (choice != ContentDialogResult.Primary)
                 {
                     MarkExtraState(settings, repo, extra.Id, RepositoryExtras.FailureState());
-                    job.Log($"可选文件 {extra.Id}：用户选择继续，不等待下载", "info");
+                    job.Log($"可选文件 {extra.Id}：用户选择暂时跳过，本次继续启动", "info");
                     continue;
                 }
             }

@@ -425,6 +425,64 @@ try
           && File.Exists(Path.Combine(verCDir, "shader-replace", "heap-2097152", "b.dxil")),
         "version C hardlinks intact files and falls back to normal extraction for missing entries");
 
+    // UrlCandidates: only GitHub hosts receive ghproxy prefixes; custom CDN stays direct.
+    var ghCandidates = RepositoryExtras.UrlCandidates(
+        "https://github.com/org/repo/releases/download/v1/dlss.zip",
+        "https://ghproxy.net/");
+    Check(ghCandidates.Count >= 4
+          && ghCandidates[0] == "https://ghproxy.net/https://github.com/org/repo/releases/download/v1/dlss.zip"
+          && ghCandidates.Contains("https://github.com/org/repo/releases/download/v1/dlss.zip"),
+        "GitHub URLs receive preferred mirror and fallback candidates");
+    var cdnCandidates = RepositoryExtras.UrlCandidates(
+        "https://dl.ramirinko.top/Streamline/2.14.16/streamline-sdk-v2.14.16.zip",
+        "https://ghproxy.net/");
+    Check(cdnCandidates.Count == 1
+          && cdnCandidates[0] == "https://dl.ramirinko.top/Streamline/2.14.16/streamline-sdk-v2.14.16.zip",
+        "custom CDN URLs bypass ghproxy mirror prefixing");
+
+    // GPU-aware filtering & readiness checks.
+    var nvidiaOnly = new[] { new GpuAdapter("Nvidia", "GeForce RTX 40", "Ada", "RTX 4070") };
+    var amdOnly = new[] { new GpuAdapter("AMD", "Radeon RX 7900 XTX", "RDNA 3", "RX 7900 XTX") };
+    var fsrExtra = new RepositoryExtra
+    {
+        Id = "fsr",
+        Target = "{installDir}",
+        Marker = "fsr/amd_fidelityfx.dll",
+        Source = new RepositoryExtraSource { Kind = "files", Url = "https://example.invalid/fsr", SizeBytes = 1024 }
+    };
+    var dlssExtra = new RepositoryExtra
+    {
+        Id = "dlss",
+        Target = "{installDir}",
+        Marker = "dlss/nvngx_dlss.dll",
+        Source = new RepositoryExtraSource { Kind = "zip", Url = "https://example.invalid/dlss.zip", SizeBytes = 2048 }
+    };
+    Check(RepositoryExtras.ShouldSkipForGpu(fsrExtra, new Dictionary<string, string> { ["fgType"] = "auto" }, nvidiaOnly, out _),
+        "NVIDIA-only GPU skips FSR extra when fgType is auto");
+    Check(!RepositoryExtras.ShouldSkipForGpu(fsrExtra, new Dictionary<string, string> { ["fgType"] = "fsr" }, nvidiaOnly, out _),
+        "NVIDIA-only GPU keeps FSR extra when user explicitly selects FSR");
+    Check(RepositoryExtras.ShouldSkipForGpu(dlssExtra, new Dictionary<string, string>(), amdOnly, out _),
+        "AMD-only GPU skips DLSS extra");
+    Check(!RepositoryExtras.ShouldSkipForGpu(dlssExtra, new Dictionary<string, string>(), Array.Empty<GpuAdapter>(), out _),
+        "unknown GPU adapters do not skip extras");
+
+    string readinessDir = Path.Combine(root, "extra-readiness");
+    Directory.CreateDirectory(readinessDir);
+    var readinessVersion = new RepositoryVersion { Name = "v1", Extras = [dlssExtra] };
+    var readinessContext = new VersionContractContext { InstallDir = readinessDir };
+    Check(RepositoryExtras.CheckExtraReadiness(readinessVersion, readinessContext, new Dictionary<string, string>(), "dlss")
+          == RepositoryExtras.ExtraReadiness.PendingDownload,
+        "extra readiness reports PendingDownload when marker and skip state are absent");
+    Check(RepositoryExtras.CheckExtraReadiness(readinessVersion, readinessContext,
+          new Dictionary<string, string> { ["extra.dlss"] = RepositoryExtras.SkipState }, "dlss")
+          == RepositoryExtras.ExtraReadiness.Skipped,
+        "extra readiness reports Skipped when extra.<id> is skip");
+    Directory.CreateDirectory(Path.Combine(readinessDir, "dlss"));
+    File.WriteAllBytes(Path.Combine(readinessDir, "dlss", "nvngx_dlss.dll"), [1]);
+    Check(RepositoryExtras.CheckExtraReadiness(readinessVersion, readinessContext, new Dictionary<string, string>(), "dlss")
+          == RepositoryExtras.ExtraReadiness.Ready,
+        "extra readiness reports Ready once marker exists");
+
     Console.WriteLine($"PASS: {passed} engine operation checks");
 }
 finally

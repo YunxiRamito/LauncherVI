@@ -1,0 +1,42 @@
+name: Portable Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional override for 4-part FileVersion (defaults to LauncherVI.csproj FileVersion)'
+        required: false
+        default: ''
+
+jobs:
+  portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and verify self-contained portable bundle
+        shell: pwsh
+        run: |
+          $argsList = @('-NoProfile', '-File', 'tools/Build-Portable.ps1', '-Configuration', 'Release')
+          if (-not [string]::IsNullOrWhiteSpace('${{ inputs.version }}')) {
+            $argsList += @('-Version', '${{ inputs.version }}')
+          }
+          pwsh @argsList
+
+      - name: Upload portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LauncherVI-Portable
+          path: |
+            dist/LauncherVI-Portable-*.zip
+            dist/LauncherVI-Portable-*.zip.sha256
+            dist/LauncherVI-Portable-*.exe
+            dist/LauncherVI-Portable-*.exe.sha256
+          if-no-files-found: error

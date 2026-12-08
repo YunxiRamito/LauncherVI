@@ -33,9 +33,30 @@ foreach ($entry in $map) {
     }
 
     $targetPath = Join-Path $outputDirectory $entry.Target
-    # 以前这里按 mtime 跳过（目标比源新就不重建）。踩过一次：把 gz 用 git checkout
-    # 还原后，它的 mtime 变成"现在"，之后永远比源 json 新 —— 新词条再怎么改都进不了
-    # 产物，界面显示的是原始键名。四个文件压一遍只要几十毫秒，改成每次都重建。
+    $expected = ([System.IO.File]::ReadAllText($sourcePath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n")
+    if (Test-Path -LiteralPath $targetPath) {
+        try {
+            $fs = [System.IO.File]::OpenRead($targetPath)
+            try {
+                $gz = New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionMode]::Decompress)
+                try {
+                    $sr = New-Object System.IO.StreamReader($gz, [System.Text.Encoding]::UTF8)
+                    try {
+                        $actual = ($sr.ReadToEnd() -replace "`r`n", "`n")
+                    }
+                    finally { $sr.Dispose() }
+                }
+                finally { $gz.Dispose() }
+            }
+            finally { $fs.Dispose() }
+            if ($actual -ceq $expected) {
+                continue
+            }
+        }
+        catch {
+            # Corrupted or unreadable target gz falls through to rebuild.
+        }
+    }
 
     $bytes = [System.IO.File]::ReadAllBytes($sourcePath)
     $buffer = New-Object System.IO.MemoryStream
