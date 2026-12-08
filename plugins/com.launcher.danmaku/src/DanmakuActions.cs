@@ -30,7 +30,7 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>哦鲸鲸的固定 uid（站点 <c>_danmaku-inspection.js</c> 写死的 0）。</summary>
     internal const int BotUid = 0;
 
-    /// <summary>设置项：允许发送。默认 false —— 没显式打开就不发。</summary>
+    /// <summary>设置项：允许发送。默认 true（插件本身默认关闭，启用后即可直接发言）。</summary>
     internal const string SendSettingKey = "allowSend";
 
     /// <summary>
@@ -51,7 +51,6 @@ internal sealed class DanmakuActions : IDisposable
     private const int LikeWindowMs = 1000;
     private const int LikeWindowLimit = 30;
     private const int LikeMaxWaitMs = 3000;
-    private const int MentionDebounceMs = 250;
     private const int MentionQueryLimit = 48;
     private const int MentionCacheEntries = 32;
     private const int MaxTextCodepoints = 60;
@@ -59,6 +58,8 @@ internal sealed class DanmakuActions : IDisposable
 
     /// <summary>流地址坏掉时的兜底（与 <see cref="DanmakuSettings.DefaultStreamUrl"/> 同一个 host）。</summary>
     private const string FallbackBaseUrl = "https://vi.ramirinko.top/api/danmaku";
+
+    private const string DefaultConsoleOrigin = "https://console.vi.ramirinko.top";
 
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MentionCacheLifetime = TimeSpan.FromSeconds(60);
@@ -71,10 +72,12 @@ internal sealed class DanmakuActions : IDisposable
     private readonly EventHandler? _accountChanged;
 
     /// <summary>
-    /// 发送链专用的客户端（nonce 与 POST 必须共用一个 Cookie 容器，否则站点当成两个访客）。
-    /// 账号身份变化时丢掉重建。
+    /// 匿名客户端与账号客户端严格隔离：
+    /// 匿名 nonce/POST 共用 <see cref="_anonClient"/> 的 Cookie 容器；
+    /// 启动器账号接口走 <see cref="_accountClient"/>（宿主自动附带 Bearer 令牌），绝不混用。
     /// </summary>
-    private HttpClient? _sendClient;
+    private HttpClient? _anonClient;
+    private HttpClient? _accountClient;
     private readonly object _gate = new();
     private readonly Queue<long> _likeStamps = new();
     private readonly HashSet<string> _likedIds = new(StringComparer.OrdinalIgnoreCase);
@@ -82,8 +85,19 @@ internal sealed class DanmakuActions : IDisposable
 
     private string? _clientId;
     private int _mentionGeneration;
+    private bool _lastUseAccount;
     private bool _accountFallbackLogged;
+    private long _launcherDanmakuEndpoint404Until;
     private volatile bool _disposed;
+
+    private bool IsLauncherEndpointMarked404 =>
+        Environment.TickCount64 < Volatile.Read(ref _launcherDanmakuEndpoint404Until);
+
+    private void MarkLauncherEndpoint404() =>
+        Volatile.Write(ref _launcherDanmakuEndpoint404Until, Environment.TickCount64 + 300_000);
+
+    private static bool IsEndpointNotDeployed(HttpReply reply) =>
+        reply.Status == 404 && string.Equals(ReadString(reply.Body, "error"), "not_found", StringComparison.Ordinal);
 
     internal DanmakuActions(IPluginLog log, IHttpAccess http, IPluginSettings store, Func<string> streamUrl,
         IPluginAccount? account = null)
@@ -93,42 +107,88 @@ internal sealed class DanmakuActions : IDisposable
         _store = store;
         _streamUrl = streamUrl;
         _account = account;
+        _lastUseAccount = UseAccount;
 
         // 账号换了（登录 / 退出 / 换人）要能跟着回落或切过去，而不是等下次挂载。
         if (account is not null)
         {
             _accountChanged = (_, _) =>
-        {
-            // 身份变了，旧客户端的 Cookie 与身份头都不再适用。
-            ResetSendClient();
-            LogAccountChannel("账号变化");
-        };
+            {
+                // 身份变了，旧客户端的 Cookie 与身份头都不再适用。
+                ResetAccountClient();
+                LogAccountChannel("账号变化");
+                AccountChanged?.Invoke(this, EventArgs.Empty);
+            };
             account.Changed += _accountChanged;
         }
         LogAccountChannel("账号通道");
     }
 
+    /// <summary>宿主账号切换（登录 / 退出 / 换号）时转发给浮层。</summary>
+    internal event EventHandler? AccountChanged;
+
     /// <summary>用账号身份发言的开关，每次现读设置（关掉 = 强制匿名，即使已登录）。</summary>
     internal bool UseAccount => _store.GetFlag(UseAccountSettingKey, true);
+
+    /// <summary>宿主是否已登录启动器账号。</summary>
+    internal bool IsSignedIn => _account?.SignedIn == true;
+
+    /// <summary>当前启动器账号显示名（未登录为空）。</summary>
+    internal string AccountDisplayName => _account?.DisplayName ?? string.Empty;
 
     /// <summary>这一次请求要不要带账号身份：登录了、且玩家没有关掉 <c>useAccount</c>。</summary>
     internal bool AccountChannelActive => UseAccount && _account?.SignedIn == true;
 
-    /// <summary>
-    /// 记一行「这条通道现在走谁」。只写身份状态，令牌不存在这个类里 ——
-    /// <see cref="IPluginAccount"/> 根本没有返回令牌的成员。
-    /// </summary>
-    private void ResetSendClient()
+    /// <summary>控制台服务根地址：优先读环境变量 <c>LAUNCHER_AUTH_ORIGIN</c>，默认官方控制台。</summary>
+    internal string ConsoleOrigin => ResolveConsoleOrigin();
+
+    /// <summary>是否走启动器账号弹幕通道（已开启账号通道且目标为官方站点或本地环回测试地址）。</summary>
+    internal bool UseLauncherDanmakuChannel => AccountChannelActive && IsOfficialOrLoopback(BaseUrl);
+
+    /// <summary>设置项变更通知：若 <c>useAccount</c> 改变则重置账号客户端并刷新通道日志。</summary>
+    internal void OnSettingsChanged()
     {
+        ClearMentionCache();
+        bool current = UseAccount;
+        if (current == _lastUseAccount)
+            return;
+        _lastUseAccount = current;
+        ResetAccountClient();
+        LogAccountChannel("设置变化");
+    }
+
+    private void ClearMentionCache()
+    {
+        Interlocked.Increment(ref _mentionGeneration);
+        lock (_gate)
+            _mentionCache.Clear();
+    }
+
+    private void ResetAccountClient()
+    {
+        lock (_gate)
+        {
+            // 不立即 Dispose 正在途中的 client，由 GC 兜底回收，避免打断并发请求抛 ObjectDisposedException。
+            _accountClient = null;
+            _accountFallbackLogged = false;
+            _mentionCache.Clear();
+        }
+        Interlocked.Increment(ref _mentionGeneration);
+        Volatile.Write(ref _launcherDanmakuEndpoint404Until, 0);
+    }
+
+    private static void DisposeClientSafe(HttpClient? client)
+    {
+        if (client is null)
+            return;
         try
         {
-            _sendClient?.Dispose();
+            client.Dispose();
         }
         catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
         {
             _ = error;
         }
-        _sendClient = null;
     }
 
     private void LogAccountChannel(string reason)
@@ -169,8 +229,8 @@ internal sealed class DanmakuActions : IDisposable
         }
     }
 
-    /// <summary>发送开关。每次现读设置，玩家在菜单里一开就生效，不用重启插件。</summary>
-    internal bool SendEnabled => _store.GetFlag(SendSettingKey, false);
+    /// <summary>发送开关。每次现读设置，默认开启（可在菜单中关闭为只读）。</summary>
+    internal bool SendEnabled => _store.GetFlag(SendSettingKey, true);
 
     /// <summary>动作接口的根地址，由弹幕流地址推出来（换镜像就跟着换）。</summary>
     internal string BaseUrl => ResolveBaseUrl(_streamUrl());
@@ -297,12 +357,16 @@ internal sealed class DanmakuActions : IDisposable
         string text,
         IReadOnlyList<int>? mentions = null,
         string? replyTo = null,
+        string? color = null,
+        IReadOnlyList<string>? rankTags = null,
+        int groupTag = 0,
+        bool? sponsorTagFollowColor = null,
         CancellationToken cancel = default)
     {
         if (!SendEnabled)
         {
-            _log.Warn($"发送弹幕被拦下：设置里 {SendSettingKey} 没有打开（默认关闭）");
-            return Failure(DanmakuSendOutcome.Disabled, "发送未启用（设置 → 插件 → 弹幕 → 允许发送）");
+            _log.Warn($"发送弹幕被拦下：设置里 {SendSettingKey} 已关闭");
+            return Failure(DanmakuSendOutcome.Disabled, "发送已关闭（设置 → 插件 → 弹幕 → 允许发送）");
         }
 
         string body = (text ?? string.Empty).Trim();
@@ -315,33 +379,47 @@ internal sealed class DanmakuActions : IDisposable
             return Failure(DanmakuSendOutcome.Rejected, "引用的弹幕编号不是 UUID", "reply_invalid");
 
         string baseUrl = BaseUrl;
+        string consoleOrigin = ConsoleOrigin;
+        bool useLauncherChannel = AccountChannelActive && IsOfficialOrLoopback(baseUrl) && !IsLauncherEndpointMarked404;
+
         // 只记"发到哪、多长、带没带 @"，正文永远不进日志。
         _log.Info(string.Format(CultureInfo.InvariantCulture,
-            "准备发送弹幕：{0} · 长度 {1} 字{2}{3} · 路由={4}",
-            HostOf(baseUrl), length,
+            "准备发送弹幕：{0} · 长度 {1} 字{2}{3}{4} · 通道={5} · 路由={6}",
+            useLauncherChannel ? HostOf(consoleOrigin) : HostOf(baseUrl), length,
             mentions is { Count: > 0 } ? $" · @{mentions.Count} 人" : string.Empty,
             replyTo is { Length: > 0 } ? " · 引用 1 条" : string.Empty,
+            groupTag is >= 1 and <= 8 ? $" · {groupTag}群" : string.Empty,
+            useLauncherChannel ? "启动器账号" : "公开游客",
             _http.DescribeRoute()));
 
-        bool accountChannel = AccountChannelActive;
-        if (accountChannel)
-            _log.Info("账号通道：已带账号身份");
-        else if (_account?.SignedIn == true)
-            _log.Info($"账号通道：已登录但 {UseAccountSettingKey} 关着，按匿名发送");
-        else
-            _log.Info("账号通道：未登录，按匿名发送");
-
         bool retried = false;
-        for (int attempt = 0; attempt < 2; attempt++)
+        bool fellBackFrom404 = false;
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            HttpReply nonceReply = await CallAsync(HttpMethod.Get, baseUrl + "/nonce", null, cancel, accountChannel)
+            string nonceUrl = useLauncherChannel ? $"{consoleOrigin}/api/launcher/danmaku/nonce" : $"{baseUrl}/nonce";
+            HttpReply nonceReply = await CallAsync(HttpMethod.Get, nonceUrl, null, cancel, useAccount: useLauncherChannel)
                 .ConfigureAwait(false);
+
+            // 生产控制台尚未上线 /api/launcher/danmaku/* 时返回 404 {error:"not_found"}：记录日志并无缝回落到公开游客通道。
+            if (useLauncherChannel && IsEndpointNotDeployed(nonceReply))
+            {
+                MarkLauncherEndpoint404();
+                useLauncherChannel = false;
+                fellBackFrom404 = true;
+                _log.Warn($"启动器账号弹幕接口返回 HTTP 404（{nonceUrl}）：无缝回落到公开通道 {baseUrl}");
+                nonceReply = await CallAsync(HttpMethod.Get, $"{baseUrl}/nonce", null, cancel, useAccount: false)
+                    .ConfigureAwait(false);
+            }
+
             if (!nonceReply.Reached)
                 return Failure(DanmakuSendOutcome.Offline, nonceReply.Failure) with { Retried = retried };
             // 站点把 /nonce 也算受保护接口（_danmaku.js:2505-2509）：被禁言时连凭证都取不到，
             // 这里必须报「被禁言」，不能退化成「服务不可用」。
             if (nonceReply.Status == 403 && ReadString(nonceReply.Body, "code") == "muted")
                 return MutedResult(nonceReply, "muted") with { Retried = retried };
+            if (nonceReply.Status == 401 && useLauncherChannel)
+                return Failure(DanmakuSendOutcome.Rejected, "账号登录已过期，请重新登录启动器账号", "auth_expired")
+                    with { Retried = retried };
             if (nonceReply.Status != 200)
                 return Failure(DanmakuSendOutcome.Unavailable, $"取 nonce 失败：HTTP {nonceReply.Status}", "nonce_failed")
                     with { Retried = retried };
@@ -364,21 +442,53 @@ internal sealed class DanmakuActions : IDisposable
                 }
                 if (replyTo is { Length: > 0 })
                     writer.WriteString("replyTo", replyTo);
+                if (useLauncherChannel)
+                {
+                    if (!string.IsNullOrWhiteSpace(color))
+                        writer.WriteString("color", color.Trim());
+                    if (rankTags is not null)
+                    {
+                        writer.WriteStartArray("rankTags");
+                        foreach (string tag in rankTags)
+                            writer.WriteStringValue(tag);
+                        writer.WriteEndArray();
+                    }
+                    if (sponsorTagFollowColor is true)
+                        writer.WriteBoolean("sponsorTagFollowColor", true);
+                }
+                if (groupTag is >= 1 and <= 8)
+                    writer.WriteNumber("groupTag", groupTag);
             });
 
-            HttpReply reply = await CallAsync(HttpMethod.Post, baseUrl, payload, cancel, accountChannel)
+            string postUrl = useLauncherChannel ? $"{consoleOrigin}/api/launcher/danmaku/messages" : baseUrl;
+            HttpReply reply = await CallAsync(HttpMethod.Post, postUrl, payload, cancel, useAccount: useLauncherChannel)
                 .ConfigureAwait(false);
+
+            if (useLauncherChannel && IsEndpointNotDeployed(reply) && !fellBackFrom404)
+            {
+                MarkLauncherEndpoint404();
+                useLauncherChannel = false;
+                fellBackFrom404 = true;
+                _log.Warn($"启动器账号发送接口返回 HTTP 404（{postUrl}）：无缝回落到公开通道 {baseUrl}");
+                continue;
+            }
+
             if (!reply.Reached)
                 return Failure(DanmakuSendOutcome.Offline, reply.Failure) with { Retried = retried };
 
-            if (reply.Status == 409 && ReadString(reply.Body, "code") == "stale_request" && attempt == 0)
+            if (reply.Status == 409 && ReadString(reply.Body, "code") == "stale_request" && !retried)
             {
                 retried = true;
                 _log.Info("发送被判定为 stale_request：重新取 nonce 再试一次");
                 continue;
             }
 
-            return InterpretSend(reply, accountChannel) with { Retried = retried };
+            return InterpretSend(reply, useLauncherChannel) with
+            {
+                Retried = retried,
+                UsedLauncherChannel = useLauncherChannel,
+                CooldownSeconds = reply.CooldownSeconds,
+            };
         }
 
         return Failure(DanmakuSendOutcome.StaleRequest, "nonce 连续失效（重试一次仍然失败）", "stale_request")
@@ -392,20 +502,26 @@ internal sealed class DanmakuActions : IDisposable
     /// </summary>
     internal Task<DanmakuSendResult> AskBotAsync(string question, string? replyTo = null,
         CancellationToken cancel = default) =>
-        SendAsync(question, [BotUid], replyTo, cancel);
+        SendAsync(question, [BotUid], replyTo, cancel: cancel);
 
-    /// <summary>轮询链接复核（<c>POST /api/danmaku/review {token}</c>）。202 之后调它。</summary>
-    internal async Task<DanmakuReviewResult> GetReviewAsync(string reviewToken, CancellationToken cancel = default)
+    /// <summary>轮询链接复核（<c>POST /api/launcher/danmaku/review</c> 或 <c>/api/danmaku/review</c>）。202 之后调它。</summary>
+    internal async Task<DanmakuReviewResult> GetReviewAsync(string reviewToken, bool useLauncherChannel = false,
+        CancellationToken cancel = default)
     {
         if (!IsLowerHex(reviewToken, 48))
             return new DanmakuReviewResult(false, string.Empty, null, "token_invalid", 0,
                 "复核编号不是 48 位十六进制");
 
         string payload = WriteJson(writer => writer.WriteString("token", reviewToken));
-        HttpReply reply = await CallAsync(HttpMethod.Post, BaseUrl + "/review", payload, cancel, AccountChannelActive)
+        bool launcher = useLauncherChannel && AccountChannelActive && !IsLauncherEndpointMarked404;
+        string url = launcher ? $"{ConsoleOrigin}/api/launcher/danmaku/review" : $"{BaseUrl}/review";
+        HttpReply reply = await CallAsync(HttpMethod.Post, url, payload, cancel, useAccount: launcher)
             .ConfigureAwait(false);
         if (!reply.Reached)
             return new DanmakuReviewResult(false, string.Empty, null, string.Empty, 0, reply.Failure);
+        if (reply.Status == 404)
+            return new DanmakuReviewResult(false, "rejected", null, "review_not_found", 0,
+                ErrorText(reply.Body, "链接审核已过期或不存在"));
         if (reply.Status != 200)
             return new DanmakuReviewResult(false, string.Empty, null, string.Empty, 0, $"HTTP {reply.Status}");
 
@@ -413,7 +529,136 @@ internal sealed class DanmakuActions : IDisposable
         string code = ReadString(reply.Body, "code");
         int retryAfter = ReadInt(reply.Body, "retryAfter", 0);
         DanmakuMessage? message = TryReadMessage(reply.Body, "message");
-        return new DanmakuReviewResult(state.Length > 0, state, message, code, retryAfter, string.Empty);
+        string detail = ErrorText(reply.Body, string.Empty);
+        return new DanmakuReviewResult(state.Length > 0, state, message, code, retryAfter, detail);
+    }
+
+    // ---------------------------------------------------------------- 启动器账号外观 / 禁言 / 在线态
+
+    /// <summary>读取账号已解锁的配色、徽章与当前偏好（<c>GET /api/launcher/preferences</c>）。</summary>
+    internal async Task<DanmakuPreferencesResult> GetPreferencesAsync(CancellationToken cancel = default)
+    {
+        if (!IsSignedIn)
+            return new DanmakuPreferencesResult(false, [], [], [], "default", null, "尚未登录启动器账号");
+
+        HttpReply reply = await CallAsync(HttpMethod.Get, $"{ConsoleOrigin}/api/launcher/preferences", null, cancel,
+            useAccount: true).ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuPreferencesResult(false, [], [], [], "default", null, reply.Failure);
+        if (reply.Status != 200)
+            return new DanmakuPreferencesResult(false, [], [], [], "default", null,
+                $"{ErrorText(reply.Body, "读取外观偏好失败")}（HTTP {reply.Status}）");
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(reply.Body);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return new DanmakuPreferencesResult(false, [], [], [], "default", null, "偏好响应格式异常");
+
+            IReadOnlyList<string> colors = ReadStringArray(root, "colors");
+            IReadOnlyList<string> rankTags = ReadStringArray(root, "rankTags");
+            IReadOnlyList<string> bundles = ReadStringArray(root, "bundles");
+
+            string selectedColor = "default";
+            IReadOnlyList<string>? selectedRankTags = null;
+            if (root.TryGetProperty("preferences", out JsonElement prefs) && prefs.ValueKind == JsonValueKind.Object)
+            {
+                string c = ReadString(prefs, "color");
+                if (c.Length > 0)
+                    selectedColor = c;
+                if (prefs.TryGetProperty("rankTags", out JsonElement rt) && rt.ValueKind == JsonValueKind.Array)
+                    selectedRankTags = ReadStringArray(prefs, "rankTags");
+            }
+
+            return new DanmakuPreferencesResult(true, colors, rankTags, bundles, selectedColor, selectedRankTags,
+                string.Empty);
+        }
+        catch (JsonException)
+        {
+            return new DanmakuPreferencesResult(false, [], [], [], "default", null, "偏好 JSON 解析失败");
+        }
+    }
+
+    /// <summary>保存账号弹幕配色与装备徽章（<c>PUT /api/launcher/preferences</c>）。</summary>
+    internal async Task<DanmakuPreferencesSaveResult> SavePreferencesAsync(string color,
+        IReadOnlyList<string>? rankTags, CancellationToken cancel = default)
+    {
+        if (!IsSignedIn)
+            return new DanmakuPreferencesSaveResult(false, "尚未登录启动器账号");
+
+        string payload = WriteJson(writer =>
+        {
+            writer.WriteString("color", string.IsNullOrWhiteSpace(color) ? "default" : color.Trim());
+            if (rankTags is null)
+            {
+                writer.WriteNull("rankTags");
+            }
+            else
+            {
+                writer.WriteStartArray("rankTags");
+                foreach (string tag in rankTags)
+                    writer.WriteStringValue(tag);
+                writer.WriteEndArray();
+            }
+        });
+
+        HttpReply reply = await CallAsync(HttpMethod.Put, $"{ConsoleOrigin}/api/launcher/preferences", payload, cancel,
+            useAccount: true).ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuPreferencesSaveResult(false, reply.Failure);
+        if (reply.Status is >= 200 and < 300)
+            return new DanmakuPreferencesSaveResult(true, "已保存");
+
+        return new DanmakuPreferencesSaveResult(false,
+            $"{ErrorText(reply.Body, "保存外观偏好失败")}（HTTP {reply.Status}）");
+    }
+
+    /// <summary>查询账号侧禁言状态（<c>GET /api/launcher/danmaku/status</c>）；404 时静默忽略。</summary>
+    internal async Task<DanmakuMuteState?> GetAccountMuteStatusAsync(CancellationToken cancel = default)
+    {
+        if (!UseLauncherDanmakuChannel || IsLauncherEndpointMarked404)
+            return null;
+
+        HttpReply reply = await CallAsync(HttpMethod.Get, $"{ConsoleOrigin}/api/launcher/danmaku/status", null, cancel,
+            useAccount: true).ConfigureAwait(false);
+        if (IsEndpointNotDeployed(reply))
+        {
+            MarkLauncherEndpoint404();
+            _log.Info("启动器账号弹幕状态接口返回 404（服务端未部署），跳过账号禁言预检");
+            return null;
+        }
+        if (!reply.Reached || reply.Status != 200)
+            return null;
+
+        if (!DanmakuMuteState.TryParse(reply.Body, out DanmakuMuteState state))
+            return null;
+
+        DanmakuMuteHub.Publish(state);
+        return state;
+    }
+
+    /// <summary>上报启动器弹幕在线心跳（<c>POST /api/launcher/danmaku/presence</c>）；返回实时区开关（未知为 null）。</summary>
+    internal async Task<bool?> SendPresenceAsync(CancellationToken cancel = default)
+    {
+        if (!UseLauncherDanmakuChannel || IsLauncherEndpointMarked404)
+            return null;
+
+        HttpReply reply = await CallAsync(HttpMethod.Post, $"{ConsoleOrigin}/api/launcher/danmaku/presence", "{}",
+            cancel, useAccount: true).ConfigureAwait(false);
+        if (IsEndpointNotDeployed(reply))
+        {
+            MarkLauncherEndpoint404();
+            _log.Info("启动器账号弹幕在线心跳接口返回 404（服务端未部署），暂停心跳");
+            return null;
+        }
+        if (!reply.Reached || reply.Status != 200)
+            return null;
+
+        if (TryReadProperty(reply.Body, "active", out JsonElement activeEl) &&
+            activeEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            return activeEl.GetBoolean();
+        return null;
     }
 
     private DanmakuSendResult InterpretSend(HttpReply reply, bool usedAccount)
@@ -459,6 +704,10 @@ internal sealed class DanmakuActions : IDisposable
             case 400:
                 return Failure(DanmakuSendOutcome.Rejected, ErrorText(reply.Body, "发送请求有误"),
                     code.Length > 0 ? code : "invalid_request");
+            case 401:
+                return Failure(DanmakuSendOutcome.Rejected,
+                    usedAccount ? "账号登录已过期，请重新登录启动器账号" : ErrorText(reply.Body, "身份认证失败"),
+                    code.Length > 0 ? code : "auth_expired");
             case 403:
                 return code != "muted"
                     ? Failure(DanmakuSendOutcome.Rejected, ErrorText(reply.Body, "这条弹幕不让发"), code)
@@ -589,11 +838,8 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>
     /// @ 补全：<c>GET /api/danmaku/mentions?q=</c>。
     ///
-    /// <para>250ms 去抖 + 60 秒结果缓存：每敲一个字母都调它没问题，只有最后一次会真的发请求；
+    /// <para>60 秒结果缓存 + 请求代际防乱序（去抖由 UI 层统一做，避免双重延迟）；
     /// 被后一次顶掉的那次返回 <see cref="DanmakuMentionsOutcome.Superseded"/>（UI 直接忽略即可）。</para>
-    ///
-    /// <para>返回里 <see cref="DanmakuMention.IsBot"/> 为真的那条就是哦鲸鲸（uid 0），
-    /// 选中它 = 发送时带 <see cref="BotUid"/>。空输入不发请求。</para>
     /// </summary>
     internal async Task<DanmakuMentionsResult> SearchMentionsAsync(string query, CancellationToken cancel = default)
     {
@@ -604,25 +850,17 @@ internal sealed class DanmakuActions : IDisposable
             return new DanmakuMentionsResult(DanmakuMentionsOutcome.Ok, [],
                 $"查询超过 {MentionQueryLimit} 字，站点只会返回空");
 
-        if (TryGetCachedMentions(q, out DanmakuMentionsResult? cached) && cached is not null)
-            return cached;
-
         int generation = Interlocked.Increment(ref _mentionGeneration);
-        try
-        {
-            await Task.Delay(MentionDebounceMs, cancel).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return new DanmakuMentionsResult(DanmakuMentionsOutcome.Superseded, [], "已取消");
-        }
+        string cacheKey = $"{BaseUrl}|{AccountChannelActive}|{q}";
 
-        if (Volatile.Read(ref _mentionGeneration) != generation)
-            return new DanmakuMentionsResult(DanmakuMentionsOutcome.Superseded, [], "被更新的一次输入取代");
+        if (TryGetCachedMentions(cacheKey, out DanmakuMentionsResult? cached) && cached is not null)
+            return cached;
 
         HttpReply reply = await CallAsync(HttpMethod.Get,
                 $"{BaseUrl}/mentions?q={Uri.EscapeDataString(q)}", null, cancel)
             .ConfigureAwait(false);
+        if (Volatile.Read(ref _mentionGeneration) != generation)
+            return new DanmakuMentionsResult(DanmakuMentionsOutcome.Superseded, [], "被更新的一次输入取代");
         if (!reply.Reached)
             return new DanmakuMentionsResult(DanmakuMentionsOutcome.Offline, [], reply.Failure);
         if (reply.Status != 200)
@@ -632,7 +870,7 @@ internal sealed class DanmakuActions : IDisposable
             return new DanmakuMentionsResult(DanmakuMentionsOutcome.Unavailable, [], "响应结构不认识（没有 entries 数组）");
 
         var result = new DanmakuMentionsResult(DanmakuMentionsOutcome.Ok, entries, string.Empty);
-        StoreCachedMentions(q, result);
+        StoreCachedMentions(cacheKey, result);
         return result;
     }
 
@@ -656,12 +894,15 @@ internal sealed class DanmakuActions : IDisposable
                 string nickname = ReadString(entry, "nickname");
                 if (uid < 0 || nickname.Length == 0)
                     continue;
+                string avatarRaw = ReadString(entry, "avatar");
+                string avatar = IsLowerHex(avatarRaw, 32) ? avatarRaw : string.Empty;
                 entries.Add(new DanmakuMention(
                     uid,
                     nickname,
                     ReadString(entry, "type"),
                     entry.TryGetProperty("online", out JsonElement online) && online.ValueKind == JsonValueKind.True,
-                    ReadString(entry, "unavailableReason")));
+                    ReadString(entry, "unavailableReason"),
+                    avatar));
             }
             return true;
         }
@@ -703,8 +944,8 @@ internal sealed class DanmakuActions : IDisposable
     // ---------------------------------------------------------------- HTTP
 
     /// <summary>
-    /// 发一次请求。<paramref name="useAccount"/> 为真时先向宿主换一个「带身份」的客户端；
-    /// 换不到（未登录 / 拿不到令牌）就退回匿名客户端，行为与没有账号能力时完全一致。
+    /// 发一次请求。<paramref name="useAccount"/> 为真时使用独立的 <see cref="_accountClient"/>（带账号身份）；
+    /// 否则使用独立的 <see cref="_anonClient"/>（保留公开通道 Cookie 容器）。两者严格隔离，绝不混用。
     /// </summary>
     private async Task<HttpReply> CallAsync(HttpMethod method, string url, string? json, CancellationToken cancel,
         bool useAccount = false)
@@ -717,36 +958,33 @@ internal sealed class DanmakuActions : IDisposable
 
         try
         {
-            HttpClient? authorized = null;
-            if (useAccount && _account is not null)
-            {
-                authorized = _account.CreateAuthorizedClient();
-                if (authorized is null && !_accountFallbackLogged)
-                {
-                    _accountFallbackLogged = true;
-                    _log.Warn("账号通道：拿不到带账号身份的客户端（未登录 / 会话没有令牌），本次按匿名发送");
-                }
-            }
+            HttpClient? client = ResolveClient(useAccount);
+            if (client is null)
+                return new HttpReply(401, "{\"error\":\"账号未登录或令牌不可用\"}", 0, 0, string.Empty);
 
-            // 同一次发送必须**复用同一个客户端**：nonce 与随后的 POST 要落在同一个 Cookie 容器里。
-            // 以前每次请求都新建 HttpClient（新容器），站点看到的是两个不同的访客会话，
-            // 于是 nonce 对不上 → 409 stale_request，重试也一样，表现成「账号请求已失效」。
-            HttpClient client = _sendClient ??= (authorized ?? _http.CreateClient());
             using var request = new HttpRequestMessage(method, url);
             if (json is not null)
                 request.Content = new StringContent(json, Encoding.UTF8, "application/json");
 
             using HttpResponseMessage response = await client
-                .SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token)
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
 
             long? declared = response.Content.Headers.ContentLength;
             if (declared is > MaxResponseBytes)
                 return new HttpReply((int)response.StatusCode, string.Empty, 0, 0, "响应过大，已丢弃");
 
-            string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-            if (body.Length > MaxResponseBytes)
-                return new HttpReply((int)response.StatusCode, string.Empty, 0, 0, "响应过大，已丢弃");
+            await using Stream stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + read > MaxResponseBytes)
+                    return new HttpReply((int)response.StatusCode, string.Empty, 0, 0, "响应过大，已丢弃");
+                ms.Write(buffer, 0, read);
+            }
+            string body = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
 
             return new HttpReply((int)response.StatusCode, body,
                 ReadRetryAfter(response), ReadCooldown(response), string.Empty);
@@ -757,9 +995,40 @@ internal sealed class DanmakuActions : IDisposable
                 cancel.IsCancellationRequested ? "已取消" : $"请求超时（{RequestTimeout.TotalSeconds:0} 秒）");
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
-                                          or UriFormatException or NotSupportedException)
+                                          or ObjectDisposedException or UriFormatException or NotSupportedException)
         {
             return new HttpReply(0, string.Empty, 0, 0, $"{error.GetType().Name}：{error.Message}");
+        }
+    }
+
+    private HttpClient? ResolveClient(bool useAccount)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(DanmakuActions));
+
+            if (useAccount)
+            {
+                if (_account is null)
+                    return null;
+                if (_accountClient is not null)
+                    return _accountClient;
+                HttpClient? created = _account.CreateAuthorizedClient();
+                if (created is not null)
+                {
+                    _accountClient = created;
+                    return created;
+                }
+                if (!_accountFallbackLogged)
+                {
+                    _accountFallbackLogged = true;
+                    _log.Warn("账号通道：拿不到带账号身份的客户端（未登录 / 会话没有令牌）");
+                }
+                return null;
+            }
+
+            return _anonClient ??= _http.CreateClient();
         }
     }
 
@@ -814,6 +1083,43 @@ internal sealed class DanmakuActions : IDisposable
 
         string trimmed = path.TrimEnd('/');
         return parsed.GetLeftPart(UriPartial.Authority) + (trimmed.Length > 0 ? trimmed : "/api/danmaku");
+    }
+
+    private static string ResolveConsoleOrigin()
+    {
+        string? env = Environment.GetEnvironmentVariable("LAUNCHER_AUTH_ORIGIN")?.Trim();
+        if (!string.IsNullOrEmpty(env) && Uri.TryCreate(env, UriKind.Absolute, out Uri? uri) &&
+            (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
+            return uri.GetLeftPart(UriPartial.Authority);
+        return DefaultConsoleOrigin;
+    }
+
+    private static bool IsOfficialOrLoopback(string baseUrl)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri))
+            return false;
+        if (uri.IsLoopback)
+            return true;
+        if (string.Equals(uri.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+            return true;
+        string? siteEnv = Environment.GetEnvironmentVariable("LAUNCHER_SITE_ORIGIN")?.Trim();
+        if (!string.IsNullOrEmpty(siteEnv) && Uri.TryCreate(siteEnv, UriKind.Absolute, out Uri? siteUri) &&
+            string.Equals(uri.Host, siteUri.Host, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static IReadOnlyList<string> ReadStringArray(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out JsonElement array) || array.ValueKind != JsonValueKind.Array)
+            return [];
+        var list = new List<string>();
+        foreach (JsonElement item in array.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } value)
+                list.Add(value);
+        }
+        return list;
     }
 
     private static string HostOf(string baseUrl) =>
@@ -961,12 +1267,20 @@ internal sealed class DanmakuActions : IDisposable
                 // 宿主已经拆掉了：订阅源没了，不摘也不会有泄漏。
             }
         }
+        HttpClient? anon;
+        HttpClient? accountClient;
         lock (_gate)
         {
+            anon = _anonClient;
+            accountClient = _accountClient;
+            _anonClient = null;
+            _accountClient = null;
             _likeStamps.Clear();
             _likedIds.Clear();
             _mentionCache.Clear();
         }
+        DisposeClientSafe(anon);
+        DisposeClientSafe(accountClient);
     }
 
     private readonly record struct HttpReply(int Status, string Body, int RetryAfterSeconds, int CooldownSeconds,
@@ -1095,6 +1409,9 @@ internal sealed record DanmakuSendResult(DanmakuSendOutcome Outcome, string Deta
     /// <summary>这条是不是走账号通道发出去的（设置 <c>useAccount</c> 开着且已登录）。</summary>
     internal bool UsedAccount { get; init; }
 
+    /// <summary>这条是不是走启动器控制台 <c>/api/launcher/danmaku/*</c> 通道（用于 202 复核走同一路由）。</summary>
+    internal bool UsedLauncherChannel { get; init; }
+
     /// <summary>
     /// 回执里的身份标记（<c>owner</c> / <c>admin</c> / <c>moderator</c> / <c>member</c> / <c>sponsor</c>），
     /// 空 = 游客身份。UI 用它在自己的弹幕名称旁画徽章。
@@ -1134,7 +1451,8 @@ internal sealed record DanmakuMention(
     string Nickname,
     string Type,
     bool Online,
-    string UnavailableReason)
+    string UnavailableReason,
+    string Avatar = "")
 {
     /// <summary>哦鲸鲸：站点给的 <c>type:"bot"</c> 或 uid 0。</summary>
     internal bool IsBot => Uid == DanmakuActions.BotUid ||
@@ -1143,6 +1461,19 @@ internal sealed record DanmakuMention(
     /// <summary>能不能 @（在线的账号 / 就绪的机器人）。</summary>
     internal bool Available => Online && UnavailableReason.Length == 0;
 }
+
+/// <summary>启动器账号弹幕外观偏好（<c>GET /api/launcher/preferences</c>）。</summary>
+internal sealed record DanmakuPreferencesResult(
+    bool Ok,
+    IReadOnlyList<string> Colors,
+    IReadOnlyList<string> RankTags,
+    IReadOnlyList<string> Bundles,
+    string SelectedColor,
+    IReadOnlyList<string>? SelectedRankTags,
+    string Detail);
+
+/// <summary>保存账号弹幕外观偏好的结果（<c>PUT /api/launcher/preferences</c>）。</summary>
+internal sealed record DanmakuPreferencesSaveResult(bool Ok, string Detail);
 
 /// <summary>@ 补全的结果分类。</summary>
 internal enum DanmakuMentionsOutcome

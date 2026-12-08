@@ -118,10 +118,10 @@ internal static class DanmakuColors
         Argb(255, 0x39, 0xC5, 0xBB), Argb(255, 0xB9, 0xF5, 0xED), Argb(199, 0x39, 0xC5, 0xBB),
         Argb(245, 0x0C, 0x39, 0x36));
 
-    /// <summary>管理公告：默认底 + <c>#ff7d91</c> 红字（站点历史列表里的那条规则）。</summary>
+    /// <summary>管理公告：与站点 <c>danmaku.css:748-754</c> 对齐（<c>#ff687f</c> / 暗红底 / 红边）。</summary>
     internal static readonly DanmakuPalette Moderation = new("moderation",
-        Argb(255, 0xFF, 0x7D, 0x91), Argb(255, 0xFF, 0x7D, 0x91), Argb(64, 0xFF, 0xDE, 0xD7),
-        Argb(219, 0x18, 0x13, 0x24));
+        Argb(255, 0xFF, 0x68, 0x7F), Argb(255, 0xFF, 0x68, 0x7F), Argb(173, 0xFF, 0x58, 0x6C),
+        Argb(245, 0x2B, 0x0D, 0x19));
 
     /// <summary>全部语义色（日志里逐条对账用；顺序按站点 accents 表）。</summary>
     internal static readonly IReadOnlyList<DanmakuPalette> All =
@@ -198,12 +198,12 @@ internal static class DanmakuColors
     /// </summary>
     internal static DanmakuPalette Resolve(DanmakuMessage message)
     {
-        if (message.IsAiReply)
+        string color = message.Color.Trim().ToLowerInvariant();
+        if (message.IsAiReply || (message.IsAi && color == "ai-blue"))
             return AiBlue;
         if (message.IsModeration)
             return Moderation;
 
-        string color = message.Color.Trim().ToLowerInvariant();
         if (color.Length > 0 && color != "default" && CanDisplay(color, message))
             return For(color);
 

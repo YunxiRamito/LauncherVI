@@ -166,6 +166,9 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private DispatcherQueueTimer? _sweep;
     private TypedEventHandler<DispatcherQueueTimer, object>? _sweepTick;
+    private DispatcherQueueTimer? _replayTimer;
+    private TypedEventHandler<DispatcherQueueTimer, object>? _replayTick;
+    private readonly Queue<DanmakuMessage> _replayQueue = new();
 
     private double _width;
     private double _height;
@@ -236,6 +239,8 @@ internal sealed class DanmakuCanvas : IDisposable
         }
     }
 
+    private EventHandler<OverlayGeometryChangedEventArgs>? _geometryChangedHandler;
+
     internal DanmakuCanvas(IOverlayContext context, DanmakuSettings settings)
     {
         _context = context;
@@ -254,7 +259,8 @@ internal sealed class DanmakuCanvas : IDisposable
         RebuildLanes();
         RebuildColumns(Math.Max(0, _width));
 
-        context.GeometryChanged += (_, args) => OnGeometryChanged(args.Width, args.Height);
+        _geometryChangedHandler = (_, args) => OnGeometryChanged(args.Width, args.Height);
+        context.GeometryChanged += _geometryChangedHandler;
 
         if (_dispatcher is not null)
         {
@@ -280,6 +286,9 @@ internal sealed class DanmakuCanvas : IDisposable
     /// 画布只报「哪条被点了」，请求与结果由外壳去办，办完调 <see cref="ApplyLike"/> 把计数和反馈补上。
     /// </summary>
     internal event EventHandler<DanmakuMessage>? BubbleTapped;
+
+    /// <summary>右键在屏芯片选择「引用回复」时触发。</summary>
+    internal event EventHandler<DanmakuMessage>? QuoteRequested;
 
     /// <summary>后台线程调用：投递到 UI 线程再画。</summary>
     internal void Submit(DanmakuMessage message)
@@ -317,8 +326,15 @@ internal sealed class DanmakuCanvas : IDisposable
         if (_paused == paused)
             return;
         _paused = paused;
-        if (!paused)
+        if (paused)
+        {
+            StopReplayTimer();
+            _replayQueue.Clear();
+        }
+        else
+        {
             ClearBoard();
+        }
     }
 
     /// <summary>
@@ -367,6 +383,8 @@ internal sealed class DanmakuCanvas : IDisposable
         for (int index = _riding.Count - 1; index >= 0; index--)
         {
             Flight flight = _riding[index];
+            if (!flight.Visual.Likeable)
+                continue;
             double fadeOutSeconds = Math.Min(FadeOutMs / 1000.0, flight.Duration * 0.45);
             if (now - flight.StartAt > flight.Duration - fadeOutSeconds * 0.75)
                 continue;   // 已经在淡出后半段：看不见了，别让它吃掉点击
@@ -416,6 +434,8 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void OnGeometryChanged(double width, double height)
     {
+        if (_disposed)
+            return;
         _width = width;
         _height = height;
         _root.Width = width;
@@ -442,8 +462,10 @@ internal sealed class DanmakuCanvas : IDisposable
         if (_width <= 0 || _height <= 0)
             return;
 
+        Rect band = VisibleBand();
+        double usableHeight = band.Height >= 60 ? band.Height : Math.Max(0, _height - TopPadding);
         double laneHeight = LaneHeight();
-        int capacity = Math.Max(1, (int)((_height - TopPadding) / laneHeight));
+        int capacity = Math.Max(1, (int)(usableHeight / laneHeight));
         int lanes = _settings.Lanes > 0 ? Math.Min(_settings.Lanes, capacity) : capacity;
         for (int index = 0; index < lanes; index++)
             _laneFreeAt.Add(0);
@@ -612,9 +634,11 @@ internal sealed class DanmakuCanvas : IDisposable
         _fanSign = -_fanSign;
         double dx = _fanSign * drift;
 
+        ElementCompositionPreview.SetIsTranslationEnabled(chip.Chip, true);
         Visual visual = ElementCompositionPreview.GetElementVisual(chip.Chip);
-        AnimateLinear(visual, "Offset.Y", 0, -travel, duration);
-        AnimateLinear(visual, "Offset.X", 0, dx, duration);
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        AnimateLinear(visual, "Translation.Y", 0, -travel, duration);
+        AnimateLinear(visual, "Translation.X", 0, dx, duration);
         AnimateOpacity(visual, duration, fadeIn: true);
         if (burst)
             Pulse(visual, chip.Width, chip.Height);
@@ -645,9 +669,11 @@ internal sealed class DanmakuCanvas : IDisposable
         double duration = (_width + chip.Width) / speed;
         double top = TopPadding + lane * LaneHeight() + Math.Max(0, (LaneHeight() - chip.Height) / 2);
 
+        ElementCompositionPreview.SetIsTranslationEnabled(chip.Chip, true);
         Visual visual = ElementCompositionPreview.GetElementVisual(chip.Chip);
-        // 起点在画布右边外，终点在左边外；只动 Offset，不动布局。
-        AnimateLinear(visual, "Offset.X", _width, -chip.Width, duration);
+        // 起点在画布右边外，终点在左边外；用独立 Translation 动画，绝不与 Canvas.Left/Top 布局 Offset 冲突。
+        visual.Properties.InsertVector3("Translation", new Vector3((float)_width, 0f, 0f));
+        AnimateLinear(visual, "Translation.X", _width, -chip.Width, duration);
         AnimateOpacity(visual, duration, fadeIn: false);
 
         Commit(chip.Chip, message, chip.Visual, 0, top, _width, 0, -chip.Width - _width, 0, now, duration,
@@ -735,9 +761,13 @@ internal sealed class DanmakuCanvas : IDisposable
         }
 
         var chip = (FrameworkElement)visual.Root;
-        // 这条还在「哦鲸鲸思考中」:建的时候就把那一行亮起来（pending 早于气泡进屏的情况）。
+        // 这条还在「哦鲸鲸思考中」:建的时候就把那一行亮起来并登记进 _thinkingBadges，确保 done 后能回收。
         if (_thinking.TryGetValue(message.Id, out (string Text, double StartedAt) thinking))
+        {
             visual.SetThinking(true, thinking.Text);
+            if (visual.Thinking is { } badge)
+                RememberBadge(badge);
+        }
         chip.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = Math.Ceiling(chip.DesiredSize.Width);
         double height = Math.Ceiling(chip.DesiredSize.Height);
@@ -755,12 +785,15 @@ internal sealed class DanmakuCanvas : IDisposable
         ShowLikes = _showLikes,
         SquareCorners = SquareCorners(),
         Origin = Origin(),
+        Language = _context.Language,
         Note = note => _context.Log.Info(note),
     };
 
-    /// <summary>站点来源（<c>https://host/</c>）：换镜像时 AI 头像跟着换，不会还去官方站拿图。</summary>
+    /// <summary>站点来源（仅允许 http/https 且不含凭据）：换镜像时 AI/成员头像跟着换。</summary>
     private string Origin() =>
-        Uri.TryCreate(_settings.StreamUrl, UriKind.Absolute, out Uri? parsed)
+        Uri.TryCreate(_settings.StreamUrl, UriKind.Absolute, out Uri? parsed) &&
+        (parsed.Scheme == Uri.UriSchemeHttps || parsed.Scheme == Uri.UriSchemeHttp) &&
+        string.IsNullOrEmpty(parsed.UserInfo)
             ? parsed.GetLeftPart(UriPartial.Authority) + "/"
             : string.Empty;
 
@@ -824,11 +857,52 @@ internal sealed class DanmakuCanvas : IDisposable
             // 站点「点整条气泡 = 点赞」就是靠芯片自己收 click（assets/danmaku.js:3616-3621）。
             element.Tag = message;
             element.Tapped += OnChipTapped;
+            element.ContextFlyout = BuildChipContextMenu(message);
         }
 
         _root.Children.Add(element);
         _riding.Add(new Flight(element, message, visual, left, top, offsetX, offsetY, dx, dy, startAt,
             duration, width, height));
+    }
+
+    private MenuFlyout BuildChipContextMenu(DanmakuMessage message)
+    {
+        var menu = new MenuFlyout();
+        var likeItem = new MenuFlyoutItem
+        {
+            Text = "点赞",
+            Icon = new FontIcon
+            {
+                Glyph = "\uEB51",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            },
+        };
+        likeItem.Click += (_, _) => TapBubble(message, "右键菜单点赞");
+
+        var quoteItem = new MenuFlyoutItem
+        {
+            Text = "引用回复",
+            Icon = new FontIcon
+            {
+                Glyph = "\uE97A",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            },
+        };
+        quoteItem.Click += (_, _) =>
+        {
+            try
+            {
+                QuoteRequested?.Invoke(this, message);
+            }
+            catch (Exception error)
+            {
+                _context.Log.Error("引用回复处理失败", error);
+            }
+        };
+
+        menu.Items.Add(likeItem);
+        menu.Items.Add(quoteItem);
+        return menu;
     }
 
     /// <summary>
@@ -880,35 +954,166 @@ internal sealed class DanmakuCanvas : IDisposable
 
     /// <summary>
     /// 点赞回来了：把在屏的那条芯片补上反馈 —— 数字 +1（或服务端计数）、变粉、气泡减速、3 颗心上浮。
-    /// 站点顺序是「先飘心、再改数字、再减速」（<c>assets/danmaku.js:1453-1460</c>）。
+    /// 当 <paramref name="fromStream"/> 为真且 <paramref name="serverCount"/> 不高于本地已知计数时，
+    /// 跳过飘心与减速（防止自己点赞后 SSE 广播回来造成重复飘心和二次减速）。
+    /// 支持后台线程调用（自动切回 UI 线程）。
     /// </summary>
-    /// <returns>补了几条（同一条弹幕在屏只可能一条，重复出现时一并改）。</returns>
-    internal int ApplyLike(string messageId, int serverCount)
+    /// <returns>补了几条（后台线程投递时返回 0）。</returns>
+    internal int ApplyLike(string messageId, int serverCount, bool fromStream = false)
     {
-        if (_disposed)
+        if (_disposed || messageId.Length == 0 || (fromStream && serverCount <= 0))
             return 0;
+
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => ApplyLike(messageId, serverCount, fromStream));
+            return 0;
+        }
 
         int applied = 0;
         double now = _clock.Elapsed.TotalSeconds;
         for (int index = _riding.Count - 1; index >= 0; index--)
         {
             Flight flight = _riding[index];
-            if (!string.Equals(flight.Message.Id, messageId, StringComparison.Ordinal))
+            if (!flight.Visual.Likeable || !string.Equals(flight.Message.Id, messageId, StringComparison.Ordinal))
                 continue;
 
             int before = Math.Max(0, flight.Visual.Likes);
-            int after = serverCount > 0 ? serverCount : before + 1;
+            int after = serverCount > 0 ? Math.Max(before, serverCount) : (flight.Visual.IsLiked ? before : before + 1);
+            bool liked = !fromStream || flight.Visual.IsLiked;
+
+            if ((fromStream && serverCount <= before) || (!fromStream && flight.Visual.IsLiked && serverCount <= before))
+            {
+                flight.Visual.UpdateLike(after, liked);
+                applied++;
+                continue;
+            }
+
             SpawnHearts(flight, now);
-            flight.Visual.UpdateLike(after, liked: true);
+            flight.Visual.UpdateLike(after, liked);
             string slowing = SlowFlight(flight, index, before, after, now);
             applied++;
             _context.Log.Info($"点赞反馈：{messageId} 计数 {before} → {after}" +
-                              $"（99+ 封顶）· 变粉 #FF7294 · {slowing} · 3 颗心 730ms 上浮 42px");
+                              $"（99+ 封顶）· {(liked ? "变粉 #FF7294" : "同步计数")} · {slowing} · 3 颗心 730ms 上浮 42px");
         }
 
-        if (applied == 0)
+        if (applied == 0 && !fromStream)
             _context.Log.Info($"点赞反馈：{messageId} 已经飞走了，只改到历史面板那边的计数");
         return applied;
+    }
+
+    /// <summary>撤回一条弹幕（<c>event: remove</c>）：立即从在屏列表与引用缓存移除。支持后台线程调用。</summary>
+    internal void RemoveMessage(string messageId)
+    {
+        if (_disposed || messageId.Length == 0)
+            return;
+
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => RemoveMessage(messageId));
+            return;
+        }
+
+        _seen.Remove(messageId);
+        _thinking.Remove(messageId);
+        for (int index = _riding.Count - 1; index >= 0; index--)
+        {
+            if (!string.Equals(_riding[index].Message.Id, messageId, StringComparison.Ordinal))
+                continue;
+            Detach(_riding[index]);
+            _riding.RemoveAt(index);
+        }
+    }
+
+    /// <summary>
+    /// 展开弹幕时把最近的最多 12 条弹幕错开送进画布，同时补齐 <see cref="_seen"/> 供引用行解析。
+    /// 支持后台线程调用；与 <see cref="_seen"/> 和在屏 <see cref="_riding"/> 去重。
+    /// </summary>
+    internal void ReplayRecent(IReadOnlyList<DanmakuMessage> messages)
+    {
+        if (_disposed || messages.Count == 0)
+            return;
+
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => ReplayRecent(messages));
+            return;
+        }
+
+        // 先记下当前已见过或在屏的 id，再把整批按时间正序写入 _seen（这样批内互相引用也能解析出来）。
+        var alreadyKnown = new HashSet<string>(_seen.Keys, StringComparer.Ordinal);
+        foreach (Flight flight in _riding)
+            alreadyKnown.Add(flight.Message.Id);
+        foreach (DanmakuMessage queued in _replayQueue)
+            alreadyKnown.Add(queued.Id);
+
+        // GetRecentAsync 返回新的在前，倒着遍历即时间正序（旧 → 新）。
+        var fresh = new List<DanmakuMessage>();
+        for (int index = messages.Count - 1; index >= 0; index--)
+        {
+            DanmakuMessage msg = messages[index];
+            NoteSeen(msg);
+            if (msg.Id.Length > 0 && alreadyKnown.Add(msg.Id))
+                fresh.Add(msg);
+        }
+
+        if (fresh.Count == 0)
+            return;
+
+        // 最多回放最近 12 条（保留最新的一批，仍按旧 → 新顺序平滑错峰进屏）。
+        const int maxReplay = 12;
+        int start = Math.Max(0, fresh.Count - maxReplay);
+        for (int index = start; index < fresh.Count; index++)
+            _replayQueue.Enqueue(fresh[index]);
+
+        _context.Log.Info($"回放最近弹幕：排入 {fresh.Count - start} 条（共读到 {messages.Count} 条）");
+        PumpReplayQueue();
+    }
+
+    private void PumpReplayQueue()
+    {
+        if (_disposed || _paused || _replayQueue.Count == 0)
+        {
+            StopReplayTimer();
+            return;
+        }
+
+        Add(_replayQueue.Dequeue());
+        if (_replayQueue.Count == 0)
+        {
+            StopReplayTimer();
+            return;
+        }
+
+        if (_dispatcher is null)
+            return;
+
+        if (_replayTimer is null)
+        {
+            _replayTick = (_, _) => PumpReplayQueue();
+            _replayTimer = _dispatcher.CreateTimer();
+            _replayTimer.Interval = TimeSpan.FromMilliseconds(260);
+            _replayTimer.IsRepeating = true;
+            _replayTimer.Tick += _replayTick;
+        }
+        if (!_replayTimer.IsRunning)
+            _replayTimer.Start();
+    }
+
+    private void StopReplayTimer()
+    {
+        if (_replayTimer is null)
+            return;
+        try
+        {
+            _replayTimer.Stop();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _replayTimer = null;
+            _replayTick = null;
+            _ = error;
+        }
     }
 
     /// <summary>
@@ -928,19 +1133,20 @@ internal sealed class DanmakuCanvas : IDisposable
         scale = Math.Max(scale, (LikeGraceMs + FadeOutMs) / 1000.0 / remaining);
         double duration = remaining * scale;
 
+        ElementCompositionPreview.SetIsTranslationEnabled(flight.Element, true);
         Visual visual = ElementCompositionPreview.GetElementVisual(flight.Element);
-        visual.StopAnimation("Offset.X");
-        visual.StopAnimation("Offset.Y");
+        visual.StopAnimation("Translation.X");
+        visual.StopAnimation("Translation.Y");
         visual.StopAnimation("Opacity");
 
-        // 从「此刻实际位置」接着飞，而不是从起点重来。
+        // 从「此刻实际相对位移」接着飞（Translation 叠加在 Canvas.Left/Top 之上，不会被点赞文字重排冲掉）。
         double currentX = flight.OffsetX + flight.Dx * progress;
         double currentY = flight.OffsetY + flight.Dy * progress;
-        visual.Offset = new Vector3((float)currentX, (float)currentY, 0);
+        visual.Properties.InsertVector3("Translation", new Vector3((float)currentX, (float)currentY, 0f));
         double restX = flight.Dx * (1 - progress);
         double restY = flight.Dy * (1 - progress);
-        AnimateLinear(visual, "Offset.X", currentX, currentX + restX, duration);
-        AnimateLinear(visual, "Offset.Y", currentY, currentY + restY, duration);
+        AnimateLinear(visual, "Translation.X", currentX, currentX + restX, duration);
+        AnimateLinear(visual, "Translation.Y", currentY, currentY + restY, duration);
         AnimateOpacity(visual, duration, fadeIn: false);
 
         // 站点把减速的那条降到 z-index:0，后面的新气泡从它身上过去（assets/danmaku.css:1689-1691）。
@@ -982,16 +1188,18 @@ internal sealed class DanmakuCanvas : IDisposable
             Canvas.SetZIndex(heart, 101);
             _sparks.Children.Add(heart);
 
+            ElementCompositionPreview.SetIsTranslationEnabled(heart, true);
             Visual visual = ElementCompositionPreview.GetElementVisual(heart);
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
             visual.CenterPoint = new Vector3((float)(7 * zoom), (float)(7 * zoom), 0);
 
             var drift = visual.Compositor.CreateVector3KeyFrameAnimation();
-            drift.InsertKeyFrame(0f, new Vector3(0f, 0f, 1f));
-            drift.InsertKeyFrame(0.24f, new Vector3((float)(drifts[index] / 3), (float)(-12 * zoom), 1f));
-            drift.InsertKeyFrame(1f, new Vector3((float)drifts[index], (float)(-42 * zoom), 1f));
+            drift.InsertKeyFrame(0f, new Vector3(0f, 0f, 0f));
+            drift.InsertKeyFrame(0.24f, new Vector3((float)(drifts[index] / 3), (float)(-12 * zoom), 0f));
+            drift.InsertKeyFrame(1f, new Vector3((float)drifts[index], (float)(-42 * zoom), 0f));
             drift.Duration = TimeSpan.FromMilliseconds(SparkMs);
             drift.DelayTime = TimeSpan.FromMilliseconds(index * 45);
-            visual.StartAnimation("Offset", drift);
+            visual.StartAnimation("Translation", drift);
 
             var pop = visual.Compositor.CreateVector3KeyFrameAnimation();
             pop.InsertKeyFrame(0f, new Vector3(0.55f, 0.55f, 1f));
@@ -1027,6 +1235,12 @@ internal sealed class DanmakuCanvas : IDisposable
     {
         if (_disposed || messageId.Length == 0)
             return;
+
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => SetThinking(messageId, pending, phase));
+            return;
+        }
 
         double now = _clock.Elapsed.TotalSeconds;
         string text = ThinkingTextFor(phase);
@@ -1124,9 +1338,9 @@ internal sealed class DanmakuCanvas : IDisposable
         for (int index = _thinkingBadges.Count - 1; index >= 0; index--)
         {
             DanmakuChip.ThinkingBadge badge = _thinkingBadges[index];
-            if (badge.Root.Parent is null)
+            if (!badge.Root.IsLoaded)
             {
-                // 芯片已经被回收：帧表已经在 Hide 里停过，直接出账。
+                badge.Collapse();
                 _thinkingBadges.RemoveAt(index);
                 continue;
             }
@@ -1156,8 +1370,9 @@ internal sealed class DanmakuCanvas : IDisposable
             return;
 
         ScalarKeyFrameAnimation animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+        LinearEasingFunction linear = visual.Compositor.CreateLinearEasingFunction();
         animation.InsertKeyFrame(0f, (float)from);
-        animation.InsertKeyFrame(1f, (float)to);
+        animation.InsertKeyFrame(1f, (float)to, linear);
         animation.Duration = TimeSpan.FromSeconds(seconds);
         visual.StartAnimation(property, animation);
     }
@@ -1232,6 +1447,8 @@ internal sealed class DanmakuCanvas : IDisposable
         NoteSweepHealth(now);
         PrunePulses(now);
         PruneSparks(now);
+        RefreshThinkingChips(now);
+        SweepThinkingBadges();
         NoteBurstTransition(now);
 
         if (_riding.Count == 0)
@@ -1281,7 +1498,7 @@ internal sealed class DanmakuCanvas : IDisposable
             try
             {
                 Visual visual = ElementCompositionPreview.GetElementVisual(_sparkList[index].Element);
-                visual.StopAnimation("Offset");
+                visual.StopAnimation("Translation");
                 visual.StopAnimation("Scale");
                 visual.StopAnimation("Opacity");
                 _sparks.Children.Remove(_sparkList[index].Element);
@@ -1344,9 +1561,16 @@ internal sealed class DanmakuCanvas : IDisposable
     {
         try
         {
+            flight.Element.Tapped -= OnChipTapped;
+            flight.Element.ContextFlyout = null;
+            if (flight.Visual.Thinking is { } badge)
+            {
+                badge.Collapse();
+                _thinkingBadges.Remove(badge);
+            }
             Visual visual = ElementCompositionPreview.GetElementVisual(flight.Element);
-            visual.StopAnimation("Offset.X");
-            visual.StopAnimation("Offset.Y");
+            visual.StopAnimation("Translation.X");
+            visual.StopAnimation("Translation.Y");
             visual.StopAnimation("Opacity");
             visual.StopAnimation("Scale");
             _root.Children.Remove(flight.Element);
@@ -1359,6 +1583,8 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private void ClearBoard()
     {
+        StopReplayTimer();
+        _replayQueue.Clear();
         foreach (Flight flight in _riding)
             Detach(flight);
         _riding.Clear();
@@ -1467,13 +1693,32 @@ internal sealed class DanmakuCanvas : IDisposable
                           (weak.Count == 0 ? "，全部 ≥ 3.0:1" : $"，低于 3.0 的有：{string.Join("、", weak)}"));
     }
 
-    private static string Clip(string text) => text.Length <= 14 ? text : string.Concat(text.AsSpan(0, 14), "…");
+    private static string Clip(string text)
+    {
+        if (text.Length <= 14)
+            return text;
+        int end = char.IsHighSurrogate(text[13]) ? 13 : 14;
+        return string.Concat(text.AsSpan(0, end), "…");
+    }
 
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
+
+        if (_geometryChangedHandler is not null)
+        {
+            try
+            {
+                _context.GeometryChanged -= _geometryChangedHandler;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+            {
+                _ = error;
+            }
+            _geometryChangedHandler = null;
+        }
 
         if (_sweep is not null)
         {
@@ -1489,6 +1734,22 @@ internal sealed class DanmakuCanvas : IDisposable
             }
             _sweep = null;
             _sweepTick = null;
+        }
+
+        if (_replayTimer is not null)
+        {
+            try
+            {
+                _replayTimer.Stop();
+                if (_replayTick is not null)
+                    _replayTimer.Tick -= _replayTick;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+            {
+                // Timer already gone with the dispatcher.
+            }
+            _replayTimer = null;
+            _replayTick = null;
         }
 
         ClearBoard();

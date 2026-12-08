@@ -42,6 +42,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
         try
         {
             _settings?.Reload();
+            _actions?.OnSettingsChanged();
             _overlay?.ApplySettings();
             _canvas?.ApplySettings();
             _log?.Info($"设置已更新：{_settings?.Describe() ?? "（未挂载）"}");
@@ -61,6 +62,8 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
                 context.Log.Warn("宿主还没就绪，跳过浮层");
                 return null;
             }
+            if (_stream is not null || _overlay is not null || _canvas is not null)
+                Shutdown();
 
             var settings = new DanmakuSettings(context.Settings);
             settings.EnsureDefaultsWritten();
@@ -84,9 +87,19 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
             _stream = new DanmakuStream(context.Log, _host.Http,
                 () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _stream.ThinkingChanged += t => _canvas?.SetThinking(t.MessageId, t.Pending, t.Phase);
-        // 别人点的赞：只接受「比本地大」的计数（ApplyLike 内部就是这么判的）。
-        _stream.LikeReceived += l => _canvas?.ApplyLike(l.MessageId, l.Count);
-        _stream.Received += OnMessage;
+            // 别人点的赞：流推送的只接受「比本地大」的计数，避免重复飘心与重复减速；同步更新历史面板。
+            _stream.LikeReceived += l =>
+            {
+                _canvas?.ApplyLike(l.MessageId, l.Count, fromStream: true);
+                _overlay?.ApplyLikeFromStream(l.MessageId, l.Count);
+            };
+            _stream.Removed += id =>
+            {
+                _canvas?.RemoveMessage(id);
+                _overlay?.RemoveMessage(id);
+            };
+            _stream.AvailabilityChanged += active => _overlay?.ApplyAvailability(active);
+            _stream.Received += OnMessage;
 
             // 最小化：停解析、停绘制，连接留着（对应网页那边的 document.hidden）。
             _window = context.Window;
@@ -106,7 +119,11 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
         }
     }
 
-    private void OnMessage(DanmakuMessage message) => _canvas?.Submit(message);
+    private void OnMessage(DanmakuMessage message)
+    {
+        _canvas?.Submit(message);
+        _overlay?.OnLiveMessage(message);
+    }
 
     /// <summary>
     /// 唯一的暂停开关：窗口最小化、或者按钮收起，都算「不画」。两个来源各自触发，

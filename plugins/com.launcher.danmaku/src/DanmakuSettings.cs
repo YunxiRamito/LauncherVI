@@ -22,6 +22,7 @@ internal sealed class DanmakuSettings
     private const string KeyShowGuests = "showGuests";
     private const string KeyBlockedWords = "blockedWords";
     private const string KeyStreamUrl = "streamUrl";
+    internal const string KeyGroupTag = "groupTag";
 
     private readonly IPluginSettings _store;
 
@@ -51,6 +52,9 @@ internal sealed class DanmakuSettings
 
     internal string StreamUrl { get; private set; } = DefaultStreamUrl;
 
+    /// <summary>发弹幕时附带的群号标签（1–8；0 = 不附带）。</summary>
+    internal int GroupTag { get; private set; }
+
     internal double FontSize => Math.Round(15 * (FontScale / 100), 1);
 
     /// <summary>Re-read every value from the store (after a hand edit, or on a new mount).</summary>
@@ -73,6 +77,8 @@ internal sealed class DanmakuSettings
                     (parsed.Scheme == Uri.UriSchemeHttps || parsed.Scheme == Uri.UriSchemeHttp)
             ? url
             : DefaultStreamUrl;
+
+        GroupTag = (int)Clamp(_store.GetNumber(KeyGroupTag, 0), 0, 8);
     }
 
     /// <summary>
@@ -82,17 +88,20 @@ internal sealed class DanmakuSettings
     /// </summary>
     internal void EnsureDefaultsWritten()
     {
-        if (_store.Get(KeyStreamUrl, string.Empty).Length > 0)
-            return;
+        const string missing = "\0";
+        bool dirty = false;
 
-        _store.SetNumber(KeyFontScale, 100);
-        _store.SetNumber(KeyOpacity, 0.72);
-        _store.SetNumber(KeyLanes, 0);
-        _store.SetNumber(KeySpeed, 220);
-        _store.SetFlag(KeyShowGuests, true);
-        _store.Set(KeyBlockedWords, string.Empty);
-        _store.Set(KeyStreamUrl, DefaultStreamUrl);
-        _store.Save();
+        if (_store.Get(KeyFontScale, missing) == missing) { _store.SetNumber(KeyFontScale, 100); dirty = true; }
+        if (_store.Get(KeyOpacity, missing) == missing) { _store.SetNumber(KeyOpacity, 0.72); dirty = true; }
+        if (_store.Get(KeyLanes, missing) == missing) { _store.SetNumber(KeyLanes, 0); dirty = true; }
+        if (_store.Get(KeySpeed, missing) == missing) { _store.SetNumber(KeySpeed, 220); dirty = true; }
+        if (_store.Get(KeyShowGuests, missing) == missing) { _store.SetFlag(KeyShowGuests, true); dirty = true; }
+        if (_store.Get(KeyBlockedWords, missing) == missing) { _store.Set(KeyBlockedWords, string.Empty); dirty = true; }
+        if (_store.Get(KeyStreamUrl, missing) == missing) { _store.Set(KeyStreamUrl, DefaultStreamUrl); dirty = true; }
+        if (_store.Get(KeyGroupTag, missing) == missing) { _store.SetNumber(KeyGroupTag, 0); dirty = true; }
+
+        if (dirty)
+            _store.Save();
     }
 
     internal bool IsBlocked(string text)

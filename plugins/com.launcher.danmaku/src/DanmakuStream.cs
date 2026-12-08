@@ -35,10 +35,14 @@ internal sealed class DanmakuStream : IDisposable
         TimeSpan.FromSeconds(30),
     ];
 
+    private static readonly TimeSpan ReadIdleTimeout = TimeSpan.FromSeconds(95);
+    private const int MaxFrameDataChars = 65_536;
+
     private readonly IPluginLog _log;
     private readonly IHttpAccess _http;
     private readonly Func<string> _url;
     private readonly CancellationTokenSource _cts = new();
+    private readonly object _lifecycleGate = new();
 
     private Task _loop = Task.CompletedTask;
     private volatile bool _paused;
@@ -47,7 +51,7 @@ internal sealed class DanmakuStream : IDisposable
     private string? _lastEventId;
     private string _availability = string.Empty;
     private bool _retryHintLogged;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal DanmakuStream(IPluginLog log, IHttpAccess http, Func<string> url)
     {
@@ -68,6 +72,12 @@ internal sealed class DanmakuStream : IDisposable
     /// <summary>「哦鲸鲸正在想」的中间态：pending 登记、done 撤销（站点 ai-thinking 事件）。</summary>
     internal event Action<DanmakuThinkingState>? ThinkingChanged;
 
+    /// <summary>一条弹幕被管理员或审核撤回（<c>event: remove</c>）。在后台线程上触发，订阅方自己投递到 UI 线程。</summary>
+    internal event Action<string>? Removed;
+
+    /// <summary>实时弹幕区开关变化（<c>event: availability</c>，负载 <c>{ active }</c>）。在后台线程上触发。</summary>
+    internal event Action<bool>? AvailabilityChanged;
+
     /// <summary>
     /// 「我现在还能不能发言」变了：一帧 <c>event: mute</c>，负载就是站点 <c>sendMuteStatus()</c> 的
     /// <c>{ muted, expiresAt, source? }</c>（<c>_danmaku.js:1335-1342、1576</c> 发出）。
@@ -84,9 +94,19 @@ internal sealed class DanmakuStream : IDisposable
 
     internal void Start()
     {
-        if (_disposed || !_loop.IsCompleted)
-            return;
-        _loop = Task.Run(() => RunAsync(_cts.Token));
+        lock (_lifecycleGate)
+        {
+            if (_disposed || !_loop.IsCompleted)
+                return;
+            try
+            {
+                _loop = Task.Run(() => RunAsync(_cts.Token));
+            }
+            catch (ObjectDisposedException)
+            {
+                // Disposed concurrently.
+            }
+        }
     }
 
     /// <summary>最小化 / 恢复。只影响「要不要解析」，连接不动。</summary>
@@ -123,8 +143,10 @@ internal sealed class DanmakuStream : IDisposable
             if (token.IsCancellationRequested)
                 break;
 
+            if (gotData)
+                attempt = 0;
             TimeSpan delay = Backoff[Math.Min(attempt, Backoff.Length - 1)];
-            attempt = gotData ? 1 : Math.Min(attempt + 1, Backoff.Length - 1);
+            attempt = Math.Min(attempt + 1, Backoff.Length - 1);
             _log.Info($"{delay.TotalSeconds:0} 秒后重连弹幕流（第 {attempt} 次）");
             try
             {
@@ -159,36 +181,65 @@ internal sealed class DanmakuStream : IDisposable
         }
         _log.Info($"已连接弹幕流：{url} · HTTP {(int)response.StatusCode} · " +
                   $"{response.Content.Headers.ContentType} · 路由={_http.DescribeRoute()}");
+        DanmakuMuteHub.Reset();
 
         using Stream body = await response.Content.ReadAsStreamAsync(token);
         using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
             bufferSize: 4096, leaveOpen: false);
 
         var data = new StringBuilder();
+        bool hasData = false;
+        bool frameOversized = false;
         string? eventName = null;
         bool gotData = false;
+        bool firstLine = true;
 
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         while (!token.IsCancellationRequested)
         {
-            string? line = await reader.ReadLineAsync(token);
+            idleCts.CancelAfter(ReadIdleTimeout);
+            string? line;
+            try
+            {
+                line = await reader.ReadLineAsync(idleCts.Token);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                _log.Warn($"弹幕流超过 {ReadIdleTimeout.TotalSeconds:0} 秒无数据或心跳，主动重连");
+                break;
+            }
             if (line is null)
             {
                 _log.Warn("弹幕流被服务端关闭");
                 break;
             }
+            if (firstLine)
+            {
+                firstLine = false;
+                if (line.Length > 0 && line[0] == '\uFEFF')
+                    line = line[1..];
+            }
 
             if (line.Length == 0)
             {
-                if (Dispatch(eventName, data.ToString()))
-                    gotData = true;
+                if (hasData && !frameOversized)
+                {
+                    if (Dispatch(eventName, data.ToString()))
+                        gotData = true;
+                }
                 eventName = null;
                 data.Clear();
+                hasData = false;
+                frameOversized = false;
                 continue;
             }
 
-            // ": keepalive" 心跳，整行忽略。
+            // ": keepalive" 心跳：说明连接健康，重置退避计数。
             if (line[0] == ':')
+            {
+                gotData = true;
                 continue;
+            }
 
             int colon = line.IndexOf(':');
             string field = colon < 0 ? line : line[..colon];
@@ -202,14 +253,27 @@ internal sealed class DanmakuStream : IDisposable
                     eventName = value;
                     break;
                 case "data":
-                    if (data.Length > 0)
-                        data.Append('\n');
-                    data.Append(value);
+                    if (!frameOversized)
+                    {
+                        if (data.Length + value.Length + 1 > MaxFrameDataChars)
+                        {
+                            frameOversized = true;
+                            data.Clear();
+                            _log.Warn("弹幕流单帧数据超限，已丢弃");
+                        }
+                        else
+                        {
+                            if (hasData)
+                                data.Append('\n');
+                            data.Append(value);
+                            hasData = true;
+                        }
+                    }
                     break;
                 case "id":
-                    // 断线重放靠它：站点在 Last-Event-ID 上开 15 秒窗口。
-                    if (value.Length > 0)
-                        _lastEventId = value;
+                    // 断线重放靠它：站点在 Last-Event-ID 上开 15 秒窗口；含 NUL 忽略，空串按规范清空。
+                    if (!value.Contains('\0'))
+                        _lastEventId = value.Length > 0 ? value : null;
                     break;
                 case "retry":
                     // 站点建议 5000ms；本插件用自己的退避表，这里只把建议值记一次，方便对账。
@@ -230,26 +294,40 @@ internal sealed class DanmakuStream : IDisposable
         if (payload.Length == 0)
             return false;
 
+        if (string.IsNullOrEmpty(eventName) || string.Equals(eventName, "message", StringComparison.Ordinal))
+            eventName = null;
+
         if (eventName is not null)
         {
-            // availability 是实时区总开关，like 交给动作层刷新计数，mute 决定输入框能不能用；
-            // 其余命名事件（remove / community-vote / word-review）不做：插件不负责管理台那套东西。
-            if (eventName == "availability" && payload != _availability)
+            if (eventName == "availability")
             {
-                _availability = payload;
-                _log.Info($"实时区状态：{payload}");
+                if (payload != _availability)
+                {
+                    _availability = payload;
+                    _log.Info($"实时区状态：{payload}");
+                }
+                RaiseAvailability(payload);
+                return true;
             }
-            else if (eventName == "like")
+            if (eventName == "like")
             {
                 RaiseLike(payload);
+                return true;
             }
-            else if (eventName == "ai-thinking")
+            if (eventName == "ai-thinking")
             {
                 RaiseThinking(payload);
+                return true;
             }
-            else if (eventName == "mute")
+            if (eventName == "mute")
             {
                 RaiseMute(payload);
+                return true;
+            }
+            if (eventName == "remove")
+            {
+                RaiseRemove(payload);
+                return true;
             }
             return false;
         }
@@ -282,16 +360,19 @@ internal sealed class DanmakuStream : IDisposable
         return true;
     }
 
-    /// <summary>处理一帧 <c>event: like</c>：站点推的是 <c>{ id, count }</c>。</summary>
     /// <summary>解析 ai-thinking 帧：{ messageId, state: pending|done, activity.phase }。</summary>
     private void RaiseThinking(string payload)
     {
         if (ThinkingChanged is not { } handler)
             return;
+
+        DanmakuThinkingState? parsed = null;
         try
         {
             using JsonDocument doc = JsonDocument.Parse(payload);
             JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return;
             string id = root.TryGetProperty("messageId", out var idValue) && idValue.ValueKind == JsonValueKind.String
                 ? idValue.GetString() ?? string.Empty
                 : string.Empty;
@@ -303,12 +384,26 @@ internal sealed class DanmakuStream : IDisposable
             string phase = string.Empty;
             if (root.TryGetProperty("activity", out var activity) && activity.ValueKind == JsonValueKind.Object
                 && activity.TryGetProperty("phase", out var phaseValue) && phaseValue.ValueKind == JsonValueKind.String)
-                phase = phaseValue.GetString() ?? string.Empty;
-            handler(new DanmakuThinkingState(id, state == "pending", phase));
+            {
+                string rawPhase = (phaseValue.GetString() ?? string.Empty).Trim().ToLowerInvariant();
+                if (rawPhase is "waiting" or "thinking" or "writing" or "retry" or "tool" or "skill" or "compaction")
+                    phase = rawPhase;
+            }
+            parsed = new DanmakuThinkingState(id, state == "pending", phase);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
         {
             _log.Info($"ai-thinking 帧解析失败：{error.Message}");
+            return;
+        }
+
+        try
+        {
+            handler(parsed);
+        }
+        catch (Exception error)
+        {
+            _log.Error("ai-thinking 投递失败", error);
         }
     }
     /// <summary>
@@ -344,6 +439,7 @@ internal sealed class DanmakuStream : IDisposable
         }
     }
 
+    /// <summary>处理一帧 <c>event: like</c>：站点推的是 <c>{ id, count }</c>（范围 1..10000）。</summary>
     private void RaiseLike(string payload)
     {
         Action<DanmakuLikeCount>? handler = LikeReceived;
@@ -364,13 +460,13 @@ internal sealed class DanmakuStream : IDisposable
             if (id.Length == 0)
                 return;
 
-            int count = root.TryGetProperty("count", out JsonElement countValue) &&
-                        countValue.ValueKind == JsonValueKind.Number &&
-                        countValue.TryGetInt32(out int parsed)
-                ? parsed
-                : 0;
+            if (!root.TryGetProperty("count", out JsonElement countValue) ||
+                countValue.ValueKind != JsonValueKind.Number ||
+                !countValue.TryGetInt32(out int parsed) ||
+                parsed < 1 || parsed > 10_000)
+                return;
 
-            handler(new DanmakuLikeCount(id, Math.Max(0, count)));
+            handler(new DanmakuLikeCount(id, parsed));
         }
         catch (JsonException)
         {
@@ -383,19 +479,113 @@ internal sealed class DanmakuStream : IDisposable
         }
     }
 
-    public void Dispose()
+    /// <summary>处理一帧 <c>event: remove</c>：兼容 <c>{ id }</c> 与站点 <c>{ ids: [...] }</c> 两种形态。</summary>
+    private void RaiseRemove(string payload)
     {
-        if (_disposed)
+        Action<string>? handler = Removed;
+        if (handler is null)
             return;
-        _disposed = true;
+
         try
         {
-            _cts.Cancel();
+            using JsonDocument document = JsonDocument.Parse(payload);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return;
+
+            var ids = new List<string>();
+            if (root.TryGetProperty("id", out JsonElement single) && single.ValueKind == JsonValueKind.String)
+            {
+                string id = single.GetString()?.Trim() ?? string.Empty;
+                if (id.Length > 0)
+                    ids.Add(id);
+            }
+            if (root.TryGetProperty("ids", out JsonElement array) && array.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement entry in array.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.String)
+                        continue;
+                    string id = entry.GetString()?.Trim() ?? string.Empty;
+                    if (id.Length > 0)
+                        ids.Add(id);
+                }
+            }
+
+            foreach (string id in ids)
+            {
+                try
+                {
+                    handler(id);
+                }
+                catch (Exception error)
+                {
+                    _log.Error("撤回帧投递失败", error);
+                }
+            }
         }
-        catch (ObjectDisposedException)
+        catch (JsonException)
         {
-            // Already torn down.
+            _log.Warn("撤回帧解析失败，已跳过");
         }
+        catch (Exception error)
+        {
+            _log.Error("撤回帧处理失败", error);
+        }
+    }
+
+    /// <summary>处理一帧 <c>event: availability</c>：<c>{ active: true|false }</c>。</summary>
+    private void RaiseAvailability(string payload)
+    {
+        Action<bool>? handler = AvailabilityChanged;
+        if (handler is null)
+            return;
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(payload);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return;
+            if (!root.TryGetProperty("active", out JsonElement activeValue) ||
+                activeValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return;
+
+            handler(activeValue.GetBoolean());
+        }
+        catch (JsonException)
+        {
+            _log.Warn("实时区状态帧解析失败，已跳过");
+        }
+        catch (Exception error)
+        {
+            _log.Error("实时区状态投递失败", error);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lifecycleGate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            Received = null;
+            LikeReceived = null;
+            ThinkingChanged = null;
+            Removed = null;
+            AvailabilityChanged = null;
+            MuteChanged = null;
+            try
+            {
+                _cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Already torn down.
+            }
+        }
+        DanmakuMuteHub.Reset();
         _cts.Dispose();
     }
 }
@@ -427,6 +617,8 @@ internal sealed record DanmakuMessage(
     private const int MaxTextLength = 200;
     private const int MaxNicknameLength = 24;
     private const int MaxMentions = 5;
+    private const int MaxLinks = 3;
+    private const int MaxCitations = 5;
 
     private const string AiKind = "ai";
     private const string ModerationKind = "moderation";
@@ -538,6 +730,24 @@ internal sealed record DanmakuMessage(
     /// <summary>发布时间（ISO 8601 字符串，站点原样给的）。</summary>
     internal string CreatedAt { get; init; } = string.Empty;
 
+    /// <summary>成员头像哈希（32 位小写十六进制；非成员或无头像为空）。</summary>
+    internal string Avatar { get; init; } = string.Empty;
+
+    /// <summary>群号标签（1–8；0 = 无）。</summary>
+    internal int GroupTag { get; init; }
+
+    /// <summary>共创徽章是否跟随当前弹幕配色。</summary>
+    internal bool SponsorTagFollowColor { get; init; }
+
+    /// <summary>经站点审核通过的正文内可点击链接（最多 3 个，按偏移升序且不重叠）。</summary>
+    internal IReadOnlyList<DanmakuLink> Links { get; init; } = [];
+
+    /// <summary>AI 回答关联的站点页面键（如 <c>roadmap</c>、<c>config-check</c>）。</summary>
+    internal string Page { get; init; } = string.Empty;
+
+    /// <summary>AI 回答附带的引用来源（最多 5 个，仅校验通过的 <c>https://</c> 链接）。</summary>
+    internal IReadOnlyList<DanmakuCitation> Citations { get; init; } = [];
+
     /// <summary>这是一条 AI 回复吗（宽松）：站点用 <c>kind:"ai"</c> 记号鲸鲸。</summary>
     internal bool IsAi => string.Equals(Kind, AiKind, StringComparison.Ordinal);
 
@@ -572,15 +782,16 @@ internal sealed record DanmakuMessage(
                 return false;
             JsonElement root = document.RootElement;
 
-            string text = ReadString(root, "text").Trim();
+            string rawText = ReadString(root, "text");
+            string text = rawText.Trim();
             if (text.Length == 0)
                 return false;
             if (text.Length > MaxTextLength)
-                text = text[..MaxTextLength];
+                text = SafeTruncate(text, MaxTextLength);
 
             string nickname = ReadString(root, "nickname").Trim();
             if (nickname.Length > MaxNicknameLength)
-                nickname = nickname[..MaxNicknameLength];
+                nickname = SafeTruncate(nickname, MaxNicknameLength);
 
             string id = ReadId(root);
             if (id.Length == 0)
@@ -618,7 +829,29 @@ internal sealed record DanmakuMessage(
             }
 
             // AI 回复和系统公告不是"游客"：把游客显示关掉时，它们不该跟着消失。
+            bool isAi = string.Equals(kind, AiKind, StringComparison.Ordinal);
+            bool isModeration = string.Equals(kind, ModerationKind, StringComparison.Ordinal);
             bool guest = !member && !admin && staff.Length == 0 && !sponsor && kind.Length == 0;
+
+            string avatarRaw = ReadString(root, "avatar");
+            string avatar = member && IsLowerHex(avatarRaw, 32) ? avatarRaw : string.Empty;
+
+            int rawGroupTag = ReadInt(root, "groupTag", 0);
+            int groupTag = !isModeration && !isAi && rawGroupTag is >= 1 and <= 8 ? rawGroupTag : 0;
+
+            bool sponsorFollowFlag = ReadFlag(root, "sponsorTagFollowColor");
+            bool sponsorTagActive = rankTags is not null
+                ? rankTags.Contains("sponsor", StringComparer.Ordinal)
+                : string.Equals(rankTag, "sponsor", StringComparison.Ordinal) || (rankTag.Length == 0 && sponsor);
+            bool sponsorTagFollowColor = member && !anonymous && sponsorFollowFlag && sponsorTagActive;
+
+            IReadOnlyList<DanmakuLink> links = kind.Length == 0 && string.Equals(text, rawText, StringComparison.Ordinal)
+                ? ReadLinks(root, text)
+                : [];
+
+            string pageRaw = ReadString(root, "page");
+            string page = isAi && IsValidPageKey(pageRaw) ? pageRaw : string.Empty;
+            IReadOnlyList<DanmakuCitation> citations = isAi ? ReadCitations(root) : [];
 
             message = new DanmakuMessage(id, text, nickname, ReadString(root, "color"), IsGuest: guest)
             {
@@ -635,6 +868,12 @@ internal sealed record DanmakuMessage(
                 Likes = ReadInt(root, "likes", 0),
                 Mentions = ReadMentions(root),
                 CreatedAt = ReadString(root, "createdAt"),
+                Avatar = avatar,
+                GroupTag = groupTag,
+                SponsorTagFollowColor = sponsorTagFollowColor,
+                Links = links,
+                Page = page,
+                Citations = citations,
             };
             return true;
         }
@@ -723,17 +962,181 @@ internal sealed record DanmakuMessage(
         return false;
     }
 
+    internal static bool IsLowerHex(string value, int length)
+    {
+        if (value.Length != length)
+            return false;
+        foreach (char c in value)
+        {
+            if (c is (>= '0' and <= '9') or (>= 'a' and <= 'f'))
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    internal static bool IsValidPageKey(string value)
+    {
+        if (value.Length is 0 or > 25)
+            return false;
+        if (value[0] is not (>= 'a' and <= 'z'))
+            return false;
+        for (int index = 1; index < value.Length; index++)
+        {
+            char c = value[index];
+            if (c is not ((>= 'a' and <= 'z') or '.' or '-'))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 安全解析正文内的可点击链接（对照 <c>assets/danmaku-renderer.js:180-198</c> 的 <c>safeLinks</c>）：
+    /// 最多 3 条、非重叠、索引在正文范围内、仅允许无凭据的 http/https，且正文片段与目标 URL 一致。
+    /// 任一项不合法就整组丢弃（fail-closed）。
+    /// </summary>
+    private static IReadOnlyList<DanmakuLink> ReadLinks(JsonElement root, string text)
+    {
+        if (!root.TryGetProperty("links", out JsonElement array) || array.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var links = new List<DanmakuLink>(MaxLinks);
+        int prevEnd = 0;
+        foreach (JsonElement entry in array.EnumerateArray())
+        {
+            if (links.Count >= MaxLinks || entry.ValueKind != JsonValueKind.Object)
+                return [];
+
+            if (!entry.TryGetProperty("start", out JsonElement startEl) || startEl.ValueKind != JsonValueKind.Number ||
+                !startEl.TryGetInt32(out int start) ||
+                !entry.TryGetProperty("end", out JsonElement endEl) || endEl.ValueKind != JsonValueKind.Number ||
+                !endEl.TryGetInt32(out int end))
+                return [];
+
+            if (start < prevEnd || end <= start || end > text.Length)
+                return [];
+
+            string urlRaw = ReadString(entry, "url");
+            if (urlRaw.Length == 0 || urlRaw.Length > 1024)
+                return [];
+
+            string label = text[start..end];
+            if (!IsCleanLinkLabel(label))
+                return [];
+
+            if (!Uri.TryCreate(urlRaw, UriKind.Absolute, out Uri? url) ||
+                (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps) ||
+                !string.IsNullOrEmpty(url.UserInfo))
+                return [];
+
+            string labelCandidate = label.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                    label.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                ? label
+                : "https://" + label;
+            if (!Uri.TryCreate(labelCandidate, UriKind.Absolute, out Uri? labelUri) ||
+                Uri.Compare(url, labelUri,
+                    UriComponents.SchemeAndServer | UriComponents.PathAndQuery | UriComponents.Fragment,
+                    UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) != 0)
+                return [];
+
+            links.Add(new DanmakuLink(start, end, url.AbsoluteUri));
+            prevEnd = end;
+        }
+        return links;
+    }
+
+    private static bool IsCleanLinkLabel(string label)
+    {
+        foreach (char c in label)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '\\' ||
+                CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
+                return false;
+        }
+        return label.Length > 0;
+    }
+
+    /// <summary>
+    /// 安全解析 AI 引用来源（最多 5 条）：支持 <c>{ url, label? }</c>（仅合法 <c>https://</c>）与
+    /// <c>{ page }</c>（映射到站点页面键）。
+    /// </summary>
+    private static IReadOnlyList<DanmakuCitation> ReadCitations(JsonElement root)
+    {
+        if (!root.TryGetProperty("citations", out JsonElement array) || array.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var citations = new List<DanmakuCitation>(MaxCitations);
+        foreach (JsonElement entry in array.EnumerateArray())
+        {
+            if (citations.Count >= MaxCitations)
+                break;
+            if (entry.ValueKind != JsonValueKind.Object)
+                continue;
+
+            string pageKey = ReadString(entry, "page");
+            if (pageKey.Length > 0)
+            {
+                if (IsValidPageKey(pageKey) &&
+                    DanmakuAnswerLinks.TryResolvePage(pageKey, "https://vi.ramirinko.top/", "zh-CN",
+                        out string pageLabel, out string pageUrl))
+                {
+                    citations.Add(new DanmakuCitation(pageLabel, pageUrl));
+                }
+                continue;
+            }
+
+            string urlRaw = ReadString(entry, "url").Trim();
+            if (urlRaw.Length is 0 or > 1024 || ContainsInvalidUrlChars(urlRaw))
+                continue;
+            if (!Uri.TryCreate(urlRaw, UriKind.Absolute, out Uri? uri) ||
+                uri.Scheme != Uri.UriSchemeHttps ||
+                !string.IsNullOrEmpty(uri.UserInfo) ||
+                uri.Host.Length == 0)
+                continue;
+
+            string label = ReadString(entry, "label").Trim();
+            if (label.Length == 0)
+            {
+                label = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
+                    ? uri.Host[4..]
+                    : uri.Host;
+            }
+            else if (label.Length > 32)
+            {
+                label = label[..32];
+            }
+
+            citations.Add(new DanmakuCitation(label, uri.AbsoluteUri));
+        }
+        return citations;
+    }
+
+    private static bool ContainsInvalidUrlChars(string value)
+    {
+        foreach (char c in value)
+        {
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '<' or '>' or '"' or '`' ||
+                CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
+                return true;
+        }
+        return false;
+    }
+
+    private static string SafeTruncate(string value, int maxChars)
+    {
+        if (value.Length <= maxChars)
+            return value;
+        int end = maxChars;
+        if (end > 0 && char.IsHighSurrogate(value[end - 1]))
+            end--;
+        return value[..end];
+    }
+
     private static bool ReadFlag(JsonElement root, string name)
     {
         if (!root.TryGetProperty(name, out JsonElement value))
             return false;
-        return value.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.String => value.GetString() is { Length: > 0 } text
-                                    && !string.Equals(text, "false", StringComparison.OrdinalIgnoreCase),
-            _ => false,
-        };
+        return value.ValueKind == JsonValueKind.True;
     }
 
     private static string ReadId(JsonElement root)
@@ -751,6 +1154,103 @@ internal sealed record DanmakuMessage(
     public override string ToString() =>
         string.Format(CultureInfo.InvariantCulture, "{0}（{1}）", Text,
             IsAiReply ? "AI 回复" : IsGuest ? "游客" : "成员");
+}
+
+/// <summary>正文内经审核通过的可点击链接区间（UTF-16 字符偏移）。</summary>
+internal sealed record DanmakuLink(int Start, int End, string Url);
+
+/// <summary>AI 回答附带的外部/站内引用条目。</summary>
+internal sealed record DanmakuCitation(string Label, string Url);
+
+/// <summary>
+/// 站点 <c>assets/danmaku-answer-links.js</c> 的页面键映射，供 AI 回答底部链接药丸使用。
+/// </summary>
+internal static class DanmakuAnswerLinks
+{
+    private const string DefaultOrigin = "https://vi.ramirinko.top";
+
+    private static readonly Dictionary<string, (string Href, string ZhCn, string ZhHant, string En, string Ja)> Pages =
+        new(StringComparer.Ordinal)
+        {
+            ["home"] = ("/", "首页", "首頁", "Home", "ホーム"),
+            ["roadmap"] = ("/#gameplay-progress", "移植进度", "移植進度", "Progress", "移植進捗"),
+            ["news"] = ("/#timeline", "新闻时间线", "新聞時間線", "Timeline", "ニュース"),
+            ["repos"] = ("/#dashboard", "工程档案", "工程檔案", "Archive", "開発記録"),
+            ["repo.cgbj"] = ("/#dashboard", "工程档案", "工程檔案", "Archive", "開発記録"),
+            ["config-check"] = ("/can-i-run/", "配置预估", "配置預估", "PC Check", "動作目安"),
+            ["about"] = ("/about/", "关于本站", "關於本站", "About", "サイト情報"),
+            ["login"] = ("https://account.vi.ramirinko.top/", "登录", "登錄", "Sign in", "ログイン"),
+            ["register"] = ("https://account.vi.ramirinko.top/", "注册", "註冊", "Register", "アカウント作成"),
+            ["groups"] = ("/#qqMenu", "QQ 交流群", "QQ 交流群", "QQ Groups", "QQ グループ"),
+            ["credits"] = ("/thanks/", "鸣谢", "鳴謝", "Credits", "謝辞"),
+            ["downloads"] = ("/#downloads", "下载区", "下載區", "Downloads", "ダウンロード"),
+            ["download-catalog"] = ("/download/", "文件下载", "檔案下載", "File Downloads", "ファイルダウンロード"),
+            ["countdown"] = ("/#community-event", "社区倒计时", "社群倒數計時", "Community Countdown", "コミュニティのカウントダウン"),
+            ["traffic"] = ("/#trafficBoard", "访问统计", "瀏覽統計", "Site Traffic", "アクセス統計"),
+            ["music"] = ("/#musicToggle", "音乐播放器", "音樂播放器", "Music Player", "音楽プレーヤー"),
+            ["maintenance"] = ("/api/site-maintenance", "公开维护资料", "公開維護資料", "Public maintenance notes", "公開メンテナンス資料"),
+            ["obs"] = ("/obs/", "OBS 配置", "OBS 配置", "OBS Setup", "OBS 設定"),
+            ["rss"] = ("/rss.xml", "RSS 订阅", "RSS 訂閱", "RSS Feed", "RSS 購読"),
+            ["feedback"] = ("/feedback/", "反馈建议", "反饋建議", "Feedback", "フィードバック"),
+            ["mirror"] = ("https://vix.ramirinko.top/", "备用站", "備用站", "Mirror Site", "ミラーサイト"),
+            ["announcements"] = ("/community-rating/", "社区自评", "社區自評", "Community Ratings", "コミュニティ評価"),
+            ["component.menu"] = ("/#siteMenu", "网站菜单", "網站選單", "Site menu", "サイトメニュー"),
+            ["component.live-chat"] = ("/#danmakuToggle", "实时弹幕", "即時彈幕", "Live danmaku", "リアルタイム弾幕"),
+            ["component.chat-history"] = ("/#danmakuHistoryToggle", "历史弹幕", "歷史彈幕", "Danmaku history", "弾幕履歴"),
+            ["component.style"] = ("/#danmakuOptions", "弹幕样式", "彈幕樣式", "Danmaku style", "弾幕スタイル"),
+            ["component.scoring"] = ("/#portScoreDialog", "评分规则", "評分規則", "Scoring rules", "評価基準"),
+            ["component.hardware-form"] = ("/can-i-run/#hardwareConfigTitle", "选择电脑配置", "選擇電腦配置", "Select hardware", "構成を選択"),
+            ["component.hardware-targets"] = ("/can-i-run/#hardwareTargets", "目标配置表", "目標配置表", "Target table", "目標別の基準値"),
+            ["component.hardware-results"] = ("/can-i-run/#hardwareResults", "对照结果", "對照結果", "Comparison results", "比較結果"),
+            ["component.evidence"] = ("/about/#evidence", "证据说明", "證據說明", "Evidence guide", "根拠の説明"),
+            ["component.sources"] = ("/about/#sources", "公开来源", "公開來源", "Public sources", "公開情報源"),
+            ["component.feedback-form"] = ("/feedback/#feedbackForm", "反馈表单", "反饋表單", "Feedback form", "フィードバックフォーム"),
+            ["component.obs-progress"] = ("/obs/#obsConfigProgress", "OBS 移植进度", "OBS 移植進度", "OBS progress", "OBS 移植進捗"),
+            ["component.obs-timeline"] = ("/obs/#obsConfigTimeline", "OBS 时间线", "OBS 時間線", "OBS timeline", "OBS タイムライン"),
+            ["component.obs-archive"] = ("/obs/#obsConfigArchive", "OBS 工程档案", "OBS 工程檔案", "OBS archive", "OBS 開発記録"),
+            ["component.obs-danmaku"] = ("/obs/#obsConfigDanmaku", "OBS 实时弹幕", "OBS 即時彈幕", "OBS danmaku", "OBS 弾幕"),
+            ["component.obs-online"] = ("/obs/#obsConfigOnline", "OBS 在线人数", "OBS 線上人數", "OBS online", "OBS オンライン人数"),
+        };
+
+    internal static bool TryResolvePage(string pageKey, string? origin, string? language,
+        out string label, out string url)
+    {
+        label = string.Empty;
+        url = string.Empty;
+        if (string.IsNullOrEmpty(pageKey) || !Pages.TryGetValue(pageKey, out var entry))
+            return false;
+
+        string lang = NormalizeLocale(language);
+        label = lang switch
+        {
+            "zh-Hant" => entry.ZhHant,
+            "en" => entry.En,
+            "ja" => entry.Ja,
+            _ => entry.ZhCn,
+        };
+
+        if (entry.Href.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            url = entry.Href;
+            return true;
+        }
+
+        string baseOrigin = string.IsNullOrWhiteSpace(origin) ? DefaultOrigin : origin.TrimEnd('/');
+        url = baseOrigin + entry.Href;
+        return true;
+    }
+
+    private static string NormalizeLocale(string? language)
+    {
+        string code = (language ?? string.Empty).Trim().ToLowerInvariant();
+        if (code.StartsWith("zh-hant", StringComparison.Ordinal) || code is "zh-tw" or "zh-hk" or "zh-mo")
+            return "zh-Hant";
+        if (code.StartsWith("en", StringComparison.Ordinal))
+            return "en";
+        if (code.StartsWith("ja", StringComparison.Ordinal))
+            return "ja";
+        return "zh-CN";
+    }
 }
 
 /// <summary>
@@ -879,8 +1379,19 @@ internal static class DanmakuMuteHub
         get
         {
             lock (Sync)
+            {
+                if (_current.Muted && _current.ExpiresAt is { } expires && expires <= DateTimeOffset.Now)
+                    _current = DanmakuMuteState.Clean;
                 return _current;
+            }
         }
+    }
+
+    /// <summary>重连或插件销毁时清空静态缓存，避免旧连接/旧账号的禁言状态残留。</summary>
+    internal static void Reset()
+    {
+        lock (Sync)
+            _current = DanmakuMuteState.Clean;
     }
 
     /// <summary>

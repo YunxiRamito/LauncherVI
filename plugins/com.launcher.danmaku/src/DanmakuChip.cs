@@ -6,6 +6,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -68,6 +69,24 @@ internal static class DanmakuChip
     /// <summary>AI 头像在站点上的固定路径（<c>assets/danmaku-renderer.js:142</c>）。</summary>
     private const string AiAvatarPath = "/assets/ohjingjing-avatar.webp";
 
+    /// <summary>群号标签 1–8 的字色（<c>assets/danmaku.css:1136-1143</c>）。</summary>
+    private static readonly Color[] GroupTagColors =
+    [
+        Color.FromArgb(255, 0xC0, 0x92, 0xF5), // 1群
+        Color.FromArgb(255, 0x6E, 0x9F, 0xF5), // 2群
+        Color.FromArgb(255, 0x81, 0xF5, 0xCC), // 3群
+        Color.FromArgb(255, 0xF5, 0xBE, 0x6D), // 4群
+        Color.FromArgb(255, 0xF5, 0x70, 0x72), // 5群
+        Color.FromArgb(255, 0xF5, 0x85, 0xB9), // 6群
+        Color.FromArgb(255, 0xA4, 0xBA, 0xF5), // 7群
+        Color.FromArgb(255, 0xF5, 0x89, 0x66), // 8群
+    ];
+
+    private static readonly Color GroupTagBackdrop = Color.FromArgb(255, 0x1E, 0x18, 0x28);
+    private static readonly Color AnswerLinkBorder = Color.FromArgb(97, 0xA2, 0xC4, 0xF8);
+    private static readonly Color AnswerLinkBackdrop = Color.FromArgb(31, 0x66, 0x98, 0xEF);
+    private static readonly Color AnswerLinkInk = Color.FromArgb(255, 0xD0, 0xE8, 0xFF);
+
     /// <summary>
     /// 七种徽章。<c>assets/danmaku.css:1333-1444</c>（六种）＋ <c>1635-1649</c>（AI），
     /// 文案来自 <c>assets/danmaku-renderer.js:48-56</c> 的 <c>RANK_NAMES</c>。
@@ -119,9 +138,17 @@ internal static class DanmakuChip
             ]),
     ];
 
-    /// <summary>AI 头像只下载一次（同一个地址反复 new BitmapImage 会反复发请求）。</summary>
+    /// <summary>AI 头像按站点来源缓存（切换镜像时换源，失败后冷却 60 秒再重试，不永久锁死也不捕获画布实例）。</summary>
+    private const long AvatarFailureCooldownMs = 60_000;
     private static BitmapImage? _aiAvatar;
-    private static bool _aiAvatarUnavailable;
+    private static string _aiAvatarOrigin = string.Empty;
+    private static long _aiAvatarRetryAfter;
+
+    /// <summary>成员头像静态缓存（按 (origin, hash) 分键，上限 128 张 FIFO 淘汰，失败冷却 60 秒）。</summary>
+    private const int MemberAvatarCacheLimit = 128;
+    private static readonly Dictionary<string, BitmapImage> MemberAvatarCache = new(StringComparer.Ordinal);
+    private static readonly Queue<string> MemberAvatarOrder = new();
+    private static readonly Dictionary<string, long> FailedMemberAvatars = new(StringComparer.Ordinal);
 
     /// <summary>一次画芯片用到的度量：字号 / 三个开关 / 底色边色 / 站点根地址 / 日志出口。</summary>
     internal readonly record struct ChipStyle
@@ -144,8 +171,11 @@ internal static class DanmakuChip
         /// <summary>窗口风格是直角档（<c>ControlCornerRadius</c> = 0）时为真：圆角全部归零。</summary>
         internal bool SquareCorners { get; init; }
 
-        /// <summary>站点来源（<c>https://host/</c>），拼 AI 头像的绝对地址；空 = 不加载图。</summary>
+        /// <summary>站点来源（<c>https://host/</c>），拼 AI / 成员头像的绝对地址；空 = 不加载图。</summary>
         internal string Origin { get; init; }
+
+        /// <summary>启动器语言（如 <c>zh-CN</c> / <c>en</c>），供 AI 页面链接药丸取本地化文案。</summary>
+        internal string Language { get; init; }
 
         /// <summary>日志出口（头像加载这类异步结果要报一句，否则「图没出来」无从判断）。</summary>
         internal Action<string>? Note { get; init; }
@@ -225,7 +255,7 @@ internal static class DanmakuChip
 
         internal ChipVisual(FrameworkElement root, TextBlock? likeCount, TextBlock? likeHeart,
             FrameworkElement? likePanel, ThinkingBadge? thinking,
-            bool hasHead, bool likeable, string avatar, string badges, string quote)
+            bool hasHead, bool likeable, int initialLikes, string avatar, string badges, string quote)
         {
             Root = root;
             _likeCount = likeCount;
@@ -238,15 +268,23 @@ internal static class DanmakuChip
             AvatarKind = avatar;
             BadgeText = badges;
             QuoteText = quote;
+            HasLikePanel = likeCount is not null;
+            Likes = Math.Max(0, initialLikes);
             if (likeCount is not null)
-                UpdateLike(0, liked: false);
+                UpdateLike(Likes, liked: false);
         }
 
         /// <summary>芯片自己（飞行态是 <see cref="Border"/>，历史条目是卡片）。</summary>
         internal FrameworkElement Root { get; }
 
-        /// <summary>当前显示在 ♥ 后面的数（-1 = 这条没有点赞这一行）。</summary>
-        internal int Likes { get; private set; } = -1;
+        /// <summary>当前已知点赞数（即使隐藏了点赞栏也保留真实值，避免流广播旧赞误触发飘心减速）。</summary>
+        internal int Likes { get; private set; }
+
+        /// <summary>这条芯片是否渲染了点赞计数栏。</summary>
+        internal bool HasLikePanel { get; }
+
+        /// <summary>本机是否已点过赞（用于流广播到达时保留已点亮态）。</summary>
+        internal bool IsLiked { get; private set; }
 
         /// <summary>这条能不能点（管理公告不算；站点 <c>!isModeration</c>）。</summary>
         internal bool Likeable { get; }
@@ -276,13 +314,16 @@ internal static class DanmakuChip
         internal void UpdateLike(int count, bool liked)
         {
             Likes = count;
+            if (liked)
+                IsLiked = true;
             if (_likeCount is null || _likePanel is null)
                 return;
 
+            bool highlight = IsLiked || liked;
             _likeCount.Text = count > 99 ? "99+" : Math.Max(0, count).ToString(CultureInfo.InvariantCulture);
             // 站点：有赞（或点过）不透明，0 赞时 64% 透明；点过之后整块变粉（assets/danmaku.css:732-738）。
-            _likePanel.Opacity = liked || count > 0 ? 1 : 0.64;
-            var brush = new SolidColorBrush(liked ? LikeHit : LikeIdle);
+            _likePanel.Opacity = highlight || count > 0 ? 1 : 0.64;
+            var brush = new SolidColorBrush(highlight ? LikeHit : LikeIdle);
             _likeCount.Foreground = brush;
             if (_likeHeart is not null)
                 _likeHeart.Foreground = brush;
@@ -306,7 +347,7 @@ internal static class DanmakuChip
         internal string Describe()
         {
             string head = HasHead ? "有" : "无（匿名 / 管理公告）";
-            string likes = Likes < 0 ? "无" : $"♥{Likes}{(Likes == 0 ? "（淡 64%）" : string.Empty)}";
+            string likes = !HasLikePanel ? "无" : $"♥{Likes}{(Likes == 0 ? "（淡 64%）" : string.Empty)}";
             return string.Format(CultureInfo.InvariantCulture,
                 "头行={0} 头像={1} 徽章={2} 点赞={3} 引用={4} 思考中={5}",
                 head,
@@ -317,7 +358,13 @@ internal static class DanmakuChip
                 HasThinking ? "有位置（默认收起）" : "无");
         }
 
-        private static string Shorten(string text) => text.Length <= 16 ? text : string.Concat(text.AsSpan(0, 16), "…");
+        private static string Shorten(string text)
+        {
+            if (text.Length <= 16)
+                return text;
+            int end = char.IsHighSurrogate(text[15]) ? 15 : 16;
+            return string.Concat(text.AsSpan(0, end), "…");
+        }
     }
 
     /// <summary>
@@ -329,19 +376,19 @@ internal static class DanmakuChip
     {
         var rows = new Grid { RowSpacing = style.RowGap };
         return Compose(rows, message, palette, style, maxWidth, wrap, quoteText,
-            history: false, timeText: string.Empty);
+            history: false, timeText: string.Empty, onQuote: null);
     }
 
     /// <summary>
-    /// 画历史面板里的一条：站点是「卡片 + 头行（多一个时间）+ 正文 + 引用行」，
+    /// 画历史面板里的一条：站点是「卡片 + 头行（多一个时间与引用按钮）+ 正文 + 引用行 + AI 链接行」，
     /// 引用在正文<b>之后</b>（和飞行中的芯片相反，<c>assets/danmaku.js:2063</c>）。
     /// </summary>
     internal static ChipVisual BuildHistoryItem(DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
-        string quoteText)
+        string quoteText, Action<DanmakuMessage>? onQuote = null)
     {
         var rows = new Grid { RowSpacing = style.RowGap };
         return Compose(rows, message, palette, style, double.PositiveInfinity, wrap: true, quoteText,
-            history: true, timeText: FormatTime(message.CreatedAt));
+            history: true, timeText: FormatTime(message.CreatedAt), onQuote: onQuote);
     }
 
     /// <summary>昵称首字当头像兜底；按码位取，别把 emoji 昵称的代理对切成两半。</summary>
@@ -375,7 +422,8 @@ internal static class DanmakuChip
 
     /// <summary>把一条芯片的行拼起来（飞行与历史两处共用，只有卡片外观与引用位置不同）。</summary>
     private static ChipVisual Compose(Grid rows, DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
-        double maxWidth, bool wrap, string quoteText, bool history, string timeText)
+        double maxWidth, bool wrap, string quoteText, bool history, string timeText,
+        Action<DanmakuMessage>? onQuote)
     {
         bool likeable = !message.IsModeration;
         bool anonymous = IsAnonymous(message);
@@ -383,7 +431,7 @@ internal static class DanmakuChip
 
         // —— 头行（匿名时只剩「右边那个 ♥」，站点就是这样：chip 只剩 ♥ 和正文）——
         (FrameworkElement head, TextBlock? count, TextBlock? heart, FrameworkElement? panel, string avatar,
-            string badges) = BuildHead(message, palette, style, maxWidth, anonymous, history, timeText);
+            string badges) = BuildHead(message, palette, style, maxWidth, anonymous, history, timeText, onQuote);
         rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetRow(head, row++);
         rows.Children.Add(head);
@@ -397,19 +445,20 @@ internal static class DanmakuChip
             rows.Children.Add(quote);
         }
 
-        // —— 正文（站点芯片 `font: 600 …`，assets/danmaku.css:689）——
-        var body = new TextBlock
-        {
-            Text = message.Text,
-            FontSize = history ? style.CardFont : style.FontSize,
-            FontWeight = FontWeights.SemiBold,
-            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
-            Foreground = new SolidColorBrush(palette.Ink),
-            IsTextSelectionEnabled = false,
-        };
+        // —— 正文（站点芯片 `font: 600 …`，assets/danmaku.css:689；有审核通过的链接时用 RichTextBlock + Hyperlink）——
+        FrameworkElement body = BuildBody(message, palette, style, wrap, history);
         rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Grid.SetRow(body, row++);
         rows.Children.Add(body);
+
+        // —— AI 回答链接行（站点 .danmaku-answer-links：关联页面 + 引用来源）——
+        if (message.IsAi && (message.Page.Length > 0 || message.Citations.Count > 0) &&
+            BuildAnswerLinksRow(message, style) is { } answerLinks)
+        {
+            rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(answerLinks, row++);
+            rows.Children.Add(answerLinks);
+        }
 
         // —— 引用行（历史里排在正文之后）——
         if (quoteText.Length > 0 && history)
@@ -466,7 +515,172 @@ internal static class DanmakuChip
         }
 
         return new ChipVisual(root, count, heart, panel, thinking,
-            hasHead: !anonymous, likeable, avatar, badges, quoteText);
+            hasHead: !anonymous, likeable, message.Likes, avatar, badges, quoteText);
+    }
+
+    /// <summary>正文：无链接时保持轻量 <see cref="TextBlock"/>；含审核通过链接时用 <see cref="RichTextBlock"/> + <see cref="Hyperlink"/>。</summary>
+    private static FrameworkElement BuildBody(DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
+        bool wrap, bool history)
+    {
+        double fontSize = history ? style.CardFont : style.FontSize;
+        var inkBrush = new SolidColorBrush(palette.Ink);
+
+        if (message.Links.Count == 0)
+        {
+            return new TextBlock
+            {
+                Text = message.Text,
+                FontSize = fontSize,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                Foreground = inkBrush,
+                IsTextSelectionEnabled = false,
+            };
+        }
+
+        var paragraph = new Paragraph();
+        bool linkJustClicked = false;
+        int offset = 0;
+        foreach (DanmakuLink link in message.Links)
+        {
+            if (link.Start > offset)
+                paragraph.Inlines.Add(new Run { Text = message.Text[offset..link.Start] });
+
+            var hyperlink = new Hyperlink
+            {
+                UnderlineStyle = UnderlineStyle.Single,
+                Foreground = inkBrush,
+            };
+            hyperlink.Inlines.Add(new Run { Text = message.Text[link.Start..link.End] });
+            string capturedUrl = link.Url;
+            hyperlink.Click += (_, _) =>
+            {
+                linkJustClicked = true;
+                LaunchUriSafe(capturedUrl, style.Note);
+            };
+            paragraph.Inlines.Add(hyperlink);
+            offset = link.End;
+        }
+        if (offset < message.Text.Length)
+            paragraph.Inlines.Add(new Run { Text = message.Text[offset..] });
+
+        var rich = new RichTextBlock
+        {
+            FontSize = fontSize,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            Foreground = inkBrush,
+            IsTextSelectionEnabled = false,
+        };
+        rich.Blocks.Add(paragraph);
+        // Hyperlink.Click 先于冒泡的 Tapped 触发：截住这一拍，免得打开链接的同时误触冒泡点赞。
+        rich.Tapped += (_, args) =>
+        {
+            if (!linkJustClicked)
+                return;
+            linkJustClicked = false;
+            args.Handled = true;
+        };
+        return rich;
+    }
+
+    /// <summary>AI 回答下方的页面与引用来源药丸行（对照站点 <c>.danmaku-answer-links</c>）。</summary>
+    private static FrameworkElement? BuildAnswerLinksRow(DanmakuMessage message, ChipStyle style)
+    {
+        var items = new List<(string Label, string Url)>(6);
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (message.Page.Length > 0 &&
+            DanmakuAnswerLinks.TryResolvePage(message.Page, style.Origin, style.Language,
+                out string pageLabel, out string pageUrl) &&
+            seenUrls.Add(pageUrl))
+        {
+            items.Add((pageLabel, pageUrl));
+        }
+
+        foreach (DanmakuCitation citation in message.Citations)
+        {
+            if (citation.Url.Length > 0 && seenUrls.Add(citation.Url))
+                items.Add((citation.Label, citation.Url));
+        }
+
+        if (items.Count == 0)
+            return null;
+
+        // 每行最多 3 颗药丸，超过折成两行，避免把窄列气泡撑破。
+        var container = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 3 * style.Zoom,
+            Margin = new Thickness(0, 0.16 * style.Rem, 0, 0),
+        };
+
+        const int perRow = 3;
+        double font = 0.72 * style.Rem;
+        for (int start = 0; start < items.Count; start += perRow)
+        {
+            var rowPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 0.32 * style.Rem,
+            };
+            int end = Math.Min(items.Count, start + perRow);
+            for (int index = start; index < end; index++)
+            {
+                (string label, string url) = items[index];
+                var pill = new Border
+                {
+                    Background = new SolidColorBrush(AnswerLinkBackdrop),
+                    BorderBrush = new SolidColorBrush(AnswerLinkBorder),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(style.SquareCorners ? 0 : 0.38 * style.Rem),
+                    Padding = new Thickness(0.46 * font, 0.12 * font, 0.46 * font, 0.12 * font),
+                    Child = new TextBlock
+                    {
+                        Text = label,
+                        FontSize = font,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(AnswerLinkInk),
+                        TextWrapping = TextWrapping.NoWrap,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = 140 * style.Zoom,
+                    },
+                };
+                ToolTipService.SetToolTip(pill, url);
+                string capturedUrl = url;
+                pill.Tapped += (_, args) =>
+                {
+                    args.Handled = true;
+                    LaunchUriSafe(capturedUrl, style.Note);
+                };
+                rowPanel.Children.Add(pill);
+            }
+            container.Children.Add(rowPanel);
+        }
+
+        return container;
+    }
+
+    private static void LaunchUriSafe(string url, Action<string>? note)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return;
+
+        _ = LaunchAsync(uri, note);
+
+        static async Task LaunchAsync(Uri target, Action<string>? log)
+        {
+            try
+            {
+                await Windows.System.Launcher.LaunchUriAsync(target);
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                                              or System.Runtime.InteropServices.COMException)
+            {
+                log?.Invoke($"打开链接失败：{error.GetType().Name}");
+            }
+        }
     }
 
     /// <summary>
@@ -475,7 +689,7 @@ internal static class DanmakuChip
     /// </summary>
     private static (FrameworkElement Head, TextBlock? Count, TextBlock? Heart, FrameworkElement? Panel,
         string Avatar, string Badges) BuildHead(DanmakuMessage message, DanmakuPalette palette, ChipStyle style,
-        double maxWidth, bool anonymous, bool history, string timeText)
+        double maxWidth, bool anonymous, bool history, string timeText, Action<DanmakuMessage>? onQuote)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -527,7 +741,8 @@ internal static class DanmakuChip
             {
                 foreach (BadgeSpec spec in ResolveBadges(message))
                 {
-                    Border badge = BuildBadge(spec, style);
+                    bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
+                    Border badge = BuildBadge(spec, style, palette, followColor);
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
@@ -535,6 +750,18 @@ internal static class DanmakuChip
                     badgeText = badgeText.Length == 0 ? spec.Label : badgeText + "+" + spec.Label;
                 }
             }
+        }
+
+        // 群标签（1群–8群）：匿名或有昵称都可以附带（站点 appendGroupTag 在 appendIdentity 之后）。
+        if (style.ShowBadges && message.GroupTag is >= 1 and <= 8 && !message.IsAi && !message.IsModeration)
+        {
+            Border groupBadge = BuildGroupTagBadge(message.GroupTag, style);
+            groupBadge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            fixedWidth += groupBadge.DesiredSize.Width;
+            items++;
+            content.Children.Add(groupBadge);
+            string tagLabel = $"{message.GroupTag}群";
+            badgeText = badgeText.Length == 0 ? tagLabel : badgeText + "+" + tagLabel;
         }
 
         Grid.SetColumn(content, 0);
@@ -547,6 +774,41 @@ internal static class DanmakuChip
         {
             (panel, count, heart) = BuildLike(style);
             panel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        }
+
+        if (history && onQuote is not null && !message.IsModeration)
+        {
+            var trailing = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6 * style.Zoom,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var quoteBtn = new Button
+            {
+                Content = "引用",
+                FontSize = style.TimeFont,
+                Padding = new Thickness(5 * style.Zoom, 1, 5 * style.Zoom, 1),
+                MinWidth = 0,
+                MinHeight = 0,
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(64, 0xCF, 0xC3, 0xE9)),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Foreground = new SolidColorBrush(HistoryTime),
+                CornerRadius = new CornerRadius(style.SquareCorners ? 0 : 4 * style.Zoom),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DanmakuMessage captured = message;
+            quoteBtn.Tapped += (_, args) => args.Handled = true;
+            quoteBtn.Click += (_, _) => onQuote(captured);
+            trailing.Children.Add(quoteBtn);
+            if (panel is not null)
+                trailing.Children.Add(panel);
+            Grid.SetColumn(trailing, 2);
+            grid.Children.Add(trailing);
+        }
+        else if (panel is not null)
+        {
             Grid.SetColumn(panel, 2);
             grid.Children.Add(panel);
         }
@@ -605,7 +867,8 @@ internal static class DanmakuChip
             VerticalAlignment = VerticalAlignment.Center,
         });
 
-        ImageSource? source = message.IsAi ? AiAvatarSource(style) : null;
+        ImageSource? source = ResolveAvatarSource(style.Origin, message.IsAi,
+            message.Member ? message.Avatar : string.Empty, style.Note);
         if (source is null)
             return (grid, $"首字「{InitialOf(display)}」");
 
@@ -616,30 +879,57 @@ internal static class DanmakuChip
         };
         // 先挂事件再给 Source：同一个 BitmapImage 第二次用时可能已经在缓存里，
         // Source 一赋值 ImageOpened 就同步来了，后挂的处理器永远等不到。
-        image.ImageOpened += (_, _) =>
-        {
-            image.Visibility = Visibility.Visible;
-            style.Note?.Invoke("AI 头像：图加载成功，已盖在首字上");
-        };
+        image.ImageOpened += (_, _) => image.Visibility = Visibility.Visible;
+        image.ImageFailed += (_, _) => image.Visibility = Visibility.Collapsed;
         image.Source = source;
         if (source is BitmapImage { PixelWidth: > 0 })
             image.Visibility = Visibility.Visible;
         grid.Children.Add(image);
-        return (grid, "图（首字兜底）");
+        return (grid, message.IsAi ? "AI 图（首字兜底）" : "成员图（首字兜底）");
     }
 
     /// <summary>
-    /// AI 头像的绝对地址。站点写死 <c>/assets/ohjingjing-avatar.webp</c>，主机名跟着弹幕流地址走
-    /// （换镜像时图也跟着换，不会还去官方站拿图）。
+    /// 解析 AI 或成员头像（供芯片与 @ 候选行共用）：AI 用固定路径，成员用 <c>api/danmaku/avatar/{hash}.png</c>，
+    /// 带 128 项静态缓存；加载失败时自动回退到首字圆底。
     /// </summary>
-    private static ImageSource? AiAvatarSource(ChipStyle style)
+    internal static ImageSource? ResolveAvatarSource(string origin, bool isAi, string avatarHash,
+        Action<string>? note = null)
     {
-        if (_aiAvatarUnavailable)
+        if (isAi)
+            return AiAvatarSource(origin, note);
+        if (avatarHash.Length != 32 || !DanmakuMessage.IsLowerHex(avatarHash, 32))
+            return null;
+        return MemberAvatarSource(origin, avatarHash, note);
+    }
+
+    private static bool TryParseSafeHttpOrigin(string originText, out Uri? origin)
+    {
+        origin = null;
+        if (originText.Length == 0 || !Uri.TryCreate(originText, UriKind.Absolute, out Uri? parsed))
+            return false;
+        if (parsed.Scheme != Uri.UriSchemeHttps && parsed.Scheme != Uri.UriSchemeHttp)
+            return false;
+        if (!string.IsNullOrEmpty(parsed.UserInfo))
+            return false;
+        origin = parsed;
+        return true;
+    }
+
+    private static ImageSource? AiAvatarSource(string originText, Action<string>? note)
+    {
+        if (!TryParseSafeHttpOrigin(originText, out Uri? origin) || origin is null)
+            return null;
+        string normalizedOrigin = origin.GetLeftPart(UriPartial.Authority);
+        if (!string.Equals(_aiAvatarOrigin, normalizedOrigin, StringComparison.OrdinalIgnoreCase))
+        {
+            _aiAvatar = null;
+            _aiAvatarOrigin = normalizedOrigin;
+            _aiAvatarRetryAfter = 0;
+        }
+        if (Environment.TickCount64 < _aiAvatarRetryAfter)
             return null;
         if (_aiAvatar is not null)
             return _aiAvatar;
-        if (style.Origin.Length == 0 || !Uri.TryCreate(style.Origin, UriKind.Absolute, out Uri? origin))
-            return null;
 
         try
         {
@@ -648,18 +938,67 @@ internal static class DanmakuChip
                 UriSource = new Uri(origin, AiAvatarPath),
                 DecodePixelWidth = 36,
             };
+            string capturedOrigin = normalizedOrigin;
             bitmap.ImageFailed += (_, _) =>
             {
-                _aiAvatarUnavailable = true;
-                style.Note?.Invoke("AI 头像：图没取到，保留昵称首字兜底");
+                if (string.Equals(_aiAvatarOrigin, capturedOrigin, StringComparison.OrdinalIgnoreCase))
+                {
+                    _aiAvatar = null;
+                    _aiAvatarRetryAfter = Environment.TickCount64 + AvatarFailureCooldownMs;
+                }
             };
             _aiAvatar = bitmap;
             return bitmap;
         }
         catch (Exception error) when (error is UriFormatException or ArgumentException)
         {
-            _aiAvatarUnavailable = true;
-            style.Note?.Invoke($"AI 头像：地址不成立（{error.GetType().Name}），保留首字兜底");
+            _aiAvatarRetryAfter = Environment.TickCount64 + AvatarFailureCooldownMs;
+            note?.Invoke($"AI 头像：地址不成立（{error.GetType().Name}），保留首字兜底");
+            return null;
+        }
+    }
+
+    private static ImageSource? MemberAvatarSource(string originText, string avatarHash, Action<string>? note)
+    {
+        if (!TryParseSafeHttpOrigin(originText, out Uri? origin) || origin is null)
+            return null;
+        string key = $"{origin.GetLeftPart(UriPartial.Authority)}|{avatarHash}";
+        if (FailedMemberAvatars.TryGetValue(key, out long retryAfter))
+        {
+            if (Environment.TickCount64 < retryAfter)
+                return null;
+            FailedMemberAvatars.Remove(key);
+        }
+        if (MemberAvatarCache.TryGetValue(key, out BitmapImage? cached))
+            return cached;
+
+        try
+        {
+            var bitmap = new BitmapImage
+            {
+                UriSource = new Uri(origin, $"/api/danmaku/avatar/{avatarHash}.png"),
+                DecodePixelWidth = 36,
+            };
+            string capturedKey = key;
+            bitmap.ImageFailed += (_, _) =>
+            {
+                if (FailedMemberAvatars.Count >= MemberAvatarCacheLimit * 2)
+                    FailedMemberAvatars.Clear();
+                FailedMemberAvatars[capturedKey] = Environment.TickCount64 + AvatarFailureCooldownMs;
+                MemberAvatarCache.Remove(capturedKey);
+            };
+            if (MemberAvatarCache.Count >= MemberAvatarCacheLimit && MemberAvatarOrder.Count > 0)
+            {
+                while (MemberAvatarOrder.Count > 0 && MemberAvatarCache.Count >= MemberAvatarCacheLimit)
+                    MemberAvatarCache.Remove(MemberAvatarOrder.Dequeue());
+            }
+            MemberAvatarCache[key] = bitmap;
+            MemberAvatarOrder.Enqueue(key);
+            return bitmap;
+        }
+        catch (Exception error) when (error is UriFormatException or ArgumentException)
+        {
+            note?.Invoke($"成员头像：地址不成立（{error.GetType().Name}），保留首字兜底");
             return null;
         }
     }
@@ -706,31 +1045,48 @@ internal static class DanmakuChip
     /// <summary>
     /// 文字小块：<c>padding .15em .22em</c>、<c>radius .28em</c>、<c>1px</c> 同色边、字号 <c>.9em</c>、
     /// 字重 750（→ Bold）、115° 金属渐变（<c>assets/danmaku.css:1311-1444</c>）。
+    /// 当 <paramref name="followColor"/> 为真（共创徽章跟随当前弹幕配色）时，使用芯片四件套的 Surface / Border / Ink 着色。
     /// </summary>
-    private static Border BuildBadge(BadgeSpec spec, ChipStyle style)
+    private static Border BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor)
     {
         double font = 0.9 * style.HeadFont;
-        var brush = new LinearGradientBrush
+        Brush background;
+        Color borderColor;
+        Color inkColor;
+
+        if (followColor)
         {
-            // CSS 的 115deg：方向差不多是「从左下往右上、略往下」，徽章很小，用一条近似直线代替。
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 0.2),
-        };
-        foreach ((double offset, uint rgb) in spec.Stops)
+            background = new SolidColorBrush(Color.FromArgb(245, palette.Surface.R, palette.Surface.G, palette.Surface.B));
+            borderColor = palette.Border;
+            inkColor = palette.Ink;
+        }
+        else
         {
-            brush.GradientStops.Add(new GradientStop
+            var brush = new LinearGradientBrush
             {
-                Offset = offset,
-                Color = Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb),
-            });
+                // CSS 的 115deg：方向差不多是「从左下往右上、略往下」，徽章很小，用一条近似直线代替。
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 0.2),
+            };
+            foreach ((double offset, uint rgb) in spec.Stops)
+            {
+                brush.GradientStops.Add(new GradientStop
+                {
+                    Offset = offset,
+                    Color = Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb),
+                });
+            }
+            background = brush;
+            borderColor = spec.Border;
+            inkColor = spec.Ink;
         }
 
         return new Border
         {
-            Background = brush,
-            BorderBrush = new SolidColorBrush(spec.Border),
+            Background = background,
+            BorderBrush = new SolidColorBrush(borderColor),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(0.28 * font),
+            CornerRadius = new CornerRadius(style.SquareCorners ? 0 : 0.28 * font),
             Padding = new Thickness(0.22 * font, 0.15 * font, 0.22 * font, 0.15 * font),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
@@ -738,7 +1094,31 @@ internal static class DanmakuChip
                 Text = spec.Label,
                 FontSize = font,
                 FontWeight = FontWeights.Bold,
-                Foreground = new SolidColorBrush(spec.Ink),
+                Foreground = new SolidColorBrush(inkColor),
+                TextWrapping = TextWrapping.NoWrap,
+            },
+        };
+    }
+
+    /// <summary>群号标签（<c>1群</c>–<c>8群</c>），样式对照 <c>assets/danmaku.css:1136-1152</c>。</summary>
+    private static Border BuildGroupTagBadge(int groupTag, ChipStyle style)
+    {
+        Color color = GroupTagColors[Math.Clamp(groupTag - 1, 0, GroupTagColors.Length - 1)];
+        double font = 0.86 * style.HeadFont;
+        return new Border
+        {
+            Background = new SolidColorBrush(GroupTagBackdrop),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(140, color.R, color.G, color.B)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(style.SquareCorners ? 0 : 0.35 * style.Rem),
+            Padding = new Thickness(0.28 * style.Rem, 0.05 * style.Rem, 0.28 * style.Rem, 0.05 * style.Rem),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = string.Format(CultureInfo.InvariantCulture, "{0}群", groupTag),
+                FontSize = font,
+                FontWeight = FontWeights.Bold,
+                Foreground = new SolidColorBrush(color),
                 TextWrapping = TextWrapping.NoWrap,
             },
         };
@@ -922,18 +1302,20 @@ internal static class DanmakuChip
             _collapseAt = Environment.TickCount64 + (long)FadeMs + 20;
         }
 
-        /// <summary>淡出结束：真正收起，把透明度/位移复位，下次进来还是从 0 开始。</summary>
+        /// <summary>淡出结束或芯片摘除：立刻停掉 50ms 鲸尾定时器并复位透明度与 Translation。</summary>
         internal void Collapse()
         {
+            StopWhale();
             _collapseAt = 0;
             _row.Visibility = Visibility.Collapsed;
             _row.Opacity = 1;
             try
             {
+                ElementCompositionPreview.SetIsTranslationEnabled(_row, true);
                 Visual visual = ElementCompositionPreview.GetElementVisual(_row);
                 visual.StopAnimation("Opacity");
-                visual.StopAnimation("Offset");
-                visual.Offset = Vector3.Zero;
+                visual.StopAnimation("Translation");
+                visual.Properties.InsertVector3("Translation", Vector3.Zero);
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
@@ -941,11 +1323,12 @@ internal static class DanmakuChip
             }
         }
 
-        /// <summary>进场：透明度 0→1 ＋ 往上收 3px，180ms（站点 <c>danmaku-activity-enter</c>）。</summary>
+        /// <summary>进场：透明度 0→1 ＋ 往上收 3px，180ms（用 Translation 避免冲掉 Grid 行布局 Offset）。</summary>
         private void Animate(bool incoming)
         {
             try
             {
+                ElementCompositionPreview.SetIsTranslationEnabled(_row, true);
                 Visual visual = ElementCompositionPreview.GetElementVisual(_row);
                 Compositor compositor = visual.Compositor;
 
@@ -961,7 +1344,7 @@ internal static class DanmakuChip
                     slide.InsertKeyFrame(0f, new Vector3(0f, 3f, 0f));
                     slide.InsertKeyFrame(1f, Vector3.Zero);
                     slide.Duration = TimeSpan.FromMilliseconds(FadeMs);
-                    visual.StartAnimation("Offset", slide);
+                    visual.StartAnimation("Translation", slide);
                 }
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)

@@ -3,14 +3,15 @@
   "name": "原生弹幕",
   "version": "1.0.0",
   "author": "LauncherV",
-  "description": "把站点的实时弹幕画成盖在启动器上的一层浮层：默认收起，只在主页控制面板上方右对齐留一个「弹」按钮，点按向左展开成一条控制条（历史 / 输入框 / 发送 / 收起）；原生 Canvas + Composition 动画，不加载网页、不占主页舞台，可和画布插件同时开启。默认关闭，开启后才联网。",
+  "description": "把站点的实时弹幕画成盖在启动器上的一层浮层：默认收起，只在主页控制面板上方右对齐留一个「弹」按钮，点按向左展开成一条控制条（历史 / 样式 / 输入框 / 发送 / 收起）；支持启动器账号发言、自定义配色与徽章、群标签、引用回复、@ 补全、点赞与链接/AI 引用跳转；原生 Canvas + Composition 动画，不加载网页、不占主页舞台，可和画布插件同时开启。默认关闭，开启后才联网。",
   "contractVersion": 3,
   "defaultEnabled": false,
   "overlay": true,
   "entryAssembly": "LauncherV.Danmaku.dll",
   "entryType": "LauncherV.Danmaku.DanmakuPlugin",
   "capabilities": [
-    "net:https://vi.ramirinko.top/api/danmaku"
+    "net:https://vi.ramirinko.top/api/danmaku",
+    "net:https://console.vi.ramirinko.top/api/launcher"
   ],
   "settings": {
     "title": "弹幕外观与过滤",
@@ -227,7 +228,7 @@
       {
         "key": "allowSend",
         "type": "bool",
-        "default": false,
+        "default": true,
         "label": "允许发送弹幕",
         "labels": {
           "zh-CN": "允许发送弹幕",
@@ -236,10 +237,31 @@
           "zh-Hant": "允許發送彈幕"
         },
         "hints": {
-          "zh-CN": "默认关闭。打开后「发送」入口才可用：以本机网络身份、游客名义在公开站点发言（站点限 2 条/分钟），不登录也能发，@哦鲸鲸 游客每天 1 次。",
-          "en": "Off by default. When on, the Send entry becomes usable: you post to the public site as a guest using this machine's network identity (the site allows 2 per minute). No sign-in needed; @哦鲸鲸 is once a day for guests.",
-          "ja": "既定はオフ。オンにすると「送信」が使えます：この端末のネットワーク身元でゲストとして公開サイトに投稿します（サイト側は毎分 2 件まで）。ログイン不要、@哦鲸鲸 はゲストで 1 日 1 回。",
-          "zh-Hant": "預設關閉。開啟後「傳送」入口才可用：以本機網路身分、訪客名義在公開站點發言（站點限 2 條/分鐘），不登入也能發，@哦鲸鲸 訪客每天 1 次。"
+          "zh-CN": "默认开启。已登录启动器账号时走账号身份发言，未登录时以游客名义在公开站点发言（站点限 2 条/分钟）；关掉可切回纯只读模式。",
+          "en": "On by default. Posts with your launcher account when signed in, or as a guest otherwise (site limit: 2/min). Turn off for read-only viewing.",
+          "ja": "既定はオン。ログイン中はランチャーアカウントで、未ログイン時はゲストとして公開サイトに投稿します（毎分 2 件まで）。オフにすると閲覧専用になります。",
+          "zh-Hant": "預設開啟。已登入啟動器帳號時以帳號身分發言，未登入時以訪客名義在公開站點發言（站點限 2 條/分鐘）；關掉可切回純唯讀模式。"
+        }
+      },
+      {
+        "key": "groupTag",
+        "type": "number",
+        "default": 0,
+        "min": 0,
+        "max": 8,
+        "step": 1,
+        "label": "群标签",
+        "labels": {
+          "zh-CN": "群标签（0 = 不显示，1–8 = 对应 QQ 群）",
+          "en": "Group tag (0 = none, 1–8 = group number)",
+          "ja": "グループタグ（0 = 非表示、1–8 = グループ番号）",
+          "zh-Hant": "群標籤（0 = 不顯示，1–8 = 對應 QQ 群）"
+        },
+        "hints": {
+          "zh-CN": "发弹幕时附带的群号标签（1群–8群），0 表示不附带；也可以在弹幕条的样式弹层里随时切换。",
+          "en": "Optional group badge (1–8) attached to your messages. Set 0 to hide, or switch anytime from the style popover.",
+          "ja": "弾幕に付けるグループ番号（1–8）。0 で非表示。弾幕バーのスタイルパネルからも切り替えできます。",
+          "zh-Hant": "發彈幕時附帶的群號標籤（1群–8群），0 表示不附帶；也可以在彈幕列的樣式彈層裡隨時切換。"
         }
       },
       {
