@@ -1664,6 +1664,20 @@ try
         && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 12288 }) == 2048
         && LauncherLarpLaunch.ShaderHeapMiB(recoveryAmd) == 0 && LauncherLarpLaunch.ShaderHeapMiB(intel) == 0,
         "NVIDIA shader heap policy is keyed to dedicated memory and vendor");
+    Check(LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 8151 }) == 1024
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 12247 }) == 2048,
+        "slightly underreported 8 and 12 GiB NVIDIA cards still receive shader heap preflight");
+    Check(LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 7680 }) == 1024
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 7679 }) == 0
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 11776 }) == 2048
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 11775 }) == 1024,
+        "shader heap tolerance has bounded inclusive thresholds");
+    Check(LauncherLarpLaunch.ShaderHeapMiB(null) == 0
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 0 }) == 0
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 6144 }) == 0
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryNvidia with { DedicatedMemoryMiB = 10240 }) == 1024
+        && LauncherLarpLaunch.ShaderHeapMiB(recoveryAmd with { DedicatedMemoryMiB = 8151 }) == 0,
+        "tolerance preserves unknown, smaller-card and non-NVIDIA policies");
 
     var prepared = LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot);
     Check(prepared.Args.SequenceEqual(["run", titleExe, "--execute", "--console", "series-s", "--stream-budget", "2500"])
