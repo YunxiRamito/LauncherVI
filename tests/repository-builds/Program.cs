@@ -1614,6 +1614,35 @@ Check(dumps is { } report && report.Report.Contains("2 个文件", StringCompari
     "the exit dialog line counts the collected dumps");
 Check(LauncherTitleDumps.Collect(DateTime.UtcNow.AddMinutes(5), dumpRoot, dumpLogs) is null,
     "a run that wrote no dump adds nothing to the exit dialog");
+string directTemp = Path.Combine(dumpRoot, "0123ABCD", "temp");
+Directory.CreateDirectory(directTemp);
+File.WriteAllText(Path.Combine(directTemp, "current.dmp"), "direct dump");
+File.WriteAllText(Path.Combine(directTemp, "current.crash.log"), "synthetic crash context");
+File.WriteAllText(Path.Combine(directTemp, "notes.txt"), "not a crash artifact");
+string directStale = Path.Combine(directTemp, "old.dmp");
+File.WriteAllText(directStale, "old dump");
+File.SetLastWriteTimeUtc(directStale, DateTime.UtcNow.AddHours(-2));
+string unrelatedTemp = Path.Combine(dumpRoot, "unrelated", "temp");
+Directory.CreateDirectory(unrelatedTemp);
+File.WriteAllText(Path.Combine(unrelatedTemp, "ignore.dmp"), "unrelated");
+string directOnlyRoot = Path.Combine(dumpRoot, "direct-only");
+string directOnlyTemp = Path.Combine(directOnlyRoot, "0123ABCD", "temp");
+Directory.CreateDirectory(directOnlyTemp);
+File.WriteAllText(Path.Combine(directOnlyTemp, "only.dmp"), "only direct layout exists");
+Check(LauncherTitleDumps.Find(DateTime.UtcNow.AddMinutes(-5), directOnlyRoot).Count == 1,
+    "larp dumps are found even when the legacy data directory does not exist");
+var mixedFiles = LauncherTitleDumps.Find(DateTime.UtcNow.AddMinutes(-5), dumpRoot);
+Check(mixedFiles.Count == 4 && mixedFiles.Count(file => file.DirectoryName == directTemp) == 2,
+    "both layouts are scanned, excluding stale dumps, unrelated directories and non-crash files");
+string collisionTemp = Path.Combine(dumpRoot, "data", "0123ABCD", "temp");
+Directory.CreateDirectory(collisionTemp);
+File.WriteAllText(Path.Combine(collisionTemp, "current.dmp"), "legacy dump");
+var mixedDumps = LauncherTitleDumps.Collect(DateTime.UtcNow.AddMinutes(-5), dumpRoot,
+    Path.Combine(dumpRoot, "mixed-logs"));
+Check(mixedDumps is { Count: 5 } mixed && Directory.GetFiles(mixed.Folder).Length == 5
+    && Directory.GetFiles(mixed.Folder).Select(File.ReadAllText).Contains("direct dump")
+    && Directory.GetFiles(mixed.Folder).Select(File.ReadAllText).Contains("legacy dump"),
+    "collecting both layouts preserves same-named dumps from the same title");
 try
 {
     Directory.Delete(dumpRoot, recursive: true);

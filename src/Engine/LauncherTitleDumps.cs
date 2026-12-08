@@ -26,18 +26,28 @@ internal static class LauncherTitleDumps
 
     /// <summary>
     /// 在 <paramref name="dataDir"/> 下每个标题的 <c>temp</c> 目录里，找本次运行之后写过的转储。
-    /// 目录布局是端口的约定（data\&lt;titleId&gt;\temp），启动器只读不建。
+    /// 支持旧布局 data\&lt;titleId&gt;\temp 和 LARP_DATA_DIR 下的 &lt;titleId&gt;\temp，启动器只读不建。
     /// </summary>
     internal static List<FileInfo> Find(DateTime sinceUtc, string dataDir)
     {
         var found = new List<FileInfo>();
-        string root = Path.Combine(dataDir, "data");
+        foreach (string root in new[] { Path.Combine(dataDir, "data"), dataDir })
+            FindInRoot(sinceUtc, root, found);
+        found.Sort((left, right) => left.LastWriteTimeUtc.CompareTo(right.LastWriteTimeUtc));
+        return found;
+    }
+
+    private static void FindInRoot(DateTime sinceUtc, string root, List<FileInfo> found)
+    {
         try
         {
             if (!Directory.Exists(root))
-                return found;
+                return;
             foreach (string title in Directory.EnumerateDirectories(root))
             {
+                string titleId = Path.GetFileName(title);
+                if (titleId.Length != 8 || !titleId.All(Uri.IsHexDigit))
+                    continue;
                 string temp = Path.Combine(title, "temp");
                 if (!Directory.Exists(temp))
                     continue;
@@ -54,8 +64,6 @@ internal static class LauncherTitleDumps
         {
             // 端口还在收尾、目录被占住都算正常，退出提示不该因此失败。
         }
-        found.Sort((left, right) => left.LastWriteTimeUtc.CompareTo(right.LastWriteTimeUtc));
-        return found;
     }
 
     /// <summary>
@@ -80,7 +88,11 @@ internal static class LauncherTitleDumps
                 string owner = Path.GetFileName(Path.GetDirectoryName(source.DirectoryName) ?? string.Empty);
                 string name = owner.Length > 0 ? $"{owner}-{source.Name}" : source.Name;
                 string destination = Path.Combine(folder, name);
-                File.Copy(source.FullName, destination, overwrite: true);
+                // Both layouts can contain the same title and dump name. Keep both pieces
+                // of evidence, including when two collections share a timestamp folder.
+                for (int suffix = 1; File.Exists(destination); suffix += 1)
+                    destination = Path.Combine(folder, $"{owner}-{suffix}-{source.Name}");
+                File.Copy(source.FullName, destination, overwrite: false);
                 bytes += source.Length;
                 copied += 1;
             }
