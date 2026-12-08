@@ -29,10 +29,13 @@ internal static class LauncherLarpLaunch
         return discrete.Length == 1 ? discrete[0] : adapters.Count == 1 ? adapters[0] : null;
     }
 
+    // Windows can report slightly less dedicated memory than the nominal capacity
+    // (an 8 GiB RTX 5060 reports 8151 MiB). Allow 512 MiB for that difference,
+    // without promoting 6 GiB cards to the 8 GiB policy or 10 GiB cards to 12 GiB.
     internal static int ShaderHeapMiB(GpuAdapter? gpu) => gpu switch
     {
-        { Vendor: "Nvidia", DedicatedMemoryMiB: >= 12 * 1024 } => 2048,
-        { Vendor: "Nvidia", DedicatedMemoryMiB: >= 8 * 1024 } => 1024,
+        { Vendor: "Nvidia", DedicatedMemoryMiB: >= 12 * 1024 - 512 } => 2048,
+        { Vendor: "Nvidia", DedicatedMemoryMiB: >= 8 * 1024 - 512 } => 1024,
         _ => 0,
     };
 
