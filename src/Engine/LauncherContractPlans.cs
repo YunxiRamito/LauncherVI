@@ -20,4 +20,6 @@ internal sealed class PrecompilePlan
     internal string Workdir { get; init; } = string.Empty;
     internal string CacheDir { get; init; } = string.Empty;
     internal string Notes { get; init; } = string.Empty;
+    /// <summary>为 true 时预编译失败将终止启动；默认 false（记 warn 并继续启动游戏）。</summary>
+    internal bool RequireBeforeLaunch { get; init; }
 }

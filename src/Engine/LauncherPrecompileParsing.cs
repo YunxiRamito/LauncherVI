@@ -200,5 +200,28 @@ internal static class LauncherPrecompileParsing
         return null;
     }
 
+    /// <summary>
+    /// 结合退出码与错误输出，把常见预编译退出原因翻译成可读的中文提示。
+    /// 涵盖缺运行库（0xC0000135）、位数不匹配（0xC000007B）以及缺少已记录管线清单（no recorded pipeline catalog）。
+    /// </summary>
+    internal static string DescribeExitFailure(int exitCode, IReadOnlyList<string>? outputLines = null)
+    {
+        string dep = unchecked((uint)exitCode) switch
+        {
+            0xC0000135 => "预编译进程缺 DLL 无法启动，通常是缺 VC++ / MinGW 运行库；请补装该版本的可选文件",
+            0xC000007B => "预编译进程启动失败（0xC000007B 无效映像）：位数不匹配或缺 DLL，"
+                          + "通常是缺 VC++ / MinGW 运行库；请确认位数一致并补装该版本的可选文件",
+            _ => string.Empty,
+        };
+        if (dep.Length > 0)
+            return dep;
+        if (exitCode == 1 && outputLines is not null
+            && outputLines.Any(line => line.Contains("no recorded pipeline catalog", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "这个端口要先正常进一次游戏以收集管线清单，才能预编译";
+        }
+        return string.Empty;
+    }
+
     private static double Ramp(int count, double scale) => 1 - Math.Exp(-count / scale);
 }

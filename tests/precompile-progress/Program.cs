@@ -82,5 +82,19 @@ var larpQueued = LauncherPrecompileParsing.ParseLarpQueued(
     "2026-12-08T11:23:04.699271Z  INFO larp_gpu::pipeline::make: pipelines: those of the title's creations in earlier runs are queued listed=5517 queued=1200 quad_mask_variants=0");
 Check("larp listed/queued 行可解析", larpQueued is { Listed: 5517, Queued: 1200 }, $"queued={larpQueued}");
 
+// 预编译退出码与典型报错人话翻译
+Check("0xC0000135 翻译为缺运行库提示",
+    LauncherPrecompileParsing.DescribeExitFailure(unchecked((int)0xC0000135)).Contains("缺 DLL"),
+    "0xC0000135");
+Check("0xC000007B 翻译为无效映像提示",
+    LauncherPrecompileParsing.DescribeExitFailure(unchecked((int)0xC000007B)).Contains("0xC000007B"),
+    "0xC000007B");
+Check("exit 1 + no recorded pipeline catalog 翻译为先正常进一次游戏",
+    LauncherPrecompileParsing.DescribeExitFailure(1, ["Error: no recorded pipeline catalog; launch the title once"]).Contains("先正常进一次游戏"),
+    "no recorded pipeline catalog");
+Check("其他 exit 1 返回空提示",
+    LauncherPrecompileParsing.DescribeExitFailure(1, ["other error"]).Length == 0,
+    "empty");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

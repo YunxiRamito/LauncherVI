@@ -64,7 +64,8 @@ internal static class LauncherPipelineWarmup
         string name = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
         return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase);
+            || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>索引指纹：大小 + 最后写入时间（UTC ticks）。</summary>

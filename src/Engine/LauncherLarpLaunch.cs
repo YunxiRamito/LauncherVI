@@ -144,6 +144,7 @@ internal static class LauncherLarpLaunch
             Workdir = plan.Workdir,
             CacheDir = plan.CacheDir,
             Notes = plan.Notes,
+            RequireBeforeLaunch = plan.RequireBeforeLaunch,
         };
     }
 

@@ -1853,6 +1853,54 @@ try
     LauncherPipelineWarmup.ClearIncomplete(darnerReusable);
     Check(!LauncherPipelineWarmup.HasPipelineIncompleteMarker(darnerReusable),
         "ClearIncomplete removes pipeline incomplete marker after clean finish");
+
+    // DelusionFix 纳入 larp 家族识别
+    Check(LauncherPipelineWarmup.IsLarpRepo("DelusionalWizard/DelusionFix"),
+        "DelusionalWizard/DelusionFix is recognized as part of the larp family");
+
+    // 需求 2 & 3：requireBeforeLaunch 解析与退出码人话翻译
+    string reqJson = """
+        {
+          "repos": [
+            {
+              "repo": "Test/Port",
+              "versions": [
+                {
+                  "name": "20261208_1",
+                  "executable": { "assetId": "t1", "fileName": "port.exe", "entryPoint": "port.exe", "sizeBytes": 1024 },
+                  "builds": [{ "id": "universal", "executable": { "assetId": "t1", "fileName": "port.exe", "entryPoint": "port.exe", "sizeBytes": 1024 } }],
+                  "shaderCache": {
+                    "supported": true,
+                    "precompile": {
+                      "arguments": ["precompile"],
+                      "workingDirectory": "{installDir}",
+                      "requireBeforeLaunch": true
+                    }
+                  }
+                },
+                {
+                  "name": "20261208_2",
+                  "executable": { "assetId": "t2", "fileName": "port.exe", "entryPoint": "port.exe", "sizeBytes": 1024 },
+                  "builds": [{ "id": "universal", "executable": { "assetId": "t2", "fileName": "port.exe", "entryPoint": "port.exe", "sizeBytes": 1024 } }],
+                  "shaderCache": {
+                    "supported": true,
+                    "precompile": {
+                      "arguments": ["precompile"],
+                      "workingDirectory": "{installDir}"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+        """;
+    var reqCatalog = RepositoryCatalog.Parse(reqJson);
+    var reqVersions = reqCatalog.Find("Test/Port")!.Versions;
+    Check(reqVersions[0].ShaderCache.Precompile?.RequireBeforeLaunch == true,
+        "requireBeforeLaunch=true is parsed from shaderCache.precompile");
+    Check(reqVersions[1].ShaderCache.Precompile?.RequireBeforeLaunch == false,
+        "requireBeforeLaunch defaults to false when omitted");
 }
 finally
 {

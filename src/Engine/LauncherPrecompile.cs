@@ -563,13 +563,11 @@ internal static class LauncherPrecompile
     /// 不适用时返回空串，调用方沿用原来的「预编译进程退出（代码 N）」。
     /// 启动那条路（游戏进程退出）的表在 <see cref="LauncherLaunch.DescribeExitCode"/>，措辞各按各的主语。
     /// </summary>
-    internal static string DescribeRuntimeDependencyHint(int exitCode) => unchecked((uint)exitCode) switch
-    {
-        0xC0000135 => "预编译进程缺 DLL 无法启动，通常是缺 VC++ / MinGW 运行库；请补装该版本的可选文件",
-        0xC000007B => "预编译进程启动失败（0xC000007B 无效映像）：位数不匹配或缺 DLL，"
-                      + "通常是缺 VC++ / MinGW 运行库；请确认位数一致并补装该版本的可选文件",
-        _ => string.Empty,
-    };
+    internal static string DescribeRuntimeDependencyHint(int exitCode) =>
+        LauncherPrecompileParsing.DescribeExitFailure(exitCode);
+
+    internal static string DescribeExitFailure(int exitCode, IReadOnlyList<string>? outputLines = null) =>
+        LauncherPrecompileParsing.DescribeExitFailure(exitCode, outputLines);
 
     /// <summary>Run the precompile step for one deployed port.</summary>
     internal static async Task<(bool Ok, string Error, string CacheDir, int ExitCode)> RunAsync(LauncherJob job,
@@ -762,12 +760,11 @@ internal static class LauncherPrecompile
         if (process.ExitCode != 0)
         {
             string detail = errorLines.Count > 0 ? $"：{errorLines[^1]}" : string.Empty;
-            // 0xC0000135 / 0xC000007B 不是端口自己的问题：进程连 main 都没进（缺 DLL / 位数不对）。
-            // 裸的 -1073741515 只会让人以为端口坏了，这里换成一句能照做的话。
-            string hint = DescribeRuntimeDependencyHint(process.ExitCode);
+            // 0xC0000135 / 0xC000007B 缺运行库，或退出码 1 + no recorded pipeline catalog，翻译成人话。
+            string hint = DescribeExitFailure(process.ExitCode, errorLines);
             if (hint.Length > 0)
             {
-                job.Log(hint, "error");
+                job.Log(hint, "warn");
                 return (false, $"{hint}（退出码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
             }
             return (false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);

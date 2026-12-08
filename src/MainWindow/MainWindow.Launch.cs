@@ -1417,8 +1417,16 @@ public sealed partial class MainWindow
             // 用户按 Esc 取消不是失败：不弹错误框，状态交给流程的 finally 收尾。
             if (token.IsCancellationRequested)
                 return false;
-            await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
-            return false;
+            // 预编译是优化而不是启动前置条件：默认记 warn 并继续启动游戏，不把「已预热」写进状态；
+            // 只有契约显式声明 requireBeforeLaunch=true 时才拦住启动。
+            bool requireBeforeLaunch = contract?.RequireBeforeLaunch == true;
+            if (requireBeforeLaunch)
+            {
+                await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
+                return false;
+            }
+            job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
+            return true;
         }
 
         LauncherPipelineWarmup.ClearIncomplete(cacheDir.Length > 0 ? cacheDir : targetCacheDir);

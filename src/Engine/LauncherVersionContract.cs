@@ -628,6 +628,7 @@ internal static class LauncherVersionContract
             Env = env,
             CacheDir = cacheDir,
             Notes = string.Join("\n", notes),
+            RequireBeforeLaunch = precompile.RequireBeforeLaunch,
         };
     }
 

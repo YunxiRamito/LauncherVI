@@ -134,6 +134,8 @@ internal sealed class RepositoryPrecompileSpec
     internal IReadOnlyList<string> Arguments { get; init; } = [];
     internal string WorkingDirectory { get; init; } = string.Empty;
     internal IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+    /// <summary>预编译失败时是否拦住启动；默认 false（仅记 warn 并继续启动游戏）。</summary>
+    internal bool RequireBeforeLaunch { get; init; }
 }
 
 /// <summary>
@@ -637,6 +639,7 @@ internal sealed class RepositoryCatalog
                 Arguments = Strings(preload["arguments"]),
                 WorkingDirectory = Text(preload["workingDirectory"]),
                 Environment = StringMap(preload["environment"]),
+                RequireBeforeLaunch = preload["requireBeforeLaunch"] is JsonValue req && req.TryGetValue(out bool required) && required,
             }
             : null;
 
