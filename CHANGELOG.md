@@ -2,6 +2,16 @@
 
 ## 未发布
 
+- 版本：`0.2.2-rc.4`，文件版本：`0.2.2.4`。
+- `larp` 管线预热、实时进度与缓存复用：
+  - 新增 `larp` 跨版本共享管线缓存目录（未开启「版本隔离」时默认复用同仓库缓存），升级版本自动识别本地已有 `shaders/` 或 `blobs*` / `warm-manifest-v1.bin`，不再无谓退回「编译着色器」。
+  - 新增社区预置管线清单（`drawn-pipelines.txt`）按行去重无损合并与内容哈希结算，保留本地已有记录并自动同步新增条目。
+  - 新增 `larp` 实机运行日志管线进度解析（`listed=N queued=M` 与每 5 秒输出的 `(N being made)`），在启动器加载界面实时显示编译进度。
+  - 新增预编译/管线预热半成品中断防护（`.launcher-shaders-incomplete` / `.launcher-pipelines-incomplete`）：中途按 Esc 取消或异常退出后不再把半成品缓存或半截 `warm-done.txt` 误判为「已就绪/已预热」，下次启动自动接着补完。
+- 诊断与显存预检修复：
+  - 合并 PR #64（`@asppithug`）：`LauncherTitleDumps.Find` 同时扫描旧布局 `data/<titleId>/temp` 与 `larp` 的直接数据目录 `<LARP_DATA_DIR>/<titleId>/temp`，避免漏收 `.dmp` 与 `.crash.log` 崩溃上下文，并处理同名冲突。
+  - 合并 PR #62（`@asppithug`）：NVIDIA 着色器堆预检容忍 Windows 略低于标称值的显存上报（如 8 GB 卡报 8151 MiB）。
+- 验证：`PrecompileProgressChecks` 全部通过，`RepositoryBuildChecks` 264/264 通过，`LauncherVI.csproj` 编译 0 警告 0 错误。
 - 版本：`0.2.2-rc.3`，文件版本：`0.2.2.3`。
 - 原生弹幕插件全面对齐网站原版并完成四路代码审计加固：
   - 接入启动器账号弹幕通道（`/api/launcher/danmaku/*` 与 `/api/launcher/preferences`），登录后以真实账号头像、角色徽章、自选气泡颜色及 `1群`–`8群` 群标签发言；服务端未部署时按 5 分钟 TTL 自动回落公开通道。
