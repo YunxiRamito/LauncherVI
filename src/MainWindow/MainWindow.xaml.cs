@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -45,12 +44,8 @@ public sealed partial class MainWindow : Window
     private readonly bool _reduceMotion = !new UISettings().AnimationsEnabled;
     private bool _compactLayout;
     private bool _closed;
-    private bool _usesFallbackCaption;
     private bool _themePlaybackHidesCaption;
     private bool _customTitleBarRegistered;
-    private int _captionDragWidth;
-    private int _captionDragHeight;
-    private int _captionTopResizeInset;
 
     public MainWindow()
     {
@@ -198,12 +193,6 @@ public sealed partial class MainWindow : Window
 
         // 标题栏的加载动画自带一份语言标记，不走 LauncherText.Get。
         ThemePlayback.CaptionLanguage = _text.Language;
-        // 兜底标题栏按钮的名字只在 ConfigureNativeTitleBar 里设过一次；那边挂着事件订阅，
-        // 不能为了刷文案再调一遍，这里只补名字与提示。
-        AutomationProperties.SetName(FallbackMinimizeButton, _text.Get("captionMinimize"));
-        AutomationProperties.SetName(FallbackCloseButton, _text.Get("close"));
-        ToolTipService.SetToolTip(FallbackMinimizeButton, _text.Get("captionMinimize"));
-        ToolTipService.SetToolTip(FallbackCloseButton, _text.Get("close"));
         InitializeLabels();
         ApplyConfiguration(_configuration);
         // 设置面板（含本次点开的那一页）、左侧快捷栏与各子页的文案都在这里面重设。
@@ -222,11 +211,6 @@ public sealed partial class MainWindow : Window
         ThemePlayback.PlaybackPresentationChanged += SetThemePlaybackPresentation;
         TitleBar.Loaded += (_, _) => UpdateCaptionInset();
         TitleBar.SizeChanged += (_, _) => UpdateCaptionInset();
-        TitleBarRight.SizeChanged += (_, _) => UpdateCaptionInset();
-        AutomationProperties.SetName(FallbackMinimizeButton, _text.Get("captionMinimize"));
-        AutomationProperties.SetName(FallbackCloseButton, _text.Get("close"));
-        ToolTipService.SetToolTip(FallbackMinimizeButton, _text.Get("captionMinimize"));
-        ToolTipService.SetToolTip(FallbackCloseButton, _text.Get("close"));
     }
 
     private void SetThemePlaybackPresentation(bool hideCaption)
@@ -252,6 +236,18 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    /// <summary>
+    /// 标题栏形态只跟「这套 Windows 支不支持自绘标题栏」有关，<b>和显示器比例无关</b>。
+    /// <para>
+    /// 这里曾经按显示器比例分叉：比例不兼容（例如标称 21:9、实际是 43:18 的 3440×1440）
+    /// 就 SetBorderAndTitleBar(true, false) 拿掉系统标题栏、自己画最小化/关闭，拖动则交给
+    /// 顶层 HWND 拦 WM_NCHITTEST 返回 HTCAPTION。那条路在 WinUI 3 里永远走不通：XAML 内容
+    /// 住在 Microsoft.UI.Content.DesktopChildSiteBridge 子窗口里，真实鼠标命中落在子窗口上，
+    /// 顶层窗口的 WM_NCHITTEST 根本不会被问到 —— 于是窗口既拖不动也最大不了。
+    /// 现在显示器比例只决定「能不能最大化」（IsMaximizable，见 RefreshMaximizeEligibility），
+    /// 标题栏一律交给框架，任何比例、任何显示器都能拖。
+    /// </para>
+    /// </summary>
     partial void OnMaximizeAllowedChanged(bool allowed)
     {
         if (AppWindow.Presenter is not OverlappedPresenter presenter)
@@ -259,8 +255,6 @@ public sealed partial class MainWindow : Window
 
         if (_themePlaybackHidesCaption)
         {
-            _usesFallbackCaption = false;
-            FallbackCaptionButtons.Visibility = Visibility.Collapsed;
             TitleBarContainer.Visibility = Visibility.Collapsed;
             if (_customTitleBarRegistered)
             {
@@ -274,39 +268,28 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // IsMaximizable disables the system control but can leave its slot drawn.
-        // Remove the system caption entirely on incompatible monitors.
-        _usesFallbackCaption = !allowed;
-        if (!allowed)
+        if (!AppWindowTitleBar.IsCustomizationSupported())
         {
-            if (presenter.HasTitleBar || !presenter.HasBorder)
-                presenter.SetBorderAndTitleBar(true, false);
-            TitleBarContainer.Visibility = Visibility.Visible;
-            FallbackCaptionButtons.Visibility = Visibility.Visible;
+            TitleBarContainer.Visibility = Visibility.Collapsed;
+            return;
         }
-        else
+
+        // 自绘标题栏生效期间 Presenter 报 HasTitleBar=false，所以只在还没接管时补一次边框与
+        // 标题栏；否则每次状态刷新都会把刚接管的标题栏又还回系统。
+        if (!_customTitleBarRegistered && (!presenter.HasTitleBar || !presenter.HasBorder))
+            presenter.SetBorderAndTitleBar(true, true);
+
+        TitleBarContainer.Visibility = Visibility.Visible;
+        if (!ExtendsContentIntoTitleBar)
+            ExtendsContentIntoTitleBar = true;
+        if (!_customTitleBarRegistered)
         {
-            FallbackCaptionButtons.Visibility = Visibility.Collapsed;
-            if (!presenter.HasTitleBar || !presenter.HasBorder)
-                presenter.SetBorderAndTitleBar(true, true);
-            if (AppWindowTitleBar.IsCustomizationSupported())
-            {
-                TitleBarContainer.Visibility = Visibility.Visible;
-                if (!ExtendsContentIntoTitleBar)
-                    ExtendsContentIntoTitleBar = true;
-                if (!_customTitleBarRegistered)
-                {
-                    SetTitleBar(TitleBar);
-                    _customTitleBarRegistered = true;
-                }
-                AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-                SetCaptionColors();
-            }
-            else
-            {
-                TitleBarContainer.Visibility = Visibility.Collapsed;
-            }
+            SetTitleBar(TitleBar);
+            _customTitleBarRegistered = true;
         }
+
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        SetCaptionColors();
         UpdateCaptionInset();
     }
 
@@ -317,43 +300,7 @@ public sealed partial class MainWindow : Window
 
         double scale = root.RasterizationScale;
         CaptionInset.Width = new GridLength(ExtendsContentIntoTitleBar ? AppWindow.TitleBar.RightInset / scale : 0);
-        // 标题栏右侧现在除了窗口控制按钮还有日志入口，两者都要从可拖拽区域里扣掉，
-        // 否则拖动窗口会误触按钮。
-        _captionDragWidth = (int)((TitleBar.ActualWidth - TitleBarRight.ActualWidth) * scale);
-        _captionDragHeight = (int)(TitleBar.ActualHeight * scale);
-        _captionTopResizeInset = (int)Math.Ceiling(5 * scale);
     }
-
-    private void FallbackMinimize_Click(object sender, RoutedEventArgs args)
-    {
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-            presenter.Minimize();
-    }
-
-    private void FallbackClose_Click(object sender, RoutedEventArgs args) => Close();
-
-    private nint HitTestFallbackCaption(uint message, nint coordinates, nint hit)
-    {
-        const uint nonClientHitTest = 0x0084;
-        const int client = 1, topResize = 12, caption = 2;
-        if (!_usesFallbackCaption || message != nonClientHitTest || hit != client || _captionDragWidth <= 0)
-            return hit;
-
-        var point = new CaptionPoint { X = unchecked((short)(long)coordinates), Y = unchecked((short)((long)coordinates >> 16)) };
-        if (!ScreenToClient(_appearanceHwnd, ref point) || point.X < 0 || point.X >= _captionDragWidth || point.Y < 0)
-            return hit;
-
-        if (point.Y < _captionTopResizeInset)
-            return topResize;
-        return point.Y < _captionDragHeight ? caption : hit;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CaptionPoint { public int X, Y; }
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool ScreenToClient(nint hwnd, ref CaptionPoint point);
 
     private void ResizeScaledContent(double width, double height)
     {

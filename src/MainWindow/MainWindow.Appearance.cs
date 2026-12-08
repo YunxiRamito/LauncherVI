@@ -112,7 +112,7 @@ public sealed partial class MainWindow
         if (message is SystemColorChangedMessage or SettingChangedMessage or ThemeChangedMessage or DpiChangedMessage)
             QueueSystemAppearance();
         nint result = DefSubclassProc(hwnd, message, wParam, lParam);
-        return TryConstrainSizing(message, wParam, lParam) ? 1 : HitTestFallbackCaption(message, lParam, result);
+        return TryConstrainSizing(message, wParam, lParam) ? 1 : result;
     }
 
     private void QueueSystemAppearance()

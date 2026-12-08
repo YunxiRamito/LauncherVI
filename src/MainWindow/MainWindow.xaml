@@ -27,16 +27,6 @@
             <SolidColorBrush x:Key="FocusHaloBrush" Color="#F8F5F8" />
             <SolidColorBrush x:Key="BadgeBrush" Color="#FCE4EE" />
             <SolidColorBrush x:Key="BadgeLabelBrush" Color="#B1255C" />
-            <Style x:Key="FallbackCaptionButtonStyle" TargetType="Button">
-                <Setter Property="Width" Value="48" />
-                <Setter Property="Height" Value="47" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="CornerRadius" Value="0" />
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
-                <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource FocusBrush}" />
-            </Style>
             <!-- Opaque hover/pressed template for solid surface shell pills so WinUI's default
                  semi-transparent PointerOver brush never leaks window Acrylic through the button. -->
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
@@ -216,16 +206,6 @@
                             ToolTipService.ToolTip="运行日志">
                         <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                     </Button>
-                    <StackPanel x:Name="FallbackCaptionButtons" Orientation="Horizontal" Visibility="Collapsed">
-                    <Button x:Name="FallbackMinimizeButton" Style="{StaticResource FallbackCaptionButtonStyle}"
-                            AutomationProperties.AutomationId="FallbackMinimizeButton" Click="FallbackMinimize_Click">
-                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Glyph="&#xE921;" />
-                    </Button>
-                    <Button x:Name="FallbackCloseButton" Style="{StaticResource FallbackCaptionButtonStyle}"
-                            AutomationProperties.AutomationId="FallbackCloseButton" Click="FallbackClose_Click">
-                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Glyph="&#xE8BB;" />
-                    </Button>
-                    </StackPanel>
                 </StackPanel>
             </Grid>
         </Border>
