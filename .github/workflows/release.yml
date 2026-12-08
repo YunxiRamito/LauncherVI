@@ -1,0 +1,122 @@
+﻿name: Release packaging
+
+# Builds the portable asset with the same flags as tools/Test-InstalledRuntime.ps1
+# and refuses to publish it unless the payload is actually self-contained.
+#
+# Context: the v0.2.2-alpha.2 zip asset was 3.81 MB and contained no .NET or
+# Windows App SDK runtime files, so it could not start on any machine.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to package (e.g. v0.2.2-alpha.2)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Publish self-contained portable build
+        shell: pwsh
+        run: |
+          $trust = (Resolve-Path 'Updates\trust.alpha.json').Path
+          dotnet publish LauncherVI.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Platform=x64 `
+            -p:WindowsAppSDKSelfContained=true `
+            -p:LauncherSelfContained=true `
+            -p:LauncherSkipNativeBootstrap=true `
+            -p:PublishSingleFile=false `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            "-p:UpdateTrustConfigurationFile=$trust" `
+            -o dist/portable -v minimal
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed: $LASTEXITCODE" }
+
+      - name: Verify the payload is self-contained
+        shell: pwsh
+        run: |
+          $dir = 'dist/portable'
+          if (-not (Test-Path (Join-Path $dir 'LauncherVI.exe'))) {
+            throw 'LauncherVI.exe is missing from the publish output'
+          }
+
+          $required = @(
+            'hostpolicy.dll',
+            'coreclr.dll',
+            'Microsoft.WindowsAppRuntime.dll',
+            'Microsoft.UI.Xaml.dll',
+            'Microsoft.WindowsAppRuntime.pri',
+            'WinRT.Runtime.dll'
+          )
+          $missing = @()
+          foreach ($f in $required) {
+            if (-not (Test-Path (Join-Path $dir $f))) { $missing += $f }
+          }
+          if ($missing.Count -gt 0) {
+            throw "Payload is not self-contained. Missing: $($missing -join ', ')"
+          }
+
+          $sizeMB = [math]::Round(
+            ((Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1
+          )
+          Write-Host "Payload size: $sizeMB MB"
+
+          # A real self-contained build is well over 100 MB. Anything smaller
+          # means the runtime was not bundled.
+          if ($sizeMB -lt 80) {
+            throw "Payload is only $sizeMB MB. A self-contained build must be larger than 80 MB."
+          }
+
+          $config = Get-Content (Join-Path $dir 'LauncherVI.runtimeconfig.json') -Raw | ConvertFrom-Json
+          if (-not $config.runtimeOptions.includedFrameworks) {
+            throw 'runtimeconfig.json does not declare includedFrameworks'
+          }
+
+          Write-Host 'PASS: payload is self-contained and complete'
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $tag = '${{ github.event.inputs.tag }}'
+          if (-not $tag) { $tag = '${{ github.ref_name }}' }
+          $name = "LauncherVI-$tag-portable.zip"
+          Compress-Archive -Path 'dist/portable/*' -DestinationPath $name -CompressionLevel Optimal
+          $sizeMB = [math]::Round((Get-Item $name).Length / 1MB, 1)
+          Write-Host "Archive: $name ($sizeMB MB)"
+          if ($sizeMB -lt 60) {
+            throw "Archive is only $sizeMB MB - refusing to publish an incomplete payload"
+          }
+          "ASSET_NAME=$name" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: ${{ env.ASSET_NAME }}
+          fail_on_unmatched_files: true
