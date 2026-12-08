@@ -73,9 +73,45 @@ internal static class RepositoryExtras
     /// </summary>
     internal static bool IsSettledState(string? state, string target, string marker)
     {
-        if (!string.Equals(state, DoneState, StringComparison.OrdinalIgnoreCase) || target.Length == 0)
+        if (string.IsNullOrWhiteSpace(state) || target.Length == 0)
+            return false;
+        bool isDone = string.Equals(state, DoneState, StringComparison.OrdinalIgnoreCase)
+            || state.StartsWith(DoneState + ":", StringComparison.OrdinalIgnoreCase);
+        if (!isDone)
             return false;
         return MarkerPresent(target, marker);
+    }
+
+    /// <summary>是否为可按行去重合并的管线种子清单文件。</summary>
+    internal static bool IsPipelineSeedFile(string fileName) =>
+        string.Equals(fileName, LauncherPipelineWarmup.LarpDrawnPipelinesFile, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(fileName, "quad-pipelines.txt", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>这条 extras 是社区预置管线种子吗（落盘时需要按行合并，不能覆盖玩家已有记录）。</summary>
+    internal static bool IsPipelineSeedExtra(RepositoryExtra extra)
+    {
+        if (IsPipelineSeedFile(Path.GetFileName(extra.Marker)))
+            return true;
+        return extra.Source?.Files.Any(file => IsPipelineSeedFile(file.FileName)) == true;
+    }
+
+    /// <summary>管线种子 extras 的结算状态：带上源 sha256，种子更新时能触发一次增量合并。</summary>
+    internal static string SeedDoneState(RepositoryExtra extra)
+    {
+        string sha = extra.Source?.Files.FirstOrDefault(file => IsPipelineSeedFile(file.FileName))?.Sha256
+            ?? extra.Source?.Sha256
+            ?? string.Empty;
+        string key = CacheKeyOf(sha);
+        return key.Length > 0 ? $"{DoneState}:{key}" : DoneState;
+    }
+
+    /// <summary>管线种子 extras 是否已经把当前版本的种子合并过。</summary>
+    internal static bool IsSeedSettled(string? state, string target, RepositoryExtra extra)
+    {
+        if (!MarkerPresent(target, extra.Marker))
+            return false;
+        string expected = SeedDoneState(extra);
+        return string.Equals(state, expected, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>失败状态的写法：<c>failed@&lt;unix 秒&gt;</c>，退避判断只靠它，不写进别的字段。</summary>
@@ -274,10 +310,30 @@ internal static class RepositoryExtras
             if (destination.Length == 0)
                 return new(false, $"文件名不安全：{name}");
 
-            var outcome = await DownloadWithFallbackAsync(extra, file.Url, destination, file.Sha256, file.SizeBytes,
-                log, report, token).ConfigureAwait(false);
-            if (!outcome.Ok)
-                return outcome;
+            if (IsPipelineSeedFile(name) && File.Exists(destination))
+            {
+                string seedTemp = destination + $".seed-{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    var seedOutcome = await DownloadWithFallbackAsync(extra, file.Url, seedTemp, file.Sha256,
+                        file.SizeBytes, log, report, token).ConfigureAwait(false);
+                    if (!seedOutcome.Ok)
+                        return seedOutcome;
+                    var (existingCount, addedCount) = LauncherLarpLaunch.MergePipelineListFile(destination, seedTemp);
+                    log($"可选文件 {extra.Id}：{name} 已保留本地 {existingCount} 条记录，合并新增 {addedCount} 条预置管线", "info");
+                }
+                finally
+                {
+                    try { if (File.Exists(seedTemp)) File.Delete(seedTemp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+            else
+            {
+                var outcome = await DownloadWithFallbackAsync(extra, file.Url, destination, file.Sha256, file.SizeBytes,
+                    log, report, token).ConfigureAwait(false);
+                if (!outcome.Ok)
+                    return outcome;
+            }
             written.Add(destination);
             if (file.Sha256.Length == 0)
                 verified = false;

@@ -97,6 +97,112 @@ internal static class LauncherLarpLaunch
         return CopyPlan(plan, args, env, notes);
     }
 
+    /// <summary>
+    /// 补齐 larp 预编译计划（<c>LARP_PRELOAD=1</c>）：复用与启动一致的显卡安全档位、
+    /// 数据/缓存目录与并行线程数，确保预编译与正式启动读写同一份缓存。
+    /// </summary>
+    internal static PrecompilePlan PreparePrecompile(PrecompilePlan plan, GpuAdapter? gpu, string gameExe,
+        string dataDir, int jobs)
+    {
+        if (!IsPackage(plan.Exe))
+            return plan;
+
+        var args = new List<string>(plan.Args);
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in plan.Env)
+            env[name] = value;
+
+        if (args.Count == 0 && File.Exists(gameExe))
+            args.AddRange(["run", gameExe, "--execute"]);
+
+        if (File.Exists(gameExe))
+            AddDefault(env, "LARP_GAME_DIR", Path.GetDirectoryName(gameExe)!);
+        AddDefault(env, "LARP_DATA_DIR", dataDir);
+        AddDefault(env, "LARP_HOME", dataDir);
+        if (plan.CacheDir.Length > 0)
+        {
+            env["LARP_CACHE_DIR"] = plan.CacheDir;
+            env["LARP_PIPELINE_CACHE_DIR"] = plan.CacheDir;
+        }
+        env["LARP_PRELOAD"] = "1";
+        if (jobs > 0 && !env.ContainsKey("LARP_PRELOAD_THREADS"))
+            env["LARP_PRELOAD_THREADS"] = jobs.ToString(CultureInfo.InvariantCulture);
+
+        if (gpu is { DedicatedMemoryMiB: >= 4 * 1024 and <= 8 * 1024 } && args.Contains("run", StringComparer.Ordinal))
+        {
+            if (!HasOption(args, "--console"))
+                args.AddRange(["--console", "series-s"]);
+            if (!HasOption(args, "--stream-budget"))
+                args.AddRange(["--stream-budget", gpu.DedicatedMemoryMiB <= 6 * 1024 ? "2000" : "2500"]);
+        }
+
+        return new PrecompilePlan
+        {
+            Exe = plan.Exe,
+            Args = args,
+            Env = env,
+            Workdir = plan.Workdir,
+            CacheDir = plan.CacheDir,
+            Notes = plan.Notes,
+        };
+    }
+
+    /// <summary>
+    /// 按行去重合并管线清单（<c>drawn-pipelines.txt</c> / <c>quad-pipelines.txt</c>）：
+    /// 保留玩家本地已有条目与顺序，只追加种子里尚未出现的新条目，原子替换落盘。
+    /// </summary>
+    internal static (int ExistingCount, int AddedCount) MergePipelineListFile(string existingPath, string seedPath)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var merged = new List<string>();
+        int existingCount = 0;
+
+        if (File.Exists(existingPath))
+        {
+            foreach (string raw in File.ReadLines(existingPath))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || !seen.Add(line))
+                    continue;
+                merged.Add(line);
+                existingCount++;
+            }
+        }
+
+        int addedCount = 0;
+        if (File.Exists(seedPath))
+        {
+            foreach (string raw in File.ReadLines(seedPath))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || !seen.Add(line))
+                    continue;
+                merged.Add(line);
+                addedCount++;
+            }
+        }
+
+        if (addedCount > 0 || !File.Exists(existingPath))
+        {
+            string? dir = Path.GetDirectoryName(existingPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            string temp = existingPath + $".merge-{Guid.NewGuid():N}.tmp";
+            try
+            {
+                string content = merged.Count > 0 ? string.Join('\n', merged) + "\n" : string.Empty;
+                File.WriteAllText(temp, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(temp, existingPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        return (existingCount, addedCount);
+    }
+
     internal static Failure Classify(string line)
     {
         if (line.TrimStart().StartsWith("[advisor]", StringComparison.OrdinalIgnoreCase))

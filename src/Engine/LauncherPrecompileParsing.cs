@@ -71,6 +71,55 @@ internal static class LauncherPrecompileParsing
             return (done * 100.0 / exactTotal, $"{done}/{exactTotal}");
         }
 
+        if (IsLarpPreloadComplete(text))
+            return (100, "管线预热完成");
+
+        if (text.Contains("pipeline warm manifest: loaded", StringComparison.OrdinalIgnoreCase))
+            return (10, "已加载管线预热清单");
+
+        if (text.Contains("creations in earlier runs are queued", StringComparison.OrdinalIgnoreCase))
+            return (15, "已排入待预热管线");
+
+        if (text.Contains("host pipeline workers: started", StringComparison.OrdinalIgnoreCase))
+            return (20, "正在预热管线");
+
+        if (text.Contains("pipeline warm manifest: saved", StringComparison.OrdinalIgnoreCase))
+            return (98, "正在保存管线预热清单");
+
+        return null;
+    }
+
+    /// <summary>larp 原生 <c>LARP_PRELOAD=1</c> 完成后的标准退出回执。</summary>
+    internal static bool IsLarpPreloadComplete(string text) =>
+        text.Contains("pipelines: preload done, leaving", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("host pipelines: all made", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// larp 运行期每 5 秒打印一次待编译管线余量：<c>dropped per frame: 0 without a host pipeline (58816 being made)</c>。
+    /// 返回剩余条数，调用方结合本轮峰值即可换算出「已完成 / 总计」与百分比。
+    /// </summary>
+    internal static int? ParseLarpBeingMade(string text)
+    {
+        var match = Regex.Match(text, @"\(\s*([\d,]+)\s+being\s+made\s*\)", RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+        return int.TryParse(match.Groups[1].Value.Replace(",", string.Empty), NumberStyles.None,
+            CultureInfo.InvariantCulture, out int remaining)
+            ? remaining
+            : null;
+    }
+
+    /// <summary>
+    /// larp 启动入队回执：<c>creations in earlier runs are queued listed=5517 queued=1200 ...</c>。
+    /// </summary>
+    internal static (int Listed, int Queued)? ParseLarpQueued(string text)
+    {
+        var match = Regex.Match(text, @"\blisted=(\d+)\s+queued=(\d+)\b", RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return null;
+        if (int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int listed)
+            && int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int queued))
+            return (listed, queued);
         return null;
     }
 

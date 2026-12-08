@@ -1756,6 +1756,103 @@ try
         "unsupported driver capabilities do not cause repeated launches");
     Check(LauncherLarpLaunch.Classify("E_OUTOFMEMORY (0x8007000E)") == LauncherLarpLaunch.Failure.OutOfMemory,
         "explicit out-of-memory evidence is detected");
+
+    // ---- larp 预编译计划、管线索引/产物判据与 drawn-pipelines.txt 非破坏性合并 ----
+    Check(LauncherPipelineWarmup.IsLarpRepo("gamingwithhomie/larp")
+        && LauncherPipelineWarmup.IsLarpRepo("larpcity/larp")
+        && LauncherPipelineWarmup.IsLarpRepo("iceboerg00/larp-amd")
+        && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"),
+        "larp family repo detection matches larp and larp-amd only");
+
+    string larpWarmCache = Path.Combine(recoveryRoot, "larp-cache");
+    Directory.CreateDirectory(larpWarmCache);
+    var larpPrecompile = LauncherLarpLaunch.PreparePrecompile(new PrecompilePlan
+    {
+        Exe = larp.Exe,
+        Workdir = larp.Workdir,
+        CacheDir = larpWarmCache,
+        Args = ["--lang", "zh-CN", "run", titleExe, "--execute"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal),
+    }, recoveryNvidia, titleExe, recoveryRoot, jobs: 6);
+    Check(larpPrecompile.Env.GetValueOrDefault("LARP_PRELOAD") == "1"
+        && larpPrecompile.Env.GetValueOrDefault("LARP_PIPELINE_CACHE_DIR") == larpWarmCache
+        && larpPrecompile.Env.GetValueOrDefault("LARP_CACHE_DIR") == larpWarmCache
+        && larpPrecompile.Env.GetValueOrDefault("LARP_PRELOAD_THREADS") == "6"
+        && larpPrecompile.Args.Contains("series-s"),
+        "larp precompile plan sets LARP_PRELOAD=1, unifies cache env, forwards jobs, and keeps 8GB series-s guard");
+
+    Check(!LauncherPipelineWarmup.IndexStamp.Read(larpWarmCache, isLarp: true).Exists,
+        "empty larp cache dir reports missing pipeline index");
+    string drawnPath = Path.Combine(larpWarmCache, LauncherPipelineWarmup.LarpDrawnPipelinesFile);
+    string seedPath = Path.Combine(recoveryRoot, "seed-drawn.txt");
+    File.WriteAllText(drawnPath, "pipe-a\npipe-b\n");
+    File.WriteAllText(seedPath, "pipe-b\npipe-c\npipe-d\n");
+    var (existingLines, addedLines) = LauncherLarpLaunch.MergePipelineListFile(drawnPath, seedPath);
+    Check(existingLines == 2 && addedLines == 2
+        && File.ReadAllLines(drawnPath).SequenceEqual(["pipe-a", "pipe-b", "pipe-c", "pipe-d"]),
+        "merging community drawn-pipelines.txt seed keeps local entries and appends deduplicated new lines");
+
+    var larpIndexBefore = LauncherPipelineWarmup.IndexStamp.Read(larpWarmCache, isLarp: true);
+    Check(larpIndexBefore.Exists && larpIndexBefore.Size > 0,
+        "larp pipeline index reads drawn-pipelines.txt");
+    Check(!LauncherPipelineWarmup.OutputLarp(larpWarmCache, null).Produced,
+        "having only drawn-pipelines.txt does not count as larp warmup output");
+
+    DateTime warmStart = DateTime.UtcNow.AddSeconds(-2);
+    string blobsDir = Path.Combine(larpWarmCache, LauncherPipelineWarmup.LarpBlobsDir);
+    Directory.CreateDirectory(blobsDir);
+    File.WriteAllBytes(Path.Combine(blobsDir, "0001.blob"), [1, 2, 3, 4]);
+    var blobOut = LauncherPipelineWarmup.OutputLarp(larpWarmCache, warmStart);
+    Check(blobOut.Produced && blobOut.Evidence == LauncherPipelineWarmup.LarpBlobsDir,
+        "fresh blobs/ output counts as larp warmup evidence (covers v1.2.3+)");
+
+    File.WriteAllBytes(Path.Combine(larpWarmCache, LauncherPipelineWarmup.LarpWarmManifestFile), [9, 8, 7]);
+    var manifestOut = LauncherPipelineWarmup.OutputLarp(larpWarmCache, warmStart);
+    Check(manifestOut.Produced && manifestOut.Evidence == LauncherPipelineWarmup.LarpWarmManifestFile,
+        "fresh warm-manifest-v1.bin counts as larp warmup evidence (v1.2.4+)");
+
+    // 真实机布局：blobs-windows-v1-<hash>-plain\warm-manifest-v1.bin
+    string scopedCache = Path.Combine(recoveryRoot, "larp-scoped-cache");
+    string scopedBlobs = Path.Combine(scopedCache, "blobs-windows-v1-deadbeef-plain");
+    Directory.CreateDirectory(scopedBlobs);
+    File.WriteAllBytes(Path.Combine(scopedBlobs, LauncherPipelineWarmup.LarpWarmManifestFile), [1, 2, 3, 4]);
+    var scopedOut = LauncherPipelineWarmup.OutputLarp(scopedCache, warmStart);
+    Check(scopedOut.Produced && scopedOut.Evidence == LauncherPipelineWarmup.LarpWarmManifestFile,
+        "warm-manifest-v1.bin inside blobs-windows-v1-* matches real larp cache layout");
+
+    // 升级复用判定：仅有 drawn-pipelines.txt 不算已编译，有 blobs-* 或 shaders/ 才算可复用
+    string seedOnlyCache = Path.Combine(recoveryRoot, "larp-seed-only");
+    Directory.CreateDirectory(seedOnlyCache);
+    File.WriteAllText(Path.Combine(seedOnlyCache, LauncherPipelineWarmup.LarpDrawnPipelinesFile), "pipe-a\n");
+    Check(!LauncherPipelineWarmup.HasReusableCache(seedOnlyCache, isLarp: true),
+        "drawn-pipelines.txt alone is not treated as reusable compiled shader cache");
+    Check(LauncherPipelineWarmup.HasReusableCache(scopedCache, isLarp: true),
+        "existing blobs-windows-v1-* cache is recognized as reusable across larp version upgrades");
+    string darnerReusable = Path.Combine(recoveryRoot, "darner-reusable");
+    Directory.CreateDirectory(Path.Combine(darnerReusable, "shaders"));
+    File.WriteAllBytes(Path.Combine(darnerReusable, "shaders", "s1.dxil"), [1, 2]);
+    Check(LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
+        "non-empty shaders/ folder is recognized as reusable local shader cache");
+
+    // 中途取消/失败防护：存在未完成标记时，半成品缓存不可当成已就绪
+    LauncherPipelineWarmup.MarkIncomplete(darnerReusable, shaders: true, pipelines: true);
+    Check(!LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
+        "interrupted shader compile marker blocks treating partial shaders/ as reusable");
+    Check(LauncherPipelineWarmup.HasPipelineIncompleteMarker(darnerReusable),
+        "interrupted pipeline marker is persisted when precompile exits halfway");
+    LauncherPipelineWarmup.ClearIncomplete(darnerReusable);
+    Check(LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
+        "clearing incomplete markers restores reusable cache detection");
+
+    // 仅管线预热中断（着色器此前已完成）：着色器仍可复用，但管线标记保留以续跑剩余管线
+    LauncherPipelineWarmup.MarkIncomplete(darnerReusable, shaders: false, pipelines: true);
+    Check(LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
+        "pipeline-only interruption does not invalidate already-completed shaders");
+    Check(LauncherPipelineWarmup.HasPipelineIncompleteMarker(darnerReusable),
+        "pipeline-only interruption keeps pipeline incomplete marker for resume");
+    LauncherPipelineWarmup.ClearIncomplete(darnerReusable);
+    Check(!LauncherPipelineWarmup.HasPipelineIncompleteMarker(darnerReusable),
+        "ClearIncomplete removes pipeline incomplete marker after clean finish");
 }
 finally
 {

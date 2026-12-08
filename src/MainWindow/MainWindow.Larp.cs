@@ -26,15 +26,19 @@ public sealed partial class MainWindow
         job?.Log($"启动前预检：已定位到含游戏程序和完整归档的子目录 {nested}");
     }
 
-    private static async Task PrepareLarpShaderHeapAsync(LaunchPlan plan, GpuAdapter? gpu, CancellationToken token)
+    private static Task PrepareLarpShaderHeapAsync(LaunchPlan plan, GpuAdapter? gpu, CancellationToken token) =>
+        PrepareLarpShaderHeapAsync(plan.Exe, plan.Args, plan.Workdir, gpu, token);
+
+    private static async Task PrepareLarpShaderHeapAsync(string exe, IReadOnlyList<string> args, string workdir,
+        GpuAdapter? gpu, CancellationToken token)
     {
         int target = LauncherLarpLaunch.ShaderHeapMiB(gpu);
-        if (target == 0 || !plan.Args.Contains("run", StringComparer.Ordinal))
+        if (target == 0 || !args.Contains("run", StringComparer.Ordinal))
             return;
 
         var timeout = TimeSpan.FromSeconds(8);
-        var probe = await LauncherProcess.RunAsync(plan.Exe, ["nv-profile", "--lang", "en"], timeout,
-            plan.Workdir, token).ConfigureAwait(false);
+        var probe = await LauncherProcess.RunAsync(exe, ["nv-profile", "--lang", "en"], timeout,
+            workdir, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (!probe.Ok || !probe.Output.Contains("shader heap not set", StringComparison.OrdinalIgnoreCase))
             return;
@@ -47,8 +51,8 @@ public sealed partial class MainWindow
         }
 
         // The port is already being launched under this token. Never elevate a port or replace an existing profile.
-        var result = await LauncherProcess.RunAsync(plan.Exe,
-            ["nv-profile", "--mb", target.ToString(CultureInfo.InvariantCulture)], timeout, plan.Workdir, token)
+        var result = await LauncherProcess.RunAsync(exe,
+            ["nv-profile", "--mb", target.ToString(CultureInfo.InvariantCulture)], timeout, workdir, token)
             .ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         LauncherLog.Write("launch", result.Ok

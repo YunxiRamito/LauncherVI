@@ -60,5 +60,27 @@ Check("短形状不谎报剩余时间", shortForm?.MinutesLeft is null, $"minute
 var doneShort = LauncherPrecompileParsing.ParsePipelines("56940 of 56940, 0 s");
 Check("短形状跑完是 100%", doneShort?.Percent == 100, $"percent={doneShort?.Percent}");
 
+// larp 原生 LARP_PRELOAD=1 的完成回执与阶段行
+Check("larp preload 完成回执可识别",
+    LauncherPrecompileParsing.IsLarpPreloadComplete("2026-12-08T10:00:00Z INFO larp_gpu: pipelines: preload done, leaving"),
+    "preload done, leaving");
+Check("larp host pipelines 完成回执可识别",
+    LauncherPrecompileParsing.IsLarpPreloadComplete("host pipelines: all made"),
+    "host pipelines: all made");
+var larpDoneProgress = LauncherPrecompileParsing.ParseProgress("pipelines: preload done, leaving");
+Check("larp 完成回执映射为 100%", larpDoneProgress is { Percent: 100 }, $"percent={larpDoneProgress?.Percent}");
+var larpWorkers = LauncherPrecompileParsing.ParseProgress("host pipeline workers: started");
+Check("larp worker 启动行映射为有效阶段进度", larpWorkers is { Percent: > 0 and < 100 }, $"percent={larpWorkers?.Percent}");
+
+// larp 实机运行日志：每 5 秒上报一次待编译余量与启动入队数
+var larpBeingMade = LauncherPrecompileParsing.ParseLarpBeingMade(
+    "2026-12-08T11:23:56.903391Z  INFO larp_gpu::host: 30.0 fps, 33.3 ms/frame (0.4 ms preparing), 19 draws/frame; dropped per frame: 0 without a host pipeline (58816 being made), 0 indirect executions; the card about 17% busy");
+Check("larp 实机 (58816 being made) 可解析出余量", larpBeingMade == 58816, $"remaining={larpBeingMade}");
+var larpBeingMadeZero = LauncherPrecompileParsing.ParseLarpBeingMade("dropped per frame: 0 without a host pipeline (0 being made)");
+Check("larp (0 being made) 解析为 0", larpBeingMadeZero == 0, $"remaining={larpBeingMadeZero}");
+var larpQueued = LauncherPrecompileParsing.ParseLarpQueued(
+    "2026-12-08T11:23:04.699271Z  INFO larp_gpu::pipeline::make: pipelines: those of the title's creations in earlier runs are queued listed=5517 queued=1200 quad_mask_variants=0");
+Check("larp listed/queued 行可解析", larpQueued is { Listed: 5517, Queued: 1200 }, $"queued={larpQueued}");
+
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
 return failures == 0 ? 0 : 1;

@@ -126,7 +126,15 @@ internal static class LauncherPrecompile
     internal static string ResolveCacheDir(LauncherSettings settings, string repo)
     {
         if (settings.Precompile.CacheMode != "perPort")
+        {
+            if (LauncherPipelineWarmup.IsLarpRepo(repo))
+            {
+                if (!HasUserCacheDir(settings))
+                    return PrivateCacheDir(repo);
+                return Path.Combine(settings.ShaderRoot, LauncherPaths.RepoSegment(repo));
+            }
             return HasUserCacheDir(settings) ? settings.ShaderRoot : SharedCacheDir;
+        }
 
         string version = InstalledVersionOf(settings, repo);
         if (!HasUserCacheDir(settings))
@@ -284,8 +292,13 @@ internal static class LauncherPrecompile
         cacheDir.Length == 0 ? string.Empty : Path.Combine(cacheDir, "pipelines", PipelineIndexFile);
 
     /// <summary>索引文件的字节数；-1 表示不存在（端口读不到它就会报 0 pipelines known）。</summary>
-    internal static long PipelineIndexBytes(string cacheDir)
+    internal static long PipelineIndexBytes(string cacheDir, bool isLarp = false)
     {
+        if (isLarp)
+        {
+            var stamp = LauncherPipelineWarmup.IndexStamp.Read(cacheDir, isLarp: true);
+            return stamp.Exists ? stamp.Size : -1;
+        }
         string path = PipelineIndexPath(cacheDir);
         if (path.Length == 0)
             return -1;
@@ -302,9 +315,15 @@ internal static class LauncherPrecompile
     }
 
     /// <summary>一行话说明"这次缓存里有没有索引"，现场看日志就能判断有没有又分流了。</summary>
-    internal static string DescribePipelineIndex(string cacheDir)
+    internal static string DescribePipelineIndex(string cacheDir, bool isLarp = false)
     {
-        long bytes = PipelineIndexBytes(cacheDir);
+        long bytes = PipelineIndexBytes(cacheDir, isLarp);
+        if (isLarp)
+        {
+            return bytes >= 0
+                ? $"管线清单（{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}）{bytes.ToString("N0", CultureInfo.InvariantCulture)} 字节"
+                : $"尚无 {LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}，首次游玩或预置种子后会生成管线清单";
+        }
         return bytes >= 0
             ? $"管线索引 {PipelineIndexFile} {bytes.ToString("N0", CultureInfo.InvariantCulture)} 字节"
             : $"没有 {PipelineIndexFile}，端口读不到索引会报 0 pipelines known";
@@ -348,10 +367,11 @@ internal static class LauncherPrecompile
     internal static string DescribeCacheChoice(LauncherSettings settings, string cacheDir, string repo)
     {
         var lines = new List<string>();
-        long bytes = PipelineIndexBytes(cacheDir);
+        bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
+        long bytes = PipelineIndexBytes(cacheDir, isLarp);
         lines.Add(bytes >= 0
-            ? $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}，直接续用）"
-            : $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir)}）");
+            ? $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir, isLarp)}，直接续用）"
+            : $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir, isLarp)}）");
 
         string normalized = SafeFullPath(cacheDir);
         if (bytes < 0)
@@ -570,6 +590,9 @@ internal static class LauncherPrecompile
         return await RunPlanAsync(job, plan, cancellation, progress, showConsole).ConfigureAwait(false);
     }
 
+    /// <summary>最近一趟 larp 预编译是否收到了 <c>pipelines: preload done, leaving</c> / <c>host pipelines: all made</c>。</summary>
+    internal static bool LastLarpPreloadCompleted { get; private set; }
+
     /// <summary>
     /// 按已展开好的契约计划运行预编译。version.json 路径先把占位符展开成
     /// <see cref="PrecompilePlan"/> 再走这里，进度解析与日志行为与适配器路径完全一致。
@@ -582,13 +605,15 @@ internal static class LauncherPrecompile
             return (false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, -1);
 
         LauncherPaths.EnsureDir(plan.CacheDir);
+        bool isLarp = LauncherLarpLaunch.IsPackage(plan.Exe) || plan.Env.ContainsKey("LARP_PRELOAD");
         // 开局先把"这次用的是哪个缓存、里面有没有索引"写进日志：下次现场只要看一眼这两行，
         // 就知道是端口真的没东西可热，还是我们把索引和产物又拆到了两个目录。
-        bool hadPipelineIndex = PipelineIndexBytes(plan.CacheDir) >= 0;
+        bool hadPipelineIndex = PipelineIndexBytes(plan.CacheDir, isLarp) >= 0;
         LauncherSettings.SkipNextWarmAttemptCredit = false;
+        LastLarpPreloadCompleted = false;
         job.Log($"预编译：{plan.Exe}");
         job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
-        job.Log($"缓存目录：{plan.CacheDir}（{DescribePipelineIndex(plan.CacheDir)}）");
+        job.Log($"缓存目录：{plan.CacheDir}（{DescribePipelineIndex(plan.CacheDir, isLarp)}）");
         if (plan.Notes.Length > 0)
             job.Log(plan.Notes);
         job.SetProgress(2, "预编译着色器与管线", Path.GetFileName(plan.Exe));
@@ -615,7 +640,9 @@ internal static class LauncherPrecompile
 
         double lastPercent = 0;
         int lines = 0;
+        int larpPipelinePeak = 0;
         bool sawZeroKnown = false;
+        bool sawLarpPreloadDone = false;
         var errorLines = new List<string>();
         var startedAt = DateTime.UtcNow;
 
@@ -633,6 +660,8 @@ internal static class LauncherPrecompile
             // 目录里压根没有索引（我们的锅，环境问题）vs 有索引但一条也没匹配上（端口自己的事）。
             if (ZeroKnownPipelines.IsMatch(text))
                 sawZeroKnown = true;
+            if (isLarp && LauncherPrecompileParsing.IsLarpPreloadComplete(text))
+                sawLarpPreloadDone = true;
 
             // clap writes its complaints as "error: ..." lines; surfacing them
             // beats a bare exit code the user cannot act on.
@@ -641,6 +670,30 @@ internal static class LauncherPrecompile
                 errorLines.Add(text.Trim());
                 if (errorLines.Count > 6)
                     errorLines.RemoveAt(0);
+            }
+
+            if (isLarp && LauncherPrecompileParsing.ParseLarpQueued(text) is { Queued: > 0 } larpQueued)
+            {
+                larpPipelinePeak = Math.Max(larpPipelinePeak, larpQueued.Queued);
+                string note = $"0/{larpPipelinePeak}（0%）";
+                job.SetProgress(Math.Min(92, Math.Max(4, 4 + lastPercent / 100 * 88)), "预编译着色器与管线", note);
+                progress?.Report(new PrecompileProgress(lastPercent, 0, 0, note, 0, 0, larpPipelinePeak, null));
+                return;
+            }
+
+            if (isLarp && LauncherPrecompileParsing.ParseLarpBeingMade(text) is { } larpRemaining)
+            {
+                larpPipelinePeak = Math.Max(larpPipelinePeak, larpRemaining);
+                if (larpPipelinePeak > 0)
+                {
+                    int done = Math.Max(0, larpPipelinePeak - larpRemaining);
+                    double pct = Math.Clamp(done * 100.0 / larpPipelinePeak, 0, 100);
+                    lastPercent = Math.Max(lastPercent, pct);
+                    string note = $"{done}/{larpPipelinePeak}（{Math.Round(pct)}%）";
+                    job.SetProgress(Math.Min(92, 4 + lastPercent / 100 * 88), "预编译着色器与管线", note);
+                    progress?.Report(new PrecompileProgress(lastPercent, 0, 0, note, 0, done, larpPipelinePeak, null));
+                    return;
+                }
             }
 
             // 管线阶段要单独判一次：它的回执是 `1,400 of 74,416 pipelines (1 %) about 85 min left`，
@@ -720,14 +773,25 @@ internal static class LauncherPrecompile
             return (false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
         }
 
-        // 开局没有索引 + 端口报 0 pipelines known = 这一趟根本没看见"账本"，
-        // 属于环境问题（目录指错了），不是"端口跑了一遍却没产出"。这种空跑不该
-        // 消耗「管线预热 2 次尝试」的额度 —— 额度耗光之后，用户把目录修好也不会
-        // 再自动预热了。真正跑过、有索引却仍报 0 的，才算一次尝试。
-        LauncherSettings.SkipNextWarmAttemptCredit = !hadPipelineIndex && sawZeroKnown;
-        if (LauncherSettings.SkipNextWarmAttemptCredit)
-            job.Log($"缓存目录里本来就没有 {PipelineIndexFile}，端口报 0 pipelines known；"
-                    + "这次算环境问题，不计入管线预热尝试次数", "warn");
+        LastLarpPreloadCompleted = sawLarpPreloadDone;
+
+        // 开局没有索引 + 端口报 0 pipelines known（或 larp 尚无管线清单且未产出 blob/清单）=
+        // 这一趟根本没看见"账本"，不该消耗「管线预热 2 次尝试」的额度。
+        if (isLarp)
+        {
+            bool produced = LauncherPipelineWarmup.OutputLarp(plan.CacheDir, startedAt).Produced;
+            LauncherSettings.SkipNextWarmAttemptCredit = !hadPipelineIndex && !produced;
+            if (LauncherSettings.SkipNextWarmAttemptCredit)
+                job.Log($"缓存目录里尚无 {LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}，"
+                        + "本次空跑不计入管线预热尝试次数", "warn");
+        }
+        else
+        {
+            LauncherSettings.SkipNextWarmAttemptCredit = !hadPipelineIndex && sawZeroKnown;
+            if (LauncherSettings.SkipNextWarmAttemptCredit)
+                job.Log($"缓存目录里本来就没有 {PipelineIndexFile}，端口报 0 pipelines known；"
+                        + "这次算环境问题，不计入管线预热尝试次数", "warn");
+        }
 
         job.SetProgress(100, "预编译完成", plan.CacheDir);
         job.Log("预编译完成，缓存已就绪");

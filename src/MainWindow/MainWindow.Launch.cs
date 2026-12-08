@@ -105,6 +105,7 @@ public sealed partial class MainWindow
     private readonly object _progressGate = new();
     private string _lastProgressKey = string.Empty;
     private DateTime _lastProgressChangeAt = DateTime.UtcNow;
+    private int _larpPipelinePeak;
 
     /// <summary>
     /// 游戏自己启动阶段的回执（着色器缓存命中数、file x of y）也显示在加载动画上：
@@ -140,6 +141,32 @@ public sealed partial class MainWindow
             double? shownPercent = GateProgress(caption, ShaderBandEnd + 1);
             DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownPercent));
             return;
+        }
+
+        if (LauncherPrecompileParsing.ParseLarpQueued(line) is { Queued: > 0 } larpQueued)
+        {
+            int peak = Math.Max(Interlocked.CompareExchange(ref _larpPipelinePeak, 0, 0), larpQueued.Queued);
+            Interlocked.Exchange(ref _larpPipelinePeak, peak);
+            string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), 0, peak);
+            double? shownLarp = GateProgress($"larp-pipeline 0/{peak}", ShaderBandEnd + 1);
+            DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownLarp));
+            return;
+        }
+
+        if (LauncherPrecompileParsing.ParseLarpBeingMade(line) is { } larpRemaining)
+        {
+            int peak = Math.Max(Interlocked.CompareExchange(ref _larpPipelinePeak, 0, 0), larpRemaining);
+            Interlocked.Exchange(ref _larpPipelinePeak, peak);
+            if (peak > 0)
+            {
+                int done = Math.Max(0, peak - larpRemaining);
+                double pct = Math.Clamp(done * 100.0 / peak, 0, 100);
+                string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), done, peak);
+                double pipelinePercent = ShaderBandEnd + pct * (99 - ShaderBandEnd) / 100;
+                double? shownLarp = GateProgress($"larp-pipeline {done}/{peak}", pipelinePercent);
+                DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownLarp));
+                return;
+            }
         }
 
         // 管线预热是游戏自己打的另一支回执（`1,400 of 74,416 pipelines (1 %) about 85 min left`），
@@ -267,10 +294,25 @@ public sealed partial class MainWindow
     private string? SelectedRepository => RepositoryPicker.SelectedRepository;
 
     /// <summary>缓存目录里编译好的着色器属于哪个版本（空 = 还没编译过）。</summary>
-    // 「已翻译」和「这个版本本来就没有预编译」都算可用：否则没有契约的仓库
-    // 会永远停在「编译着色器」，点了也只是跳过，进不去游戏。
-    private bool ShadersReady(string repo, string version) =>
-        LauncherRuntime.Settings.ShadersUsable(repo, version);
+    // 「已翻译」「这个版本契约声明无需预编译」以及「未开版本隔离且本地缓存已有可复用产物」都算就绪，
+    // 避免仓库升级后明明本地缓存还在、按钮却误退回「编译着色器」。
+    private bool ShadersReady(string repo, string version)
+    {
+        var settings = LauncherRuntime.Settings;
+        if (settings.ShadersUsable(repo, version))
+            return true;
+        if (VersionFor(repo, version) is { ShaderCache.Supported: false })
+            return true;
+        if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
+            return true;
+        return false;
+    }
+
+    private static bool HasReusableLocalCache(LauncherSettings settings, string repo)
+    {
+        string cacheDir = LauncherPrecompile.PortCacheDir(settings, repo);
+        return LauncherPipelineWarmup.HasReusableCache(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repo));
+    }
 
     /// <summary>
     /// 端口只把管线写进它自己配置的缓存目录，而这个目录和启动器算出来的可能不是同一个
@@ -320,46 +362,54 @@ public sealed partial class MainWindow
     /// </summary>
     private static LauncherPipelineWarmup.WarmOutput PipelineWarmupOutput(LauncherSettings settings, string repo,
         DateTime? sinceUtc = null) =>
-        LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), sinceUtc);
+        LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), sinceUtc, LauncherPipelineWarmup.IsLarpRepo(repo));
 
-    /// <summary>
-    /// 这次启动还该不该跑管线预热。
-    /// <para>
-    /// 「索引存在」只说明现在可以预热了（清单是上一局玩出来的），不代表已经预热过：这种情况要
-    /// 返回 <c>true</c>、本次真的跑一趟 <c>preload --all</c>，跑完再由产物判据决定要不要打 warm 标。
-    /// <see cref="LauncherSettings.MarkPipelineWarmed"/> 只允许在产物判据成立时调用。
-    /// </para>
-    /// 判定顺序：端口的预热台账已有成果 → 我们的记录（含索引指纹）→ 索引变了没有 → 自动尝试次数。
-    /// 上限不是"永远放弃"：索引一变，第三条就又会放行一次。
-    /// </summary>
     private static bool PipelineWarmupPending(LauncherJob job, LauncherSettings settings, string repo, string version)
     {
-        // 1) 端口的预热台账已经有内容（warm-done.txt 每预热一条管线写一行）。玩一局不会碰它，
-        //    所以它能证明管线那一半真的跑过：补记即可，不用再跑一遍几小时。
-        var done = LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), null);
-        if (done.Produced)
+        bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
+        // 上一趟管线预热如果中途取消/异常退出，不能拿半截 warm-done.txt 冒充「已完成」。
+        bool pipelineInterrupted = LauncherPipelineWarmup.HasPipelineIncompleteMarker(
+            LauncherPrecompile.PortCacheDir(settings, repo));
+        // 1) 端口的预热台账已经有内容（Darner: warm-done.txt；larp: warm-manifest-v1.bin / blobs）。
+        //    对 larp 而言，如果管线清单（drawn-pipelines.txt / created-pipelines.bin）在本次发生了变化，
+        //    仍应继续走第 3 步补热新增管线，而不是被旧的 blobs 永久挡住。
+        var index = settings.CurrentPipelineIndex(repo);
+        bool indexChanged = index.Exists && settings.RecordedPipelineIndex(repo, version) != index;
+        if (!pipelineInterrupted && (!isLarp || !indexChanged))
         {
-            if (!settings.IsPipelineWarm(repo, version))
+            var done = LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), null, isLarp);
+            if (done.Produced)
             {
-                settings.MarkPipelineWarmed(repo, version);
-                LauncherRuntime.Save();
-                job.Log($"端口已写下 {done.Evidence}（{done.Dir}），记为管线已预热");
+                if (!settings.IsPipelineWarm(repo, version))
+                {
+                    settings.MarkPipelineWarmed(repo, version);
+                    LauncherRuntime.Save();
+                    job.Log($"端口已写下 {done.Evidence}（{done.Dir}），记为管线已预热");
+                }
+                return false;
             }
-            return false;
+        }
+
+        if (pipelineInterrupted)
+        {
+            job.Log("上次管线预热中途中断，本次接着补完剩余管线");
+            return true;
         }
 
         // 2) 记过、且那时的索引和现在一模一样 → 这一版的预热仍然算数。
         if (settings.IsPipelineWarm(repo, version))
             return false;
 
-        // 3) 索引出现了（或又变了）：管线清单是玩出来的，现在才真的能预热。
+        // 3) 索引出现了（或又变了）：管线清单是玩出来的（或刚合并社区种子），现在才真的能预热。
         //    不看尝试上限 —— 以前的空跑全发生在「没有索引」的时候，那是环境问题，
         //    不该把额度吃光，更不该让玩家停在「已经预热过」的假象里。
-        var index = settings.CurrentPipelineIndex(repo);
-        if (index.Exists && settings.RecordedPipelineIndex(repo, version) != index)
+        if (indexChanged)
         {
+            string indexName = isLarp
+                ? $"{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}"
+                : LauncherPipelineWarmup.IndexFile;
             job.Log("缓存目录里已有管线索引 "
-                    + $"{LauncherPipelineWarmup.IndexFile}（{index.Size.ToString("N0", CultureInfo.InvariantCulture)} 字节）"
+                    + $"{indexName}（{index.Size.ToString("N0", CultureInfo.InvariantCulture)} 字节）"
                     + "，本次补跑预热");
             return true;
         }
@@ -813,6 +863,7 @@ public sealed partial class MainWindow
         _launchHintSticky = false;   // 新的一次启动尝试：上一次的预检提示不再有效
         _launchHintOverride = null;
         _seriesSRetryAttempted = false;
+        Interlocked.Exchange(ref _larpPipelinePeak, 0);
         _launchCancellation = new CancellationTokenSource();
         CancellationToken token = _launchCancellation.Token;
         UpdateForceStopButton();
@@ -856,6 +907,23 @@ public sealed partial class MainWindow
             if (!await PreflightCacheDirAsync(job, repo, installed).ConfigureAwait(true))
                 return;
 
+            // 先确保 extras 就绪再跑预编译：larp 需要 shader-replace/、D3D12/、vcrun 以及社区预置的
+            // drawn-pipelines.txt 种子，Darner 也需要 mingw-runtime，缺文件时预编译会直接失败或空转。
+            if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
+            {
+                job.Finish(LauncherJobState.Cancelled);
+                SetLaunchHint(null);
+                UpdateLaunchAvailability();
+                return;
+            }
+
+            // extras 若刚合并了新的社区管线种子（drawn-pipelines.txt），索引指纹会变：复查一次是否需要补热。
+            if (settings.Precompile.OnLaunch && !needsCompile && shadersTranslated)
+            {
+                pipelinesPending = PipelineWarmupPending(job, settings, repo, installed.Version);
+                needsCompile = pipelinesPending;
+            }
+
             if (needsCompile)
             {
                 if (!await CompileShadersAsync(job, adapter, settings, installed, token).ConfigureAwait(true))
@@ -893,8 +961,7 @@ public sealed partial class MainWindow
                 await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
             }
 
-            // 端口的可选文件（DLSS / FidelityFX 这类）在部署阶段就该装好了，这里是一次兜底：
-            // 已装好的端口不会再走部署分支，缺文件时仍然要有人补上。全程不弹窗。
+            // 首次配置弹窗可能刚选了需要额外组件的档位，这里再幂等兜底一次。
             if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
@@ -1131,6 +1198,16 @@ public sealed partial class MainWindow
 
         var port = RegisterInstalledPort(adapter, repo, result.Build!);
         settings.ForgetShaderCompiled(repo);
+        // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
+        if (VersionFor(repo, port.Version) is { ShaderCache.Supported: false })
+        {
+            settings.MarkPrecompileUnsupported(repo, port.Version);
+        }
+        else if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
+        {
+            settings.MarkShaderCompiled(repo, port.Version);
+            job.Log($"本地缓存已有可复用的着色器产物（{LauncherPrecompile.PortCacheDir(settings, repo)}），升级版本后无需重跑着色器预编译");
+        }
         LauncherRuntime.Save();
 
         // 组件（DLSS / FidelityFX 这类）在部署阶段就装好：用户可能只部署不启动，
@@ -1309,8 +1386,24 @@ public sealed partial class MainWindow
 
         });
 
+        if (contract is not null && LauncherLarpLaunch.IsPackage(contract.Exe))
+        {
+            var larpGpu = LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect());
+            contract = LauncherLarpLaunch.PreparePrecompile(contract, larpGpu, LauncherRuntime.GameExePath(),
+                LauncherPaths.DataDir, settings.Precompile.Jobs);
+            await PrepareLarpShaderHeapAsync(contract.Exe, contract.Args, contract.Workdir, larpGpu, token)
+                .ConfigureAwait(true);
+        }
+
         // 日志模式：预编译进程自己开命令行窗口，输出直接给它，不再拉到启动器面板里。
         bool showConsole = settings.Ui.LogMode;
+        string targetCacheDir = contract is not null && contract.CacheDir.Length > 0
+            ? contract.CacheDir
+            : LauncherPrecompile.PortCacheDir(settings, repo);
+        // 开跑前先打未完成标记：中途取消或崩溃会把它留在磁盘上，避免半成品被当成「已完成」。
+        LauncherPipelineWarmup.MarkIncomplete(targetCacheDir,
+            shaders: !settings.ShadersUsable(repo, installed.Version),
+            pipelines: true);
         // 第三项曾经是 CacheDir，被当成退出码打进日志（"预编译进程退出码 C:\…\home\cache"），
         // 现场只能猜那一趟到底跑没跑。真正的退出码在第四项里。
         var (ok, error, cacheDir, exitCode) = contract is not null
@@ -1328,6 +1421,7 @@ public sealed partial class MainWindow
             return false;
         }
 
+        LauncherPipelineWarmup.ClearIncomplete(cacheDir.Length > 0 ? cacheDir : targetCacheDir);
         settings.MarkShaderCompiled(repo, installed.Version);
         settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
@@ -1336,7 +1430,11 @@ public sealed partial class MainWindow
         // （白名单判据：warm-done.txt 有内容 / 本次跑出了 host-pipelines.bin），
         // 并且这次尝试无论成败都要记 —— 只记成功的话，清单不存在就成了每次启动都空跑。
         int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version);
+        bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
         var produced = PipelineWarmupOutput(settings, repo, stageStartedAt);
+        // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。
+        if (!produced.Produced && isLarpRepo && LauncherPrecompile.LastLarpPreloadCompleted)
+            produced = PipelineWarmupOutput(settings, repo, null);
         if (produced.Produced)
         {
             settings.MarkPipelineWarmed(repo, installed.Version);
@@ -1345,12 +1443,17 @@ public sealed partial class MainWindow
         else
         {
             // static-samplers.txt / early-pipelines.txt 这类副作用文件写出来了也不算产出：
-            // 只有 warm-done.txt 或本次写出的 host-pipelines.bin 才算。
+            // 只有 warm-done.txt 或本次写出的 host-pipelines.bin（larp 为 warm-manifest-v1.bin / blobs）才算。
             var index = settings.CurrentPipelineIndex(repo);
+            string indexName = isLarpRepo
+                ? $"{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}"
+                : LauncherPipelineWarmup.IndexFile;
             job.Log(index.Exists
-                ? $"管线预热没有留下产物：本次没有写出 {LauncherPipelineWarmup.LibraryFile}，"
-                  + $"{LauncherPipelineWarmup.DoneFile} 也是空的"
-                : $"管线预热产出：0 条（缓存目录里没有 {LauncherPipelineWarmup.IndexFile}，端口读不到已知管线）");
+                ? isLarpRepo
+                    ? $"管线预热没有留下新产物：本次没有写出 {LauncherPipelineWarmup.LarpWarmManifestFile} 或新的 {LauncherPipelineWarmup.LarpBlobsDir} 缓存"
+                    : $"管线预热没有留下产物：本次没有写出 {LauncherPipelineWarmup.LibraryFile}，"
+                      + $"{LauncherPipelineWarmup.DoneFile} 也是空的"
+                : $"管线预热产出：0 条（缓存目录里没有 {indexName}，端口读不到已知管线）");
             job.Log(attempt >= LauncherSettings.PipelineWarmAttemptLimit
                 ? $"管线预热未产出，已达尝试上限（{attempt}/{LauncherSettings.PipelineWarmAttemptLimit}）；"
                   + "再玩一局、索引变了会再补一次"
@@ -1359,7 +1462,8 @@ public sealed partial class MainWindow
                 "warn");
         }
         LauncherRuntime.Save();
-        WriteWarmupMarker(installed);
+        if (!isLarpRepo)
+            WriteWarmupMarker(installed);
         return true;
     }
 
@@ -1522,7 +1626,16 @@ public sealed partial class MainWindow
             }
 
             string state = ExtraState(settings, repo, extra.Id);
-            if (RepositoryExtras.MarkerPresent(target, extra.Marker))
+            bool isSeedExtra = RepositoryExtras.IsPipelineSeedExtra(extra);
+            if (isSeedExtra)
+            {
+                if (RepositoryExtras.IsSeedSettled(state, target, extra))
+                {
+                    job.Log($"可选文件 {extra.Id}：预置管线种子已合并（{target} 里有 {extra.Marker}）", "debug");
+                    continue;
+                }
+            }
+            else if (RepositoryExtras.MarkerPresent(target, extra.Marker))
             {
                 // 文件已经在就算结算过；顺手补一条 done，下次连目录都不用扫。
                 // 记 debug 级：每次启动都写一行 info 太吵，但排查"到底检没检查"需要它。
@@ -1539,7 +1652,7 @@ public sealed partial class MainWindow
                 continue;
             }
 
-            if (RepositoryExtras.IsSettledState(state, target, extra.Marker))
+            if (!isSeedExtra && RepositoryExtras.IsSettledState(state, target, extra.Marker))
                 continue;
 
             if (RepositoryExtras.InFailureBackoff(state))
@@ -1600,7 +1713,8 @@ public sealed partial class MainWindow
 
             if (outcome.Ok)
             {
-                MarkExtraState(settings, repo, extra.Id, RepositoryExtras.DoneState);
+                MarkExtraState(settings, repo, extra.Id,
+                    isSeedExtra ? RepositoryExtras.SeedDoneState(extra) : RepositoryExtras.DoneState);
                 job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
                 continue;
             }

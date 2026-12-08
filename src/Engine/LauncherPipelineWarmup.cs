@@ -36,6 +36,37 @@ internal static class LauncherPipelineWarmup
     /// <summary>端口记「我知道哪些管线」的清单。这是输入不是产物，但它变了就该再热一次。</summary>
     internal const string IndexFile = "known-pipelines.bin";
 
+    /// <summary>larp 运行时记录的已绘制管线清单（也可由仓库 extras 预置种子）。</summary>
+    internal const string LarpDrawnPipelinesFile = "drawn-pipelines.txt";
+
+    /// <summary>larp 运行时记录的已创建管线清单。</summary>
+    internal const string LarpCreatedPipelinesFile = "created-pipelines.bin";
+
+    /// <summary>larp v1.2.4+ 预热完成后写出的管线预热清单。</summary>
+    internal const string LarpWarmManifestFile = "warm-manifest-v1.bin";
+
+    /// <summary>larp 存放已编译管线驱动 blob 的子目录。</summary>
+    internal const string LarpBlobsDir = "blobs";
+
+    /// <summary>着色器预编译中途取消或失败后留在缓存目录的未完成标记；存在时不可把半成品当已就绪。</summary>
+    internal const string ShaderIncompleteMarker = ".launcher-shaders-incomplete";
+
+    /// <summary>管线预热中途取消或失败后留在缓存目录的未完成标记；存在时不可把半截 warm-done.txt 当已完成。</summary>
+    internal const string PipelineIncompleteMarker = ".launcher-pipelines-incomplete";
+
+    /// <summary>是否为 larp 家族仓库（gamingwithhomie/larp、larpcity/larp、iceboerg00/larp-amd 等）。</summary>
+    internal static bool IsLarpRepo(string? repo)
+    {
+        if (string.IsNullOrWhiteSpace(repo))
+            return false;
+        string trimmed = repo.Trim();
+        int slash = trimmed.LastIndexOf('/');
+        string name = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
+        return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>索引指纹：大小 + 最后写入时间（UTC ticks）。</summary>
     internal readonly record struct IndexStamp(long Size, long WriteTicks)
     {
@@ -48,23 +79,63 @@ internal static class LauncherPipelineWarmup
         /// <summary>索引在不在（0 字节的索引算不在：端口从它里面读不出任何管线）。</summary>
         internal bool Exists => Size >= 0;
 
-        /// <summary>读一次索引指纹。<paramref name="pipelinesDir"/> 是端口的 <c>pipelines</c> 目录。</summary>
-        internal static IndexStamp Read(string pipelinesDir)
+        /// <summary>读一次索引指纹。<paramref name="pipelinesDir"/> 是端口的 <c>pipelines</c> 目录（或 larp 的管线缓存根）。</summary>
+        internal static IndexStamp Read(string pipelinesDir) => Read(pipelinesDir, isLarp: false);
+
+        /// <summary>按端口家族读一次索引指纹：Darner/VIctory 读 <c>known-pipelines.bin</c>，larp 合并读 <c>created-pipelines.bin</c> 与 <c>drawn-pipelines.txt</c>。</summary>
+        internal static IndexStamp Read(string pipelinesDir, bool isLarp)
         {
             if (string.IsNullOrEmpty(pipelinesDir))
                 return Missing;
-            try
+            if (!isLarp)
             {
-                var file = new FileInfo(Path.Combine(pipelinesDir, IndexFile));
-                return file.Exists && file.Length > 0
-                    ? new IndexStamp(file.Length, file.LastWriteTimeUtc.Ticks)
-                    : Missing;
+                try
+                {
+                    var file = new FileInfo(Path.Combine(pipelinesDir, IndexFile));
+                    return file.Exists && file.Length > 0
+                        ? new IndexStamp(file.Length, file.LastWriteTimeUtc.Ticks)
+                        : Missing;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                                  or NotSupportedException or PathTooLongException)
+                {
+                    return Missing;
+                }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-                                              or NotSupportedException or PathTooLongException)
+
+            long totalBytes = 0;
+            long latestTicks = 0;
+            void InspectFile(string path)
             {
-                return Missing;
+                try
+                {
+                    var file = new FileInfo(path);
+                    if (!file.Exists || file.Length <= 0)
+                        return;
+                    totalBytes += file.Length;
+                    if (file.LastWriteTimeUtc.Ticks > latestTicks)
+                        latestTicks = file.LastWriteTimeUtc.Ticks;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                                  or NotSupportedException or PathTooLongException)
+                {
+                }
             }
+
+            InspectFile(Path.Combine(pipelinesDir, LarpCreatedPipelinesFile));
+            InspectFile(Path.Combine(pipelinesDir, LarpDrawnPipelinesFile));
+            // 兼容未设 LARP_PIPELINE_CACHE_DIR 时 larp 落到 <cacheDir>\pipelines 的布局。
+            if (totalBytes == 0)
+            {
+                string nested = Path.Combine(pipelinesDir, "pipelines");
+                if (Directory.Exists(nested))
+                {
+                    InspectFile(Path.Combine(nested, LarpCreatedPipelinesFile));
+                    InspectFile(Path.Combine(nested, LarpDrawnPipelinesFile));
+                }
+            }
+
+            return totalBytes > 0 ? new IndexStamp(totalBytes, latestTicks) : Missing;
         }
 
         internal static bool TryParse(string? size, string? ticks, out IndexStamp stamp)
@@ -126,16 +197,187 @@ internal static class LauncherPipelineWarmup
     }
 
     /// <summary>端口可能把东西留在好几个候选目录里：谁先产出就算谁的。</summary>
-    internal static WarmOutput Output(IEnumerable<string> pipelinesDirs, DateTime? sinceUtc)
+    internal static WarmOutput Output(IEnumerable<string> pipelinesDirs, DateTime? sinceUtc) =>
+        Output(pipelinesDirs, sinceUtc, isLarp: false);
+
+    internal static WarmOutput Output(IEnumerable<string> pipelinesDirs, DateTime? sinceUtc, bool isLarp)
     {
         var candidates = pipelinesDirs as IReadOnlyCollection<string> ?? pipelinesDirs.ToList();
         foreach (string dir in candidates)
         {
-            var output = Output(dir, sinceUtc);
+            var output = isLarp ? OutputLarp(dir, sinceUtc) : Output(dir, sinceUtc);
             if (output.Produced)
                 return output;
         }
         return WarmOutput.None(candidates.Count > 0 ? candidates.First() : string.Empty);
+    }
+
+    /// <summary>
+    /// larp 的管线预热产物判据：认 <c>warm-manifest-v1.bin</c>（v1.2.4+，在缓存根或 <c>blobs-*</c> 子目录下）
+    /// 以及 <c>blobs</c> / <c>blobs-*</c> 目录下的驱动管线文件。
+    /// <paramref name="sinceUtc"/> 为 null 时只看是否已有预热清单或 blob；非 null 时要求在本次预编译开始后有写入。
+    /// </summary>
+    internal static WarmOutput OutputLarp(string cacheDir, DateTime? sinceUtc)
+    {
+        if (string.IsNullOrEmpty(cacheDir) || !Directory.Exists(cacheDir))
+            return WarmOutput.None(cacheDir);
+
+        static WarmOutput CheckManifest(string dir, DateTime? since)
+        {
+            try
+            {
+                var manifest = new FileInfo(Path.Combine(dir, LarpWarmManifestFile));
+                if (manifest.Exists && manifest.Length > 0 && (since is null || manifest.LastWriteTimeUtc >= since.Value))
+                    return new WarmOutput(true, LarpWarmManifestFile, dir);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException or PathTooLongException)
+            {
+            }
+            return WarmOutput.None(dir);
+        }
+
+        static WarmOutput CheckBlobDir(string blobDir, DateTime? since)
+        {
+            var manifest = CheckManifest(blobDir, since);
+            if (manifest.Produced)
+                return manifest;
+            try
+            {
+                foreach (string blob in Directory.EnumerateFiles(blobDir, "*", SearchOption.AllDirectories))
+                {
+                    if (string.Equals(Path.GetFileName(blob), LarpWarmManifestFile, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var info = new FileInfo(blob);
+                    if (info.Length <= 0)
+                        continue;
+                    if (since is null || info.LastWriteTimeUtc >= since.Value)
+                        return new WarmOutput(true, Path.GetFileName(blobDir), blobDir);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException or PathTooLongException)
+            {
+            }
+            return WarmOutput.None(blobDir);
+        }
+
+        static WarmOutput CheckDir(string dir, DateTime? since)
+        {
+            var rootManifest = CheckManifest(dir, since);
+            if (rootManifest.Produced)
+                return rootManifest;
+
+            try
+            {
+                foreach (string sub in Directory.EnumerateDirectories(dir))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (!name.Equals(LarpBlobsDir, StringComparison.OrdinalIgnoreCase)
+                        && !name.StartsWith(LarpBlobsDir + "-", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var blobResult = CheckBlobDir(sub, since);
+                    if (blobResult.Produced)
+                        return blobResult;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException or PathTooLongException)
+            {
+            }
+
+            return WarmOutput.None(dir);
+        }
+
+        var direct = CheckDir(cacheDir, sinceUtc);
+        if (direct.Produced)
+            return direct;
+
+        string nested = Path.Combine(cacheDir, "pipelines");
+        if (Directory.Exists(nested))
+        {
+            var nestedResult = CheckDir(nested, sinceUtc);
+            if (nestedResult.Produced)
+                return nestedResult;
+        }
+
+        return WarmOutput.None(cacheDir);
+    }
+
+    /// <summary>
+    /// 本地缓存目录里是否已有可直接复用的着色器或管线产物（<c>shaders/</c> 非空，
+    /// 或 larp 的 <c>blobs*</c> / <c>warm-manifest-v1.bin</c> 已落盘）。
+    /// 用于仓库升级且未开「版本隔离」时避免误提示重跑着色器预编译；仅有输入清单（如 <c>drawn-pipelines.txt</c>）
+    /// 或上次着色器编译中途中断（存在 <see cref="ShaderIncompleteMarker"/>）时一律不算就绪。
+    /// </summary>
+    internal static bool HasReusableCache(string cacheDir, bool isLarp)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir) || !Directory.Exists(cacheDir))
+            return false;
+
+        if (HasShaderIncompleteMarker(cacheDir))
+            return false;
+
+        try
+        {
+            string shadersDir = Path.Combine(cacheDir, "shaders");
+            if (Directory.Exists(shadersDir) && Directory.EnumerateFileSystemEntries(shadersDir).Any())
+                return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                          or NotSupportedException or PathTooLongException)
+        {
+        }
+
+        return isLarp && OutputLarp(cacheDir, null).Produced;
+    }
+
+    /// <summary>开始一轮预编译/预热前写下未完成标记；只有进程正常跑完（退出码 0）才会清除。</summary>
+    internal static void MarkIncomplete(string cacheDir, bool shaders, bool pipelines)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir))
+            return;
+        try
+        {
+            Directory.CreateDirectory(cacheDir);
+            string stamp = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + Environment.NewLine;
+            if (shaders)
+                File.WriteAllText(Path.Combine(cacheDir, ShaderIncompleteMarker), stamp);
+            if (pipelines)
+                File.WriteAllText(Path.Combine(cacheDir, PipelineIncompleteMarker), stamp);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                          or NotSupportedException or PathTooLongException)
+        {
+        }
+    }
+
+    /// <summary>预编译/预热正常完成后清除未完成标记。</summary>
+    internal static void ClearIncomplete(string cacheDir)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir))
+            return;
+        DeleteQuietly(Path.Combine(cacheDir, ShaderIncompleteMarker));
+        DeleteQuietly(Path.Combine(cacheDir, PipelineIncompleteMarker));
+    }
+
+    internal static bool HasShaderIncompleteMarker(string cacheDir) =>
+        !string.IsNullOrWhiteSpace(cacheDir) && File.Exists(Path.Combine(cacheDir, ShaderIncompleteMarker));
+
+    internal static bool HasPipelineIncompleteMarker(string cacheDir) =>
+        !string.IsNullOrWhiteSpace(cacheDir) && File.Exists(Path.Combine(cacheDir, PipelineIncompleteMarker));
+
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                          or NotSupportedException or PathTooLongException)
+        {
+        }
     }
 
     private static bool NonEmpty(string path)

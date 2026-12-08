@@ -626,7 +626,7 @@ internal sealed class LauncherSettings
 
     /// <summary>端口缓存里那本管线索引现在的指纹（大小 + 写入时间）。</summary>
     internal LauncherPipelineWarmup.IndexStamp CurrentPipelineIndex(string repo) =>
-        LauncherPipelineWarmup.IndexStamp.Read(PipelineWarmupDir(repo));
+        LauncherPipelineWarmup.IndexStamp.Read(PipelineWarmupDir(repo), LauncherPipelineWarmup.IsLarpRepo(repo));
 
     /// <summary>上次记账时那本索引的指纹；没记过、换了版本、老格式都是 <c>Unknown</c>。</summary>
     internal LauncherPipelineWarmup.IndexStamp RecordedPipelineIndex(string repo, string version)
@@ -640,9 +640,11 @@ internal sealed class LauncherSettings
             : LauncherPipelineWarmup.IndexStamp.Unknown;
     }
 
-    /// <summary>端口的管线目录（索引、台账、管线库都在这一个目录里）。</summary>
+    /// <summary>端口的管线目录（Darner/VIctory 在 <c>pipelines</c> 子目录；larp 通过 <c>LARP_PIPELINE_CACHE_DIR</c> 直接落在缓存根）。</summary>
     internal string PipelineWarmupDir(string repo) =>
-        Path.Combine(LauncherPrecompile.PortCacheDir(this, repo), "pipelines");
+        LauncherPipelineWarmup.IsLarpRepo(repo)
+            ? LauncherPrecompile.PortCacheDir(this, repo)
+            : Path.Combine(LauncherPrecompile.PortCacheDir(this, repo), "pipelines");
 
     /// <summary>
     /// 这个仓库的这个版本，端口是不是真的产出过管线（与着色器翻译无关）。
