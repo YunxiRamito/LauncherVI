@@ -83,13 +83,29 @@ public sealed partial class MainWindow
 
     private void DashboardCards_Loaded(object sender, RoutedEventArgs args)
     {
-        InitializeDashboardCards();
+        // Wait until InitializeHomeCanvas has decided whether a surface plugin owns the stage
+        // so fixed cards never flash underneath before PluginSurfaceHost mounts.
+        if (_homeCanvasInitialized)
+            InitializeDashboardCards();
     }
 
     private Task RefreshDashboardCardsAsync()
     {
-        InitializeDashboardCards();
+        if (_homeCanvasInitialized)
+            InitializeDashboardCards();
         return Task.CompletedTask;
+    }
+
+    private void SyncDashboardCardsWithSurface()
+    {
+        if (!_homeCanvasInitialized)
+            return;
+        if (!_dashboardCardsInitialized)
+        {
+            InitializeDashboardCards();
+            return;
+        }
+        UpdateDashboardCards(_dashboardCardOptions);
     }
 
     private void InitializeDashboardCards()
@@ -140,7 +156,14 @@ public sealed partial class MainWindow
     {
         _dashboardCardOptions = options;
         // 有插件提供主页界面时固定卡片让位——两份渲染会叠在一起。
-        if (options.AnyEnabled && _pluginSurfaceElement is null)
+        if (_pluginSurfaceElement is not null)
+        {
+            CancelDashboardCardsRequest();
+            DashboardCardsHost.IsHitTestVisible = false;
+            DashboardCardsHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (options.AnyEnabled)
         {
             DashboardCardsHost.Visibility = Visibility.Visible;
             DashboardCardsHost.IsHitTestVisible = true;

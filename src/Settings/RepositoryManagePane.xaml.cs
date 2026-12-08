@@ -717,16 +717,16 @@ public sealed partial class RepositoryManagePane : UserControl
             : repository.PrimaryDirectory;
         PathValue.Text = detailPath.Length > 0 ? detailPath : _loc("repoManageFolderUnknown");
 
-        OpenFolderButton.IsEnabled = !repository.FolderMissing;
-        SwitchVersionButton.IsEnabled = repository.Versions.Count > 1;
+        OpenFolderButton.IsEnabled = !_busy && !repository.FolderMissing;
+        SwitchVersionButton.IsEnabled = !_busy && repository.Versions.Count > 1;
         SwitchVersionButton.Content = _level == Level.Versions
             ? _loc("repoManageBackToRepositories")
             : _loc("repoManageSwitchVersion");
         AutomationProperties.SetName(SwitchVersionButton, SwitchVersionButton.Content as string ?? string.Empty);
         ToolTipService.SetToolTip(SwitchVersionButton,
             repository.Versions.Count > 1 ? _loc("repoManageSwitchVersionHint") : _loc("repoManageSwitchVersionSingle"));
-        UninstallButton.IsEnabled = repository.CurrentVersion.Length > 0 || repository.Versions.Count > 0;
-        DeleteShadersCheckBox.IsEnabled = repository.ShaderDirectories.Count > 0;
+        UninstallButton.IsEnabled = !_busy && (repository.CurrentVersion.Length > 0 || repository.Versions.Count > 0);
+        DeleteShadersCheckBox.IsEnabled = !_busy && repository.ShaderDirectories.Count > 0;
     }
 
     /// <summary>横屏下列表与详情并排（列表为空时列表撑满整行）；窄宽度时自动上下堆叠。</summary>
@@ -835,7 +835,7 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void List_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_building || List.SelectedItem is not LauncherRepositoryPickerItem item)
+        if (_building || _busy || List.SelectedItem is not LauncherRepositoryPickerItem item)
             return;
         _focusRepo = item.Repo;
         if (_level == Level.Versions)
@@ -845,6 +845,8 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void List_ItemClick(object sender, ItemClickEventArgs args)
     {
+        if (_busy)
+            return;
         if (args.ClickedItem is LauncherRepositoryPickerItem item)
             Activate(item);
     }
@@ -873,6 +875,8 @@ public sealed partial class RepositoryManagePane : UserControl
 
     private void Refresh_Click(object sender, RoutedEventArgs args)
     {
+        if (_busy)
+            return;
         Reload();
         Notice(_loc("repoManageRefreshed"));
     }

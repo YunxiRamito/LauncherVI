@@ -334,6 +334,8 @@ public sealed partial class MainWindow : Window
             ? new Thickness(leftGutter + railGutter, 14, 0, 0)
             : new Thickness(leftGutter + railGutter, 22, 0, 0);
         DashboardCardsHost.Width = compact ? 264 : 300;
+        // 插件画布也要让出左侧快捷栏，否则默认卡片会直接叠在快捷栏下面。
+        PluginSurfaceHost.Margin = new Thickness(railGutter, 0, 0, 0);
         if (_compactLayout == compact)
             return;
 

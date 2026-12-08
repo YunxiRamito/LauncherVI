@@ -1,9 +1,12 @@
 using System.Linq;
+using System.Numerics;
 using LauncherVI.Engine;
 using LauncherVI.Updates;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -51,7 +54,9 @@ public sealed partial class SettingsPane : UserControl
     private bool _reduceMotion;
     private bool _isOpen;
     private bool _isClosing;
-    private bool _pageTransitioning;
+    private int _pageTransitionGeneration;
+    private bool _pageCompositionPrepared;
+    private (double Width, double Height, bool NavigationOnly)? _lastResponsiveLayout;
     private bool _focusDetailAfterTransition;
     private bool _appearanceReady;
     private int _animationGeneration;
@@ -63,6 +68,7 @@ public sealed partial class SettingsPane : UserControl
     private int _openContentGeneration = -1;
     private int _selectedIndex = -1;
     private int _lastCategoryIndex;
+    private readonly bool[] _markerInitialized = new bool[12];
     private Storyboard? _activeStoryboard;
     private Storyboard? _pageStoryboard;
     private Storyboard? _scaleFieldStoryboard;
@@ -564,13 +570,14 @@ public sealed partial class SettingsPane : UserControl
         FlushPendingAppearance();
         _pageStoryboard?.Stop();
         _pageStoryboard = null;
+        _pageTransitionGeneration++;
+        ResetDetailComposition();
         DetailPane.Opacity = 1;
         PageTranslation.X = 0;
         var wasVisible = _isOpen;
         _animationGeneration++; _returnFocus = returnFocus; _reduceMotion = reduceMotion; _text = text;
         _isClosing = false;
         _isOpen = true;
-        _pageTransitioning = false;
 // 不指定分类时停在二级列表，不要直接钻进某一页：点「设置」应该先看到分类，
         // 而不是一开门就站在「通用」的详情里。只有从具体入口（主题包、游戏目录等）
         // 调进来时才带 initialCategory 直接跳页。
@@ -608,7 +615,8 @@ public sealed partial class SettingsPane : UserControl
             RestoreBackdropBrush();
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = 0;
-            PaneTranslation.X = -PaneWidth;
+            PaneTranslation.X = 0;
+            DrawerTranslation.X = -(PaneWidth + (DetailPane.Visibility == Visibility.Visible ? DetailWidth : 0));
         }
         int generation = _animationGeneration;
         // 直达某个分类时先把内容建好再滑入：否则面板滑到一半还是空白，
@@ -1011,6 +1019,12 @@ public sealed partial class SettingsPane : UserControl
             return;
 
         bool navigationOnly = _selectedIndex < 0;
+        if (_lastResponsiveLayout is { } cached &&
+            Math.Abs(cached.Width - ActualWidth) < 0.5 &&
+            Math.Abs(cached.Height - ActualHeight) < 0.5 &&
+            cached.NavigationOnly == navigationOnly)
+            return;
+        _lastResponsiveLayout = (ActualWidth, ActualHeight, navigationOnly);
         double availableWidth = Math.Max(0, ActualWidth);
         // Keep the Stage 1 left drawer at a steady width; Stage 2 glides out from behind it
         // and fills the full remaining right area seamlessly without a blank trailing margin.
@@ -1018,7 +1032,7 @@ public sealed partial class SettingsPane : UserControl
         double remaining = Math.Max(0, availableWidth - navigationWidth);
         PaneSurface.MaxWidth = availableWidth;
         PaneSurface.Width = navigationWidth;
-        PaneTranslation.X = Math.Clamp(PaneTranslation.X, -navigationWidth, 0);
+        PaneTranslation.X = 0;
         DetailHost.Margin = new Thickness(navigationWidth, 0, 0, 0);
         // 宽屏时详情页不再一路铺到窗口右缘：给它一个上限，紧挨一级栏右侧显示，
         // 右边留出窗口底色。窄窗口仍然铺满，否则卡片会被挤成一列。
@@ -1031,6 +1045,8 @@ public sealed partial class SettingsPane : UserControl
         DetailHost.Width = detailHostWidth;
         DetailPane.Width = detailHostWidth;
         DetailPaneClip.Rect = new Windows.Foundation.Rect(0, 0, detailHostWidth, Math.Max(0, ActualHeight));
+        if (!_isOpen)
+            DrawerTranslation.X = -(navigationWidth + (DetailPane.Visibility == Visibility.Visible ? detailHostWidth : 0));
         bool shortPane = ActualHeight is > 0 and < 445;
         // 左边小、右边大：详情页要贴着一级栏的右缘开始，而不是整体居中 ——
         // 居中会让宽屏下左边凭空多出一块空白，看着像「页面还是窄」。
@@ -1086,7 +1102,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void OpenCategoryPage(int index, bool focusDetail = false)
     {
-        if (!_isOpen || _isClosing || _pageTransitioning || index < 0 || index >= _categories.Length)
+        if (!_isOpen || _isClosing || index < 0 || index >= _categories.Length)
             return;
 
         if (_selectedIndex == index)
@@ -1096,19 +1112,19 @@ public sealed partial class SettingsPane : UserControl
             return;
         }
 
+        int previousIndex = _selectedIndex;
+        bool switchingTab = previousIndex >= 0 && DetailPane.Visibility == Visibility.Visible;
         _selectedIndex = _lastCategoryIndex = index;
         if (focusDetail)
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         _focusDetailAfterTransition = focusDetail;
         CategoryHeading.Text = _text((string)_categories[index].Tag);
-        UpdateCategoryContent();
+        UpdateCategoryContent(suppressChildEntrance: !_reduceMotion);
         UpdateSelectionVisuals();
         UpdateResponsiveLayout();
         DetailPane.Visibility = Visibility.Visible;
         AutomationProperties.SetName(BackButton, _text("back"));
-        _pageTransitioning = true;
-        AnimatePageTransition(show: true);
-
+        AnimatePageTransition(show: true, switchingTab: switchingTab, direction: previousIndex >= 0 && index < previousIndex ? -1 : 1);
     }
 
     private Control? FirstCategoryFocusStop(int index) =>
@@ -1130,7 +1146,7 @@ public sealed partial class SettingsPane : UserControl
 
     private void ReturnToNavigation()
     {
-        if (!_isOpen || _isClosing || _pageTransitioning)
+        if (!_isOpen || _isClosing)
             return;
         if (_selectedIndex < 0)
         {
@@ -1172,15 +1188,14 @@ public sealed partial class SettingsPane : UserControl
 
     private void ReturnToNavigationWithoutSound()
     {
-        if (!_isOpen || _isClosing || _pageTransitioning || _selectedIndex < 0)
+        if (!_isOpen || _isClosing || _selectedIndex < 0)
             return;
-        _pageTransitioning = true;
         AnimatePageTransition(show: false);
     }
 
     private void BackButton_Click(object sender, RoutedEventArgs args)
     {
-        if (!_isOpen || _isClosing || _pageTransitioning)
+        if (!_isOpen || _isClosing)
             return;
         // 二级页按返回先回一级分类列表，再按一次才退出设置；
         // 以前是一步退到底，在二级页里想换分类必须整块重开。
@@ -1211,71 +1226,121 @@ public sealed partial class SettingsPane : UserControl
             StopSliderRepeatSound();
     }
 
-    private void AnimatePageTransition(bool show)
+    private void EnsurePageCompositionPrepared()
     {
-        double offset = DetailWidth;
-        PageTranslation.X = show ? -offset : 0;
-        // 二级页的底板是 AcrylicBrush：它一旦参与 opacity 动画，DWM 就得为它重采一次合成
-        // 表面，返回主界面时表现为背景闪一下。所以淡入淡出改挂在 DetailPane 里面那层
-        // 纯内容容器（ContentArea，背景全透明）上，毛玻璃底板始终 opacity 1。
-        ContentArea.Opacity = show ? 0 : 1;
+        if (_pageCompositionPrepared)
+            return;
+        _pageCompositionPrepared = true;
+        ElementCompositionPreview.SetIsTranslationEnabled(DetailPane, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(ContentArea, true);
+    }
+
+    private void ResetDetailComposition()
+    {
+        EnsurePageCompositionPrepared();
+        var detailVisual = ElementCompositionPreview.GetElementVisual(DetailPane);
+        detailVisual.StopAnimation("Translation.X");
+        detailVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        var contentVisual = ElementCompositionPreview.GetElementVisual(ContentArea);
+        contentVisual.StopAnimation("Translation.Y");
+        contentVisual.StopAnimation("Opacity");
+        contentVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        contentVisual.Opacity = 1f;
+        ContentArea.Opacity = 1;
+        PageTranslation.X = 0;
+    }
+
+    private void AnimatePageTransition(bool show, bool switchingTab = false, int direction = 1)
+    {
+        int generation = ++_pageTransitionGeneration;
+        _pageStoryboard?.Stop();
+        _pageStoryboard = null;
+        EnsurePageCompositionPrepared();
+        PageTranslation.X = 0;
+        // Keep XAML Opacity at 1 so Composition Visual.Opacity drives the fade on the render thread
+        // without fighting XAML property animations or causing AcrylicBrush re-sampling.
+        ContentArea.Opacity = 1;
+
+        var detailVisual = ElementCompositionPreview.GetElementVisual(DetailPane);
+        var contentVisual = ElementCompositionPreview.GetElementVisual(ContentArea);
         if (_reduceMotion)
         {
-            PageTranslation.X = 0;
-            ContentArea.Opacity = 1;
-            CompletePageTransition(show);
+            ResetDetailComposition();
+            CompletePageTransition(show, generation);
             return;
         }
 
         try
         {
-            var storyboard = CreatePageTransitionStoryboard(show);
-            storyboard.Completed += (_, _) =>
+            var compositor = detailVisual.Compositor;
+            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+            if (show && switchingTab)
             {
-                if (ReferenceEquals(_pageStoryboard, storyboard))
-                    CompletePageTransition(show);
+                // DetailPane is already visible: keep the Acrylic surface stationary and only glide
+                // ContentArea on the compositor thread so DWM never re-blurs a 1280px Acrylic slide.
+                detailVisual.StopAnimation("Translation.X");
+                detailVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+
+                float startY = direction >= 0 ? 12f : -12f;
+                var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f));
+                contentVisual.StopAnimation("Translation.Y");
+                contentVisual.StopAnimation("Opacity");
+                contentVisual.Properties.InsertVector3("Translation", new Vector3(0f, startY, 0f));
+                contentVisual.Opacity = 0f;
+
+                var slide = compositor.CreateScalarKeyFrameAnimation();
+                slide.InsertKeyFrame(0f, startY);
+                slide.InsertKeyFrame(1f, 0f, ease);
+                slide.Duration = TimeSpan.FromMilliseconds(175);
+                contentVisual.StartAnimation("Translation.Y", slide);
+
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.InsertKeyFrame(0f, 0f);
+                fade.InsertKeyFrame(1f, 1f, ease);
+                fade.Duration = TimeSpan.FromMilliseconds(140);
+                contentVisual.StartAnimation("Opacity", fade);
+            }
+            else
+            {
+                float offset = (float)DetailWidth;
+                float fromX = show ? -offset : 0f;
+                float toX = show ? 0f : -offset;
+                int slideMs = show ? 220 : 200;
+                int fadeMs = show ? 160 : 130;
+                var ease = show
+                    ? compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f))
+                    : compositor.CreateCubicBezierEasingFunction(new Vector2(0.40f, 0.0f), new Vector2(0.20f, 1.0f));
+
+                detailVisual.StopAnimation("Translation.X");
+                detailVisual.Properties.InsertVector3("Translation", new Vector3(fromX, 0f, 0f));
+                var slide = compositor.CreateScalarKeyFrameAnimation();
+                slide.InsertKeyFrame(0f, fromX);
+                slide.InsertKeyFrame(1f, toX, ease);
+                slide.Duration = TimeSpan.FromMilliseconds(slideMs);
+                detailVisual.StartAnimation("Translation.X", slide);
+
+                contentVisual.StopAnimation("Translation.Y");
+                contentVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+                contentVisual.StopAnimation("Opacity");
+                contentVisual.Opacity = show ? 0f : 1f;
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.InsertKeyFrame(0f, show ? 0f : 1f);
+                fade.InsertKeyFrame(1f, show ? 1f : 0f, ease);
+                fade.Duration = TimeSpan.FromMilliseconds(fadeMs);
+                contentVisual.StartAnimation("Opacity", fade);
+            }
+            batch.End();
+            batch.Completed += (_, _) =>
+            {
+                if (generation == _pageTransitionGeneration)
+                    CompletePageTransition(show, generation);
             };
-            _pageStoryboard = storyboard;
-            storyboard.Begin();
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
             System.Diagnostics.Debug.WriteLine($"Settings page transition could not start: {ex}");
-            CompletePageTransition(show);
-        }
-    }
-
-    private Storyboard CreatePageTransitionStoryboard(bool show)
-    {
-        var storyboard = new Storyboard();
-        double offset = DetailWidth;
-        AddAnimation(PageTranslation, nameof(TranslateTransform.X), show ? -offset : 0, show ? 0 : -offset, show ? 250 : 240);
-        AddAnimation(ContentArea, nameof(UIElement.Opacity), show ? 0 : 1, show ? 1 : 0, show ? 180 : 150);
-        return storyboard;
-
-        void AddAnimation(DependencyObject target, string property, double from, double to, int durationMs)
-        {
-            var animation = new DoubleAnimationUsingKeyFrames { };
-            animation.KeyFrames.Add(new DiscreteDoubleKeyFrame
-            {
-                KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero),
-                Value = from
-            });
-            animation.KeyFrames.Add(new SplineDoubleKeyFrame
-            {
-                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(durationMs)),
-                Value = to,
-                // Silky GTA 6 Cubic Bezier slide curve: fast launch with long crisp deceleration on enter,
-                // brisk tuck back behind the parent drawer on exit.
-                KeySpline = new KeySpline
-                {
-                    ControlPoint1 = show ? new(0.16, 1.0) : new(0.40, 0.0),
-                    ControlPoint2 = show ? new(0.30, 1.0) : new(0.20, 1.0)
-                }
-            });
-            Storyboard.SetTarget(animation, target);
-            Storyboard.SetTargetProperty(animation, property);
-            storyboard.Children.Add(animation);
+            ResetDetailComposition();
+            CompletePageTransition(show, generation);
         }
     }
 
@@ -1287,6 +1352,8 @@ public sealed partial class SettingsPane : UserControl
     private void ShowCategoryList()
     {
         StopSliderRepeatSound();
+        _pageTransitionGeneration++;
+        ResetDetailComposition();
         _selectedIndex = -1;
         CategoryHeading.Text = string.Empty;
         AutomationProperties.SetName(BackButton, _text("close"));
@@ -1297,15 +1364,15 @@ public sealed partial class SettingsPane : UserControl
             FocusControl(_categories[_lastCategoryIndex]);
     }
 
-    private void CompletePageTransition(bool show)
+    private void CompletePageTransition(bool show, int generation)
     {
-        _pageTransitioning = false;
+        if (generation != _pageTransitionGeneration)
+            return;
         DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         var storyboard = _pageStoryboard;
         _pageStoryboard = null;
         storyboard?.Stop();
-        ContentArea.Opacity = 1;
-        PageTranslation.X = 0;
+        ResetDetailComposition();
 
         // 底板是毛玻璃，永远保持 opacity 1：这里只做「兜回 1」，不给它播 alpha 动画。
         DetailPane.Opacity = 1;
@@ -1369,10 +1436,11 @@ public sealed partial class SettingsPane : UserControl
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UpdateCategoryContent()
+    private void UpdateCategoryContent(bool suppressChildEntrance = false)
     {
         // 先切换各分类页的可见性（纯属性赋值，零 IO、零重建），再按分类填内容。
         UpdateCategoryVisibility();
+        bool childReduceMotion = _reduceMotion || suppressChildEntrance;
         var account = _selectedIndex == Array.IndexOf(_categories, AccountButton);
         var personalization = _selectedIndex == Array.IndexOf(_categories, PersonalizationButton);
         var about = _selectedIndex == Array.IndexOf(_categories, AboutButton);
@@ -1387,9 +1455,9 @@ public sealed partial class SettingsPane : UserControl
 
         // 「存档」显示存档段；「仓库」显示本地仓库管理（重扫占用 + 播进场动画）。
         if (saves)
-            RepositorySettingsControl.ShowSection(true, _reduceMotion);
+            RepositorySettingsControl.ShowSection(true, childReduceMotion);
         else if (repository)
-            RepositoryManageControl.Activate(_reduceMotion);
+            RepositoryManageControl.Activate(childReduceMotion);
         EmptySectionMessage.Text = string.Empty;
         EmptySectionIcon.Glyph = "\uE839";
         if (!connection)
@@ -1398,7 +1466,7 @@ public sealed partial class SettingsPane : UserControl
             PrecompileControl.CancelPendingRun();
 
         // Keep Stage 2 content settled horizontally so it glides cleanly with the single
-        // Cubic Bezier slide without conflicting vertical card bounce.
+        // Composition transition without conflicting vertical card bounce.
         if (account)
         {
             RefreshAccountContent();
@@ -1421,33 +1489,54 @@ public sealed partial class SettingsPane : UserControl
         if (personalization)
         {
             PersonalizationScrollViewer.ChangeView(null, 0, null, true);
-            AnimateAppearanceCards();
+            if (childReduceMotion)
+            {
+                _appearanceStoryboard?.Stop();
+                _appearanceStoryboard = null;
+                PersonalizationContent.Opacity = 1;
+                PersonalizationTranslation.Y = 0;
+                foreach (var card in _appearanceCards)
+                    card.Opacity = 1;
+            }
+            else
+            {
+                AnimateAppearanceCards();
+            }
         }
         if (updates)
         {
             // 面板自己滚到顶：版本 / 状态 / 日志每次都从同一处开始读。
             UpdateControl.Refresh();
-            UpdateControl.AnimateEntrance(_reduceMotion);
+            UpdateControl.AnimateEntrance(childReduceMotion);
         }
         if (about)
         {
             AboutScrollViewer.ChangeView(null, 0, null, true);
-            AnimateAboutContent();
+            if (childReduceMotion)
+            {
+                _aboutStoryboard?.Stop();
+                AboutContent.Opacity = 1;
+                AboutTranslation.Y = 0;
+            }
+            else
+            {
+                AnimateAboutContent();
+            }
         }
         if (gameDirectory)
         {
             GameDirectoryControl.Refresh();
-            GameDirectoryControl.AnimateEntrance(_reduceMotion);
+            GameDirectoryControl.AnimateEntrance(childReduceMotion);
         }
         if (launchParams)
         {
             LaunchParamsControl.Refresh();
-            LaunchParamsControl.AnimateEntrance(_reduceMotion);
+            LaunchParamsControl.AnimateEntrance(childReduceMotion);
         }
         if (precompile)
         {
             PrecompileControl.Refresh();
-            PrecompileControl.AnimateEntrance(_reduceMotion);
+            PrecompileControl.AnimateEntrance(childReduceMotion);
         }
         if (!account && XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), AccountActionButton))
             AccountButton.Focus(FocusState.Programmatic);
@@ -1604,7 +1693,6 @@ public sealed partial class SettingsPane : UserControl
     {
         _selectionStoryboard?.Stop();
         _selectionStoryboard = null;
-        var storyboard = _reduceMotion ? null : new Storyboard();
         var accentBrush = (Brush)Resources["AccentStrongBrush"];
         for (var i = 0; i < _categories.Length; i++)
         {
@@ -1620,28 +1708,30 @@ public sealed partial class SettingsPane : UserControl
             _categoryChevrons[i].Foreground = selected && !_highContrast ? accentBrush : foreground;
             _categoryChevrons[i].Opacity = selected ? 0.92 : 0.42;
             var marker = _categoryMarkers[i];
-            if (storyboard is null)
+            float targetOpacity = selected ? 1f : 0f;
+            var markerVisual = ElementCompositionPreview.GetElementVisual(marker);
+            if (!_markerInitialized[i])
             {
-                marker.Opacity = selected ? 1 : 0;
+                _markerInitialized[i] = true;
+                markerVisual.Opacity = 0f;
+                marker.Opacity = 1;
+            }
+            if (_reduceMotion)
+            {
+                markerVisual.StopAnimation("Opacity");
+                markerVisual.Opacity = targetOpacity;
                 continue;
             }
 
-            var animation = new DoubleAnimation
-            {
-                From = marker.Opacity,
-                To = selected ? 1 : 0,
-                Duration = TimeSpan.FromMilliseconds(170),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            };
-            Storyboard.SetTarget(animation, marker);
-            Storyboard.SetTargetProperty(animation, "Opacity");
-            storyboard.Children.Add(animation);
-        }
+            if (Math.Abs(markerVisual.Opacity - targetOpacity) < 0.01f)
+                continue;
 
-        if (storyboard is not null)
-        {
-            _selectionStoryboard = storyboard;
-            storyboard.Begin();
+            var compositor = markerVisual.Compositor;
+            var anim = compositor.CreateScalarKeyFrameAnimation();
+            anim.InsertKeyFrame(0f, markerVisual.Opacity);
+            anim.InsertKeyFrame(1f, targetOpacity, compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f)));
+            anim.Duration = TimeSpan.FromMilliseconds(150);
+            markerVisual.StartAnimation("Opacity", anim);
         }
     }
     private void FocusSelectedCategory()
@@ -2070,7 +2160,8 @@ public sealed partial class SettingsPane : UserControl
         StopSliderRepeatSound();
         _pageStoryboard?.Stop();
         _pageStoryboard = null;
-        _pageTransitioning = false;
+        _pageTransitionGeneration++;
+        ResetDetailComposition();
         _isClosing = true;
         Animate(false, ++_animationGeneration);
     }
@@ -2078,23 +2169,25 @@ public sealed partial class SettingsPane : UserControl
     {
         _activeStoryboard?.Stop(); _activeStoryboard = null;
         LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
+        double closedDrawerOffset = -(PaneWidth + (DetailPane.Visibility == Visibility.Visible ? DetailWidth : 0));
         if (_reduceMotion)
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;
-            PaneTranslation.X = opening ? 0 : -PaneWidth;
-            PageTranslation.X = opening ? 0 : -DetailWidth;
+            PaneTranslation.X = 0;
+            PageTranslation.X = 0;
+            DrawerTranslation.X = opening ? 0 : closedDrawerOffset;
             CompleteAnimation(opening, generation);
             return;
         }
         int durationMs = opening ? 250 : 240;
         var storyboard = new Storyboard();
-        AddSpline(PaneTranslation, nameof(TranslateTransform.X), PaneTranslation.X, opening ? 0 : -PaneWidth, durationMs);
+        // 方案A：左栏（PaneSurface）与二级详情页（DetailHost + DetailPaneClip）放在同一个 DrawerHost 内整体平移，
+        // 收起或直达打开时两者同步进退，裁剪区与左栏边缘永远严丝合缝，不再各自按不同宽度脱节位移。
+        AddSpline(DrawerTranslation, nameof(TranslateTransform.X), DrawerTranslation.X, opening ? 0 : closedDrawerOffset, durationMs);
         // 遮罩收尾和抽屉退场用同一个时长：遮罩先归零、抽屉还压在主界面上那段，
         // 合成基线一直在动，DWM 会多采一次；两端对齐就只剩一个退场动作。
         AddSpline(Backdrop, nameof(UIElement.Opacity), Backdrop.Opacity, opening ? 1 : 0, opening ? 190 : durationMs);
-        if (!opening && DetailPane.Visibility == Visibility.Visible)
-            AddSpline(PageTranslation, nameof(TranslateTransform.X), PageTranslation.X, -DetailWidth, durationMs);
         storyboard.Completed += (_, _) => CompleteAnimation(opening, generation);
         _activeStoryboard = storyboard;
         storyboard.Begin();
@@ -2123,6 +2216,7 @@ public sealed partial class SettingsPane : UserControl
         if (generation != _animationGeneration) return;
         if (opening)
         {
+            DrawerTranslation.X = 0;
             PaneTranslation.X = 0;
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = 1;
@@ -2145,9 +2239,10 @@ public sealed partial class SettingsPane : UserControl
         }
         // 收尾：先让实色遮罩归零并摘掉画刷（不留半透明残值），再整层折叠。
         // 毛玻璃的两层（左侧抽屉 / 二级页底板）在这里只是被折叠，全程没有参与过 alpha 动画。
-        PaneTranslation.X = -PaneWidth;
+        PaneTranslation.X = 0;
         PageTranslation.X = 0;
         DetailPane.Visibility = Visibility.Collapsed;
+        DrawerTranslation.X = -PaneWidth;
         Backdrop.Opacity = 0;
         Backdrop.Background = null;
         OverlayRoot.Opacity = 1;

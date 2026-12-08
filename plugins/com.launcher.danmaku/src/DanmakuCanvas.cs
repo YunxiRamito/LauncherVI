@@ -59,15 +59,12 @@ internal sealed class DanmakuCanvas : IDisposable
     private const double MinRiseMs = 3400;
     private const double MinBurstRiseMs = 2800;
 
-    /// <summary>上飘的横向扇开幅度：站点是 fanWidth×0.13（≤ 28px），这里按列宽收窄，免得跨列毛刺。</summary>
-    private const double RiseDrift = 16;
-
     private const double PulseMs = 620;
     private const int MaxPulses = 4;
 
     private const int MaxOnScreenRising = 22;
     private const int MaxOnScreenScrolling = 48;
-    private const int MaxColumns = 4;
+    private const int MaxColumns = 2;
     private const int PendingLimit = 8;
     private const double HitPadding = 2;
 
@@ -169,6 +166,10 @@ internal sealed class DanmakuCanvas : IDisposable
     private DispatcherQueueTimer? _replayTimer;
     private TypedEventHandler<DispatcherQueueTimer, object>? _replayTick;
     private readonly Queue<DanmakuMessage> _replayQueue = new();
+    private readonly List<DanmakuMessage> _ambientPool = [];
+    private int _ambientCursor;
+    private double _lastLiveAt = double.NegativeInfinity;
+    private double _lastAmbientAt = double.NegativeInfinity;
 
     private double _width;
     private double _height;
@@ -300,6 +301,8 @@ internal sealed class DanmakuCanvas : IDisposable
                 try
                 {
                     NoteSeen(message);
+                    _lastLiveAt = _clock.Elapsed.TotalSeconds;
+                    RememberAmbient(message);
                     // 站点：AI 回复本身也结束「思考中」（assets/danmaku.js:586-598 的 finishThinking）。
                     if (message.IsAiReply && message.ReplyTo.Length > 0 && _thinking.ContainsKey(message.ReplyTo))
                     {
@@ -472,6 +475,16 @@ internal sealed class DanmakuCanvas : IDisposable
     }
 
     /// <summary>
+    /// 右侧气泡区宽度：上飘弹幕集中在窗口右侧出弹，避免遮挡左侧与中间主页卡片。
+    /// </summary>
+    private static double RightBubbleZoneWidth(double bandWidth)
+    {
+        if (bandWidth <= 0)
+            return 0;
+        return Math.Min(bandWidth, Math.Clamp(bandWidth * 0.36, 260, 440));
+    }
+
+    /// <summary>
     /// 上飘用「列」而不是轨道：一列是一条竖着的通道，同一列的下一条要等上一条升过
     /// 「自身高度 + 间隙」。列宽决定气泡最大宽度（超了换行，跟站点 <c>overflow-wrap:anywhere</c> 一个意思），
     /// 于是列与列之间横向不会重叠，不需要站点那套矩形碰撞求解。
@@ -483,8 +496,9 @@ internal sealed class DanmakuCanvas : IDisposable
         if (bandWidth <= 0)
             return;
 
-        double target = Math.Max(220, _settings.FontSize * 14);
-        int columns = Math.Clamp((int)Math.Floor(bandWidth / target), 1, MaxColumns);
+        double zoneWidth = RightBubbleZoneWidth(bandWidth);
+        double target = Math.Max(170, _settings.FontSize * 11.5);
+        int columns = Math.Clamp((int)Math.Floor(zoneWidth / target), 1, MaxColumns);
         if (_settings.Lanes > 0)
             columns = Math.Min(columns, Math.Max(1, _settings.Lanes));
         for (int index = 0; index < columns; index++)
@@ -499,44 +513,51 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private double LaneHeight() => Math.Max(26, _settings.FontSize * 1.75 + LaneGap);
 
-    private void Add(DanmakuMessage message)
+    private void Add(DanmakuMessage message) => TryAdd(message, isLive: true, out _);
+
+    private bool TryAdd(DanmakuMessage message, bool isLive, out bool retryLater)
     {
+        retryLater = false;
         if (_disposed || _paused)
-            return;
+            return false;
 
         // 宿主把浮层折叠了（最小化 / 设置页打开 / 插件自己要求隐藏）：这期间不收弹幕。
         // 反正看不见，收进来只是白白造元素；恢复后从新到的那条接着画。
         if (_root.Visibility != Visibility.Visible)
         {
-            Interlocked.Increment(ref _dropped);
-            return;
+            if (isLive)
+                Interlocked.Increment(ref _dropped);
+            return false;
         }
 
         // 尺寸还没来（挂载到容器、等第一次布局之间，流可能已经推来一两条）：
         // 先攒着，等 GeometryChanged 把轨道算出来再补画，不要白白丢掉开场那几条。
         if (_width <= 0 || _height <= 0)
         {
-            if (_pending.Count < PendingLimit)
+            if (isLive && _pending.Count < PendingLimit)
                 _pending.Add(message);
-            return;
+            retryLater = !isLive;
+            return false;
         }
 
         if (message.IsGuest && !_settings.ShowGuests)
-            return;
+            return false;
         if (_settings.IsBlocked(message.Text) ||
             (_settings.BlockedWords.Count > 0 && _settings.IsBlocked(message.Nickname)))
-            return;
+            return false;
 
         if (_riding.Count >= MaxOnScreen)
         {
             // 静止模式上限就是 1 条，后面那些是「等前一条走」而不是丢了，别记进丢弃计数。
-            if (_motion != MotionMode.Still)
+            if (isLive && _motion != MotionMode.Still)
                 Interlocked.Increment(ref _dropped);
-            return;
+            retryLater = !isLive;
+            return false;
         }
 
         double now = _clock.Elapsed.TotalSeconds;
-        NoteArrival(now);
+        if (isLive)
+            NoteArrival(now);
 
         Rect band = VisibleBand();
         if (band.Width < 80 || band.Height < 60)
@@ -558,8 +579,11 @@ internal sealed class DanmakuCanvas : IDisposable
 
         if (!placed)
         {
-            Interlocked.Increment(ref _dropped);
-            return;
+            if (isLive)
+                Interlocked.Increment(ref _dropped);
+            else
+                retryLater = true;
+            return false;
         }
 
         _rendered++;
@@ -581,6 +605,7 @@ internal sealed class DanmakuCanvas : IDisposable
                               $"{DanmakuColors.Describe(palette, SurfaceAlpha(palette), BorderAlpha(palette))} · " +
                               $"「{Clip(message.Text)}」");
         }
+        return true;
     }
 
     // —— 上飘（站点形态）——
@@ -608,8 +633,9 @@ internal sealed class DanmakuCanvas : IDisposable
         if (freeAt - now > (burst ? 0.8 : 1.6))
             return false;
 
-        double step = band.Width / columns;
-        double maxWidth = Math.Max(72, step - ChipGap - ChipEdge * 2);
+        double zoneWidth = RightBubbleZoneWidth(band.Width);
+        double step = zoneWidth / columns;
+        double maxWidth = Math.Max(110, Math.Min(step - ChipGap - ChipEdge, zoneWidth - ChipEdge * 2));
         if (Build(message, palette, maxWidth, wrap: true) is not { } chip)
             return false;
 
@@ -629,19 +655,18 @@ internal sealed class DanmakuCanvas : IDisposable
         double left = columnRight - chip.Width;
         double top = band.Bottom - chip.Height - ChipEdge;
 
-        // 站点的扇开：方向左右交替，幅度 fanWidth×0.13；爆发时两倍。
-        double drift = burst ? RiseDrift * 1.6 : RiseDrift;
+        // 气泡从右侧轻盈冒出并微微左右摇曳上浮：起点偏右 20px + 弹性缩放，随后以 S 形轻微摆动升起。
         _fanSign = -_fanSign;
-        double dx = _fanSign * drift;
+        double sway = _fanSign * (burst ? 14.0 : 9.0);
+        double dx = sway * 0.35;
 
         ElementCompositionPreview.SetIsTranslationEnabled(chip.Chip, true);
         Visual visual = ElementCompositionPreview.GetElementVisual(chip.Chip);
-        visual.Properties.InsertVector3("Translation", Vector3.Zero);
-        AnimateLinear(visual, "Translation.Y", 0, -travel, duration);
-        AnimateLinear(visual, "Translation.X", 0, dx, duration);
+        visual.Properties.InsertVector3("Translation", new Vector3(20f, 0f, 0f));
+        AnimateBubbleRise(visual, travel, duration);
+        AnimateBubbleSway(visual, startOffsetX: 20.0, sway, dx, duration);
+        AnimateBubblePop(visual, chip.Width, chip.Height, burst);
         AnimateOpacity(visual, duration, fadeIn: true);
-        if (burst)
-            Pulse(visual, chip.Width, chip.Height);
 
         Commit(chip.Chip, message, chip.Visual, left, top, 0, 0, dx, -travel, now, duration,
             chip.Width, chip.Height);
@@ -1040,14 +1065,15 @@ internal sealed class DanmakuCanvas : IDisposable
             return;
         }
 
-        // 先记下当前已见过或在屏的 id，再把整批按时间正序写入 _seen（这样批内互相引用也能解析出来）。
-        var alreadyKnown = new HashSet<string>(_seen.Keys, StringComparer.Ordinal);
+        // 只对当前仍在屏或排队中的消息去重，不把历史 _seen 挡掉，
+        // 否则用户收起再展开时不会再看到气泡飘出。
+        var alreadyKnown = new HashSet<string>(StringComparer.Ordinal);
         foreach (Flight flight in _riding)
             alreadyKnown.Add(flight.Message.Id);
         foreach (DanmakuMessage queued in _replayQueue)
             alreadyKnown.Add(queued.Id);
 
-        // GetRecentAsync 返回新的在前，倒着遍历即时间正序（旧 → 新）。
+        // GetRecentAsync / GetHistoryAsync 均返回新的在前，倒着遍历即时间正序（旧 → 新）。
         var fresh = new List<DanmakuMessage>();
         for (int index = messages.Count - 1; index >= 0; index--)
         {
@@ -1064,10 +1090,31 @@ internal sealed class DanmakuCanvas : IDisposable
         const int maxReplay = 12;
         int start = Math.Max(0, fresh.Count - maxReplay);
         for (int index = start; index < fresh.Count; index++)
+        {
+            RememberAmbient(fresh[index]);
             _replayQueue.Enqueue(fresh[index]);
+        }
 
         _context.Log.Info($"回放最近弹幕：排入 {fresh.Count - start} 条（共读到 {messages.Count} 条）");
         PumpReplayQueue();
+    }
+
+    private void RememberAmbient(DanmakuMessage message)
+    {
+        if (message.Id.Length == 0)
+            return;
+        for (int i = 0; i < _ambientPool.Count; i++)
+        {
+            if (string.Equals(_ambientPool[i].Id, message.Id, StringComparison.Ordinal))
+            {
+                _ambientPool[i] = message;
+                return;
+            }
+        }
+        _ambientPool.Add(message);
+        const int maxPool = 20;
+        if (_ambientPool.Count > maxPool)
+            _ambientPool.RemoveAt(0);
     }
 
     private void PumpReplayQueue()
@@ -1078,7 +1125,10 @@ internal sealed class DanmakuCanvas : IDisposable
             return;
         }
 
-        Add(_replayQueue.Dequeue());
+        DanmakuMessage next = _replayQueue.Peek();
+        if (TryAdd(next, isLive: false, out bool retryLater) || !retryLater)
+            _replayQueue.Dequeue();
+
         if (_replayQueue.Count == 0)
         {
             StopReplayTimer();
@@ -1092,7 +1142,7 @@ internal sealed class DanmakuCanvas : IDisposable
         {
             _replayTick = (_, _) => PumpReplayQueue();
             _replayTimer = _dispatcher.CreateTimer();
-            _replayTimer.Interval = TimeSpan.FromMilliseconds(260);
+            _replayTimer.Interval = TimeSpan.FromMilliseconds(420);
             _replayTimer.IsRepeating = true;
             _replayTimer.Tick += _replayTick;
         }
@@ -1377,6 +1427,66 @@ internal sealed class DanmakuCanvas : IDisposable
         visual.StartAnimation(property, animation);
     }
 
+    /// <summary>气泡纵向浮起：前段略快冒出，后段平稳上浮。</summary>
+    private static void AnimateBubbleRise(Visual visual, double travel, double seconds)
+    {
+        Compositor compositor = visual.Compositor;
+        ScalarKeyFrameAnimation animation = compositor.CreateScalarKeyFrameAnimation();
+        CubicBezierEasingFunction popEase = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(0.16f, 1.0f), new Vector2(0.32f, 1.0f));
+        LinearEasingFunction linear = compositor.CreateLinearEasingFunction();
+        animation.InsertKeyFrame(0f, 0f);
+        animation.InsertKeyFrame(0.14f, (float)(-travel * 0.18), popEase);
+        animation.InsertKeyFrame(1f, (float)(-travel), linear);
+        animation.Duration = TimeSpan.FromSeconds(seconds);
+        visual.StartAnimation("Translation.Y", animation);
+    }
+
+    /// <summary>气泡横向：从右侧滑入所在列，随后像水中气泡般轻柔左右摇曳。</summary>
+    private static void AnimateBubbleSway(Visual visual, double startOffsetX, double sway, double finalDx, double seconds)
+    {
+        Compositor compositor = visual.Compositor;
+        ScalarKeyFrameAnimation animation = compositor.CreateScalarKeyFrameAnimation();
+        CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f));
+        CubicBezierEasingFunction easeInOut = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(0.45f, 0.05f), new Vector2(0.55f, 0.95f));
+        animation.InsertKeyFrame(0f, (float)startOffsetX);
+        animation.InsertKeyFrame(0.12f, 0f, easeOut);
+        animation.InsertKeyFrame(0.44f, (float)sway, easeInOut);
+        animation.InsertKeyFrame(0.74f, (float)(-sway * 0.55), easeInOut);
+        animation.InsertKeyFrame(1f, (float)finalDx, easeInOut);
+        animation.Duration = TimeSpan.FromSeconds(seconds);
+        visual.StartAnimation("Translation.X", animation);
+    }
+
+    /// <summary>气泡冒出时的弹性缩放（右下锚点弹出，爆发时略微放大脉冲）。</summary>
+    private void AnimateBubblePop(Visual visual, double width, double height, bool burst)
+    {
+        visual.CenterPoint = new Vector3((float)(width * 0.85), (float)height, 0f);
+        Compositor compositor = visual.Compositor;
+        Vector3KeyFrameAnimation animation = compositor.CreateVector3KeyFrameAnimation();
+        CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(0.18f, 1.0f), new Vector2(0.32f, 1.0f));
+        CubicBezierEasingFunction easeInOut = compositor.CreateCubicBezierEasingFunction(
+            new Vector2(0.45f, 0.05f), new Vector2(0.55f, 0.95f));
+
+        bool allowPulse = burst && _effects && _pulseUntil.Count < MaxPulses;
+        float peak = allowPulse ? 1.06f : 1.02f;
+        animation.InsertKeyFrame(0f, new Vector3(0.68f, 0.68f, 1f));
+        animation.InsertKeyFrame(0.58f, new Vector3(peak, peak, 1f), easeOut);
+        animation.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f), easeInOut);
+        animation.Duration = TimeSpan.FromMilliseconds(allowPulse ? PulseMs : 320);
+        visual.StartAnimation("Scale", animation);
+
+        if (allowPulse)
+        {
+            _pulseUntil.Add(_clock.Elapsed.TotalSeconds + PulseMs / 1000.0);
+            _pulses++;
+            _burstPulses++;
+        }
+    }
+
     /// <summary>
     /// 淡入 <see cref="FadeInMs"/> / 淡出 <see cref="FadeOutMs"/>，中间保持不透明。
     /// 站点是 smoothstep（<c>paintFlight</c> 里 <c>f×f×(3−2f)</c>），这里用三个中间帧逼近同一根曲线。
@@ -1403,28 +1513,6 @@ internal sealed class DanmakuCanvas : IDisposable
         animation.InsertKeyFrame(1f, 0f);
         animation.Duration = TimeSpan.FromSeconds(seconds);
         visual.StartAnimation("Opacity", animation);
-    }
-
-    /// <summary>
-    /// 爆发窗口里的「缩放脉冲」：一条弹幕只脉冲一次，幅度 6%（站点那边是整层扇开 + 快进，
-    /// 这里是观感等价的最小实现）。并发有上限（<see cref="MaxPulses"/>），刷屏时也不会堆。
-    /// </summary>
-    private void Pulse(Visual visual, double width, double height)
-    {
-        if (!_effects || _pulseUntil.Count >= MaxPulses)
-            return;
-
-        visual.CenterPoint = new Vector3((float)(width / 2), (float)(height / 2), 0);
-        Vector3KeyFrameAnimation animation = visual.Compositor.CreateVector3KeyFrameAnimation();
-        animation.InsertKeyFrame(0f, new Vector3(1f, 1f, 1f));
-        animation.InsertKeyFrame(0.35f, new Vector3(1.06f, 1.06f, 1f));
-        animation.InsertKeyFrame(1f, new Vector3(1f, 1f, 1f));
-        animation.Duration = TimeSpan.FromMilliseconds(PulseMs);
-        visual.StartAnimation("Scale", animation);
-
-        _pulseUntil.Add(_clock.Elapsed.TotalSeconds + PulseMs / 1000.0);
-        _pulses++;
-        _burstPulses++;
     }
 
     // —— 爆发窗口（站点 danmaku.js:1613）——
@@ -1475,6 +1563,43 @@ internal sealed class DanmakuCanvas : IDisposable
         {
             _boardWasBusy = false;
             _context.Log.Info($"弹幕全部飞完，元素已回收（累计渲染 {_rendered} 条，丢 {_dropped} 条）");
+        }
+
+        PumpAmbientBubble(now);
+    }
+
+    /// <summary>
+    /// 实时流暂时无人发言时，从最近/历史池里温和轮播气泡，避免弹完一轮后右侧长期空白；
+    /// 一旦收到新的实时弹幕立即让路。
+    /// </summary>
+    private void PumpAmbientBubble(double now)
+    {
+        if (_paused || _root.Visibility != Visibility.Visible || _width <= 0 || _height <= 0)
+            return;
+        if (_replayQueue.Count > 0 || _ambientPool.Count == 0)
+            return;
+        if (_motion == MotionMode.Still ? _riding.Count > 0 : _riding.Count >= 4)
+            return;
+        if (now - _lastLiveAt < 3.0 || now - _lastAmbientAt < 1.5)
+            return;
+
+        for (int attempt = 0; attempt < _ambientPool.Count; attempt++)
+        {
+            int index = (_ambientCursor + attempt) % _ambientPool.Count;
+            DanmakuMessage candidate = _ambientPool[index];
+            bool onScreen = _ambientPool.Count > _riding.Count &&
+                            _riding.Any(f => string.Equals(f.Message.Id, candidate.Id, StringComparison.Ordinal));
+            if (onScreen)
+                continue;
+
+            if (TryAdd(candidate, isLive: false, out bool retryLater))
+            {
+                _ambientCursor = (index + 1) % _ambientPool.Count;
+                _lastAmbientAt = now;
+                return;
+            }
+            if (retryLater)
+                return;
         }
     }
 
@@ -1753,6 +1878,7 @@ internal sealed class DanmakuCanvas : IDisposable
         }
 
         ClearBoard();
+        _ambientPool.Clear();
         _root.Children.Clear();
         _context.Log.Info($"弹幕画布已关闭（本次渲染 {_rendered} 条，丢 {_dropped} 条，峰值在屏 {_peakOnScreen} 条，" +
                           $"爆发 {_bursts} 次，脉冲 {_pulses} 次）");

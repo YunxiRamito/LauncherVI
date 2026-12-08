@@ -165,6 +165,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private bool _hasExpandedOnce;
     private long _collapsedAt;
+    private IReadOnlyList<DanmakuMessage> _lastPreloaded = [];
 
     /// <summary>样式弹层缓存的账号弹幕外观（发弹幕时随请求一起带出）。</summary>
     private Flyout? _styleFlyout;
@@ -316,6 +317,8 @@ internal sealed class DanmakuOverlay : IDisposable
             _hasExpandedOnce = true;
             if (shouldPreload)
                 _ = PreloadOnExpandAsync();
+            else if (_lastPreloaded.Count > 0)
+                _board.ReplayRecent(_lastPreloaded);
             StartPresenceTimer();
         }
 
@@ -1099,7 +1102,7 @@ internal sealed class DanmakuOverlay : IDisposable
         if (double.IsNaN(left)) left = 0;
         if (double.IsNaN(top)) top = 0;
 
-        double spawnX = Math.Max(left + _dockWidth / 2, _width * MinimumSpawnFraction);
+        double spawnX = Math.Max(left + _dockWidth, _width * MinimumSpawnFraction);
         double shiftX = spawnX - _width;
 
         // 控制条固定在控制面板上方，弹幕带永远是"控制条以上的整块区域"。
@@ -1131,7 +1134,7 @@ internal sealed class DanmakuOverlay : IDisposable
         if (double.IsNaN(left)) left = 0;
         if (double.IsNaN(top)) top = 0;
 
-        double spawnX = Math.Max(left + _dockWidth / 2, _width * MinimumSpawnFraction);
+        double spawnX = Math.Max(left + _dockWidth, _width * MinimumSpawnFraction);
         _context.Log.Info(string.Format(CultureInfo.InvariantCulture,
             "锚点：控制条 ({0:0},{1:0} 宽 {2:0}×高 {3:0}) · 出弹 x={4:0} · 弹幕带 0–{5:0}（画布 {6:0}×{7:0}）",
             left, top, _dockWidth, _dockHeight, spawnX, Math.Max(0, top - BandGap), _width, _height));
@@ -1508,8 +1511,40 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             DanmakuHistoryResult recent = await _actions.GetRecentAsync(20, _cancel).ConfigureAwait(true);
-            if (!_disposed && _expanded && recent.Ok && recent.Messages.Count > 0)
-                _board.ReplayRecent(recent.Messages);
+            var replay = new List<DanmakuMessage>();
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            if (recent.Ok && recent.Messages.Count > 0)
+            {
+                foreach (DanmakuMessage msg in recent.Messages)
+                {
+                    if (msg.Id.Length == 0 || seenIds.Add(msg.Id))
+                        replay.Add(msg);
+                }
+            }
+
+            // 最近 5 分钟无人发言时 recent 会是 0 条：回退到历史接口补齐最近 12 条，
+            // 保证点开「弹」按钮时右侧总能飘出气泡弹幕，而不是面对一片空白。
+            if (replay.Count < 6)
+            {
+                DanmakuHistoryResult history = await _actions.GetHistoryAsync(12, _cancel).ConfigureAwait(true);
+                if (history.Ok && history.Messages.Count > 0)
+                {
+                    foreach (DanmakuMessage msg in history.Messages)
+                    {
+                        if (msg.Id.Length == 0 || seenIds.Add(msg.Id))
+                            replay.Add(msg);
+                        if (replay.Count >= 12)
+                            break;
+                    }
+                }
+            }
+
+            if (!_disposed && replay.Count > 0)
+            {
+                _lastPreloaded = replay;
+                if (_expanded)
+                    _board.ReplayRecent(replay);
+            }
 
             if (_disposed || !_actions.AccountChannelActive)
                 return;

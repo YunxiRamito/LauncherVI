@@ -194,8 +194,8 @@ internal static class DanmakuChip
 
         internal double PadX => 0.68 * Rem;
 
-        /// <summary>圆角 <c>14px</c>（<c>assets/danmaku.css:686</c>），直角档归零。</summary>
-        internal double Radius => SquareCorners ? 0 : 14 * Zoom;
+        /// <summary>圆角 <c>16px</c>（气泡圆润观感），直角档归零。</summary>
+        internal double Radius => SquareCorners ? 0 : 16 * Zoom;
 
         /// <summary>头行字号覆盖：历史面板是 <c>.7rem</c>（<c>assets/danmaku.css:289</c>），不是芯片的 <c>.74em</c>；0 = 用 .74em。</summary>
         internal double HeadFontOverride { get; init; }

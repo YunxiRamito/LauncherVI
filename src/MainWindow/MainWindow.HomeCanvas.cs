@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private readonly SystemMonitor _systemMonitor = new();
     private LauncherPluginHost? _pluginHost;
     private FrameworkElement? _pluginSurfaceElement;
+    private bool _homeCanvasInitialized;
 
     // Stage geometry handed to the surface so it can lay itself out.
     private const double CanvasStageWidth = 1280;
@@ -58,6 +59,8 @@ public sealed partial class MainWindow
         ApplyPluginSurface();
         ApplyPluginOverlays();
         ApplySurfaceShell();
+        _homeCanvasInitialized = true;
+        SyncDashboardCardsWithSurface();
 
         LogPluginSummary();
 
@@ -102,12 +105,14 @@ public sealed partial class MainWindow
             PluginSurfaceHost.Content = null;
             PluginSurfaceHost.Visibility = Visibility.Collapsed;
             _pluginSurfaceElement = null;
+            SyncDashboardCardsWithSurface();
             return;
         }
 
         if (_pluginSurfaceElement is not null && ReferenceEquals(PluginSurfaceHost.Content, _pluginSurfaceElement))
         {
             PluginSurfaceHost.Visibility = Visibility.Visible;
+            SyncDashboardCardsWithSurface();
             return;
         }
 
@@ -141,6 +146,7 @@ public sealed partial class MainWindow
             // 插件自己不知道窗口是 Win10 还是 Win11 档位，宿主在这里补扫一次，
             // 否则切到直角档后插件界面还是圆角。
             SyncCornerRadii(_pluginSurfaceElement);
+            SyncDashboardCardsWithSurface();
         }
         catch (Exception error)
         {
@@ -149,6 +155,7 @@ public sealed partial class MainWindow
             _pluginSurfaceElement = null;
             PluginSurfaceHost.Content = null;
             PluginSurfaceHost.Visibility = Visibility.Collapsed;
+            SyncDashboardCardsWithSurface();
         }
     }
 

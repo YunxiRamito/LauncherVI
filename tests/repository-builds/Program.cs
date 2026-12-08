@@ -1070,6 +1070,20 @@ using (new FileStream(lockedFile, FileMode.Open, FileAccess.Read, FileShare.None
     Check(lockedOutcome.Leftover.Contains(lockedDir), "the still-present folder is reported as leftover");
 }
 Check(Directory.Exists(lockedDir), "the folder survives, so the registration can be kept for a retry");
+
+// 进度回调路径：逐项删除并把进度推到 100%。
+string progressDir = Path.Combine(removalGameDir, "repo", "progress_repo", "20261203_1");
+Directory.CreateDirectory(Path.Combine(progressDir, "nested"));
+File.WriteAllText(Path.Combine(progressDir, "a.bin"), "1");
+File.WriteAllText(Path.Combine(progressDir, "nested", "b.bin"), "2");
+var progressEvents = new List<RepositoryRemovalProgress>();
+var progressPlan = LauncherRepositoryRemoval.Plan("progress/repo", [progressDir], [],
+    deleteFiles: true, deleteShaders: false, removalDataDir, removalGameDir);
+var progressOutcome = LauncherRepositoryRemoval.Execute(progressPlan, progressEvents.Add);
+Check(progressOutcome.Ok && !Directory.Exists(progressDir), "progress execute removes nested folder tree");
+Check(progressEvents.Any(e => e.Indeterminate) && progressEvents.Any(e => !e.Indeterminate && e.TotalItems >= 3 && e.CompletedItems == e.TotalItems),
+    "progress callback emits scanning and 100% completion states");
+
 Directory.Delete(removalRoot, recursive: true);
 
 // ------------------------------------------------------------------ extras 的 source schema

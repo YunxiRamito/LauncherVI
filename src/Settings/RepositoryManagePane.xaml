@@ -237,6 +237,16 @@
                                     AutomationProperties.AutomationId="RepositoryManageUninstall" />
                         </StackPanel>
 
+                        <StackPanel x:Name="UninstallProgressPanel" Spacing="5" Visibility="Collapsed"
+                                    AutomationProperties.AutomationId="RepositoryManageUninstallProgress">
+                            <TextBlock x:Name="UninstallProgressText" Style="{StaticResource PaneHintStyle}"
+                                       Foreground="{StaticResource PaneTextBrush}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                            <ProgressBar x:Name="UninstallProgressBar" Minimum="0" Maximum="100" Value="0"
+                                         IsIndeterminate="True" Foreground="{StaticResource PaneAccentBrush}"
+                                         AutomationProperties.AutomationId="RepositoryManageUninstallProgressBar" />
+                        </StackPanel>
+
                         <TextBlock x:Name="NoticeText" Style="{StaticResource PaneHintStyle}"
                                    Foreground="{StaticResource PaneAccentBrush}" Visibility="Collapsed"
                                    AutomationProperties.LiveSetting="Polite" />

@@ -135,6 +135,11 @@
             <Grid.Background><AcrylicBrush x:Name="BackdropAcrylic" TintColor="#FF120E16" TintOpacity="0.46" TintLuminosityOpacity="0.60" FallbackColor="#CC120E16" /></Grid.Background>
         </Grid>
 
+        <!-- Layer 1 & 2 unified drawer container: left drawer and detail pane move together on open/close
+             so their displacement and DetailPaneClip never separate when dismissing the whole settings pane. -->
+        <Grid x:Name="DrawerHost" Canvas.ZIndex="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+            <Grid.RenderTransform><TranslateTransform x:Name="DrawerTranslation" X="-264" /></Grid.RenderTransform>
+
         <!-- Layer 1: Stage 2 GTA 6 frosted sub-page gliding out from behind the left parent drawer
              and filling the full remaining width cleanly (no back button inside Stage 2). -->
         <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -733,7 +738,7 @@
         <!-- Layer 2: Stage 1 Sleek Left Parent Drawer (fixed 264px width, sits above DetailHost so Stage 2 glides out from behind) -->
         <Border x:Name="PaneSurface" Canvas.ZIndex="2" Width="264" HorizontalAlignment="Left" VerticalAlignment="Stretch"
                 BorderThickness="0,0,1,0" RenderTransformOrigin="0,0.5">
-            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="-264" /></Border.RenderTransform>
+            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="0" /></Border.RenderTransform>
             <Grid>
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                 <Border x:Name="NavigationSurface" Grid.RowSpan="2">
@@ -874,6 +879,7 @@
                 </Grid>
             </Grid>
         </Border>
+        </Grid>
     </Grid>
 </UserControl>
 
