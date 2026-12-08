@@ -62,6 +62,20 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
+                            <TextBlock x:Name="OverrideGameSettingsTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
+                            <TextBlock x:Name="OverrideGameSettingsHint" Style="{StaticResource PaneHintStyle}" />
+                        </StackPanel>
+                        <ToggleSwitch x:Name="OverrideGameSettingsToggle" Grid.Column="1" MinWidth="0"
+                                      OnContent="" OffContent="" VerticalAlignment="Center"
+                                      Toggled="OverrideGameSettings_Toggled"
+                                      AutomationProperties.AutomationId="LaunchParamsOverrideGameSettings" />
+                    </Grid>
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
                             <TextBlock x:Name="PerRepoTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
                             <TextBlock x:Name="PerRepoHint" Style="{StaticResource PaneHintStyle}" />
                         </StackPanel>

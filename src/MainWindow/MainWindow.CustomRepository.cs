@@ -403,7 +403,7 @@ public sealed partial class MainWindow
             if (isLarp)
                 await ResolveNestedGameDirectoryAsync();
             string gameExe = LauncherRuntime.GameExePath();
-            var passThrough = ui.CustomRepositoryPassLaunchParams
+            var passThrough = ui.CustomRepositoryPassLaunchParams && settings.Params.OverrideGameSettings
                 ? LauncherLaunch.BuildLocalPassThrough(settings.Params)
                 : null;
             var (effectiveArgs, effectiveEnv) = LauncherLocalRepository.BuildEffectiveLaunch(

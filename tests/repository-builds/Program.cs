@@ -623,6 +623,40 @@ Check(leonidaPlan.Env["LEONIDA_HOME"] == contractContext.DataDir, "contract envi
 Check(leonidaPlan.Env["LEONIDA_TEARING"] == "1", "runtime extra env populates missing key");
 Check(leonidaPlan.Env["LEONIDA_FPS_CAP"] == "120", "user ExtraSets override runtime extra env");
 
+// Issue #60：默认关闭「由启动器覆盖游戏内设置」时，不注入画面与 S/X 模式预设环境变量和参数，
+// 避免锁死游戏内 F1 菜单；仅保留运行路径（LEONIDA_HOME）与用户显式填写的 ExtraArgs / ExtraSets。
+var unlockedLeonidaPlan = LauncherVersionContract.BuildLaunchPlan(
+    leonidaFixture,
+    new VersionContractContext
+    {
+        InstallDir = @"C:\port\mandy",
+        GameDir = contractContext.GameDir,
+        GameExe = contractContext.GameExe,
+        CacheDir = @"C:\cache\mandy",
+        DataDir = contractContext.DataDir,
+        UserCacheDir = contractContext.UserCacheDir,
+        RepoSlug = "ProjectLeonida-mandy",
+        Overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+    },
+    out _,
+    new LauncherVersionContract.ContractLaunchExtras
+    {
+        ApplyPresetSettings = false,
+        SupportsSet = false,
+        Sets = [new KeyValuePair<string, string>("USER_CUSTOM", "1")],
+        Args = ["--strict"],
+    });
+Check(unlockedLeonidaPlan is not null, "unlocked leonida plan builds cleanly without preset injection");
+Check(!unlockedLeonidaPlan!.Args.Contains("--console"), "console preset arg is skipped when ApplyPresetSettings=false");
+Check(!unlockedLeonidaPlan.Env.ContainsKey("TEST_OUTPUT")
+      && !unlockedLeonidaPlan.Env.ContainsKey("TEST_FSR")
+      && !unlockedLeonidaPlan.Env.ContainsKey("TEST_FG"),
+    "preset environment variables are not injected when ApplyPresetSettings=false");
+Check(unlockedLeonidaPlan.Env["LEONIDA_HOME"] == contractContext.DataDir
+      && unlockedLeonidaPlan.Env["USER_CUSTOM"] == "1"
+      && unlockedLeonidaPlan.Args.Contains("--strict"),
+    "runtime path env and explicit user ExtraSets/ExtraArgs remain intact when presets are disabled");
+
 string menuTempPath = Path.Combine(Path.GetTempPath(), $"launchervi-menu-check-{Guid.NewGuid():N}.txt");
 try
 {

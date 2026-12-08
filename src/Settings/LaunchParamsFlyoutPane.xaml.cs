@@ -56,7 +56,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         InitializeComponent();
         PaneTranslation.X = PaneWidthValue;
-        _focusStops = [CloseButton, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
+        _focusStops = [CloseButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
             TextureQualitySelector, VSyncSelector, FgTypeSelector, FramegenSelector, FpsSlider,
             SeriesSToggle, ApplyButton];
         foreach (Control stop in _focusStops)
@@ -81,6 +81,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         _text = text.Get;
         PaneHeading.Text = Text("paramsFlyoutHeading");
+        OverrideGameSettingsLabel.Text = Text("launchParamsOverrideTitle");
+        OverrideGameSettingsHint.Text = Text("launchParamsOverrideHint");
         PerRepoLabel.Text = Text("launchParamsPerRepoTitle");
         PerRepoHint.Text = Text("launchParamsPerRepoHint");
         ResLabel.Text = Text("launchParamsResolution");
@@ -95,6 +97,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         SeriesSHint.Text = Text("launchParamsSeriesSHint");
         ApplyHint.Text = Text("paramsFlyoutApplyHint");
         ApplyButton.Content = Text("paramsFlyoutApply");
+        AutomationProperties.SetName(OverrideGameSettingsToggle, Text("launchParamsOverrideTitle"));
         AutomationProperties.SetName(PerRepoToggle, Text("launchParamsPerRepoTitle"));
         AutomationProperties.SetName(CloseButton, Text("close"));
         AutomationProperties.SetName(ApplyButton, Text("paramsFlyoutApply"));
@@ -410,8 +413,10 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         _loading = true;
         try
         {
+            OverrideGameSettingsToggle.IsOn = p.OverrideGameSettings;
             PerRepoToggle.IsEnabled = LauncherSettings.SupportsRepoParamsOverride(repo);
             PerRepoToggle.IsOn = settings.HasRepoParamsOverride(repo);
+            ApplyPresetControlsEnabled(p.OverrideGameSettings);
             SelectByValue(ResSelector, p.Res);
             SelectByValue(DlssSelector, p.Dlss);
             SelectByValue(RayTracingSelector, p.RayTracing);
@@ -485,6 +490,28 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private int GetFramegenMultiplier() =>
         FramegenSelector.SelectedItem is ComboBoxItem item && item.Tag is int value ? value : 0;
 
+    private void ApplyPresetControlsEnabled(bool enabled)
+    {
+        ResSelector.IsEnabled = enabled;
+        DlssSelector.IsEnabled = enabled;
+        RayTracingSelector.IsEnabled = enabled;
+        TextureQualitySelector.IsEnabled = enabled;
+        VSyncSelector.IsEnabled = enabled;
+        FgTypeSelector.IsEnabled = enabled;
+        FramegenSelector.IsEnabled = enabled;
+        FpsSlider.IsEnabled = enabled;
+        SeriesSToggle.IsEnabled = enabled;
+    }
+
+    private void OverrideGameSettings_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_loading)
+            return;
+        SoundRequested?.Invoke(this, "toggle");
+        ApplyPresetControlsEnabled(OverrideGameSettingsToggle.IsOn);
+        CommitIfReady();
+    }
+
     private void PerRepo_Toggled(object sender, RoutedEventArgs args)
     {
         if (_loading)
@@ -541,6 +568,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             return;
         var settings = LauncherRuntime.Settings;
         var p = settings.EffectiveParamsFor(settings.Ui.SelectedRepo);
+        p.OverrideGameSettings = OverrideGameSettingsToggle.IsOn;
         p.Res = (ResSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.Res;
         p.Dlss = (DlssSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.Dlss;
         p.RayTracing = (RayTracingSelector.SelectedItem as ComboBoxItem)?.Tag as string ?? p.RayTracing;

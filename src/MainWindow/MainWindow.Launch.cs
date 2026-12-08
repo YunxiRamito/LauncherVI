@@ -956,9 +956,12 @@ public sealed partial class MainWindow
             if (larpOutput is not null)
                 await PrepareLarpShaderHeapAsync(plan, larpGpu, token).ConfigureAwait(true);
 
-            var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
-            if (menuSynced.Count > 0)
-                job.Log($"已同步 F1 菜单配置文件（防止旧保存覆盖启动参数）：{string.Join("；", menuSynced)}");
+            if (activeParams.OverrideGameSettings)
+            {
+                var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
+                if (menuSynced.Count > 0)
+                    job.Log($"已同步 F1 菜单配置文件（防止旧保存覆盖启动参数）：{string.Join("；", menuSynced)}");
+            }
 
             string activeSlot = settings.Saves.ActiveSlots.TryGetValue(repo, out string? repoSlot) && repoSlot.Length > 0
                 ? repoSlot
@@ -1524,7 +1527,7 @@ public sealed partial class MainWindow
                 // 文件已经在就算结算过；顺手补一条 done，下次连目录都不用扫。
                 // 记 debug 级：每次启动都写一行 info 太吵，但排查"到底检没检查"需要它。
                 job.Log($"可选文件 {extra.Id}：已就绪（{target} 里有 {extra.Marker}）", "debug");
-                if (!RepositoryExtras.IsSettledState(state, target))
+                if (!RepositoryExtras.IsSettledState(state, target, extra.Marker))
                     MarkExtraState(settings, repo, extra.Id, RepositoryExtras.DoneState);
                 continue;
             }
@@ -1536,7 +1539,7 @@ public sealed partial class MainWindow
                 continue;
             }
 
-            if (RepositoryExtras.IsSettledState(state, target))
+            if (RepositoryExtras.IsSettledState(state, target, extra.Marker))
                 continue;
 
             if (RepositoryExtras.InFailureBackoff(state))
@@ -1593,7 +1596,7 @@ public sealed partial class MainWindow
                         Engine.LauncherLog.Write("extras", $"更新下载进度失败（界面已收）：{error.GetType().Name} {error.Message}");
                     }
                 }),
-                token).ConfigureAwait(true);
+                token, repo, installed.Version).ConfigureAwait(true);
 
             if (outcome.Ok)
             {

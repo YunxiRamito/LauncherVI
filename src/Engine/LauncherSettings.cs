@@ -72,6 +72,12 @@ internal sealed class LaunchParamsSettings
     /// <summary>垂直同步：off / on / adaptive。</summary>
     public string VSync { get; set; } = "off";
     public bool SeriesS { get; set; }
+    /// <summary>
+    /// 是否由启动器向端口注入画面与 S/X 模式预设环境变量/参数（并同步 F1 菜单配置文件）。
+    /// 默认关闭（Issue #60）：端口环境变量优先级高于游戏内菜单和配置文件，自动注入会锁死游戏内设置；
+    /// 用户的附加参数（<see cref="ExtraArgs"/>）与自定义键值（<see cref="ExtraSets"/>）不受此开关限制。
+    /// </summary>
+    public bool OverrideGameSettings { get; set; }
     public bool FramegenReady { get; set; }
     public List<LaunchSetEntry> ExtraSets { get; set; } = [];
     public List<string> ExtraArgs { get; set; } = [];
@@ -87,6 +93,7 @@ internal sealed class LaunchParamsSettings
         TextureQuality = TextureQuality,
         VSync = VSync,
         SeriesS = SeriesS,
+        OverrideGameSettings = OverrideGameSettings,
         FramegenReady = FramegenReady,
         ExtraSets = ExtraSets
             .Where(entry => entry is not null)

@@ -50,6 +50,8 @@ public sealed partial class LaunchParamsPane : UserControl
         UpdateRepositoryOptionsState();
         PictureTitle.Text = _loc("launchParamsPictureTitle");
         PictureHint.Text = _loc("launchParamsPictureHint");
+        OverrideGameSettingsTitle.Text = _loc("launchParamsOverrideTitle");
+        OverrideGameSettingsHint.Text = _loc("launchParamsOverrideHint");
         PerRepoTitle.Text = _loc("launchParamsPerRepoTitle");
         PerRepoHint.Text = _loc("launchParamsPerRepoHint");
         ResLabel.Text = _loc("launchParamsResolution");
@@ -68,6 +70,7 @@ public sealed partial class LaunchParamsPane : UserControl
         ExtraArgsHint.Text = _loc("launchParamsArgsHint");
         PreviewTitle.Text = _loc("launchParamsPreviewTitle");
         AddSetButton.Content = _loc("launchParamsAddSet");
+        AutomationProperties.SetName(OverrideGameSettingsToggle, _loc("launchParamsOverrideTitle"));
         AutomationProperties.SetName(PerRepoToggle, _loc("launchParamsPerRepoTitle"));
         AutomationProperties.SetName(RayTracingSelector, _loc("launchParamsRayTracing"));
         AutomationProperties.SetName(TextureQualitySelector, _loc("launchParamsTextureQuality"));
@@ -117,7 +120,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [RepositoryOptionsButton, PerRepoToggle, ResSelector, DlssSelector,
+        Control[] stops = [RepositoryOptionsButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector,
             RayTracingSelector, TextureQualitySelector, VSyncSelector,
             FramegenSelector, FramegenMultiplierSelector, FpsBox,
             SeriesSToggle, SeriesSRetryToggle,
@@ -132,8 +135,10 @@ public sealed partial class LaunchParamsPane : UserControl
         string repo = settings.Ui.SelectedRepo;
         var parameters = CurrentParams;
         _loading = true;
+        OverrideGameSettingsToggle.IsOn = parameters.OverrideGameSettings;
         PerRepoToggle.IsEnabled = LauncherSettings.SupportsRepoParamsOverride(repo);
         PerRepoToggle.IsOn = settings.HasRepoParamsOverride(repo);
+        ApplyPresetControlsEnabled(parameters.OverrideGameSettings);
         SelectByValue(ResSelector, parameters.Res);
         SelectByValue(DlssSelector, parameters.Dlss);
         SelectByValue(RayTracingSelector, parameters.RayTracing);
@@ -149,6 +154,28 @@ public sealed partial class LaunchParamsPane : UserControl
         SyncSeriesSRetry();
         UpdateAdvisoryHints();
         UpdatePreview();
+    }
+
+    private void ApplyPresetControlsEnabled(bool enabled)
+    {
+        ResSelector.IsEnabled = enabled;
+        DlssSelector.IsEnabled = enabled;
+        RayTracingSelector.IsEnabled = enabled;
+        TextureQualitySelector.IsEnabled = enabled;
+        VSyncSelector.IsEnabled = enabled;
+        FramegenSelector.IsEnabled = enabled;
+        FramegenMultiplierSelector.IsEnabled = enabled;
+        FpsBox.IsEnabled = enabled;
+        SeriesSToggle.IsEnabled = enabled;
+    }
+
+    private void OverrideGameSettings_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_loading)
+            return;
+        CurrentParams.OverrideGameSettings = OverrideGameSettingsToggle.IsOn;
+        ApplyPresetControlsEnabled(OverrideGameSettingsToggle.IsOn);
+        SaveParams();
     }
 
     private static void SelectByValue(ComboBox selector, string value)

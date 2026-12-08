@@ -244,6 +244,11 @@ internal static class LauncherVersionContract
     /// <summary>附加给版本契约启动命令的通用参数（帧生成倍率、--set 键值对、额外参数、运行时环境变量）。</summary>
     internal sealed class ContractLaunchExtras
     {
+        /// <summary>
+        /// 是否应用 <c>version.json</c> <c>settings[]</c> 中的非路径类预设（画面、主机 S/X 模式等）。
+        /// 为 false 时只保留 <c>type = "path"</c> 的运行路径设置，避免把预设环境变量写死进进程环境、锁死游戏内菜单。
+        /// </summary>
+        internal bool ApplyPresetSettings { get; init; } = true;
         internal int Framegen { get; init; }
         internal bool SupportsSet { get; init; } = true;
         internal bool GuiOnly { get; init; }
@@ -474,8 +479,9 @@ internal static class LauncherVersionContract
         else if (!Path.IsPathFullyQualified(workdir))
             workdir = Path.Combine(context.InstallDir, workdir);
 
+        bool applyPresets = extras?.ApplyPresetSettings ?? true;
         var env = BuildLaunchEnvironment(version, context, settings);
-        ApplySettings(version, context, settings, env, out List<string> settingArgs);
+        ApplySettings(version, context, settings, env, out List<string> settingArgs, applyPresets);
 
         // 顺序是「契约参数 → 设置派生开关」：子命令必须在前，子命令自己的选项在后
         // （darner.exe play <exe> --res 1440 合法；--res 1440 play 会被 clap 拒绝）。
@@ -679,12 +685,16 @@ internal static class LauncherVersionContract
     /// <summary>把设置表应用到环境变量与参数上；bool 用 1/0，其余按声明的 name/value 拼。</summary>
     private static void ApplySettings(RepositoryVersion version, VersionContractContext context,
         IReadOnlyDictionary<string, string> settings, Dictionary<string, string> environment,
-        out List<string> arguments)
+        out List<string> arguments, bool applyPresets = true)
     {
         arguments = [];
         foreach (RepositorySetting setting in version.Settings)
         {
             if (setting.Key.Length == 0 || !settings.TryGetValue(setting.Key, out string? value) || value.Length == 0)
+                continue;
+
+            // 默认不注入画面/S-X 模式预设（Issue #60），仅保留路径类设置（如缓存/数据目录）。
+            if (!applyPresets && !string.Equals(setting.Type, "path", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             RepositorySettingApply apply = setting.Apply;

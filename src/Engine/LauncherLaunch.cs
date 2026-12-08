@@ -74,18 +74,20 @@ internal static class LauncherLaunch
         RepositoryVersion? version = null)
     {
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
-        var globalParams = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["res"] = activeParams.Res,
-            ["dlss"] = activeParams.Dlss,
-            ["fgType"] = activeParams.FgType,
-            ["framegen"] = activeParams.Framegen.ToString(CultureInfo.InvariantCulture),
-            ["fps"] = activeParams.Fps.ToString(CultureInfo.InvariantCulture),
-            ["raytracing"] = activeParams.RayTracing,
-            ["textureQuality"] = activeParams.TextureQuality,
-            ["vsync"] = activeParams.VSync,
-            ["seriesS"] = activeParams.SeriesS ? "true" : "false",
-        };
+        var globalParams = activeParams.OverrideGameSettings
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["res"] = activeParams.Res,
+                ["dlss"] = activeParams.Dlss,
+                ["fgType"] = activeParams.FgType,
+                ["framegen"] = activeParams.Framegen.ToString(CultureInfo.InvariantCulture),
+                ["fps"] = activeParams.Fps.ToString(CultureInfo.InvariantCulture),
+                ["raytracing"] = activeParams.RayTracing,
+                ["textureQuality"] = activeParams.TextureQuality,
+                ["vsync"] = activeParams.VSync,
+                ["seriesS"] = activeParams.SeriesS ? "true" : "false",
+            }
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string cacheDir = LauncherPrecompile.PortCacheDir(settings, installed.Repo);
         return new VersionContractContext
         {
@@ -114,19 +116,23 @@ internal static class LauncherLaunch
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
         var context = BuildContractContext(installed, settings, version);
         bool isLeonida = IsLeonidaContract(version, installed);
+        bool applyPresets = activeParams.OverrideGameSettings;
         var extras = new LauncherVersionContract.ContractLaunchExtras
         {
-            Framegen = activeParams.Framegen,
+            ApplyPresetSettings = applyPresets,
+            Framegen = applyPresets ? activeParams.Framegen : 0,
             SupportsSet = adapter?.Launch?.SupportsSet ?? !isLeonida,
             GuiOnly = adapter?.Launch?.GuiOnly ?? false,
             Sets = EnabledSets(activeParams.ExtraSets)
                 .Select(entry => new KeyValuePair<string, string>(entry.Name, entry.Value))
                 .ToList(),
             Args = activeParams.ExtraArgs,
-            Env = isLeonida ? BuildLeonidaParamEnv(activeParams) : null,
-            Note = isLeonida
+            Env = applyPresets && isLeonida ? BuildLeonidaParamEnv(activeParams) : null,
+            Note = applyPresets && isLeonida
                 ? "画面参数已通过 LEONIDA_* 环境变量传入（该运行时不使用 --res / --dlss / --set 命令行开关）"
-                : null,
+                : !applyPresets
+                    ? "未注入画面与 S/X 模式预设环境变量，由游戏内菜单自由设置（可在「启动参数」中开启覆盖）"
+                    : null,
         };
         return LauncherVersionContract.BuildLaunchPlan(version, context, out error, extras);
     }
@@ -585,11 +591,14 @@ internal static class LauncherLaunch
             env[key] = Fill(value, context);
         foreach (var (key, value) in launch.Env)
             env[key] = Fill(value, context);
-        foreach (var (key, template) in launch.EnvParams)
+        if (activeParams.OverrideGameSettings)
         {
-            string value = Fill(template, context);
-            if (value.Length > 0)
-                env[key] = value;
+            foreach (var (key, template) in launch.EnvParams)
+            {
+                string value = Fill(template, context);
+                if (value.Length > 0)
+                    env[key] = value;
+            }
         }
         if (cacheDir.Length > 0)
         {

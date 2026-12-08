@@ -109,6 +109,22 @@
                               VerticalScrollMode="Auto" IsTabStop="False">
                     <StackPanel Spacing="14" Padding="0,0,4,4">
 
+                        <!-- 由启动器覆盖游戏内设置（默认关闭，不注入环境变量锁死游戏内菜单） -->
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3">
+                                <TextBlock x:Name="OverrideGameSettingsLabel" Style="{StaticResource FpLabelStyle}" />
+                                <TextBlock x:Name="OverrideGameSettingsHint" Style="{StaticResource FpHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="OverrideGameSettingsToggle" Grid.Column="1" MinWidth="0"
+                                          OnContent="" OffContent="" VerticalAlignment="Center"
+                                          Toggled="OverrideGameSettings_Toggled"
+                                          AutomationProperties.AutomationId="ParamsFlyoutOverrideGameSettings" />
+                        </Grid>
+
                         <!-- 仅当前仓库独立生效 -->
                         <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
