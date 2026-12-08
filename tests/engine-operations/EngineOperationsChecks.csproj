@@ -20,6 +20,8 @@
     <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="../../src/Engine/LauncherVersionContract.cs" Link="LauncherVersionContract.cs" />
     <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
+    <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
+    <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" Link="LauncherLarpLaunch.cs" />
     <Compile Include="../../src/Engine/LauncherDownloaderExtras.cs" Link="LauncherDownloaderExtras.cs" />
   </ItemGroup>
 </Project>
