@@ -16,5 +16,10 @@
     <Compile Include="../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
     <Compile Include="../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.cs" Link="LauncherSaves.cs" />
+    <Compile Include="../../src/Engine/LauncherRepositories.cs" Link="LauncherRepositories.cs" />
+    <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
+    <Compile Include="../../src/Engine/LauncherVersionContract.cs" Link="LauncherVersionContract.cs" />
+    <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
+    <Compile Include="../../src/Engine/LauncherDownloaderExtras.cs" Link="LauncherDownloaderExtras.cs" />
   </ItemGroup>
 </Project>

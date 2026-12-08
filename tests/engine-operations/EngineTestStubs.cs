@@ -16,9 +16,51 @@ internal static class LauncherLog
 internal sealed class LauncherSettings
 {
     internal SaveSettings Saves { get; } = new();
+    internal UiSettings Ui { get; } = new();
 
     // LauncherSaves 现在也会扫游戏目录（PR #47），桩里得有这个字段。
     internal string GameDir { get; set; } = string.Empty;
+}
+
+internal sealed class UiSettings
+{
+    internal bool LogMode { get; set; }
+}
+
+internal static class LauncherRuntime
+{
+    internal static LauncherSettings Settings { get; } = new();
+}
+
+internal static class LauncherExe
+{
+    internal static Process StartTracked(string fileName, IEnumerable<string> arguments, string workdir,
+        IReadOnlyDictionary<string, string> environment, Action<string> onLine, bool logMode) =>
+        throw new NotSupportedException("Stub does not spawn port commands.");
+}
+
+internal enum LauncherNetworkScope { Download }
+internal enum LauncherProxyMode { Disabled, System, Manual }
+internal enum LauncherConnectionSource { GitHub, GhproxyNet, GhProxyCom, Ghfast }
+
+internal sealed class LauncherConnectionSettings
+{
+    internal (LauncherProxyMode Mode, Uri? Address) ProxyFor(LauncherNetworkScope scope) =>
+        (LauncherProxyMode.Disabled, null);
+}
+
+internal sealed record LauncherConnectionResolution(LauncherConnectionSource EffectiveSource);
+
+internal static class LauncherConnectionRuntime
+{
+    internal static LauncherConnectionSettings Settings { get; } = new();
+    internal static object? LastProbeResults => null;
+}
+
+internal static class LauncherConnectionRoutes
+{
+    internal static LauncherConnectionResolution Resolve(LauncherConnectionSettings settings, object? probes) =>
+        new(LauncherConnectionSource.GitHub);
 }
 
 internal sealed class SaveSettings

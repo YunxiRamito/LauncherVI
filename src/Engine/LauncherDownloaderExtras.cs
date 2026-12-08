@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -64,22 +65,17 @@ internal static class RepositoryExtras
         string.Equals(state, SkipState, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 记成"已装好"且目标目录里还有东西才算结算过。
-    /// 为什么要看目录：用户自己清过 <c>nvidia-sdk</c> 之后就该重装，而不是被一个过期的 done 卡住。
+    /// 记成"已装好"且目标目录里确实存在契约声明的标记才算结算过。
+    /// 为什么要按 <paramref name="marker"/> 判而不是按"目录非空"判：
+    /// <c>state</c> 是按仓库记的（<c>extra.&lt;id&gt;</c>），但 <c>target</c> 是版本目录；
+    /// 装完旧版本后 state = done，换到新版本时目录里已有端口 exe，
+    /// 若只判"目录里有文件"会把新版本的整套 extras 当成已就绪直接跳过。
     /// </summary>
-    internal static bool IsSettledState(string? state, string target)
+    internal static bool IsSettledState(string? state, string target, string marker)
     {
         if (!string.Equals(state, DoneState, StringComparison.OrdinalIgnoreCase) || target.Length == 0)
             return false;
-        try
-        {
-            return Directory.Exists(target)
-                && Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories).Any();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return false;
-        }
+        return MarkerPresent(target, marker);
     }
 
     /// <summary>失败状态的写法：<c>failed@&lt;unix 秒&gt;</c>，退避判断只靠它，不写进别的字段。</summary>
@@ -185,7 +181,8 @@ internal static class RepositoryExtras
     /// </summary>
     internal static async Task<RepositoryExtraInstallOutcome> EnsureAsync(RepositoryExtra extra, string target,
         string portExe, string portDir, IReadOnlyDictionary<string, string> contractEnvironment,
-        ExtraLog log, Action<string, double?> report, CancellationToken token)
+        ExtraLog log, Action<string, double?> report, CancellationToken token,
+        string repo = "", string version = "")
     {
         if (extra.Id.Length == 0)
             return new(false, "契约里这条 extras 没有 id");
@@ -194,7 +191,7 @@ internal static class RepositoryExtras
 
         if (extra.Source is { IsUsable: true } source)
         {
-            var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token)
+            var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token, repo, version)
                 .ConfigureAwait(false);
             if (outcome.Ok)
                 return outcome;
@@ -223,14 +220,14 @@ internal static class RepositoryExtras
     // ------------------------------------------------------------------ 启动器下载（source）
     private static async Task<RepositoryExtraInstallOutcome> InstallFromSourceAsync(RepositoryExtra extra,
         RepositoryExtraSource source, string target, ExtraLog log, Action<string, double?> report,
-        CancellationToken token)
+        CancellationToken token, string repo = "", string version = "")
     {
         try
         {
             LauncherPaths.EnsureDir(target);
             return source.Files.Count > 0
                 ? await InstallFilesAsync(extra, source, target, log, report, token).ConfigureAwait(false)
-                : await InstallArchiveAsync(extra, source, target, log, report, token).ConfigureAwait(false);
+                : await InstallArchiveAsync(extra, source, target, log, report, token, repo, version).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -299,7 +296,7 @@ internal static class RepositoryExtras
     /// </summary>
     private static async Task<RepositoryExtraInstallOutcome> InstallArchiveAsync(RepositoryExtra extra,
         RepositoryExtraSource source, string target, ExtraLog log, Action<string, double?> report,
-        CancellationToken token)
+        CancellationToken token, string repo = "", string version = "")
     {
         if (source.Url.Length == 0)
             return new(false, "kind = zip 时 source.url 不能为空");
@@ -347,7 +344,7 @@ internal static class RepositoryExtras
         RepositoryExtraInstallOutcome outcome;
         try
         {
-            outcome = ExtractArchive(extra, source, archivePath, target, log, token);
+            outcome = ExtractArchive(extra, source, archivePath, target, log, token, repo, version, cacheKey);
         }
         catch
         {
@@ -365,10 +362,18 @@ internal static class RepositoryExtras
         return outcome;
     }
 
-    /// <summary>按 entries 从归档里挑条目、算落位、解出来。解包本身的失败由调用方收拾归档。</summary>
-    private static RepositoryExtraInstallOutcome ExtractArchive(RepositoryExtra extra, RepositoryExtraSource source,
-        string archivePath, string target, ExtraLog log, CancellationToken token)
+    /// <summary>
+    /// 按 entries 从归档里挑条目、算落位、解出来。解包本身的失败由调用方收拾归档。
+    /// 若同一分卷内已有相同 <c>source.sha256</c> 的已装版本（记在 <c>launcher-builds.json</c>），
+    /// 对大小一致的既有文件直接建硬链接复用，失败时无感退回普通解包。
+    /// </summary>
+    internal static RepositoryExtraInstallOutcome ExtractArchive(RepositoryExtra extra, RepositoryExtraSource source,
+        string archivePath, string target, ExtraLog log, CancellationToken token,
+        string repo = "", string version = "", string cacheKey = "")
     {
+        if (cacheKey.Length == 0)
+            cacheKey = CacheKeyOf(source.Sha256);
+
         var entries = new List<(ZipArchiveEntry Entry, string Name)>();
         using var archive = ZipFile.OpenRead(archivePath);
         foreach (ZipArchiveEntry entry in archive.Entries)
@@ -397,8 +402,13 @@ internal static class RepositoryExtras
         if (prefix.Length == 0)
             prefix = CommonTopDirectory(entries.Select(item => item.Name).ToArray());
 
+        Dictionary<string, (string FullPath, long SizeBytes)> reusable =
+            CollectReusableFiles(repo, extra.Id, cacheKey, target);
+
         int copied = 0;
+        int linked = 0;
         bool verified = source.Sha256.Length > 0;
+        var manifestFiles = new List<InstalledExtraFile>(entries.Count);
         foreach ((ZipArchiveEntry entry, string name) in entries)
         {
             token.ThrowIfCancellationRequested();
@@ -410,19 +420,140 @@ internal static class RepositoryExtras
             if (!source.KeepLayout)
                 relative = Path.GetFileName(relative);
 
-            string destination = SafeJoin(target, Combine(source.Dir, relative), log);
+            string relInTarget = Combine(source.Dir, relative);
+            string destination = SafeJoin(target, relInTarget, log);
             if (destination.Length == 0)
                 return new(false, $"归档条目路径不安全：{name}");
 
             LauncherPaths.EnsureDir(Path.GetDirectoryName(destination)!);
-            entry.ExtractToFile(destination, overwrite: true);
-            copied++;
-            log($"  解出 {Combine(source.Dir, relative)}" +
-                $"（{LauncherPaths.FormatBytes(entry.Length)}）", "info");
+
+            bool hardLinked = false;
+            if (reusable.TryGetValue(relInTarget, out var existing)
+                && existing.SizeBytes == entry.Length
+                && File.Exists(existing.FullPath)
+                && LengthOf(existing.FullPath) == entry.Length)
+            {
+                hardLinked = TryCreateHardLink(destination, existing.FullPath);
+            }
+
+            if (hardLinked)
+            {
+                linked++;
+            }
+            else
+            {
+                entry.ExtractToFile(destination, overwrite: true);
+                copied++;
+                log($"  解出 {relInTarget}" +
+                    $"（{LauncherPaths.FormatBytes(entry.Length)}）", "info");
+            }
+
+            manifestFiles.Add(new InstalledExtraFile
+            {
+                RelativePath = relInTarget,
+                SizeBytes = entry.Length,
+            });
         }
 
-        log($"可选文件 {extra.Id}：共解出 {copied} 个文件到 {JoinForDisplay(target, source.Dir)}", "info");
-        return Judge(extra, target, verified, log);
+        if (linked > 0)
+        {
+            log($"可选文件 {extra.Id}：共落盘 {linked + copied} 个文件到 {JoinForDisplay(target, source.Dir)}" +
+                $"（同分卷硬链接复用 {linked} 个，新解出 {copied} 个）", "info");
+        }
+        else
+        {
+            log($"可选文件 {extra.Id}：共解出 {copied} 个文件到 {JoinForDisplay(target, source.Dir)}", "info");
+        }
+
+        var outcome = Judge(extra, target, verified, log);
+        if (outcome.Ok && cacheKey.Length > 0 && manifestFiles.Count > 0 && repo.Length > 0 && version.Length > 0)
+        {
+            LauncherInstalledBuilds.RecordExtraManifest(repo, version, extra.Id, new InstalledExtraManifest
+            {
+                SourceSha256 = cacheKey,
+                Target = Path.GetFullPath(target),
+                Files = manifestFiles,
+            });
+        }
+        return outcome;
+    }
+
+    /// <summary>
+    /// 从 <c>launcher-builds.json</c> 找同分卷内内容哈希一致的已落盘文件，供硬链接复用。
+    /// 跨分卷、缺文件或路径越界的一律跳过，不把旧目录的脏状态带进新版本。
+    /// </summary>
+    private static Dictionary<string, (string FullPath, long SizeBytes)> CollectReusableFiles(
+        string repo, string extraId, string cacheKey, string target)
+    {
+        var map = new Dictionary<string, (string FullPath, long SizeBytes)>(StringComparer.OrdinalIgnoreCase);
+        if (cacheKey.Length == 0 || target.Length == 0)
+            return map;
+
+        string targetRoot = VolumeRootOf(target);
+        if (targetRoot.Length == 0)
+            return map;
+
+        foreach (InstalledExtraManifest manifest in
+                 LauncherInstalledBuilds.FindReusableExtraManifests(repo, extraId, cacheKey, target))
+        {
+            if (!string.Equals(VolumeRootOf(manifest.Target), targetRoot, StringComparison.OrdinalIgnoreCase))
+                continue;
+            foreach (InstalledExtraFile file in manifest.Files)
+            {
+                if (file.RelativePath.Length == 0 || file.SizeBytes < 0)
+                    continue;
+                string key = file.RelativePath.Replace('\\', '/');
+                if (map.ContainsKey(key))
+                    continue;
+                string candidate = SafeJoin(manifest.Target, key, static (_, _) => { });
+                if (candidate.Length > 0 && File.Exists(candidate))
+                    map[key] = (candidate, file.SizeBytes);
+            }
+        }
+        return map;
+    }
+
+    private static string VolumeRootOf(string path)
+    {
+        try
+        {
+            return Path.GetPathRoot(Path.GetFullPath(path)) ?? string.Empty;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Empty;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    /// <summary>
+    /// 在同分卷内为 <paramref name="existingFile"/> 建硬链接到 <paramref name="destination"/>。
+    /// 任何失败（非 NTFS、权限不足、超过链接数上限等）都返回 false，由调用方退回普通解包。
+    /// </summary>
+    internal static bool TryCreateHardLink(string destination, string existingFile)
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+        try
+        {
+            string destFull = Path.GetFullPath(destination);
+            string srcFull = Path.GetFullPath(existingFile);
+            if (string.Equals(destFull, srcFull, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.Equals(Path.GetPathRoot(destFull), Path.GetPathRoot(srcFull), StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (File.Exists(destFull))
+                File.Delete(destFull);
+            return CreateHardLinkW(destFull, srcFull, IntPtr.Zero);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                          or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ extras 归档内容缓存

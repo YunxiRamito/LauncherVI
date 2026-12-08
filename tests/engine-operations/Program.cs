@@ -2,8 +2,11 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using LauncherVI.Engine;
+using Microsoft.Win32.SafeHandles;
 
 bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
 if ((args.Length != 1 && !focused) || !Path.IsPathFullyQualified(args[0]))
@@ -13,6 +16,8 @@ string root = Path.GetFullPath(args[0]);
 if (Directory.Exists(root))
     Directory.Delete(root, recursive: true);
 Directory.CreateDirectory(root);
+// 在任何 LauncherPaths 访问之前锁定数据目录，保证 launcher-builds.json 等测试写入完全隔离在临时目录内。
+Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(root, "launcher-data"));
 int passed = 0;
 
 void Check(bool condition, string name)
@@ -324,6 +329,102 @@ try
           && noRegistration.Kept.Any(item => item.Version == "20261207_1"),
         "without any registration the newest version is still kept");
 
+    // ------------------------------------------------------------------ extras P0-1 & P0-2（目录 marker + 同分卷硬链接）
+    string extrasRoot = Path.Combine(root, "extras-p0");
+    string verADir = Path.Combine(extrasRoot, "20261208_1");
+    string verBDir = Path.Combine(extrasRoot, "20261208_2");
+    string verCDir = Path.Combine(extrasRoot, "20261208_3");
+    Directory.CreateDirectory(verADir);
+    Directory.CreateDirectory(verBDir);
+    Directory.CreateDirectory(verCDir);
+    File.WriteAllText(Path.Combine(verADir, "larp.exe"), "v1");
+    File.WriteAllText(Path.Combine(verBDir, "larp.exe"), "v2");
+    File.WriteAllText(Path.Combine(verCDir, "larp.exe"), "v3");
+
+    // P0-1：旧版装完后 state = done；切到新版时目录里已有 larp.exe（非空），但没有 shader-replace/ 目录。
+    // IsSettledState 必须按 marker 判，不能因为目录非空就跳过 extras 安装。
+    Check(!RepositoryExtras.MarkerPresent(verBDir, "shader-replace"),
+        "a version directory with only larp.exe does not satisfy a directory marker");
+    Check(!RepositoryExtras.IsSettledState(RepositoryExtras.DoneState, verBDir, "shader-replace"),
+        "IsSettledState returns false on a new version directory even when state=done and larp.exe exists");
+
+    // P0-2：同分卷跨版本硬链接复用 + launcher-builds.json 清单落盘。
+    string extrasArchivePath = Path.Combine(extrasRoot, "shaders.zip");
+    using (var zip = ZipFile.Open(extrasArchivePath, ZipArchiveMode.Create))
+    {
+        using (var writer = new StreamWriter(zip.CreateEntry("a.compute.dxil").Open(), Encoding.UTF8))
+            writer.Write("shader-payload-a");
+        using (var writer = new StreamWriter(zip.CreateEntry("heap-2097152/b.dxil").Open(), Encoding.UTF8))
+            writer.Write("shader-payload-b");
+    }
+    string zipSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(extrasArchivePath))).ToLowerInvariant();
+    foreach (var (ver, dir) in new[] { ("20261208_1", verADir), ("20261208_2", verBDir), ("20261208_3", verCDir) })
+    {
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = "gamingwithhomie/larp",
+            Version = ver,
+            BuildId = "universal",
+            Directory = dir,
+            FileName = "larp.exe",
+            SizeBytes = 2,
+            Sha256 = "00",
+            InstalledAt = "2026-12-08T00:00:00Z",
+        });
+    }
+
+    var extra = new RepositoryExtra
+    {
+        Id = "shaders",
+        Target = "{installDir}",
+        Marker = "shader-replace",
+        Source = new RepositoryExtraSource
+        {
+            Kind = "zip",
+            Url = "https://example.invalid/shaders.zip",
+            Sha256 = zipSha,
+            Entries = [],
+            Dir = "shader-replace",
+            KeepLayout = true,
+        },
+    };
+
+    var logsA = new List<string>();
+    var outcomeA = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verADir,
+        (line, _) => logsA.Add(line), CancellationToken.None, "gamingwithhomie/larp", "20261208_1", zipSha);
+    Check(outcomeA.Ok, "version A extracts extras cleanly");
+    Check(RepositoryExtras.IsSettledState(RepositoryExtras.DoneState, verADir, "shader-replace"),
+        "IsSettledState becomes true once the shader-replace directory marker exists");
+    var recordedA = LauncherInstalledBuilds.Load()
+        .FirstOrDefault(item => item.Repo == "gamingwithhomie/larp" && item.Version == "20261208_1");
+    Check(recordedA?.Extras is not null
+          && recordedA.Extras.TryGetValue("shaders", out var manifestA)
+          && manifestA.SourceSha256 == zipSha
+          && manifestA.Files.Count == 2,
+        "launcher-builds.json records the extracted extras manifest for version A");
+
+    var logsB = new List<string>();
+    var outcomeB = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verBDir,
+        (line, _) => logsB.Add(line), CancellationToken.None, "gamingwithhomie/larp", "20261208_2", zipSha);
+    Check(outcomeB.Ok, "version B installs extras cleanly");
+    Check(logsB.Any(line => line.Contains("同分卷硬链接复用 2 个", StringComparison.Ordinal)),
+        "version B reuses both identical shader files via same-volume hardlinks");
+    string fileA = Path.Combine(verADir, "shader-replace", "a.compute.dxil");
+    string fileB = Path.Combine(verBDir, "shader-replace", "a.compute.dxil");
+    Check(File.Exists(fileB) && SharesSameNtfsFile(fileA, fileB, out uint linksB) && linksB >= 2,
+        "version B shader file shares the same NTFS file index as version A (hardlink)");
+
+    // 删掉旧版里的一个文件：新版应硬链接复用完好文件，缺的那一个自动退回普通解包补齐。
+    File.Delete(Path.Combine(verADir, "shader-replace", "heap-2097152", "b.dxil"));
+    File.Delete(Path.Combine(verBDir, "shader-replace", "heap-2097152", "b.dxil"));
+    var logsC = new List<string>();
+    var outcomeC = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verCDir,
+        (line, _) => logsC.Add(line), CancellationToken.None, "gamingwithhomie/larp", "20261208_3", zipSha);
+    Check(outcomeC.Ok
+          && logsC.Any(line => line.Contains("同分卷硬链接复用 1 个，新解出 1 个", StringComparison.Ordinal))
+          && File.Exists(Path.Combine(verCDir, "shader-replace", "heap-2097152", "b.dxil")),
+        "version C hardlinks intact files and falls back to normal extraction for missing entries");
+
     Console.WriteLine($"PASS: {passed} engine operation checks");
 }
 finally
@@ -373,4 +474,38 @@ static string SaveFixture(string root, string slot, string contents)
     string blob = Path.Combine(version, "0");
     File.WriteAllText(blob, contents);
     return blob;
+}
+
+static bool SharesSameNtfsFile(string pathA, string pathB, out uint linkCount)
+{
+    linkCount = 0;
+    if (!OperatingSystem.IsWindows())
+        return false;
+    using var handleA = File.OpenHandle(pathA, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    using var handleB = File.OpenHandle(pathB, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    if (!GetFileInformationByHandle(handleA, out var infoA) || !GetFileInformationByHandle(handleB, out var infoB))
+        return false;
+    linkCount = infoB.NumberOfLinks;
+    return infoA.VolumeSerialNumber == infoB.VolumeSerialNumber
+           && infoA.FileIndexHigh == infoB.FileIndexHigh
+           && infoA.FileIndexLow == infoB.FileIndexLow;
+}
+
+[DllImport("kernel32.dll", SetLastError = true)]
+[return: MarshalAs(UnmanagedType.Bool)]
+static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out ByHandleFileInformation lpFileInformation);
+
+[StructLayout(LayoutKind.Sequential)]
+struct ByHandleFileInformation
+{
+    public uint FileAttributes;
+    public long CreationTime;
+    public long LastAccessTime;
+    public long LastWriteTime;
+    public uint VolumeSerialNumber;
+    public uint FileSizeHigh;
+    public uint FileSizeLow;
+    public uint NumberOfLinks;
+    public uint FileIndexHigh;
+    public uint FileIndexLow;
 }

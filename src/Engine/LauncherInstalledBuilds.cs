@@ -14,6 +14,28 @@ internal sealed class InstalledBuild
     public long SizeBytes { get; set; }
     public string Sha256 { get; set; } = string.Empty;
     public string InstalledAt { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 该版本已落盘的 extras 文件清单（按 extra id 索引）。
+    /// 同端口升级到新版本且在同一 NTFS 分卷内时，对同一内容归档（<c>SourceSha256</c>）的相同文件做硬链接复用，
+    /// 避免数百个相同的着色器文件在每个版本目录里各占一份空间。
+    /// </summary>
+    public Dictionary<string, InstalledExtraManifest>? Extras { get; set; }
+}
+
+/// <summary>一条已落盘 extras 的文件清单，用来支持跨版本硬链接复用。</summary>
+internal sealed class InstalledExtraManifest
+{
+    public string SourceSha256 { get; set; } = string.Empty;
+    public string Target { get; set; } = string.Empty;
+    public List<InstalledExtraFile> Files { get; set; } = [];
+}
+
+/// <summary>extras 落盘清单里的单个文件（相对 <see cref="InstalledExtraManifest.Target"/>）。</summary>
+internal sealed class InstalledExtraFile
+{
+    public string RelativePath { get; set; } = string.Empty;
+    public long SizeBytes { get; set; }
 }
 
 /// <summary>
@@ -100,6 +122,90 @@ internal static class LauncherInstalledBuilds
                 return false;
             Write(list);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// 把某版本刚落盘好的 extras 清单记进 <c>launcher-builds.json</c>。
+    /// 同一版本若登记了多个 build，会同步写到这些记录里；找不到对应版本记录时返回 false（不抛异常）。
+    /// </summary>
+    internal static bool RecordExtraManifest(string repo, string version, string extraId, InstalledExtraManifest manifest)
+    {
+        if (repo.Length == 0 || version.Length == 0 || extraId.Length == 0 || manifest.Files.Count == 0)
+            return false;
+
+        lock (Gate)
+        {
+            var list = Load().ToList();
+            bool updated = false;
+            foreach (InstalledBuild item in list)
+            {
+                if (!string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(item.Version, version, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                item.Extras ??= new Dictionary<string, InstalledExtraManifest>(StringComparer.OrdinalIgnoreCase);
+                item.Extras[extraId] = manifest;
+                updated = true;
+            }
+            if (!updated)
+                return false;
+            Write(list);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 找已装版本里内容哈希一致、且不是当前 <paramref name="excludeTarget"/> 的 extras 清单，
+    /// 供新版本解包时同分卷硬链接复用。同仓库优先，其余仓库（例如 larp 与 larp-amd 共用着色器）次之。
+    /// </summary>
+    internal static IReadOnlyList<InstalledExtraManifest> FindReusableExtraManifests(string repo, string extraId,
+        string sourceSha256, string excludeTarget)
+    {
+        if (sourceSha256.Length == 0)
+            return [];
+
+        string excluded = NormalizeDir(excludeTarget);
+        var sameRepo = new List<InstalledExtraManifest>();
+        var otherRepo = new List<InstalledExtraManifest>();
+
+        foreach (InstalledBuild item in Load())
+        {
+            if (item.Extras is null || item.Extras.Count == 0)
+                continue;
+            foreach (var (id, manifest) in item.Extras)
+            {
+                if (manifest is null || manifest.Files.Count == 0 || manifest.Target.Length == 0)
+                    continue;
+                if (!string.Equals(manifest.SourceSha256, sourceSha256, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (excluded.Length > 0 &&
+                    string.Equals(NormalizeDir(manifest.Target), excluded, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                bool matchesRepo = repo.Length > 0 &&
+                                   string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase);
+                if (matchesRepo && string.Equals(id, extraId, StringComparison.OrdinalIgnoreCase))
+                    sameRepo.Add(manifest);
+                else
+                    otherRepo.Add(manifest);
+            }
+        }
+
+        sameRepo.AddRange(otherRepo);
+        return sameRepo;
+    }
+
+    private static string NormalizeDir(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return string.Empty;
+        try
+        {
+            return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
     }
 
