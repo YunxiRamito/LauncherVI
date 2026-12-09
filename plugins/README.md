@@ -409,7 +409,7 @@ public sealed class MyRecorder : ILauncherPlugin, ILaunchObserver
 }
 ```
 
-## 5.4 窗口 / 存储 / 系统 / 事件（契约 v4）
+## 5.4 窗口 / 存储 / 系统 / 事件 / 标签（契约 v5）
 
 | 服务 | 能给什么 |
 | --- | --- |
@@ -417,6 +417,7 @@ public sealed class MyRecorder : ILauncherPlugin, ILaunchObserver
 | `host.Storage` | 插件私有数据目录：`Directory`、`Resolve`、`TryReadText`、`TryWriteText`、`TryDelete`、`Exists` |
 | `host.System` | `ProcessorCount`、`OsVersion`、`ReadLoad()`（和硬件监控共用同一个采样器） |
 | `host.Events` | `LanguageChanged`、`RepositoryChanged` |
+| `host.Badges` | `Create(rankId, colorId)`：给一枚**主界面昵称旁那枚**身份标签（带金属薄膜动效，跟随窗口圆角与高对比度）。`rankId` 是站点 `rankTags` 的键，认不出返回 `null` |
 
 `Storage` 的路径一律相对，`..`、`/` 开头、盘符都被拒绝（返回空串或 `false`），
 目录在 `plugins/<插件 id>/data/`，删插件时跟着一起走。
@@ -432,6 +433,10 @@ host.Window.MinimizedChanged += (_, minimized) =>
 
 // 需要玩家真的看见的提示走启动器自己的通知窗，而不是塞进日志
 host.Window.ShowNotice("组件已就绪", "时钟组件已经接上宿主采样器");
+
+// 身份标签别自己画一份静帧：主界面那枚带金属薄膜动效，圆角和高对比度也归宿主管
+if (host.Badges.Create("vice-city") is { } badge)
+    panel.Children.Add(badge);
 ```
 
 ## 5.5 能力（capabilities）与设置里的开关（契约 v4）
@@ -573,8 +578,12 @@ public sealed class MyPlugin : ILauncherPlugin, ISurfaceProvider
 
 ## 10. 契约版本
 
-`PluginContract.Version` 当前为 **4**。清单里写的 `contractVersion` 若高于启动器实现的版本，
+`PluginContract.Version` 当前为 **5**。清单里写的 `contractVersion` 若高于启动器实现的版本，
 插件会被拒绝加载并在日志里说明原因 —— 避免半加载导致的怪异行为。
+
+v5 在 v4 基础上加了一项：`IPluginHost.Badges`。要显示 `rankTags` 徽章的插件直接问宿主要一枚，
+别再自绘 —— 自绘的那份没有金属薄膜动效（看着「不动」），也不跟随窗口圆角与高对比度。
+认不出的 `rankId` 返回 `null`，插件自己决定退回什么。
 
 v4 在 v3（浮层、网络与账号能力）基础上增量扩展：`IPluginHost` 新增 `Theme` / `Storage` / `System` / `Events` /
 `Mods`，`Window` 的返回类型仍是 `IHostWindowState`（只多了 `ShowNotice`），

@@ -1,5 +1,13 @@
 # 变更记录
 
+## 未发布
+
+- 弹幕插件里的身份标签改成直接问宿主要（插件契约 v5 的 `IPluginHost.Badges`）：以前弹幕卡片自己画了一份
+  静态渐变徽章，没有主界面那枚的金属薄膜动效，所以「标签不会动」。现在用的是同一枚控件，动效、Win11 / Win10
+  圆角与高对比度策略全部跟主界面一致；认不出的 `rankId` 仍退回自绘。`contractVersion` 3 → 5。
+- 验证：`LauncherVI` Debug 0 警告 0 错误；`PluginManifestChecks` 69/69、`RepositoryBuildChecks` 303/303、
+  `AdapterContractChecks` 55/55 通过。
+
 ## 0.2.3 · 2026-12-10
 
 - 版本：`0.2.3`，文件版本：`0.2.3.0`。发布标签从这一版起不带 `-alpha` / `-rc` 后缀，`0.2.3` 对应四段 `0.2.3.0`。

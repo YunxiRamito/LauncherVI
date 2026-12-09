@@ -1,6 +1,7 @@
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
 using Windows.UI;
 
 namespace LauncherVI;
@@ -101,6 +102,28 @@ public sealed partial class MainWindow : IPluginHostBridge
 
     void IPluginHostBridge.ShowNotice(string title, string detail) =>
         ShowLauncherNotice(title, detail);
+
+    /// <summary>
+    /// 插件要身份标签就给主界面那枚：同一个控件、同一套金属薄膜动效，圆角与高对比度也归窗口管，
+    /// 插件不必自己画一份会"不动"的静态副本。
+    /// </summary>
+    FrameworkElement? IPluginHostBridge.CreateRankBadge(string rankId, string? colorId)
+    {
+        if (!LauncherPreferenceLabels.IsTitle(rankId))
+            return null;
+
+        var badge = new LauncherRankBadge
+        {
+            DataContext = new LauncherRankBadgeData(
+                rankId,
+                _text.Get(LauncherPreferenceLabels.Title(rankId)),
+                string.Equals(rankId, "sponsor", StringComparison.Ordinal) ? colorId : null,
+                _highContrast,
+                _reduceMotion),
+        };
+        LauncherCornerStyle.Sweep(badge);
+        return badge;
+    }
 
     MachineLoad IPluginHostBridge.ReadMachineLoad() => SampleMachineLoad();
 }

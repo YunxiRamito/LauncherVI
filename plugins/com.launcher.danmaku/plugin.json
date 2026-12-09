@@ -4,7 +4,7 @@
   "version": "1.2.0",
   "author": "LauncherV",
   "description": "把站点的实时弹幕画成贴在主页右下角的 WinUI Fluent 卡片消息流，跟随启动器的深浅主题、高对比度、主题色与 Win11 圆角 / Win10 方角：发送弹幕与输入栏默认打开，收起输入栏为右下角按钮时弹幕流继续保持显示；卡片宽度按内容自适应右对齐，展开/收起带贝塞尔平滑动画；完整显示游客名称、启动器账号身份、自定义配色与徽章、群标签、引用回复、@ 补全、点赞与 AI 引用跳转；在屏卡片与历史记录条目都有右键菜单（点赞 / 引用回复，做不到的项显示为禁用）；弹幕颜色与身份标签和「设置 → 账号 → 同步网站弹幕偏好」共用同一份账号偏好，改一边另一边跟着变；原生 Composition 动效，零重叠、不循环重放。默认关闭，开启后才联网。",
-  "contractVersion": 3,
+  "contractVersion": 5,
   "defaultEnabled": false,
   "overlay": true,
   "entryAssembly": "LauncherV.Danmaku.dll",

@@ -213,7 +213,7 @@ internal static class Program
         Check("未知能力被识别出来", unknown.Count == 1 && unknown[0] == "made.up",
             string.Join(",", unknown));
         Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
-        Check("契约版本为 4", PluginContract.Version == 4, PluginContract.Version.ToString());
+        Check("契约版本为 5", PluginContract.Version == 5, PluginContract.Version.ToString());
     }
 
     private static void MalformedJsonDoesNotThrow()

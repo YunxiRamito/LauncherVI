@@ -318,6 +318,7 @@ internal sealed class PluginHostFacade : IPluginHost
     private PluginWindowService? _window;
     private PluginStorageService? _storage;
     private PluginSystemService? _system;
+    private PluginRankBadgeService? _badges;
 
     internal PluginHostFacade(PluginManifest manifest, LauncherPluginServices services,
         Dictionary<string, IPluginSettings> settings, LauncherPluginHost owner)
@@ -354,6 +355,8 @@ internal sealed class PluginHostFacade : IPluginHost
     public ISystemService System => _system ??= new PluginSystemService(_services.ReadLoad);
 
     public ILauncherEvents Events => _services.Events;
+
+    public IRankBadgeService Badges => _badges ??= new PluginRankBadgeService(Bridge);
 
     public IReadOnlyList<ModDefinition> Mods => _owner.ModsFor(Manifest.Id);
 

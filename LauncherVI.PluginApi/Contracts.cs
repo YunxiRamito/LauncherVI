@@ -148,6 +148,12 @@ public interface IPluginHost
     ILauncherEvents Events { get; }
 
     /// <summary>
+    /// 启动器自己的身份标签。要显示 <c>rankTags</c> 徽章就直接要一枚，不要自己画 ——
+    /// 主界面那枚带金属薄膜动效，还跟随窗口圆角与高对比度。
+    /// </summary>
+    IRankBadgeService Badges { get; }
+
+    /// <summary>
     /// Mods this plugin offers, merged from its manifest and from
     /// <see cref="IModProvider.GetMods"/>. Empty for a plugin that loads no mods.
     /// </summary>

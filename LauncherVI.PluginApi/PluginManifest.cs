@@ -30,8 +30,12 @@ public static class PluginContract
     /// on <see cref="IPluginHost"/> (<see cref="IThemeService"/>, <see cref="IPluginHost.Window"/>,
     /// <see cref="IStorageService"/>, <see cref="ISystemService"/>, <see cref="ILauncherEvents"/>,
     /// <see cref="IModProvider"/>, <see cref="ILaunchObserver"/>).
+    ///
+    /// v5 added <see cref="IPluginHost.Badges"/>: a plugin that shows rank badges asks the host for
+    /// the real ones instead of drawing its own copy (the shell's badge carries the metallic foil
+    /// animation and follows the window corner style and high contrast).
     /// </summary>
-    public const int Version = 4;
+    public const int Version = 5;
 
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>
     public const string ManifestFileName = "plugin.json";

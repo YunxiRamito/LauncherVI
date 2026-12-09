@@ -56,6 +56,9 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private readonly IOverlayContext _context;
     private readonly DanmakuTheme _theme;
+
+    /// <summary>宿主的身份标签工厂（主界面那枚带金属薄膜动效的），没给就退回自绘。</summary>
+    private readonly IRankBadgeService? _rankBadges;
     private readonly DanmakuCanvas _board;
     private readonly DanmakuActions _actions;
 
@@ -164,10 +167,12 @@ internal sealed class DanmakuOverlay : IDisposable
     private readonly Dictionary<string, FrameworkElement> _historyRows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Nickname, string Text)> _historyQuotes = new(StringComparer.Ordinal);
 
-    internal DanmakuOverlay(IOverlayContext context, DanmakuTheme theme, DanmakuCanvas board, DanmakuActions actions)
+    internal DanmakuOverlay(IOverlayContext context, DanmakuTheme theme, DanmakuCanvas board,
+        DanmakuActions actions, IRankBadgeService? rankBadges = null)
     {
         _context = context;
         _theme = theme;
+        _rankBadges = rankBadges;
         _board = board;
         _actions = actions;
         _cancel = _lifetime.Token;
@@ -1972,6 +1977,7 @@ internal sealed class DanmakuOverlay : IDisposable
             Opacity = 1.0,
             ShowAvatars = _context.Settings.GetFlag(DanmakuCanvas.AvatarSettingKey, true),
             ShowBadges = _context.Settings.GetFlag(DanmakuCanvas.BadgeSettingKey, true),
+            Badges = _rankBadges,
             ShowLikes = _context.Settings.GetFlag(DanmakuCanvas.LikesSettingKey, true),
             Origin = Origin(),
             Language = _context.Language,

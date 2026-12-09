@@ -1,6 +1,7 @@
 using System.IO;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
+using Microsoft.UI.Xaml;
 using Windows.UI;
 
 namespace LauncherVI;
@@ -23,6 +24,9 @@ internal interface IPluginHostBridge
     bool WindowIsMinimized { get; }
 
     void ShowNotice(string title, string detail);
+
+    /// <summary>建一枚和主界面一模一样的身份标签；认不出的 rank id 返回 null。</summary>
+    FrameworkElement? CreateRankBadge(string rankId, string? colorId);
 
     MachineLoad ReadMachineLoad();
 }
@@ -158,6 +162,20 @@ internal sealed class PluginWindowService : IHostWindowState
 
     public void ShowNotice(string title, string detail) =>
         _bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
+}
+
+/// <summary>
+/// 宿主自己的身份标签工厂。标签本身由窗口创建（动效、圆角、高对比度都在窗口那边），
+/// 这里只做一层转发，插件拿到的就是主界面昵称旁那一枚。
+/// </summary>
+internal sealed class PluginRankBadgeService : IRankBadgeService
+{
+    private readonly IPluginHostBridge _bridge;
+
+    internal PluginRankBadgeService(IPluginHostBridge bridge) => _bridge = bridge;
+
+    public FrameworkElement? Create(string rankId, string? colorId = null) =>
+        string.IsNullOrWhiteSpace(rankId) ? null : _bridge.CreateRankBadge(rankId.Trim(), colorId);
 }
 
 /// <summary>

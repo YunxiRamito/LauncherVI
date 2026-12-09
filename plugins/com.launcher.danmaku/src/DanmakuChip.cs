@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using LauncherVI.Plugins;
 using Windows.Foundation;
 using Windows.UI;
 
@@ -115,6 +116,8 @@ internal static class DanmakuChip
         internal required double Opacity { get; init; }
         internal bool ShowAvatars { get; init; }
         internal bool ShowBadges { get; init; }
+        /// <summary>宿主的身份标签工厂：给了就用主界面那枚（带动效），没给才退回自绘。</summary>
+        internal IRankBadgeService? Badges { get; init; }
         internal bool ShowLikes { get; init; }
         internal string Origin { get; init; }
         internal string Language { get; init; }
@@ -164,7 +167,7 @@ internal static class DanmakuChip
         private readonly TextBlock? _likeHeart;
         private readonly FrameworkElement? _likePanel;
         private readonly ThinkingBadge? _thinking;
-        private readonly List<Border> _rankBadges;
+        private readonly List<FrameworkElement> _rankBadges;
         private readonly (Border Pill, TextBlock Label, Color RawColor)? _groupBadge;
         private readonly List<(Border Pill, TextBlock Label)> _answerPills;
         private readonly DanmakuMessage _message;
@@ -191,7 +194,7 @@ internal static class DanmakuChip
             TextBlock? likeHeart,
             FrameworkElement? likePanel,
             ThinkingBadge? thinking,
-            List<Border> rankBadges,
+            List<FrameworkElement> rankBadges,
             (Border Pill, TextBlock Label, Color RawColor)? groupBadge,
             List<(Border Pill, TextBlock Label)> answerPills,
             DanmakuMessage message,
@@ -341,8 +344,10 @@ internal static class DanmakuChip
                 _quoteButton.CornerRadius = theme.SmallRadius(_zoom);
             }
 
-            foreach (Border badge in _rankBadges)
-                badge.CornerRadius = theme.SmallRadius(_zoom);
+            // 宿主给的标签自己管圆角（LauncherCornerStyle 已登记）；只有自绘的那份需要这里补。
+            foreach (FrameworkElement badge in _rankBadges)
+                if (badge is Border border)
+                    border.CornerRadius = theme.SmallRadius(_zoom);
 
             if (_groupBadge is { } group)
             {
@@ -490,7 +495,7 @@ internal static class DanmakuChip
         var rows = new Grid { RowSpacing = style.RowGap };
         int row = 0;
 
-        var rankBadges = new List<Border>();
+        var rankBadges = new List<FrameworkElement>();
         var answerPills = new List<(Border Pill, TextBlock Label)>();
         var bodyLinks = new List<Hyperlink>();
 
@@ -651,7 +656,7 @@ internal static class DanmakuChip
         bool history,
         string timeText,
         Action<DanmakuMessage>? onQuote,
-        List<Border> rankBadges)
+        List<FrameworkElement> rankBadges)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -704,7 +709,7 @@ internal static class DanmakuChip
                 foreach (BadgeSpec spec in ResolveBadges(message))
                 {
                     bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
-                    Border badge = BuildBadge(spec, style, palette, followColor);
+                    FrameworkElement badge = BuildBadge(spec, style, palette, followColor);
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
@@ -1161,8 +1166,16 @@ internal static class DanmakuChip
         return null;
     }
 
-    private static Border BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor)
+    private static FrameworkElement BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor)
     {
+        // 宿主有真的那枚就借来用：同一套金属薄膜动效、同一个圆角与高对比度策略，
+        // 自绘的那份是静帧，弹幕里的标签会「不动」，所以只在宿主没给时才退回自绘。
+        if (style.Badges?.Create(spec.Key) is { } hostBadge)
+        {
+            hostBadge.VerticalAlignment = VerticalAlignment.Center;
+            return hostBadge;
+        }
+
         double font = Math.Round(0.84 * style.HeadFont, 1);
         Brush background;
         Color borderColor;

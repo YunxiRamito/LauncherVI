@@ -54,6 +54,9 @@ internal sealed class DanmakuCanvas : IDisposable
     private readonly IOverlayContext _context;
     private readonly DanmakuSettings _settings;
     private readonly DanmakuTheme _theme;
+
+    /// <summary>宿主的身份标签工厂（主界面那枚带金属薄膜动效的），没给就退回自绘。</summary>
+    private readonly IRankBadgeService? _rankBadges;
     private readonly DispatcherQueue? _dispatcher;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
@@ -182,9 +185,11 @@ internal sealed class DanmakuCanvas : IDisposable
         }
     }
 
-    internal DanmakuCanvas(IOverlayContext context, DanmakuSettings settings, DanmakuTheme theme)
+    internal DanmakuCanvas(IOverlayContext context, DanmakuSettings settings, DanmakuTheme theme,
+        IRankBadgeService? rankBadges = null)
     {
         _context = context;
+        _rankBadges = rankBadges;
         _settings = settings;
         _theme = theme;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -1285,6 +1290,7 @@ internal sealed class DanmakuCanvas : IDisposable
         Opacity = _settings.Opacity,
         ShowAvatars = _showAvatars,
         ShowBadges = _showBadges,
+        Badges = _rankBadges,
         ShowLikes = _showLikes,
         Origin = Origin(),
         Language = _context.Language,

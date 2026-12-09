@@ -1,4 +1,24 @@
+using Microsoft.UI.Xaml;
+
 namespace LauncherVI.Plugins;
+
+/// <summary>
+/// 启动器自己的身份标签（昵称旁那枚金属徽章）。插件直接要一枚来用，不要自己画一套 ——
+/// 自己画的那份没有金属薄膜动效，也不会跟随窗口圆角与高对比度。
+/// </summary>
+public interface IRankBadgeService
+{
+    /// <summary>
+    /// 创建一枚和主界面完全相同的身份标签（含金属薄膜动效，跟随 Win11 / Win10 圆角与高对比度）。
+    /// </summary>
+    /// <param name="rankId">
+    /// 站点 <c>rankTags</c> 的键：<c>owner</c> / <c>admin</c> / <c>moderator</c> / <c>sponsor</c> /
+    /// <c>star-scout</c> / <c>vice-city</c>。
+    /// </param>
+    /// <param name="colorId">只有 <c>sponsor</c> 用得上：账号自定义色（<c>mint</c> / <c>sky</c> / …），其余传 null。</param>
+    /// <returns>能直接放进视觉树的元素；认不出的键返回 null，调用方自己决定退回什么。</returns>
+    FrameworkElement? Create(string rankId, string? colorId = null);
+}
 
 /// <summary>
 /// A private folder for a plugin's own files, with path containment enforced by the host.
