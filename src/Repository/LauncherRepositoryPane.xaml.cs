@@ -377,10 +377,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         row.ApplyIconPalette(_accentSoftBrush, _accentBrush);
         row.ApplyChipPalette(_accentSoftBrush, _accentBrush);
 
-        IReadOnlyList<GpuAdapter> adapters = LauncherGpuInventory.Detect();
-        IReadOnlyList<RepositoryVersion> visibleVersions = RepositoryBuildMatcher.FilterCompatibleVersions(
+        // 版本列表跟随仓库页选中的牌子（与选择器一致）；已部署的版本永远保留。
+        IReadOnlyList<RepositoryVersion> visibleVersions = RepositoryBuildMatcher.FilterVersionsByVendors(
             repository.Versions,
-            adapters,
+            LauncherRepositoryFilterStore.SelectedBrands,
             version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
 
         foreach (var version in visibleVersions)
@@ -445,7 +445,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
     {
         row.BuildBox.Items.Clear();
         var builds = version.Builds;
-        RepositoryBuildMatch? match = builds.Count > 1 ? RepositoryBuildMatcher.Select(builds, LauncherGpuInventory.Detect()) : null;
+        // 默认构建也按选中的牌子挑：牌子切到 AMD 时不该默认选中本机那张 NVIDIA 卡的构建。
+        RepositoryBuild? pick = builds.Count > 1
+            ? RepositoryBuildMatcher.SelectByVendors(builds, LauncherRepositoryFilterStore.SelectedBrands)
+            : null;
         if (builds.Count <= 1)
         {
             row.BuildBox.Visibility = Visibility.Collapsed;
@@ -468,7 +471,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 row.BuildBox.Items.Add(item);
             }
             var list = builds.ToList();
-            row.BuildBox.SelectedIndex = match is null ? 0 : Math.Max(0, list.IndexOf(match.Build));
+            row.BuildBox.SelectedIndex = pick is null ? 0 : Math.Max(0, list.IndexOf(pick));
         }
 
         bool anyInstalled = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
@@ -478,9 +481,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
         if (builds.Count > 1)
         {
             row.DemoStatus.Visibility = Visibility.Visible;
-            row.DemoStatus.Text = match is null
+            row.DemoStatus.Text = pick is null
                 ? Get("repositoryBuildNoMatch")
-                : string.Format(Get("repositoryBuildMatchedFormat"), match.Build.Label(TitleLocale));
+                : string.Format(Get("repositoryBuildMatchedFormat"), pick.Label(TitleLocale));
         }
         else
         {

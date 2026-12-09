@@ -2105,6 +2105,48 @@ var legacyOrUniversal = new[]
 Check(RepositoryBuildMatcher.FilterCompatibleVersions(legacyOrUniversal, unknownMachine).Count == 2,
     "legacy empty-builds and universal builds stay compatible");
 
+// 牌子筛选（仓库页右上角那个下拉）取代本机实测适配器：选 NVIDIA 就只留 NVIDIA 版本，
+// 核显的 Arc 版本不再因为「本机也有 Intel 适配器」而留下。
+var selectedNvidia = RepositoryBuildMatcher.FilterVersionsByVendors(multiVendorVersions, ["nvidia"]);
+Check(selectedNvidia.Select(v => v.Name).SequenceEqual(["20261209_2", "20261209_1"]),
+    "selected Nvidia brand keeps only Nvidia versions");
+
+var selectedNvidiaIntel = RepositoryBuildMatcher.FilterVersionsByVendors(multiVendorVersions, ["nvidia", "intel"]);
+Check(selectedNvidiaIntel.Select(v => v.Name).SequenceEqual(["20261209_4", "20261209_2", "20261209_1"]),
+    "selected Nvidia + Intel keeps both Arc and Nvidia versions");
+
+Check(RepositoryBuildMatcher.FilterVersionsByVendors(multiVendorVersions, []).Count == 4,
+    "no selected brand means no filtering");
+
+var selectedKeepInstalled = RepositoryBuildMatcher.FilterVersionsByVendors(
+    multiVendorVersions, ["nvidia"], v => v.Name == "20261209_3");
+Check(selectedKeepInstalled.Select(v => v.Name).SequenceEqual(["20261209_3", "20261209_2", "20261209_1"]),
+    "installed AMD version stays visible under the Nvidia brand");
+
+Check(RepositoryBuildMatcher.FilterVersionsByVendors(legacyOrUniversal, ["amd"]).Count == 2,
+    "universal and empty-build versions stay visible under any brand");
+
+Check(!RepositoryBuildMatcher.MatchesSelectedVendors(
+        new RepositoryBuild { Id = "nvidia", Vendors = ["Nvidia"] }, ["amd"]),
+    "Nvidia build is rejected when only AMD is selected");
+Check(RepositoryBuildMatcher.MatchesSelectedVendors(new RepositoryBuild { Id = "uni" }, ["amd"]),
+    "unrestricted build matches any selected brand");
+
+var mixedBuilds = new[]
+{
+    new RepositoryBuild { Id = "arc", Vendors = ["Intel"] },
+    new RepositoryBuild { Id = "amd", Vendors = ["AMD"] },
+    new RepositoryBuild { Id = "nvidia", Vendors = ["Nvidia"] },
+};
+Check(RepositoryBuildMatcher.SelectByVendors(mixedBuilds, ["amd"])?.Id == "amd",
+    "default build follows the selected brand");
+Check(RepositoryBuildMatcher.SelectByVendors(mixedBuilds, ["intel", "nvidia"])?.Id == "arc",
+    "default build prefers the first selected brand that matches");
+Check(RepositoryBuildMatcher.SelectByVendors(
+        [new RepositoryBuild { Id = "uni" }, new RepositoryBuild { Id = "nvidia", Vendors = ["Nvidia"] }],
+        ["amd"])?.Id == "uni",
+    "default build falls back to an unrestricted build");
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

@@ -811,9 +811,69 @@ internal static class RepositoryBuildMatcher
         return filtered;
     }
 
-    /// <summary>-1 when no adapter can run this build, otherwise the specificity score.</summary>
-    internal static int Score(RepositoryBuild build, IReadOnlyList<GpuAdapter> adapters)
+    /// <summary>
+    /// 按「仓库页选中的显卡牌子」判定一个构建是否可选：构建没声明牌子（通用包）算可选，
+    /// 声明了就和选中的牌子取交集。
+    /// <para>和 <see cref="Score"/> 的区别：这里不看本机实测适配器，也不看架构/型号限制 ——
+    /// 玩家把牌子切到 AMD 是想看 AMD 的构建，不是想被本机的 NVIDIA 卡拦住。</para>
+    /// </summary>
+    internal static bool MatchesSelectedVendors(RepositoryBuild build, IReadOnlyList<string> vendors)
     {
+        if (vendors.Count == 0 || build.Vendors.Count == 0)
+            return true;
+        foreach (string vendor in build.Vendors)
+            if (vendors.Contains(vendor, StringComparer.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 版本级筛选：按选中的牌子，而不是本机实测适配器。<paramref name="alwaysInclude"/> 用来保留
+    /// 已安装版本 —— 换了牌子不该让已经装好的那个从列表里消失。
+    /// </summary>
+    internal static IReadOnlyList<RepositoryVersion> FilterVersionsByVendors(
+        IReadOnlyList<RepositoryVersion> versions,
+        IReadOnlyList<string> vendors,
+        Func<RepositoryVersion, bool>? alwaysInclude = null)
+    {
+        if (versions.Count == 0 || vendors.Count == 0)
+            return versions;
+
+        var filtered = new List<RepositoryVersion>(versions.Count);
+        foreach (RepositoryVersion version in versions)
+        {
+            if ((alwaysInclude is not null && alwaysInclude(version)) ||
+                version.Builds.Count == 0 ||
+                version.Builds.Any(build => MatchesSelectedVendors(build, vendors)))
+                filtered.Add(version);
+        }
+        return filtered;
+    }
+
+    /// <summary>
+    /// 同一个版本里挑一个默认构建：按选中的牌子顺序找专属构建，找不到就退到通用构建，
+    /// 再不行用第一个。返回 null 表示不用替玩家挑。
+    /// </summary>
+    internal static RepositoryBuild? SelectByVendors(IReadOnlyList<RepositoryBuild> builds,
+        IReadOnlyList<string> vendors)
+    {
+        if (builds.Count == 0)
+            return null;
+
+        foreach (string vendor in vendors)
+            foreach (RepositoryBuild build in builds)
+                if (build.Vendors.Contains(vendor, StringComparer.OrdinalIgnoreCase))
+                    return build;
+
+        foreach (RepositoryBuild build in builds)
+            if (build.IsUnrestricted)
+                return build;
+
+        return null;
+    }
+
+    /// <summary>-1 when no adapter can run this build, otherwise the specificity score.</summary>
+    internal static int Score(RepositoryBuild build, IReadOnlyList<GpuAdapter> adapters)    {
         if (adapters.Count == 0)
             return build.IsUnrestricted ? RepositoryBuildMatch.Unrestricted : -1;
         int best = -1;

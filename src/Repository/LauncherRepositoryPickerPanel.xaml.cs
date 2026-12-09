@@ -563,9 +563,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_level == Level.Versions)
         {
             activeVersionRepo = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
-            IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
+            // 版本列表跟随右上角那个牌子：选了 NVIDIA 就只剩 NVIDIA 构建（通用构建仍算可选），
+            // 已部署的版本永远保留。本机实测适配器只用在装机前的最后一道闸。
+            IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterVersionsByVendors(
                 activeVersionRepo?.Versions ?? [],
-                LauncherGpuInventory.Detect(),
+                LauncherRepositoryFilterStore.SelectedBrands,
                 version => LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name));
             // 最新的排最上面。已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
             foreach (var version in compatible
