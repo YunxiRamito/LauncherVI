@@ -1901,6 +1901,31 @@ try
         "requireBeforeLaunch=true is parsed from shaderCache.precompile");
     Check(reqVersions[1].ShaderCache.Precompile?.RequireBeforeLaunch == false,
         "requireBeforeLaunch defaults to false when omitted");
+
+    // 随附标题 DLL + 孤立可执行文件目录判定（不误伤空测试夹具，同时抓出已带标题 DLL 但缺 .rpf 的目录）。
+    string dllCheckDir = Path.Combine(recoveryRoot, "dll-partial");
+    Directory.CreateDirectory(dllCheckDir);
+    string dllExe = Path.Combine(dllCheckDir, LauncherGameAssets.ScarlettExecutable);
+    File.WriteAllBytes(dllExe, [0]);
+    File.WriteAllBytes(Path.Combine(dllCheckDir, "XboxBvhBuilder.dll"), [0]);
+    var dllOnlyCheck = LauncherGameAssets.Inspect(dllExe);
+    Check(!dllOnlyCheck.Ok && dllOnlyCheck.Missing.Count == LauncherGameAssets.Archives.Length,
+        "Scarlett folder with title DLLs present but zero .rpf archives is flagged as incomplete");
+    Check(LauncherGameAssets.MissingTitleDlls(dllCheckDir).Count == LauncherGameAssets.TitleDlls.Length - 1,
+        "MissingTitleDlls lists the remaining missing Scarlett title DLLs");
+
+    // crashes.log 追加多条历史崩溃时，必须提取最后一条崩溃及其对应的 #0 栈帧。
+    const string multiCrashLog =
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2237178\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x2237178\n" +
+        "  #1  KERNEL32.DLL+0x2dda7\n" +
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x1dac734\n" +
+        "  #1  KERNEL32.DLL+0x2dda7\n";
+    var (latestEx, latestFrame) = LauncherPortLog.ParseGameCrashEvidence(multiCrashLog);
+    Check(latestEx == "0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734"
+          && latestFrame == "larp-image-b99f876b74d4a77f.dll+0x1dac734",
+        "ParseGameCrashEvidence extracts the newest crash block from an appended crashes.log");
 }
 finally
 {

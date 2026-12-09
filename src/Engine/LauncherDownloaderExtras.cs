@@ -617,7 +617,88 @@ internal static class RepositoryExtras
     internal const int CacheMaxEntries = 20;
 
     /// <summary>缓存总字节上限；份数与字节两个条件谁先破就从最久没用过的那份开始删。</summary>
-    internal const long CacheMaxBytes = 500L * 1024 * 1024;
+    internal const long CacheMaxBytes = 2048L * 1024 * 1024;
+
+    /// <summary>可选组件就绪状态，供启动参数设置页提前提示当前选中仓库的准备情况。</summary>
+    internal enum ExtraReadiness { NotApplicable, Ready, Skipped, PendingDownload }
+
+    /// <summary>契约声明的组件总字节数（优先整包 sizeBytes，其次逐文件累加，未知返回 0）。</summary>
+    internal static long ExtraSizeBytes(RepositoryExtra extra)
+    {
+        if (extra.Source is not { } source)
+            return 0;
+        if (source.SizeBytes > 0)
+            return source.SizeBytes;
+        long total = 0;
+        foreach (RepositoryExtraFile file in source.Files)
+        {
+            if (file.SizeBytes > 0)
+                total += file.SizeBytes;
+        }
+        return total;
+    }
+
+    /// <summary>
+    /// 按已识别显卡厂商跳过明显用不到的厂商超分包（例如 NVIDIA 卡且未选 FSR 时跳过 fsr，
+    /// 纯 AMD/Intel 卡跳过 dlss），避免启动前下载或弹窗误导用户等待数百 MB 无用组件。
+    /// 未识别到显卡时不跳过，交给用户或后续逻辑决定。
+    /// </summary>
+    internal static bool ShouldSkipForGpu(RepositoryExtra extra, IReadOnlyDictionary<string, string> resolved,
+        IReadOnlyList<GpuAdapter> adapters, out string reason)
+    {
+        reason = string.Empty;
+        if (adapters.Count == 0 || extra.Id.Length == 0)
+            return false;
+
+        bool hasNvidia = adapters.Any(a => string.Equals(a.Vendor, "Nvidia", StringComparison.OrdinalIgnoreCase));
+        bool hasAmd = adapters.Any(a => string.Equals(a.Vendor, "AMD", StringComparison.OrdinalIgnoreCase));
+
+        if (string.Equals(extra.Id, "dlss", StringComparison.OrdinalIgnoreCase) && !hasNvidia)
+        {
+            reason = "未检测到 NVIDIA 显卡，自动跳过 DLSS 可选组件";
+            return true;
+        }
+
+        if ((string.Equals(extra.Id, "fsr", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(extra.Id, "fsr4", StringComparison.OrdinalIgnoreCase))
+            && hasNvidia && !hasAmd)
+        {
+            string fgType = resolved.TryGetValue("fgType", out string? value) ? value : string.Empty;
+            if (!string.Equals(fgType, "fsr", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(fgType, "fsr4", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "检测到 NVIDIA 显卡且未选用 FSR，自动跳过 FSR 可选组件";
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>评估已装仓库版本里某条可选组件（如 dlss / fsr）当前的就绪状态。</summary>
+    internal static ExtraReadiness CheckExtraReadiness(RepositoryVersion? version, VersionContractContext? context,
+        IReadOnlyDictionary<string, string> profile, string extraId)
+    {
+        if (version is null || context is null || extraId.Length == 0)
+            return ExtraReadiness.NotApplicable;
+
+        RepositoryExtra? extra = version.Extras.FirstOrDefault(
+            item => string.Equals(item.Id, extraId, StringComparison.OrdinalIgnoreCase));
+        if (extra is null || !extra.IsActionable)
+            return ExtraReadiness.NotApplicable;
+
+        string target = LauncherVersionContract.Expand(extra.Target, context);
+        if (target.Length == 0)
+            return ExtraReadiness.NotApplicable;
+
+        string stateKey = StateKeyPrefix + extra.Id;
+        string state = profile.TryGetValue(stateKey, out string? saved) ? saved : string.Empty;
+        if (MarkerPresent(target, extra.Marker))
+            return ExtraReadiness.Ready;
+        if (IsSkipState(state))
+            return ExtraReadiness.Skipped;
+        return ExtraReadiness.PendingDownload;
+    }
 
     /// <summary>
     /// 把契约里的 <c>source.sha256</c> 归一成缓存键；不是 64 位十六进制就返回空串。
@@ -934,20 +1015,30 @@ internal static class RepositoryExtras
     }
 
     /// <summary>
-    /// 候选地址 = 「连接」页选中的那个源排第一，然后是直连和其余 gh 镜像。
-    /// 为什么要全给一遍：GitHub 直连在有些线路上超时，用户没改过「连接」页（默认 GitHub）时
-    /// 也得能自动落到镜像上，否则一次失败就等于永远失败。
+    /// 候选地址：仅对 GitHub（github.com / *.githubusercontent.com）附加镜像与备用 gh 镜像，
+    /// 排第一的是「连接」页选中的镜像；非 GitHub 自建 CDN 地址直接返回原地址，避免硬拼镜像前缀导致先吃一次超时或 502。
     /// </summary>
-    private static IReadOnlyList<string> UrlCandidates(string url)
+    internal static IReadOnlyList<string> UrlCandidates(string url) =>
+        UrlCandidates(url, MirrorPrefix());
+
+    internal static IReadOnlyList<string> UrlCandidates(string url, string? preferredMirror)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || !IsGitHubHost(uri))
+            return [url];
+
         var candidates = new List<string>();
-        if (MirrorPrefix() is { } preferred)
-            candidates.Add(preferred + url);
+        if (!string.IsNullOrEmpty(preferredMirror))
+            candidates.Add(preferredMirror + url);
         candidates.Add(url);
         foreach (string mirror in ExtraMirrorPrefixes)
             candidates.Add(mirror + url);
         return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
+
+    private static bool IsGitHubHost(Uri uri) =>
+        uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
 
     // 与「连接」页的 gh 镜像同源；只对 http(s) 直链有效（GitHub release / raw 都能套）。
     private static readonly string[] ExtraMirrorPrefixes =

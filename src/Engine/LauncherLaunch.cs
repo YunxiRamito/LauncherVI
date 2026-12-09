@@ -875,16 +875,13 @@ internal static class LauncherLaunch
             return null;
         }
 
-        var exception = Regex.Match(text, @"unhandled exception\s+(0x[0-9A-Fa-f]+)\s+at\s+(\S+)");
-        var frame = Regex.Match(text, @"^\s*#0\s+(\S+)", RegexOptions.Multiline);
+        var (exception, frame) = LauncherPortLog.ParseGameCrashEvidence(text);
         return new GameCrashEvidence
         {
             File = newest.Full,
             Name = newest.Name,
-            Exception = exception.Success
-                ? $"{exception.Groups[1].Value} at {exception.Groups[2].Value}"
-                : string.Empty,
-            Frame = frame.Success ? frame.Groups[1].Value : string.Empty,
+            Exception = exception,
+            Frame = frame,
         };
     }
 
@@ -972,6 +969,50 @@ internal static class LauncherLaunch
     {
         var list = args.ToList();
         return list.Count == 0 ? "（无）" : string.Join(' ', list.Select(Quote));
+    }
+
+    /// <summary>检查当前选中已装仓库版本里某条可选组件（如 dlss / fsr）的就绪状态。</summary>
+    internal static RepositoryExtras.ExtraReadiness SelectedExtraReadiness(string extraId)
+    {
+        var settings = LauncherRuntime.Settings;
+        string repo = settings.Ui.SelectedRepo;
+        if (repo.Length == 0 || repo == LauncherLocalRepository.Id)
+            return RepositoryExtras.ExtraReadiness.NotApplicable;
+        InstalledPort? installed = LauncherRuntime.InstalledFor(repo);
+        if (installed is null)
+            return RepositoryExtras.ExtraReadiness.NotApplicable;
+        RepositoryRecord? record = LauncherRuntime.RepositoryCatalog?.Find(repo);
+        RepositoryVersion? version = record?.Versions.FirstOrDefault(
+            item => string.Equals(item.Name, installed.Version, StringComparison.OrdinalIgnoreCase));
+        if (version is null)
+            return RepositoryExtras.ExtraReadiness.NotApplicable;
+        return RepositoryExtras.CheckExtraReadiness(version, BuildContractContext(installed, settings, version),
+            settings.LaunchProfileFor(repo), extraId);
+    }
+
+    /// <summary>帧生成方式对应的可选组件 id；未匹配时返回 null。</summary>
+    internal static string? ExtraIdForFramegenType(string? fgType) =>
+        string.Equals(fgType, "fsr", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(fgType, "fsr4", StringComparison.OrdinalIgnoreCase)
+            ? "fsr"
+            : string.Equals(fgType, "dlss", StringComparison.OrdinalIgnoreCase) ? "dlss" : null;
+
+    /// <summary>合并显卡兼容性提示与可选组件就绪状态提示，供主浮层与设置页共用。</summary>
+    internal static string CombineAdvisoryWithExtraReadiness(string? advisoryKey, string extraId,
+        bool enabled, Func<string, string> loc)
+    {
+        var lines = new List<string>(2);
+        if (advisoryKey is not null)
+            lines.Add(loc(advisoryKey));
+        if (enabled && extraId.Length > 0)
+        {
+            var readiness = SelectedExtraReadiness(extraId);
+            if (readiness == RepositoryExtras.ExtraReadiness.PendingDownload)
+                lines.Add(string.Format(CultureInfo.CurrentCulture, loc("launchParamsExtraPendingHint"), extraId.ToUpperInvariant()));
+            else if (readiness == RepositoryExtras.ExtraReadiness.Skipped)
+                lines.Add(string.Format(CultureInfo.CurrentCulture, loc("launchParamsExtraSkippedHint"), extraId.ToUpperInvariant()));
+        }
+        return string.Join(Environment.NewLine, lines);
     }
 
     private static string Quote(string value) =>

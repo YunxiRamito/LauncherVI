@@ -96,6 +96,39 @@ internal static class LauncherPortLog
         return string.Join("\n", lines);
     }
 
+    private static readonly Regex CrashesLogException = new(
+        @"unhandled exception\s+(0x[0-9A-Fa-f]+)\s+at\s+(\S+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex CrashesLogTopFrame = new(
+        @"^\s*#0\s+(\S+)",
+        RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 从追加写入的 <c>crashes.log</c> 或单次 <c>*.crash.log</c> 中提取**最新一次**崩溃记录，
+    /// 避免从头正向匹配永远命中最旧的历史崩溃偏移。
+    /// </summary>
+    internal static (string Exception, string Frame) ParseGameCrashEvidence(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return (string.Empty, string.Empty);
+
+        var rightToLeftEx = new Regex(CrashesLogException.ToString(), RegexOptions.RightToLeft | RegexOptions.CultureInvariant);
+        Match exceptionMatch = rightToLeftEx.Match(text);
+        if (exceptionMatch.Success)
+        {
+            string formatted = $"{exceptionMatch.Groups[1].Value} at {exceptionMatch.Groups[2].Value}";
+            Match frameMatch = CrashesLogTopFrame.Match(text, exceptionMatch.Index);
+            string frame = frameMatch.Success ? frameMatch.Groups[1].Value : string.Empty;
+            return (formatted, frame);
+        }
+
+        var rightToLeftFrame = new Regex(CrashesLogTopFrame.ToString(),
+            RegexOptions.Multiline | RegexOptions.RightToLeft | RegexOptions.CultureInvariant);
+        Match fallbackFrame = rightToLeftFrame.Match(text);
+        return (string.Empty, fallbackFrame.Success ? fallbackFrame.Groups[1].Value : string.Empty);
+    }
+
     private static bool IsLauncherLog(string name) =>
         name.Equals("launcher.log", StringComparison.OrdinalIgnoreCase) ||
         name.Equals("launcherlog_old.txt", StringComparison.OrdinalIgnoreCase);

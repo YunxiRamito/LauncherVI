@@ -452,13 +452,17 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         string? dlss = (DlssSelector.SelectedItem as ComboBoxItem)?.Tag as string;
         string? dlssKey = LauncherGpuInventory.DlssAdvisoryKey(dlss);
-        DlssHint.Text = dlssKey is null ? string.Empty : Text(dlssKey);
-        DlssHint.Visibility = dlssKey is null ? Visibility.Collapsed : Visibility.Visible;
+        bool dlssEnabled = !string.IsNullOrEmpty(dlss) && !string.Equals(dlss, "off", StringComparison.OrdinalIgnoreCase);
+        string dlssText = LauncherLaunch.CombineAdvisoryWithExtraReadiness(dlssKey, "dlss", dlssEnabled, Text);
+        DlssHint.Text = dlssText;
+        DlssHint.Visibility = dlssText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         string? fgType = (FgTypeSelector.SelectedItem as ComboBoxItem)?.Tag as string;
         string? fgKey = LauncherGpuInventory.FgTypeAdvisoryKey(fgType);
-        FgTypeHint.Text = fgKey is null ? string.Empty : Text(fgKey);
-        FgTypeHint.Visibility = fgKey is null ? Visibility.Collapsed : Visibility.Visible;
+        string? fgExtraId = LauncherLaunch.ExtraIdForFramegenType(fgType);
+        string fgText = LauncherLaunch.CombineAdvisoryWithExtraReadiness(fgKey, fgExtraId ?? string.Empty, fgExtraId is not null, Text);
+        FgTypeHint.Text = fgText;
+        FgTypeHint.Visibility = fgText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         UpdateFramegenHint();
     }

@@ -1,4 +1,4 @@
-# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
+﻿# 一条命令产出 alpha 安装包：发布应用 → 构建运行时助手 → Inno 编译 → 打更新包 → 生成签名清单。
 # 用法：pwsh -NoProfile -File tools\build-installer.ps1 -Version <四段 FileVersion>
 param(
     [string]$Version = '',
@@ -148,7 +148,7 @@ Write-Host ""
 $setupExe = Get-ChildItem $setupDir -Filter "LauncherVI-Setup-$Version.exe" | Select-Object -First 1
 if (-not $setupExe) { throw "安装包没生成：$setupDir 里没有 LauncherVI-Setup-$Version.exe" }
 Write-Host ("安装包  : " + $setupExe.FullName + "  ($([math]::Round($setupExe.Length/1MB,1)) MB)")
-Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB)")
+Write-Host ("更新包  : $zip  ($([math]::Round($size/1MB,1)) MB) [仅用于 R2 在线热更新，不含运行时；独立绿色版请用 tools\Build-Portable.ps1]")
 Write-Host ("清单    : " + (Join-Path $feedDir 'manifest.json'))
 Write-Host ""
 Write-Host "上传到 R2（读 tools\secrets\cloudflare-r2.token）："

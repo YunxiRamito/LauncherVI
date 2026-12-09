@@ -24,6 +24,12 @@ internal static class LauncherGameAssets
         "movies.rpf", "navmeshes.rpf", "packs.rpf", "script.rpf", "shaders.rpf", "textures.rpf",
     ];
 
+    /// <summary>与游戏程序同级需要的 4 个标题随附 DLL。</summary>
+    internal static readonly string[] TitleDlls =
+    [
+        "XboxBvhBuilder.dll", "amd_fidelityfx_loader_xbox.dll", "libHttpClient.GDK.dll", "Bink2Scarlett.dll",
+    ];
+
     /// <summary>子目录探测的目录数上限：只是给提示用，不值得为一个选错的目录扫全盘。</summary>
     private const int MaxProbeDirs = 256;
     internal const string ScarlettExecutable = "game_scarlett_master.exe";
@@ -61,18 +67,26 @@ internal static class LauncherGameAssets
         if (missing.Count < Archives.Length)
             return new ArchiveCheck(false, missing, string.Empty);
 
-        // 一个都不在：先看看是不是解压多套了一层目录。找不到整套归档就不下结论。
+        // 一个都不在：先看看是不是解压多套了一层目录，或是否已有随附标题 DLL 证明确为半套 Scarlett 目录。
         string nested = FindNestedArchiveDir(dir);
-        return nested.Length > 0
-            ? new ArchiveCheck(false, missing, nested)
+        if (nested.Length > 0)
+            return new ArchiveCheck(false, missing, nested);
+
+        return MissingTitleDlls(dir).Count < TitleDlls.Length
+            ? new ArchiveCheck(false, missing, string.Empty)
             : new ArchiveCheck(true, [], string.Empty);
     }
 
     /// <summary>目录里缺哪些归档；全齐时返回空表。</summary>
-    internal static IReadOnlyList<string> MissingArchives(string dir)
+    internal static IReadOnlyList<string> MissingArchives(string dir) => MissingFiles(dir, Archives);
+
+    /// <summary>目录里缺哪些随附标题 DLL；全齐时返回空表。</summary>
+    internal static IReadOnlyList<string> MissingTitleDlls(string dir) => MissingFiles(dir, TitleDlls);
+
+    private static IReadOnlyList<string> MissingFiles(string dir, IReadOnlyList<string> expected)
     {
-        var missing = new List<string>(Archives.Length);
-        foreach (string name in Archives)
+        var missing = new List<string>(expected.Count);
+        foreach (string name in expected)
         {
             if (!File.Exists(Path.Combine(dir, name)))
                 missing.Add(name);

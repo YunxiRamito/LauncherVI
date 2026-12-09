@@ -8,29 +8,21 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="LauncherLogShim.cs" />
-    <Compile Include="../../src/Engine/LauncherRepositories.cs" Link="LauncherRepositories.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherLocalRepository.cs" Link="LauncherLocalRepository.cs" />
     <Compile Include="../../src/Engine/LauncherGpuInventory.cs" Link="LauncherGpuInventory.cs" />
     <Compile Include="../../src/Engine/LauncherDiagnostics.cs" Link="LauncherDiagnostics.cs" />
-    <Compile Include="../../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="../../src/Engine/LauncherBlake3.cs" Link="LauncherBlake3.cs" />
-    <Compile Include="../../src/Engine/LauncherVersionContract.cs" Link="LauncherVersionContract.cs" />
     <Compile Include="../../src/Theme/LauncherThemeCatalog.cs" Link="LauncherThemeCatalog.cs" />
     <Compile Include="../../src/Theme/LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
     <!-- 卸载链路：路径安全判定与「删干净才清登记」的顺序都在 LauncherRepositoryRemoval 里。 -->
-    <Compile Include="../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
-    <Compile Include="../../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
-    <Compile Include="../../src/Engine/LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryRemoval.cs" Link="LauncherRepositoryRemoval.cs" />
-    <!-- 管线预热判据：.NET 8 下真的建目录、写文件来验「什么才算预热产物」，见 Program.cs 尾段。 -->
-    <Compile Include="../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
     <!-- 游戏归档预检：端口只在游戏 exe 旁边找 .rpf，启动器提前判同一份清单。 -->
     <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
-    <Compile Include="../../src/Engine/LauncherLarpLaunch.cs" Link="LauncherLarpLaunch.cs" />
     <!-- 端口日志摘录：把「哪个文件坏了、崩在哪」翻成退出对话框上的一行。 -->
     <Compile Include="../../src/Engine/LauncherPortLog.cs" Link="LauncherPortLog.cs" />
     <!-- 标题自带的崩溃转储：退出后从端口临时目录抄进 logs\crashes。 -->
