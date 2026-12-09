@@ -26,6 +26,21 @@ internal sealed class LauncherPluginHost
     private readonly PluginAccountService _account;
     private bool _started;
 
+    /// <summary>
+    /// Palette brushes replaced by plugins, keyed by palette key. The first plugin to claim
+    /// a key wins; a later claim is refused and logged rather than silently fighting.
+    /// </summary>
+    private readonly Dictionary<string, (string PluginId, Windows.UI.Color Color)> _brushOverrides =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Raised after <see cref="_brushOverrides"/> changed, so the window can repaint.</summary>
+    internal Action? ThemeOverridesChanged;
+
+    private bool _inThemeNotification;
+
+    /// <summary>The shared language / repository bus for this window.</summary>
+    internal PluginEventBus Events => _services.Events;
+
     internal LauncherPluginHost(LauncherPluginServices services)
     {
         _services = services;
@@ -176,6 +191,27 @@ internal sealed class LauncherPluginHost
 
     /// <summary>Preference key for the built-in home canvas being switched on.</summary>
     internal const string CanvasEnabledKey = "canvasEnabled";
+
+    /// <summary>Preference key: let plugins append arguments, environment and files to a launch.</summary>
+    internal const string AllowModsKey = "allowMods";
+
+    /// <summary>Preference key: let plugins replace palette brushes.</summary>
+    internal const string AllowThemeOverridesKey = "allowThemeOverrides";
+
+    /// <summary>Preference key: let plugins read and write their own data folder.</summary>
+    internal const string AllowStorageKey = "allowStorage";
+
+    internal bool AllowMods => GetPreference(AllowModsKey, true);
+
+    internal bool AllowThemeOverrides => GetPreference(AllowThemeOverridesKey, true);
+
+    internal bool AllowStorage => GetPreference(AllowStorageKey, true);
+
+    internal void SetAllowMods(bool value) => SetPreference(AllowModsKey, value);
+
+    internal void SetAllowThemeOverrides(bool value) => SetPreference(AllowThemeOverridesKey, value);
+
+    internal void SetAllowStorage(bool value) => SetPreference(AllowStorageKey, value);
 
     /// <summary>
     /// Turn a plugin on or off. A disabled plugin contributes no widgets; the choice is
@@ -612,11 +648,28 @@ internal sealed class LauncherPluginHost
             if (manifest.Overlay && loaded.OverlayProvider is null)
                 LauncherLog.Write("plugins",
                     $"{manifest.Id}：清单写着 overlay=true，但入口类型没有实现 IOverlaySurfaceProvider");
+            if (instance is IModProvider modProvider)
+            {
+                loaded.ModProvider = modProvider;
+                CrossCheckMods(manifest, modProvider);
+            }
+            if (instance is ILaunchObserver launchObserver)
+                loaded.LaunchObserver = launchObserver;
 
-            instance.Initialize(new PluginHostFacade(manifest, _services, _settings, this));
+            var facade = new PluginHostFacade(manifest, _services, _settings, this);
+            loaded.Theme = facade.ThemeService;
+
+            instance.Initialize(facade);
             _plugins.Add(loaded);
+
+            // A theme plugin's brushes must be back in place before the next paint, and the
+            // values live in its settings, so restoring never needs the plugin to be asked.
+            RestoreBrushOverrides(manifest, SettingsFor(manifest.Id));
+
             LauncherLog.Write("plugins",
                 $"{name}：已加载（{loaded.CodeWidgets.Count} 个组件，{loaded.Commands.Count} 个命令）");
+            foreach (string unknown in manifest.UnknownCapabilities())
+                LauncherLog.Write("plugins", $"{name}：未知能力 {unknown}，已按拒绝处理");
         }
         catch (Exception error)
         {
@@ -624,6 +677,37 @@ internal sealed class LauncherPluginHost
             loaded.Error = error.Message;
             _plugins.Add(loaded);
             LauncherLog.Write("plugins", $"{name}：加载失败 —— {error}");
+        }
+    }
+
+    /// <summary>
+    /// Compares what the manifest promises with what the plugin actually offers.
+    ///
+    /// The settings page reads the manifest while the plugin may be switched off, so the two
+    /// lists can drift apart after an edit. Neither side is fatal: the plugin's own list is
+    /// the truth for launching, and the difference is only worth a log line.
+    /// </summary>
+    private static void CrossCheckMods(PluginManifest manifest, IModProvider provider)
+    {
+        try
+        {
+            var offered = provider.GetMods()
+                .Where(mod => mod.Id.Length > 0)
+                .Select(mod => mod.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var declared = manifest.Mods
+                .Where(mod => mod.Id.Length > 0)
+                .Select(mod => mod.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string id in offered.Except(declared, StringComparer.OrdinalIgnoreCase))
+                LauncherLog.Write("plugins", $"{manifest.Id}：Mod {id} 没有写进清单，设置页看不到");
+            foreach (string id in declared.Except(offered, StringComparer.OrdinalIgnoreCase))
+                LauncherLog.Write("plugins", $"{manifest.Id}：清单里的 Mod {id} 运行时不提供");
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("plugins", $"{manifest.Id}：Mod 清单校验失败 —— {error.Message}");
         }
     }
 
@@ -708,6 +792,451 @@ internal sealed class LauncherPluginHost
         }
     }
 
+    // ---- capabilities -----------------------------------------------------------
+
+    internal IPluginLog LogFor(string pluginId) => new PluginLogger(pluginId);
+
+    internal string FolderFor(string pluginId) =>
+        _plugins.FirstOrDefault(plugin =>
+            string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Folder
+        ?? PluginRoot();
+
+    internal bool CanThemeOverride(PluginManifest manifest, out string reason)
+    {
+        if (!manifest.HasCapability(PluginCapabilities.ThemeOverride))
+        {
+            reason = $"清单没有声明 {PluginCapabilities.ThemeOverride}";
+            return false;
+        }
+        if (!AllowThemeOverrides)
+        {
+            reason = "玩家在设置里关掉了「允许插件改主题」";
+            return false;
+        }
+        reason = string.Empty;
+        return true;
+    }
+
+    internal bool CanLoadMods(PluginManifest manifest, out string reason)
+    {
+        if (!manifest.HasCapability(PluginCapabilities.ModsLaunch))
+        {
+            reason = $"清单没有声明 {PluginCapabilities.ModsLaunch}";
+            return false;
+        }
+        if (!AllowMods)
+        {
+            reason = "玩家在设置里关掉了「允许插件挂载 Mod」";
+            return false;
+        }
+        reason = string.Empty;
+        return true;
+    }
+
+    internal bool CanUseStorage(PluginManifest manifest, out string reason)
+    {
+        if (!manifest.HasCapability(PluginCapabilities.StorageWrite))
+        {
+            reason = $"清单没有声明 {PluginCapabilities.StorageWrite}";
+            return false;
+        }
+        if (!AllowStorage)
+        {
+            reason = "玩家在设置里关掉了「允许插件写自己的数据目录」";
+            return false;
+        }
+        reason = string.Empty;
+        return true;
+    }
+
+    // ---- theme overrides --------------------------------------------------------
+
+    private static string OverrideSettingKey(string brushKey) => "theme.brush." + brushKey;
+
+    private static string FormatColor(Windows.UI.Color color) =>
+        $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+
+    internal static bool TryParseColor(string text, out Windows.UI.Color color)
+    {
+        color = default;
+        string value = text.Trim().TrimStart('#');
+        if (value.Length == 6)
+            value = "FF" + value;
+        if (value.Length != 8 ||
+            !uint.TryParse(value, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out uint packed))
+            return false;
+        color = Windows.UI.Color.FromArgb(
+            (byte)(packed >> 24), (byte)(packed >> 16), (byte)(packed >> 8), (byte)packed);
+        return true;
+    }
+
+    internal IReadOnlyDictionary<string, Windows.UI.Color> OverridesOf(string pluginId)
+    {
+        var result = new Dictionary<string, Windows.UI.Color>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, entry) in _brushOverrides)
+        {
+            if (string.Equals(entry.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                result[key] = entry.Color;
+        }
+        return result;
+    }
+
+    /// <summary>Every override, for the window to paint and for a theme plugin to read back.</summary>
+    internal IReadOnlyDictionary<string, Windows.UI.Color> AllBrushOverrides()
+    {
+        var result = new Dictionary<string, Windows.UI.Color>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, entry) in _brushOverrides)
+            result[key] = entry.Color;
+        return result;
+    }
+
+    /// <summary>What the window should paint <paramref name="brushKey"/> with, if a plugin claimed it.</summary>
+    internal Windows.UI.Color? BrushOverrideFor(string brushKey) =>
+        _brushOverrides.TryGetValue(brushKey, out var entry) ? entry.Color : null;
+
+    internal void SetBrushOverride(string pluginId, string brushKey, Windows.UI.Color color, IPluginSettings settings)
+    {
+        if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
+            !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+        {
+            LauncherLog.Write("plugins", $"{pluginId}：{brushKey} 已被 {existing.PluginId} 占用，先到先得");
+            return;
+        }
+
+        _brushOverrides[brushKey] = (pluginId, color);
+        settings.Set(OverrideSettingKey(brushKey), FormatColor(color));
+        settings.Save();
+        RequestRepaint();
+    }
+
+    internal bool ClearBrushOverride(string pluginId, string brushKey, IPluginSettings settings)
+    {
+        if (!_brushOverrides.TryGetValue(brushKey, out var existing) ||
+            !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        _brushOverrides.Remove(brushKey);
+        settings.Set(OverrideSettingKey(brushKey), string.Empty);
+        settings.Save();
+        RequestRepaint();
+        return true;
+    }
+
+    internal void ClearBrushOverrides(string pluginId, IPluginSettings settings)
+    {
+        var mine = _brushOverrides
+            .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.Key)
+            .ToArray();
+        if (mine.Length == 0)
+            return;
+
+        foreach (string key in mine)
+        {
+            _brushOverrides.Remove(key);
+            settings.Set(OverrideSettingKey(key), string.Empty);
+        }
+        settings.Save();
+        RequestRepaint();
+    }
+
+    /// <summary>
+    /// Repaints the shell for a brush change, but never while a theme notification is in
+    /// flight: a handler that restyles a brush would otherwise re-enter the same repaint.
+    /// </summary>
+    private void RequestRepaint()
+    {
+        if (_inThemeNotification)
+            return;
+        ThemeOverridesChanged?.Invoke();
+    }
+
+    /// <summary>Reads the overrides a theme plugin stored last time, without waking the plugin.</summary>
+    internal void RestoreBrushOverrides(PluginManifest manifest, IPluginSettings settings)
+    {
+        if (!AllowThemeOverrides || !manifest.HasCapability(PluginCapabilities.ThemeOverride))
+            return;
+        if (settings is not PluginSettingsStore store)
+            return;
+
+        foreach (var (key, value) in store.Snapshot())
+        {
+            if (!key.StartsWith("theme.brush.", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string brushKey = key["theme.brush.".Length..];
+            if (!PluginPaletteKeys.IsOverridable(brushKey) || !TryParseColor(value, out var color))
+                continue;
+            if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
+                !string.Equals(existing.PluginId, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                continue;
+            _brushOverrides[brushKey] = (manifest.Id, color);
+        }
+    }
+
+    internal void RaiseThemeChanged()
+    {
+        if (_inThemeNotification)
+            return;
+        _inThemeNotification = true;
+        try
+        {
+            foreach (var plugin in _plugins.Where(candidate => candidate.Enabled && candidate.Theme is not null))
+                plugin.Theme!.RaiseChanged();
+        }
+        finally
+        {
+            _inThemeNotification = false;
+        }
+    }
+
+    // ---- mods -------------------------------------------------------------------
+
+    internal IReadOnlyList<ModDefinition> ModsFor(string pluginId)
+    {
+        var result = new List<ModDefinition>();
+        foreach (var plugin in _plugins)
+        {
+            if (!string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            result.AddRange(plugin.Manifest.Mods);
+            if (plugin.ModProvider is { } provider)
+            {
+                try
+                {
+                    result.AddRange(provider.GetMods());
+                }
+                catch (Exception error)
+                {
+                    LauncherLog.Write("plugins", $"{pluginId}：GetMods 失败 —— {error.Message}");
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Everything the settings page needs to show a plugin's mods without loading it.</summary>
+    internal IReadOnlyList<ModDefinition> AllDeclaredMods()
+    {
+        var result = new List<ModDefinition>();
+        foreach (var plugin in _plugins)
+        {
+            result.AddRange(plugin.Manifest.Mods);
+            if (plugin.ModProvider is { } provider)
+            {
+                try
+                {
+                    result.AddRange(provider.GetMods());
+                }
+                catch (Exception error)
+                {
+                    LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：GetMods 失败 —— {error.Message}");
+                }
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Lets every enabled mod plugin contribute to the launch that is about to happen.
+    ///
+    /// Returns the lines the caller should write into the launch job log. File actions are
+    /// confined to the game directory; anything that resolves outside it is dropped and
+    /// logged, so a plugin cannot use a mod as a way to write anywhere.
+    /// </summary>
+    internal List<string> ApplyMods(LauncherVI.Engine.LaunchPlan plan, string repositoryId,
+        string repositoryName, string repositoryVersion)
+    {
+        var notes = new List<string>();
+        if (!AllowMods)
+            return notes;
+
+        foreach (var plugin in _plugins)
+        {
+            if (!plugin.Enabled || plugin.ModProvider is null)
+                continue;
+            if (!CanLoadMods(plugin.Manifest, out string reason))
+            {
+                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：不参与本次启动 —— {reason}");
+                continue;
+            }
+
+            ModContribution? contribution;
+            try
+            {
+                var context = new ModLaunchContext
+                {
+                    RepositoryId = repositoryId,
+                    RepositoryName = repositoryName,
+                    RepositoryVersion = repositoryVersion,
+                    GameExecutable = plan.Exe,
+                    GameDirectory = plan.Workdir,
+                    Arguments = plan.Args.ToArray(),
+                    Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal),
+                    Settings = SettingsFor(plugin.Manifest.Id),
+                    Log = LogFor(plugin.Manifest.Id),
+                };
+                contribution = plugin.ModProvider.Contribute(context);
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：Mod 贡献失败 —— {error}");
+                notes.Add($"{plugin.Manifest.Id} 的 Mod 未能加载：{error.Message}");
+                continue;
+            }
+
+            if (contribution is null || contribution.IsEmpty)
+                continue;
+
+            foreach (string argument in contribution.Arguments)
+            {
+                if (argument.Length == 0)
+                    continue;
+                if (!plan.Args.Contains(argument, StringComparer.Ordinal))
+                    plan.Args.Add(argument);
+            }
+
+            foreach (var (name, value) in contribution.Environment)
+            {
+                if (name.Length > 0)
+                    plan.Env[name] = value;
+            }
+
+            foreach (ModFileAction action in contribution.Files)
+            {
+                string failure = ApplyModFileAction(plan.Workdir, action);
+                if (failure.Length > 0)
+                {
+                    LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：{failure}");
+                    notes.Add($"{plugin.Manifest.Id}：{failure}");
+                }
+            }
+
+            foreach (string note in contribution.Notes)
+                notes.Add($"{plugin.Manifest.Id}：{note}");
+
+            notes.Add($"{plugin.Manifest.Id}：Mod 已加载（{contribution.Arguments.Count} 个参数，"
+                      + $"{contribution.Environment.Count} 个环境变量，{contribution.Files.Count} 个文件操作）");
+            LauncherLog.Write("plugins",
+                $"{plugin.Manifest.Id}：本次启动追加 {contribution.Arguments.Count} 个参数、"
+                + $"{contribution.Environment.Count} 个环境变量、{contribution.Files.Count} 个文件操作");
+        }
+
+        return notes;
+    }
+
+    /// <summary>Applies one file step inside the game directory. Returns an error, or empty.</summary>
+    internal static string ApplyModFileAction(string gameDirectory, ModFileAction action)
+    {
+        if (string.IsNullOrWhiteSpace(gameDirectory))
+            return "游戏目录未知，文件操作已跳过";
+
+        string root;
+        try
+        {
+            root = Path.GetFullPath(gameDirectory);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"游戏目录无效：{error.Message}";
+        }
+
+        string target;
+        try
+        {
+            target = Path.GetFullPath(Path.Combine(root, action.RelativeTarget ?? string.Empty));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"目标路径无效：{action.RelativeTarget}";
+        }
+
+        if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return $"拒绝越界写入：{action.RelativeTarget}";
+
+        try
+        {
+            switch (action.Kind)
+            {
+                case ModFileActionKind.Copy:
+                    if (string.IsNullOrWhiteSpace(action.SourcePath) || !File.Exists(action.SourcePath))
+                        return $"源文件不存在：{action.SourcePath}";
+                    if (File.Exists(target) && !action.Overwrite)
+                        return string.Empty;
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(action.SourcePath, target, overwrite: action.Overwrite);
+                    return string.Empty;
+
+                case ModFileActionKind.EnsureDirectory:
+                case ModFileActionKind.TouchDirectory:
+                    Directory.CreateDirectory(target);
+                    return string.Empty;
+
+                case ModFileActionKind.Delete:
+                    if (File.Exists(target))
+                        File.Delete(target);
+                    else if (Directory.Exists(target))
+                        Directory.Delete(target, recursive: true);
+                    return string.Empty;
+
+                default:
+                    return $"未知文件操作：{action.Kind}";
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                          or ArgumentException or NotSupportedException)
+        {
+            return $"文件操作失败（{action.RelativeTarget}）：{error.Message}";
+        }
+    }
+
+    // ---- launch observers -------------------------------------------------------
+
+    internal void NotifyLaunching(LaunchSessionInfo session)
+    {
+        foreach (var plugin in _plugins.Where(candidate => candidate.Enabled && candidate.LaunchObserver is not null))
+        {
+            try
+            {
+                plugin.LaunchObserver!.OnGameLaunching(session);
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameLaunching 失败 —— {error.Message}");
+            }
+        }
+    }
+
+    internal void NotifyStarted(LaunchSessionInfo session)
+    {
+        foreach (var plugin in _plugins.Where(candidate => candidate.Enabled && candidate.LaunchObserver is not null))
+        {
+            try
+            {
+                plugin.LaunchObserver!.OnGameStarted(session);
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameStarted 失败 —— {error.Message}");
+            }
+        }
+    }
+
+    internal void NotifyExited(GameExitInfo exit)
+    {
+        foreach (var plugin in _plugins.Where(candidate => candidate.Enabled && candidate.LaunchObserver is not null))
+        {
+            try
+            {
+                plugin.LaunchObserver!.OnGameExited(exit);
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameExited 失败 —— {error.Message}");
+            }
+        }
+    }
+
     /// <summary>Runs a plugin callback so a faulty plugin cannot break the caller.</summary>
     internal T? Guard<T>(LoadedPlugin plugin, Func<T> action)
     {
@@ -773,6 +1302,15 @@ internal sealed class LoadedPlugin
     /// <summary>Set when the plugin is an <see cref="IOverlaySurfaceProvider"/>; may coexist with a surface.</summary>
     internal IOverlaySurfaceProvider? OverlayProvider { get; set; }
 
+    /// <summary>Set when the plugin loads mods into the game.</summary>
+    internal IModProvider? ModProvider { get; set; }
+
+    /// <summary>Set when the plugin wants launch start / exit callbacks.</summary>
+    internal ILaunchObserver? LaunchObserver { get; set; }
+
+    /// <summary>This plugin's theme service, kept so a theme change can reach its handler.</summary>
+    internal PluginThemeService? Theme { get; set; }
+
     /// <summary>
     /// Drop every reference into the plugin's load context so it can actually be
     /// unloaded: the instance, its contract objects and the delegates the canvas holds.
@@ -791,6 +1329,9 @@ internal sealed class LoadedPlugin
         Instance = null;
         SurfaceProvider = null;
         OverlayProvider = null;
+        ModProvider = null;
+        LaunchObserver = null;
+        Theme = null;
         CodeWidgets.Clear();
         DeclarativeWidgets.Clear();
         Commands.Clear();

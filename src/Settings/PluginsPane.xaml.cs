@@ -36,6 +36,7 @@ public sealed partial class PluginsPane : UserControl
     private LauncherPluginHost? _host;
     private bool _busy;
     private readonly List<Control> _focusStops = new();
+    private bool _syncingPermissions;
 
     private Brush _cardBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     private Brush _lineBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -58,6 +59,11 @@ public sealed partial class PluginsPane : UserControl
         InstallButton.Content = _text("pluginsInstall");
         OpenFolderButton.Content = _text("pluginsOpenFolder");
         EmptyText.Text = _text("pluginsEmpty");
+        PermissionsHeading.Text = _text("pluginsPermissionsHeading");
+        PermissionsHint.Text = _text("pluginsPermissionsHint");
+        AllowModsToggle.Header = _text("pluginsAllowMods");
+        AllowThemeToggle.Header = _text("pluginsAllowTheme");
+        AllowStorageToggle.Header = _text("pluginsAllowStorage");
         Refresh();
     }
 
@@ -99,6 +105,7 @@ public sealed partial class PluginsPane : UserControl
 
         var plugins = _host?.Plugins ?? [];
         EmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SyncPermissions();
 
         foreach (var plugin in plugins)
             PluginList.Children.Add(BuildRow(plugin));
@@ -106,7 +113,7 @@ public sealed partial class PluginsPane : UserControl
 
     internal Control[] FocusStops()
     {
-        var controls = new List<Control> { InstallButton, OpenFolderButton };
+        var controls = new List<Control> { InstallButton, OpenFolderButton, AllowModsToggle, AllowThemeToggle, AllowStorageToggle };
         controls.AddRange(_focusStops);
         return controls.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled)
             .Distinct()
@@ -119,6 +126,51 @@ public sealed partial class PluginsPane : UserControl
         if (control is Button button)
             FocusButtonCreated?.Invoke(button);
         return control;
+    }
+
+    /// <summary>
+    /// Mirrors the host's switches without letting the assignment itself count as a user
+    /// action — <see cref="ToggleSwitch.Toggled"/> fires for programmatic changes too.
+    /// </summary>
+    private void SyncPermissions()
+    {
+        if (_host is null)
+            return;
+        _syncingPermissions = true;
+        try
+        {
+            AllowModsToggle.IsOn = _host.AllowMods;
+            AllowThemeToggle.IsOn = _host.AllowThemeOverrides;
+            AllowStorageToggle.IsOn = _host.AllowStorage;
+        }
+        finally
+        {
+            _syncingPermissions = false;
+        }
+    }
+
+    private void AllowModsToggle_Toggled(object sender, RoutedEventArgs args) =>
+        ApplyPermission(AllowModsToggle.IsOn, "pluginsModsPermissionChanged",
+            value => _host!.SetAllowMods(value));
+
+    private void AllowThemeToggle_Toggled(object sender, RoutedEventArgs args) =>
+        ApplyPermission(AllowThemeToggle.IsOn, "pluginsThemePermissionChanged",
+            value => _host!.SetAllowThemeOverrides(value));
+
+    private void AllowStorageToggle_Toggled(object sender, RoutedEventArgs args) =>
+        ApplyPermission(AllowStorageToggle.IsOn, "pluginsStoragePermissionChanged",
+            value => _host!.SetAllowStorage(value));
+
+    private void ApplyPermission(bool value, string statusKey, Action<bool> apply)
+    {
+        if (_syncingPermissions || _host is null)
+            return;
+        SoundRequested?.Invoke(this, "toggle");
+        apply(value);
+        StatusText.Text = _text(statusKey);
+        // A capability switch can change what a running plugin is allowed to do, so the
+        // shell re-mounts surfaces on the same path as enabling or disabling one.
+        PluginsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private FrameworkElement BuildRow(LoadedPlugin plugin)
@@ -164,6 +216,18 @@ public sealed partial class PluginsPane : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1,
         });
+
+        if (manifest.Mods.Count > 0)
+        {
+            info.Children.Add(new TextBlock
+            {
+                Text = string.Format(CultureInfo.CurrentCulture, _text("pluginsModCountFormat"), manifest.Mods.Count),
+                FontSize = 11,
+                Foreground = _accentBrush,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+            });
+        }
 
         if (manifest.Description.Length > 0)
         {

@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- 合并 PR #71（`@EMUMUI`，插件契约扩充至 v4）：
+  - `IPluginHost` 新增 `Theme` / `Storage` / `System` / `Events` / `Mods` / `HasCapability`；`Window` 仍是 `IHostWindowState`（只多一个 `ShowNotice`），已编译的旧插件不受影响。另新增 `IModProvider`、`ILaunchObserver`、`IThemeService` 等接口。
+  - **主题**：插件可读外壳调色板（`ThemeSnapshot`），订阅主题变化并用 `OverrideBrush` 替换单个画刷，覆盖值随插件设置持久化。
+  - **Mod 与启动钩子**：启动前可贡献参数、环境变量与受限于游戏目录内的文件操作，并支持启动前/已启动/已退出回调。
+  - **能力与开关**：清单 `capabilities` 成为白名单；设置 → 插件新增「插件能力」卡片，三项敏感能力可逐个关闭并立即生效。
 - 版本：`0.2.2-alpha.8`，文件版本：`0.2.2.8`。
 - 合并 PR #70（`@fhaaaxxx`，`fix/preflight-incomplete-scarlett-folder`）：
   - 启动前拦截「只有主程序 `game_scarlett_master.exe`、没有任何 `.rpf` 归档」的残缺游戏目录，并新增 `FindArchiveSetBeside` 自动定位并排文件夹里的整套归档与缺失的随附标题 DLL（修复 #65 启动即崩 `0x80000003 at larp-image-*.dll+0x2237178`）。

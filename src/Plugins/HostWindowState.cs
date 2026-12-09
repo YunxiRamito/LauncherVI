@@ -17,6 +17,12 @@ internal sealed class HostWindowState : IHostWindowState
     private bool _active = true;
     private bool _minimized;
 
+    /// <summary>
+    /// Where a plugin's notice goes. Set by the window once it is up; before that a notice is
+    /// only written to the log, because there is no notification host to show it yet.
+    /// </summary>
+    internal Action<string, string>? NoticeHandler { get; set; }
+
     public bool IsActive => _active;
 
     public bool IsMinimized => _minimized;
@@ -24,6 +30,25 @@ internal sealed class HostWindowState : IHostWindowState
     public event EventHandler<bool>? ActiveChanged;
 
     public event EventHandler<bool>? MinimizedChanged;
+
+    public void ShowNotice(string title, string detail)
+    {
+        Action<string, string>? handler = NoticeHandler;
+        if (handler is null)
+        {
+            LauncherLog.Write("plugins", $"插件通知（窗口未就绪）：{title} —— {detail}");
+            return;
+        }
+
+        try
+        {
+            handler(title ?? string.Empty, detail ?? string.Empty);
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("plugins", $"插件通知失败：{error.Message}");
+        }
+    }
 
     internal void SetActive(bool active)
     {

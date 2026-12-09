@@ -17,6 +17,7 @@ public sealed partial class MainWindow
 {
     private readonly SystemMonitor _systemMonitor = new();
     private LauncherPluginHost? _pluginHost;
+    private LauncherPluginServices? _pluginServices;
     private FrameworkElement? _pluginSurfaceElement;
     private bool _homeCanvasInitialized;
 
@@ -29,12 +30,14 @@ public sealed partial class MainWindow
 
     private void InitializeHomeCanvas()
     {
-        var services = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
-        services.AttachLoadSampler(SampleMachineLoad);
+        _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        _pluginServices.AttachLoadSampler(SampleMachineLoad);
+        // Plugins get the window's own view of the theme, window state and machine load.
+        _pluginServices.Bridge = this;
 
         // 插件网络走连接设置里的代理，窗口状态走同一套最小化判定：两者都是「能力」，
         // 在 Start() 之前就要挂上，否则插件在 Initialize 里读到的是空壳。
-        _pluginHost = new LauncherPluginHost(services)
+        _pluginHost = new LauncherPluginHost(_pluginServices)
         {
             Http = new PluginHttpAccess(),
             Window = _hostWindowState,
@@ -42,6 +45,10 @@ public sealed partial class MainWindow
         // 账号能力要在 Start() 之前挂上：插件在 Initialize 里就会读 IPluginHost.Account。
         // 这里只给「账号现在在哪」，登录 / 登出由 UpdateAccountDisplay 推一次变化通知。
         _pluginHost.AttachAccount(() => _account);
+
+        // A theme plugin that restyles a brush asks for a repaint; ApplyAppearance rewrites
+        // every palette brush, so the override reaches the shell without a restart.
+        _pluginHost.ThemeOverridesChanged = ApplyAppearance;
         _pluginHost.CleanupRemoved();
         _pluginHost.Start();
         PreferencesPane.AttachPluginHost(_pluginHost);
@@ -118,8 +125,9 @@ public sealed partial class MainWindow
 
         try
         {
-            var services = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+            var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
             services.AttachLoadSampler(SampleMachineLoad);
+            services.Bridge = this;
             var context = new PluginSurfaceContext(
                 key => (Brush)ResolvePaletteBrush(key),
                 _text.Get,
@@ -162,6 +170,8 @@ public sealed partial class MainWindow
     /// <summary>Palette lookup that works both before and after the shell is loaded.</summary>
     private object ResolvePaletteBrush(string key)
     {
+        if (_pluginHost?.BrushOverrideFor(key) is { } overridden)
+            return new SolidColorBrush(overridden);
         if (Root.Resources.TryGetValue(key, out object? local) && local is Brush localBrush)
             return localBrush;
         if (Application.Current.Resources.TryGetValue(key, out object? app) && app is Brush appBrush)

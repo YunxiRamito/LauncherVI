@@ -95,10 +95,12 @@ public sealed class OverlayGeometryChangedEventArgs : EventArgs
 }
 
 /// <summary>
-/// Window foreground / minimisation state, answered by the launcher's own window logic.
+/// Window foreground / minimisation state, answered by the launcher's own window logic, plus
+/// the one thing a plugin may say back to the window: a notice the player will actually see.
 ///
 /// A plugin that renders continuously (or streams data) uses this to pause work while the
-/// window is minimised; the events fire on the UI thread.
+/// window is minimised; the events fire on the UI thread. Promises to the player used to end
+/// in the log file only, so a plugin that noticed a problem had no way to say so.
 /// </summary>
 public interface IHostWindowState
 {
@@ -111,4 +113,11 @@ public interface IHostWindowState
     event EventHandler<bool>? ActiveChanged;
 
     event EventHandler<bool>? MinimizedChanged;
+
+    /// <summary>
+    /// Shows the launcher's notice window. Title and detail are plain text; the window's look
+    /// and lifetime stay the launcher's own, so it cannot outlive the process or be styled into
+    /// something the player does not recognise.
+    /// </summary>
+    void ShowNotice(string title, string detail);
 }

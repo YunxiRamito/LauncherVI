@@ -40,6 +40,8 @@ internal static class Program
         SettingsLabelsFollowLanguage();
         SettingsDefaultsAreStrings();
         DanmakuManifestSettingsAreRenderable();
+        ModsRoundTrip();
+        CapabilitiesAreClassified();
 
         Console.WriteLine();
         Console.WriteLine(_fail == 0 ? $"ALL PASS  ({_pass})" : $"FAILED: {_fail} / {_pass + _fail}");
@@ -141,6 +143,77 @@ internal static class Program
             return;
         }
         Check("可加载", manifest.IsLoadable(out string reason), reason);
+    }
+
+    /// <summary>
+    /// 契约 v2 的 mods 段：清单里能把 mod 描述清楚，设置页才能在插件关着的时候也列出它。
+    /// </summary>
+    private static void ModsRoundTrip()
+    {
+        const string json = """
+        {
+          "id": "com.test.mods",
+          "name": "Mods",
+          "contractVersion": 2,
+          "entryAssembly": "M.dll",
+          "entryType": "M.Plugin",
+          "capabilities": ["theme.override", "mods.launch"],
+          "mods": [
+            {
+              "id": "fastloader",
+              "name": "Fast loader",
+              "version": "1.2.0",
+              "description": "shorter load screens",
+              "repositoryId": "victory",
+              "enabledByDefault": true
+            }
+          ]
+        }
+        """;
+
+        PluginManifest? manifest;
+        try
+        {
+            manifest = JsonSerializer.Deserialize<PluginManifest>(json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (JsonException error)
+        {
+            Check("带 mods 的清单可解析", false, error.Message);
+            return;
+        }
+
+        Check("带 mods 的清单可解析", manifest is not null);
+        if (manifest is null)
+            return;
+
+        Check("mods 数量正确", manifest.Mods.Count == 1, manifest.Mods.Count.ToString());
+        Check("mod 字段正确", manifest.Mods[0].Id == "fastloader", manifest.Mods[0].Id);
+        Check("mod 目标仓库正确", manifest.Mods[0].RepositoryId == "victory");
+        Check("mod 默认启用", manifest.Mods[0].EnabledByDefault);
+        Check("带 mods 的清单可加载", manifest.IsLoadable(out string reason), reason);
+    }
+
+    /// <summary>能力声明是"没写就等于拒绝"的判据，认错一个就会放行一个越权插件。</summary>
+    private static void CapabilitiesAreClassified()
+    {
+        var manifest = new PluginManifest
+        {
+            Id = "com.test.caps",
+            EntryAssembly = "C.dll",
+            EntryType = "C.Plugin",
+            Capabilities = ["mods.launch", "net:https://example.com", "made.up"],
+        };
+
+        Check("声明过的能力可查到", manifest.HasCapability(PluginCapabilities.ModsLaunch));
+        Check("能力名不区分大小写", manifest.HasCapability("MODS.LAUNCH"));
+        Check("未声明的能力被拒", !manifest.HasCapability(PluginCapabilities.ThemeOverride));
+
+        var unknown = manifest.UnknownCapabilities();
+        Check("未知能力被识别出来", unknown.Count == 1 && unknown[0] == "made.up",
+            string.Join(",", unknown));
+        Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
+        Check("契约版本为 4", PluginContract.Version == 4, PluginContract.Version.ToString());
     }
 
     private static void MalformedJsonDoesNotThrow()

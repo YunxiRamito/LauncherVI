@@ -44,6 +44,23 @@
                                AutomationProperties.AutomationId="PluginsStatus" />
                 </StackPanel>
             </Border>
+            <Border x:Name="PermissionsCard" Style="{StaticResource PluginCardStyle}">
+                <StackPanel Spacing="6">
+                    <TextBlock x:Name="PermissionsHeading" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{StaticResource PluginTextBrush}" />
+                    <TextBlock x:Name="PermissionsHint" FontSize="11" TextWrapping="Wrap"
+                               Foreground="{StaticResource PluginMutedBrush}" />
+                    <ToggleSwitch x:Name="AllowModsToggle" MinWidth="0" OnContent="" OffContent=""
+                                  Toggled="AllowModsToggle_Toggled"
+                                  AutomationProperties.AutomationId="PluginsAllowMods" />
+                    <ToggleSwitch x:Name="AllowThemeToggle" MinWidth="0" OnContent="" OffContent=""
+                                  Toggled="AllowThemeToggle_Toggled"
+                                  AutomationProperties.AutomationId="PluginsAllowTheme" />
+                    <ToggleSwitch x:Name="AllowStorageToggle" MinWidth="0" OnContent="" OffContent=""
+                                  Toggled="AllowStorageToggle_Toggled"
+                                  AutomationProperties.AutomationId="PluginsAllowStorage" />
+                </StackPanel>
+            </Border>
             <StackPanel x:Name="PluginList" Spacing="8" />
             <TextBlock x:Name="EmptyText" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
                        Foreground="{StaticResource PluginMutedBrush}"

@@ -122,7 +122,7 @@ public interface IPluginHost
     /// </summary>
     IHttpAccess Http { get; }
 
-    /// <summary>Whether the launcher window is in the foreground / minimised.</summary>
+    /// <summary>Window state and the launcher notice window.</summary>
     IHostWindowState Window { get; }
 
     /// <summary>
@@ -133,6 +133,27 @@ public interface IPluginHost
     IPluginAccount Account { get; }
 
     /// <summary>
+    /// The launcher's live appearance, plus the palette brushes this plugin may replace.
+    /// Reading is always allowed; writing needs the <c>theme.override</c> capability.
+    /// </summary>
+    IThemeService Theme { get; }
+
+    /// <summary>A private, path-contained folder for this plugin's own files.</summary>
+    IStorageService Storage { get; }
+
+    /// <summary>Machine facts and the shared load sampler.</summary>
+    ISystemService System { get; }
+
+    /// <summary>Language and repository changes.</summary>
+    ILauncherEvents Events { get; }
+
+    /// <summary>
+    /// Mods this plugin offers, merged from its manifest and from
+    /// <see cref="IModProvider.GetMods"/>. Empty for a plugin that loads no mods.
+    /// </summary>
+    IReadOnlyList<ModDefinition> Mods { get; }
+
+    /// <summary>
     /// Asks the host to re-render this plugin's widgets. The host coalesces calls, so a
     /// timer that ticks every second is fine.
     /// </summary>
@@ -140,33 +161,12 @@ public interface IPluginHost
 
     /// <summary>Raises one of this plugin's commands, if it declared one with that id.</summary>
     void ExecuteCommand(string commandId);
-}
 
-public interface IPluginLog
-{
-    void Info(string message);
-    void Warn(string message);
-    void Error(string message, Exception? error = null);
-}
-
-/// <summary>Per-plugin key/value settings persisted next to the layout.</summary>
-public interface IPluginSettings
-{
-    /// <summary>Returns the stored value, or the supplied default.</summary>
-    string Get(string key, string defaultValue = "");
-
-    double GetNumber(string key, double defaultValue = 0);
-
-    bool GetFlag(string key, bool defaultValue = false);
-
-    void Set(string key, string value);
-
-    void SetNumber(string key, double value);
-
-    void SetFlag(string key, bool value);
-
-    /// <summary>Writes the settings file immediately.</summary>
-    void Save();
+    /// <summary>
+    /// Whether the manifest declared <paramref name="capability"/> and the player has not
+    /// switched it off. A plugin should ask before promising the player a feature.
+    /// </summary>
+    bool HasCapability(string capability);
 }
 
 /// <summary>

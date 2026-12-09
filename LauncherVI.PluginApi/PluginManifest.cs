@@ -25,8 +25,13 @@ public static class PluginContract
     /// that member, so a plugin compiled against v3 loads fine and then throws
     /// <c>MissingMethodException</c> the first time it reads the property. Declaring v3 is
     /// what turns that into a clean "this plugin needs a newer launcher".
+    ///
+    /// v4 added the theme, window notice, storage, system, events, mods and capability services
+    /// on <see cref="IPluginHost"/> (<see cref="IThemeService"/>, <see cref="IPluginHost.Window"/>,
+    /// <see cref="IStorageService"/>, <see cref="ISystemService"/>, <see cref="ILauncherEvents"/>,
+    /// <see cref="IModProvider"/>, <see cref="ILaunchObserver"/>).
     /// </summary>
-    public const int Version = 3;
+    public const int Version = 4;
 
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>
     public const string ManifestFileName = "plugin.json";
@@ -87,10 +92,25 @@ public sealed class PluginManifest
     public List<string> Capabilities { get; set; } = [];
 
     /// <summary>
-    /// Declarative widgets. A plugin that only draws from host data can ship these and
-    /// no code at all — the host renders them straight from JSON.
+    /// Mods this plugin loads into the game, declared as data.
+    ///
+    /// The settings list has to be able to say what a plugin offers even while it is
+    /// switched off (and therefore never instantiated), so the mods live in the manifest
+    /// and the host cross-checks them against <see cref="IModProvider"/> at load time.
     /// </summary>
+    public List<ModDefinition> Mods { get; set; } = [];
+
+    /// <summary>Declarative widgets. A plugin that only draws from host data can ship these and
+    /// no code at all — the host renders them straight from JSON.</summary>
     public List<DeclarativeWidget> Widgets { get; set; } = [];
+
+    /// <summary>True when the plugin asked for <paramref name="capability"/>, ignoring case.</summary>
+    public bool HasCapability(string capability) =>
+        Capabilities.Any(entry => string.Equals(entry, capability, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Declared capabilities this launcher does not know about; logged, never fatal.</summary>
+    public IReadOnlyList<string> UnknownCapabilities() =>
+        Capabilities.Where(entry => !PluginCapabilities.IsKnown(entry)).ToArray();
 
     /// <summary>
     /// The plugin's own configuration form, rendered by the launcher's 插件 list menu.

@@ -52,6 +52,9 @@ public sealed partial class MainWindow
     /// </summary>
     private void InitializePluginOverlays()
     {
+        // 插件的 ShowNotice 走启动器自己的通知窗，和账号、更新用的是同一处。
+        _hostWindowState.NoticeHandler = ShowLauncherNotice;
+
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 

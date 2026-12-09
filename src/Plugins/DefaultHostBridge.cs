@@ -1,0 +1,39 @@
+using LauncherVI.Plugins;
+
+namespace LauncherVI;
+
+/// <summary>
+/// Stand-in bridge used before the window exists (tests, headless checks) and whenever a
+/// plugin asks for a window service at a moment the window has not been created yet.
+///
+/// Everything here is honest: no theme beyond the defaults, no window state, notices go to
+/// the log instead of a window that is not there. Nothing throws.
+/// </summary>
+internal sealed class DefaultHostBridge : IPluginHostBridge
+{
+    internal static readonly DefaultHostBridge Instance = new();
+
+    public ThemeSnapshot SnapshotTheme() => new()
+    {
+        IsDark = true,
+        Rounded = true,
+        WindowStyle = "Windows11",
+        Material = "Solid",
+        MotionEffects = "Full",
+        UiScale = 1,
+        Palette = new Dictionary<string, Windows.UI.Color>(StringComparer.OrdinalIgnoreCase),
+    };
+
+    public IReadOnlyList<ThemePackInfo> ThemePacks() => [];
+
+    public bool ActivateThemePack(string themePackId) => false;
+
+    public bool WindowIsActive => false;
+
+    public bool WindowIsMinimized => false;
+
+    public void ShowNotice(string title, string detail) =>
+        LauncherVI.Engine.LauncherLog.Write("plugins", $"[通知] {title}：{detail}");
+
+    public MachineLoad ReadMachineLoad() => new(-1, -1, -1);
+}
