@@ -208,10 +208,22 @@ public sealed partial class MainWindow
         ApplyDashboardCardsPalette(_palette, _highContrast);
         ApplyRepositoryPickerPalette(_palette, _highContrast);
         RefreshNicknameRankBadges();
+        // Every repaint is also the moment a theme plugin should hear about, so a handler that
+        // only wants the fresh palette does not have to poll.
+        _pluginHost?.RaiseThemeChanged();
     }
 
-    private static void SetBrush(ResourceDictionary resources, string key, Color color)
+    /// <summary>
+    /// Writes one palette brush, after letting a plugin theme replace it.
+    ///
+    /// The override is applied here rather than at each call site so every brush the shell
+    /// paints — including the ones set from other partials — goes through the same gate, and
+    /// clearing an override simply restores the player's colour on the next repaint.
+    /// </summary>
+    private void SetBrush(ResourceDictionary resources, string key, Color color)
     {
+        if (_pluginHost?.BrushOverrideFor(key) is { } overridden)
+            color = overridden;
         if (resources[key] is SolidColorBrush brush && brush.Color != color)
             brush.Color = color;
     }

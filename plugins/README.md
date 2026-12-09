@@ -264,6 +264,194 @@ double max = context.Settings.GetNumber("maxItems", 3);
 
 ---
 
+## 5.1 主题：读调色板，或替换单个画刷（契约 v2）
+
+`host.Theme` 给出的是**外壳此刻真正在用的调色板**，不是一份副本：读过之后你拿到的颜色
+和界面上的颜色是同一个值。
+
+```csharp
+public sealed class AccentPeek : ILauncherPlugin
+{
+    private IPluginHost? _host;
+
+    public void Initialize(IPluginHost host)
+    {
+        _host = host;
+        var theme = host.Theme.Current;
+        host.Log.Info($"深色={theme.IsDark} 强调色=#{theme.AccentHex} 材质={theme.Material}");
+
+        // 外观、主题包、窗口风格变化时（在 UI 线程上）：
+        host.Theme.Changed += (_, e) => host.Log.Info($"主题变了：{e.Snapshot.WindowStyle}");
+    }
+
+    public void Shutdown() { }
+}
+```
+
+`ThemeSnapshot` 里能读到的：
+
+| 字段 | 说明 |
+| --- | --- |
+| `IsDark` / `HighContrast` | 当前明暗与高对比 |
+| `Rounded` / `WindowStyle` | Win11 圆角档位 / `Windows10` 或 `Windows11` |
+| `Material` | `Solid` / `Mica` / `MicaAlt` / `AcrylicThin` / `AcrylicBase` |
+| `MotionEffects` | `Full` / `Speed` |
+| `UiScale` | 界面缩放（1 = 100%） |
+| `Palette` / `ColorOf(key)` | 全部调色板颜色，键名同 `ThemeBrushKeys` |
+| `AccentHex` / `Accent` | 强调色 |
+
+**改颜色**只有一条路：`Theme.OverrideBrush(key, color)`。它和宿主自己的画刷走同一张表，
+所以改完整个界面立刻一致；写进插件自己的 `settings.json`，重启后仍然生效。
+
+```csharp
+// 需要清单声明 "theme.override"，且玩家没有在设置里关掉"允许插件替换界面主题的颜色"。
+bool ok = host.Theme.OverrideBrush(ThemeBrushKeys.Accent, Color.FromArgb(255, 0x2F, 0xE6, 0xD0));
+host.Theme.ClearBrushOverride(ThemeBrushKeys.Accent);   // 交还给玩家的主题
+```
+
+规则（宿主强制执行，不是建议）：
+
+- 可覆盖的键就是外壳真正在画的那 18 个（`Theme.OverridableBrushKeys`），写别的键会被拒并记日志。
+- 同一个键先到先得：第二个插件来抢会被告知"已被 xxx 占用"，不会两边互相覆盖。
+- `SurfaceBrush` / `TextBrush` / `MutedBrush` 不允许设成全透明 —— 那会让界面不可读，直接拒绝。
+- 玩家在**设置 → 插件 → 插件能力**里关掉开关后，正在运行的插件也立刻失去写权限。
+
+`Theme.Packs` / `Theme.ActivateThemePack(id)` 可以读已装的主题包并切换（切换会走外壳
+自己的主题刷新路径，主题包不存在时返回 `false`）。
+
+## 5.2 启动时挂载 Mod（契约 v2）
+
+启动器不知道"Mod"对每个端口意味着什么：有的要多一个命令行开关，有的读游戏目录里的一个
+文件夹，有的只看环境变量。所以契约只承诺启动器真能做到的三件事 —— **加参数、加环境变量、
+在游戏目录里放文件**：
+
+```csharp
+public sealed class MyMods : ILauncherPlugin, IModProvider
+{
+    private IPluginHost? _host;
+
+    public void Initialize(IPluginHost host) => _host = host;
+    public void Shutdown() { }
+
+    public IEnumerable<ModDefinition> GetMods() =>
+    [
+        new ModDefinition
+        {
+            Id = "fastloader",
+            Name = "快速加载",
+            Version = "1.0.0",
+            Description = "跳过部分启动检查",
+            RepositoryId = "victory",     // 空 = 所有仓库都适用
+        },
+    ];
+
+    public ModContribution? Contribute(ModLaunchContext context)
+    {
+        if (!context.Settings.GetFlag("fastLoader", true))
+            return null;                  // 玩家在插件设置里关掉了
+
+        var contribution = new ModContribution();
+        contribution.Arguments.Add("--fast-load");
+        contribution.Environment["MY_MOD_ROOT"] = Path.Combine(context.GameDirectory, "mods");
+        contribution.Files.Add(new ModFileAction
+        {
+            Kind = ModFileActionKind.Copy,
+            SourcePath = Path.Combine(_host!.Storage.Directory, "fastloader.dll"),
+            RelativeTarget = "mods/fastloader.dll",
+            Overwrite = true,
+        });
+        contribution.Notes.Add("已加载 快速加载 1.0.0");
+        return contribution;
+    }
+}
+```
+
+清单里同时声明，设置页才能在插件**关着**的时候也列出它有什么 Mod：
+
+```json
+{
+  "id": "com.example.mymmods",
+  "name": "我的 Mod",
+  "contractVersion": 2,
+  "entryAssembly": "MyMods.dll",
+  "entryType": "MyMods.MyMods",
+  "capabilities": ["mods.launch", "storage.write"],
+  "mods": [
+    { "id": "fastloader", "name": "快速加载", "version": "1.0.0", "repositoryId": "victory" }
+  ]
+}
+```
+
+宿主在**每次启动前**调用 `Contribute`，然后把贡献合并进真实的 argv / 环境 / 文件：
+
+- 参数只追加不覆盖，重复的同一串只加一次。
+- `Files` 的目标路径必须落在游戏目录内：`..`、绝对路径、盘符都会被拒并记日志。
+- 插件抛异常 = 少这一份贡献，启动照常继续；失败会写进启动任务日志。
+- 玩家在**设置 → 插件 → 插件能力**里关掉「允许插件挂载 Mod」后，`Contribute` 根本不会被调用。
+
+## 5.3 启动/退出钩子（契约 v2）
+
+只想"知道游戏开了/关了"（录制、HUD、服务器地址切换）的插件实现 `ILaunchObserver` 就行，
+不用假装提供 Mod：
+
+```csharp
+public sealed class MyRecorder : ILauncherPlugin, ILaunchObserver
+{
+    public void Initialize(IPluginHost host) { }
+    public void Shutdown() { }
+
+    public void OnGameLaunching(LaunchSessionInfo session) { }   // 参数已合并完，进程还没起
+    public void OnGameStarted(LaunchSessionInfo session)         // 进程已起来，session.ProcessId 有效
+        => Console.WriteLine($"pid={session.ProcessId}");
+
+    public void OnGameExited(GameExitInfo exit)                   // 退出码与运行时长
+        => Console.WriteLine($"{exit.RepositoryId} 退出 0x{exit.ExitCode:X8}，跑了 {exit.DurationSeconds:0}s");
+}
+```
+
+## 5.4 窗口 / 存储 / 系统 / 事件（契约 v2）
+
+| 服务 | 能给什么 |
+| --- | --- |
+| `host.Window` | `IsActive`（前台）、`IsMinimized`、`StateChanged`、`ShowNotice(title, detail)`（弹启动器自己的通知窗） |
+| `host.Storage` | 插件私有数据目录：`Directory`、`Resolve`、`TryReadText`、`TryWriteText`、`TryDelete`、`Exists` |
+| `host.System` | `ProcessorCount`、`OsVersion`、`ReadLoad()`（和硬件监控共用同一个采样器） |
+| `host.Events` | `LanguageChanged`、`RepositoryChanged` |
+
+`Storage` 的路径一律相对，`..`、`/` 开头、盘符都被拒绝（返回空串或 `false`），
+目录在 `plugins/<插件 id>/data/`，删插件时跟着一起走。
+
+```csharp
+if (!host.Storage.TryReadText("cache.json", out string cache))
+    host.Storage.TryWriteText("cache.json", "{}");
+
+host.Window.StateChanged += (_, _) => host.Log.Info($"前台={host.Window.IsActive}");
+```
+
+## 5.5 能力（capabilities）与设置里的开关（契约 v2）
+
+清单的 `capabilities` 是"没写就等于没有"的白名单；其中三项还要玩家在
+**设置 → 插件 → 插件能力**里放行，默认开启：
+
+| 能力 | 作用 | 玩家可关 |
+| --- | --- | --- |
+| `theme.read` | 读调色板与外观 | 否（只读） |
+| `theme.override` | 替换画刷 | 是：「允许插件替换界面主题的颜色」 |
+| `mods.launch` | 启动时挂载 Mod | 是：「允许插件在启动游戏时挂载 Mod」 |
+| `storage.write` | 读写自己的数据目录 | 是：「允许插件写自己的数据目录」 |
+| `window.notify` | 弹通知窗 | 否 |
+| `net:<前缀>` | 允许访问的外部地址前缀（如 `net:https://example.com`） | 由连接设置决定 |
+
+插件可以自查，别对玩家许诺一个已被关掉的功能：
+
+```csharp
+if (host.HasCapability(PluginCapabilities.ModsLaunch))
+    // 提供 Mod 相关界面
+```
+
+未知能力名不会让插件加载失败，只会记一行日志并按"拒绝"处理 —— 老启动器遇到新能力名
+时行为可预期。
+
 ## 6. 安全与隔离
 
 - 每个插件在自己的 `AssemblyLoadContext` 里加载，依赖互不干扰。
@@ -379,5 +567,10 @@ public sealed class MyPlugin : ILauncherPlugin, ISurfaceProvider
 
 ## 10. 契约版本
 
-`PluginContract.Version` 当前为 `1`。清单里写的 `contractVersion` 若高于启动器实现的版本，
+`PluginContract.Version` 当前为 **2**。清单里写的 `contractVersion` 若高于启动器实现的版本，
 插件会被拒绝加载并在日志里说明原因 —— 避免半加载导致的怪异行为。
+
+v2 是**纯增量**：`IPluginHost` 上多了 `Theme` / `Window` / `Storage` / `System` / `Events` /
+`Mods` / `HasCapability`，并新增了 `IModProvider`、`ILaunchObserver`、`IThemeService` 等接口，
+**已有成员一个没改**，所以 v1 插件继续照原样加载运行。声明 v2 的意义是"我需要一个认识 Mod
+和主题的启动器"，让它在一个旧启动器上被干净地拒绝，而不是运行到某一行才 MissingMethod。

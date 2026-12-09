@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using LauncherVI.Engine;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -550,6 +551,26 @@ public sealed partial class MainWindow
             // Capture the port's output so a refusal ("invalid value for --res", a missing
             // DLL) shows up in the console and the log instead of vanishing.
             var gameJob = job;
+
+            // 插件 Mod：在进程拉起之前把参数、环境变量和文件挂进这次启动。
+            // 插件抛错只会少它这一份贡献，启动照常继续。
+            var launchSession = new LaunchSessionInfo
+            {
+                RepositoryId = repo,
+                Executable = plan.Exe,
+                Arguments = plan.Args.ToArray(),
+                WorkingDirectory = plan.Workdir,
+                Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal),
+            };
+            if (_pluginHost is not null)
+            {
+                foreach (string note in _pluginHost.ApplyMods(plan, repo, repo, installed.Version))
+                    job.Log(note);
+                launchSession.Arguments = plan.Args.ToArray();
+                launchSession.Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
+                _pluginHost.NotifyLaunching(launchSession);
+            }
+
             job.Log($"启动：{plan.Exe}");
             job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
             job.Log(plan.Env.Count == 0
@@ -569,6 +590,11 @@ public sealed partial class MainWindow
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
                 }, showConsole);
+            if (_pluginHost is not null && _gameProcess is { } startedGame)
+            {
+                launchSession.ProcessId = startedGame.Id;
+                _pluginHost.NotifyStarted(launchSession);
+            }
             UpdateForceStopButton();
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
@@ -1165,6 +1191,16 @@ public sealed partial class MainWindow
             if (!_closed)
                 UpdateForceStopButton();
         }
+
+        _pluginHost?.NotifyExited(new GameExitInfo
+        {
+            RepositoryId = repo,
+            Executable = plan?.Exe ?? string.Empty,
+            ExitCode = code,
+            DurationSeconds = _launchFlowStartedAt is { } startedAt
+                ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
+                : 0,
+        });
 
         if (_closed || forceStopped)
             return;

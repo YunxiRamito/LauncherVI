@@ -190,6 +190,7 @@ public sealed partial class MainWindow : Window
         // 换语言后重取一份；卡片全关时不必拉，省一次请求。
         if (_dashboardCardOptions.AnyEnabled)
             UpdateDashboardCards(_dashboardCardOptions);
+        _pluginHost?.Events.RaiseLanguageChanged(_text.Language);
     }
 
     private void ConfigureNativeTitleBar()
@@ -764,6 +765,7 @@ public sealed partial class MainWindow : Window
         ui.SelectedRepo = repo;
         ui.SelectedVersion = version;
         LauncherRuntime.Save();
+        _pluginHost?.Events.RaiseRepositoryChanged(repo, repo);
     }
 
     private void RepositoryPicker_SelectionChanged(object? sender, EventArgs args) => RefreshSelectionAfterCatalog();

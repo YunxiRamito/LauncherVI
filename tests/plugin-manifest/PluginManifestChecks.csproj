@@ -10,8 +10,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
-    <!-- 契约里只链接不依赖 WinUI 的那两个文件，测试因此可以在控制台里跑。 -->
+    <!-- 契约里只链接不依赖 WinUI 的那几个文件，测试因此可以在控制台里跑。 -->
     <Compile Include="../../LauncherVI.PluginApi/PluginManifest.cs" Link="PluginManifest.cs" />
     <Compile Include="../../LauncherVI.PluginApi/UiNode.cs" Link="UiNode.cs" />
+    <!-- Mod 描述与能力常量同样不含 WinUI 类型：清单现在引用它们，下面的检查会一起跑。 -->
+    <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/Capabilities.cs" Link="Capabilities.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
   </ItemGroup>
 </Project>

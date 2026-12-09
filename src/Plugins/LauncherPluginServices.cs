@@ -35,6 +35,18 @@ internal sealed class LauncherPluginServices
         _greeting = greeting;
     }
 
+    /// <summary>
+    /// Window-side adapter. Set once the window exists; plugins that ask for a theme,
+    /// window or system service before that get the neutral fallback instead of an
+    /// exception in their Initialize.
+    /// </summary>
+    internal IPluginHostBridge Bridge { get; set; } = DefaultHostBridge.Instance;
+
+    /// <summary>Shared language / repository bus for every plugin in this window.</summary>
+    internal PluginEventBus Events { get; } = new();
+
+    internal MachineLoad ReadLoad() => _load?.Invoke() ?? new MachineLoad(-1, -1, -1);
+
     internal LauncherInfoSnapshot Snapshot()
     {
         var settings = LauncherRuntime.Settings;
@@ -218,6 +230,11 @@ internal sealed class PluginHostFacade : IPluginHost
     private readonly Dictionary<string, IPluginSettings> _settings;
     private readonly LauncherPluginHost _owner;
 
+    private PluginThemeService? _theme;
+    private PluginWindowService? _window;
+    private PluginStorageService? _storage;
+    private PluginSystemService? _system;
+
     internal PluginHostFacade(PluginManifest manifest, LauncherPluginServices services,
         Dictionary<string, IPluginSettings> settings, LauncherPluginHost owner)
     {
@@ -232,6 +249,38 @@ internal sealed class PluginHostFacade : IPluginHost
     public IPluginLog Log { get; }
 
     public ILauncherInfo Launcher => _services.Snapshot();
+
+    private IPluginHostBridge Bridge => _services.Bridge;
+
+    public IThemeService Theme =>
+        _theme ??= new PluginThemeService(Manifest, _owner, Bridge, SettingsFor());
+
+    /// <summary>Same instance as <see cref="Theme"/>, typed so the host can raise changes.</summary>
+    internal PluginThemeService ThemeService => (PluginThemeService)Theme;
+
+    public IWindowService Window => _window ??= new PluginWindowService(Bridge);
+
+    public IStorageService Storage =>
+        _storage ??= new PluginStorageService(Manifest.Id, () => _owner.FolderFor(Manifest.Id));
+
+    public ISystemService System => _system ??= new PluginSystemService(_services.ReadLoad);
+
+    public ILauncherEvents Events => _services.Events;
+
+    public IReadOnlyList<ModDefinition> Mods => _owner.ModsFor(Manifest.Id);
+
+    public bool HasCapability(string capability)
+    {
+        if (!Manifest.HasCapability(capability))
+            return false;
+        return capability switch
+        {
+            PluginCapabilities.ThemeOverride => _owner.AllowThemeOverrides,
+            PluginCapabilities.ModsLaunch => _owner.AllowMods,
+            PluginCapabilities.StorageWrite => _owner.AllowStorage,
+            _ => true,
+        };
+    }
 
     internal event EventHandler<string>? RefreshRequested;
 
@@ -376,6 +425,16 @@ internal sealed class PluginSettingsStore : IPluginSettings
 
     public bool GetFlag(string key, bool defaultValue = false) =>
         bool.TryParse(Get(key), out bool value) ? value : defaultValue;
+
+    /// <summary>
+    /// A copy of every stored value. Used by the host to restore theme overrides without
+    /// the plugin having to be asked; not part of the contract on purpose.
+    /// </summary>
+    internal IReadOnlyDictionary<string, string> Snapshot()
+    {
+        EnsureLoaded();
+        return new Dictionary<string, string>(_values, StringComparer.OrdinalIgnoreCase);
+    }
 
     public void Set(string key, string value)
     {

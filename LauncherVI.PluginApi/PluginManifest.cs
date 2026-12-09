@@ -9,8 +9,15 @@ namespace LauncherVI.Plugins;
 /// </summary>
 public static class PluginContract
 {
-    /// <summary>Bumped whenever an existing interface changes shape.</summary>
-    public const int Version = 1;
+    /// <summary>
+    /// Bumped whenever the contract changes shape.
+    ///
+    /// v2 is additive: the theme, window, storage, system and mod services on
+    /// <see cref="IPluginHost"/> were added and no existing member changed, so a v1 plugin
+    /// still loads and runs unchanged. A v2 plugin declares v2 to say "I need a launcher
+    /// that understands mods and themes" instead of failing on a missing member later.
+    /// </summary>
+    public const int Version = 2;
 
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>
     public const string ManifestFileName = "plugin.json";
@@ -51,10 +58,25 @@ public sealed class PluginManifest
     public List<string> Capabilities { get; set; } = [];
 
     /// <summary>
-    /// Declarative widgets. A plugin that only draws from host data can ship these and
-    /// no code at all — the host renders them straight from JSON.
+    /// Mods this plugin loads into the game, declared as data.
+    ///
+    /// The settings list has to be able to say what a plugin offers even while it is
+    /// switched off (and therefore never instantiated), so the mods live in the manifest
+    /// and the host cross-checks them against <see cref="IModProvider"/> at load time.
     /// </summary>
+    public List<ModDefinition> Mods { get; set; } = [];
+
+    /// <summary>Declarative widgets. A plugin that only draws from host data can ship these and
+    /// no code at all — the host renders them straight from JSON.</summary>
     public List<DeclarativeWidget> Widgets { get; set; } = [];
+
+    /// <summary>True when the plugin asked for <paramref name="capability"/>, ignoring case.</summary>
+    public bool HasCapability(string capability) =>
+        Capabilities.Any(entry => string.Equals(entry, capability, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Declared capabilities this launcher does not know about; logged, never fatal.</summary>
+    public IReadOnlyList<string> UnknownCapabilities() =>
+        Capabilities.Where(entry => !PluginCapabilities.IsKnown(entry)).ToArray();
 
     /// <summary>
     /// Whether this manifest is worth trying to load, and if not, why.
