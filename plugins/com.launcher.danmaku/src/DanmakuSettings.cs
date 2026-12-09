@@ -32,16 +32,16 @@ internal sealed class DanmakuSettings
         Reload();
     }
 
-    /// <summary>字号百分比（100 = 15px）。</summary>
+    /// <summary>字号百分比（100 = 14px，与 WinUI 卡片正文一致）。</summary>
     internal double FontScale { get; private set; } = 100;
 
-    /// <summary>弹幕底片透明度（0–1），只影响气泡背景，不拦文字。</summary>
+    /// <summary>弹幕卡片底色不透明度（0–1），只影响卡片背景，文字始终清晰。</summary>
     internal double Opacity { get; private set; } = 0.72;
 
-    /// <summary>固定轨道数；0 = 按窗口高度自动算。</summary>
+    /// <summary>最大同屏条数 / 滚动轨道数；0 = 按窗口高度自动算。</summary>
     internal int Lanes { get; private set; }
 
-    /// <summary>横向速度，px/秒（100% 字号下的基准）。</summary>
+    /// <summary>速度（px/秒，在 WinUI 卡片流中同时调节停留节奏）。</summary>
     internal double Speed { get; private set; } = 220;
 
     /// <summary>是否显示游客（未注册、无身份的匿名弹幕）。</summary>
@@ -55,7 +55,7 @@ internal sealed class DanmakuSettings
     /// <summary>发弹幕时附带的群号标签（1–8；0 = 不附带）。</summary>
     internal int GroupTag { get; private set; }
 
-    internal double FontSize => Math.Round(15 * (FontScale / 100), 1);
+    internal double FontSize => Math.Round(14 * (FontScale / 100), 1);
 
     /// <summary>Re-read every value from the store (after a hand edit, or on a new mount).</summary>
     internal void Reload()

@@ -1,8 +1,11 @@
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using VirtualKey = Windows.System.VirtualKey;
 
 namespace LauncherVI;
 
@@ -53,6 +56,7 @@ public sealed partial class MainWindow
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
+        PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
 
         // 前台判定沿用宿主已有的一条：Activated 的 Deactivated 才是「不在前台」，
         // 窗口还没显示出来的那种 Activated 也会带 NonClientActivated，这里只关心前台/后台。
@@ -140,6 +144,11 @@ public sealed partial class MainWindow
                 {
                     mount.HiddenByPlugin = !visible;
                     ApplyOverlayVisibility();
+                },
+                SoundRequested = actionId =>
+                {
+                    if (!string.IsNullOrWhiteSpace(actionId))
+                        PlayThemeSound(actionId);
                 },
             };
             mount.Context = context;
@@ -241,5 +250,83 @@ public sealed partial class MainWindow
         // 整块容器默认不吃鼠标；只有真的挂着「要点击」的浮层时才打开，
         // 否则一个铺满窗口的 Canvas 会把主页的按钮全挡掉。
         PluginOverlayHost.IsHitTestVisible = anyHitTest;
+    }
+
+    /// <summary>从主页键盘焦点向上进入可见浮层的首个可操作控件（如弹幕输入框或「弹」按钮）。</summary>
+    private bool TryFocusOverlayDock()
+    {
+        if (PluginOverlayHost is null || PluginOverlayHost.Visibility != Visibility.Visible || !PluginOverlayHost.IsHitTestVisible)
+            return false;
+
+        Control? preferred = FindOverlayFocusTarget(PluginOverlayHost, "DanmakuSendInput")
+            ?? FindOverlayFocusTarget(PluginOverlayHost, "DanmakuBubbleButton")
+            ?? FindAnyOverlayFocusTarget(PluginOverlayHost);
+        return preferred is not null && preferred.Focus(FocusState.Keyboard);
+    }
+
+    private static Control? FindOverlayFocusTarget(DependencyObject root, string automationId)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int index = 0; index < count; index++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, index);
+            if (child is Control control &&
+                control.Visibility == Visibility.Visible &&
+                control.IsEnabled &&
+                control.IsTabStop &&
+                string.Equals(AutomationProperties.GetAutomationId(control), automationId, StringComparison.Ordinal))
+            {
+                return control;
+            }
+            if (child is UIElement { Visibility: Visibility.Collapsed })
+                continue;
+            if (FindOverlayFocusTarget(child, automationId) is { } found)
+                return found;
+        }
+        return null;
+    }
+
+    private static Control? FindAnyOverlayFocusTarget(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int index = 0; index < count; index++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, index);
+            if (child is UIElement { Visibility: Visibility.Collapsed })
+                continue;
+            if (child is Control control && control.IsEnabled && control.IsTabStop)
+                return control;
+            if (FindAnyOverlayFocusTarget(child) is { } found)
+                return found;
+        }
+        return null;
+    }
+
+    /// <summary>浮层内未消费的上下方向键平滑交还主页焦点（下回仓库选择器，上回标题栏按钮）。</summary>
+    private void PluginOverlayHost_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Handled || PreferencesPane.IsOpen || RepositoryPicker.IsOpen || ParamsFlyout.IsOpen || args.KeyStatus.IsMenuKeyDown)
+            return;
+
+        if (args.Key == VirtualKey.Down && RepositoryPicker.FocusTargetButton is { Visibility: Visibility.Visible, IsEnabled: true } picker)
+        {
+            args.Handled = true;
+            if (picker.Focus(FocusState.Keyboard))
+                PlayThemeSound("select");
+            return;
+        }
+
+        if (args.Key == VirtualKey.Up)
+        {
+            Control? topTarget = UpdateChip is { Visibility: Visibility.Visible, IsEnabled: true }
+                ? UpdateChip
+                : (ConsoleButton is { Visibility: Visibility.Visible, IsEnabled: true } ? ConsoleButton : null);
+            if (topTarget is not null)
+            {
+                args.Handled = true;
+                if (topTarget.Focus(FocusState.Keyboard))
+                    PlayThemeSound("select");
+            }
+        }
     }
 }

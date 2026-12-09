@@ -1,9 +1,9 @@
 {
   "id": "com.launcher.danmaku",
   "name": "原生弹幕",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "LauncherV",
-  "description": "把站点的实时弹幕画成盖在启动器上的一层浮层：默认收起，只在主页控制面板上方右对齐留一个「弹」按钮，点按向左展开成一条控制条（历史 / 样式 / 输入框 / 发送 / 收起）；支持启动器账号发言、自定义配色与徽章、群标签、引用回复、@ 补全、点赞与链接/AI 引用跳转；原生 Canvas + Composition 动画，不加载网页、不占主页舞台，可和画布插件同时开启。默认关闭，开启后才联网。",
+  "description": "把站点的实时弹幕画成贴在主页右下角的 WinUI Fluent 卡片消息流，跟随启动器的深浅主题、高对比度、主题色与 Win11 圆角 / Win10 方角：发送弹幕与输入栏默认打开，收起输入栏为右下角按钮时弹幕流继续保持显示；卡片宽度按内容自适应右对齐，展开/收起带贝塞尔平滑动画；完整显示游客名称、启动器账号身份、自定义配色与徽章、群标签、引用回复、@ 补全、点赞与 AI 引用跳转；原生 Composition 动效，零重叠、不循环重放。默认关闭，开启后才联网。",
   "contractVersion": 3,
   "defaultEnabled": false,
   "overlay": true,
@@ -36,12 +36,12 @@
           "ja": "文字サイズ（%）",
           "zh-Hant": "字級（%）"
         },
-        "hint": "100% = 15px。窗口小的时候调小一点，一条弹幕占的宽度就小。",
+        "hint": "100% = 14px，与启动器 WinUI 卡片字号一致；窗口较小时可适当调小。",
         "hints": {
-          "zh-CN": "100% = 15px。窗口小的时候调小一点，一条弹幕占的宽度就小。",
-          "en": "100% = 15px. Lower it on a small window so each bubble takes less width.",
-          "ja": "100% = 15px。小さいウィンドウでは下げると 1 件の幅が狭くなります。",
-          "zh-Hant": "100% = 15px。視窗較小時調小一點，一條彈幕佔的寬度就小。"
+          "zh-CN": "100% = 14px，与启动器 WinUI 卡片字号一致；窗口较小时可适当调小。",
+          "en": "100% = 14px, matching the launcher's WinUI cards. Lower it on smaller windows.",
+          "ja": "100% = 14px（ランチャーの WinUI カードと同サイズ）。小さいウィンドウでは下げてください。",
+          "zh-Hant": "100% = 14px，與啟動器 WinUI 卡片字級一致；視窗較小時可適當調小。"
         }
       },
       {
@@ -51,18 +51,18 @@
         "min": 0,
         "max": 1,
         "step": 0.05,
-        "label": "气泡透明度",
+        "label": "卡片透明度",
         "labels": {
-          "zh-CN": "气泡透明度",
-          "en": "Bubble opacity",
-          "ja": "吹き出しの不透明度",
-          "zh-Hant": "氣泡透明度"
+          "zh-CN": "卡片透明度",
+          "en": "Card opacity",
+          "ja": "カードの不透明度",
+          "zh-Hant": "卡片透明度"
         },
         "hints": {
-          "zh-CN": "只影响气泡底色，文字始终不透明。",
-          "en": "Affects the bubble background only; the text stays opaque.",
-          "ja": "吹き出しの背景のみ。文字は常に不透明です。",
-          "zh-Hant": "只影響氣泡底色，文字始終不透明。"
+          "zh-CN": "调节弹幕卡片底色的不透明度，文字始终保持高对比度清晰可读。",
+          "en": "Adjusts card surface opacity while keeping text crisp and readable.",
+          "ja": "カードの背景不透明度を調整します。文字は常に鮮明に表示されます。",
+          "zh-Hant": "調整彈幕卡片底色的不透明度，文字始終保持高對比度清晰可讀。"
         }
       },
       {
@@ -72,18 +72,18 @@
         "min": 0,
         "max": 24,
         "step": 1,
-        "label": "轨道数",
+        "label": "同屏条数 / 轨道数",
         "labels": {
-          "zh-CN": "轨道数（0 = 自动）",
-          "en": "Lanes (0 = auto)",
-          "ja": "レーン数（0 = 自動）",
-          "zh-Hant": "軌道數（0 = 自動）"
+          "zh-CN": "同屏上限（0 = 自动）",
+          "en": "Max visible / lanes (0 = auto)",
+          "ja": "同時表示数 / レーン（0 = 自動）",
+          "zh-Hant": "同屏上限（0 = 自動）"
         },
         "hints": {
-          "zh-CN": "为了避免遮挡，轨道越少同屏弹幕越少。0 表示按窗口高度自动算。",
-          "en": "Fewer lanes means fewer bubbles on screen. 0 derives the count from window height.",
-          "ja": "レーンが少ないほど同時表示は減ります。0 はウィンドウ高さから自動算出。",
-          "zh-Hant": "為避免遮擋，軌道越少同屏彈幕越少。0 表示依視窗高度自動計算。"
+          "zh-CN": "卡片流模式下限制同屏最多条数，滚动模式下限制轨道数；0 表示按窗口高度自动计算。",
+          "en": "Caps visible cards in feed mode or lanes in scroll mode. 0 adapts automatically to window height.",
+          "ja": "カードフィードでは最大表示件数、横スクロールではレーン数を制限します。0 はウィンドウ高さから自動算出。",
+          "zh-Hant": "卡片流模式下限制同屏最多條數，捲動模式下限制軌道數；0 表示依視窗高度自動計算。"
         }
       },
       {
@@ -93,41 +93,47 @@
         "min": 60,
         "max": 600,
         "step": 20,
-        "label": "速度",
+        "label": "节奏 / 速度",
         "labels": {
-          "zh-CN": "速度（px/秒）",
-          "en": "Speed (px/s)",
-          "ja": "速度（px/秒）",
-          "zh-Hant": "速度（px/秒）"
+          "zh-CN": "节奏 / 速度（px/秒）",
+          "en": "Pacing / speed (px/s)",
+          "ja": "ペース / 速度（px/秒）",
+          "zh-Hant": "節奏 / 速度（px/秒）"
+        },
+        "hints": {
+          "zh-CN": "卡片流模式下数值越大停留越短，滚动模式下控制横向速度。",
+          "en": "Controls dwell pacing in WinUI feed mode and horizontal speed in scroll mode.",
+          "ja": "カードフィードでは表示時間（大きいほど短く）、横スクロールでは移動速度を調整します。",
+          "zh-Hant": "卡片流模式下數值越大停留越短，捲動模式下控制橫向速度。"
         }
       },
       {
         "key": "motion",
         "type": "enum",
-        "default": "up",
-        "label": "弹幕运动",
+        "default": "feed",
+        "label": "弹幕排版",
         "labels": {
-          "zh-CN": "弹幕运动",
-          "en": "Danmaku motion",
-          "ja": "弾幕の動き",
-          "zh-Hant": "彈幕運動"
+          "zh-CN": "弹幕排版",
+          "en": "Danmaku layout",
+          "ja": "弾幕レイアウト",
+          "zh-Hant": "彈幕排版"
         },
-        "hint": "向上飘最接近站点的观感；水平滚动更省地方；静止适合只想扫一眼。",
+        "hint": "WinUI 卡片流在右下角单列排布且不重叠；水平滚动适合传统滚屏；单条静显适合轻量扫一眼。",
         "hints": {
-          "zh-CN": "向上飘最接近站点的观感；水平滚动更省地方；静止适合只想扫一眼。",
-          "en": "Up is closest to the site; scroll takes less room; still is for a quick glance.",
-          "ja": "上へ流れるのがサイトに一番近い。横スクロールは場所を取らない。静止は流し見向け。",
-          "zh-Hant": "向上飄最接近站點的觀感；水平捲動更省空間；靜止適合只想掃一眼。"
+          "zh-CN": "WinUI 卡片流在右下角单列排布且不重叠；水平滚动适合传统滚屏；单条静显适合轻量扫一眼。",
+          "en": "WinUI card feed stacks neatly above the bottom-right dock with no overlap; scroll flows across; still shows one card at a time.",
+          "ja": "WinUI カードフィードは右下に重ならず縦積み表示します。横スクロールや 1 件ずつの静止表示も選べます。",
+          "zh-Hant": "WinUI 卡片流在右下角單列排布且不重疊；水平捲動適合傳統捲屏；單條靜顯適合輕量掃一眼。"
         },
         "options": [
           {
-            "value": "up",
-            "label": "向上飘",
+            "value": "feed",
+            "label": "WinUI 卡片流",
             "labels": {
-              "zh-CN": "向上飘",
-              "en": "Up",
-              "ja": "上へ",
-              "zh-Hant": "向上飄"
+              "zh-CN": "WinUI 卡片流",
+              "en": "WinUI card feed",
+              "ja": "WinUI カードフィード",
+              "zh-Hant": "WinUI 卡片流"
             }
           },
           {
@@ -142,12 +148,12 @@
           },
           {
             "value": "still",
-            "label": "静止",
+            "label": "单条静显",
             "labels": {
-              "zh-CN": "静止",
-              "en": "Still",
-              "ja": "静止",
-              "zh-Hant": "靜止"
+              "zh-CN": "单条静显",
+              "en": "Still (single card)",
+              "ja": "静止（1 件ずつ）",
+              "zh-Hant": "單條靜顯"
             }
           }
         ]
@@ -156,19 +162,19 @@
         "key": "effects",
         "type": "bool",
         "default": true,
-        "label": "爆发特效",
+        "label": "流畅动效",
         "labels": {
-          "zh-CN": "爆发特效",
-          "en": "Burst effects",
-          "ja": "バースト演出",
-          "zh-Hant": "爆發特效"
+          "zh-CN": "流畅动效",
+          "en": "Smooth motion",
+          "ja": "スムーズアニメーション",
+          "zh-Hant": "流暢動效"
         },
-        "hint": "弹幕刷屏时扇开轨道并轻微脉冲；关掉更省电。",
+        "hint": "开启 WinUI 平滑滑入、上推与点赞飘心动画；关掉可减少动态并省电。",
         "hints": {
-          "zh-CN": "弹幕刷屏时扇开轨道并轻微脉冲；关掉更省电。",
-          "en": "Spreads lanes with a light pulse when chat bursts; turn off to save power.",
-          "ja": "弾幕が集中すると扇状に散らして軽く脈打つ。切ると省電力。",
-          "zh-Hant": "彈幕洗頻時扇開軌道並輕微脈衝；關掉更省電。"
+          "zh-CN": "开启 WinUI 平滑滑入、上推与点赞飘心动画；关掉可减少动态并省电。",
+          "en": "Enables smooth WinUI slide-in, push-up, and like-heart animations. Turn off for reduced motion.",
+          "ja": "WinUI のスライド表示やいいね演出を有効にします。オフにすると動きを抑えて省電力になります。",
+          "zh-Hant": "開啟 WinUI 平滑滑入、上推與按讚飄心動畫；關掉可減少動態並省電。"
         }
       },
       {
@@ -183,10 +189,10 @@
           "zh-Hant": "顯示訪客彈幕"
         },
         "hints": {
-          "zh-CN": "游客弹幕没有昵称和颜色，只显示正文。",
-          "en": "Guest messages have no nickname or colour, only the text.",
-          "ja": "ゲストの弾幕はニックネームも色もなく、本文だけ表示されます。",
-          "zh-Hant": "訪客彈幕沒有暱稱和顏色，只顯示正文。"
+          "zh-CN": "游客弹幕会显示「游客」名称与正文；关闭后仅显示已登录成员与系统弹幕。",
+          "en": "Guest messages display with the “Guest” label. Turn off to show signed-in members and system messages only.",
+          "ja": "ゲストの弾幕は「ゲスト」名義で表示されます。オフにするとログイン会員とシステム弾幕のみ表示します。",
+          "zh-Hant": "訪客彈幕會顯示「訪客」名稱與正文；關閉後僅顯示已登入成員與系統彈幕。"
         }
       },
       {

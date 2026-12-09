@@ -245,6 +245,8 @@ internal sealed class PluginOverlayContext : IOverlayContext
 
     internal Action<bool>? VisibleRequested { get; init; }
 
+    internal Action<string>? SoundRequested { get; init; }
+
     public Brush Brush(string key) => _brush(key);
 
     public string Text(string key) => _text(key);
@@ -289,6 +291,8 @@ internal sealed class PluginOverlayContext : IOverlayContext
     public void SetHitTestVisible(bool visible) => HitTestRequested?.Invoke(visible);
 
     public void SetOverlayVisible(bool visible) => VisibleRequested?.Invoke(visible);
+
+    public void PlaySound(string actionId) => SoundRequested?.Invoke(actionId);
 }
 
 /// <summary>The <see cref="IPluginHost"/> a plugin receives in Initialize.</summary>

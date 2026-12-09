@@ -75,6 +75,12 @@ public interface IOverlayContext
     /// visibility changes.
     /// </summary>
     void SetOverlayVisible(bool visible);
+
+    /// <summary>
+    /// Ask the host to play a themed UI sound (e.g. <c>"selected"</c>, <c>"select"</c>,
+    /// <c>"back"</c>, <c>"toggle"</c>, <c>"progress"</c>). No-op when key sounds are off.
+    /// </summary>
+    void PlaySound(string actionId) { }
 }
 
 /// <summary>New overlay area, in DIPs.</summary>

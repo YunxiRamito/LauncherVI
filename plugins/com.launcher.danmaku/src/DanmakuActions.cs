@@ -17,7 +17,7 @@ namespace LauncherV.Danmaku;
 /// <item>所有请求都走宿主的 <see cref="IHttpAccess"/>（跟着玩家的代理设置走），不自己 new HttpClient；</item>
 /// <item>点赞的 <c>clientId</c> 是 32 位十六进制，生成一次写进插件设置，跨会话不变；</item>
 /// <item>点赞本地节流：1000ms 内最多 30 次（站点自己也是这个窗口），超出就排队等，等不到才报「本地节流」；</item>
-/// <item>发送默认关闭（<c>allowSend=false</c>），关着时这条路直接返回「未启用」，一个请求都不发；
+/// <item>发送默认开启（<c>allowSend=true</c>），关闭后切回纯只读模式，一个请求都不发；
 ///       发送前只记 host / 长度 / 有没有 @，<b>不记正文</b>；</item>
 /// <item>任何网络或解析错误都在这里吃掉、变成结果对象里的一个枚举值，绝不往上抛。</item>
 /// </list>
@@ -344,7 +344,7 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>
     /// 发一条弹幕：<c>GET /nonce</c> → <c>POST /api/danmaku</c>。
     ///
-    /// <para><b>默认关闭</b>：<see cref="SendEnabled"/> 为 false（设置里没开 <c>allowSend</c>）时
+    /// <para><b>默认开启</b>：<see cref="SendEnabled"/> 默认为 true；若玩家在插件设置中关闭 <c>allowSend</c>，
     /// 直接返回 <see cref="DanmakuSendOutcome.Disabled"/>，一个字节都不发出去。</para>
     ///
     /// <para>409 <c>stale_request</c> 会重新取 nonce 再试<b>一次</b>（nonce 是一次性的，重放必失败）；

@@ -741,6 +741,12 @@ public sealed partial class MainWindow : Window
 
         // Consume arrows even at the edge so a closed ComboBox cannot change its selection.
         args.Handled = true;
+        if (ReferenceEquals(focused, RepositoryPicker.FocusTargetButton) && direction == FocusNavigationDirection.Up &&
+            TryFocusOverlayDock())
+        {
+            PlayThemeSound("select");
+            return;
+        }
         // 主界面的「选择」音在这里发：方向键的焦点移动就发生在这一句，而本处理器是 Root 隧道阶段
         // 最先跑的一个（注册早于音效判定的订阅），轮到时焦点已经挪完、Handled 也已是 true，
         // 音效判定那条「焦点变了没变」的比对永远是 false。谁移动焦点谁出声，前后才不会一边没声、
