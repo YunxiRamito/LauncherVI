@@ -597,17 +597,35 @@ public sealed partial class MainWindow
             }
             return null;
         }
+
+        // 标题的导入表引用这 4 个随附 DLL 的导出。缺了 larp 会在绑定阶段打印
+        // 「0 title, N missing」，随后在系统初始化阶段触发 0x80000003；
+        // 归档的问题一并说清楚，用户才知道这一份目录到底缺什么。
+        var absentDlls = LauncherGameAssets.MissingTitleDlls(gameDir);
+        string dllNote = absentDlls.Count == 0
+            ? string.Empty
+            : "\n" + string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameTitleDllsMissingFormat"),
+                absentDlls.Count, string.Join("、", absentDlls), gameDir);
+        if (absentDlls.Count > 0)
+            job.Log($"启动前预检未通过：{gameDir} 还缺 {absentDlls.Count} 个随附标题 DLL（{string.Join("、", absentDlls)}）", "error");
+
         if (check.ArchiveDir.Length > 0)
         {
             job.Log($"启动前预检未通过：{gameDir} 里没有归档，整套 .rpf 在 {check.ArchiveDir}", "error");
             return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesNestedFormat"),
-                check.ArchiveDir, gameDir);
+                check.ArchiveDir, gameDir) + dllNote;
+        }
+
+        if (check.Missing.Count == LauncherGameAssets.Archives.Length)
+        {
+            job.Log($"启动前预检未通过：{gameDir} 里一个游戏归档都没有", "error");
+            return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesEmptyFormat"), gameDir) + dllNote;
         }
 
         string list = string.Join("、", check.Missing);
         job.Log($"启动前预检未通过：{gameDir} 缺 {check.Missing.Count} 个归档 —— {list}", "error");
         return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesPartialFormat"),
-            check.Missing.Count, list, gameDir);
+            check.Missing.Count, list, gameDir) + dllNote;
     }
 
     /// <summary>用户在启动参数里关掉了端口的归档检查吗（<c>DARNER_ARCHIVE_CHECK=0</c>）。</summary>

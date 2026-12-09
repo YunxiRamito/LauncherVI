@@ -730,7 +730,7 @@ internal static class LauncherLaunch
         [0x887A0006] = ("DXGI_ERROR_DEVICE_HUNG", "图形设备在执行命令时停止响应。"),
         [78] = ("显卡硬件不支持（代码 78 / 0x4E）", "当前显卡不支持端口所需的 DX12 特性（例如 larp 需要 SM 6.6 的 Mesh Shaders 与 SV_Barycentrics；GTX 10 系、RX 5000 / Vega 与多数核显不受支持）"),
         [0x887A0007] = ("DXGI_ERROR_DEVICE_RESET", "图形设备被重置。"),
-        [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断"),
+        [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断；若在系统初始化（System Init）阶段立刻崩，且端口日志里是「0 title, N missing」，则是随附标题 DLL 没有和游戏程序放在一起"),
         [0xC0000005] = ("EXCEPTION_ACCESS_VIOLATION（0xC0000005）", "访问冲突，多为驱动或运行时读写非法地址"),
         [0xC00000FD] = ("STACK_OVERFLOW（0xC00000FD）", "栈溢出"),
         [0xC0000409] = ("FAST_FAIL（0xC0000409）", "安全 Cookie 被改写或快速失败"),

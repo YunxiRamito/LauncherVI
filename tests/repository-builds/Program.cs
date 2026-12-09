@@ -1519,8 +1519,9 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 }
 
 // 游戏归档预检：端口只在 game_scarlett_master.exe 旁边找 .rpf，
-// 启动器把同一份清单提前判一遍，并把「整套归档在下一层」这种解压形状说清楚。
-string assetsRoot = Path.Combine(Path.GetTempPath(), "launcher-game-assets-" + Guid.NewGuid().ToString("N"));
+// 启动器把同一份清单提前判一遍，并把「整套归档在下一层 / 隔壁」这种解压形状说清楚。
+string assetsParent = Path.Combine(Path.GetTempPath(), "launcher-game-assets-" + Guid.NewGuid().ToString("N"));
+string assetsRoot = Path.Combine(assetsParent, "game");
 Directory.CreateDirectory(assetsRoot);
 string assetsExe = Path.Combine(assetsRoot, "game_scarlett_master.exe");
 File.WriteAllBytes(assetsExe, [0]);
@@ -1534,11 +1535,31 @@ void MakeArchives(string dir, params string[] names)
 
 try
 {
-    // 一个归档都没有、子目录里也没有：可能压根不是这份游戏的目录，不拦。
-    Check(LauncherGameAssets.Inspect(assetsExe).Ok,
-        "a game folder without any GTA VI archive is not treated as broken");
+    // 只有主程序、归档和随附 DLL 都不在：目录本身就残缺，不能再当「可能是别的游戏」放行。
+    // 放行的后果是 larp 绑定不到标题 DLL（日志「0 title, N missing」），在 System Init
+    // 触发 0x80000003（issue #65 的 +0x2237178），用户只看到「运行时不支持」。
+    var bare = LauncherGameAssets.Inspect(assetsExe);
+    Check(!bare.Ok && bare.Missing.Count == LauncherGameAssets.Archives.Length && bare.ArchiveDir.Length == 0,
+        "a Scarlett executable with no archives at all is flagged as incomplete");
     Check(LauncherGameAssets.Inspect(string.Empty).Ok,
         "an unset game executable never blocks the launch");
+
+    // 别的游戏（文件名不是本作）一个归档都没有时仍然不判断，免得把自定义仓库拦下来。
+    string foreignDir = Path.Combine(assetsParent, "foreign");
+    Directory.CreateDirectory(foreignDir);
+    string foreignExe = Path.Combine(foreignDir, "some_other_game.exe");
+    File.WriteAllBytes(foreignExe, [0]);
+    Check(LauncherGameAssets.Inspect(foreignExe).Ok,
+        "a folder that is not the Scarlett title is still not judged without archives");
+
+    // 主程序与本体分成两个包、解到并排的文件夹：完整的一套在隔壁，要报出那一层。
+    string besideSet = Path.Combine(assetsParent, "GTA6.Xbox.v1.0.2.1");
+    MakeArchives(besideSet, LauncherGameAssets.Archives);
+    var besideCheck = LauncherGameAssets.Inspect(assetsExe);
+    Check(!besideCheck.Ok && besideCheck.ArchiveDir == besideSet
+          && besideCheck.Missing.Count == LauncherGameAssets.Archives.Length,
+        "a complete archive set in a sibling folder is reported as the actual location");
+    Directory.Delete(besideSet, true);
 
     MakeArchives(assetsRoot, LauncherGameAssets.Archives);
     Check(LauncherGameAssets.Inspect(assetsExe).Ok,
@@ -1573,7 +1594,7 @@ finally
 {
     try
     {
-        Directory.Delete(assetsRoot, true);
+        Directory.Delete(assetsParent, true);
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     {

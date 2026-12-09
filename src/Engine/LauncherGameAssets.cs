@@ -67,14 +67,97 @@ internal static class LauncherGameAssets
         if (missing.Count < Archives.Length)
             return new ArchiveCheck(false, missing, string.Empty);
 
-        // 一个都不在：先看看是不是解压多套了一层目录，或是否已有随附标题 DLL 证明确为半套 Scarlett 目录。
+        // 一个都不在：先看看是不是解压多套了一层目录，或整套归档就在旁边的同级目录里
+        // （游戏本体与主程序分开下发时，主程序常被单独解到一个文件夹）。
         string nested = FindNestedArchiveDir(dir);
         if (nested.Length > 0)
             return new ArchiveCheck(false, missing, nested);
+        string beside = FindArchiveSetBeside(dir);
+        if (beside.Length > 0)
+            return new ArchiveCheck(false, missing, beside);
 
+        // 目录里有 game_scarlett_master.exe 本身：这已经证明它就是这套游戏的目录，
+        // 一个归档都没有只能是没解压全 / 只放了主程序。以前这里按「可能是别的游戏」放行，
+        // 结果 larp 绑定不到随附标题 DLL（日志里的「0 title, N missing」），
+        // 在系统初始化阶段以 0x80000003 断点崩掉，用户只看到「运行时不支持」。
+        if (IsScarlettExecutable(gameExePath))
+            return new ArchiveCheck(false, missing, string.Empty);
+
+        // 剩下的才是「可能压根不是这份游戏的目录」：有随附标题 DLL 才能确认是半套 Scarlett。
         return MissingTitleDlls(dir).Count < TitleDlls.Length
             ? new ArchiveCheck(false, missing, string.Empty)
             : new ArchiveCheck(true, [], string.Empty);
+    }
+
+    /// <summary>这个路径是不是本作的主程序文件名。</summary>
+    private static bool IsScarlettExecutable(string path) =>
+        string.Equals(Path.GetFileName(path), ScarlettExecutable, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 在 <paramref name="dir"/> 的**同级目录**里找一整套归档，找不到或多套时返回空串。
+    /// <para>
+    /// 社区包常把「Xbox 本体（12 个 .rpf + 4 个随附 DLL）」和「主程序」分成两个压缩包，
+    /// 解到两个并排的文件夹里。此时 exe 旁边当然一个归档都没有，但完整的一套就在隔壁；
+    /// 把这个位置报出来，用户才能看懂要把 exe 放进哪一层。
+    /// </para>
+    /// </summary>
+    internal static string FindArchiveSetBeside(string dir)
+    {
+        string parent;
+        try
+        {
+            parent = Path.GetDirectoryName(Path.GetFullPath(dir)) ?? string.Empty;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Empty;
+        }
+
+        if (parent.Length == 0 || !Directory.Exists(parent))
+            return string.Empty;
+
+        string target;
+        try
+        {
+            target = Path.GetFullPath(dir);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Empty;
+        }
+
+        var candidate = string.Empty;
+        int visited = 0;
+        try
+        {
+            foreach (string child in Directory.EnumerateDirectories(parent))
+            {
+                if (visited >= MaxProbeDirs)
+                    return string.Empty;
+                visited += 1;
+
+                string full = Path.GetFullPath(child);
+                if (string.Equals(full, target, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (ProbeNoise.Contains(Path.GetFileName(full), StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if (new DirectoryInfo(full).Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    continue;
+                if (MissingArchives(full).Count != 0)
+                    continue;
+
+                // 两套完整归档并列时无法替用户选，保持「不判断」。
+                if (candidate.Length > 0)
+                    return string.Empty;
+                candidate = full;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
+
+        return candidate;
     }
 
     /// <summary>目录里缺哪些归档；全齐时返回空表。</summary>
