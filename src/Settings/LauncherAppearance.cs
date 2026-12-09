@@ -316,6 +316,46 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
             ReadableAccent(strong, soft, text), dark);
     }
 
+    /// <summary>
+    /// 仓库行状态标签 / New 标记的淡色底不透明度（<c>0x22</c> ≈ 13%）。
+    /// 标签底就是同一个语义色按这个不透明度铺在表面上，所以下面的对比度也按这个底算。
+    /// 面板画标签底时必须用同一个值，否则算出来的对比度对不上。
+    /// </summary>
+    internal const byte StatusTintAlpha = 0x22;
+
+    /// <summary>
+    /// 仓库行状态标签「可部署」的颜色。以强调色的可读版本（<see cref="AccentStrong"/>）为起点，
+    /// 再按标签自身那层淡底校一次 4.5:1 —— 换主题色 / 深浅主题都跟着走，面板不必自己挑色。
+    /// </summary>
+    internal Color DeployableStatus => Semantic(AccentStrong);
+
+    /// <summary>
+    /// 「已部署」的低饱和绿。深色主题用亮一点的起点，浅色主题用暗一点的起点，
+    /// 再统一朝正文色混到与标签淡底 4.5:1 —— 只靠一个色值在两种主题里必然有一边糊掉。
+    /// </summary>
+    internal Color InstalledStatus => Semantic(IsDark ? Rgb(0x4F9E78) : Rgb(0x2F6B4F));
+
+    /// <summary>
+    /// 仓库列表「New」红标。同理分深浅两套起点，保证在白底与深色底上都是 ≥4.5:1 的红，
+    /// 而不是那种亮到发粉、浅色模式看不清的警示红。
+    /// </summary>
+    internal Color NewBadge => Semantic(IsDark ? Rgb(0xF26B61) : Rgb(0xB3261E));
+
+    /// <summary>把一个语义色朝正文色混到与"它自己那层淡底"≥4.5:1。起点不够亮就一步步往正文色靠。</summary>
+    private Color Semantic(Color seed)
+    {
+        for (var step = 0; step < 10; step++)
+        {
+            var candidate = step == 0 ? seed : Mix(seed, Text, step / 10d);
+            if (Contrast(candidate, TintedSurface(candidate)) >= 4.5)
+                return candidate;
+        }
+        return Text;
+    }
+
+    /// <summary>语义色铺 13% 不透明度在表面上的合成色（与面板画标签底用的是同一个算式）。</summary>
+    private Color TintedSurface(Color tint) => Mix(Surface, tint, StatusTintAlpha / 255d);
+
     private static Color ReadableAccent(Color accent, Color surface, Color text)
     {
         for (var i = 0; i < 10; i++)

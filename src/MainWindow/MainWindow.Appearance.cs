@@ -181,6 +181,11 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "FocusHaloBrush", _palette.Background);
         SetBrush(Root.Resources, "BadgeBrush", _palette.AccentSoft);
         SetBrush(Root.Resources, "BadgeLabelBrush", _palette.OnAccentSoft);
+        // 仓库面板的语义色：浅色主题下「已部署」原来是系统警示黄，白底上几乎看不见，
+        // 现在三种颜色都由 LauncherPalette 按当前表面算到 ≥4.5:1。
+        SetBrush(Root.Resources, "RepositoryDeployableBrush", _palette.DeployableStatus);
+        SetBrush(Root.Resources, "RepositoryInstalledBrush", _palette.InstalledStatus);
+        SetBrush(Root.Resources, "RepositoryNewBadgeBrush", _palette.NewBadge);
         bool lightTextOnAccent = _palette.AccentText.R > 128;
         Color launchHover = _highContrast ? _palette.Accent
             : lightTextOnAccent ? LauncherPalette.Mix(_palette.Accent, Colors.White, 0.10)

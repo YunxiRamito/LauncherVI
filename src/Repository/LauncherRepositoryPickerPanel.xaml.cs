@@ -30,10 +30,15 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private readonly List<RepositoryRecord> _repositories = [];
     private readonly List<LauncherRepositoryPickerItem> _items = [];
     private readonly HashSet<string> _brands = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>这次「有更新、还没点开」的仓库（按目录里的 repo 标识）；点开即移出。</summary>
+    private readonly HashSet<string> _unreadRepos = new(StringComparer.OrdinalIgnoreCase);
     private LauncherText _text = null!;
     private Level _level = Level.Repositories;
     private string _versionRepo = string.Empty;
     private bool _fetching;
+
+    /// <summary>刷新开始前焦点是否停在刷新按钮上：禁用会把它挤走，刷新完再还回去。</summary>
+    private bool _refreshHadFocus;
     private bool _rebuilding;
     private bool _closing;
     private bool _committed;
@@ -45,6 +50,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private Storyboard? _searchStoryboard;
     private Brush _seatBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     private Brush _mutedBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray);
+    /// <summary>行内状态标签与 New 标记的画刷；真实颜色由外壳的调色板经 ApplyPalette 写进来。</summary>
+    private Brush _deployableBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray);
+    private Brush _installedBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray);
+    private Brush _newBadgeBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray);
     private AppearanceMotionEffects _motionEffects = AppearanceMotionEffects.Full;
     private bool _highContrast;
     private SolidColorBrush? _scrimSpeedTint;
@@ -130,13 +139,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         AutomationProperties.SetName(SearchBox, SearchBox.PlaceholderText);
         AutomationProperties.SetName(SearchToggle, SearchBox.PlaceholderText);
         AutomationProperties.SetName(BrandCombo, _text.Get("repositoryPickerFilterGpu"));
+        string refresh = _text.Get("repositoryPickerRefresh");
+        AutomationProperties.SetName(RefreshButton, refresh);
+        ToolTipService.SetToolTip(RefreshButton, refresh);
         BuildBrandCombo();
         ApplyLevelChrome();
         Rebuild();
     }
 
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft,
-        Brush? backdrop = null, bool isDark = true, bool highContrast = false)
+        Brush? backdrop = null, bool isDark = true, bool highContrast = false,
+        Brush? deployableStatus = null, Brush? installedStatus = null, Brush? newBadge = null)
     {
         Tint("PanelSurfaceBrush", surface);
         Tint("PanelLineBrush", line);
@@ -146,6 +159,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Tint("PanelAccentSoftBrush", accentSoft);
         _seatBrush = surface;
         _mutedBrush = muted;
+        // 状态标签的三套语义色（可部署 / 已部署 / New）都由外壳按当前调色板算好传进来，
+        // 面板不自己挑色，换主题色时不会漏掉某一行。
+        if (deployableStatus is not null)
+            _deployableBrush = deployableStatus;
+        if (installedStatus is not null)
+            _installedBrush = installedStatus;
+        if (newBadge is not null)
+            _newBadgeBrush = newBadge;
         _highContrast = highContrast;
 
         Windows.UI.Color elevatedColor = (surface as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Transparent;
@@ -353,11 +374,23 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     // ---------------------------------------------------------------- 数据
 
-    private async Task FetchRepositoriesAsync()
+    /// <summary>
+    /// 拉一次仓库目录。启动时由 <see cref="Load"/> 调用，也可以由底部的刷新按钮再来一次
+    /// （走的是同一条路径，不另写请求）。
+    /// <para>
+    /// 失败时<b>保留下次列表</b>并返回一句人话：把清单清空再报错，用户看到的是"仓库全没了"，
+    /// 比原来的列表更容易被当成数据丢失。
+    /// </para>
+    /// </summary>
+    /// <returns>失败原因的文案；成功是 null。</returns>
+    private async Task<string?> FetchRepositoriesAsync()
     {
         if (_fetching)
-            return;
+            return null;
         _fetching = true;
+        SetRefreshBusy(true);
+        string? failure = null;
+        bool fetched = false;
         try
         {
             var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
@@ -365,16 +398,29 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             LauncherRuntime.RepositoryCatalog = catalog;
             _repositories.Clear();
             _repositories.AddRange(catalog.Repositories);
+            ReconcileUnreadRepositories();
+            fetched = true;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or TaskCanceledException or UnauthorizedAccessException)
         {
-            _repositories.Clear();
+            failure = DescribeFetchFailure(error);
             LauncherLog.Write("repository", $"仓库面板读取失败：{error.Message}");
         }
         finally
         {
             _fetching = false;
+            SetRefreshBusy(false);
+        }
+
+        if (!fetched)
+        {
+            // 本来就没数据（首次加载就失败）时补一次空表绘制，空态说明才会出现；
+            // 已经有列表就原样保留，别把用户手上的结果清掉。
+            if (_repositories.Count == 0)
+                Rebuild();
+            ShowRefreshFailure(failure ?? _text?.Get("repositoryPickerRefreshFailed") ?? string.Empty);
+            return failure;
         }
 
         // 图标不在本地就异步补下来，回来后再重画一次（缺图标只是观感，失败不拦）。
@@ -401,6 +447,108 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         Rebuild();
         RestoreSelection(previous);
+        return null;
+    }
+
+    /// <summary>把异常翻成一句人话：能认出来的（断网、超时、返回不是目录）说清楚，认不出的带上原文。</summary>
+    private string DescribeFetchFailure(Exception error)
+    {
+        const string empty = "";
+        string reason = error switch
+        {
+            HttpRequestException http when http.StatusCode is { } status =>
+                string.Format(CultureInfo.CurrentCulture, _text?.Get("repositoryPickerRefreshFailedHttp") ?? empty,
+                    (int)status),
+            TaskCanceledException or OperationCanceledException => _text?.Get("repositoryPickerRefreshFailedTimeout")
+                                                                   ?? empty,
+            InvalidDataException => _text?.Get("repositoryPickerRefreshFailedFormat") ?? empty,
+            HttpRequestException => _text?.Get("repositoryPickerRefreshFailedNetwork") ?? empty,
+            _ => error.Message,
+        };
+        if (reason.Length == 0)
+            reason = error.Message;
+        return string.Format(CultureInfo.CurrentCulture, _text?.Get("repositoryPickerRefreshFailed") ?? "{0}", reason);
+    }
+
+    /// <summary>失败提示写在左下角那行说明里（红字，可读性由调色板保证），下一次成功刷新自动复原。</summary>
+    private void ShowRefreshFailure(string message)
+    {
+        if (message.Length == 0)
+            return;
+        SummaryText.Foreground = _newBadgeBrush;
+        SummaryText.Text = message;
+        LogListScrollState("刷新失败");
+    }
+
+    /// <summary>
+    /// 刷新中的可见反馈：按钮禁用、图标换成进度环，读屏名字也换掉。
+    /// 面板没打开时（启动时的那一次）同样成立 —— 打开时状态就是对的，不会闪一下可用。
+    /// <para>
+    /// 禁用会把键盘焦点从这个按钮上挤掉（XAML 不让焦点停在不可用控件上），所以刷新结束后
+    /// 如果焦点确实跑出了面板，就把它还回来；用户中途自己去点了列表则不抢。
+    /// </para>
+    /// </summary>
+    private void SetRefreshBusy(bool busy)
+    {
+        if (busy)
+            _refreshHadFocus = RefreshButton.FocusState != FocusState.Unfocused;
+        RefreshButton.IsEnabled = !busy;
+        RefreshRing.IsActive = busy;
+        RefreshRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        RefreshGlyph.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        if (!busy && _refreshHadFocus)
+        {
+            _refreshHadFocus = false;
+            object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+            if (Visibility == Visibility.Visible && !_closing && !IsFocusWithin(focused))
+                DeferFocus(RefreshButton, FocusState.Keyboard);
+        }
+        if (_text is null)
+            return;
+        string name = _text.Get(busy ? "repositoryPickerRefreshing" : "repositoryPickerRefresh");
+        AutomationProperties.SetName(RefreshButton, name);
+        ToolTipService.SetToolTip(RefreshButton, name);
+    }
+
+    /// <summary>
+    /// 按快照点亮 New：当前指纹与「上次看到」不一样才算有更新；目录里第一次出现的仓库
+    /// 没有可比的过去，只记基线、不打标记（否则首次启动满屏都是 New）。
+    /// </summary>
+    private void ReconcileUnreadRepositories()
+    {
+        _unreadRepos.Clear();
+        var baseline = new List<(string Repo, string Fingerprint)>();
+        foreach (var repository in _repositories)
+        {
+            string fingerprint = LauncherRepositorySeenStore.Fingerprint(repository);
+            if (LauncherRepositorySeenStore.TryGet(repository.Repo, out string seen))
+            {
+                if (!string.Equals(seen, fingerprint, StringComparison.Ordinal))
+                    _unreadRepos.Add(repository.Repo);
+                continue;
+            }
+            baseline.Add((repository.Repo, fingerprint));
+        }
+
+        if (baseline.Count > 0)
+        {
+            LauncherRepositorySeenStore.Remember(baseline);
+            LauncherLog.Write("repository", $"仓库未读基线：新记录 {baseline.Count} 个仓库");
+        }
+        if (_unreadRepos.Count > 0)
+            LauncherLog.Write("repository", $"仓库有更新未读：{string.Join("、", _unreadRepos)}");
+    }
+
+    /// <summary>点开某个仓库（进版本页）= 已读：指纹当场写回快照，标记随即消失。</summary>
+    private void MarkRepositoryRead(string repo)
+    {
+        if (repo.Length == 0)
+            return;
+        var record = _repositories.FirstOrDefault(item => Same(item.Repo, repo));
+        if (record is not null)
+            LauncherRepositorySeenStore.Remember(repo, LauncherRepositorySeenStore.Fingerprint(record));
+        if (_unreadRepos.Remove(repo))
+            LauncherLog.Write("repository", $"仓库已读：{repo}");
     }
 
     private void Rebuild()
@@ -482,6 +630,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 !string.Equals(a.IconPath, b.IconPath, StringComparison.OrdinalIgnoreCase) ||
                 a.Installed != b.Installed ||
                 a.Deployable != b.Deployable ||
+                a.IsNew != b.IsNew ||
                 a.ChipCornerRadius != b.ChipCornerRadius ||
                 a.IconCornerRadius != b.IconCornerRadius)
                 return false;
@@ -514,6 +663,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_text is null)
             return;
 
+        // 刷新失败时这一行是红色的错误说明，成功的刷新 / 重建把它复原成常规说明色。
+        if (!ReferenceEquals(SummaryText.Foreground, _mutedBrush))
+            SummaryText.Foreground = _mutedBrush;
+
         if (_level == Level.Versions)
         {
             SummaryText.Text = string.Format(CultureInfo.CurrentCulture,
@@ -541,17 +694,20 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private LauncherRepositoryPickerItem CreateRepositoryItem(RepositoryRecord repository)
     {
-        string? installedVersion = repository.Versions
-            .FirstOrDefault(version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name))
-            ?.Name;
+        // 状态标签上的版本号与点开后那个版本列表同一来源：RepositoryVersion.DisplayName
+        // （目录里的自定义版本号 label，没写才回落到内部标识 name）。
+        // 以前这里直接用 version.Name，于是同一行写「已部署 · 20261203_1」，点开却是 v0.7.0。
+        var installedVersion = repository.Versions
+            .FirstOrDefault(version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
         bool installed = installedVersion is not null;
         string status = installed
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), installedVersion)
+            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), installedVersion!.DisplayName)
             : HasDeployableBuild(repository)
                 ? _text.Get("repositoryRowAvailableNoStars")
                 : _text.Get("repositoryRowUnavailable");
 
         string iconPath = LauncherIcons.Resolve(repository.Repo, repository.Icon);
+        bool isNew = _unreadRepos.Contains(repository.Repo);
         return new LauncherRepositoryPickerItem
         {
             Key = repository.Repo,
@@ -567,6 +723,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             IconPath = iconPath,
             Installed = installed,
             Deployable = HasDeployableBuild(repository),
+            IsNew = isNew,
+            NewBadgeText = _text.Get("repositoryNewBadge"),
+            NewBadgeBrush = _newBadgeBrush,
+            NewBadgeBackground = TintOf(_newBadgeBrush, LauncherPalette.StatusTintAlpha),
             ChipCornerRadius = ChipCorner,
             IconCornerRadius = FrameCorner,
         };
@@ -706,6 +866,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         SelectedRepo = target.Repo;
         _versionRepo = target.Repo;
+        // 点开这个仓库 = 已读：快照写回，回到仓库页时 New 就不再亮。写在换层之前，
+        // 换层那次 Rebuild 拿到的已经是消掉标记的列表。
+        MarkRepositoryRead(target.Repo);
         SwitchLevel(Level.Versions, forward: true);
     }
 
@@ -947,6 +1110,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         object? focused = FocusManager.GetFocusedElement(XamlRoot);
         bool inSearchBox = ReferenceEquals(focused, SearchBox);
         bool inList = focused is ListViewItem;
+        // 底栏的两个按钮（刷新 / 自定义仓库）：面板是一层独立焦点域，方向键不能把他们带出去。
+        bool inFooter = ReferenceEquals(focused, RefreshButton) || ReferenceEquals(focused, CustomRepositoryButton);
 
         switch (args.Key)
         {
@@ -956,6 +1121,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             case Windows.System.VirtualKey.Down:
                 if (inList)
                     args.Handled = true;
+                else if (inFooter)
+                {
+                    // 底栏下面没有别的东西：↑ 回到列表，↓ 就地吃掉，免得焦点顺着空间导航飘出面板。
+                    args.Handled = true;
+                    if (args.Key == Windows.System.VirtualKey.Up)
+                        FocusList();
+                }
                 return;
             // 列表一屏放不下十来个仓库，却没有翻页键：PageUp/PageDown/Home/End 以前完全没接，
             // 一百多个仓库只能一格一格按方向键挪。这里按"一屏"移动选中项并滚到可见。
@@ -987,6 +1159,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             case Windows.System.VirtualKey.Left:
                 if (inSearchBox)
                     return;
+                if (inFooter)
+                {
+                    // 底栏是最左/最右的两格：横向不再换格，吃掉按键别让焦点离开面板。
+                    args.Handled = true;
+                    return;
+                }
                 if (_level == Level.Versions)
                 {
                     args.Handled = true;
@@ -998,6 +1176,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                     args.Handled = true;
                 return;
             case Windows.System.VirtualKey.Right:
+                if (inFooter)
+                {
+                    args.Handled = true;
+                    return;
+                }
                 if (!inList || _level != Level.Repositories)
                     return;
                 args.Handled = true;
@@ -1065,6 +1248,18 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         Dismiss();
         CustomRepositoryRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// 重新拉取仓库目录。按钮在仓库页底部（「自定义仓库」左边），刷新中自己禁用并换成进度环。
+    /// 音效只发 <see cref="SoundRequested"/>（selected = 按下），由主窗口统一播。
+    /// </summary>
+    private async void RefreshButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (_fetching || _closing)
+            return;
+        SoundRequested?.Invoke(this, "selected");
+        await FetchRepositoriesAsync();
     }
 
     private LauncherRepositoryPickerItem? CurrentItem()
@@ -1289,34 +1484,21 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     }
 
     /// <summary>
-    /// 状态色：已部署走系统成功色，可部署走系统警示色。
-    /// 标签带 1px 外框和淡同色底——浅色主题下纯文字的黄很容易糊在背景里。
+    /// 状态色：已部署走调色板的低饱和绿，可部署走调色板的强调色，都不可用才用弱化色。
+    /// 标签带 1px 外框和淡同色底 —— 浅色主题下只靠文字色分不清「可部署」和禁用态。
+    /// 以前这里借的是系统成功 / 警示刷：警示黄在白底上对比不足 4.5:1，用户反馈"看不清"。
     /// </summary>
-    private Brush StatusBrush(bool installed, bool deployable)
-    {
-        string key = installed
-            ? "SystemFillColorSuccessBrush"
-            : deployable ? "SystemFillColorCautionBrush" : string.Empty;
-        return key.Length > 0 ? LookupBrush(key) ?? _mutedBrush : _mutedBrush;
-    }
+    private Brush StatusBrush(bool installed, bool deployable) =>
+        installed ? _installedBrush : deployable ? _deployableBrush : _mutedBrush;
 
-    private Brush StatusBackground(bool installed, bool deployable)
-    {
-        Brush color = StatusBrush(installed, deployable);
-        if (color is not SolidColorBrush solid)
-            return _seatBrush;
-        return new SolidColorBrush(Windows.UI.Color.FromArgb(0x22, solid.Color.R, solid.Color.G, solid.Color.B));
-    }
+    private Brush StatusBackground(bool installed, bool deployable) =>
+        // 淡底的不透明度必须和 LauncherPalette 算语义色对比度时用的那个值一致。
+        TintOf(StatusBrush(installed, deployable), LauncherPalette.StatusTintAlpha) ?? _seatBrush;
 
-    private static Brush? LookupBrush(string key) =>
-        Application.Current.Resources.TryGetValue(key, out object? value)
-            ? value switch
-            {
-                Brush brush => brush,
-                Windows.UI.Color color => new SolidColorBrush(color),
-                _ => null,
-            }
-            : null;
+    /// <summary>把某个语义色按给定不透明度铺成淡底（标签底 / New 标记底）。</summary>
+    private static Brush? TintOf(Brush source, byte alpha) => source is SolidColorBrush solid
+        ? new SolidColorBrush(Windows.UI.Color.FromArgb(alpha, solid.Color.R, solid.Color.G, solid.Color.B))
+        : null;
 
     private void Scrim_Tapped(object sender, TappedRoutedEventArgs args)
     {

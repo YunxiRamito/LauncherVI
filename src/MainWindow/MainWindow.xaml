@@ -27,6 +27,11 @@
             <SolidColorBrush x:Key="FocusHaloBrush" Color="#F8F5F8" />
             <SolidColorBrush x:Key="BadgeBrush" Color="#FCE4EE" />
             <SolidColorBrush x:Key="BadgeLabelBrush" Color="#B1255C" />
+            <!-- 仓库面板的语义色（可部署 / 已部署 / New 标记）。这里的初值只是占位：
+                 启动时由 MainWindow.Appearance 的 SetBrush 按调色板重写，别照抄去别处用。 -->
+            <SolidColorBrush x:Key="RepositoryDeployableBrush" Color="#D62B6C" />
+            <SolidColorBrush x:Key="RepositoryInstalledBrush" Color="#2F6B4F" />
+            <SolidColorBrush x:Key="RepositoryNewBadgeBrush" Color="#B3261E" />
             <!-- Opaque hover/pressed template for solid surface shell pills so WinUI's default
                  semi-transparent PointerOver brush never leaks window Acrylic through the button. -->
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">

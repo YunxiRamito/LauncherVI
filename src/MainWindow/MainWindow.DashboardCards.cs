@@ -48,7 +48,12 @@ public sealed partial class MainWindow
         var accentSoftBrush = new SolidColorBrush(accentSoft);
         RepositoryPicker.ApplyPalette(surface, line, text, muted, accentBrush, accentSoftBrush);
         RepositoryPickerPanel.ApplyPalette(surface, line, text, muted, accentBrush, accentSoftBrush,
-            new SolidColorBrush(palette.Background), palette.IsDark, highContrast);
+            new SolidColorBrush(palette.Background), palette.IsDark, highContrast,
+            // 行内状态标签与 New 红标：颜色由 LauncherPalette 算好、经 SetBrush 注册到 Root 资源，
+            // 这样插件主题替换单个画刷时也会跟着变（agent.md 第 1 节）。
+            (Brush)Root.Resources["RepositoryDeployableBrush"],
+            (Brush)Root.Resources["RepositoryInstalledBrush"],
+            (Brush)Root.Resources["RepositoryNewBadgeBrush"]);
     }
 
     internal void ApplyDashboardCardsPalette(Brush surface, Brush line, Brush text, Brush muted,        Brush accent, Brush accentSoft)

@@ -40,6 +40,12 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Foreground" Value="{StaticResource PanelAccentBrush}" />
         </Style>
+        <!-- 「New」小胶囊上的字：比仓库名小两号、半粗、字距略宽，避免和 12px 半粗的仓库名抢视线。 -->
+        <Style x:Key="PickerItemNewBadge" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="CharacterSpacing" Value="80" />
+        </Style>
     </UserControl.Resources>
 
     <Grid>
@@ -177,7 +183,25 @@
                                     </Border>
 
                                     <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Title, Mode=OneTime}" Style="{StaticResource PickerItemTitle}" />
+                                        <!-- 名字与 New 标记同一行：名字占满剩余宽度并保留省略号，
+                                             标记贴在名字右边，出现 / 消失都不改变行高（行高由 26px 图标决定）。 -->
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Title, Mode=OneTime}" Style="{StaticResource PickerItemTitle}" />
+                                            <Border Grid.Column="1" VerticalAlignment="Center"
+                                                    Visibility="{x:Bind NewBadgeVisibility, Mode=OneTime}"
+                                                    CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
+                                                    Padding="4,0,4,1" BorderThickness="1"
+                                                    BorderBrush="{x:Bind NewBadgeBrush, Mode=OneTime}"
+                                                    Background="{x:Bind NewBadgeBackground, Mode=OneTime}">
+                                                <TextBlock Text="{x:Bind NewBadgeText, Mode=OneTime}"
+                                                           Style="{StaticResource PickerItemNewBadge}"
+                                                           Foreground="{x:Bind NewBadgeBrush, Mode=OneTime}" />
+                                            </Border>
+                                        </Grid>
                                         <TextBlock Text="{x:Bind Summary, Mode=OneTime}" Style="{StaticResource PickerItemSummary}" />
                                         <Border Visibility="{x:Bind BrandsVisibility, Mode=OneTime}" HorizontalAlignment="Left"
                                                 CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
@@ -212,11 +236,28 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="SummaryText" Margin="2,0" FontSize="10"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxLines="1"
                                Foreground="{StaticResource PanelMutedBrush}" />
-                    <Button x:Name="CustomRepositoryButton" Grid.Column="1" Padding="10,4" MinHeight="32"
+                    <!-- 重新拉取仓库目录：走面板自己那条加载路径，不另开一套请求。
+                         刷新中按钮禁用、图标换成进度环，失败时在左下角那行文字里说明原因。 -->
+                    <Button x:Name="RefreshButton" Grid.Column="1" Width="32" Height="32" Padding="0"
+                            VerticalAlignment="Center" Background="{StaticResource PanelSurfaceBrush}"
+                            BorderBrush="{StaticResource PanelLineBrush}" BorderThickness="1"
+                            CornerRadius="8" Click="RefreshButton_Click"
+                            AutomationProperties.AutomationId="RepositoryRefreshButton">
+                        <Grid>
+                            <FontIcon x:Name="RefreshGlyph" Glyph="&#xE72C;" FontSize="12"
+                                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                      Foreground="{StaticResource PanelMutedBrush}" />
+                            <ProgressRing x:Name="RefreshRing" Width="14" Height="14" IsActive="False"
+                                          Visibility="Collapsed"
+                                          Foreground="{StaticResource PanelAccentBrush}" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="CustomRepositoryButton" Grid.Column="2" Padding="10,4" MinHeight="32"
                             CornerRadius="8" AutomationProperties.AutomationId="CustomRepositoryButton"
                             Click="CustomRepositoryButton_Click" />
                 </Grid>
