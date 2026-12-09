@@ -4,7 +4,7 @@
 
 **面向 Windows 的桌面启动器，集中管理兼容的社区构建、部署、主题与更新。**
 
-[![版本](https://img.shields.io/github/v/tag/YunxiRamito/LauncherVI?sort=semver&label=版本)](https://github.com/YunxiRamito/LauncherVI/tags)
+[![版本](https://img.shields.io/github/v/release/YunxiRamito/LauncherVI?include_prereleases&sort=date&label=版本)](https://github.com/YunxiRamito/LauncherVI/releases)
 [![WinUI 3](https://img.shields.io/badge/UI-WinUI%203-0f6cbd)](https://learn.microsoft.com/windows/apps/winui/)
 [![Windows 10](https://img.shields.io/badge/Windows-10-0078d4)](https://www.microsoft.com/windows/windows-10-specifications)
 [![Windows 11](https://img.shields.io/badge/Windows-11-5b5fc7)](https://www.microsoft.com/windows/windows-11)

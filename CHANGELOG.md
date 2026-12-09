@@ -2,6 +2,17 @@
 
 ## 未发布
 
+- 版本：`0.2.2-rc.5`，文件版本：`0.2.2.5`。
+- 预编译容错与诊断增强：
+  - 预编译进程非 0 退出时默认记录 `warn` 并继续启动游戏（不拦启动、不误打已预热标记），仅在契约显式声明 `requireBeforeLaunch: true` 时终止启动；新增 `0xC0000135`、`0xC000007B` 与 `no recorded pipeline catalog` 人话日志提示，并将 `DelusionalWizard/DelusionFix` 纳入 larp 家族识别。
+- 合并 PR #69（`@Taffy-yffaT`）：
+  - 下载与 extras：非 GitHub 自建 CDN（如 `dl.ramirinko.top`）不再误拼接 `ghproxy` 镜像；新增按显卡厂商智能跳过不适用组件（N 卡跳过 `fsr`、非 N 卡跳过 `dlss`）与带体积说明的三按钮弹窗；归档缓存上限由 500 MB 提升至 2048 MB。
+  - 崩溃诊断与设置提示：`crashes.log` 改为 `RegexOptions.RightToLeft` 取最新一次崩溃证据（修复 #65 报旧地址）；补齐随附标题 DLL 预检；设置页与启动参数浮层新增 `dlss` / `fsr` 组件未安装或已跳过提醒（#63）。
+  - 工程与打包：`Compress-Resources.ps1` 幂等化不再无故改写 `.gz`；`Build-Portable.ps1` 与 `Test-InstalledRuntime.ps1` 补齐自包含运行时强校验并新增手动便携版构建工作流（#67）。
+- 合并 PR #68（`@Taffy-yffaT`）：
+  - 修复主页仪表卡片、自由画布与侧边设置栏重叠；设置页抽屉与标签切换迁移至 Composition 动画；修复项目选择器打开闪烁；仓库卸载新增文件/目录删除进度条；弹幕新增右侧气泡飘出与持续循环模式。
+- README 版本徽章改为跟随最新 GitHub Release（含预发布）。
+- 验证：`RepositoryBuildChecks` 272/272、`EngineOperationsChecks` 64/64、`PluginManifestChecks` 57/57、`PrecompileProgressChecks` 全部通过，`LauncherVI.csproj` 编译 0 警告 0 错误。
 - 版本：`0.2.2-rc.4`，文件版本：`0.2.2.4`。
 - `larp` 管线预热、实时进度与缓存复用：
   - 新增 `larp` 跨版本共享管线缓存目录（未开启「版本隔离」时默认复用同仓库缓存），升级版本自动识别本地已有 `shaders/` 或 `blobs*` / `warm-manifest-v1.bin`，不再无谓退回「编译着色器」。
