@@ -2147,6 +2147,49 @@ Check(RepositoryBuildMatcher.SelectByVendors(
         ["amd"])?.Id == "uni",
     "default build falls back to an unrestricted build");
 
+// 补发的 AMD / Arc 版本：序号 20261209_8 比 20261209_3 大，但它的自定义版本号是更旧的 1.3.0，
+// 排序必须以版本号为准，否则列表看着像正序。
+RepositoryVersion MakeLabelledVersion(string name, string builtAt, string label) => new()
+{
+    Name = name,
+    BuiltAt = builtAt,
+    Label = label,
+    Builds = [new RepositoryBuild { Id = "x", Vendors = ["AMD"] }],
+};
+
+var backfilled = new[]
+{
+    MakeLabelledVersion("20261209_8", "2026-12-09T16:00:50Z", "v1.3.0-amd-rc.2 (RC, AMD)"),
+    MakeLabelledVersion("20261209_6", "2026-12-09T16:00:50Z", "v1.3.1-amd-rc.1 (RC, AMD)"),
+    MakeLabelledVersion("20261209_3", "2026-12-09T15:47:18Z", "v1.3.1-amd-rc.2 (RC, AMD)"),
+};
+Check(LauncherVersionOrder.Sort(backfilled).Select(v => v.Name).SequenceEqual(["20261209_3", "20261209_6", "20261209_8"]),
+    "backfilled versions sort by release label, newest (1.3.1-rc.2) first");
+
+var labelVersusTime = new[]
+{
+    MakeLabelledVersion("20261210_1", "2026-12-09T17:52:07Z", "v1.3.1-rc.2 (RC)"),
+    MakeLabelledVersion("20261210_2", "2026-12-09T17:52:07Z", "v1.3.1-rc.3-test1 (test)"),
+};
+Check(LauncherVersionOrder.Sort(labelVersusTime).Select(v => v.Name).SequenceEqual(["20261210_2", "20261210_1"]),
+    "same-timestamp versions still order by release label");
+
+var noLabels = new[]
+{
+    MakeLabelledVersion("20261208_1", "2026-12-08T04:33:25Z", "main 35006bc3"),
+    MakeLabelledVersion("20261209_1", "2026-12-09T02:29:39Z", "main 8f2b058b"),
+};
+Check(LauncherVersionOrder.Sort(noLabels).Select(v => v.Name).SequenceEqual(["20261209_1", "20261208_1"]),
+    "labels that are not version numbers fall back to build time");
+
+Check(!LauncherVersionNames.TryParseReleaseLabel("main 35006bc3", out _),
+    "commit-only label is not treated as a version number");
+Check(LauncherVersionNames.TryParseReleaseLabel("v1.3.1-rc.3-test1 (test)", out long[] parsedLabel)
+      && parsedLabel.SequenceEqual([1, 3, 1, 3, 1]),
+    "release label digits are extracted in order");
+Check(LauncherVersionNames.CompareReleaseDigits([1, 3, 1], [1, 3, 1, 2]) > 0,
+    "plain release ranks above its pre-releases");
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

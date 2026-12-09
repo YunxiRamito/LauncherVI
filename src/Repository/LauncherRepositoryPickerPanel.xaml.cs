@@ -569,9 +569,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 activeVersionRepo?.Versions ?? [],
                 LauncherRepositoryFilterStore.SelectedBrands,
                 version => LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name));
-            // 最新的排最上面。已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
+            // 新的排最上面：先按目录里的自定义版本号，构建时间兜底（见 LauncherVersionOrder）。
+            // 已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
             foreach (var version in compatible
-                         .OrderByDescending(VersionOrder)
+                         .OrderBy(version => version, LauncherVersionOrder.NewestFirst)
                          .ThenByDescending(version =>
                              LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name)))
                 nextItems.Add(CreateVersionItem(version));

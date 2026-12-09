@@ -383,7 +383,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
             LauncherRepositoryFilterStore.SelectedBrands,
             version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
 
-        foreach (var version in visibleVersions)
+        // 下拉里的顺序与选择器一致：自定义版本号优先，构建时间兜底。
+        foreach (var version in LauncherVersionOrder.Sort(visibleVersions))
         {
             bool installed = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
             var item = new ComboBoxItem

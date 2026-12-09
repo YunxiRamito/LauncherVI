@@ -54,4 +54,70 @@ internal static class LauncherVersionNames
             ? parsed.ToUniversalTime()
             : DateTime.MinValue;
     }
+
+    /// <summary>
+    /// 把目录里的自定义版本号（<c>v1.3.1-rc.2</c> / <c>1.3.0</c>）拆成一串可比较的数字。
+    /// <para>为什么需要它：版本名 <c>20261209_8</c> 只是"当天第 8 次构建"，补建 AMD / Arc 包时
+    /// 序号会被填成比语义版本更靠后的数字（<c>20261209_8</c> 其实是更旧的 1.3.0），只按序号排
+    /// 就会出现"旧版本压在 1.3.1 上面"的正序错觉。前缀不是版本号写法（例如 <c>main 35006bc3</c>）
+    /// 返回 false，调用方继续拿构建时间兜底。</para>
+    /// </summary>
+    internal static bool TryParseReleaseLabel(string? label, out long[] digits)
+    {
+        digits = [];
+        if (string.IsNullOrWhiteSpace(label))
+            return false;
+
+        string text = label.Trim();
+        if (text.StartsWith('v') || text.StartsWith('V'))
+            text = text[1..];
+        if (text.Length == 0 || !char.IsAsciiDigit(text[0]))
+            return false;
+
+        int index = 0;
+        var parts = new List<long>(5);
+        while (index < text.Length)
+        {
+            if (!char.IsAsciiDigit(text[index]))
+            {
+                index++;
+                continue;
+            }
+
+            int start = index;
+            while (index < text.Length && char.IsAsciiDigit(text[index]))
+                index++;
+            // 只保留"主版本号里这段数字"：超过 9 位的是 sha 或日期，不是版本号的一部分。
+            string group = text[start..index];
+            if (group.Length > 9)
+                return false;
+            if (!long.TryParse(group, NumberStyles.None, CultureInfo.InvariantCulture, out long value))
+                return false;
+            parts.Add(value);
+        }
+
+        // 至少要有三段（X.Y.Z），否则 <c>v2</c> 这种写法会把日期当版本号。
+        if (parts.Count < 3)
+            return false;
+
+        digits = [.. parts];
+        return true;
+    }
+
+    /// <summary>
+    /// 比较两串版本号数字：逐段比，前缀相同的短串更新（<c>1.3.1</c> 是正式版，比它的 pre-release 新）。
+    /// 返回值语义同 <see cref="IComparable"/>：&gt;0 表示左边更新。
+    /// </summary>
+    internal static int CompareReleaseDigits(long[] left, long[] right)
+    {
+        int shared = Math.Min(left.Length, right.Length);
+        for (int index = 0; index < shared; index++)
+        {
+            if (left[index] != right[index])
+                return left[index] < right[index] ? -1 : 1;
+        }
+        if (left.Length == right.Length)
+            return 0;
+        return left.Length < right.Length ? 1 : -1;
+    }
 }
