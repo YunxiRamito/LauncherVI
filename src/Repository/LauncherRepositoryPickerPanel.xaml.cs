@@ -411,11 +411,16 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         var nextItems = new List<LauncherRepositoryPickerItem>();
+        RepositoryRecord? activeVersionRepo = null;
         if (_level == Level.Versions)
         {
-            var repository = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
+            activeVersionRepo = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
+            IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
+                activeVersionRepo?.Versions ?? [],
+                LauncherGpuInventory.Detect(),
+                version => LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name));
             // 最新的排最上面。已部署的只在同一天时优先，免得刚发布的新构建被旧版本压下去。
-            foreach (var version in (repository?.Versions ?? [])
+            foreach (var version in compatible
                          .OrderByDescending(VersionOrder)
                          .ThenByDescending(version =>
                              LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name)))
@@ -446,7 +451,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _rebuilding = false;
         }
 
-        EmptyText.Text = _text.Get("repositoryPickerEmpty");
+        EmptyText.Text = _level == Level.Versions && query.Length == 0 && (activeVersionRepo?.Versions.Count ?? 0) > 0
+            ? _text.Get("repositoryNoCompatibleVersions")
+            : _text.Get("repositoryPickerEmpty");
         EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         if (_items.Count == 0)

@@ -2048,6 +2048,63 @@ finally
     Directory.Delete(recoveryRoot, recursive: true);
 }
 
+// P1-5 版本列表按显卡厂商过滤：不同版本分别承载不同显卡构建时（arc / amd / nvidia），
+// 只保留与本机显卡兼容的版本（以及已安装版本或无构建列表的旧版条目）。
+RepositoryVersion MakeVendorVersion(string name, string buildId, string vendor) => new()
+{
+    Name = name,
+    BuiltAt = "2026-12-09T00:00:00Z",
+    Builds =
+    [
+        new RepositoryBuild
+        {
+            Id = buildId,
+            Vendors = string.IsNullOrEmpty(vendor) ? [] : [vendor],
+        },
+    ],
+};
+
+IReadOnlyList<RepositoryVersion> multiVendorVersions =
+[
+    MakeVendorVersion("20261209_4", "arc", "Intel"),
+    MakeVendorVersion("20261209_3", "amd", "AMD"),
+    MakeVendorVersion("20261209_2", "nvidia", "Nvidia"),
+    MakeVendorVersion("20261209_1", "nvidia", "Nvidia"),
+];
+
+var intelMachine = new[] { new GpuAdapter("Intel", "Intel(R) Arc(TM) A770 Graphics", "Arc A770", "Alchemist") };
+var amdMachine = new[] { new GpuAdapter("AMD", "AMD Radeon RX 7900 XTX", "Radeon RX 7900", "RDNA3") };
+var nvidiaMachine = new[] { new GpuAdapter("Nvidia", "NVIDIA GeForce RTX 4080", "GeForce RTX 4080", "Ada") };
+
+var intelVersions = RepositoryBuildMatcher.FilterCompatibleVersions(multiVendorVersions, intelMachine);
+Check(intelVersions.Select(v => v.Name).SequenceEqual(["20261209_4"]),
+    "Intel machine only lists Arc version 20261209_4");
+
+var amdVersions = RepositoryBuildMatcher.FilterCompatibleVersions(multiVendorVersions, amdMachine);
+Check(amdVersions.Select(v => v.Name).SequenceEqual(["20261209_3"]),
+    "AMD machine only lists AMD version 20261209_3");
+
+var nvidiaVersions = RepositoryBuildMatcher.FilterCompatibleVersions(multiVendorVersions, nvidiaMachine);
+Check(nvidiaVersions.Select(v => v.Name).SequenceEqual(["20261209_2", "20261209_1"]),
+    "Nvidia machine lists all Nvidia versions 20261209_2 and 20261209_1");
+
+var unknownMachine = Array.Empty<GpuAdapter>();
+Check(RepositoryBuildMatcher.FilterCompatibleVersions(multiVendorVersions, unknownMachine).Count == 0,
+    "unknown GPU returns empty list when all versions are vendor-restricted");
+
+var keptInstalled = RepositoryBuildMatcher.FilterCompatibleVersions(
+    multiVendorVersions, intelMachine, v => v.Name == "20261209_2");
+Check(keptInstalled.Select(v => v.Name).SequenceEqual(["20261209_4", "20261209_2"]),
+    "already installed version remains visible even if vendor differs");
+
+var legacyOrUniversal = new[]
+{
+    new RepositoryVersion { Name = "legacy", Builds = [] },
+    MakeVendorVersion("universal", "uni", ""),
+};
+Check(RepositoryBuildMatcher.FilterCompatibleVersions(legacyOrUniversal, unknownMachine).Count == 2,
+    "legacy empty-builds and universal builds stay compatible");
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

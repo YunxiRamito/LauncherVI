@@ -786,6 +786,31 @@ internal static class RepositoryBuildMatcher
     internal static bool IsCompatible(RepositoryBuild build, IReadOnlyList<GpuAdapter> adapters) =>
         Score(build, adapters) >= 0;
 
+    /// <summary>
+    /// 版本级兼容判定：只要该版本至少有一个适配本机显卡的构建就算兼容；
+    /// 没有声明任何构建的旧版条目按兼容处理。
+    /// </summary>
+    internal static bool IsVersionCompatible(RepositoryVersion version, IReadOnlyList<GpuAdapter> adapters) =>
+        version.Builds.Count == 0 || Select(version.Builds, adapters) is not null;
+
+    /// <summary>按本机显卡过滤可用版本；<paramref name="alwaysInclude"/> 可用于保留已安装版本。</summary>
+    internal static IReadOnlyList<RepositoryVersion> FilterCompatibleVersions(
+        IReadOnlyList<RepositoryVersion> versions,
+        IReadOnlyList<GpuAdapter> adapters,
+        Func<RepositoryVersion, bool>? alwaysInclude = null)
+    {
+        if (versions.Count == 0)
+            return versions;
+
+        var filtered = new List<RepositoryVersion>(versions.Count);
+        foreach (RepositoryVersion version in versions)
+        {
+            if ((alwaysInclude is not null && alwaysInclude(version)) || IsVersionCompatible(version, adapters))
+                filtered.Add(version);
+        }
+        return filtered;
+    }
+
     /// <summary>-1 when no adapter can run this build, otherwise the specificity score.</summary>
     internal static int Score(RepositoryBuild build, IReadOnlyList<GpuAdapter> adapters)
     {

@@ -33,7 +33,7 @@ internal static class LauncherRepositoryInstall
     internal static bool Same(string left, string right) =>
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>指定了版本名就用它，否则取目录里最新的那个。</summary>
+    /// <summary>指定了版本名就用它，否则优先从适配本机显卡的版本中取最新的那个。</summary>
     internal static RepositoryVersion? PickVersion(RepositoryRecord repository, string? versionName)
     {
         if (versionName is { Length: > 0 })
@@ -42,7 +42,10 @@ internal static class LauncherRepositoryInstall
             if (exact is not null)
                 return exact;
         }
-        return repository.Versions
+        IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
+            repository.Versions, LauncherGpuInventory.Detect());
+        IReadOnlyList<RepositoryVersion> candidates = compatible.Count > 0 ? compatible : repository.Versions;
+        return candidates
             .OrderByDescending(version => LauncherVersionNames.TryParse(version.Name, out var stamp)
                 ? (stamp.Date, stamp.Ordinal)
                 : (LauncherVersionNames.ParseTime(version.BuiltAt), 0))

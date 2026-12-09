@@ -377,7 +377,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
         row.ApplyIconPalette(_accentSoftBrush, _accentBrush);
         row.ApplyChipPalette(_accentSoftBrush, _accentBrush);
 
-        foreach (var version in repository.Versions)
+        IReadOnlyList<GpuAdapter> adapters = LauncherGpuInventory.Detect();
+        IReadOnlyList<RepositoryVersion> visibleVersions = RepositoryBuildMatcher.FilterCompatibleVersions(
+            repository.Versions,
+            adapters,
+            version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
+
+        foreach (var version in visibleVersions)
         {
             bool installed = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
             var item = new ComboBoxItem
@@ -394,8 +400,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
             if (row.VersionBox.SelectedItem is ComboBoxItem { Tag: RepositoryVersion version })
                 PopulateBuildBox(row, repository, version);
         };
-        if (repository.Versions.Count > 0)
+        if (visibleVersions.Count > 0)
+        {
             row.VersionBox.SelectedIndex = 0;
+        }
+        else if (repository.Versions.Count > 0)
+        {
+            row.VersionBox.IsEnabled = false;
+            row.BuildBox.Visibility = Visibility.Collapsed;
+            row.InstallButton.IsEnabled = false;
+            row.DemoStatus.Visibility = Visibility.Visible;
+            row.DemoStatus.Text = Get("repositoryNoCompatibleVersions");
+        }
 
         row.InstallButton.Click += (_, _) =>
         {
