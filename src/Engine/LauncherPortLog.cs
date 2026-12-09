@@ -104,16 +104,67 @@ internal static class LauncherPortLog
         @"^\s*#0\s+(\S+)",
         RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
+    /// <summary>crashes.log 每条记录的自述头：<c>unix time 1796797391, process 14012</c>。</summary>
+    private static readonly Regex CrashesLogRecord = new(
+        @"^unix time\s+(\d+)\s*,\s*process\s+\d+\s*$",
+        RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
     /// <summary>
     /// 从追加写入的 <c>crashes.log</c> 或单次 <c>*.crash.log</c> 中提取**最新一次**崩溃记录，
     /// 避免从头正向匹配永远命中最旧的历史崩溃偏移。
+    /// <para>
+    /// <paramref name="sinceLocal"/> 给出时，只接受时间戳不早于它的记录：一条只有
+    /// 「host GPU failure」而没有偏移的最新记录不会把上一次运行的
+    /// <c>#0</c> 偏移顶上来（现场就把 14:23 的 <c>+0x4da6315</c> 安到 14:38 的崩溃上过）。
+    /// </para>
     /// </summary>
-    internal static (string Exception, string Frame) ParseGameCrashEvidence(string text)
+    internal static (string Exception, string Frame) ParseGameCrashEvidence(string text, DateTime? sinceLocal = null)
     {
         if (string.IsNullOrEmpty(text))
             return (string.Empty, string.Empty);
 
-        var rightToLeftEx = new Regex(CrashesLogException.ToString(), RegexOptions.RightToLeft | RegexOptions.CultureInvariant);
+        long floor = long.MinValue;
+        if (sinceLocal is { } since)
+        {
+            try
+            {
+                floor = new DateTimeOffset(DateTime.SpecifyKind(since, DateTimeKind.Local))
+                    .ToUnixTimeSeconds() - 5;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                floor = long.MinValue;
+            }
+        }
+
+        MatchCollection records = CrashesLogRecord.Matches(text);
+        if (records.Count > 0)
+        {
+            // 从最后一条往前找：块内的 #0 才是这一块的栈顶，不能被更早的块串走。
+            for (int index = records.Count - 1; index >= 0; index -= 1)
+            {
+                if (!long.TryParse(records[index].Groups[1].Value, NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out long stamp))
+                    continue;
+                if (stamp < floor)
+                    break; // 记录按时间追加，更早的只会更旧。
+                int start = records[index].Index;
+                int end = index + 1 < records.Count ? records[index + 1].Index : text.Length;
+                var (exception, frame) = ParseGameCrashBlock(text[start..end]);
+                if (exception.Length > 0)
+                    return (exception, frame);
+            }
+            return (string.Empty, string.Empty);
+        }
+
+        return ParseNewestInWholeText(text);
+    }
+
+    /// <summary>没有 <c>unix time</c> 头的单次 <c>*.crash.log</c>：整体从后往前取最新一条。</summary>
+    private static (string Exception, string Frame) ParseNewestInWholeText(string text)
+    {
+        var rightToLeftEx = new Regex(CrashesLogException.ToString(),
+            RegexOptions.RightToLeft | RegexOptions.CultureInvariant);
         Match exceptionMatch = rightToLeftEx.Match(text);
         if (exceptionMatch.Success)
         {
@@ -127,6 +178,18 @@ internal static class LauncherPortLog
             RegexOptions.Multiline | RegexOptions.RightToLeft | RegexOptions.CultureInvariant);
         Match fallbackFrame = rightToLeftFrame.Match(text);
         return (string.Empty, fallbackFrame.Success ? fallbackFrame.Groups[1].Value : string.Empty);
+    }
+
+    private static (string Exception, string Frame) ParseGameCrashBlock(string block)
+    {
+        var match = CrashesLogException.Match(block);
+        if (!match.Success)
+            return (string.Empty, string.Empty);
+
+        string formatted = $"{match.Groups[1].Value} at {match.Groups[2].Value}";
+        Match frameMatch = CrashesLogTopFrame.Match(block, match.Index);
+        string frame = frameMatch.Success ? frameMatch.Groups[1].Value : string.Empty;
+        return (formatted, frame);
     }
 
     private static bool IsLauncherLog(string name) =>

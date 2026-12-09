@@ -876,7 +876,7 @@ internal static class LauncherLaunch
             return null;
         }
 
-        var (exception, frame) = LauncherPortLog.ParseGameCrashEvidence(text);
+        var (exception, frame) = LauncherPortLog.ParseGameCrashEvidence(text, since);
         return new GameCrashEvidence
         {
             File = newest.Full,

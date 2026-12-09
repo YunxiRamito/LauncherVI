@@ -1981,6 +1981,28 @@ try
     Check(latestEx == "0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734"
           && latestFrame == "larp-image-b99f876b74d4a77f.dll+0x1dac734",
         "ParseGameCrashEvidence extracts the newest crash block from an appended crashes.log");
+
+    // 最新一条只有「host GPU failure」时，不能把上一次运行的 #0 偏移顶上来；
+    // 只有时间戳晚于本次启动的记录才算本次证据。
+    const string gpuOnlyCrashLog =
+        "unix time 1796797391, process 14012\n" +
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x4da6315\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x4da6315\n" +
+        "unix time 1796798338, process 32760\n" +
+        "larp: host GPU failure: a host command list did not close (0x8007000E)\n";
+    DateTime afterGpuFailure = DateTimeOffset.FromUnixTimeSeconds(1796798338 - 60).LocalDateTime;
+    var (staleEx, staleFrame) = LauncherPortLog.ParseGameCrashEvidence(gpuOnlyCrashLog, afterGpuFailure);
+    Check(staleEx.Length == 0 && staleFrame.Length == 0,
+        "a newest block without an exception does not inherit an older block's frame");
+
+    var (freshEx, freshFrame) = LauncherPortLog.ParseGameCrashEvidence(
+        gpuOnlyCrashLog + "unix time 1796798400, process 999\n" +
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2222222\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x2222222\n",
+        afterGpuFailure);
+    Check(freshEx.EndsWith("+0x2222222", StringComparison.Ordinal)
+          && freshFrame.EndsWith("+0x2222222", StringComparison.Ordinal),
+        "the newest block after the run start is reported with its own frame");
 }
 finally
 {

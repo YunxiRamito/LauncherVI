@@ -8,6 +8,8 @@
   - 这类崩溃不再自动用「降低 `--stream-budget`」重启一次：提交内存不会因为显存预算变小而变多，重试只会在两三分钟后再崩一次；
   - `0xC0000409` 的退出说明补上「`abort()` / `__fastfail`，以及日志里出现页面文件不足时先查提交内存」。
 - 崩溃证据（`crashes.log`、端口日志、转储副本）改按本次进程的启动时间过滤：不再把上一次运行留下的旧崩溃记录安到本次崩溃上（此前的 30 分钟宽窗口会让 `0x80000003` 旧偏移串台）。
+- `crashes.log` 解析改为按每条记录的 `unix time` 头分块，并且只接受本次启动之后的块：最新一条只有「host GPU failure」、没有 `unhandled exception` 时，不再把上一块的 `#0` 偏移当成本次证据。
+- 「内存分配失败」的弹窗文案补上处置顺序：先降纹理质量/分辨率，日志里同时有 `commit headroom / os error 1455` 时则是页面文件不足。
 - 修复 `larp` 游戏内超分与主机档位被启动器锁死：`LauncherLarpLaunch.Prepare` 仅注入 `LARP_DLSS_PATH` / `LARP_FSR_PATH` 让端口自动发现组件，不再强行注入 `LARP_UPSCALER` 或 `--console series-s --stream-budget`，让玩家在游戏内菜单自由切换 DLSS / FSR 与 Series X/S。
 - 新增退出码 `78 (0x4E)` 诊断说明：明确提示显卡硬件不支持 DX12 SM 6.6 的 Mesh Shaders / SV_Barycentrics（如 GTX 10 系、RX 5000 / Vega 与多数核显）。
 - 修复启动前归档预检把「只有主程序、没有任何归档」的游戏目录当成「别的游戏」放行（issue #65 的 `0x80000003 at larp-image-*.dll+0x2237178`）：
