@@ -59,7 +59,7 @@
             </Border.Background>
             <Border.RenderTransform>
                 <TransformGroup>
-                    <ScaleTransform x:Name="SheetScale" ScaleX="1" ScaleY="1" />
+                    <ScaleTransform x:Name="SheetScale" ScaleX="0.97" ScaleY="0.97" />
                     <TranslateTransform x:Name="SheetMotion" Y="12" />
                 </TransformGroup>
             </Border.RenderTransform>

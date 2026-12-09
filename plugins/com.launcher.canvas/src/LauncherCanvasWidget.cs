@@ -234,12 +234,12 @@ public sealed partial class LauncherCanvasWidget : UserControl
     }
 
     /// <summary>Grow or shrink by one step, keeping the widget inside the canvas.</summary>
-    internal void StepSize(double delta)
+    internal void StepSize(double delta, double stageWidth = CanvasLayout.StageWidth, double stageHeight = CanvasLayout.StageHeight)
     {
         double width = CanvasLayout.Snap(Math.Clamp(_state.Width + delta, CanvasLayout.MinimumWidth,
-            CanvasLayout.StageWidth - _state.X));
+            Math.Max(CanvasLayout.MinimumWidth, stageWidth - _state.X)));
         double height = CanvasLayout.Snap(Math.Clamp(_state.Height + delta, CanvasLayout.MinimumHeight,
-            CanvasLayout.StageHeight - _state.Y));
+            Math.Max(CanvasLayout.MinimumHeight, stageHeight - _state.Y)));
         if (width == _state.Width && height == _state.Height)
             return;
         ResizeTo(width, height);

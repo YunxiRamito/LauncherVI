@@ -21,6 +21,13 @@ internal sealed record RepositoryRemovalOutcome(
     IReadOnlyList<string> Deleted,
     IReadOnlyList<string> Leftover);
 
+/// <summary>卸载期间的实时进度：已处理条目数、总条目数、当前目录名、是否处于不确定扫描阶段。</summary>
+internal sealed record RepositoryRemovalProgress(
+    int CompletedItems,
+    int TotalItems,
+    string CurrentFolder,
+    bool Indeterminate);
+
 /// <summary>
 /// 卸载一个本地仓库时的"删什么"判定与执行。
 /// <para>
@@ -107,24 +114,122 @@ internal static class LauncherRepositoryRemoval
     /// <summary>
     /// 按计划删目录。<see cref="LauncherPaths.DeleteTree"/> 是尽力而为的（不抛异常），
     /// 所以这里必须自己看结果：删不掉就报失败，调用方据此保留登记。
+    /// 传入 <paramref name="progress"/> 时先统计文件与子目录再逐项删除，以便界面实时展示进度。
     /// </summary>
-    internal static RepositoryRemovalOutcome Execute(RepositoryRemovalPlan plan)
+    internal static RepositoryRemovalOutcome Execute(RepositoryRemovalPlan plan,
+        Action<RepositoryRemovalProgress>? progress = null)
     {
         var deleted = new List<string>();
         var leftover = new List<string>();
-        foreach (string folder in plan.Folders)
+        if (progress is null)
         {
-            if (!Directory.Exists(folder))
+            foreach (string folder in plan.Folders)
             {
-                deleted.Add(folder);
-                continue;
+                if (!Directory.Exists(folder))
+                {
+                    deleted.Add(folder);
+                    continue;
+                }
+
+                LauncherPaths.DeleteTree(folder);
+                if (Directory.Exists(folder))
+                    leftover.Add(folder);
+                else
+                    deleted.Add(folder);
+            }
+        }
+        else
+        {
+            progress(new RepositoryRemovalProgress(0, 0, string.Empty, Indeterminate: true));
+            var folderEntries = new List<(string Folder, string Label, bool Exists, bool Reparse, List<string> Files, List<string> Dirs)>(plan.Folders.Count);
+            int totalItems = 0;
+            foreach (string folder in plan.Folders)
+            {
+                string label = Path.GetFileName(folder.TrimEnd(Separators));
+                if (label.Length == 0)
+                    label = folder;
+
+                if (!Directory.Exists(folder))
+                {
+                    folderEntries.Add((folder, label, Exists: false, Reparse: false, [], []));
+                    totalItems += 1;
+                    continue;
+                }
+
+                bool reparse = false;
+                try
+                {
+                    reparse = new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    _ = ex;
+                    reparse = false;
+                }
+
+                if (reparse)
+                {
+                    folderEntries.Add((folder, label, Exists: true, Reparse: true, [], []));
+                    totalItems += 1;
+                    continue;
+                }
+
+                var (files, dirs) = CollectEntriesSafe(folder);
+                folderEntries.Add((folder, label, Exists: true, Reparse: false, files, dirs));
+                totalItems += Math.Max(1, files.Count + dirs.Count + 1);
             }
 
-            LauncherPaths.DeleteTree(folder);
-            if (Directory.Exists(folder))
-                leftover.Add(folder);
-            else
-                deleted.Add(folder);
+            int completed = 0;
+            long lastReportTick = Environment.TickCount64;
+            void Report(string label, bool force = false)
+            {
+                long now = Environment.TickCount64;
+                if (!force && now - lastReportTick < 40)
+                    return;
+                lastReportTick = now;
+                progress(new RepositoryRemovalProgress(completed, Math.Max(1, totalItems), label, Indeterminate: false));
+            }
+
+            Report(folderEntries.FirstOrDefault().Label ?? string.Empty, force: true);
+            foreach (var entry in folderEntries)
+            {
+                if (!entry.Exists || entry.Reparse)
+                {
+                    if (entry.Exists)
+                        LauncherPaths.DeleteTree(entry.Folder);
+                    completed += 1;
+                    Report(entry.Label, force: true);
+                    if (Directory.Exists(entry.Folder))
+                        leftover.Add(entry.Folder);
+                    else
+                        deleted.Add(entry.Folder);
+                    continue;
+                }
+
+                foreach (string file in entry.Files)
+                {
+                    TryDeleteFile(file);
+                    completed += 1;
+                    Report(entry.Label);
+                }
+
+                for (int i = entry.Dirs.Count - 1; i >= 0; i--)
+                {
+                    TryDeleteEmptyDir(entry.Dirs[i]);
+                    completed += 1;
+                    Report(entry.Label);
+                }
+
+                if (Directory.Exists(entry.Folder))
+                    LauncherPaths.DeleteTree(entry.Folder);
+                completed += 1;
+                Report(entry.Label, force: true);
+
+                if (Directory.Exists(entry.Folder))
+                    leftover.Add(entry.Folder);
+                else
+                    deleted.Add(entry.Folder);
+            }
         }
 
         if (leftover.Count == 0)
@@ -133,6 +238,61 @@ internal static class LauncherRepositoryRemoval
         string error = $"目录删不掉（可能仍被占用）：{leftover[0]}";
         LauncherLog.Write("repository", $"卸载 {plan.Repo} 时{error}");
         return new RepositoryRemovalOutcome(false, error, deleted, leftover);
+    }
+
+    private static (List<string> Files, List<string> Dirs) CollectEntriesSafe(string root)
+    {
+        var files = new List<string>();
+        var dirs = new List<string>();
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            string current = stack.Pop();
+            try
+            {
+                var info = new DirectoryInfo(current);
+                foreach (var file in info.EnumerateFiles())
+                    files.Add(file.FullName);
+                foreach (var child in info.EnumerateDirectories())
+                {
+                    dirs.Add(child.FullName);
+                    if (!child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                        stack.Push(child.FullName);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Keep walking remaining entries; DeleteTree handles any stragglers.
+            }
+        }
+        return (files, dirs);
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Fallback DeleteTree handles remaining entries and leftover check catches real locks.
+        }
+    }
+
+    private static void TryDeleteEmptyDir(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Fallback DeleteTree handles remaining entries and leftover check catches real locks.
+        }
     }
 
     /// <summary>

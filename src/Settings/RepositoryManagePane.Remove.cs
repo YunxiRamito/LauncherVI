@@ -42,6 +42,7 @@ public sealed partial class RepositoryManagePane
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         _busy = true;
+        SetRemovalBusyUi(true, repository.Title, deleteFiles);
         try
         {
             var plan = LauncherRepositoryRemoval.Plan(
@@ -54,11 +55,17 @@ public sealed partial class RepositoryManagePane
                 LauncherPaths.DataDir,
                 settings.GameDir);
 
+            void ReportProgress(RepositoryRemovalProgress progress)
+            {
+                DispatcherQueue?.TryEnqueue(() => UpdateRemovalProgressUi(repository.Title, progress));
+            }
+
             var outcome = await Task.Run(() =>
             {
-                var result = LauncherRepositoryRemoval.Execute(plan);
+                var result = LauncherRepositoryRemoval.Execute(plan, ReportProgress);
                 if (result.Ok && deleteFiles)
                 {
+                    DispatcherQueue?.TryEnqueue(() => SetRemovalCleanupUi(repository.Title));
                     // 版本目录删空之后把仓库目录也收掉，重装时不会留一串空壳。
                     foreach (string folder in plan.Folders)
                         LauncherRepositoryRemoval.PruneEmptyParents(folder, settings.EffectivePortsDir);
@@ -84,7 +91,60 @@ public sealed partial class RepositoryManagePane
         finally
         {
             _busy = false;
+            SetRemovalBusyUi(false, repository.Title, deleteFiles);
         }
+    }
+
+    private void SetRemovalBusyUi(bool busy, string title, bool deleteFiles)
+    {
+        RefreshButton.IsEnabled = !busy;
+        SearchBox.IsEnabled = !busy;
+        List.IsEnabled = !busy;
+        BackButton.IsEnabled = !busy;
+        RefreshDetail();
+
+        if (!busy)
+        {
+            UninstallProgressPanel.Visibility = Visibility.Collapsed;
+            UninstallProgressBar.IsIndeterminate = false;
+            UninstallProgressBar.Value = 0;
+            return;
+        }
+
+        NoticeText.Visibility = Visibility.Collapsed;
+        UninstallProgressPanel.Visibility = Visibility.Visible;
+        UninstallProgressBar.IsIndeterminate = true;
+        UninstallProgressBar.Value = 0;
+        UninstallProgressText.Text = string.Format(CultureInfo.CurrentCulture,
+            _loc(deleteFiles ? "repoManageUninstalling" : "repoManageUnregistering"), title);
+    }
+
+    private void UpdateRemovalProgressUi(string title, RepositoryRemovalProgress progress)
+    {
+        if (!_busy)
+            return;
+        if (progress.Indeterminate || progress.TotalItems <= 0)
+        {
+            UninstallProgressBar.IsIndeterminate = true;
+            UninstallProgressText.Text = string.Format(CultureInfo.CurrentCulture, _loc("repoManageUninstalling"), title);
+            return;
+        }
+
+        int percent = (int)Math.Clamp(Math.Round(100.0 * progress.CompletedItems / progress.TotalItems), 0, 100);
+        UninstallProgressBar.IsIndeterminate = false;
+        UninstallProgressBar.Value = percent;
+        UninstallProgressText.Text = string.Format(CultureInfo.CurrentCulture,
+            _loc("repoManageUninstallingProgress"), title, percent, progress.CompletedItems, progress.TotalItems);
+    }
+
+    private void SetRemovalCleanupUi(string title)
+    {
+        if (!_busy)
+            return;
+        UninstallProgressBar.IsIndeterminate = false;
+        UninstallProgressBar.Value = 100;
+        UninstallProgressText.Text = string.Format(CultureInfo.CurrentCulture,
+            _loc("repoManageUninstallingCleanup"), title);
     }
 
     /// <summary>把某个已装版本设为当前版本（不动文件，只改登记与首页选择）。</summary>

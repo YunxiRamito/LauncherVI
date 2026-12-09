@@ -349,6 +349,9 @@ public sealed partial class LauncherCanvasView : UserControl
         RebuildAddBar();
     }
 
+    private double SurfaceWidth => ActualWidth > 0 ? ActualWidth : _stageWidth;
+    private double SurfaceHeight => ActualHeight > 0 ? ActualHeight : _stageHeight;
+
     /// <summary>Paint the snap grid, visible only while editing.</summary>
     private void PaintGrid()
     {
@@ -360,17 +363,19 @@ public sealed partial class LauncherCanvasView : UserControl
         }
         _grid.Visibility = Visibility.Visible;
 
+        double stageWidth = SurfaceWidth;
+        double stageHeight = SurfaceHeight;
         var stroke = new SolidColorBrush(Microsoft.UI.Colors.DodgerBlue) { Opacity = 0.10 };
-        for (double x = 0; x <= CanvasLayout.StageWidth; x += CanvasLayout.GridSize * 4)
+        for (double x = 0; x <= stageWidth; x += CanvasLayout.GridSize * 4)
             _grid.Children.Add(new Line
             {
-                X1 = x, Y1 = 0, X2 = x, Y2 = CanvasLayout.StageHeight,
+                X1 = x, Y1 = 0, X2 = x, Y2 = stageHeight,
                 Stroke = stroke, StrokeThickness = 1, IsHitTestVisible = false,
             });
-        for (double y = 0; y <= CanvasLayout.StageHeight; y += CanvasLayout.GridSize * 4)
+        for (double y = 0; y <= stageHeight; y += CanvasLayout.GridSize * 4)
             _grid.Children.Add(new Line
             {
-                X1 = 0, Y1 = y, X2 = CanvasLayout.StageWidth, Y2 = y,
+                X1 = 0, Y1 = y, X2 = stageWidth, Y2 = y,
                 Stroke = stroke, StrokeThickness = 1, IsHitTestVisible = false,
             });
     }
@@ -780,14 +785,16 @@ public sealed partial class LauncherCanvasView : UserControl
         if (!_editing || _dragState is null || !ReferenceEquals(frame, _dragFrame))
             return;
 
+        double stageWidth = SurfaceWidth;
+        double stageHeight = SurfaceHeight;
         if (_dragResize)
         {
             _resizeBaseline ??= pointer;
             double width = CanvasLayout.Snap(_resizeStartWidth + (pointer.X - _resizeBaseline.Value.X));
             double height = CanvasLayout.Snap(_resizeStartHeight + (pointer.Y - _resizeBaseline.Value.Y));
             frame.ResizeTo(
-                Math.Clamp(width, CanvasLayout.MinimumWidth, CanvasLayout.StageWidth - _dragState.X),
-                Math.Clamp(height, CanvasLayout.MinimumHeight, CanvasLayout.StageHeight - _dragState.Y));
+                Math.Clamp(width, CanvasLayout.MinimumWidth, Math.Max(CanvasLayout.MinimumWidth, stageWidth - _dragState.X)),
+                Math.Clamp(height, CanvasLayout.MinimumHeight, Math.Max(CanvasLayout.MinimumHeight, stageHeight - _dragState.Y)));
             return;
         }
 
@@ -795,8 +802,8 @@ public sealed partial class LauncherCanvasView : UserControl
         double x = CanvasLayout.Snap(pointer.X - frame.PressPoint.X);
         double y = CanvasLayout.Snap(pointer.Y - frame.PressPoint.Y);
         frame.MoveTo(
-            Math.Clamp(x, 0, CanvasLayout.StageWidth - CanvasLayout.MinimumWidth),
-            Math.Clamp(y, 0, CanvasLayout.StageHeight - CanvasLayout.MinimumHeight));
+            Math.Clamp(x, 0, Math.Max(0, stageWidth - CanvasLayout.MinimumWidth)),
+            Math.Clamp(y, 0, Math.Max(0, stageHeight - CanvasLayout.MinimumHeight)));
     }
 
     private void Surface_PointerReleased(object sender, PointerRoutedEventArgs args)
@@ -956,7 +963,7 @@ public sealed partial class LauncherCanvasView : UserControl
     {
         if (_selected is null)
             return;
-        _selected.StepSize(delta);
+        _selected.StepSize(delta, SurfaceWidth, SurfaceHeight);
         _selected.Apply(_selected.State);
         Commit();
         RefreshInspector();
@@ -1119,8 +1126,8 @@ public sealed partial class LauncherCanvasView : UserControl
         const double startX = 31;
         const double startY = 22;
         double step = CanvasLayout.GridSize * 2;
-        double maxX = CanvasLayout.StageWidth - width - 8;
-        double maxY = CanvasLayout.StageHeight - height - 96;
+        double maxX = SurfaceWidth - width - 8;
+        double maxY = SurfaceHeight - height - 96;
 
         for (double y = startY; y <= maxY; y += step)
         {
@@ -1164,9 +1171,9 @@ public sealed partial class LauncherCanvasView : UserControl
             return;
         var state = _selected.State;
         state.X = Math.Clamp(CanvasLayout.Snap(state.X + (dx * CanvasLayout.GridSize)), 0,
-            CanvasLayout.StageWidth - CanvasLayout.MinimumWidth);
+            Math.Max(0, SurfaceWidth - CanvasLayout.MinimumWidth));
         state.Y = Math.Clamp(CanvasLayout.Snap(state.Y + (dy * CanvasLayout.GridSize)), 0,
-            CanvasLayout.StageHeight - CanvasLayout.MinimumHeight);
+            Math.Max(0, SurfaceHeight - CanvasLayout.MinimumHeight));
         _selected.Apply(state);
         Commit();
     }

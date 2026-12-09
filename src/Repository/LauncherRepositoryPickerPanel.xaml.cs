@@ -271,8 +271,20 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             CollapseSearch(focusTarget: null, clearQuery: true);
         Load(preferredRepo, SelectedVersion);
         SearchBox.Text = string.Empty;
-        Visibility = Visibility.Visible;
+        // 在面板切到 Visible 之前把遮罩画刷、尺寸和初始变换先归位，
+        // 避免首帧出现缺遮罩 / 尺寸跳变 / Scale=1→0.97 回弹引起的闪屏。
         RestoreScrimBrush();
+        FitSheetToWindow();
+        if (!alreadyOpen)
+        {
+            Scrim.Opacity = 0;
+            if (!ReduceMotion)
+            {
+                SheetMotion.Y = SheetClosedOffset;
+                SheetScale.ScaleX = SheetScale.ScaleY = 0.97;
+            }
+        }
+        Visibility = Visibility.Visible;
         if (alreadyOpen)
             ApplySheetState(open: true);
         else
@@ -398,7 +410,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
-        _items.Clear();
+        var nextItems = new List<LauncherRepositoryPickerItem>();
         if (_level == Level.Versions)
         {
             var repository = _repositories.FirstOrDefault(repo => Same(repo.Repo, _versionRepo));
@@ -407,7 +419,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                          .OrderByDescending(VersionOrder)
                          .ThenByDescending(version =>
                              LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name)))
-                _items.Add(CreateVersionItem(version));
+                nextItems.Add(CreateVersionItem(version));
         }
         else
         {
@@ -417,15 +429,22 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                          .OrderByDescending(LatestBuildDate)
                          .ThenByDescending(HasInstalledVersion)
                          .ThenBy(repo => repo.Repo, StringComparer.OrdinalIgnoreCase))
-                _items.Add(CreateRepositoryItem(repository));
+                nextItems.Add(CreateRepositoryItem(repository));
         }
 
         if (query.Length > 0)
-            _items.RemoveAll(item => !MatchesSearch(item, query));
+            nextItems.RemoveAll(item => !MatchesSearch(item, query));
 
-        _rebuilding = true;
-        List.ItemsSource = _items.ToList();
-        _rebuilding = false;
+        bool unchanged = List.ItemsSource is IReadOnlyList<LauncherRepositoryPickerItem> &&
+                         ItemsEquivalent(_items, nextItems);
+        if (!unchanged)
+        {
+            _items.Clear();
+            _items.AddRange(nextItems);
+            _rebuilding = true;
+            List.ItemsSource = _items.ToList();
+            _rebuilding = false;
+        }
 
         EmptyText.Text = _text.Get("repositoryPickerEmpty");
         EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -436,7 +455,31 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             SelectDefault();
 
         UpdateFooter();
+    }
 
+    private static bool ItemsEquivalent(IReadOnlyList<LauncherRepositoryPickerItem> left,
+        IReadOnlyList<LauncherRepositoryPickerItem> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (!string.Equals(a.Key, b.Key, StringComparison.Ordinal) ||
+                !string.Equals(a.Title, b.Title, StringComparison.Ordinal) ||
+                !string.Equals(a.Summary, b.Summary, StringComparison.Ordinal) ||
+                !string.Equals(a.Status, b.Status, StringComparison.Ordinal) ||
+                !string.Equals(a.Brands, b.Brands, StringComparison.Ordinal) ||
+                !string.Equals(a.IconPath, b.IconPath, StringComparison.OrdinalIgnoreCase) ||
+                a.Installed != b.Installed ||
+                a.Deployable != b.Deployable ||
+                a.ChipCornerRadius != b.ChipCornerRadius ||
+                a.IconCornerRadius != b.IconCornerRadius)
+                return false;
+        }
+        return true;
     }
 
     /// <summary>打开时先落到当前选择的仓库；没有就落第一行，保证键盘一进来就有焦点目标。</summary>
@@ -1067,7 +1110,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// </summary>
     private void FitSheetToWindow()
     {
-        double height = ActualHeight;
+        double height = ActualHeight > 0
+            ? ActualHeight
+            : (Parent as FrameworkElement)?.ActualHeight is > 0 and double parentHeight
+                ? parentHeight
+                : XamlRoot?.Size.Height ?? 0;
         if (height <= 0)
             return;
 
