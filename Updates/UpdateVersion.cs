@@ -24,12 +24,19 @@ internal static class UpdateVersion
 
     internal static string MapReleaseLabel(string value)
     {
+        // 正式版：只写 X.Y.Z，四段版本就是 X.Y.Z.0（第四段 0 留给正式版）。
+        Match plain = Regex.Match(value, @"\A(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\z",
+            RegexOptions.CultureInvariant);
+        if (plain.Success)
+        {
+            return $"{int.Parse(plain.Groups[1].Value)}.{int.Parse(plain.Groups[2].Value)}.{int.Parse(plain.Groups[3].Value)}.0";
+        }
+
         Match match = Regex.Match(value, @"\A(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})-(alpha|rc)(?:\.([0-9]{1,9}))?\z", RegexOptions.CultureInvariant);
-        if (!match.Success) throw new ArgumentException("Expected a release label such as 0.2.0-alpha.1 or 0.2.0-rc.3.", nameof(value));
+        if (!match.Success) throw new ArgumentException("Expected a release label such as 0.2.3.", nameof(value));
         int major = int.Parse(match.Groups[1].Value), minor = int.Parse(match.Groups[2].Value), patch = int.Parse(match.Groups[3].Value);
-        // 第四段直接取预发布序号（alpha.1 → .1、rc.3 → .3），不再区分 alpha 还是 rc。
-        // 这样「发布标签 ↔ 四段文件版本」一一对应：0.2.0-alpha.1 ⇔ 0.2.0.1，
-        // 出包时不用再心算该填哪个号；没写序号的按 1 处理（序号 0 留给正式版）。
+        // 旧标签（alpha / rc，已停用）第四段取预发布序号：0.2.0-alpha.1 ⇔ 0.2.0.1。
+        // 保留这条是为了让老清单、老 release 仍然可比，新版本一律不带后缀。
         int ordinal = match.Groups[5].Success ? int.Parse(match.Groups[5].Value) : 1;
         if (ordinal == 0) ordinal = 1;
         return $"{major}.{minor}.{patch}.{ordinal}";

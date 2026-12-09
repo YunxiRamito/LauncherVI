@@ -206,34 +206,37 @@ dotnet build LauncherVI.csproj -c Debug --no-restore `
 
 | 位置 | 取值 | 例子 |
 |---|---|---|
-| `<Version>` / `<InformationalVersion>` | 发布标签 | `0.2.2-alpha.1` |
-| `<AssemblyVersion>` / `<FileVersion>` | 四段内部版本 | `0.2.2.1` |
-| 清单 `version` / 包文件名 | 与 `FileVersion` 一致 | `0.2.2.1` |
+| `<Version>` / `<InformationalVersion>` | 发布标签 | `0.2.3` |
+| `<AssemblyVersion>` / `<FileVersion>` | 四段内部版本 | `0.2.3.0` |
+| 清单 `version` / 包文件名 | 与 `FileVersion` 一致 | `0.2.3.0` |
+
+**发布标签从 `0.2.3` 起不带后缀**：不再写 `-alpha` / `-rc`，一个版本就是一个正式号。
+旧标签（`0.2.2-rc.9` 这些）只留在历史 release 里，新包一律 `X.Y.Z`。
 
 **映射规则（`Updates/UpdateVersion.MapReleaseLabel`）**：
 
 ```
-X.Y.Z-alpha.N  →  X.Y.Z.N
-X.Y.Z-rc.N     →  X.Y.Z.N
-X.Y.Z-alpha    →  X.Y.Z.1     （不写序号按 1）
+X.Y.Z          →  X.Y.Z.0     （正式版，第四段 0）
+X.Y.Z-alpha.N  →  X.Y.Z.N     （历史标签，仍可比）
+X.Y.Z-rc.N     →  X.Y.Z.N     （历史标签，仍可比）
 ```
 
-第四段就是预发布序号本身，**不区分 alpha / rc**。所以：
+所以：
 
-- 出包时标签 `0.2.2-alpha.1` 对应的四段版本一律是 `0.2.2.1`，不用心算
-- 下一个预发布 → `0.2.2-alpha.2` / `0.2.2.2`，依次递增
+- 出包时标签 `0.2.3` 对应的四段版本是 `0.2.3.0`
+- 下一个版本 → `0.2.4` / `0.2.4.0`；同一版本要重发才用第四段递增（`0.2.3.1`）
 - 更新客户端靠这个比较：清单标签先归一成四段，再和本机 `FileVersion` 比
 
 出包命令（`-Version` 必须给**四段**版本，因为更新包的包名要匹配
 `LauncherVI-[四段].zip`，更新助手会按这个正则校验）：
 
 ```powershell
-pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.2.1
-pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.2.1 -Channel alpha -Proxy http://127.0.0.1:7890
-pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -Label 0.2.2-alpha.1 -Prerelease -ChangelogFile <说明.md>
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.3.0
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.3.0 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.3.0 -Label 0.2.3 -ChangelogFile <说明.md>
 ```
 
-GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.2-alpha.1`。
+GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀）。
 ---
 
 ## 9. 运行时依赖：绝不允许更改运行时（铁律）
@@ -281,7 +284,7 @@ $env:DOTNET_ROOT="G:\DeepSeek DSH\.tools\dotnet"
 $env:NUGET_PACKAGES="G:\DeepSeek DSH\.nuget-packages"
 $env:PATH="$env:DOTNET_ROOT;$env:PATH"
 
-pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.2.1
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.3.0
 ```
 
 产物（`.preview\publish\` 下）：
@@ -297,7 +300,7 @@ feed\manifest.json                   已签名清单
 ### 10.3 发到 R2（更新源）
 
 ```powershell
-pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.2.1 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.3.0 -Channel alpha -Proxy http://127.0.0.1:7890
 ```
 
 它会：
