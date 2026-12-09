@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- 版本：`0.2.2-rc.6`，文件版本：`0.2.2.6`。
+- 修复 `larp` 游戏内超分与主机档位被启动器锁死：`LauncherLarpLaunch.Prepare` 仅注入 `LARP_DLSS_PATH` / `LARP_FSR_PATH` 让端口自动发现组件，不再强行注入 `LARP_UPSCALER` 或 `--console series-s --stream-budget`，让玩家在游戏内菜单自由切换 DLSS / FSR 与 Series X/S。
+- 新增退出码 `78 (0x4E)` 诊断说明：明确提示显卡硬件不支持 DX12 SM 6.6 的 Mesh Shaders / SV_Barycentrics（如 GTX 10 系、RX 5000 / Vega 与多数核显）。
 - 版本：`0.2.2-rc.5`，文件版本：`0.2.2.5`。
 - 预编译容错与诊断增强：
   - 预编译进程非 0 退出时默认记录 `warn` 并继续启动游戏（不拦启动、不误打已预热标记），仅在契约显式声明 `requireBeforeLaunch: true` 时终止启动；新增 `0xC0000135`、`0xC000007B` 与 `no recorded pipeline catalog` 人话日志提示，并将 `DelusionalWizard/DelusionFix` 纳入 larp 家族识别。

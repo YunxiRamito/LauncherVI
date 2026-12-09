@@ -60,17 +60,11 @@ internal static class LauncherLarpLaunch
         if (!args.Contains("run", StringComparer.Ordinal))
             return plan;
 
-        bool hasDlss = AddBundledRuntime(env, bin, "dlss", "nvngx_dlss.dll", "LARP_DLSS_PATH");
-        bool hasFsr = AddBundledRuntime(env, bin, "fsr", "amd_fidelityfx_loader_dx12.dll", "LARP_FSR_PATH",
+        // 只提供 DLSS / FSR 组件目录路径让 larp 自动发现并开放游戏内菜单选项，
+        // 不强制注入 LARP_UPSCALER 或 --console series-s，避免游戏内超分和 S/X 档位被环境变量/命令行锁死。
+        AddBundledRuntime(env, bin, "dlss", "nvngx_dlss.dll", "LARP_DLSS_PATH");
+        AddBundledRuntime(env, bin, "fsr", "amd_fidelityfx_loader_dx12.dll", "LARP_FSR_PATH",
             "amd_fidelityfx_upscaler_dx12.dll");
-        string runtimeData = env.GetValueOrDefault("LARP_DATA_DIR") ?? Environment.GetEnvironmentVariable("LARP_DATA_DIR") ?? dataDir;
-        bool useUpscalerDefault = !env.ContainsKey("LARP_UPSCALER") && !HasSavedUpscaler(runtimeData);
-        if (useUpscalerDefault && gpu is { Vendor: "Nvidia", Model: var model } && model.StartsWith("GeForce RTX", StringComparison.Ordinal)
-            && hasDlss && AddDefault(env, "LARP_UPSCALER", "dlss"))
-            notes.Add("larp: selected bundled DLSS for the detected RTX adapter");
-        if (useUpscalerDefault && gpu is { Vendor: "AMD", DedicatedMemoryMiB: >= 4 * 1024 }
-            && hasFsr && AddDefault(env, "LARP_UPSCALER", "fsr"))
-            notes.Add("larp: selected bundled FSR for the detected AMD adapter");
 
         if (env.TryGetValue("LARP_UPSCALER_SCALE", out string? scale))
         {
@@ -87,13 +81,6 @@ internal static class LauncherLarpLaunch
             env["LARP_UPSCALER_SCALE"] = normalized;
         }
 
-        if (gpu is { DedicatedMemoryMiB: >= 4 * 1024 and <= 8 * 1024 })
-        {
-            if (!HasOption(args, "--console"))
-                args.AddRange(["--console", "series-s"]);
-            if (!HasOption(args, "--stream-budget"))
-                args.AddRange(["--stream-budget", gpu.DedicatedMemoryMiB <= 6 * 1024 ? "2000" : "2500"]);
-        }
         return CopyPlan(plan, args, env, notes);
     }
 
@@ -127,14 +114,6 @@ internal static class LauncherLarpLaunch
         env["LARP_PRELOAD"] = "1";
         if (jobs > 0 && !env.ContainsKey("LARP_PRELOAD_THREADS"))
             env["LARP_PRELOAD_THREADS"] = jobs.ToString(CultureInfo.InvariantCulture);
-
-        if (gpu is { DedicatedMemoryMiB: >= 4 * 1024 and <= 8 * 1024 } && args.Contains("run", StringComparer.Ordinal))
-        {
-            if (!HasOption(args, "--console"))
-                args.AddRange(["--console", "series-s"]);
-            if (!HasOption(args, "--stream-budget"))
-                args.AddRange(["--stream-budget", gpu.DedicatedMemoryMiB <= 6 * 1024 ? "2000" : "2500"]);
-        }
 
         return new PrecompilePlan
         {

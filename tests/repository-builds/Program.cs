@@ -1723,20 +1723,16 @@ try
         "tolerance preserves unknown, smaller-card and non-NVIDIA policies");
 
     var prepared = LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot);
-    Check(prepared.Args.SequenceEqual(["run", titleExe, "--execute", "--console", "series-s", "--stream-budget", "2500"])
-        && prepared.Env.GetValueOrDefault("LARP_UPSCALER") == "dlss"
-        && prepared.Env.GetValueOrDefault("LARP_DLSS_PATH") == Path.Combine(bin, "dlss"),
-        "unconfigured RTX larp uses the bundled DLSS and the smaller console profile");
-    Check(LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.GetValueOrDefault("LARP_UPSCALER") == "fsr",
-        "the AMD path uses the bundled FSR runtime");
+    Check(prepared.Args.SequenceEqual(["run", titleExe, "--execute"])
+        && !prepared.Env.ContainsKey("LARP_UPSCALER")
+        && prepared.Env.GetValueOrDefault("LARP_DLSS_PATH") == Path.Combine(bin, "dlss")
+        && prepared.Env.GetValueOrDefault("LARP_FSR_PATH") == Path.Combine(bin, "fsr"),
+        "unconfigured RTX larp exposes bundled DLSS/FSR paths without locking upscaler or console mode");
+    Check(!LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER")
+        && LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.GetValueOrDefault("LARP_FSR_PATH") == Path.Combine(bin, "fsr"),
+        "the AMD path exposes bundled FSR path without locking LARP_UPSCALER");
     Check(!LauncherLarpLaunch.Prepare(larp, intel, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER"),
         "the Intel path leaves the port's upscaler selection in charge");
-    string savedData = Path.Combine(recoveryRoot, "data");
-    string savedTitle = Path.Combine(savedData, "0123ABCD");
-    Directory.CreateDirectory(savedTitle);
-    File.WriteAllText(Path.Combine(savedTitle, "settings.ini"), "upscaler = off ; chosen in the in-game menu");
-    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, savedData).Env.ContainsKey("LARP_UPSCALER"),
-        "a saved in-game upscaler choice wins over the hardware default");
     var explicitPlan = new LaunchPlan
     {
         Exe = larp.Exe, Workdir = bin, Args = ["run", titleExe, "--console=series-x", "--stream-budget=1500"],
@@ -1747,8 +1743,8 @@ try
         && explicitPrepared.Env["LARP_UPSCALER"] == "off" && explicitPrepared.Env["LARP_UPSCALER_SCALE"] == "0.667",
         "explicit launch flags are respected and named scale values are normalized");
     File.Delete(Path.Combine(bin, "dlss", "nvngx_dlss.dll"));
-    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER"),
-        "absent components do not enable DLSS");
+    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot).Env.ContainsKey("LARP_DLSS_PATH"),
+        "absent DLSS dll does not set LARP_DLSS_PATH");
 
     var output = new LauncherLarpLaunch.Output();
     output.Observe("[advisor] default shader heap can cause Device Removed (0x887A0005)");
@@ -1792,8 +1788,8 @@ try
         && larpPrecompile.Env.GetValueOrDefault("LARP_PIPELINE_CACHE_DIR") == larpWarmCache
         && larpPrecompile.Env.GetValueOrDefault("LARP_CACHE_DIR") == larpWarmCache
         && larpPrecompile.Env.GetValueOrDefault("LARP_PRELOAD_THREADS") == "6"
-        && larpPrecompile.Args.Contains("series-s"),
-        "larp precompile plan sets LARP_PRELOAD=1, unifies cache env, forwards jobs, and keeps 8GB series-s guard");
+        && !larpPrecompile.Args.Contains("series-s"),
+        "larp precompile plan sets LARP_PRELOAD=1, unifies cache env, forwards jobs, and does not force series-s");
 
     Check(!LauncherPipelineWarmup.IndexStamp.Read(larpWarmCache, isLarp: true).Exists,
         "empty larp cache dir reports missing pipeline index");
