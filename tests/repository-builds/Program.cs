@@ -1788,6 +1788,30 @@ try
     Check(LauncherLarpLaunch.Classify("E_OUTOFMEMORY (0x8007000E)") == LauncherLarpLaunch.Failure.OutOfMemory,
         "explicit out-of-memory evidence is detected");
 
+    // Windows 提交内存（RAM + 页面文件）耗尽：退出码常是 0xC0000409（abort）或 0xC0000005，
+    // 但根因既不是显存也不是安全 Cookie；识别出来后不能再拿「降低 stream-budget」重试。
+    Check(LauncherLarpLaunch.Classify(
+              "ERROR larp_gpu::pager: streamed memory: the host refused to commit pages of the arena; "
+              + "the hand-out is refused at=0x137c680000 len=0x10000 error=\"页面文件太小，无法完成操作。 (os error 1455)\"")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "a commit-limit failure is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_gpu::pipeline::make: pipelines: Windows commit headroom fell below 4 GiB; "
+              + "pausing drawn-pipeline and quad mask variant retention to avoid OOM used_mib=25562 limit_mib=27668")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "falling commit headroom is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_hle::modules::dstorage: dstorage: request failed: reading the source ... hr=0x800705aa")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "ERROR_NO_SYSTEM_RESOURCES from the port is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_gpu::host: host buffers: no upload buffer error=内存资源不足，无法完成此操作。 (0x8007000E) size=33554432")
+          == LauncherLarpLaunch.Failure.OutOfMemory,
+        "a plain E_OUTOFMEMORY stays an allocation failure, not a commit failure");
+    Check(LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, unchecked((int)0xC0000409),
+              LauncherLarpLaunch.Failure.CommitExhausted, false) is null,
+        "a system memory exhaustion crash does not restart with a lower stream budget");
+
     // ---- larp 预编译计划、管线索引/产物判据与 drawn-pipelines.txt 非破坏性合并 ----
     Check(LauncherPipelineWarmup.IsLarpRepo("gamingwithhomie/larp")
         && LauncherPipelineWarmup.IsLarpRepo("larpcity/larp")

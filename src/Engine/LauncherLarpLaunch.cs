@@ -7,7 +7,15 @@ namespace LauncherVI.Engine;
 internal static class LauncherLarpLaunch
 {
     [Flags]
-    internal enum Failure { None = 0, DeviceLost = 1, OutOfMemory = 2, DriverCapability = 4 }
+    internal enum Failure
+    {
+        None = 0,
+        DeviceLost = 1,
+        OutOfMemory = 2,
+        DriverCapability = 4,
+        /// <summary>Windows 的提交内存（RAM + 页面文件）被耗尽，不是显存。</summary>
+        CommitExhausted = 8,
+    }
 
     internal sealed class Output
     {
@@ -189,6 +197,15 @@ internal static class LauncherLarpLaunch
             return Failure.None;
         if (Contains(line, "enhanced barriers") && (Contains(line, "require") || Contains(line, "not support")))
             return Failure.DriverCapability;
+        // Windows 的提交上限（RAM + 页面文件）见底：larp 会先在 pager/纹理堆上拿到
+        // ERROR_COMMITMENT_LIMIT / ERROR_NO_SYSTEM_RESOURCES，再在分配处崩掉；
+        // 这类崩溃的退出码常常是 0xC0000409（abort）或 0xC0000005，而不是「显存不足」。
+        // 先判它，别让同一行里同时出现的 E_OUTOFMEMORY 抢走归因。
+        if (Contains(line, "os error 1455") || Contains(line, "error_commitment_limit")
+            || Contains(line, "页面文件太小") || Contains(line, "paging file is too small")
+            || Contains(line, "commit headroom fell below") || Contains(line, "0x800705aa")
+            || Contains(line, "insufficient system resources"))
+            return Failure.CommitExhausted;
         if (Contains(line, "E_OUTOFMEMORY") || Contains(line, "out of video memory") || Contains(line, "0x8007000e"))
             return Failure.OutOfMemory;
         // The larp advisor can mention 0x887A0005 in a warning before a successful run.
@@ -202,7 +219,9 @@ internal static class LauncherLarpLaunch
         Failure failures, bool alreadyRetried)
     {
         if (alreadyRetried || exitCode == 0 || !IsPackage(plan.Exe)
-            || !plan.Args.Contains("run", StringComparer.Ordinal) || failures.HasFlag(Failure.DriverCapability))
+            || !plan.Args.Contains("run", StringComparer.Ordinal) || failures.HasFlag(Failure.DriverCapability)
+            // 提交内存已经见底：降 stream-budget 也换不出 RAM/页面文件，重试只会再崩一次。
+            || failures.HasFlag(Failure.CommitExhausted))
             return null;
         switch (unchecked((uint)exitCode))
         {

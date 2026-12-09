@@ -1893,11 +1893,13 @@ public sealed partial class MainWindow
             return;
         }
 
-        var evidence = LauncherLaunch.ScanVictoryLog(DateTime.Now.AddMinutes(-30), plan.Workdir);
+        var evidence = LauncherLaunch.ScanVictoryLog(startedUtc.ToLocalTime(), plan.Workdir);
         // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。
-        var portLog = LauncherPortLog.Scan(DateTime.UtcNow.AddMinutes(-30));
+        // 只认本次进程启动之后写下的记录 —— 早于 startedUtc 的是上一次运行留下的，
+        // 拿它当本次证据会把旧崩溃的偏移安到新崩溃上。
+        var portLog = LauncherPortLog.Scan(startedUtc);
         // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
-        var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, DateTime.Now.AddMinutes(-30));
+        var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, startedUtc.ToLocalTime());
         string detail = $"{diagnosis.Title} (0x{code:X8})";
         string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
         if (diagnosis.Hint.Length > 0)
@@ -1908,6 +1910,8 @@ public sealed partial class MainWindow
             if (larpGpu is { DriverVersion.Length: > 0 })
                 detail += $"\n{larpGpu.Name} · {larpGpu.DriverVersion}";
         }
+        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.CommitExhausted))
+            reason = _text.Get("launchLarpCommitExhausted");
         else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.OutOfMemory))
             reason = _text.Get("launchLarpOutOfMemory");
         else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DeviceLost))

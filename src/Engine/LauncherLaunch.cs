@@ -733,7 +733,7 @@ internal static class LauncherLaunch
         [0x80000003] = ("EXCEPTION_BREAKPOINT（0x80000003）", "游戏或运行时主动触发断点：常见于游戏调用了运行时未实现的接口（例如 larp 的 --unimplemented trap），或内存申请失败后自行中断；若在系统初始化（System Init）阶段立刻崩，且端口日志里是「0 title, N missing」，则是随附标题 DLL 没有和游戏程序放在一起"),
         [0xC0000005] = ("EXCEPTION_ACCESS_VIOLATION（0xC0000005）", "访问冲突，多为驱动或运行时读写非法地址"),
         [0xC00000FD] = ("STACK_OVERFLOW（0xC00000FD）", "栈溢出"),
-        [0xC0000409] = ("FAST_FAIL（0xC0000409）", "安全 Cookie 被改写或快速失败"),
+        [0xC0000409] = ("FAST_FAIL（0xC0000409）", "进程被 abort() / __fastfail 终止：安全 Cookie 被改写，或 C/C++ 运行时判定无法继续；若端口日志里出现「页面文件太小 / os error 1455 / commit headroom」，就是系统提交内存（RAM + 页面文件）耗尽，先把页面文件调大再试"),
         [0xC0000094] = ("EXCEPTION_INT_DIVIDE_BY_ZERO（0xC0000094）", "整数除零"),
         [0xC0000135] = ("STATUS_DLL_NOT_FOUND（0xC0000135）", "缺少依赖 DLL：游戏镜像引用的某个 DLL 端口没有提供 shim（常见于尚不支持的商业游戏）；若是端口或预编译程序自己缺运行库（VC++ / MinGW，例如 libstdc++-6.dll），补装该版本的可选文件即可"),
         [0xC000007B] = ("STATUS_INVALID_IMAGE_FORMAT（0xC000007B）", "无效映像：多半是 32/64 位不匹配或缺 DLL（常见于缺 VC++ / MinGW 运行库）；请确认端口与它依赖的 DLL 位数一致，或补装该版本的可选文件"),
