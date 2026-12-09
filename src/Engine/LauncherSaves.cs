@@ -104,17 +104,27 @@ internal static class LauncherSaves
     private static readonly Regex ProviderPattern = new(@"^\d{6,}$", RegexOptions.Compiled);
     private static readonly Regex TitlePattern = new(@"^[0-9A-Fa-f]{6,16}$", RegexOptions.Compiled);
 
-    private static readonly string[] KnownHomes = ["darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx"];
+    private static readonly string[] KnownHomes = ["darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound"];
 
     private static readonly (Regex Pattern, string Home)[] PortHints =
     [
+        (new Regex("(larp|delusion)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
+        (new Regex("(mandy|leonida)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
+        (new Regex("jaxe", RegexOptions.IgnoreCase | RegexOptions.Compiled), "jaxe"),
+        (new Regex("foxhound", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
         (new Regex("darner", RegexOptions.IgnoreCase | RegexOptions.Compiled), "darner"),
         (new Regex("klbf", RegexOptions.IgnoreCase | RegexOptions.Compiled), "KLBF Lab"),
         (new Regex("scarlett", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ScarlettPort"),
-        (new Regex("leonida", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
         (new Regex("ztrx", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ztrx"),
         (new Regex("(victory|victoria|vice-?tay|yuk1|lnx|vi$|^vi)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
     ];
+
+    /// <summary>
+    /// 在线仓库契约里显式设置 <c>*_DATA_DIR={dataDir}</c> 的端口（larp 全系与 ProjectLeonida/mandy）
+    /// 会把存档直接写在 <c>&lt;dataDir&gt;/&lt;titleId&gt;/saves</c>，中间不套 <c>data/</c>。
+    /// </summary>
+    internal static bool UsesDirectDataDir(string? repo) =>
+        HomeHintFor(repo) is "larp" or "leonida";
 
     /// <summary>解析目录连接点 / 符号链接后的规范路径，避免如 victory → darner 的联接被当成两份重复存档。</summary>
     internal static string CanonicalPath(string path)
@@ -304,11 +314,9 @@ internal static class LauncherSaves
         }
     }
 
-    /// <summary>A save root is &lt;base&gt;/data/&lt;titleId&gt;/saves.</summary>
-    internal static SaveRoot? DescribeRoot(string baseDir, bool configured = false)
+    private static SaveRoot? DescribeRootIn(string containerDir, string baseDir, bool directLayout, bool configured)
     {
-        string dataDir = Path.Combine(baseDir, "data");
-        foreach (string titleDir in SafeDirectories(dataDir))
+        foreach (string titleDir in SafeDirectories(containerDir))
         {
             if (!TitlePattern.IsMatch(Path.GetFileName(titleDir)))
                 continue;
@@ -320,12 +328,13 @@ internal static class LauncherSaves
             DateTime modified = slots.Count == 0 ? default : slots.Max(slot => slot.Modified);
             string name = Path.GetFileName(baseDir);
             string parent = Path.GetFileName(Path.GetDirectoryName(baseDir) ?? string.Empty);
+            string suffix = directLayout ? " (larp / mandy)" : string.Empty;
 
             return new SaveRoot
             {
-                Label = parent == "Saved Games" ? $"文档 / {name}" : $"本地 / {name}",
+                Label = (parent == "Saved Games" ? $"文档 / {name}" : $"本地 / {name}") + suffix,
                 Base = baseDir,
-                Home = name,
+                Home = directLayout ? "direct" : name,
                 TitleId = Path.GetFileName(titleDir),
                 SavesDir = savesDir,
                 Slots = slots.Count,
@@ -335,6 +344,18 @@ internal static class LauncherSaves
         }
         return null;
     }
+
+    /// <summary>Traditional port layout: &lt;base&gt;/data/&lt;titleId&gt;/saves.</summary>
+    internal static SaveRoot? DescribeDataRoot(string baseDir, bool configured = false) =>
+        DescribeRootIn(Path.Combine(baseDir, "data"), baseDir, directLayout: false, configured);
+
+    /// <summary>Direct LARP_DATA_DIR layout: &lt;base&gt;/&lt;titleId&gt;/saves.</summary>
+    internal static SaveRoot? DescribeDirectRoot(string baseDir, bool configured = false) =>
+        DescribeRootIn(baseDir, baseDir, directLayout: true, configured);
+
+    /// <summary>A save root is &lt;base&gt;/data/&lt;titleId&gt;/saves, or &lt;base&gt;/&lt;titleId&gt;/saves for larp.</summary>
+    internal static SaveRoot? DescribeRoot(string baseDir, bool configured = false) =>
+        DescribeDataRoot(baseDir, configured) ?? DescribeDirectRoot(baseDir, configured);
 
     /// <summary>Every save root this machine has, newest activity first (junctions deduplicated).</summary>
     internal static List<SaveRoot> DiscoverRoots(LauncherSettings? settings = null)
@@ -355,10 +376,13 @@ internal static class LauncherSaves
             if (!Directory.Exists(baseDir))
                 continue;
             string canonicalBase = CanonicalPath(baseDir);
-            var root = DescribeRoot(canonicalBase.Length > 0 ? canonicalBase : baseDir);
-            if (root is null || !seen.Add(CanonicalPath(root.SavesDir)))
-                continue;
-            found.Add(root);
+            string resolvedBase = canonicalBase.Length > 0 ? canonicalBase : baseDir;
+            foreach (var root in new[] { DescribeDataRoot(resolvedBase), DescribeDirectRoot(resolvedBase) })
+            {
+                if (root is null || !seen.Add(CanonicalPath(root.SavesDir)))
+                    continue;
+                found.Add(root);
+            }
         }
 
         // Forks that rename their home folder still use the same layout.
@@ -413,7 +437,15 @@ internal static class LauncherSaves
         if (configured.Length > 0)
             return configured;
 
-        if (DescribeRoot(LauncherPaths.DataDir) is { } launcherRoot)
+        if (UsesDirectDataDir(repo))
+        {
+            if (DescribeDirectRoot(LauncherPaths.DataDir) is { } directRoot)
+                return directRoot.SavesDir;
+            string titleId = DiscoverRoots(settings).Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
+            return Path.Combine(LauncherPaths.DataDir, titleId, "saves");
+        }
+
+        if (DescribeDataRoot(LauncherPaths.DataDir) is { } launcherRoot)
             return launcherRoot.SavesDir;
 
         string home = HomeHintFor(repo);
@@ -428,20 +460,36 @@ internal static class LauncherSaves
         return ResolveSavesDir(settings);
     }
 
-    /// <summary>根据启动计划的 *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
+    /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
     internal static string ResolveRuntimeSavesDir(IReadOnlyDictionary<string, string> env, string defaultDataDir)
     {
-        string homeDir = defaultDataDir;
-        foreach (string key in new[] { "DARNER_HOME", "LEONIDA_HOME", "VICTORY_HOME" })
+        // 所有声明 *_DATA_DIR 的端口（larp / larp-amd / DelusionFix / CNF-Larp / mandy / ReVIctory / foxhound / jaxe）
+        // 均直接在 <*_DATA_DIR>/<titleId>/saves 下读写存档（不再额外套一层 data/）。
+        foreach ((string key, string value) in env)
         {
-            if (env.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value))
+            if (!string.IsNullOrWhiteSpace(value)
+                && key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase))
+            {
+                if (DescribeDirectRoot(value) is { } directRoot)
+                    return directRoot.SavesDir;
+                string directTitleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
+                return Path.Combine(value, directTitleId, "saves");
+            }
+        }
+
+        string homeDir = defaultDataDir;
+        foreach ((string key, string value) in env)
+        {
+            if (!string.IsNullOrWhiteSpace(value)
+                && key.EndsWith("_HOME", StringComparison.OrdinalIgnoreCase)
+                && !key.Equals("XDG_CACHE_HOME", StringComparison.OrdinalIgnoreCase))
             {
                 homeDir = value;
                 break;
             }
         }
 
-        if (DescribeRoot(homeDir) is { } root)
+        if (DescribeDataRoot(homeDir) is { } root)
             return root.SavesDir;
 
         string titleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";

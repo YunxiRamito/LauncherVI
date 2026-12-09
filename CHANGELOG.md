@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- 版本：`0.2.2-rc.7`，文件版本：`0.2.2.7`。
+- 修复 `larp` 全系（`larp` / `larp-amd` / `DelusionFix` / `CNF-Larp`）、`ProjectLeonida/mandy`、`ReVIctory`、`foxhound`、`jaxe` 等端口的存档发现、导入导出、备份与启动同步失效问题：
+  - `LauncherSaves` 通用支持 `*_DATA_DIR` 直接布局（`<*_DATA_DIR>/<titleId>/saves`）与传统 `*_HOME` 布局（`<*_HOME>/data/<titleId>/saves`），并把 `larp` / `jaxe` / `foxhound` 纳入历史全局目录扫描；
+  - `LauncherVersionContract` 为契约未声明 `<PREFIX>_DATA_DIR` 的端口自动补齐 `<DataDir>\data`（保留 `larp` / `mandy` 原有契约值），防止仅识别 `*_DATA_DIR` 的端口逃逸至 `%LOCALAPPDATA%\<port>\data`；
+  - 存档管理页优先展示当前仓库实际生效目录的存档（确保可检测到游戏内新建存档），未手动锁定存档路径时按 `槽位 ID + 标题 + 大小` 去重补充其它目录差异存档并精准标出「当前存档」，同时修复备份按钮未随当前仓库切换目录的问题。
 - 版本：`0.2.2-rc.6`，文件版本：`0.2.2.6`。
 - 修复 `larp` 游戏内超分与主机档位被启动器锁死：`LauncherLarpLaunch.Prepare` 仅注入 `LARP_DLSS_PATH` / `LARP_FSR_PATH` 让端口自动发现组件，不再强行注入 `LARP_UPSCALER` 或 `--console series-s --stream-budget`，让玩家在游戏内菜单自由切换 DLSS / FSR 与 Series X/S。
 - 新增退出码 `78 (0x4E)` 诊断说明：明确提示显卡硬件不支持 DX12 SM 6.6 的 Mesh Shaders / SV_Barycentrics（如 GTX 10 系、RX 5000 / Vega 与多数核显）。

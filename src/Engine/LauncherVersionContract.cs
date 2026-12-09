@@ -552,7 +552,7 @@ internal static class LauncherVersionContract
 
         // 着色器缓存目录：设置表里有就用手表的，否则用 shaderCache.defaultPath。
         string cacheDir = ResolveShaderCacheDir(version, context, settings);
-        ApplyShaderCacheEnvironment(version, env, cacheDir, exe);
+        ApplyShaderCacheEnvironment(version, env, cacheDir, exe, context.DataDir);
 
         return new LaunchPlan
         {
@@ -614,7 +614,7 @@ internal static class LauncherVersionContract
         string cacheDir = ResolveShaderCacheDir(version, context, settings);
         if (cacheDir.Length == 0)
             cacheDir = context.CacheDir;
-        ApplyShaderCacheEnvironment(version, env, cacheDir, exe);
+        ApplyShaderCacheEnvironment(version, env, cacheDir, exe, context.DataDir);
 
         var notes = new List<string> { $"契约：version.json shaderCache.precompile（{entryPoint}）" };
         if (context.CacheNote.Length > 0)
@@ -639,7 +639,7 @@ internal static class LauncherVersionContract
     /// 注意它只用来钉死"端口的数据与设置文件归谁"，缓存根仍由缓存键单独指定：
     /// 把 HOME 挪到缓存根下会连存档一起搬走，那是另一件事，不该被一次缓存修复顺手做掉。
     /// </summary>
-    internal static string HomeEnvKey(string portExe)
+    internal static string PortEnvPrefix(string portExe)
     {
         string name = Path.GetFileNameWithoutExtension(portExe.Length > 0 ? portExe : "port").ToUpperInvariant();
         var cleaned = new char[name.Length];
@@ -649,26 +649,38 @@ internal static class LauncherVersionContract
             if (char.IsLetterOrDigit(c) || c == '_')
                 cleaned[length++] = c;
         }
-        return length == 0 ? "DARNER_HOME" : new string(cleaned, 0, length) + "_HOME";
+        return length == 0 ? "DARNER" : new string(cleaned, 0, length);
     }
+
+    internal static string HomeEnvKey(string portExe) => PortEnvPrefix(portExe) + "_HOME";
+
+    internal static string DataDirEnvKey(string portExe) => PortEnvPrefix(portExe) + "_DATA_DIR";
 
     /// <summary>
     /// 把缓存根交给端口。契约声明的那个变量优先（Darner 是 <c>DARNER_CACHE_DIR</c>），
     /// 并且必须压过契约里可能自带的取值：缓存根要跟着启动器的私有目录走，
     /// 否则端口会退到它自己的全局缓存去，索引和产物又分到两个目录。
-    /// HOME 是另一套旋钮（它同时决定存档与端口设置文件的位置），契约没写时补一个，
-    /// 免得端口回落到全局 <c>%LOCALAPPDATA%\&lt;端口名&gt;</c>。
+    /// HOME 与 DATA_DIR 决定存档与端口设置文件的位置：契约没写时分别补
+    /// <c>&lt;PREFIX&gt;_HOME=&lt;dataDir&gt;</c> 和 <c>&lt;PREFIX&gt;_DATA_DIR=&lt;dataDir&gt;\data</c>，
+    /// 既防止 ReVIctory / foxhound / jaxe 等只认 <c>*_DATA_DIR</c> 的端口回落到
+    /// <c>%LOCALAPPDATA%\&lt;端口名&gt;\data</c>，又让两者统一落在 <c>&lt;dataDir&gt;\data\&lt;titleId&gt;\saves</c>；
+    /// 契约已显式声明 <c>*_DATA_DIR</c> 的仓库（larp 全系、mandy）则原样保留。
     /// </summary>
     private static void ApplyShaderCacheEnvironment(RepositoryVersion version, Dictionary<string, string> env,
-        string cacheDir, string portExe)
+        string cacheDir, string portExe, string? contextDataDir = null)
     {
         string variable = version.ShaderCache.EnvironmentVariable;
         if (variable.Length > 0 && cacheDir.Length > 0)
             env[variable] = cacheDir;
 
+        string dataDir = !string.IsNullOrWhiteSpace(contextDataDir) ? contextDataDir : LauncherPaths.DataDir;
         string homeKey = HomeEnvKey(portExe);
         if (homeKey.Length > 0 && !env.ContainsKey(homeKey))
-            env[homeKey] = LauncherPaths.DataDir;
+            env[homeKey] = dataDir;
+
+        string dataDirKey = DataDirEnvKey(portExe);
+        if (dataDirKey.Length > 0 && !env.ContainsKey(dataDirKey))
+            env[dataDirKey] = Path.Combine(dataDir, "data");
     }
 
     /// <summary>着色器缓存目录：设置表里的 path 值优先，其次 shaderCache.defaultPath，最后回落到缓存目录。</summary>

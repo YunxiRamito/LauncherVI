@@ -714,7 +714,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var settings = LauncherRuntime.Settings;
         try
         {
-            var result = LauncherSaves.Backup(settings);
+            var result = LauncherSaves.Backup(settings, SavesDirNow());
             if (result.Ok)
             {
                 LauncherSaves.PruneBackups(LauncherSaves.BackupDirOf(settings), settings.Saves.KeepBackups);
@@ -746,23 +746,30 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var activeRoot = roots.FirstOrDefault(r =>
             string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
 
-        // 优先展示启动器当前实际生效的 saves 目录；只有当前目录尚无存档时，才汇总其它历史目录且按槽位 ID 去重，避免导入一套存档出现两套/四条。
+        // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
+        // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
         var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir) : [];
-        if (activeRoot is not null && (activeSlots.Count > 0 || settings.Saves.Dir.Length > 0))
+        var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (activeRoot is not null)
         {
             foreach (var slot in activeSlots)
+            {
+                seenSignatures.Add($"{slot.Id}|{slot.Title}|{slot.Size}");
                 slots.Add((activeRoot, slot));
+            }
         }
-        else
+        if (settings.Saves.Dir.Length == 0)
         {
-            var seenSlotIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var root in roots)
             {
+                if (activeRoot is not null && string.Equals(
+                        LauncherSaves.CanonicalPath(root.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 try
                 {
                     foreach (var slot in LauncherSaves.ListSlots(root.SavesDir))
                     {
-                        if (seenSlotIds.Add(slot.Id))
+                        if (seenSignatures.Add($"{slot.Id}|{slot.Title}|{slot.Size}"))
                             slots.Add((root, slot));
                     }
                 }
@@ -772,6 +779,15 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 }
             }
         }
+
+        string selectedRepo = settings.Ui.SelectedRepo;
+        string pendingSourceDir = selectedRepo.Length > 0
+            && settings.Saves.PendingSlotSources.TryGetValue(selectedRepo, out string? pendingSrc)
+            ? LauncherSaves.CanonicalPath(pendingSrc)
+            : string.Empty;
+        string activeSlotId = ActiveSlotForCurrentRepo();
+        bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
+            string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
 
         bool hasRoots = roots.Count > 0;
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
@@ -791,7 +807,11 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string metaText = slot.IsAutosave
                 ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
                 : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
-            bool isActive = string.Equals(ActiveSlotForCurrentRepo(), slot.Id, StringComparison.OrdinalIgnoreCase);
+            string rootCanonical = LauncherSaves.CanonicalPath(root.SavesDir);
+            bool idMatches = activeSlotId.Length > 0 && string.Equals(activeSlotId, slot.Id, StringComparison.OrdinalIgnoreCase);
+            bool isActive = idMatches && (pendingSourceDir.Length > 0
+                ? string.Equals(rootCanonical, pendingSourceDir, StringComparison.OrdinalIgnoreCase)
+                : !activeRootHasActiveSlot || string.Equals(rootCanonical, activeSavesDir, StringComparison.OrdinalIgnoreCase));
 
             var card = new Button
             {

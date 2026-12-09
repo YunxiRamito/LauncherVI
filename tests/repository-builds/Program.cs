@@ -653,9 +653,48 @@ Check(!unlockedLeonidaPlan.Env.ContainsKey("TEST_OUTPUT")
       && !unlockedLeonidaPlan.Env.ContainsKey("TEST_FG"),
     "preset environment variables are not injected when ApplyPresetSettings=false");
 Check(unlockedLeonidaPlan.Env["LEONIDA_HOME"] == contractContext.DataDir
+      && unlockedLeonidaPlan.Env["LEONIDA_DATA_DIR"] == Path.Combine(contractContext.DataDir, "data")
       && unlockedLeonidaPlan.Env["USER_CUSTOM"] == "1"
       && unlockedLeonidaPlan.Args.Contains("--strict"),
-    "runtime path env and explicit user ExtraSets/ExtraArgs remain intact when presets are disabled");
+    "runtime path env (including fallback *_DATA_DIR) and explicit user ExtraSets/ExtraArgs remain intact when presets are disabled");
+
+// 契约已显式声明 *_DATA_DIR（如 larp / mandy 的 {dataDir}）时，启动器不得覆写为 <dataDir>/data。
+var explicitDataDirFixture = RepositoryCatalog.Parse("""
+    {
+      "repos": [
+        {
+          "repo": "gamingwithhomie/larp",
+          "versions": [
+            {
+              "name": "20261209_1",
+              "builds": [
+                {
+                  "id": "universal",
+                  "executable": {
+                    "assetId": "larp-exe",
+                    "fileName": "larp.exe",
+                    "sizeBytes": 100,
+                    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "entryPoint": "larp.exe"
+                  }
+                }
+              ],
+              "launch": {
+                "executable": "{installDir}/larp.exe",
+                "arguments": ["run", "{gameExe}", "--execute"],
+                "environment": { "LARP_DATA_DIR": "{dataDir}" }
+              }
+            }
+          ]
+        }
+      ]
+    }
+    """).Repositories[0].Versions[0];
+var explicitDataDirPlan = LauncherVersionContract.BuildLaunchPlan(explicitDataDirFixture, contractContext, out _);
+Check(explicitDataDirPlan is not null
+      && explicitDataDirPlan.Env["LARP_DATA_DIR"] == contractContext.DataDir
+      && explicitDataDirPlan.Env["LARP_HOME"] == contractContext.DataDir,
+    "explicit contract *_DATA_DIR is preserved rather than overwritten with <dataDir>/data");
 
 string menuTempPath = Path.Combine(Path.GetTempPath(), $"launchervi-menu-check-{Guid.NewGuid():N}.txt");
 try

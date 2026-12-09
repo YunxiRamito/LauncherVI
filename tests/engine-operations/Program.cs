@@ -121,6 +121,62 @@ try
         && File.Exists(Path.Combine(importTarget, "0009000000000001", "test-user", "Player~0011223344556677", "v1", "0")),
         "single-slot exported zip restores the selected slot and sibling player container");
 
+    // *_DATA_DIR 直接数据目录（larp / mandy / ReVIctory / foxhound / jaxe）解析、发现与同步
+    string larpDataRoot = Path.Combine(root, "larp-data");
+    string larpDirectSaves = Path.Combine(larpDataRoot, "7952987A", "saves");
+    string traditionalSaves = Path.Combine(larpDataRoot, "data", "7952987A", "saves");
+    Directory.CreateDirectory(traditionalSaves);
+    var larpEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["LARP_DATA_DIR"] = larpDataRoot,
+        ["LARP_HOME"] = larpDataRoot,
+    };
+    string resolvedLarpRuntime = LauncherSaves.ResolveRuntimeSavesDir(larpEnv, larpDataRoot);
+    Check(string.Equals(resolvedLarpRuntime, larpDirectSaves, StringComparison.OrdinalIgnoreCase),
+        "ResolveRuntimeSavesDir uses <LARP_DATA_DIR>/<titleId>/saves instead of data/<titleId>/saves");
+
+    var mandyEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["LEONIDA_HOME"] = larpDataRoot,
+        ["LEONIDA_DATA_DIR"] = larpDataRoot,
+    };
+    Check(string.Equals(LauncherSaves.ResolveRuntimeSavesDir(mandyEnv, larpDataRoot), larpDirectSaves, StringComparison.OrdinalIgnoreCase),
+        "ResolveRuntimeSavesDir honors LEONIDA_DATA_DIR over LEONIDA_HOME for ProjectLeonida/mandy");
+
+    var jaxeEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["JAXE_HOME"] = larpDataRoot,
+        ["JAXE_DATA_DIR"] = Path.Combine(larpDataRoot, "data"),
+    };
+    Check(string.Equals(LauncherSaves.ResolveRuntimeSavesDir(jaxeEnv, larpDataRoot), traditionalSaves, StringComparison.OrdinalIgnoreCase),
+        "ResolveRuntimeSavesDir resolves <dataDir>/data *_DATA_DIR to <dataDir>/data/<titleId>/saves");
+
+    var darnerEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["DARNER_HOME"] = larpDataRoot,
+    };
+    string resolvedDarnerRuntime = LauncherSaves.ResolveRuntimeSavesDir(darnerEnv, larpDataRoot);
+    Check(string.Equals(resolvedDarnerRuntime, traditionalSaves, StringComparison.OrdinalIgnoreCase),
+        "ResolveRuntimeSavesDir keeps <DARNER_HOME>/data/<titleId>/saves for non-larp ports");
+
+    const string larpRepo = "gamingwithhomie/larp";
+    settings.Saves.ActiveSlots[larpRepo] = chosenSlot;
+    settings.Saves.PendingSlotSources[larpRepo] = sourceSaves;
+    var larpApplied = LauncherSaves.ApplyPendingSlot(settings, larpRepo, resolvedLarpRuntime, () => true);
+    Check(larpApplied is { Ok: true }
+        && LauncherSaves.DescribeDirectRoot(larpDataRoot) is { Slots: 1 } directRoot
+        && string.Equals(directRoot.SavesDir, larpDirectSaves, StringComparison.OrdinalIgnoreCase),
+        "ApplyPendingSlot syncs selected save into larp direct <titleId>/saves and DescribeDirectRoot discovers it");
+    Check(LauncherSaves.UsesDirectDataDir(larpRepo)
+        && LauncherSaves.UsesDirectDataDir("iceboerg00/larp-amd")
+        && LauncherSaves.UsesDirectDataDir("DelusionalWizard/DelusionFix")
+        && LauncherSaves.UsesDirectDataDir("recklessfish/CNF-Larp")
+        && LauncherSaves.UsesDirectDataDir("ProjectLeonida/mandy")
+        && !LauncherSaves.UsesDirectDataDir("TrustNo1/Darner")
+        && !LauncherSaves.UsesDirectDataDir("ReTerryDavis/ReVIctory")
+        && !LauncherSaves.UsesDirectDataDir("eikkapine/jaxe"),
+        "UsesDirectDataDir matches larp-family and mandy repositories without matching *_HOME or data-subpath ports");
+
     if (focused)
     {
         Console.WriteLine($"PASS: {passed} engine operation checks (focused)");

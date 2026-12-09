@@ -271,7 +271,7 @@ internal static class LauncherLaunch
             foreach ((string key, string value) in plan.Env)
             {
                 if (key.StartsWith("LEONIDA_", StringComparison.Ordinal)
-                    && key is not ("LEONIDA_HOME" or "LEONIDA_CACHE_DIR" or "LEONIDA_GAME_DIR" or "LEONIDA_MENU_FILE"))
+                    && key is not ("LEONIDA_HOME" or "LEONIDA_DATA_DIR" or "LEONIDA_CACHE_DIR" or "LEONIDA_GAME_DIR" or "LEONIDA_MENU_FILE"))
                 {
                     updates[key] = value;
                 }
