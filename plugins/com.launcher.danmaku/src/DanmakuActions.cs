@@ -580,12 +580,18 @@ internal sealed class DanmakuActions : IDisposable
         }
     }
 
-    /// <summary>保存账号弹幕配色与装备徽章（<c>PUT /api/launcher/preferences</c>）。</summary>
+    /// <summary>
+    /// 保存账号弹幕配色与装备徽章（<c>PUT /api/launcher/preferences</c>）。
+    ///
+    /// <para>返回的不只是"成没成"：<see cref="DanmakuPreferencesSaveResult.Reached"/> 区分"压根没连上"和
+    /// "服务器回了错"，<see cref="DanmakuPreferencesSaveResult.Retryable"/> 说这一笔值不值得排队重发。
+    /// 调用方（<see cref="DanmakuPreferenceHub"/>）据此决定写穿缓存、排队补发还是让面板回滚。</para>
+    /// </summary>
     internal async Task<DanmakuPreferencesSaveResult> SavePreferencesAsync(string color,
         IReadOnlyList<string>? rankTags, CancellationToken cancel = default)
     {
         if (!IsSignedIn)
-            return new DanmakuPreferencesSaveResult(false, "尚未登录启动器账号");
+            return new DanmakuPreferencesSaveResult(false, DanmakuLocale.PreferenceSignInRequired(null));
 
         string payload = WriteJson(writer =>
         {
@@ -606,12 +612,59 @@ internal sealed class DanmakuActions : IDisposable
         HttpReply reply = await CallAsync(HttpMethod.Put, $"{ConsoleOrigin}/api/launcher/preferences", payload, cancel,
             useAccount: true).ConfigureAwait(false);
         if (!reply.Reached)
-            return new DanmakuPreferencesSaveResult(false, reply.Failure);
+        {
+            // 超时 / 代理断 / DNS：一个字节都没送到服务器，排队重发有意义（取消除外）。
+            return new DanmakuPreferencesSaveResult(false, reply.Failure)
+            {
+                Reached = false,
+                Retryable = !cancel.IsCancellationRequested,
+            };
+        }
+
         if (reply.Status is >= 200 and < 300)
-            return new DanmakuPreferencesSaveResult(true, "已保存");
+        {
+            // 以服务器回执里的值为准（站点可能把颜色归一成别的 id），别把本地猜的那份写进缓存。
+            (string savedColor, IReadOnlyList<string>? savedTags) = ReadSavedPreferences(reply.Body);
+            return new DanmakuPreferencesSaveResult(true, "已保存")
+            {
+                Reached = true,
+                Status = reply.Status,
+                SavedColor = savedColor,
+                SavedRankTags = savedTags,
+            };
+        }
+
+        if (reply.Status == 401)
+        {
+            return new DanmakuPreferencesSaveResult(false,
+                ErrorText(reply.Body, "账号登录已过期，请重新登录启动器账号"))
+            {
+                Reached = true,
+                Status = reply.Status,
+                Retryable = false,
+            };
+        }
 
         return new DanmakuPreferencesSaveResult(false,
-            $"{ErrorText(reply.Body, "保存外观偏好失败")}（HTTP {reply.Status}）");
+            $"{ErrorText(reply.Body, "保存外观偏好失败")}（HTTP {reply.Status}）")
+        {
+            Reached = true,
+            Status = reply.Status,
+            // 429 / 5xx 是"等等再来"，重发有意义；400 / 403 是"这个选择不行"，重发只会再被拒一次。
+            Retryable = reply.Status is 408 or 429 or >= 500,
+        };
+    }
+
+    /// <summary>从 <c>PUT /api/launcher/preferences</c> 回执里读服务器确认过的 <c>preferences.color</c> / <c>rankTags</c>。</summary>
+    private static (string Color, IReadOnlyList<string>? RankTags) ReadSavedPreferences(string json)
+    {
+        if (!TryReadProperty(json, "preferences", out JsonElement prefs) || prefs.ValueKind != JsonValueKind.Object)
+            return (string.Empty, null);
+
+        string color = ReadString(prefs, "color");
+        if (!prefs.TryGetProperty("rankTags", out JsonElement tags) || tags.ValueKind != JsonValueKind.Array)
+            return (color, null);
+        return (color, ReadStringArray(prefs, "rankTags"));
     }
 
     /// <summary>查询账号侧禁言状态（<c>GET /api/launcher/danmaku/status</c>）；404 时静默忽略。</summary>
@@ -1472,8 +1525,30 @@ internal sealed record DanmakuPreferencesResult(
     IReadOnlyList<string>? SelectedRankTags,
     string Detail);
 
-/// <summary>保存账号弹幕外观偏好的结果（<c>PUT /api/launcher/preferences</c>）。</summary>
-internal sealed record DanmakuPreferencesSaveResult(bool Ok, string Detail);
+/// <summary>
+/// 保存账号弹幕外观偏好的结果（<c>PUT /api/launcher/preferences</c>）。
+/// <see cref="Reached"/> 区分"没连上"与"服务器回了错"；<see cref="Retryable"/> 说这一笔值不值得排队重发。
+/// </summary>
+internal sealed record DanmakuPreferencesSaveResult(bool Ok, string Detail)
+{
+    /// <summary>请求真的到了服务器（有 HTTP 状态码）。false = 超时 / 代理断 / DNS。</summary>
+    internal bool Reached { get; init; } = true;
+
+    /// <summary>HTTP 状态码；没连上时为 0。</summary>
+    internal int Status { get; init; }
+
+    /// <summary>值得排队重发（离线 / 408 / 429 / 5xx）。收到 400 / 401 / 403 时不排队。</summary>
+    internal bool Retryable { get; init; }
+
+    /// <summary>这一笔已经排进"待同步"队列：界面如实说"恢复后自动同步"，不回滚玩家的选择。</summary>
+    internal bool Queued { get; init; }
+
+    /// <summary>服务器回执里确认过的颜色 id（成功且回执可读时才有）。</summary>
+    internal string SavedColor { get; init; } = string.Empty;
+
+    /// <summary>服务器回执里确认过的身份标签；null = 站点"自动"档。</summary>
+    internal IReadOnlyList<string>? SavedRankTags { get; init; }
+}
 
 /// <summary>@ 补全的结果分类。</summary>
 internal enum DanmakuMentionsOutcome

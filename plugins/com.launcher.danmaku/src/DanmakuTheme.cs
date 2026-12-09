@@ -558,4 +558,55 @@ internal static class DanmakuLocale
     internal static string WheelPreviewHint(string? language, int backCount) => backCount > 0
         ? Pick(language, $"滚轮预览（-{backCount}）· 点击回实时", $"滾輪預覽（-{backCount}）· 點擊回即時", $"Preview (-{backCount}) · Back to live", $"プレビュー（-{backCount}）· ライブへ")
         : Pick(language, "滚轮预览 · 向下滚回实时", "滾輪預覽 · 向下滾回即時", "Preview · Scroll down for live", "プレビュー · 下スクロールでライブへ");
+
+    // —— 账号弹幕偏好（颜色 + 身份标签）：与「设置 → 账号 → 同步网站弹幕偏好」共用同一份数据 ——
+
+    internal static string PreferenceColorsHeading(string? language) =>
+        Pick(language, "弹幕颜色", "彈幕顏色", "Danmaku color", "弾幕カラー");
+    internal static string PreferenceBadgesHeading(string? language) =>
+        Pick(language, "装备身份标签", "裝備身分標籤", "Equipped titles", "装着中の肩書き");
+    internal static string PreferenceTagsHeading(string? language) =>
+        Pick(language, "身份标签", "身分標籤", "Titles", "肩書き");
+    internal static string PreferenceSaving(string? language) =>
+        Pick(language, "正在保存…", "正在儲存…", "Saving…", "保存中…");
+    internal static string PreferenceSaved(string? language) =>
+        Pick(language, "已同步到账号（设置 → 账号 里也是这个值）", "已同步到帳號（設定 → 帳號 裡也是這個值）",
+            "Synced to your account (same value as Settings → Account)", "アカウントに同期しました（設定 → アカウント も同じ値）");
+    internal static string PreferenceSaveQueued(string? language) =>
+        Pick(language, "当前离线：这一笔已排队，恢复后自动同步", "目前離線：這一筆已排隊，恢復後自動同步",
+            "Offline: queued, it will sync automatically when the network is back", "オフライン：送信待ちに入れました。復帰後に自動同期します");
+    internal static string PreferenceSaveFailed(string? language) =>
+        Pick(language, "保存失败", "儲存失敗", "Save failed", "保存に失敗しました");
+    internal static string PreferenceLoading(string? language) =>
+        Pick(language, "正在读取账号样式…", "正在讀取帳號樣式…", "Reading your account style…", "アカウントのスタイルを読み込み中…");
+    internal static string PreferenceLoadFailed(string? language) =>
+        Pick(language, "读取账号样式失败", "讀取帳號樣式失敗", "Could not read your account style", "アカウントのスタイルを読み込めませんでした");
+    internal static string PreferenceOfflineUsingLast(string? language) =>
+        Pick(language, "当前离线，显示的是上次读到的样式", "目前離線，顯示的是上次讀到的樣式",
+            "Offline: showing the style read last time", "オフライン：前回読み込んだスタイルを表示中");
+    internal static string PreferenceSignInRequired(string? language) =>
+        Pick(language, "尚未登录启动器账号", "尚未登入啟動器帳號", "Sign in to the launcher account first", "ランチャーのアカウントにログインしてください");
+    internal static string PreferenceSyncUnknown(string? language) =>
+        Pick(language, "与「设置 → 账号」共用的账号弹幕偏好", "與「設定 → 帳號」共用的帳號彈幕偏好",
+            "Shared with Settings → Account", "「設定 → アカウント」と共通の外観設定");
+    internal static string PreferencesReadOnly(string? language) =>
+        Pick(language, "账号令牌不可用，暂时只能看不能改", "帳號權杖不可用，暫時只能看不能改",
+            "The account token is unavailable, so this is read-only for now", "アカウントトークンが使えないため、今は閲覧のみです");
+
+    /// <summary>身份标签的显示名（站点 <c>rankTags</c> 的六个键）。</summary>
+    internal static string RankTagName(string? language, string key) => key switch
+    {
+        "owner" => Pick(language, "站长", "站長", "Owner", "管理者"),
+        "admin" => Pick(language, "管理", "管理", "Admin", "運営"),
+        "moderator" => Pick(language, "纪委", "紀委", "Moderator", "モデレーター"),
+        "sponsor" => Pick(language, "共创", "共創", "Sponsor", "スポンサー"),
+        "star-scout" => Pick(language, "星探", "星探", "Star scout", "スカウト"),
+        "vice-city" => Pick(language, "罪都", "罪都", "Vice City", "バイスシティ"),
+        _ => key,
+    };
+
+    internal static string UseAccountOn(string? language) =>
+        Pick(language, "已切换为账号身份发言", "已切換為帳號身分發言", "Now posting as your launcher account", "アカウント名義で投稿します");
+    internal static string UseAccountOff(string? language) =>
+        Pick(language, "已切换为匿名发言", "已切換為匿名發言", "Now posting anonymously", "匿名で投稿します");
 }

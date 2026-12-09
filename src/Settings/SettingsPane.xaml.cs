@@ -38,6 +38,8 @@ public sealed partial class SettingsPane : UserControl
     private bool _accountPreferencesReady;
     private bool _accountPreferenceBusy;
     private bool _accountPreferenceLoadPending;
+    // 玩家在这张卡上选过、但还没按「保存」：后台刷新此时不能把控件写回服务器上的旧值。
+    private bool _accountPreferenceDirty;
     private readonly LauncherFocusFrost _focusFrost = new();
     private readonly Button[] _categories;
     private readonly Border[] _categoryMarkers;
@@ -212,6 +214,17 @@ public sealed partial class SettingsPane : UserControl
     /// <summary>「仓库」页空状态里的「前往选择仓库」：外壳收起本面板并打开首页仓库面板。</summary>
     internal event EventHandler? RepositoryPickerRequested;
     public bool IsOpen => _isOpen;
+
+    /// <summary>
+    /// 账号弹幕偏好卡上有没有"玩家选过但还没保存"的改动。外部（插件 / 心跳）刷新拿到新值时要问它：
+    /// 玩家手上的选择优先，不能被一次背景刷新悄悄覆盖。
+    /// </summary>
+    internal bool AccountPreferencesDirty => _accountPreferenceDirty;
+
+    /// <summary>账号弹幕偏好卡此刻是真的显示着（面板开着 + 已登录 + 已读到过一份）。</summary>
+    internal bool AccountPreferencesVisible =>
+        _isOpen && _nickname is not null && _accountPreferencesReady &&
+        AccountPreferencesCard.Visibility == Visibility.Visible;
 
     private LauncherDanmakuStyle? _accountDanmakuStyle;
     private (LauncherAppearanceSettings Settings, LauncherPalette Palette, LauncherText Text, bool HighContrast, bool SignedIn, LauncherDanmakuStyle? Style)? _pendingAppearance;
@@ -498,6 +511,8 @@ public sealed partial class SettingsPane : UserControl
             AutomationProperties.SetName(AccountColorComboBox, AccountColorLabel.Text);
             AutomationProperties.SetName(AccountTitleModeComboBox, AccountTitleLabel.Text);
             _accountPreferencesReady = true;
+            // 控件刚被服务器上的值整份重写：此刻没有"未保存的改动"。
+            _accountPreferenceDirty = false;
             UpdateAccountDanmakuStyle();
             AccountPreferencesCard.Visibility = Visibility.Visible;
         }
@@ -523,7 +538,11 @@ public sealed partial class SettingsPane : UserControl
 
     private void AccountPreference_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_accountPreferencesReady && !_accountPreferenceBusy) AccountPreferencesSaveButton.IsEnabled = true;
+        if (_accountPreferencesReady && !_accountPreferenceBusy)
+        {
+            _accountPreferenceDirty = true;
+            AccountPreferencesSaveButton.IsEnabled = true;
+        }
     }
 
     private void AccountTitleMode_SelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -532,13 +551,20 @@ public sealed partial class SettingsPane : UserControl
         bool custom = mode == "custom";
         AccountTitleListView.IsEnabled = custom;
         AccountTitleListView.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-        if (_accountPreferencesReady && !_accountPreferenceBusy) AccountPreferencesSaveButton.IsEnabled = true;
+        if (_accountPreferencesReady && !_accountPreferenceBusy)
+        {
+            _accountPreferenceDirty = true;
+            AccountPreferencesSaveButton.IsEnabled = true;
+        }
     }
 
     private void AccountTitleListView_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (_accountPreferencesReady && !_accountPreferenceBusy && AccountTitleModeComboBox.SelectedValue as string == "custom")
+        {
+            _accountPreferenceDirty = true;
             AccountPreferencesSaveButton.IsEnabled = true;
+        }
     }
 
     private void AccountPreferencesSaveButton_Click(object sender, RoutedEventArgs args)

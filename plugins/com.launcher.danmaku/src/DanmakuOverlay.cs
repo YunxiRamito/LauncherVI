@@ -113,6 +113,18 @@ internal sealed class DanmakuOverlay : IDisposable
     private bool _sponsorTagFollowColor;
     private bool _preferencesLoaded;
 
+    /// <summary>账号弹幕偏好（颜色 + 身份标签）的唯一读写入口，和「设置 → 账号」共用一份数据。</summary>
+    private DanmakuPreferenceHub? _preferences;
+
+    /// <summary>样式面板自己注册的重绘回调：偏好一變就把色块 / 勾选改过来，不重建整个弹层。</summary>
+    private Action<DanmakuPreferencesResult>? _paintPreferences;
+
+    /// <summary>上一次保存没成功、已经排进待同步队列（界面显示"恢复后自动同步"）。</summary>
+    private bool _preferencesQueued;
+
+    /// <summary>同时打开的历史条目右键菜单数量（0 = 没有菜单开着）。</summary>
+    private int _historyMenuOpen;
+
     private SendLock _lock = SendLock.None;
     private DateTimeOffset? _lockUntil;
     private bool _lockPermanent;
@@ -177,6 +189,9 @@ internal sealed class DanmakuOverlay : IDisposable
         _board.BubbleTapped += OnBubbleTapped;
         _board.QuoteRequested += OnQuoteRequested;
         _actions.AccountChanged += OnAccountChanged;
+
+        _preferences = new DanmakuPreferenceHub(_actions, context.Log);
+        _preferences.Changed += OnPreferencesChanged;
 
         BuildDock();
         _root.Children.Add(_dock);
@@ -1436,7 +1451,13 @@ internal sealed class DanmakuOverlay : IDisposable
 
     // —— 点赞 ——
 
-    private async void OnBubbleTapped(object? sender, DanmakuMessage message)
+    private async void OnBubbleTapped(object? sender, DanmakuMessage message) => await LikeAsync(message);
+
+    /// <summary>
+    /// 给一条弹幕点赞（在屏卡片点一下、或历史条目右键菜单里的「点赞」都走这里）。
+    /// 计数以服务端为准；本机"点过没"只用来决定回执文案，不参与是否允许再点。
+    /// </summary>
+    private async Task LikeAsync(DanmakuMessage message)
     {
         if (_disposed || _actions is null)
             return;
@@ -1464,7 +1485,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     // —— 历史弹幕浮层 ——
 
-    private void ShowHistory()
+    private void ShowHistory(bool reload = true)
     {
         if (_disposed)
             return;
@@ -1478,15 +1499,113 @@ internal sealed class DanmakuOverlay : IDisposable
                 double dockTop = Canvas.GetTop(_dock);
                 double available = double.IsNaN(dockTop) || dockTop <= 0 ? _height * 0.55 : dockTop - 24;
                 _historyScroll.MaxHeight = Math.Clamp(available - 36, 160, 448);
+                // 上一次右键菜单若被异常打断，这里兜底把滚动恢复回来。
+                _historyScroll.IsHitTestVisible = true;
             }
             _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
-            LoadHistoryAsync();
+            if (reload)
+                LoadHistoryAsync();
         }
         catch (Exception error)
         {
             _context.Log.Error("打开历史面板失败", error);
         }
     }
+
+    /// <summary>
+    /// 历史条目的右键菜单可能被系统轻失焦连带关掉父级浮层（子菜单抢焦点）：动作做完把面板原样放回来。
+    /// 不重读网络 —— 缓存里的历史就在手边，重读只会让列表闪一下。
+    /// </summary>
+    private void RestoreHistoryPanel()
+    {
+        if (_disposed || _historyFlyout is null)
+            return;
+        try
+        {
+            _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _context.Log.Warn($"恢复历史面板失败（{error.GetType().Name}）：{error.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 历史面板每一条的右键菜单（<c>MenuFlyout</c> + <c>ContextFlyout</c>，与在屏卡片同一套写法）。
+    ///
+    /// <para><b>能力集合与在屏卡片保持一致</b>：点赞、引用回复。站点没有"撤回 / 删除自己的弹幕"接口
+    /// （<c>/api/danmaku</c> 只有 nonce / 发送 / 点赞 / 历史 / 最近 / 复核），所以这里不造一个假菜单项。</para>
+    ///
+    /// <para><b>做不到的就禁用，不藏</b>：系统消息不能点赞（<c>DanmakuChip.ChipVisual.Likeable</c> 为假）、
+    /// 关掉"允许发送"后不能引用 —— 菜单项显示为灰，玩家知道这里本来能点。</para>
+    ///
+    /// <para><b>不叠音效</b>：一次右键在 <c>Opened</c> 里发一次 <c>selected</c>，菜单项点击不再补音，
+    /// 同一次交互只响一声。</para>
+    /// </summary>
+    private MenuFlyout BuildHistoryItemContextMenu(DanmakuMessage message, DanmakuChip.ChipVisual visual)
+    {
+        string lang = _context.Language;
+        var menu = new MenuFlyout();
+        bool liked = false;
+
+        menu.Opened += (_, _) =>
+        {
+            _historyMenuOpen++;
+            // 菜单开着时历史面板不吃滚动 / 点击：右键一下不该把列表滚走，也不该穿透到下一条。
+            if (_historyScroll is not null)
+                _historyScroll.IsHitTestVisible = false;
+            _context.PlaySound("selected");
+        };
+        menu.Closed += (_, _) =>
+        {
+            if (_historyMenuOpen > 0)
+                _historyMenuOpen--;
+            if (_historyMenuOpen == 0 && _historyScroll is not null)
+                _historyScroll.IsHitTestVisible = true;
+            if (!liked)
+                return;
+            // 子菜单抢焦点常常把父级 Flyout 一起轻失焦关掉，而那次关闭可能晚于本回调：
+            // 延后一拍再判断，"点完赞历史面板还在"才是玩家预期的结果（引用是故意收起的，不放）。
+            TryPostToUi(() =>
+            {
+                if (!_disposed && !_historyOpen)
+                    RestoreHistoryPanel();
+            });
+        };
+
+        var likeItem = new MenuFlyoutItem
+        {
+            Text = DanmakuLocale.LikeLabel(lang),
+            Icon = new FontIcon { Glyph = "\uEB51", FontFamily = _theme.IconFont },
+            IsEnabled = visual.Likeable,
+        };
+        AutomationProperties.SetAutomationId(likeItem, "DanmakuHistoryItemLike");
+        AutomationProperties.SetName(likeItem, DanmakuLocale.LikeLabel(lang));
+        likeItem.Click += async (_, _) =>
+        {
+            liked = true;
+            await LikeAsync(message).ConfigureAwait(true);
+        };
+
+        var quoteItem = new MenuFlyoutItem
+        {
+            Text = DanmakuLocale.QuoteReplyLabel(lang),
+            Icon = new FontIcon { Glyph = "\uE97A", FontFamily = _theme.IconFont },
+            IsEnabled = CanQuoteFromHistory(message),
+        };
+        AutomationProperties.SetAutomationId(quoteItem, "DanmakuHistoryItemQuote");
+        AutomationProperties.SetName(quoteItem, DanmakuLocale.QuoteReplyLabel(lang));
+        quoteItem.Click += (_, _) => OnQuoteFromHistory(message);
+
+        menu.Items.Add(likeItem);
+        menu.Items.Add(quoteItem);
+        return menu;
+    }
+
+    /// <summary>引用回复能不能点：发送关掉了、系统消息、没有编号 —— 这三种都只能禁用。</summary>
+    private bool CanQuoteFromHistory(DanmakuMessage message) =>
+        _actions?.SendEnabled == true && !message.IsModeration && message.Id.Length > 0;
 
     private Flyout BuildHistoryFlyout()
     {
@@ -1620,6 +1739,8 @@ internal sealed class DanmakuOverlay : IDisposable
             DanmakuChip.ChipVisual visual = DanmakuChip.BuildHistoryItem(message,
                 DanmakuColors.Resolve(message), style, quote, OnQuoteFromHistory);
             FrameworkElement item = visual.Root;
+            // 右键菜单每一条都给（做不到的项在菜单里画成灰色），右键 / 长按 / 菜单键都能开。
+            item.ContextFlyout = BuildHistoryItemContextMenu(message, visual);
             if (visual.Likeable)
             {
                 DanmakuMessage captured = message;
@@ -1694,6 +1815,7 @@ internal sealed class DanmakuOverlay : IDisposable
             DanmakuChip.ChipVisual visual = DanmakuChip.BuildHistoryItem(message,
                 DanmakuColors.Resolve(message), HistoryStyle(), quote, OnQuoteFromHistory);
             FrameworkElement item = visual.Root;
+            item.ContextFlyout = BuildHistoryItemContextMenu(message, visual);
             if (visual.Likeable)
             {
                 DanmakuMessage captured = message;
@@ -1904,16 +2026,14 @@ internal sealed class DanmakuOverlay : IDisposable
 
             _ = await _actions.SendPresenceAsync(_cancel).ConfigureAwait(true);
 
-            if (!_disposed && !_preferencesLoaded)
+            if (!_disposed && !_preferencesLoaded && _preferences is { } preferences)
             {
-                DanmakuPreferencesResult prefs = await _actions.GetPreferencesAsync(_cancel).ConfigureAwait(true);
+                // 缓存还新鲜就一个请求都不发；过期才真的去问站点，读到的值由 Changed 广播回界面。
+                DanmakuPreferencesResult prefs = await preferences.GetAsync(force: false, _cancel).ConfigureAwait(true);
                 if (!_disposed && prefs.Ok)
-                {
-                    _selectedColor = prefs.SelectedColor;
-                    _selectedRankTags = prefs.SelectedRankTags?.ToList();
-                    _hasSponsorTag = prefs.RankTags.Contains("sponsor", StringComparer.Ordinal);
-                    _preferencesLoaded = true;
-                }
+                    ApplyPreferences(prefs, needRepaint: false);
+                else if (!_disposed && preferences.Snapshot is { } cached)
+                    ApplyPreferences(cached, needRepaint: false);
             }
         }
         catch (Exception error) when (error is InvalidOperationException or OperationCanceledException
@@ -1945,6 +2065,14 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             _ = await _actions.SendPresenceAsync(_cancel).ConfigureAwait(true);
+
+            // 心跳顺带把账号外观拉齐：离线时排队的那一笔先补发，再强制重读一次偏好。
+            // 启动器设置页改过颜色 / 标签的话，最多隔一个心跳（45 秒）这里就生效。
+            if (_preferences is { } preferences)
+            {
+                await preferences.FlushPendingAsync(_cancel).ConfigureAwait(true);
+                await preferences.GetAsync(force: true, _cancel).ConfigureAwait(true);
+            }
         }
         catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
         {
@@ -1959,8 +2087,12 @@ internal sealed class DanmakuOverlay : IDisposable
         TryPostToUi(() =>
         {
             _styleFlyout?.Hide();
+            _paintPreferences = null;
             _styleLoadGen++;
             _styleSaveGen++;
+            // 上一个人的配色不能跟着下一个人的名义发出去：缓存、排队的那一笔一起作废。
+            _preferences?.Invalidate("账号切换（登录 / 退出 / 换人）");
+            _preferencesQueued = false;
             _preferencesLoaded = false;
             _selectedColor = null;
             _selectedRankTags = null;
@@ -1971,6 +2103,46 @@ internal sealed class DanmakuOverlay : IDisposable
             if (_actions.AccountChannelActive)
                 _ = InitialLoadAsync();
         });
+    }
+
+    // —— 账号弹幕偏好：一份数据，两个入口 ——
+
+    /// <summary>
+    /// 偏好变了（本地保存成功 / 心跳读到服务端新值 / 首读）：把"这次发送要用的"几个字段换掉，
+    /// 样式面板若开着就顺手重画，玩家不用关掉再开一边。
+    /// </summary>
+    private void OnPreferencesChanged(object? sender, DanmakuPreferenceChangedEventArgs args)
+    {
+        if (_disposed)
+            return;
+        TryPostToUi(() =>
+        {
+            if (_disposed)
+                return;
+            if (args.Origin == DanmakuPreferenceChangeOrigin.Local)
+                _preferencesQueued = false;
+            ApplyPreferences(args.Preferences, needRepaint: _paintPreferences is not null);
+        });
+    }
+
+    private void ApplyPreferences(DanmakuPreferencesResult preferences, bool needRepaint)
+    {
+        _selectedColor = preferences.SelectedColor;
+        _selectedRankTags = preferences.SelectedRankTags?.ToList();
+        _hasSponsorTag = preferences.RankTags.Contains("sponsor", StringComparer.Ordinal);
+        _preferencesLoaded = true;
+
+        if (!needRepaint || _paintPreferences is not { } paint)
+            return;
+        try
+        {
+            paint(preferences);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _context.Log.Warn($"重画账号样式面板失败（{error.GetType().Name}）：{error.Message}");
+        }
     }
 
     // —— 引用回复 ——
@@ -2049,11 +2221,19 @@ internal sealed class DanmakuOverlay : IDisposable
                     FontWeight = FontWeights.SemiBold,
                     Foreground = _theme.TextBrush,
                 });
+                // 说明"这不是插件自己存的一份"：和设置页改的是同一份账号偏好。
+                rootPanel.Children.Add(new TextBlock
+                {
+                    Text = DanmakuLocale.PreferenceSyncUnknown(_context.Language),
+                    FontSize = 11,
+                    Foreground = _theme.MutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                });
 
                 var dynamicHost = new StackPanel { Spacing = 8 };
                 dynamicHost.Children.Add(new TextBlock
                 {
-                    Text = "正在读取账号样式…",
+                    Text = DanmakuLocale.PreferenceLoading(_context.Language),
                     FontSize = 12,
                     Foreground = _theme.MutedBrush,
                 });
@@ -2071,6 +2251,9 @@ internal sealed class DanmakuOverlay : IDisposable
                 rootPanel.Children.Add(useAccountBox);
                 rootPanel.Children.Add(statusText);
 
+                // 打开面板前先把离线时排队的那一笔补发出去，免得面板显示的还是服务器上的旧值。
+                if (_preferences is { } hub && hub.HasPendingWrite)
+                    _ = FlushPendingPreferencesAsync();
                 _ = PopulateSignedInStyleAsync(dynamicHost, statusText);
             }
             else
@@ -2092,12 +2275,25 @@ internal sealed class DanmakuOverlay : IDisposable
                 rootPanel.Children.Add(BuildGroupTagPicker());
             }
 
-            _styleFlyout?.Hide();
-            _styleFlyout = new Flyout
+            // 先把旧弹层摘下来再建新的：旧弹层收尾时不能顺手清掉新面板刚注册的重绘回调。
+            Flyout? previous = _styleFlyout;
+            _styleFlyout = null;
+            previous?.Hide();
+
+            var flyout = new Flyout
             {
                 Placement = FlyoutPlacementMode.Top,
                 Content = rootPanel,
             };
+            // 面板关掉就把重绘回调摘掉：控件马上就没爹了，别让后台读到的变化往死控件上写。
+            flyout.Closed += (_, _) =>
+            {
+                if (!ReferenceEquals(_styleFlyout, flyout))
+                    return;
+                _styleFlyout = null;
+                _paintPreferences = null;
+            };
+            _styleFlyout = flyout;
             _styleFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
         }
         catch (Exception error)
@@ -2106,12 +2302,30 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
+    /// <summary>把离线时排队的那一笔补发出去（成功会广播 Changed，面板自己跟着重画）。</summary>
+    private async Task FlushPendingPreferencesAsync()
+    {
+        DanmakuPreferenceHub? hub = _preferences;
+        if (hub is null || _disposed)
+            return;
+        try
+        {
+            await hub.FlushPendingAsync(_cancel).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
+        {
+            _ = error;
+        }
+    }
+
     private void SaveUseAccountFlag(bool enabled, TextBlock statusText)
     {
         _context.Settings.SetFlag(DanmakuActions.UseAccountSettingKey, enabled);
         _context.Settings.Save();
         _actions.OnSettingsChanged();
-        statusText.Text = enabled ? "已切换为账号身份发言" : "已切换为匿名发言";
+        statusText.Text = enabled
+            ? DanmakuLocale.UseAccountOn(_context.Language)
+            : DanmakuLocale.UseAccountOff(_context.Language);
         statusText.Visibility = Visibility.Visible;
     }
 
@@ -2152,16 +2366,25 @@ internal sealed class DanmakuOverlay : IDisposable
     private async Task PopulateSignedInStyleAsync(StackPanel host, TextBlock statusText)
     {
         int loadGen = ++_styleLoadGen;
-        DanmakuPreferencesResult prefs = await _actions.GetPreferencesAsync(_cancel).ConfigureAwait(true);
+        DanmakuPreferenceHub? hub = _preferences;
+        if (hub is null)
+            return;
+
+        // 面板每次打开都强制读一次：启动器「设置 → 账号 → 同步网站弹幕偏好」可能刚改过颜色或标签。
+        DanmakuPreferencesResult prefs = await hub.GetAsync(force: true, _cancel).ConfigureAwait(true);
         if (_disposed || loadGen != _styleLoadGen)
             return;
 
-        host.Children.Clear();
-        if (!prefs.Ok)
+        // 读失败但缓存里还有上一次读到的值：照常画出来，并在最上面说明这是离线快照。
+        bool offline = !prefs.Ok;
+        if (offline && hub.Snapshot is { } cached)
+            prefs = cached;
+        if (offline && !prefs.Ok)
         {
+            host.Children.Clear();
             host.Children.Add(new TextBlock
             {
-                Text = NonEmpty(prefs.Detail, "读取账号样式失败"),
+                Text = NonEmpty(prefs.Detail, DanmakuLocale.PreferenceLoadFailed(_context.Language)),
                 FontSize = 12,
                 Foreground = _theme.MutedBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -2169,24 +2392,42 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
         }
 
-        _preferencesLoaded = true;
-        _selectedColor = prefs.SelectedColor;
-        _selectedRankTags = prefs.SelectedRankTags?.ToList();
-        _hasSponsorTag = prefs.RankTags.Contains("sponsor", StringComparer.Ordinal);
+        ApplyPreferences(prefs, needRepaint: false);
+        // 占位行（"正在读取账号样式…"）在这里连同上一次的内容一起换掉。
+        host.Children.Clear();
 
         IReadOnlyList<string> colors = prefs.Colors.Count > 0
             ? prefs.Colors
             : ["default", "mint", "sky", "rose", "lemon"];
 
+        bool showTagPicker = prefs.RankTags.Count > 0;
+        string noticeText = offline
+            ? DanmakuLocale.PreferenceOfflineUsingLast(_context.Language)
+            : _preferencesQueued
+                ? DanmakuLocale.PreferenceSaveQueued(_context.Language)
+                : string.Empty;
+        var notice = new TextBlock
+        {
+            FontSize = 11.5,
+            Foreground = _theme.MutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = noticeText.Length == 0 ? Visibility.Collapsed : Visibility.Visible,
+            Text = noticeText,
+        };
+        host.Children.Add(notice);
+
         host.Children.Add(new TextBlock
         {
-            Text = Text("pluginsDanmakuColor", "弹幕颜色"),
+            Text = DanmakuLocale.PreferenceColorsHeading(_context.Language),
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = _theme.TextBrush,
         });
 
         var swatchButtons = new List<(string Name, Button Button)>();
+        var tagChecks = new List<(string Key, CheckBox Box)>();
+        bool revertingChecks = false;
+
         void PaintSwatches(string? activeColor)
         {
             foreach (var pair in swatchButtons)
@@ -2198,6 +2439,32 @@ internal sealed class DanmakuOverlay : IDisposable
                     : _theme.LineBrush;
             }
         }
+
+        // 服务器那边（启动器设置页）改了装备标签时，这里跟着勾/取消，玩家不用关掉面板重开。
+        void PaintTags(IReadOnlyList<string>? activeTags)
+        {
+            if (tagChecks.Count == 0)
+                return;
+            var active = new HashSet<string>(activeTags ?? prefs.RankTags, StringComparer.Ordinal);
+            revertingChecks = true;
+            try
+            {
+                foreach (var pair in tagChecks)
+                    pair.Box.IsChecked = active.Contains(pair.Key);
+            }
+            finally
+            {
+                revertingChecks = false;
+            }
+        }
+
+        _paintPreferences = next =>
+        {
+            PaintSwatches(next.SelectedColor);
+            PaintTags(next.SelectedRankTags);
+            if (next.Ok && notice.Visibility == Visibility.Visible && !offline)
+                notice.Visibility = Visibility.Collapsed;
+        };
 
         var swatchRows = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4 };
         const int perRow = 5;
@@ -2245,8 +2512,11 @@ internal sealed class DanmakuOverlay : IDisposable
                     PaintSwatches(_selectedColor);
                     try
                     {
-                        bool ok = await SavePreferencesWithStatusAsync(statusText).ConfigureAwait(true);
-                        if (!ok && !_disposed && string.Equals(_selectedColor, captured, StringComparison.Ordinal))
+                        DanmakuPreferencesSaveResult saved = await SaveSelectionAsync(statusText).ConfigureAwait(true);
+                        // 排队（离线 / 5xx）代表这一笔还会补发，别把玩家刚点的颜色弹回去；
+                        // 只有服务器真的拒绝（400 / 401 / 403）才回滚。
+                        if (!saved.Ok && !saved.Queued && !_disposed &&
+                            string.Equals(_selectedColor, captured, StringComparison.Ordinal))
                         {
                             _selectedColor = prevColor;
                             PaintSwatches(_selectedColor);
@@ -2264,26 +2534,24 @@ internal sealed class DanmakuOverlay : IDisposable
         }
         host.Children.Add(swatchRows);
 
-        if (prefs.RankTags.Count > 0)
+        if (showTagPicker)
         {
             host.Children.Add(new TextBlock
             {
-                Text = Text("pluginsDanmakuBadges", "装备徽章"),
+                Text = DanmakuLocale.PreferenceBadgesHeading(_context.Language),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = _theme.TextBrush,
             });
 
             var activeSet = new HashSet<string>(_selectedRankTags ?? prefs.RankTags, StringComparer.Ordinal);
-            var tagChecks = new List<(string Key, CheckBox Box)>();
             var tagRow = new StackPanel { Orientation = Orientation.Vertical, Spacing = 2 };
-            bool revertingChecks = false;
 
             foreach (string tag in prefs.RankTags)
             {
                 var box = new CheckBox
                 {
-                    Content = RankTagDisplayName(tag),
+                    Content = DanmakuLocale.RankTagName(_context.Language, tag),
                     IsChecked = activeSet.Contains(tag),
                     FontSize = 12,
                     MinHeight = 24,
@@ -2302,8 +2570,8 @@ internal sealed class DanmakuOverlay : IDisposable
                 _selectedRankTags = nextTags;
                 try
                 {
-                    bool ok = await SavePreferencesWithStatusAsync(statusText).ConfigureAwait(true);
-                    if (!ok && !_disposed)
+                    DanmakuPreferencesSaveResult saved = await SaveSelectionAsync(statusText).ConfigureAwait(true);
+                    if (!saved.Ok && !saved.Queued && !_disposed)
                     {
                         _selectedRankTags = prevTags;
                         var rollbackSet = new HashSet<string>(prevTags ?? prefs.RankTags, StringComparer.Ordinal);
@@ -2349,31 +2617,35 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
-    private async Task<bool> SavePreferencesWithStatusAsync(TextBlock statusText)
+    /// <summary>
+    /// 把面板上当前选择提交到账号（写穿：服务器 + 缓存一起换）。
+    /// 成功 / 排队 / 被拒绝三种结果各说一句话，绝不只回一句"失败"。
+    /// </summary>
+    private async Task<DanmakuPreferencesSaveResult> SaveSelectionAsync(TextBlock statusText)
     {
         int saveGen = ++_styleSaveGen;
-        statusText.Text = "正在保存…";
+        statusText.Text = DanmakuLocale.PreferenceSaving(_context.Language);
         statusText.Visibility = Visibility.Visible;
-        DanmakuPreferencesSaveResult saved = await _actions
-            .SavePreferencesAsync(_selectedColor ?? "default", _selectedRankTags, _cancel)
+
+        DanmakuPreferenceHub? hub = _preferences;
+        if (hub is null)
+            return new DanmakuPreferencesSaveResult(false, DanmakuLocale.PreferenceLoadFailed(_context.Language));
+
+        DanmakuPreferencesSaveResult saved = await hub
+            .SaveAsync(_selectedColor ?? "default", _selectedRankTags, _cancel)
             .ConfigureAwait(true);
         if (_disposed || saveGen != _styleSaveGen)
-            return saved.Ok;
-        statusText.Text = saved.Ok ? "已保存到账号" : NonEmpty(saved.Detail, "保存失败");
-        statusText.Visibility = Visibility.Visible;
-        return saved.Ok;
-    }
+            return saved;
 
-    private static string RankTagDisplayName(string key) => key switch
-    {
-        "owner" => "站长",
-        "admin" => "管理",
-        "moderator" => "纪委",
-        "sponsor" => "共创",
-        "star-scout" => "星探",
-        "vice-city" => "罪都",
-        _ => key,
-    };
+        _preferencesQueued = saved.Queued;
+        statusText.Text = saved.Ok
+            ? DanmakuLocale.PreferenceSaved(_context.Language)
+            : saved.Queued
+                ? DanmakuLocale.PreferenceSaveQueued(_context.Language)
+                : NonEmpty(saved.Detail, DanmakuLocale.PreferenceSaveFailed(_context.Language));
+        statusText.Visibility = Visibility.Visible;
+        return saved;
+    }
 
     // —— 发送弹幕 ——
 
@@ -2384,6 +2656,22 @@ internal sealed class DanmakuOverlay : IDisposable
         string text = _inlineSend.Text.Trim();
         if (text.Length == 0)
             return;
+
+        // 发送前先让账号外观保鲜：启动器设置页可能刚换过颜色 / 标签，或上一次保存还排在队列里。
+        // 失败也不挡发送 —— 沿用上一次读到的值，绝不因为读偏好失败就不让玩家说话。
+        if (_preferences is { } preferences && _actions.IsSignedIn)
+        {
+            try
+            {
+                await preferences.RefreshBeforeSendAsync(_cancel).ConfigureAwait(true);
+            }
+            catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
+            {
+                _ = error;
+            }
+            if (_disposed)
+                return;
+        }
 
         _pendingMentions.RemoveAll(m =>
             !text.Contains("@" + m.Nickname, StringComparison.Ordinal) &&
@@ -2937,8 +3225,16 @@ internal sealed class DanmakuOverlay : IDisposable
             _board.BubbleTapped -= OnBubbleTapped;
             _board.QuoteRequested -= OnQuoteRequested;
             _actions.AccountChanged -= OnAccountChanged;
+            if (_preferences is { } preferences)
+                preferences.Changed -= OnPreferencesChanged;
+            _preferences = null;
         }
         catch (Exception error) when (error is InvalidOperationException) { _ = error; }
+
+        _paintPreferences = null;
+        _historyMenuOpen = 0;
+        if (_historyScroll is not null)
+            _historyScroll.IsHitTestVisible = true;
 
         _historyVisuals.Clear();
         _historyRows.Clear();

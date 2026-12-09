@@ -76,6 +76,45 @@ internal static class LauncherAccountClient
 {
     private const string CallbackPath = "/launcher/callback";
     private const int MaxRequestBytes = 8192;
+
+    /// <summary>
+    /// 站点 <c>api/_danmaku-appearance.js</c> 的 <c>accents</c> 表。<c>GET /api/launcher/preferences</c> 只回
+    /// <c>preferences.color</c>（颜色 id），不回 accent / limited，所以这里按同一张表还原一份
+    /// <see cref="LauncherDanmakuStyle"/>：插件里改了弹幕颜色之后，启动器这边的账号色块与账号主题色也能
+    /// 跟着换，而不是等到重新登录。<c>vice-city-pink</c> 用站点值 <c>#F4A1C0</c>（<see cref="LauncherDanmakuStyle.IsValid"/>
+    /// 认的就是它；本地调色板的 <c>#FF5C9D</c> 是"启动器强调色"的取值，两者不能混用）。
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> DanmakuStyleAccents =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["default"] = "#D8D0E7",
+            ["mint"] = "#A9E7C1",
+            ["sky"] = "#A8D5FF",
+            ["rose"] = "#DFB6E4",
+            ["lemon"] = "#D7E69B",
+            ["star-scout"] = "#D65BFF",
+            ["owner-red"] = "#ECA2B2",
+            ["admin-teal"] = "#6F98BD",
+            ["moderator-teal"] = "#A28AB5",
+            ["hatsune-green"] = "#39C5BB",
+            ["gold"] = "#F4CB7D",
+            ["orange"] = "#ED9E65",
+            ["kotori-red"] = "#C83E5B",
+            ["vice-city-pink"] = "#F4A1C0",
+        };
+
+    /// <summary>
+    /// 由一份 <c>GET /api/launcher/preferences</c> 的结果还原账号弹幕样式（颜色 id → accent / limited）。
+    /// 认不出的 id 返回 null：宁可不改样式，也不把一份猜出来的颜色写进账号主题。
+    /// </summary>
+    internal static LauncherDanmakuStyle? StyleFromPreferences(LauncherAccountPreferencesResponse result)
+    {
+        string? id = result.Preferences.Color;
+        if (id is not { Length: > 0 } || !DanmakuStyleAccents.TryGetValue(id, out string? accent))
+            return null;
+        var style = new LauncherDanmakuStyle(id, accent, id == "vice-city-pink");
+        return style.IsValid ? style : null;
+    }
     // 站点 `_launcher-auth.js` 的 LAUNCHER_TOKEN_TTL_MS：令牌 12 小时有效。
     // 响应里的 expiresIn 才是权威值；老部署（只回 profile）连令牌都没有，更不会给这个字段，
     // 那种情况下发的令牌是估算出来的，注释即依据，不再另设开关。

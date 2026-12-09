@@ -1213,7 +1213,12 @@ internal sealed class DanmakuCanvas : IDisposable
     {
         string lang = _context.Language;
         var menu = new MenuFlyout();
-        menu.Opened += (_, _) => _contextMenuOpen = true;
+        menu.Opened += (_, _) =>
+        {
+            _contextMenuOpen = true;
+            // 打开菜单算一次「按下」，与历史面板条目的右键菜单同一套音效语义（各响一次，不叠）。
+            _context.PlaySound("selected");
+        };
         menu.Closed += (_, _) => _contextMenuOpen = false;
 
         var likeItem = new MenuFlyoutItem

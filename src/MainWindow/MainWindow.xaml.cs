@@ -107,6 +107,9 @@ public sealed partial class MainWindow : Window
         Root.PreviewKeyDown += SettingsPane_GlobalPreviewKeyDown;
         Root.PreviewKeyDown += RepositoryPanel_GlobalPreviewKeyDown;
         PreferencesPane.Opened += (_, _) => ApplySettingsRail(reconcileDismissFocus: false);
+        // 每次打开设置面板都重读一份账号弹幕偏好：弹幕插件里的 🎨 面板可能刚改过颜色 / 标签，
+        // 两边改的是同一份数据，这里不能拿上次那份糊弄玩家。
+        PreferencesPane.Opened += (_, _) => RefreshAccountPreferences(force: true);
         PreferencesPane.Dismissed += (_, _) =>
         {
             // 关闭整个设置面板时分类切换回调不会再跑，连接页的延迟探测必须在这里收尾，
@@ -136,6 +139,9 @@ public sealed partial class MainWindow : Window
         {
             UpdateGreeting();
             _ = RefreshGreetingPresenceAsync();
+            // 同一拍顺便把账号弹幕偏好拉齐（默认 ≥120 秒才真发请求，设置页开着时是 10 秒）：
+            // 插件里改了颜色 / 标签，启动器这边的账号色块与昵称徽章不用等到下次登录才跟上。
+            RefreshAccountPreferences(force: false);
         };
         _accountTimer = DispatcherQueue.CreateTimer();
         _accountTimer.Interval = TimeSpan.FromMinutes(5);
