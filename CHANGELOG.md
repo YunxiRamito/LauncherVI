@@ -8,8 +8,19 @@
   - `LauncherVersionContract` 为契约未声明 `<PREFIX>_DATA_DIR` 的端口自动补齐 `<DataDir>\data`（保留 `larp` / `mandy` 原有契约值），防止仅识别 `*_DATA_DIR` 的端口逃逸至 `%LOCALAPPDATA%\<port>\data`；
   - 存档管理页优先展示当前仓库实际生效目录的存档（确保可检测到游戏内新建存档），未手动锁定存档路径时按 `槽位 ID + 标题 + 大小` 去重补充其它目录差异存档并精准标出「当前存档」，同时修复备份按钮未随当前仓库切换目录的问题。
 - 版本：`0.2.2-rc.6`，文件版本：`0.2.2.6`。
+- 修复退出诊断把「Windows 提交内存（RAM + 页面文件）耗尽」误报成 `0xC0000409 安全 Cookie 被改写或快速失败`：
+  - `LauncherLarpLaunch` 新增 `Failure.CommitExhausted`，识别 `os error 1455` / `ERROR_COMMITMENT_LIMIT` / `commit headroom fell below` / `0x800705AA` / 「页面文件太小」，弹窗改为直接说明系统提交内存不足并建议把页面文件调大（四语文案）；
+  - 这类崩溃不再自动用「降低 `--stream-budget`」重启一次：提交内存不会因为显存预算变小而变多，重试只会在两三分钟后再崩一次；
+  - `0xC0000409` 的退出说明补上「`abort()` / `__fastfail`，以及日志里出现页面文件不足时先查提交内存」。
+- 崩溃证据（`crashes.log`、端口日志、转储副本）改按本次进程的启动时间过滤：不再把上一次运行留下的旧崩溃记录安到本次崩溃上（此前的 30 分钟宽窗口会让 `0x80000003` 旧偏移串台）。
+- `crashes.log` 解析改为按每条记录的 `unix time` 头分块，并且只接受本次启动之后的块：最新一条只有「host GPU failure」、没有 `unhandled exception` 时，不再把上一块的 `#0` 偏移当成本次证据。
+- 「内存分配失败」的弹窗文案补上处置顺序：先降纹理质量/分辨率，日志里同时有 `commit headroom / os error 1455` 时则是页面文件不足。
 - 修复 `larp` 游戏内超分与主机档位被启动器锁死：`LauncherLarpLaunch.Prepare` 仅注入 `LARP_DLSS_PATH` / `LARP_FSR_PATH` 让端口自动发现组件，不再强行注入 `LARP_UPSCALER` 或 `--console series-s --stream-budget`，让玩家在游戏内菜单自由切换 DLSS / FSR 与 Series X/S。
 - 新增退出码 `78 (0x4E)` 诊断说明：明确提示显卡硬件不支持 DX12 SM 6.6 的 Mesh Shaders / SV_Barycentrics（如 GTX 10 系、RX 5000 / Vega 与多数核显）。
+- 修复启动前归档预检把「只有主程序、没有任何归档」的游戏目录当成「别的游戏」放行（issue #65 的 `0x80000003 at larp-image-*.dll+0x2237178`）：
+  - 目录里已经有 `game_scarlett_master.exe` 时，一个 `.rpf` 都没有即判定为目录不完整，启动前直接拦下，不再等 larp 在 System Init 阶段绑定失败后弹出「运行时不支持」；
+  - 主程序与 Xbox 本体分成两个包、解到并排文件夹时，预检会指出整套 `.rpf` 在隔壁哪一层，并点名缺的随附标题 DLL（日志里的「0 title, N missing」）——这两样缺任何一样都会让标题在初始化阶段触发断点；
+  - 退出对话框对 `0x80000003` 的说明补上「System Init 立即崩溃先查随附标题 DLL」这一条。
 - 版本：`0.2.2-rc.5`，文件版本：`0.2.2.5`。
 - 预编译容错与诊断增强：
   - 预编译进程非 0 退出时默认记录 `warn` 并继续启动游戏（不拦启动、不误打已预热标记），仅在契约显式声明 `requireBeforeLaunch: true` 时终止启动；新增 `0xC0000135`、`0xC000007B` 与 `no recorded pipeline catalog` 人话日志提示，并将 `DelusionalWizard/DelusionFix` 纳入 larp 家族识别。

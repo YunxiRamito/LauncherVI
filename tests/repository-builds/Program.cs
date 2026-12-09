@@ -1558,8 +1558,9 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 }
 
 // 游戏归档预检：端口只在 game_scarlett_master.exe 旁边找 .rpf，
-// 启动器把同一份清单提前判一遍，并把「整套归档在下一层」这种解压形状说清楚。
-string assetsRoot = Path.Combine(Path.GetTempPath(), "launcher-game-assets-" + Guid.NewGuid().ToString("N"));
+// 启动器把同一份清单提前判一遍，并把「整套归档在下一层 / 隔壁」这种解压形状说清楚。
+string assetsParent = Path.Combine(Path.GetTempPath(), "launcher-game-assets-" + Guid.NewGuid().ToString("N"));
+string assetsRoot = Path.Combine(assetsParent, "game");
 Directory.CreateDirectory(assetsRoot);
 string assetsExe = Path.Combine(assetsRoot, "game_scarlett_master.exe");
 File.WriteAllBytes(assetsExe, [0]);
@@ -1573,11 +1574,31 @@ void MakeArchives(string dir, params string[] names)
 
 try
 {
-    // 一个归档都没有、子目录里也没有：可能压根不是这份游戏的目录，不拦。
-    Check(LauncherGameAssets.Inspect(assetsExe).Ok,
-        "a game folder without any GTA VI archive is not treated as broken");
+    // 只有主程序、归档和随附 DLL 都不在：目录本身就残缺，不能再当「可能是别的游戏」放行。
+    // 放行的后果是 larp 绑定不到标题 DLL（日志「0 title, N missing」），在 System Init
+    // 触发 0x80000003（issue #65 的 +0x2237178），用户只看到「运行时不支持」。
+    var bare = LauncherGameAssets.Inspect(assetsExe);
+    Check(!bare.Ok && bare.Missing.Count == LauncherGameAssets.Archives.Length && bare.ArchiveDir.Length == 0,
+        "a Scarlett executable with no archives at all is flagged as incomplete");
     Check(LauncherGameAssets.Inspect(string.Empty).Ok,
         "an unset game executable never blocks the launch");
+
+    // 别的游戏（文件名不是本作）一个归档都没有时仍然不判断，免得把自定义仓库拦下来。
+    string foreignDir = Path.Combine(assetsParent, "foreign");
+    Directory.CreateDirectory(foreignDir);
+    string foreignExe = Path.Combine(foreignDir, "some_other_game.exe");
+    File.WriteAllBytes(foreignExe, [0]);
+    Check(LauncherGameAssets.Inspect(foreignExe).Ok,
+        "a folder that is not the Scarlett title is still not judged without archives");
+
+    // 主程序与本体分成两个包、解到并排的文件夹：完整的一套在隔壁，要报出那一层。
+    string besideSet = Path.Combine(assetsParent, "GTA6.Xbox.v1.0.2.1");
+    MakeArchives(besideSet, LauncherGameAssets.Archives);
+    var besideCheck = LauncherGameAssets.Inspect(assetsExe);
+    Check(!besideCheck.Ok && besideCheck.ArchiveDir == besideSet
+          && besideCheck.Missing.Count == LauncherGameAssets.Archives.Length,
+        "a complete archive set in a sibling folder is reported as the actual location");
+    Directory.Delete(besideSet, true);
 
     MakeArchives(assetsRoot, LauncherGameAssets.Archives);
     Check(LauncherGameAssets.Inspect(assetsExe).Ok,
@@ -1612,7 +1633,7 @@ finally
 {
     try
     {
-        Directory.Delete(assetsRoot, true);
+        Directory.Delete(assetsParent, true);
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
     {
@@ -1806,6 +1827,30 @@ try
     Check(LauncherLarpLaunch.Classify("E_OUTOFMEMORY (0x8007000E)") == LauncherLarpLaunch.Failure.OutOfMemory,
         "explicit out-of-memory evidence is detected");
 
+    // Windows 提交内存（RAM + 页面文件）耗尽：退出码常是 0xC0000409（abort）或 0xC0000005，
+    // 但根因既不是显存也不是安全 Cookie；识别出来后不能再拿「降低 stream-budget」重试。
+    Check(LauncherLarpLaunch.Classify(
+              "ERROR larp_gpu::pager: streamed memory: the host refused to commit pages of the arena; "
+              + "the hand-out is refused at=0x137c680000 len=0x10000 error=\"页面文件太小，无法完成操作。 (os error 1455)\"")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "a commit-limit failure is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_gpu::pipeline::make: pipelines: Windows commit headroom fell below 4 GiB; "
+              + "pausing drawn-pipeline and quad mask variant retention to avoid OOM used_mib=25562 limit_mib=27668")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "falling commit headroom is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_hle::modules::dstorage: dstorage: request failed: reading the source ... hr=0x800705aa")
+          == LauncherLarpLaunch.Failure.CommitExhausted,
+        "ERROR_NO_SYSTEM_RESOURCES from the port is classified as system memory exhaustion");
+    Check(LauncherLarpLaunch.Classify(
+              "WARN larp_gpu::host: host buffers: no upload buffer error=内存资源不足，无法完成此操作。 (0x8007000E) size=33554432")
+          == LauncherLarpLaunch.Failure.OutOfMemory,
+        "a plain E_OUTOFMEMORY stays an allocation failure, not a commit failure");
+    Check(LauncherLarpLaunch.RecoveryPlan(prepared, recoveryNvidia, unchecked((int)0xC0000409),
+              LauncherLarpLaunch.Failure.CommitExhausted, false) is null,
+        "a system memory exhaustion crash does not restart with a lower stream budget");
+
     // ---- larp 预编译计划、管线索引/产物判据与 drawn-pipelines.txt 非破坏性合并 ----
     Check(LauncherPipelineWarmup.IsLarpRepo("gamingwithhomie/larp")
         && LauncherPipelineWarmup.IsLarpRepo("larpcity/larp")
@@ -1975,6 +2020,28 @@ try
     Check(latestEx == "0x80000003 at larp-image-b99f876b74d4a77f.dll+0x1dac734"
           && latestFrame == "larp-image-b99f876b74d4a77f.dll+0x1dac734",
         "ParseGameCrashEvidence extracts the newest crash block from an appended crashes.log");
+
+    // 最新一条只有「host GPU failure」时，不能把上一次运行的 #0 偏移顶上来；
+    // 只有时间戳晚于本次启动的记录才算本次证据。
+    const string gpuOnlyCrashLog =
+        "unix time 1796797391, process 14012\n" +
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x4da6315\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x4da6315\n" +
+        "unix time 1796798338, process 32760\n" +
+        "larp: host GPU failure: a host command list did not close (0x8007000E)\n";
+    DateTime afterGpuFailure = DateTimeOffset.FromUnixTimeSeconds(1796798338 - 60).LocalDateTime;
+    var (staleEx, staleFrame) = LauncherPortLog.ParseGameCrashEvidence(gpuOnlyCrashLog, afterGpuFailure);
+    Check(staleEx.Length == 0 && staleFrame.Length == 0,
+        "a newest block without an exception does not inherit an older block's frame");
+
+    var (freshEx, freshFrame) = LauncherPortLog.ParseGameCrashEvidence(
+        gpuOnlyCrashLog + "unix time 1796798400, process 999\n" +
+        "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x2222222\n" +
+        "  #0  larp-image-b99f876b74d4a77f.dll+0x2222222\n",
+        afterGpuFailure);
+    Check(freshEx.EndsWith("+0x2222222", StringComparison.Ordinal)
+          && freshFrame.EndsWith("+0x2222222", StringComparison.Ordinal),
+        "the newest block after the run start is reported with its own frame");
 }
 finally
 {
