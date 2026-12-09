@@ -236,21 +236,20 @@ pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -La
 GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.2-alpha.1`。
 ---
 
-## 9. 运行时依赖：能不变就不变（铁律）
+## 9. 运行时依赖：绝不允许更改运行时（铁律）
 
-启动器是**框架依赖**发布的：.NET 与 Windows App Runtime 装在用户机器上，不随包分发。
-所以这两样一旦变动，老用户升级后可能直接起不来，得先去补装运行时。
+自更新 zip **不带运行时**，老用户升级时会拿 `manifest.json` 里的 `runtime` 指纹（`net=...;winui=...;sdk=...`）与本机已装运行时逐字比对。**只要运行时指纹变动（哪怕只是 .NET 8 的小补丁号从 `8.0.31` 漂移到 `8.0.33`），热更新就会被挡下，强迫所有老用户重新下载完整安装包。**
 
-因此：
+因此（铁律）：
 
-- **不要为了尝鲜升级 .NET**：现在是 `net8.0-windows10.0.22621.0`，保持 8。测试工程也不许写 `net9.0`
-  （`Updates/test/UpdateChecks.csproj` 原来写的就是 net9.0，本机 SDK 跑不了，已对齐回 8.0）
+- **禁止更换或升级运行时**：不仅不能升大版本（保持 `net8.0-windows10.0.22621.0`），**连 .NET 8 补丁号也不允许变动**。当前线上基准指纹为：
+  `net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55`（对应 `.NET 8.0.31` / SDK `G:\DeepSeek DSH\.tools\dotnet\sdk\8.0.425`）。
+- **构建/出包必须钉死使用 `G:\DeepSeek DSH\.tools\dotnet`（SDK `8.0.425`）**：禁止顺手切到机器上其他更新的 SDK（如 `G:\PROJ_REPO\toolchain\dotnet\sdk\8.0.427` 会隐式把自包含运行时升成 `8.0.33`，导致 `net=` 指纹变化、老用户无法热更新）。测试工程也不许写 `net9.0`（`Updates/test/UpdateChecks.csproj` 已对齐回 8.0）。
+- **发版前必核 `runtime` 指纹**：跑完 `tools\build-installer.ps1` 后，必须核对输出的 `运行时指纹` 与上一版线上 `manifest.json` 的 `runtime` 完全一致；不一致立刻停发并排查 SDK/包版本，绝不允许带漂移指纹推送到 R2 / GitHub / gtahub。
 - **Windows App SDK 版本按需不动**：`Microsoft.WindowsAppSDK` 现在钉在 `1.8.260710003`，
   它要求的运行库下限是 `8000.921.1539.0` —— 这是官方 `aka.ms/.../latest` 真正能装到的版本。
   往上跳会让「安装器补齐运行时」补不上，出现装完还弹「缺运行时」
-- 真要动，必须先确认：**官方安装包能装到对应版本**、`bootstrap/Prereq` 的下限跟着改、
-  老用户不需要手动装任何东西
-- 只在两种情况下允许动手：安全修复，或者当前运行时确实装不上（后者要把新版本一起验证）
+- 真要动，必须先经用户明确批准，并确认：**官方安装包能装到对应版本**、`bootstrap/Prereq` 的下限跟着改、老用户有明确的升级告知。
 
 同理，`bootstrap/Prereq` 里的运行时下载地址也别随便换：优先直链，
 `aka.ms/.../latest` 只作兜底（它曾经长期指向旧包，装出来的 DDLM 版本不够）。
