@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- 版本：`0.2.2-alpha.8`，文件版本：`0.2.2.8`。
+- 合并 PR #70（`@fhaaaxxx`，`fix/preflight-incomplete-scarlett-folder`）：
+  - 启动前拦截「只有主程序 `game_scarlett_master.exe`、没有任何 `.rpf` 归档」的残缺游戏目录，并新增 `FindArchiveSetBeside` 自动定位并排文件夹里的整套归档与缺失的随附标题 DLL（修复 #65 启动即崩 `0x80000003 at larp-image-*.dll+0x2237178`）。
+  - 崩溃诊断新增 `Failure.CommitExhausted` 识别 Windows 提交内存（RAM + 页面文件）耗尽（`os error 1455` / `ERROR_COMMITMENT_LIMIT` / `commit headroom fell below`），不再误判为 `0xC0000409` 安全 Cookie 破坏或盲目降 `--stream-budget` 重启；`crashes.log`、端口日志与转储副本按本次进程启动时间与记录头分块过滤，避免旧崩溃偏移串台。
+  - 验证：`RepositoryBuildChecks` 281/281 通过、`LauncherVI.csproj` Debug 构建 0 警告 0 错误。
 - 版本：`0.2.2-rc.7`，文件版本：`0.2.2.7`。
 - 修复 `larp` 全系（`larp` / `larp-amd` / `DelusionFix` / `CNF-Larp`）、`ProjectLeonida/mandy`、`ReVIctory`、`foxhound`、`jaxe` 等端口的存档发现、导入导出、备份与启动同步失效问题：
   - `LauncherSaves` 通用支持 `*_DATA_DIR` 直接布局（`<*_DATA_DIR>/<titleId>/saves`）与传统 `*_HOME` 布局（`<*_HOME>/data/<titleId>/saves`），并把 `larp` / `jaxe` / `foxhound` 纳入历史全局目录扫描；
