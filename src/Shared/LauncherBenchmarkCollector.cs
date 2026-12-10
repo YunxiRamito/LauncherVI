@@ -54,7 +54,9 @@ internal static partial class LauncherBenchmarkCollector
         Func<string?> getAccessToken,
         Func<bool> isConsented,
         CancellationToken ct = default,
-        FallbackFpsCollector? fallbackFps = null)
+        FallbackFpsCollector? fallbackFps = null,
+        IReadOnlyDictionary<string, string>? launchEnv = null,
+        GlobalLaunchParams? activeParams = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo))
             return;
@@ -89,9 +91,12 @@ internal static partial class LauncherBenchmarkCollector
             string displayMode = string.Empty;
             long peakWorkingSetBytes = 0;
             long peakVramBytes = 0;
-            bool frameGenDetected = InferFrameGenFromArgs(launchArgs);
-            string rayTracing = InferRayTracing(launchArgs);
-            string upscaler = InferUpscaler(launchArgs);
+            var inferred = InferGraphicsSettings(launchArgs, launchEnv, activeParams);
+            bool frameGenDetected = inferred.FrameGenDetected;
+            string rayTracing = inferred.RayTracing;
+            string upscaler = inferred.Upscaler;
+            string graphicsPreset = inferred.GraphicsPreset;
+            string settingsSource = inferred.SettingsSource;
 
             var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
             using PlayerActivityGate? activityGate = isConsented() ? PlayerActivityGate.Start(pid) : null;
@@ -238,6 +243,17 @@ internal static partial class LauncherBenchmarkCollector
                 ? SanitizeErrorSummary($"Process exited with code 0x{exitCode:X8} ({exitCode})")
                 : string.Empty;
 
+            // 补入端口运行日志里识别到的显示模式 / 超分信息（仅补充当前仍为空/unknown 的字段）
+            if (string.IsNullOrEmpty(displayMode) && !string.IsNullOrEmpty(fpsFallback.DetectedWindowMode))
+                displayMode = fpsFallback.DetectedWindowMode;
+            if (string.Equals(upscaler, "unknown", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(fpsFallback.DetectedUpscaler))
+            {
+                upscaler = fpsFallback.DetectedUpscaler;
+                if (string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase))
+                    settingsSource = "config";
+            }
+
             var payload = new BenchmarkTelemetryPayload
             {
                 MachineHash = hw.MachineHash,
@@ -256,13 +272,17 @@ internal static partial class LauncherBenchmarkCollector
                 OsVersion = hw.OsVersion,
                 Resolution = resolution,
                 DisplayMode = displayMode,
+                WindowMode = displayMode,
                 RayTracing = rayTracing,
                 Upscaler = upscaler,
+                GraphicsPreset = graphicsPreset,
+                SettingsSource = settingsSource,
                 FrameGenDetected = frameGenDetected,
                 AvgFps = frameStats?.AvgFps,
                 Low1Fps = frameStats?.Low1Fps,
                 Low01Fps = frameStats?.Low01Fps,
                 ValidFrames = frameStats?.ValidFrames,
+                PresentFrames = frameStats?.ValidFrames,
                 DurationSec = durationSec,
                 ExitCode = exitCode,
                 ErrorSummary = errorSummary,
@@ -609,6 +629,71 @@ internal static partial class LauncherBenchmarkCollector
         {
             return false;
         }
+    }
+
+    private static (string RayTracing, string Upscaler, string GraphicsPreset, string SettingsSource, bool FrameGenDetected)
+        InferGraphicsSettings(string? launchArgs, IReadOnlyDictionary<string, string>? launchEnv, GlobalLaunchParams? activeParams)
+    {
+        string rt = InferRayTracing(launchArgs);
+        string upscaler = InferUpscaler(launchArgs);
+        string preset = "unknown";
+        string source = "unknown";
+        bool fg = InferFrameGenFromArgs(launchArgs);
+
+        if (activeParams is { OverrideGameSettings: true })
+        {
+            source = "launcher";
+            string rtVal = (activeParams.RayTracing ?? string.Empty).Trim().ToLowerInvariant();
+            if (rtVal is "off" or "0" or "false" or "none")
+                rt = "off";
+            else if (rtVal is "low" or "medium" or "high" or "ultra" or "on" or "1" or "true")
+                rt = "on";
+
+            string dlssVal = (activeParams.Dlss ?? string.Empty).Trim().ToLowerInvariant();
+            if (dlssVal is "off" or "0" or "false" or "none")
+                upscaler = "off";
+            else if (dlssVal.Contains("dlss"))
+                upscaler = "dlss";
+            else if (dlssVal.Contains("fsr"))
+                upscaler = "fsr";
+            else if (dlssVal.Contains("xess"))
+                upscaler = "xess";
+            else if (dlssVal.Length > 0 && dlssVal != "auto")
+                upscaler = "dlss";
+
+            string texVal = (activeParams.TextureQuality ?? string.Empty).Trim().ToLowerInvariant();
+            if (texVal is "low" or "medium" or "high" or "ultra")
+                preset = texVal;
+            else if (rtVal is "low" or "medium" or "high" or "ultra")
+                preset = rtVal;
+
+            if (activeParams.Framegen > 1)
+                fg = true;
+        }
+
+        if (launchEnv is { Count: > 0 })
+        {
+            if (upscaler == "unknown")
+            {
+                if (launchEnv.TryGetValue("LARP_DLSS_PATH", out string? dlssPath) && !string.IsNullOrWhiteSpace(dlssPath))
+                    upscaler = "dlss";
+                else if (launchEnv.TryGetValue("LARP_FSR_PATH", out string? fsrPath) && !string.IsNullOrWhiteSpace(fsrPath))
+                    upscaler = "fsr";
+            }
+            if (rt == "unknown" && launchEnv.TryGetValue("LARP_RAYTRACING", out string? envRt))
+            {
+                string v = envRt.Trim().ToLowerInvariant();
+                if (v is "0" or "off" or "false") rt = "off";
+                else if (v is "1" or "on" or "true" or "low" or "medium" or "high" or "ultra") rt = "on";
+            }
+            if (source == "unknown" && (rt != "unknown" || upscaler != "unknown"))
+                source = "launcher";
+        }
+
+        if (source == "unknown" && (rt != "unknown" || upscaler != "unknown" || fg))
+            source = "launcher";
+
+        return (rt, upscaler, preset, source, fg);
     }
 
     private static string InferRayTracing(string? launchArgs)

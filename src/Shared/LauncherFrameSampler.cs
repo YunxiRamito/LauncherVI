@@ -519,6 +519,11 @@ internal sealed partial class FallbackFpsCollector
     private readonly long _startedTick = Environment.TickCount64;
     private Func<bool>? _isRecordingActive;
     private long _lastRecordedTick;
+    private volatile string _detectedUpscaler = string.Empty;
+    private volatile string _detectedWindowMode = string.Empty;
+
+    internal string DetectedUpscaler => _detectedUpscaler;
+    internal string DetectedWindowMode => _detectedWindowMode;
 
     internal void AttachActivityGate(Func<bool> isRecordingActive) => _isRecordingActive = isRecordingActive;
 
@@ -526,6 +531,8 @@ internal sealed partial class FallbackFpsCollector
     {
         if (string.IsNullOrWhiteSpace(text))
             return;
+
+        ObserveGraphicsHints(text);
 
         if (_isRecordingActive is not null && !_isRecordingActive())
             return;
@@ -588,6 +595,40 @@ internal sealed partial class FallbackFpsCollector
         double low1Fps = Math.Round(lowSum / lowCount, 1);
 
         return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count);
+    }
+
+    private void ObserveGraphicsHints(string text)
+    {
+        if (text.Contains("display mode:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (text.Contains("borderless", StringComparison.OrdinalIgnoreCase))
+                _detectedWindowMode = "borderless";
+            else if (text.Contains("fullscreen", StringComparison.OrdinalIgnoreCase))
+                _detectedWindowMode = "fullscreen";
+            else if (text.Contains("windowed", StringComparison.OrdinalIgnoreCase))
+                _detectedWindowMode = "windowed";
+        }
+
+        if (text.Contains("neither DLSS, FSR nor DittoSR is there", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("falls back to title TAA2", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_detectedUpscaler.Length == 0)
+                _detectedUpscaler = "off";
+        }
+        else if (text.Contains("dlss", StringComparison.OrdinalIgnoreCase)
+            && (text.Contains("enabled", StringComparison.OrdinalIgnoreCase) || text.Contains("active", StringComparison.OrdinalIgnoreCase))
+            && !text.Contains("not there", StringComparison.OrdinalIgnoreCase)
+            && !text.Contains("not available", StringComparison.OrdinalIgnoreCase))
+        {
+            _detectedUpscaler = "dlss";
+        }
+        else if (text.Contains("fsr", StringComparison.OrdinalIgnoreCase)
+            && (text.Contains("enabled", StringComparison.OrdinalIgnoreCase) || text.Contains("active", StringComparison.OrdinalIgnoreCase))
+            && !text.Contains("not there", StringComparison.OrdinalIgnoreCase)
+            && !text.Contains("falls back", StringComparison.OrdinalIgnoreCase))
+        {
+            _detectedUpscaler = "fsr";
+        }
     }
 
     internal static bool TryExtractFps(string text, out double fps)

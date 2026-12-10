@@ -1183,7 +1183,9 @@ public sealed partial class MainWindow
                 () => LauncherAccountClient.CurrentAccessToken,
                 () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
                 _lifetime.Token,
-                benchmarkFpsObserver);
+                benchmarkFpsObserver,
+                plan.Env,
+                settings.EffectiveParamsFor(repo));
         }
         catch (OperationCanceledException)
         {

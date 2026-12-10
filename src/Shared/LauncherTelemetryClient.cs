@@ -48,13 +48,17 @@ internal sealed class BenchmarkTelemetryPayload
     public string OsVersion { get; init; } = string.Empty;
     public string Resolution { get; init; } = string.Empty;
     public string DisplayMode { get; init; } = string.Empty;
+    public string WindowMode { get; init; } = string.Empty;
     public string RayTracing { get; init; } = "unknown";
     public string Upscaler { get; init; } = "unknown";
+    public string GraphicsPreset { get; init; } = "unknown";
+    public string SettingsSource { get; init; } = "unknown";
     public bool FrameGenDetected { get; init; }
     public double? AvgFps { get; init; }
     public double? Low1Fps { get; init; }
     public double? Low01Fps { get; init; }
     public int? ValidFrames { get; init; }
+    public int? PresentFrames { get; init; }
     public int DurationSec { get; init; }
     public int ExitCode { get; init; }
     public string ErrorSummary { get; init; } = string.Empty;
