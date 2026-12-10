@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
@@ -862,15 +861,16 @@ internal sealed class ProcessVramSampler : IDisposable
 /// </summary>
 internal sealed class PlayerActivityGate : IDisposable
 {
-    private const int DefaultRequiredInputs = 3;
+    private const int DefaultRequiredInputs = 6;
     private const int DefaultWindowMs = 5000;
+    private const int WasdHoldMs = 1000;
+    private const int PadStickHoldMs = 1200;
     private const int PollIntervalMs = 100;
     private const int ForegroundPollIntervalMs = 500;
-    private const byte TriggerThreshold = 60;
     private const short StickDeadzone = 16000;
 
-    // 常见游戏键盘按键（WASD/字母、数字、方向键、空格、回车、Esc、Tab、Shift、Ctrl、F1–F12）
-    private static readonly int[] WatchedVirtualKeys = BuildWatchedVirtualKeys();
+    // 键盘只监听 W / A / S / D：5 秒内按下 6 次，或任意 WASD 单次长按 ≥ 1 秒即触发。
+    private static readonly int[] WatchedVirtualKeys = [0x57, 0x41, 0x53, 0x44]; // W, A, S, D
 
     private readonly int _gamePid;
     private readonly int _requiredInputs;
@@ -903,33 +903,12 @@ internal sealed class PlayerActivityGate : IDisposable
     internal static PlayerActivityGate? Start(int gamePid, int requiredInputs = DefaultRequiredInputs, int windowMs = DefaultWindowMs) =>
         gamePid > 0 ? new PlayerActivityGate(gamePid, requiredInputs, windowMs) : null;
 
-    private static int[] BuildWatchedVirtualKeys()
-    {
-        var keys = new List<int>(64)
-        {
-            0x09, // Tab
-            0x0D, // Enter
-            0x10, // Shift
-            0x11, // Ctrl
-            0x1B, // Escape
-            0x20, // Space
-            0x25, 0x26, 0x27, 0x28, // Arrow keys
-        };
-        for (int vk = 0x30; vk <= 0x39; vk++) keys.Add(vk); // 0-9
-        for (int vk = 0x41; vk <= 0x5A; vk++) keys.Add(vk); // A-Z
-        for (int vk = 0x70; vk <= 0x7B; vk++) keys.Add(vk); // F1-F12
-        return [.. keys];
-    }
-
     private void PollLoop()
     {
         bool[] prevKeys = new bool[WatchedVirtualKeys.Length];
-        ushort[] prevPadButtons = new ushort[4];
-        bool[] prevLeftTrigger = new bool[4];
-        bool[] prevRightTrigger = new bool[4];
-        bool[] prevLeftStick = new bool[4];
-        bool[] prevRightStick = new bool[4];
-        var recentInputs = new Queue<long>(8);
+        long[] keyHoldStartTick = new long[WatchedVirtualKeys.Length];
+        long[] padStickHoldStartTick = new long[4];
+        var recentInputs = new Queue<long>(12);
         bool xinput14Available = true;
         bool xinput910Available = true;
 
@@ -942,71 +921,90 @@ internal sealed class PlayerActivityGate : IDisposable
                 if (!fg)
                 {
                     Array.Clear(prevKeys);
-                    Array.Clear(prevPadButtons);
-                    Array.Clear(prevLeftTrigger);
-                    Array.Clear(prevRightTrigger);
-                    Array.Clear(prevLeftStick);
-                    Array.Clear(prevRightStick);
+                    Array.Clear(keyHoldStartTick);
+                    Array.Clear(padStickHoldStartTick);
                     if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
                         break;
                     continue;
                 }
 
+                long now = Environment.TickCount64;
                 int newInputCount = 0;
+                bool wasdHoldTrigger = false;
+                bool padStickTrigger = false;
 
-                // 1. 键盘按键上升沿检测（仅在前台为游戏窗口时计入）
+                // 1. 键盘 WASD：5 秒内按下 6 次，或单次长按 ≥ 1 秒
                 for (int i = 0; i < WatchedVirtualKeys.Length; i++)
                 {
                     bool down = (GetAsyncKeyState(WatchedVirtualKeys[i]) & 0x8000) != 0;
-                    if (down && !prevKeys[i])
-                        newInputCount++;
+                    if (down)
+                    {
+                        if (!prevKeys[i])
+                        {
+                            newInputCount++;
+                            keyHoldStartTick[i] = now;
+                        }
+                        else if (keyHoldStartTick[i] > 0 && now - keyHoldStartTick[i] >= WasdHoldMs)
+                        {
+                            wasdHoldTrigger = true;
+                        }
+                    }
+                    else
+                    {
+                        keyHoldStartTick[i] = 0;
+                    }
                     prevKeys[i] = down;
                 }
 
-                // 2. XInput 手柄按键 / 扳机 / 摇杆上升沿检测
+                // 2. XInput 手柄左右摇杆：长推 ≥ 1.2 秒触发
                 if (xinput14Available || xinput910Available)
                 {
                     for (uint slot = 0; slot < 4; slot++)
                     {
                         if (!TryReadXInput(slot, ref xinput14Available, ref xinput910Available, out XINPUT_STATE state))
                         {
-                            prevPadButtons[slot] = 0;
-                            prevLeftTrigger[slot] = false;
-                            prevRightTrigger[slot] = false;
-                            prevLeftStick[slot] = false;
-                            prevRightStick[slot] = false;
+                            padStickHoldStartTick[slot] = 0;
                             continue;
                         }
 
-                        ushort buttons = state.Gamepad.wButtons;
-                        ushort rising = (ushort)(buttons & ~prevPadButtons[slot]);
-                        if (rising != 0)
-                            newInputCount += BitOperations.PopCount(rising);
-                        prevPadButtons[slot] = buttons;
-
-                        bool lt = state.Gamepad.bLeftTrigger > TriggerThreshold;
-                        if (lt && !prevLeftTrigger[slot]) newInputCount++;
-                        prevLeftTrigger[slot] = lt;
-
-                        bool rt = state.Gamepad.bRightTrigger > TriggerThreshold;
-                        if (rt && !prevRightTrigger[slot]) newInputCount++;
-                        prevRightTrigger[slot] = rt;
-
-                        bool ls = Math.Abs((int)state.Gamepad.sThumbLX) > StickDeadzone
-                                  || Math.Abs((int)state.Gamepad.sThumbLY) > StickDeadzone;
-                        if (ls && !prevLeftStick[slot]) newInputCount++;
-                        prevLeftStick[slot] = ls;
-
-                        bool rs = Math.Abs((int)state.Gamepad.sThumbRX) > StickDeadzone
-                                  || Math.Abs((int)state.Gamepad.sThumbRY) > StickDeadzone;
-                        if (rs && !prevRightStick[slot]) newInputCount++;
-                        prevRightStick[slot] = rs;
+                        bool stickActive = Math.Abs((int)state.Gamepad.sThumbLX) > StickDeadzone
+                                           || Math.Abs((int)state.Gamepad.sThumbLY) > StickDeadzone
+                                           || Math.Abs((int)state.Gamepad.sThumbRX) > StickDeadzone
+                                           || Math.Abs((int)state.Gamepad.sThumbRY) > StickDeadzone;
+                        if (stickActive)
+                        {
+                            if (padStickHoldStartTick[slot] == 0)
+                                padStickHoldStartTick[slot] = now;
+                            else if (now - padStickHoldStartTick[slot] >= PadStickHoldMs)
+                                padStickTrigger = true;
+                        }
+                        else
+                        {
+                            padStickHoldStartTick[slot] = 0;
+                        }
                     }
+                }
+
+                if (wasdHoldTrigger)
+                {
+                    _armed = true;
+                    _gameForeground = true;
+                    LauncherLog.Write("telemetry",
+                        $"检测到玩家操作（WASD 单次长按 ≥ {WasdHoldMs / 1000.0:0.0} 秒），正式开始帧率性能采样");
+                    break;
+                }
+
+                if (padStickTrigger)
+                {
+                    _armed = true;
+                    _gameForeground = true;
+                    LauncherLog.Write("telemetry",
+                        $"检测到玩家操作（手柄左右摇杆长推 ≥ {PadStickHoldMs / 1000.0:0.0} 秒），正式开始帧率性能采样");
+                    break;
                 }
 
                 if (newInputCount > 0)
                 {
-                    long now = Environment.TickCount64;
                     for (int n = 0; n < newInputCount; n++)
                         recentInputs.Enqueue(now);
 
@@ -1018,7 +1016,7 @@ internal sealed class PlayerActivityGate : IDisposable
                         _armed = true;
                         _gameForeground = true;
                         LauncherLog.Write("telemetry",
-                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键盘/手柄输入），正式开始帧率性能采样");
+                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次 WASD 按键），正式开始帧率性能采样");
                         break;
                     }
                 }
