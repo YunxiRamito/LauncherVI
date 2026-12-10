@@ -1,5 +1,14 @@
 # 变更记录
 
+## 0.2.5 · 2026-12-10
+
+- 版本：`0.2.5`，文件版本：`0.2.5.0`。
+- **匿名设备安装统计与仓库部署排名上报**（新增 `LauncherTelemetryClient`）：读取本机 `MachineGuid` 加盐计算 64 位 SHA-256 哈希（不上传原始机器码，同设备重复打开自动去重），启动时静默上报安装计数至官网 `/api/launcher/telemetry/install`，仓库部署完成后上报至 `/api/launcher/telemetry/repo-deploy`，驱动官网首页实时滚动安装计数器与社区仓库部署人数排名。
+- **`ramirinkovi://` 深度协议扩展与创意工坊安全确认导入**（扩展 `LauncherProtocol`、`LauncherSingleInstance`、`MainWindow.Protocol`，新增 `LauncherWorkshopImport`）：
+  - 支持从新版官网与创意工坊一键唤起 `ramirinkovi://repo/<owner>/<name>`、`ramirinkovi://theme/<id>`、`ramirinkovi://plugin/<id>` 与 `ramirinkovi://mod/<id>`；
+  - 已运行实例通过单实例命名管道无缝接管并前置窗口，弹出原生 WinUI 3 `ContentDialog` 展示来源、作者、权限/适配仓库与 SHA-256 摘要，经用户确认后仅从白名单官方域下载、校验 SHA-256 与防路径穿越解压导入。
+- 补齐 `tests/version-display/Checks.cs.in` 深度协议正反例与路径穿越拦截校验。
+
 ## 0.2.4 · 2026-12-10
 
 - 版本：`0.2.4`，文件版本：`0.2.4.0`。

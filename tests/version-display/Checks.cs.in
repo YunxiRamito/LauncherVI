@@ -33,6 +33,11 @@ CheckActivation("ramirinkovi://", LauncherProtocolActivation.Open);
 CheckActivation("ramirinkovi://open", LauncherProtocolActivation.Open);
 CheckActivation("ramirinkovi://launcher", LauncherProtocolActivation.Open);
 CheckActivation("ramirinkovi://account", LauncherProtocolActivation.Account);
+CheckActivation("ramirinkovi://repo/gamingwithhomie/larp", LauncherProtocolActivation.Repo);
+CheckActivation("ramirinkovi://repo/gamingwithhomie/larp?version=v1&build=nv", LauncherProtocolActivation.Repo);
+CheckActivation("ramirinkovi://theme/vice-city", LauncherProtocolActivation.Theme);
+CheckActivation("ramirinkovi://plugin/com.launcher.danmaku", LauncherProtocolActivation.Plugin);
+CheckActivation("ramirinkovi://mod/community.worldsmith?repo=gamingwithhomie/larp", LauncherProtocolActivation.Mod);
 foreach (string invalid in new[]
 {
     "https://vi.ramirinko.top/launcher/",
@@ -40,7 +45,10 @@ foreach (string invalid in new[]
     "ramirinkovi://open/extra",
     "ramirinkovi://account?code=secret",
     "ramirinkovi://open#fragment",
-    "ramirinkovi://open@attacker"
+    "ramirinkovi://open@attacker",
+    "ramirinkovi://repo/../etc",
+    "ramirinkovi://plugin/a/b",
+    "ramirinkovi://mod/ok?repo=../bad"
 })
     CheckActivation(invalid, null);
 

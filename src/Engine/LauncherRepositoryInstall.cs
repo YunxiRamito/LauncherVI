@@ -115,6 +115,7 @@ internal static class LauncherRepositoryInstall
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             });
+            _ = LauncherTelemetryClient.ReportRepoDeployAsync(repository.Repo, CancellationToken.None);
             return new RepositoryInstallResult(RepositoryInstallFailure.None, reason, record);
         }
         catch (RepositoryQuotaException error)

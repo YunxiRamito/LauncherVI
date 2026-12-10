@@ -24,7 +24,7 @@ namespace LauncherVI;
 internal static class LauncherSingleInstance
 {
     private const string PayloadPrefix = "activate ";
-    private const int MaxPayloadBytes = 64;
+    private const int MaxPayloadBytes = 2048;
     private const int ConnectTimeoutMilliseconds = 500;
     private const int DefaultDeliveryBudgetMilliseconds = 6000;
     private const int RetryIntervalMilliseconds = 80;
@@ -89,9 +89,15 @@ internal static class LauncherSingleInstance
     /// 调用方应记日志并退出，而不是再开一个窗口。
     /// </summary>
     internal static bool TrySendActivation(LauncherProtocolActivation activation,
+        int budgetMilliseconds = DefaultDeliveryBudgetMilliseconds) =>
+        TrySendRequest(new LauncherProtocolRequest(activation), budgetMilliseconds);
+
+    internal static bool TrySendRequest(LauncherProtocolRequest request,
         int budgetMilliseconds = DefaultDeliveryBudgetMilliseconds)
     {
-        byte[] payload = Encoding.ASCII.GetBytes(PayloadPrefix + WireName(activation) + "\n");
+        byte[] payload = Encoding.ASCII.GetBytes(PayloadPrefix + SerializeRequest(request) + "\n");
+        if (payload.Length >= MaxPayloadBytes)
+            return false;
         long deadline = Environment.TickCount64 + Math.Max(RetryIntervalMilliseconds, budgetMilliseconds);
         while (true)
         {
@@ -137,7 +143,11 @@ internal static class LauncherSingleInstance
     /// 在拥有主窗口的进程里跑管道服务端。<paramref name="handler"/> 负责把激活投递到
     /// UI 线程，返回是否接受；只有接受时才向客户端回 OK。
     /// </summary>
-    internal static async Task RunServerAsync(Func<LauncherProtocolActivation, bool> handler,
+    internal static Task RunServerAsync(Func<LauncherProtocolActivation, bool> handler,
+        CancellationToken cancellation) =>
+        RunServerAsync(req => handler(req.Activation), cancellation);
+
+    internal static async Task RunServerAsync(Func<LauncherProtocolRequest, bool> handler,
         CancellationToken cancellation)
     {
         while (!cancellation.IsCancellationRequested)
@@ -149,7 +159,7 @@ internal static class LauncherSingleInstance
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
                 await pipe.WaitForConnectionAsync(cancellation).ConfigureAwait(false);
                 string? payload = await ReadPayloadAsync(pipe, cancellation).ConfigureAwait(false);
-                bool accepted = TryParsePayload(payload, out var activation) && handler(activation);
+                bool accepted = TryParsePayload(payload, out var request) && handler(request);
                 byte[] reply = accepted ? "OK\n"u8.ToArray() : "NO\n"u8.ToArray();
                 await pipe.WriteAsync(reply, cancellation).ConfigureAwait(false);
                 await pipe.FlushAsync(cancellation).ConfigureAwait(false);
@@ -185,24 +195,45 @@ internal static class LauncherSingleInstance
         return null;
     }
 
-    private static bool TryParsePayload(string? payload, out LauncherProtocolActivation activation)
+    private static bool TryParsePayload(string? payload, out LauncherProtocolRequest request)
     {
-        activation = default;
+        request = LauncherProtocolRequest.Open;
         if (payload is null || !payload.StartsWith(PayloadPrefix, StringComparison.Ordinal))
             return false;
-        switch (payload[PayloadPrefix.Length..])
+        string body = payload[PayloadPrefix.Length..];
+        if (body == "open")
         {
-            case "open":
-                activation = LauncherProtocolActivation.Open;
-                return true;
-            case "account":
-                activation = LauncherProtocolActivation.Account;
-                return true;
-            default:
-                return false;
+            request = LauncherProtocolRequest.Open;
+            return true;
         }
+        if (body == "account")
+        {
+            request = new LauncherProtocolRequest(LauncherProtocolActivation.Account);
+            return true;
+        }
+        if (body.StartsWith("uri ", StringComparison.Ordinal))
+            return LauncherProtocol.TryParseRequest(body[4..], out request);
+        return false;
     }
 
-    private static string WireName(LauncherProtocolActivation activation) =>
-        activation == LauncherProtocolActivation.Account ? "account" : "open";
+    private static string SerializeRequest(LauncherProtocolRequest request)
+    {
+        if (request.Activation == LauncherProtocolActivation.Open)
+            return "open";
+        if (request.Activation == LauncherProtocolActivation.Account)
+            return "account";
+        string kind = request.Activation.ToString().ToLowerInvariant();
+        string target = request.Target ?? string.Empty;
+        var sb = new StringBuilder("uri ramirinkovi://").Append(kind).Append('/').Append(target);
+        var query = new List<string>(3);
+        if (!string.IsNullOrEmpty(request.Version))
+            query.Add("version=" + Uri.EscapeDataString(request.Version));
+        if (!string.IsNullOrEmpty(request.Build))
+            query.Add("build=" + Uri.EscapeDataString(request.Build));
+        if (!string.IsNullOrEmpty(request.Repo))
+            query.Add("repo=" + Uri.EscapeDataString(request.Repo));
+        if (query.Count > 0)
+            sb.Append('?').Append(string.Join('&', query));
+        return sb.ToString();
+    }
 }

@@ -392,6 +392,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("account-session", RestoreAccountAsync());
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("health", ReportUpdateHealthIfRequestedAsync());
+            _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
             _ = StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
             RunUiProbe();
