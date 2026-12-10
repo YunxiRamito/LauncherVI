@@ -265,6 +265,14 @@ public sealed partial class MainWindow
     {
         if (PreferencesPane.IsOpen || _launchLoadingScreenOpen)
             return;
+
+        // 跳到「首页 → 仓库目录 → 具体仓库 → 新版本」，焦点直接落在要更新的那一行。
+        if (LauncherRuntime.Settings.Updates.LastResult?.Updates.FirstOrDefault() is { } update)
+        {
+            RepositoryPickerPanel.ShowVersion(update.Repo, update.LatestVersion);
+            return;
+        }
+
         SetMainInteractive(false);
         try
         {

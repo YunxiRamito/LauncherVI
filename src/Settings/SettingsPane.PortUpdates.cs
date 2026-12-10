@@ -126,9 +126,11 @@ public sealed partial class SettingsPane
             Foreground = RowBrush(_portRowText, "TextBrush", Windows.UI.Color.FromArgb(255, 0x30, 0x21, 0x2D)),
             TextWrapping = TextWrapping.Wrap,
         });
-        string versions = update.LatestVersion.Length > 0
-            ? string.Format(_text("portUpdateVersionFormat"), update.CurrentVersion, update.LatestVersion)
-            : update.CurrentVersion;
+        string currentText = update.CurrentLabel.Length > 0 ? update.CurrentLabel : update.CurrentVersion;
+        string latestText = update.LatestLabel.Length > 0 ? update.LatestLabel : update.LatestVersion;
+        string versions = latestText.Length > 0
+            ? string.Format(_text("portUpdateVersionFormat"), currentText, latestText)
+            : currentText;
         if (update.AssetSize > 0)
             versions += " · " + LauncherPaths.FormatBytes(update.AssetSize);
         text.Children.Add(new TextBlock

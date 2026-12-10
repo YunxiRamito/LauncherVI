@@ -337,6 +337,51 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Dismiss();
     }
 
+    /// <summary>
+    /// 从顶栏「N 个仓库可更新」直达：打开面板，进入这个仓库的版本页，并把选中项和焦点落在新版本上。
+    /// 目录还没加载完时把目标记下，等目录拉回来再落定。
+    /// </summary>
+    internal void ShowVersion(string repo, string version)
+    {
+        _pendingFocus = (repo, version);
+        Show(repo);
+        ApplyPendingFocus();
+    }
+
+    private (string Repo, string Version)? _pendingFocus;
+
+    private void ApplyPendingFocus()
+    {
+        if (_pendingFocus is not { } pending)
+            return;
+        if (Visibility != Visibility.Visible || _closing)
+        {
+            _pendingFocus = null;
+            return;
+        }
+        var target = _repositories.FirstOrDefault(item => Same(item.Repo, pending.Repo));
+        if (target is null)
+            return;
+
+        _pendingFocus = null;
+        if (_level != Level.Versions || !Same(_versionRepo, target.Repo))
+        {
+            _level = Level.Repositories;
+            EnterVersions(target.Repo);
+        }
+
+        int index = _items.FindIndex(item => Same(item.Version, pending.Version));
+        if (index < 0)
+            return;
+        List.SelectedIndex = index;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (index < _items.Count)
+                List.ScrollIntoView(_items[index], ScrollIntoViewAlignment.Leading);
+        });
+        FocusList();
+    }
+
     internal void Dismiss()
     {
         if (Visibility != Visibility.Visible || _closing)
@@ -447,6 +492,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         Rebuild();
         RestoreSelection(previous);
+        ApplyPendingFocus();
         return null;
     }
 

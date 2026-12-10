@@ -254,6 +254,12 @@ internal sealed class UpdateCandidate
     public string Title { get; set; } = string.Empty;
     public string CurrentVersion { get; set; } = string.Empty;
     public string LatestVersion { get; set; } = string.Empty;
+
+    /// <summary>给人看的版本标签（目录里的自定义版本号）；空串时界面退回 <see cref="CurrentVersion"/>。</summary>
+    public string CurrentLabel { get; set; } = string.Empty;
+
+    /// <summary>给人看的版本标签（目录里的自定义版本号）；空串时界面退回 <see cref="LatestVersion"/>。</summary>
+    public string LatestLabel { get; set; } = string.Empty;
     public string PublishedAt { get; set; } = string.Empty;
     public string AssetName { get; set; } = string.Empty;
     public string AssetUrl { get; set; } = string.Empty;
