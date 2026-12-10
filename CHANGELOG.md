@@ -1,5 +1,14 @@
 # 变更记录
 
+## 0.2.6.2 · 2026-12-11
+
+- 版本：`0.2.6.2`，文件版本：`0.2.6.2`（正式 Release）。
+- **星探众测真实帧率、1% Low 与峰值显存采集**（新增 `LauncherFrameSampler.cs`，更新 `LauncherBenchmarkCollector.cs`、`MainWindow.Launch.cs`）：
+  - **零注入高精度 ETW 帧率采样**：使用纯 Win32 原生 ETW 实时订阅 `Microsoft-Windows-DXGI` Present 事件（跳过前 15 秒预热期），零 DLL 注入、零第三方依赖，精准计算 `AvgFps`、`1% Low` 与 `0.1% Low`；
+  - **零权限兜底 FPS 采样**：无 ETW 权限时自动从游戏窗口标题栏与端口 stdout 日志提取实时 FPS / 帧时间计算平均帧率与 1% Low；
+  - **零权限进程峰值显存采样**：通过 Windows 原生 PDH `GPU Process Memory → Dedicated Usage` 每 5 秒采样游戏进程专用显存峰值并上报至官网 `/stats/` 大盘。
+- **在线心跳附带启动器版本**（`MainWindow.GreetingProfile.cs`）：心跳请求头附带 `X-Launcher-Version`，驱动官网 `/stats/` 实时在线来源与启动器版本分布饼状图。
+
 ## 0.2.6.1 · 2026-12-11
 
 - 版本：`0.2.6.1`，文件版本：`0.2.6.1`（正式 Release 热修复）。

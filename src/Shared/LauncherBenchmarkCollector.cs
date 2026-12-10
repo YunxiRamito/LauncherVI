@@ -32,15 +32,15 @@ internal static partial class LauncherBenchmarkCollector
 {
     private const int PollIntervalMs = 5000;
     private const int MaxErrorSummaryLength = 400;
-    private const double WarmupSkipSeconds = 30.0;
+    private const double WarmupSkipSeconds = 15.0;
 
     private static readonly Lazy<HardwareTelemetryPayload> s_hardwareSpec = new(CollectHardwareSpec);
 
     /// <summary>
-    /// Optional factory for an elevated ETW Present sampler. When null or unavailable,
-    /// collection gracefully degrades to <c>telemetryMode = "basic"</c>.
+    /// Factory for an elevated ETW DXGI Present sampler. Defaults to <see cref="EtwDxgiFrameSampler.TryStart"/>;
+    /// when unavailable (e.g. non-elevated), collection gracefully falls back to stdout/window-title FPS sampling.
     /// </summary>
-    internal static Func<int, double, IBenchmarkFrameSampler?>? FrameSamplerFactory { get; set; }
+    internal static Func<int, double, IBenchmarkFrameSampler?>? FrameSamplerFactory { get; set; } = EtwDxgiFrameSampler.TryStart;
 
     internal static HardwareTelemetryPayload GetHardwareSpec() => s_hardwareSpec.Value;
 
@@ -51,7 +51,8 @@ internal static partial class LauncherBenchmarkCollector
         string launchArgs,
         Func<string?> getAccessToken,
         Func<bool> isConsented,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        FallbackFpsCollector? fallbackFps = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo))
             return;
@@ -85,11 +86,14 @@ internal static partial class LauncherBenchmarkCollector
             string resolution = string.Empty;
             string displayMode = string.Empty;
             long peakWorkingSetBytes = 0;
+            long peakVramBytes = 0;
             bool frameGenDetected = InferFrameGenFromArgs(launchArgs);
             string rayTracing = InferRayTracing(launchArgs);
             string upscaler = InferUpscaler(launchArgs);
 
-            using IBenchmarkFrameSampler? frameSampler = TryStartFrameSampler(pid);
+            var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
+            using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid) : null;
+            using ProcessVramSampler? vramSampler = isConsented() ? ProcessVramSampler.TryCreate(pid) : null;
 
             // Low-frequency poll while game is running: zero network/disk I/O.
             while (!ct.IsCancellationRequested)
@@ -114,11 +118,24 @@ internal static partial class LauncherBenchmarkCollector
                     if (ws > peakWorkingSetBytes)
                         peakWorkingSetBytes = ws;
 
-                    IntPtr hwnd = tracked.MainWindowHandle;
-                    if (hwnd != IntPtr.Zero && TryReadWindowMetrics(hwnd, out string res, out string mode))
+                    if (vramSampler is not null)
                     {
-                        resolution = res;
-                        displayMode = mode;
+                        long vram = vramSampler.SampleDedicatedBytes();
+                        if (vram > peakVramBytes)
+                            peakVramBytes = vram;
+                    }
+
+                    IntPtr hwnd = tracked.MainWindowHandle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        if (TryReadWindowMetrics(hwnd, out string res, out string mode))
+                        {
+                            resolution = res;
+                            displayMode = mode;
+                        }
+                        string winTitle = ReadWindowTitle(hwnd);
+                        if (winTitle.Length > 0)
+                            fpsFallback.ObserveText(winTitle);
                     }
                 }
                 catch
@@ -189,10 +206,24 @@ internal static partial class LauncherBenchmarkCollector
                     frameStats = null;
                 }
             }
+            if (!frameStats.HasValue)
+            {
+                try
+                {
+                    frameStats = fpsFallback.TryFinalize();
+                }
+                catch
+                {
+                    frameStats = null;
+                }
+            }
 
             HardwareTelemetryPayload hw = GetHardwareSpec();
             double? peakRamGb = peakWorkingSetBytes > 0
                 ? Math.Round(peakWorkingSetBytes / (1024d * 1024d * 1024d), 2)
+                : null;
+            double? peakVramGb = peakVramBytes > 0
+                ? Math.Round(peakVramBytes / (1024d * 1024d * 1024d), 2)
                 : null;
             scoutToast?.SendProgress(40, "收集零碎的帧数碎片...");
 
@@ -215,6 +246,7 @@ internal static partial class LauncherBenchmarkCollector
                 RamType = hw.RamType,
                 RamSpeedMhz = hw.RamSpeedMhz,
                 RamChannels = hw.RamChannels,
+                PeakVramGb = peakVramGb,
                 PeakRamGb = peakRamGb,
                 OsVersion = hw.OsVersion,
                 Resolution = resolution,
@@ -671,6 +703,23 @@ internal static partial class LauncherBenchmarkCollector
         public RECT rcWork;
         public uint dwFlags;
     }
+
+    private static string ReadWindowTitle(IntPtr hwnd)
+    {
+        try
+        {
+            char[] buffer = new char[256];
+            int len = GetWindowTextW(hwnd, buffer, buffer.Length);
+            return len > 0 ? new string(buffer, 0, len) : string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, [Out] char[] lpString, int nMaxCount);
 
     [DllImport("user32.dll")]
     private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);

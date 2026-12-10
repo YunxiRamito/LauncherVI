@@ -1143,10 +1143,12 @@ public sealed partial class MainWindow
             bool showConsole = settings.Ui.LogMode;
             if (showConsole)
                 job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
+            var benchmarkFpsObserver = new FallbackFpsCollector();
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
                 {
                     larpOutput?.Observe(line);
+                    benchmarkFpsObserver.ObserveText(line);
                     gameJob.Log(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
@@ -1180,7 +1182,8 @@ public sealed partial class MainWindow
                 LauncherLaunch.DescribeArgv(plan.Args),
                 () => LauncherAccountClient.CurrentAccessToken,
                 () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
-                _lifetime.Token);
+                _lifetime.Token,
+                benchmarkFpsObserver);
         }
         catch (OperationCanceledException)
         {

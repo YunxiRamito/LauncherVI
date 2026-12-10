@@ -43,6 +43,7 @@ internal sealed class BenchmarkTelemetryPayload
     public int? RamSpeedMhz { get; init; }
     [JsonPropertyName("ramChannels")]
     public int? RamChannels { get; init; }
+    public double? PeakVramGb { get; init; }
     public double? PeakRamGb { get; init; }
     public string OsVersion { get; init; } = string.Empty;
     public string Resolution { get; init; } = string.Empty;

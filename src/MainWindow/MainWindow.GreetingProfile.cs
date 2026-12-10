@@ -83,6 +83,7 @@ public sealed partial class MainWindow
                 Content = JsonContent.Create(new { pageId = _greetingTrafficPageId, visit = false }, options: LauncherData.Json),
             };
             heartbeat.Headers.Add("Origin", origin.GetLeftPart(UriPartial.Authority));
+            heartbeat.Headers.TryAddWithoutValidation("X-Launcher-Version", LauncherBuildInfo.DisplayVersion);
             byte[] payload;
             try
             {
