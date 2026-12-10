@@ -1078,7 +1078,8 @@ internal sealed class RepositoryDownloader
     /// verified copy is reused; an interrupted transfer resumes from its <c>.part</c>.
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
-        string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation)
+        string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
+        string? deployRoot = null)
     {
         if (!asset.IsUsable)
             throw new InvalidDataException("构建缺少可下载资产");
@@ -1089,8 +1090,7 @@ internal sealed class RepositoryDownloader
             throw new InvalidDataException("仓库位置还没定：请先在设置里选择游戏目录");
         // 目录名里的版本号与构建号来自远端目录响应，拼过一层之后再做一次落地校验，
         // 免得未来新增调用方又把未清洗的字段拼进来。
-        string deployRoot = LauncherSettingsStore.Current.EffectivePortsDir;
-        if (deployRoot.Length > 0 && !LauncherPaths.TryResolveInside(deployRoot, directory, out _))
+        if (!string.IsNullOrWhiteSpace(deployRoot) && !LauncherPaths.TryResolveInside(deployRoot, directory, out _))
             throw new InvalidDataException("仓库目录越界：构建的版本或构建号不合法");
         Directory.CreateDirectory(directory);
         string destination = Path.Combine(directory, asset.FileName);

@@ -101,7 +101,8 @@ internal static class LauncherRepositoryInstall
         string directory = settings.RepoDirFor(repository.Repo, version.Name, build.Id);
         try
         {
-            var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation)
+            var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
+                    deployRoot: settings.EffectivePortsDir)
                 .ConfigureAwait(false);
             var record = LauncherInstalledBuilds.Record(new InstalledBuild
             {

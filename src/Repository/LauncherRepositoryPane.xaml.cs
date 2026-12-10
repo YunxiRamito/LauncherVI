@@ -634,7 +634,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         try
         {
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), progress,
-                _cancellation.Token).ConfigureAwait(true);
+                _cancellation.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
             LauncherInstalledBuilds.Record(new InstalledBuild
