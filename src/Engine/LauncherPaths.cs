@@ -346,8 +346,12 @@ internal static class LauncherPaths
             sources = [];
         }
 
+        string installDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
         foreach (string entry in sources)
         {
+            // 若默认数据目录是安装目录（app\）的父目录，迁移数据时绝不能把程序本体也复制过去。
+            if (IsInside(installDir, entry))
+                continue;
             string target = Path.Combine(destination, Path.GetRelativePath(source, entry));
             try
             {
@@ -381,12 +385,12 @@ internal static class LauncherPaths
         string installation = ResolveDirectory(new DirectoryInfo(AppContext.BaseDirectory));
         string target = ResolveDirectory(new DirectoryInfo(dataDirectory));
 
-        // Debug builds are launched from a nested bin folder. Treat both that
-        // folder and its containing project/install directory as installation
-        // space, so selecting the launcher folder itself cannot become the data
-        // root and later be replaced by an update.
-        if (IsInside(target, installation) || IsInside(installation, target))
-            throw new InvalidOperationException("数据目录不能位于启动器安装目录内或包含安装目录，请选择独立文件夹。\n"
+        // 更新助手（UpdateHelper）只会整体替换 installation（默认 %LOCALAPPDATA%\LauncherVI\app），
+        // 不会触碰其父目录 %LOCALAPPDATA%\LauncherVI 下的同级数据目录（ports/cache/settings.json 等）。
+        // 因此只要数据目录不是安装目录本身、也不位于安装目录内部（IsInside(installation, target)），
+        // 就可以安全更新；避免把 Inno Setup 默认安装布局误判为自锁。
+        if (IsInside(installation, target))
+            throw new InvalidOperationException("数据目录不能位于启动器安装目录内，请选择独立文件夹。\n"
                 + $"当前安装目录：{installation}");
 
         string relative = Path.GetRelativePath(installation, target);

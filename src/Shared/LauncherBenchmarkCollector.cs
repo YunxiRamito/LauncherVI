@@ -36,11 +36,13 @@ internal static partial class LauncherBenchmarkCollector
 
     private static readonly Lazy<HardwareTelemetryPayload> s_hardwareSpec = new(CollectHardwareSpec);
 
+    private static readonly Func<int, double, IBenchmarkFrameSampler?> DefaultFrameSamplerFactory = EtwDxgiFrameSampler.TryStart;
+
     /// <summary>
-    /// Factory for an elevated ETW DXGI Present sampler. Defaults to <see cref="EtwDxgiFrameSampler.TryStart"/>;
+    /// Factory for an elevated ETW DXGI Present sampler. Defaults to <see cref="EtwDxgiFrameSampler.TryStart(int, double)"/>;
     /// when unavailable (e.g. non-elevated), collection gracefully falls back to stdout/window-title FPS sampling.
     /// </summary>
-    internal static Func<int, double, IBenchmarkFrameSampler?>? FrameSamplerFactory { get; set; } = EtwDxgiFrameSampler.TryStart;
+    internal static Func<int, double, IBenchmarkFrameSampler?>? FrameSamplerFactory { get; set; } = DefaultFrameSamplerFactory;
 
     internal static HardwareTelemetryPayload GetHardwareSpec() => s_hardwareSpec.Value;
 
@@ -92,7 +94,10 @@ internal static partial class LauncherBenchmarkCollector
             string upscaler = InferUpscaler(launchArgs);
 
             var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
-            using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid) : null;
+            using PlayerActivityGate? activityGate = isConsented() ? PlayerActivityGate.Start(pid) : null;
+            if (activityGate is not null)
+                fpsFallback.AttachActivityGate(() => activityGate.IsActive);
+            using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate) : null;
             using ProcessVramSampler? vramSampler = isConsented() ? ProcessVramSampler.TryCreate(pid) : null;
 
             // Low-frequency poll while game is running: zero network/disk I/O.
@@ -301,13 +306,15 @@ internal static partial class LauncherBenchmarkCollector
         return sanitized;
     }
 
-    private static IBenchmarkFrameSampler? TryStartFrameSampler(int pid)
+    private static IBenchmarkFrameSampler? TryStartFrameSampler(int pid, PlayerActivityGate? activityGate)
     {
         var factory = FrameSamplerFactory;
         if (factory is null)
             return null;
         try
         {
+            if (activityGate is not null && ReferenceEquals(factory, DefaultFrameSamplerFactory))
+                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive);
             return factory(pid, WarmupSkipSeconds);
         }
         catch

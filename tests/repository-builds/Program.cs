@@ -1020,6 +1020,8 @@ foreach (string unsafeRoot in new[] { AppContext.BaseDirectory, Path.Combine(App
     Check(refused, "an update must not swap the active data directory out of the installation");
 }
 LauncherPaths.EnsureDataOutsideInstallation(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) + "-data");
+if (Directory.GetParent(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)) is { } installParent)
+    LauncherPaths.EnsureDataOutsideInstallation(installParent.FullName);
 
 string installDir = Path.Combine(removalGameDir, "repo", "owner_name", "20261203_1", "universal");
 string shaderDir = Path.Combine(removalDataDir, "cache", "per-port", "owner-name");

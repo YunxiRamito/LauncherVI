@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
@@ -25,6 +26,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     private readonly int _pid;
     private readonly double _warmupSeconds;
     private readonly double _ticksToMs;
+    private readonly Func<bool>? _isRecordingActive;
     private readonly double[] _frameTimesMs = new double[MaxStoredFrames];
     private readonly object _gate = new();
 
@@ -41,14 +43,18 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
     public string TelemetryMode => "etw";
 
-    private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs)
+    private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs, Func<bool>? isRecordingActive)
     {
         _pid = pid;
         _warmupSeconds = Math.Max(0, warmupSeconds);
         _ticksToMs = ticksToMs;
+        _isRecordingActive = isRecordingActive;
     }
 
-    internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds)
+    internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds) =>
+        TryStart(pid, warmupSeconds, null);
+
+    internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds, Func<bool>? isRecordingActive)
     {
         if (pid <= 0)
             return null;
@@ -56,7 +62,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         if (!QueryPerformanceFrequency(out long qpcFreq) || qpcFreq <= 0)
             return null;
 
-        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq);
+        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive);
         if (!sampler.StartSession())
         {
             sampler.Dispose();
@@ -187,9 +193,23 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         lock (_gate)
         {
+            // 若挂了玩家操作门控（排除管线预编译/加载阶段），在首次触发前不记录帧数据，
+            // 并清空 _lastTimestamp 避免触发首帧带入一段巨大的等待间隔。
+            if (_isRecordingActive is not null && !_isRecordingActive())
+            {
+                _lastTimestamp = 0;
+                return;
+            }
+
             if (_firstTimestamp == 0)
             {
                 _firstTimestamp = ts;
+                _lastTimestamp = ts;
+                return;
+            }
+
+            if (_lastTimestamp == 0)
+            {
                 _lastTimestamp = ts;
                 return;
             }
@@ -199,9 +219,12 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
             if (deltaMs < 0.5 || deltaMs > 2000.0)
                 return;
 
-            double elapsedSec = (ts - _firstTimestamp) * _ticksToMs / 1000.0;
-            if (elapsedSec < _warmupSeconds)
-                return;
+            if (_isRecordingActive is null)
+            {
+                double elapsedSec = (ts - _firstTimestamp) * _ticksToMs / 1000.0;
+                if (elapsedSec < _warmupSeconds)
+                    return;
+            }
 
             _frameTimesMs[_writeIndex] = deltaMs;
             _writeIndex = (_writeIndex + 1) % MaxStoredFrames;
@@ -494,11 +517,17 @@ internal sealed partial class FallbackFpsCollector
     private readonly object _gate = new();
     private readonly List<(double ElapsedSec, double Fps)> _samples = new(128);
     private readonly long _startedTick = Environment.TickCount64;
+    private Func<bool>? _isRecordingActive;
     private long _lastRecordedTick;
+
+    internal void AttachActivityGate(Func<bool> isRecordingActive) => _isRecordingActive = isRecordingActive;
 
     internal void ObserveText(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        if (_isRecordingActive is not null && !_isRecordingActive())
             return;
 
         if (!TryExtractFps(text, out double fps))
@@ -526,9 +555,10 @@ internal sealed partial class FallbackFpsCollector
                 return null;
 
             values = new List<double>(_samples.Count);
+            bool gatedByInput = _isRecordingActive is not null;
             foreach (var (elapsedSec, fps) in _samples)
             {
-                if (elapsedSec >= WarmupSeconds)
+                if (gatedByInput || elapsedSec >= WarmupSeconds)
                     values.Add(fps);
             }
 
@@ -730,4 +760,276 @@ internal sealed class ProcessVramSampler : IDisposable
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCloseQuery(IntPtr query);
+}
+
+/// <summary>
+/// 玩家实际游玩门控：零注入、零全局钩子，通过轮询前台游戏窗口期间的键盘与 XInput 手柄按键上升沿，
+/// 在玩家首次于 5 秒内输入至少 3 次按键/手柄操作后才开启性能帧率采样，直到游戏结束。
+/// 这样管线预编译、着色器预热、挂机等待等阶段不会污染实测帧率；一旦触发即停止轮询，零游戏期开销。
+/// </summary>
+internal sealed class PlayerActivityGate : IDisposable
+{
+    private const int DefaultRequiredInputs = 3;
+    private const int DefaultWindowMs = 5000;
+    private const int PollIntervalMs = 100;
+    private const byte TriggerThreshold = 60;
+    private const short StickDeadzone = 16000;
+
+    // 常见游戏键盘按键（WASD/字母、数字、方向键、空格、回车、Esc、Tab、Shift、Ctrl、F1–F12）
+    private static readonly int[] WatchedVirtualKeys = BuildWatchedVirtualKeys();
+
+    private readonly int _gamePid;
+    private readonly int _requiredInputs;
+    private readonly int _windowMs;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Thread _worker;
+    private volatile bool _armed;
+    private bool _disposed;
+
+    public bool IsActive => _armed;
+
+    private PlayerActivityGate(int gamePid, int requiredInputs, int windowMs)
+    {
+        _gamePid = gamePid;
+        _requiredInputs = Math.Max(1, requiredInputs);
+        _windowMs = Math.Max(1000, windowMs);
+        _worker = new Thread(PollLoop)
+        {
+            Name = "LauncherVI-StarScout-InputGate",
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+        };
+        _worker.Start();
+    }
+
+    internal static PlayerActivityGate? Start(int gamePid, int requiredInputs = DefaultRequiredInputs, int windowMs = DefaultWindowMs) =>
+        gamePid > 0 ? new PlayerActivityGate(gamePid, requiredInputs, windowMs) : null;
+
+    private static int[] BuildWatchedVirtualKeys()
+    {
+        var keys = new List<int>(64)
+        {
+            0x09, // Tab
+            0x0D, // Enter
+            0x10, // Shift
+            0x11, // Ctrl
+            0x1B, // Escape
+            0x20, // Space
+            0x25, 0x26, 0x27, 0x28, // Arrow keys
+        };
+        for (int vk = 0x30; vk <= 0x39; vk++) keys.Add(vk); // 0-9
+        for (int vk = 0x41; vk <= 0x5A; vk++) keys.Add(vk); // A-Z
+        for (int vk = 0x70; vk <= 0x7B; vk++) keys.Add(vk); // F1-F12
+        return [.. keys];
+    }
+
+    private void PollLoop()
+    {
+        bool[] prevKeys = new bool[WatchedVirtualKeys.Length];
+        ushort[] prevPadButtons = new ushort[4];
+        bool[] prevLeftTrigger = new bool[4];
+        bool[] prevRightTrigger = new bool[4];
+        bool[] prevLeftStick = new bool[4];
+        bool[] prevRightStick = new bool[4];
+        var recentInputs = new Queue<long>(8);
+        bool xinput14Available = true;
+        bool xinput910Available = true;
+
+        try
+        {
+            while (!_cts.IsCancellationRequested && !_armed)
+            {
+                if (!IsGameWindowForeground(_gamePid))
+                {
+                    Array.Clear(prevKeys);
+                    Array.Clear(prevPadButtons);
+                    Array.Clear(prevLeftTrigger);
+                    Array.Clear(prevRightTrigger);
+                    Array.Clear(prevLeftStick);
+                    Array.Clear(prevRightStick);
+                    if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
+                        break;
+                    continue;
+                }
+
+                int newInputCount = 0;
+
+                // 1. 键盘按键上升沿检测（仅在前台为游戏窗口时计入）
+                for (int i = 0; i < WatchedVirtualKeys.Length; i++)
+                {
+                    bool down = (GetAsyncKeyState(WatchedVirtualKeys[i]) & 0x8000) != 0;
+                    if (down && !prevKeys[i])
+                        newInputCount++;
+                    prevKeys[i] = down;
+                }
+
+                // 2. XInput 手柄按键 / 扳机 / 摇杆上升沿检测
+                if (xinput14Available || xinput910Available)
+                {
+                    for (uint slot = 0; slot < 4; slot++)
+                    {
+                        if (!TryReadXInput(slot, ref xinput14Available, ref xinput910Available, out XINPUT_STATE state))
+                        {
+                            prevPadButtons[slot] = 0;
+                            prevLeftTrigger[slot] = false;
+                            prevRightTrigger[slot] = false;
+                            prevLeftStick[slot] = false;
+                            prevRightStick[slot] = false;
+                            continue;
+                        }
+
+                        ushort buttons = state.Gamepad.wButtons;
+                        ushort rising = (ushort)(buttons & ~prevPadButtons[slot]);
+                        if (rising != 0)
+                            newInputCount += BitOperations.PopCount(rising);
+                        prevPadButtons[slot] = buttons;
+
+                        bool lt = state.Gamepad.bLeftTrigger > TriggerThreshold;
+                        if (lt && !prevLeftTrigger[slot]) newInputCount++;
+                        prevLeftTrigger[slot] = lt;
+
+                        bool rt = state.Gamepad.bRightTrigger > TriggerThreshold;
+                        if (rt && !prevRightTrigger[slot]) newInputCount++;
+                        prevRightTrigger[slot] = rt;
+
+                        bool ls = Math.Abs((int)state.Gamepad.sThumbLX) > StickDeadzone
+                                  || Math.Abs((int)state.Gamepad.sThumbLY) > StickDeadzone;
+                        if (ls && !prevLeftStick[slot]) newInputCount++;
+                        prevLeftStick[slot] = ls;
+
+                        bool rs = Math.Abs((int)state.Gamepad.sThumbRX) > StickDeadzone
+                                  || Math.Abs((int)state.Gamepad.sThumbRY) > StickDeadzone;
+                        if (rs && !prevRightStick[slot]) newInputCount++;
+                        prevRightStick[slot] = rs;
+                    }
+                }
+
+                if (newInputCount > 0)
+                {
+                    long now = Environment.TickCount64;
+                    for (int n = 0; n < newInputCount; n++)
+                        recentInputs.Enqueue(now);
+
+                    while (recentInputs.Count > 0 && now - recentInputs.Peek() > _windowMs)
+                        recentInputs.Dequeue();
+
+                    if (recentInputs.Count >= _requiredInputs)
+                    {
+                        _armed = true;
+                        LauncherLog.Write("telemetry",
+                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键盘/手柄输入），正式开始帧率性能采样");
+                        break;
+                    }
+                }
+
+                if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
+                    break;
+            }
+        }
+        catch
+        {
+            // 输入检测失败不影响游戏运行
+        }
+    }
+
+    private static bool IsGameWindowForeground(int gamePid)
+    {
+        try
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero)
+                return false;
+            _ = GetWindowThreadProcessId(fg, out uint fgPid);
+            return fgPid == (uint)gamePid;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadXInput(uint slot, ref bool use14, ref bool use910, out XINPUT_STATE state)
+    {
+        state = default;
+        if (use14)
+        {
+            try
+            {
+                return XInputGetState14(slot, out state) == 0;
+            }
+            catch (DllNotFoundException)
+            {
+                use14 = false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        if (use910)
+        {
+            try
+            {
+                return XInputGetState910(slot, out state) == 0;
+            }
+            catch (DllNotFoundException)
+            {
+                use910 = false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        try { _cts.Cancel(); } catch { }
+        try
+        {
+            if (_worker.IsAlive)
+                _worker.Join(300);
+        }
+        catch { }
+        _cts.Dispose();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XINPUT_GAMEPAD
+    {
+        public ushort wButtons;
+        public byte bLeftTrigger;
+        public byte bRightTrigger;
+        public short sThumbLX;
+        public short sThumbLY;
+        public short sThumbRX;
+        public short sThumbRY;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XINPUT_STATE
+    {
+        public uint dwPacketNumber;
+        public XINPUT_GAMEPAD Gamepad;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+    private static extern uint XInputGetState14(uint dwUserIndex, out XINPUT_STATE pState);
+
+    [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+    private static extern uint XInputGetState910(uint dwUserIndex, out XINPUT_STATE pState);
 }

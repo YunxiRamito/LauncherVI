@@ -133,7 +133,7 @@ public sealed partial class MainWindow
 
     private void ApplyGameStartupLine(string line)
     {
-        if (line.Length == 0)
+        if (line.Length == 0 || _closed || (!_launchInFlight && !_inlineLaunchLoading && !_launchLoadingScreenOpen))
             return;
 
         // 先看有没有值得显示的日志关键点：这些比数字更能说明"现在在干什么"。
@@ -1881,18 +1881,42 @@ public sealed partial class MainWindow
             await ShowErrorDialogAsync(title, detail).ConfigureAwait(true);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ShowWindow(nint hwnd, int nCmdShow);
+
+    private const int SwShowMinNoActive = 7;
+    private const int SwRestore = 9;
+
     /// <summary>游戏窗口拉起后自动将启动器最小化到任务栏，把前台和渲染资源让给游戏。</summary>
     private void MinimizeToTaskbarForGame()
     {
         if (_closed || !AppWindow.IsVisible)
             return;
-        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter
-            && presenter.State != Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+
+        // 延后到 Low 优先级再用 Win32 ShowWindow(SW_SHOWMINNOACTIVE) 最小化：
+        // 避免在 ReturnFromLaunchLoadingAsync 刚切焦点/收加载页的同一帧里调用
+        // OverlappedPresenter.Minimize() 触发 WinUI CoreMessagingXP 0xC000027B (E_INVALIDARG) 崩溃，
+        // 同时不抢占刚拉起的游戏前台焦点。
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            _minimizedForGame = true;
-            presenter.Minimize();
-            LauncherLog.Write("launch", "游戏已启动，启动器自动最小化到任务栏");
-        }
+            if (_closed || !AppWindow.IsVisible || _watchedGameProcess is not { HasExited: false })
+                return;
+            try
+            {
+                nint hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+                if (hwnd == 0 || IsIconic(hwnd))
+                    return;
+                _minimizedForGame = true;
+                ShowWindow(hwnd, SwShowMinNoActive);
+                LauncherLog.Write("launch", "游戏已启动，启动器自动最小化到任务栏");
+            }
+            catch (Exception error) when (error is ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException)
+            {
+                _minimizedForGame = false;
+                LauncherLog.Write("launch", $"自动最小化到任务栏失败（已忽略）：{error.Message}");
+            }
+        });
     }
 
     /// <summary>游戏退出后把因游戏启动而最小化的启动器窗口从任务栏恢复回来。</summary>
@@ -1902,12 +1926,19 @@ public sealed partial class MainWindow
         _minimizedForGame = false;
         if (!shouldRestore || _closed || !AppWindow.IsVisible)
             return;
-        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter
-            && presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+        try
         {
-            presenter.Restore();
-            Activate();
-            LauncherLog.Write("launch", "游戏已退出，启动器从任务栏恢复");
+            nint hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+            if (hwnd != 0 && IsIconic(hwnd))
+            {
+                ShowWindow(hwnd, SwRestore);
+                Activate();
+                LauncherLog.Write("launch", "游戏已退出，启动器从任务栏恢复");
+            }
+        }
+        catch (Exception error) when (error is ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            LauncherLog.Write("launch", $"从任务栏恢复窗口失败（已忽略）：{error.Message}");
         }
     }
 

@@ -101,22 +101,33 @@ public sealed partial class MainWindow
     {
         if (_closed || AppWindow.Presenter is not OverlappedPresenter presenter)
             return;
+        // 窗口已最小化时不要修改 OverlappedPresenter.IsMaximizable，否则 Windows App SDK
+        // 可能在最小化过渡期抛出 E_INVALIDARG (0x80070057) 导致 CoreMessagingXP 崩溃退出。
+        if (presenter.State == OverlappedPresenterState.Minimized)
+            return;
 
-        bool allowed = IsCurrentMonitorRatioCompatible();
-        if (presenter.IsMaximizable != allowed)
-            presenter.IsMaximizable = allowed;
-
-        if (_lastReportedMaximizeAllowed != allowed)
+        try
         {
-            _lastReportedMaximizeAllowed = allowed;
-            OnMaximizeAllowedChanged(allowed);
+            bool allowed = IsCurrentMonitorRatioCompatible();
+            if (presenter.IsMaximizable != allowed)
+                presenter.IsMaximizable = allowed;
+
+            if (_lastReportedMaximizeAllowed != allowed)
+            {
+                _lastReportedMaximizeAllowed = allowed;
+                OnMaximizeAllowedChanged(allowed);
+            }
+
+            if (!allowed && presenter.State == OverlappedPresenterState.Maximized)
+            {
+                _windowRatioNeedsFit = true;
+                presenter.Restore();
+                QueueWindowRatioFit();
+            }
         }
-
-        if (!allowed && presenter.State == OverlappedPresenterState.Maximized)
+        catch (Exception error) when (error is ArgumentException or COMException or InvalidOperationException)
         {
-            _windowRatioNeedsFit = true;
-            presenter.Restore();
-            QueueWindowRatioFit();
+            Engine.LauncherLog.Write("ui", $"刷新最大化状态已跳过：{error.Message}");
         }
     }
 
@@ -226,8 +237,15 @@ public sealed partial class MainWindow
                 return;
 
             _windowRatioNeedsFit = false;
-            var bounds = ReadWindowRect();
-            FitWindowRatio(bounds, bounds.Width);
+            try
+            {
+                var bounds = ReadWindowRect();
+                FitWindowRatio(bounds, bounds.Width);
+            }
+            catch (Exception error) when (error is ArgumentException or COMException or InvalidOperationException)
+            {
+                Engine.LauncherLog.Write("ui", $"适配窗口比例已跳过：{error.Message}");
+            }
         });
     }
 
