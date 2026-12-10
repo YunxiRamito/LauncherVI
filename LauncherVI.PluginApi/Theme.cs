@@ -26,6 +26,17 @@ public interface IThemeService
     /// <summary>Switches the active theme pack. Returns false when the pack is unknown.</summary>
     bool ActivateThemePack(string themePackId);
 
+    /// <summary>
+    /// Installs a <c>.vitheme</c> archive and returns the installed pack, or null when the
+    /// archive is invalid, already installed or the player cancelled. Requires
+    /// <c>theme.override</c> (installing a pack restyles the launcher just as much as
+    /// replacing a brush does).
+    /// </summary>
+    Task<ThemePackInfo?> InstallThemePackAsync(string archivePath);
+
+    /// <summary>Removes an installed theme pack. Returns false when it is unknown or in use.</summary>
+    bool UninstallThemePack(string themePackId);
+
     /// <summary>Palette keys a plugin may override; the same list the shell paints with.</summary>
     IReadOnlyList<string> OverridableBrushKeys { get; }
 

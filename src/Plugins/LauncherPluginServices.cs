@@ -361,6 +361,18 @@ internal sealed class PluginHostFacade : IPluginHost
 
     public IReadOnlyList<ModDefinition> Mods => _owner.ModsFor(Manifest.Id);
 
+    private IFilePickerService? _files;
+    private IPluginBus? _bus;
+
+    public IFilePickerService Files => _files ??= new PluginFilePickerService(Bridge);
+
+    public IPluginBus Bus => _bus ??= new PluginBusHandle(_owner.Bus, Manifest.Id);
+
+    public void ShowNotice(string title, string detail) =>
+        Bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
+
+    public void CopyToClipboard(string text) => Bridge.CopyText(text ?? string.Empty);
+
     public bool HasCapability(string capability)
     {
         if (!Manifest.HasCapability(capability))

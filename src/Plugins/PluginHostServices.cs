@@ -25,6 +25,18 @@ internal interface IPluginHostBridge
 
     void ShowNotice(string title, string detail);
 
+    /// <summary>Copies text to the clipboard; the window marshals it to the UI thread.</summary>
+    void CopyText(string text);
+
+    /// <summary>Installs a .vitheme archive and returns the installed pack, or null on failure.</summary>
+    Task<ThemePackInfo?> InstallThemePackAsync(string archivePath);
+
+    /// <summary>Removes an installed theme pack. Returns false when it is unknown or in use.</summary>
+    bool UninstallThemePack(string themePackId);
+
+    /// <summary>Native file / folder dialog; the window marshals it to the UI thread.</summary>
+    Task<string?> PickPathAsync(PluginPathRequest request);
+
     /// <summary>建一枚和主界面一模一样的身份标签；认不出的 rank id 返回 null。</summary>
     FrameworkElement? CreateRankBadge(string rankId, string? colorId);
 
@@ -32,6 +44,27 @@ internal interface IPluginHostBridge
     FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize);
 
     MachineLoad ReadMachineLoad();
+}
+
+/// <summary>What kind of path the plugin asked for.</summary>
+internal enum PluginPathKind
+{
+    File,
+    Folder,
+    Save,
+}
+
+/// <summary>One dialog request, already reduced to what the native dialog needs.</summary>
+internal sealed class PluginPathRequest
+{
+    internal PluginPathKind Kind { get; init; }
+
+    internal string Title { get; init; } = string.Empty;
+
+    internal string SuggestedFileName { get; init; } = string.Empty;
+
+    /// <summary>Patterns such as <c>*.vitheme</c>; empty means "any file".</summary>
+    internal IReadOnlyList<string> Patterns { get; init; } = [];
 }
 
 /// <summary>Palette keys the shell actually paints with, in a stable order.</summary>
@@ -101,6 +134,48 @@ internal sealed class PluginThemeService : IThemeService
         if (!switched)
             _owner.LogFor(_manifest.Id).Warn($"主题包不存在：{themePackId}");
         return switched;
+    }
+
+    public async Task<ThemePackInfo?> InstallThemePackAsync(string archivePath)
+    {
+        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        {
+            _owner.LogFor(_manifest.Id).Warn($"安装主题包被拒绝：{reason}");
+            return null;
+        }
+        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+        {
+            _owner.LogFor(_manifest.Id).Warn($"主题包文件不存在：{archivePath}");
+            return null;
+        }
+
+        try
+        {
+            ThemePackInfo? installed = await _bridge.InstallThemePackAsync(archivePath);
+            _owner.LogFor(_manifest.Id).Info(installed is null
+                ? $"主题包安装失败：{archivePath}"
+                : $"主题包已安装：{installed.Id}");
+            return installed;
+        }
+        catch (Exception error)
+        {
+            _owner.LogFor(_manifest.Id).Error($"主题包安装失败：{archivePath}", error);
+            return null;
+        }
+    }
+
+    public bool UninstallThemePack(string themePackId)
+    {
+        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        {
+            _owner.LogFor(_manifest.Id).Warn($"卸载主题包被拒绝：{reason}");
+            return false;
+        }
+        bool removed = _bridge.UninstallThemePack(themePackId);
+        _owner.LogFor(_manifest.Id).Info(removed
+            ? $"主题包已卸载：{themePackId}"
+            : $"主题包未卸载（不存在或被占用）：{themePackId}");
+        return removed;
     }
 
     public IReadOnlyList<string> OverridableBrushKeys => PluginPaletteKeys.Overridable;

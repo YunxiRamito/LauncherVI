@@ -38,8 +38,13 @@ public static class PluginContract
     /// overload for callers that need a smaller badge (danmaku chips ask for ~9.7 DIP). Plugins
     /// compiled against v5 keep working, and a host that predates the overload still answers the
     /// two-argument call.
+    ///
+    /// v6 added <see cref="IPluginHost.ShowNotice"/> / <see cref="IPluginHost.CopyToClipboard"/> /
+    /// <see cref="IPluginHost.Files"/> / <see cref="IPluginHost.Bus"/>, plus theme-pack
+    /// install / uninstall on <see cref="IThemeService"/>. Additive again: a v5 plugin keeps
+    /// working unchanged.
     /// </summary>
-    public const int Version = 5;
+    public const int Version = 6;
 
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>
     public const string ManifestFileName = "plugin.json";

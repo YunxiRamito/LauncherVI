@@ -41,6 +41,9 @@ internal sealed class LauncherPluginHost
     /// <summary>The shared language / repository bus for this window.</summary>
     internal PluginEventBus Events => _services.Events;
 
+    /// <summary>The in-process plugin message bus; one instance per window.</summary>
+    internal PluginBus Bus { get; } = new();
+
     internal LauncherPluginHost(LauncherPluginServices services)
     {
         _services = services;

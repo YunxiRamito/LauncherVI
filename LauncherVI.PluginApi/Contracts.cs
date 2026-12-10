@@ -173,6 +173,22 @@ public interface IPluginHost
     /// switched it off. A plugin should ask before promising the player a feature.
     /// </summary>
     bool HasCapability(string capability);
+
+    /// <summary>
+    /// Shows the launcher's own notice window (title + detail, plain text). It looks like the
+    /// rest of the launcher and stays visible above the game, which is what a plugin needs when
+    /// it wants to tell the player something happened.
+    /// </summary>
+    void ShowNotice(string title, string detail);
+
+    /// <summary>Copies plain text to the clipboard. Marshalled to the UI thread by the host.</summary>
+    void CopyToClipboard(string text);
+
+    /// <summary>Native file / folder dialogs, so a plugin never has to build its own picker.</summary>
+    IFilePickerService Files { get; }
+
+    /// <summary>A small in-process message bus so two plugins can cooperate.</summary>
+    IPluginBus Bus { get; }
 }
 
 /// <summary>
