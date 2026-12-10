@@ -1,15 +1,12 @@
 # 变更记录
 
-## 未发布
+## 0.2.6.3 · 2026-12-11
 
-- 插件契约升到 **v6（纯增量，v1–v5 插件照旧加载）**：`IPluginHost` 新增 `ShowNotice` / `CopyToClipboard` / `Files` / `Bus`，`IThemeService` 新增主题包安装 / 卸载。
-  - **通知与剪贴板**：`host.ShowNotice(title, detail)` 弹启动器自己的通知窗（游戏跑起来后仍在最上层），`host.CopyToClipboard(text)` 给玩家可粘出的文本；两者都由宿主封送到 UI 线程，插件在工作线程调用也安全。
-  - **文件选择**：`host.Files.PickFileAsync` / `PickFolderAsync` / `SaveFileAsync`，走启动器自己的原生对话框（复用主题导入器那套 COM 定义，同一份 vtable，不要求包身份，会记住上次目录）；筛选器写 `dll` 或 `*.dll` 都能用，取消返回 `null`。
-  - **插件间总线**：`host.Bus` 提供 `Publish` / `Subscribe(topic, handler)` / `KnownTopics`，进程内主题订阅表，回调在 UI 线程按发布顺序送达，单个订阅者抛异常只记日志；topic ≤ 128 字符且不许控制字符，payload 超过 64 KB 截断并记日志。
-  - **主题包装卸**：`Theme.InstallThemePackAsync(path)` / `UninstallThemePack(id)` 与设置页导入按钮做同一件事，受 `theme.override` 能力与「允许插件替换界面主题的颜色」开关约束；装上后 `Theme.Packs` 立刻可见。
-- 构建：`LauncherPowerShell` 兜底增加 Microsoft Store 版 PowerShell 7 的路径（`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`）。只装了 Store 版 pwsh 的机器此前会回落到 Windows PowerShell 5.1，`Sync-InfoHostPayload.ps1` 直接以 `CommandNotFoundException` 失败、构建中断。
-- 文档：`plugins/README.md` 新增 5.6–5.9（通知与剪贴板 / 文件选择 / 插件总线 / 主题包装卸），第 10 节契约版本更新为 v6。
-- 验证：`LauncherVI.csproj` Debug 构建 0 警告 0 错误；`RepositoryBuildChecks` 303/303、`AdapterContractChecks` 55/55、`PluginManifestChecks` 69/69。
+- 版本：`0.2.6.3`，文件版本：`0.2.6.3`（正式 Release）。
+- **修复默认安装目录热更新自锁**（`LauncherPaths.cs`）：`EnsureDataOutsideInstallation` 仅拦截数据目录等于或位于安装目录内部，放行 Inno Setup 默认安装布局（`%LOCALAPPDATA%\LauncherVI\app` 位于默认数据目录 `%LOCALAPPDATA%\LauncherVI` 内），同时数据迁移时自动跳过 `app\` 目录。
+- **修复运行游戏后自动最小化异常退出**（`MainWindow.Launch.cs`、`MainWindow.Sizing.cs`）：改用 `Low` 优先级 Win32 `ShowWindow(SW_SHOWMINNOACTIVE)` 最小化并在最小化期间跳过 `OverlappedPresenter.IsMaximizable` 变更，消除 `CoreMessagingXP.dll` `0xC000027B`（`E_INVALIDARG`）崩溃。
+- **性能帧率采集排除管线预编译期**（`LauncherFrameSampler.cs`、`LauncherBenchmarkCollector.cs`）：新增零注入 `PlayerActivityGate`，在游戏窗口处于前台且玩家首次于 5 秒内输入至少 3 次键盘按键或手柄操作后才开启帧率采样，直至游戏结束，避免管线预编译与加载等待污染帧率样本。
+- **插件契约升到 v6（纯增量，v1–v5 插件照旧加载，感谢 @EMUMUI #74）**：`IPluginHost` 新增 `ShowNotice` / `CopyToClipboard` / `Files` / `Bus`，`IThemeService` 新增主题包安装 / 卸载；`LauncherPowerShell` 兜底补充 Microsoft Store 版 PowerShell 7 路径。
 
 ## 0.2.6.2 · 2026-12-11
 
