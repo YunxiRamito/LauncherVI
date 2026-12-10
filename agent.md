@@ -341,14 +341,14 @@ pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -La
 
 `-Version` 管包名，`-Label` 管 tag 与标题。Forgejo 端若已有同名 release，默认不重建，需明确加 `-Update` 才更新文案或预发布标记。`-Action verify` 是只读前置检查。mirror 前先 `git fetch --tags`，再确认远端 main 和 tag 的提交关系。
 
-### 10.6 官网更新日志同步（`vi.ramirinko.top/changelog/`）
+### 10.6 官网更新日志同步（`vi.ramirinko.top/changelog/`，由 Agent 自动完成）
 
-R2 与 GitHub Release 发完后，同步把本版更新日志发到官网控制台，让首页最新发版卡片、`/changelog/` 页面和 `/rss.xml` 保持一致：
+R2、GitHub Release 与 gtahub Release 发完后，**由 Agent 直接同步发布官网新版本更新日志**（无需用户手动去后台填写），让首页最新发版卡片、`/changelog/` 页面和 `/rss.xml` 保持一致：
 
-1. 打开 `https://console.vi.ramirinko.top/admin/#/launcher/changelog`（或使用带管理员会话的 `POST /api/admin/launcher/changelog/import-github`）；
-2. 点击 **「从 GitHub 导入草稿」** 自动拉取刚发布的 `vX.Y.Z` Release 标题、正文与分类条目；
-3. 核对并补齐 **简体中文 / 繁體中文 / English / 日本語** 译文、版本号与下载链接（固定使用 `https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe`），将状态切为 `published` 保存；
-4. 线上读回 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vi.ramirinko.top/changelog/` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已展示。
+1. 在网站源码目录 `gta6-pc-port-dashboard/` 更新 `api/_launcher-changelog-seed.js`（及 `api/launcher-changelog.json`），在 `releases` 顶部新增本版本的四语（`zh-CN` / `zh-TW` / `en` / `ja`）更新日志条目，并同步更新 `index.html` 的默认版本占位；
+2. 运行 `node --check api/_launcher-changelog-seed.js && node --test test/launcher-changelog.test.js` 验证格式与 RSS 输出；
+3. 若线上运行目录已存在覆盖文件，则优先通过控制台接口 `GET/PUT /api/admin/launcher/changelog`（带 `If-Match` 乐观锁）或 `POST /api/admin/launcher/changelog/import-github` 更新；否则直接用 `.preview/release-kit/` 打包 `api/_launcher-changelog-seed.js` 与 `index.html` 发布到 `vi`（main）与 `vix`（mirror），并同步推送至官网私密仓库 `YunxiRamito/LauncherVI-Web`；
+4. 线上读回 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vi.ramirinko.top/changelog/` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已生效。
 
 ### 10.7 踩过的坑
 
