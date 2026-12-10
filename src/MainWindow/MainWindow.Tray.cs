@@ -118,6 +118,14 @@ public sealed partial class MainWindow
                 Opacity = 0.72,
                 FontSize = 12,
             });
+            body.Children.Add(new TextBlock
+            {
+                Text = _text.Get("trayCloseSettingsHint"),
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 20,
+                Opacity = 0.56,
+                FontSize = 12,
+            });
             body.Children.Add(remember);
 
             // 走 LauncherDialog 工厂，背景/边框/圆角/按钮强调色才跟主题一致；
