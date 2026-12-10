@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.2.6.4 · 2026-12-11
+
+- 版本：`0.2.6.4`，文件版本：`0.2.6.4`（正式 Release）。
+- **仓库更新全面切换至自有镜像目录**（`LauncherUpdates.cs`、`MainWindow.PortUpdates.cs`、`RepositoryManagePane.xaml.cs`）：仓库更新检查与下载改走 `api.ramirinko.top` / R2 目录，不再直连 GitHub Releases；修复「仓库」页着色器缓存显示 `0 B` 及按 GPU 兼容版本误报「有更新」的问题。
+- **星探众测高精度遥测升级**（`LauncherFrameSampler.cs`、`LauncherBenchmarkCollector.cs`、`LauncherTelemetryClient.cs`）：
+  - **WASD / 手柄方向键门控 + 进世界/编译期过滤**：需玩家前台 WASD（5 秒内按 6 次或单次长按 ≥ 1 秒）或手柄摇杆长推 ≥ 1.2 秒才开始计时记帧，且在菜单/加载（`draws/frame < 500`）与后台大量编译管线（`being made > 50`）期间自动暂停采样。
+  - **全量画质与负载参数采集**：精准捕获实际内部渲染分辨率（`renderResolution`）、输出分辨率、DLSS/FSR 超分档位、HDR、光追（`rayTracing`）、XSX/XSS 主机档位（`consoleProfile`）、帧率上限与锁帧检测、卡顿率（`stutterPct`）、GPU 占用率（`gpuBusyPct`）、专用显存与共享内存溢出峰值（`peakSharedVramGb` / `vramStreamPressure`），以及无管理员权限时的 P99 1% Low 兜底。
+  - **双帧率与误报修复**：移除 `nvngx_dlssg.dll` 预加载模块扫描导致的假阳性插帧判定；真实开启帧生成时同时区分原生帧率与输出帧率。
+- **众测隐私授权弹窗与构建同步修复**（`MainWindow.Telemetry.cs`、`SettingsPane.xaml`、`tools/Sync-InfoHostPayload.ps1`）：更新隐私授权弹窗与设置页采集范围说明（`ConsentVersion = 2`）；修复开发增量构建时未覆盖旧版 `LauncherVI.InfoHost.*` 的问题。
+
 ## 0.2.6.3 · 2026-12-11
 
 - 版本：`0.2.6.3`，文件版本：`0.2.6.3`（正式 Release）。
