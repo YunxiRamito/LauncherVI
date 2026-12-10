@@ -49,11 +49,24 @@ if ($missing.Count -gt 0) {
         '这是 Publish 没有真的跑起来（或 LauncherInfoHostPublishDir 里是旧产物）。')
 }
 
+# InfoHost 自身产物：开发目录增量构建时已存在旧版本，必须始终覆盖更新，不能当成「共享运行时」跳过。
+$infoHostOwned = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($ownedName in @(
+    'LauncherVI.InfoHost.exe',
+    'LauncherVI.InfoHost.dll',
+    'LauncherVI.InfoHost.pdb',
+    'LauncherVI.InfoHost.deps.json',
+    'LauncherVI.InfoHost.runtimeconfig.json',
+    'LauncherVI.InfoHost.pri'
+)) {
+    [void]$infoHostOwned.Add($ownedName)
+}
+
 foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File) {
     $relative = $file.FullName.Substring($sourcePrefix.Length)
     $target = Join-Path $destination $relative
 
-    if (Test-Path -LiteralPath $target -PathType Leaf) {
+    if (-not $infoHostOwned.Contains($relative) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
         $existing = Get-Item -LiteralPath $target -Force
         $sameLength = $existing.Length -eq $file.Length
         if ($sameLength -and
