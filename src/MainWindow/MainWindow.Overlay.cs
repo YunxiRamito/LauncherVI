@@ -59,6 +59,7 @@ public sealed partial class MainWindow
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
+        PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
 
         // 前台判定沿用宿主已有的一条：Activated 的 Deactivated 才是「不在前台」，
@@ -114,6 +115,7 @@ public sealed partial class MainWindow
 
         PluginOverlayHost.Visibility = _overlayMounts.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         SyncOverlayGeometry();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, SyncOverlayGeometry);
         ApplyOverlayVisibility();
     }
 

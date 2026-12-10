@@ -117,6 +117,13 @@ namespace DeepSeekHarnessLauncher
         private Grid _panel;
         private Grid _indicator;
         private Grid _barHost;
+        private Border _surfaceBorder;
+        private Border _scoutBorderOverlay;
+        private Border _barShimmer;
+        private LinearGradientBrush _barShimmerBrush;
+        private SolidColorBrush _scoutBorderBrush;
+        private DispatcherQueueTimer _scoutAnimTimer;
+        private double _scoutPhase;
         private DispatcherQueueTimer _slideTimer;
         private DispatcherQueueTimer _resultTimer;
         private DispatcherQueueTimer _firstFrameTimer;
@@ -268,6 +275,31 @@ namespace DeepSeekHarnessLauncher
             barHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Grid.SetColumn(_bar, 1);
             barHost.Children.Add(_bar);
+
+            _barShimmerBrush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(-0.4, 0),
+                EndPoint = new Windows.Foundation.Point(0.2, 0),
+                GradientStops =
+                {
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), Offset = 0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x96, 0xF5, 0xE6, 0xFF), Offset = 0.5 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), Offset = 1 },
+                }
+            };
+            _barShimmer = new Border
+            {
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = _barShimmerBrush,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+            Grid.SetColumn(_barShimmer, 1);
+            barHost.Children.Add(_barShimmer);
+
             Grid.SetRow(barHost, 1);
             panel.Children.Add(barHost);
             panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -289,6 +321,7 @@ namespace DeepSeekHarnessLauncher
                 Background = surfaceBrush,
                 Child = panel
             };
+            _surfaceBorder = surface;
 
             // 再套一层同色底，并且自己描一圈同色 1px 边：
             // 客户区最外那一像素是框架画的窗口边框（白的），只能用同色边盖掉。
@@ -299,6 +332,17 @@ namespace DeepSeekHarnessLauncher
                 BorderThickness = new Thickness(1)
             };
             root.Children.Add(surface);
+            _scoutBorderOverlay = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(2),
+                Margin = new Thickness(-1),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+            root.Children.Add(_scoutBorderOverlay);
             _root = root;
             _panel = panel;
             _window.Content = root;
@@ -817,6 +861,135 @@ namespace DeepSeekHarnessLauncher
                 {
                 }
             });
+        }
+
+        /// <summary>
+        /// 星探飞船数据收集进度：100% 沿用 InfoWindow 原生壳体、原生加载环、原生间距、
+        /// 原生右边缘滑入/滑出动效，叠加星探紫慢速呼吸边框与进度条流光扫光特效。
+        /// </summary>
+        public void ShowStarScout(string title, string detail, double percent)
+        {
+            RunOnUi(delegate()
+            {
+                try
+                {
+                    StopResultTimer();
+                    _state = WindowState.Update;
+                    _noticeIcon.Visibility = Visibility.Collapsed;
+                    _noticeFooter.Visibility = Visibility.Collapsed;
+                    _resultIcon.Opacity = 0;
+
+                    var scoutPurple = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xC8, 0x74, 0xFF));
+                    _ring.Foreground = scoutPurple;
+                    _ring.IsActive = true;
+                    _ring.Opacity = 1;
+                    _indicator.VerticalAlignment = VerticalAlignment.Center;
+
+                    _bar.Foreground = scoutPurple;
+                    _barHost.Visibility = Visibility.Visible;
+                    _bar.Visibility = Visibility.Visible;
+                    _barShimmer.Visibility = Visibility.Visible;
+                    _bar.IsIndeterminate = percent < 0;
+                    if (percent >= 0)
+                        _bar.Value = Math.Clamp(percent, 0, 100);
+
+                    string baseTitle = String.IsNullOrWhiteSpace(title) ? "星探飞船收集中" : title;
+                    int clampedPct = percent >= 0 ? (int)Math.Round(Math.Clamp(percent, 0, 100)) : -1;
+                    _title.Text = clampedPct >= 0 ? $"{baseTitle}（{clampedPct}%）" : baseTitle;
+                    _detail.Text = detail ?? "";
+                    _detail.MaxLines = 3;
+                    _detail.TextTrimming = TextTrimming.CharacterEllipsis;
+
+                    StartStarScoutEffects();
+                    ApplyStateSize();
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        public void CompleteStarScout(bool ok, string title, string detail)
+        {
+            RunOnUi(delegate()
+            {
+                try
+                {
+                    StopStarScoutEffects();
+                    _bar.Visibility = Visibility.Collapsed;
+                    _barHost.Visibility = Visibility.Collapsed;
+                    ApplyCompleteInfo(
+                        ok ? InfoOutcome.Success : InfoOutcome.Warning,
+                        String.IsNullOrWhiteSpace(title) ? (ok ? "星探数据已送达总部" : "总部信号微弱") : title,
+                        detail);
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private void StartStarScoutEffects()
+        {
+            if (_scoutBorderBrush == null)
+                _scoutBorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x55, 0xC8, 0x74, 0xFF));
+
+            if (_scoutBorderOverlay != null)
+            {
+                _scoutBorderOverlay.BorderBrush = _scoutBorderBrush;
+                _scoutBorderOverlay.Visibility = Visibility.Visible;
+            }
+
+            if (_scoutAnimTimer != null)
+            {
+                if (!_scoutAnimTimer.IsRunning)
+                    _scoutAnimTimer.Start();
+                return;
+            }
+
+            _scoutAnimTimer = _dispatcher.CreateTimer();
+            _scoutAnimTimer.Interval = TimeSpan.FromMilliseconds(20);
+            _scoutAnimTimer.IsRepeating = true;
+            _scoutAnimTimer.Tick += (_, _) =>
+            {
+                if (IsClosed)
+                {
+                    StopStarScoutEffects();
+                    return;
+                }
+
+                _scoutPhase += 0.045;
+
+                // 慢速呼吸的星探紫边框（约 2.8s 一周期，alpha 0x34 ↔ 0xB8）
+                double breath = (Math.Sin(_scoutPhase) + 1.0) * 0.5;
+                byte borderAlpha = (byte)(0x34 + breath * (0xB8 - 0x34));
+                _scoutBorderBrush.Color = Windows.UI.Color.FromArgb(borderAlpha, 0xC8, 0x74, 0xFF);
+
+                // 进度条流光扫过特效（限定在当前已填充进度宽度内）
+                double barWidth = _bar.ActualWidth;
+                if (barWidth > 0 && _bar.Visibility == Visibility.Visible)
+                {
+                    double ratio = _bar.IsIndeterminate ? 1.0 : Math.Clamp(_bar.Value / 100.0, 0, 1);
+                    _barShimmer.Width = Math.Max(0, barWidth * ratio);
+                    double sweep = (_scoutPhase * 0.42) % 1.8 - 0.4;
+                    _barShimmerBrush.StartPoint = new Windows.Foundation.Point(sweep - 0.25, 0);
+                    _barShimmerBrush.EndPoint = new Windows.Foundation.Point(sweep + 0.25, 0);
+                }
+            };
+            _scoutAnimTimer.Start();
+        }
+
+        private void StopStarScoutEffects()
+        {
+            if (_scoutAnimTimer != null)
+            {
+                _scoutAnimTimer.Stop();
+                _scoutAnimTimer = null;
+            }
+            if (_barShimmer != null)
+                _barShimmer.Visibility = Visibility.Collapsed;
+            if (_scoutBorderOverlay != null)
+                _scoutBorderOverlay.Visibility = Visibility.Collapsed;
         }
 
         /// <summary>

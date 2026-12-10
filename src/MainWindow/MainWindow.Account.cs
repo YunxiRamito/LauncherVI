@@ -41,6 +41,7 @@ public sealed partial class MainWindow
         if (_account is not null)
         {
             _account = null;
+            _wornRankTags = null;
             _accountAvatar = null;
             _greetingAvatarSource = null;
             _accountAvatarPng = null;
@@ -316,9 +317,16 @@ public sealed partial class MainWindow
         _accountAvatarSampleSize = sampleSize;
         (_greetingAvatarSource, _accountAvatar) = pictures;
         _account = account;
+        _wornRankTags = null;
         _accountStatus = LauncherAccountClient.CanEditPreferences ? null : "accountPreferencesReadOnly";
         ApplyAppearance();
         UpdateAccountDisplay();
+        RefreshAccountPreferences(force: true);
+        if (string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase) &&
+            !LauncherRuntime.Settings.Telemetry.StarScoutSynced)
+        {
+            _ = SyncHardwareTelemetryAsync();
+        }
     }
 
     /// <summary>
@@ -396,7 +404,10 @@ public sealed partial class MainWindow
         // 续不上 / 服务端明确拒绝（401）：把令牌从内存和会话文件清掉，资料留着，界面与插件同步退出登录态。
         LauncherAccountClient.ForgetToken(account);
         if (_account?.Uid == account.Uid)
+        {
             _account = null;
+            _wornRankTags = null;
+        }
         _accountStatus = "accountNeedsSignIn";
         if (!_closed)
         {

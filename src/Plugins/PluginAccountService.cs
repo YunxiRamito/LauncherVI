@@ -33,6 +33,7 @@ internal sealed class PluginAccountService : IPluginAccount
     private IReadOnlyList<Uri>? _origins;
 
     public event EventHandler? Changed;
+    internal event EventHandler? PreferencesUpdated;
 
     /// <summary>Window hands over "where the current account lives"; the first call also publishes.</summary>
     internal void SetSource(Func<LauncherAccount?> source, Func<string, CancellationToken, Task<bool>>? onAuthRejected = null)
@@ -103,7 +104,8 @@ internal sealed class PluginAccountService : IPluginAccount
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate |
             DecompressionMethods.Brotli;
 
-        var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins(), HandleAuthRejectedAsync);
+        var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins(), HandleAuthRejectedAsync,
+            () => PreferencesUpdated?.Invoke(this, EventArgs.Empty));
         var client = new HttpClient(gate, disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
@@ -271,17 +273,20 @@ internal sealed class PluginAccountService : IPluginAccount
         private readonly Func<string?> _token;
         private readonly IReadOnlyList<Uri> _origins;
         private readonly Func<string, CancellationToken, Task<bool>> _onAuthRejected;
+        private readonly Action? _onPreferencesUpdated;
 
         internal AccountAuthHandler(
             HttpMessageHandler inner,
             Func<string?> token,
             IReadOnlyList<Uri> origins,
-            Func<string, CancellationToken, Task<bool>> onAuthRejected)
+            Func<string, CancellationToken, Task<bool>> onAuthRejected,
+            Action? onPreferencesUpdated = null)
             : base(inner)
         {
             _token = token;
             _origins = origins;
             _onAuthRejected = onAuthRejected;
+            _onPreferencesUpdated = onPreferencesUpdated;
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -297,6 +302,14 @@ internal sealed class PluginAccountService : IPluginAccount
             }
 
             HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (sentToken is not null &&
+                response.IsSuccessStatusCode &&
+                request.Method == HttpMethod.Put &&
+                request.RequestUri is { AbsolutePath: var path } &&
+                path.EndsWith("/api/launcher/preferences", StringComparison.OrdinalIgnoreCase))
+            {
+                _onPreferencesUpdated?.Invoke();
+            }
             if (sentToken is null || response.StatusCode != HttpStatusCode.Unauthorized)
                 return response;
 

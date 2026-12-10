@@ -19,6 +19,8 @@ public sealed partial class MainWindow
     private LauncherPluginHost? _pluginHost;
     private LauncherPluginServices? _pluginServices;
     private FrameworkElement? _pluginSurfaceElement;
+    private PortWatchClient? _portWatchClient;
+    private LauncherWidgetsSurface? _widgetsSurface;
     private bool _homeCanvasInitialized;
 
     // Stage geometry handed to the surface so it can lay itself out.
@@ -45,13 +47,33 @@ public sealed partial class MainWindow
         // 账号能力要在 Start() 之前挂上：插件在 Initialize 里就会读 IPluginHost.Account。
         // 这里只给「账号现在在哪」，登录 / 登出由 UpdateAccountDisplay 推一次变化通知。
         _pluginHost.AttachAccount(() => _account, HandlePluginAuthRejectedAsync);
+        _pluginHost.AccountPreferencesUpdated += (_, _) =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closed)
+                    RefreshAccountPreferences(force: true);
+            });
+        };
 
         // A theme plugin that restyles a brush asks for a repaint; ApplyAppearance rewrites
         // every palette brush, so the override reaches the shell without a restart.
         _pluginHost.ThemeOverridesChanged = ApplyAppearance;
+        _pluginHost.WidgetRefreshRequested += (_, _) =>
+        {
+            DispatcherQueue.TryEnqueue(RefreshPluginSurfaceWidgets);
+        };
         _pluginHost.CleanupRemoved();
         _pluginHost.Start();
         PreferencesPane.AttachPluginHost(_pluginHost);
+
+        _portWatchClient = new PortWatchClient(
+            refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
+            onUpdated: () => _widgetsSurface?.RefreshContent());
+        _portWatchClient.Start();
+
+        PreferencesPane.WidgetsSettingsChanged += (_, _) => _widgetsSurface?.ReloadSettings();
+        PreferencesPane.WidgetsResetRequested += (_, _) => _widgetsSurface?.ResetLayout();
 
         // A plugin can be enabled, disabled, installed or removed from settings; any of
         // those can change which surface is on screen.
@@ -109,16 +131,25 @@ public sealed partial class MainWindow
         var provider = _pluginHost.SurfacePlugins().FirstOrDefault();
         if (provider?.SurfaceProvider is null)
         {
-            PluginSurfaceHost.Content = null;
-            PluginSurfaceHost.Visibility = Visibility.Collapsed;
-            _pluginSurfaceElement = null;
+            _widgetsSurface ??= CreateBuiltInWidgetsSurface();
+            _pluginSurfaceElement = _widgetsSurface;
+            if (!ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
+                PluginSurfaceHost.Content = _widgetsSurface;
+            PluginSurfaceHost.Visibility = Visibility.Visible;
+            _widgetsSurface.SetSelectedRepo(SelectedRepository ?? string.Empty);
+            _widgetsSurface.SetLanguage(_text.Language);
+            _widgetsSurface.RefreshContent();
+            SyncCornerRadii(_widgetsSurface);
             SyncDashboardCardsWithSurface();
             return;
         }
 
-        if (_pluginSurfaceElement is not null && ReferenceEquals(PluginSurfaceHost.Content, _pluginSurfaceElement))
+        if (_pluginSurfaceElement is not null &&
+            !ReferenceEquals(_pluginSurfaceElement, _widgetsSurface) &&
+            ReferenceEquals(PluginSurfaceHost.Content, _pluginSurfaceElement))
         {
             PluginSurfaceHost.Visibility = Visibility.Visible;
+            provider.SurfaceProvider.RefreshWidgets();
             SyncDashboardCardsWithSurface();
             return;
         }
@@ -233,19 +264,68 @@ public sealed partial class MainWindow
 
         foreach (var (plugin, descriptor) in _pluginHost.AllWidgets())
         {
+            string capturedPluginId = plugin.Manifest.Id;
+            string localizedTitle = PluginSettingText.Pick(descriptor.Titles, descriptor.Title, _text.Language);
             result.Add(new HostWidgetContribution
             {
-                PluginId = plugin.Manifest.Id,
+                PluginId = capturedPluginId,
                 WidgetId = descriptor.Id,
-                Title = descriptor.Title.Length > 0 ? descriptor.Title : descriptor.Id,
+                Title = localizedTitle.Length > 0 ? localizedTitle : descriptor.Id,
                 Glyph = descriptor.Glyph,
                 PreferredWidth = descriptor.PreferredWidth,
                 PreferredHeight = descriptor.PreferredHeight,
                 Body = descriptor.Body,
                 Render = descriptor.Render,
+                ExecuteCommand = cmd => _pluginHost?.ExecuteCommand(capturedPluginId, cmd),
             });
         }
         return result;
+    }
+
+    private LauncherWidgetsSurface CreateBuiltInWidgetsSurface()
+    {
+        var services = _pluginServices ??= new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
+        services.AttachLoadSampler(SampleMachineLoad);
+        services.Bridge = this;
+
+        var fpsSources = new IFpsEstimateSource[]
+        {
+            new PortWatchFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
+            new SiteStatsFpsSource(() => _portWatchClient?.Current ?? new PortWatchSnapshot()),
+        };
+
+        return new LauncherWidgetsSurface(
+            getSnapshot: () => _portWatchClient?.Current ?? new PortWatchSnapshot(),
+            getSelectedRepo: () => SelectedRepository ?? string.Empty,
+            initialLanguage: _text.Language,
+            brush: key => (Brush)ResolvePaletteBrush(key),
+            getPluginWidgets: CollectWidgetContributions,
+            fpsSources: fpsSources,
+            getPluginSettings: pluginId => _pluginHost!.SettingsFor(pluginId),
+            getLauncherInfo: () => services.Snapshot(),
+            getLauncherText: _text.Get);
+    }
+
+    private void DisposeHomeCanvas()
+    {
+        _portWatchClient?.Dispose();
+        _portWatchClient = null;
+    }
+
+    private void RefreshPluginSurfaceWidgets()
+    {
+        var provider = _pluginHost?.SurfacePlugins().FirstOrDefault();
+        try
+        {
+            if (provider?.SurfaceProvider is not null)
+                provider.SurfaceProvider.RefreshWidgets();
+            else
+                _widgetsSurface?.RefreshContent();
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("plugins", $"刷新画布小组件失败：{error.Message}");
+        }
     }
 
     /// <summary>Shell elements the surface plugin may reposition.</summary>

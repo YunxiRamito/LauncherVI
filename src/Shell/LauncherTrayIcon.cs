@@ -56,6 +56,7 @@ internal sealed class LauncherTrayIcon : IDisposable
     private bool _iconOwned;
     private bool _added;
     private bool _disposed;
+    private long _lastMenuAt;
 
     internal LauncherTrayIcon(string iconPath, string tip, Action onShow, Action onHide, Action onExit, Action onMenu)
     {
@@ -192,8 +193,18 @@ internal sealed class LauncherTrayIcon : IDisposable
                         _onShow();
                         return 0;
                     case WM_CONTEXTMENU:
+                    {
+                        long now = Environment.TickCount64;
+                        if (now - _lastMenuAt >= 250)
+                        {
+                            _lastMenuAt = now;
+                            _onMenu();
+                        }
+                        return 0;
+                    }
                     case WM_RBUTTONUP:
-                        _onMenu();
+                        // NOTIFYICON_VERSION_4 fires both WM_RBUTTONUP and WM_CONTEXTMENU for one right-click;
+                        // handle WM_CONTEXTMENU exclusively so two menus never spawn back-to-back.
                         return 0;
                 }
                 return 0;

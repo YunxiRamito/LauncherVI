@@ -16,18 +16,18 @@ internal enum AppearanceMaterial { Solid, Mica, MicaAlt, AcrylicThin, AcrylicBas
 // 「动态效果」只有两档：完整保留 in-app 毛玻璃；极速把每一层毛玻璃换成等效的半透明实色。
 // 默认 Full，旧配置文件没有这个字段时也按 Full 读，避免升级后界面突然变得更平。
 internal enum AppearanceMotionEffects { Full, Speed }
-internal enum AppearanceAspectRatio { Ratio16x9, Ratio16x10 }
+internal enum AppearanceAspectRatio { Ratio16x9, Ratio16x10, Free }
 internal enum AppearanceScaleMode { System, Adaptive, Custom }
 
 internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, AppearanceWindowStyle WindowStyle,
     AppearanceMaterial Material, AppearanceMotionEffects MotionEffects, int? UiScale, AppearanceAspectRatio WindowRatio,
     AppearanceScaleMode ScaleMode, string? ActiveThemePackId, bool UseLauncherIntro, bool UseThemeColorOverride,
     bool UseGameLoadingScreen, string? SelectedKeySoundProfileId, int LoadingStatusBarScalePercent,
-    bool EnableSettingsRail, string[] PinnedSettingsPages, string? LauncherAccentId)
+    bool EnableSettingsRail, string[] PinnedSettingsPages, string? LauncherAccentId, bool RememberWindowBounds = true)
 {
     internal const int MinimumUiScale = 75;
     internal const int MaximumUiScale = 125;
-    internal static readonly string[] DefaultPinnedSettingsPages = ["general", "account", "personalization", "connection", "updates", "about"];
+    internal static readonly string[] DefaultPinnedSettingsPages = ["general", "account", "personalization", "widgets", "connection", "updates", "about"];
 
     /// <summary>
     /// Canonical order of the first-level settings pages: basics / game / deploy / look.
@@ -37,7 +37,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     /// </summary>
     internal static readonly string[] SettingsRailPageOrder =
     [
-        "general", "account", "personalization", "connection",
+        "general", "account", "personalization", "widgets", "connection",
         "gameDirectory", "launchParams", "savesSection", "precompile",
         "updates", "about",
     ];
@@ -46,7 +46,7 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
         // 材质默认云母（Mica）：纯色底在 Win11 上显得"没做好"，而云母是系统原生的；
    // 极速动态效果会把生效材质强制成纯色，但**不改用户存的这个值**。
    AppearanceMaterial.Mica, AppearanceMotionEffects.Full, null, AppearanceAspectRatio.Ratio16x9,
-        AppearanceScaleMode.System, null, false, false, false, null, 100, false, DefaultPinnedSettingsPages, null);
+        AppearanceScaleMode.System, null, false, false, false, null, 100, false, DefaultPinnedSettingsPages, null, true);
 
     /// <summary>
     /// 动态效果的非法值兜底。用字符串解析而不是让 JSON 转换器抛异常：一个写坏的字段
@@ -104,7 +104,7 @@ internal static class LauncherAppearanceFile
         AppearanceMaterial? Material, string? MotionEffects, int? UiScale, AppearanceAspectRatio? WindowRatio,
         AppearanceScaleMode? ScaleMode, string? ActiveThemePackId, bool? UseLauncherIntro, bool? UseThemeColorOverride,
         bool? UseGameLoadingScreen, string? SelectedKeySoundProfileId, int? LoadingStatusBarScalePercent,
-        bool? EnableSettingsRail, string[]? PinnedSettingsPages, string? LauncherAccentId);
+        bool? EnableSettingsRail, string[]? PinnedSettingsPages, string? LauncherAccentId, bool? RememberWindowBounds = null);
 
     internal static LauncherAppearanceSettings Load()
     {
@@ -131,7 +131,8 @@ internal static class LauncherAppearanceFile
                 stored.LoadingStatusBarScalePercent is >= 75 and <= 140 ? stored.LoadingStatusBarScalePercent.Value : defaults.LoadingStatusBarScalePercent,
                 stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
-                LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId) ? stored.LauncherAccentId : defaults.LauncherAccentId);
+                LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId) ? stored.LauncherAccentId : defaults.LauncherAccentId,
+                stored.RememberWindowBounds ?? defaults.RememberWindowBounds);
         }
         catch (Exception error) when (IsPathError(error) || error is JsonException)
         {

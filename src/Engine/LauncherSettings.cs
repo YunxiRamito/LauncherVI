@@ -303,6 +303,14 @@ internal sealed class LaunchStats
     public string LastPrecompileAt { get; set; } = string.Empty;
 }
 
+internal sealed class TelemetrySettings
+{
+    /// <summary>Privacy consent state: "unset" | "accepted" | "declined".</summary>
+    public string ConsentState { get; set; } = "unset";
+    public int ConsentVersion { get; set; } = 0;
+    public bool StarScoutSynced { get; set; } = false;
+}
+
 /// <summary>
 /// The launcher settings document.
 /// One JSON file under the data directory, written atomically, every value
@@ -333,6 +341,7 @@ internal sealed class LauncherSettings
     public Dictionary<string, InstalledPort> Installed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> SeenVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public LaunchStats Stats { get; set; } = new();
+    public TelemetrySettings Telemetry { get; set; } = new();
 
     /// <summary>
     /// 选过游戏目录了吗？只判「选没选」，不判目录里有没有游戏程序（那是
@@ -898,6 +907,11 @@ internal sealed class LauncherSettings
         Installed ??= new Dictionary<string, InstalledPort>(StringComparer.OrdinalIgnoreCase);
         SeenVersions ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         Stats ??= new LaunchStats();
+
+        Telemetry ??= new TelemetrySettings();
+        string consent = Clean(Telemetry.ConsentState).ToLowerInvariant();
+        Telemetry.ConsentState = consent is "accepted" or "declined" or "unset" ? consent : "unset";
+        Telemetry.ConsentVersion = Math.Clamp(Telemetry.ConsentVersion, 0, 1000);
 
         foreach (var (repo, entry) in Installed.ToArray())
         {

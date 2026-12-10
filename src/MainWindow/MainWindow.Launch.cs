@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     private Storyboard? _forceStopStoryboard;
     private LauncherJob? _launchJob;
     private DateTime? _launchFlowStartedAt;
+    private bool _minimizedForGame;
 
     /// <summary>
     /// 瞬时 / 一次性提示（启动中、已取消、缺游戏目录…）：盖住三段状态行。
@@ -1170,7 +1171,16 @@ public sealed partial class MainWindow
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get("launchRunning"));
             _watchedGameProcess = _gameProcess;
+            MinimizeToTaskbarForGame();
             _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu);
+            _ = LauncherBenchmarkCollector.TrackGameRunAsync(
+                _gameProcess,
+                repo,
+                installed.Version,
+                LauncherLaunch.DescribeArgv(plan.Args),
+                () => LauncherAccountClient.CurrentAccessToken,
+                () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
+                _lifetime.Token);
         }
         catch (OperationCanceledException)
         {
@@ -1868,6 +1878,36 @@ public sealed partial class MainWindow
             await ShowErrorDialogAsync(title, detail).ConfigureAwait(true);
     }
 
+    /// <summary>游戏窗口拉起后自动将启动器最小化到任务栏，把前台和渲染资源让给游戏。</summary>
+    private void MinimizeToTaskbarForGame()
+    {
+        if (_closed || !AppWindow.IsVisible)
+            return;
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter
+            && presenter.State != Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+        {
+            _minimizedForGame = true;
+            presenter.Minimize();
+            LauncherLog.Write("launch", "游戏已启动，启动器自动最小化到任务栏");
+        }
+    }
+
+    /// <summary>游戏退出后把因游戏启动而最小化的启动器窗口从任务栏恢复回来。</summary>
+    private void RestoreFromGameMinimize()
+    {
+        bool shouldRestore = _minimizedForGame;
+        _minimizedForGame = false;
+        if (!shouldRestore || _closed || !AppWindow.IsVisible)
+            return;
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter
+            && presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+        {
+            presenter.Restore();
+            Activate();
+            LauncherLog.Write("launch", "游戏已退出，启动器从任务栏恢复");
+        }
+    }
+
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
     private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false)
@@ -1918,13 +1958,20 @@ public sealed partial class MainWindow
                 : 0,
         });
 
-        if (_closed || forceStopped)
+        if (_closed)
             return;
+
+        if (forceStopped)
+        {
+            RestoreFromGameMinimize();
+            return;
+        }
 
         var diagnosis = LauncherLaunch.DescribeExitCode(code);
         if (code == 0)
         {
             SetLaunchHint(null);
+            RestoreFromGameMinimize();
             return;
         }
 
@@ -1933,6 +1980,7 @@ public sealed partial class MainWindow
             string summary = $"0x{code:X8}";
             string report = BuildCrashDiagnosticReport(repo, code, summary, null);
             SetLaunchHint(null);
+            RestoreFromGameMinimize();
             await ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report);
             return;
         }
@@ -1951,6 +1999,8 @@ public sealed partial class MainWindow
             await RetryWithSeriesSAsync(plan, adapter, repo);
             return;
         }
+
+        RestoreFromGameMinimize();
 
         var evidence = LauncherLaunch.ScanVictoryLog(startedUtc.ToLocalTime(), plan.Workdir);
         // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。

@@ -155,21 +155,27 @@ public sealed partial class MainWindow
         }
         Root.RequestedTheme = requestedTheme;
 
-        ApplyWindowMaterial(_highContrast ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial);
+        var effectiveMaterial = _highContrast ? AppearanceMaterial.Solid : _appearance.EffectiveMaterial;
+        ApplyWindowMaterial(effectiveMaterial);
         bool translucent = _backdropController is not null;
 
-        SetBrush(Root.Resources, "SurfaceBrush", _palette.Surface);
+        Color surfaceColor = ResolveMaterialSurfaceColor(_palette.Surface, _palette.IsDark, effectiveMaterial, translucent, _highContrast);
+        Color lineColor = ResolveMaterialLineColor(_palette.Line, _palette.IsDark, effectiveMaterial, translucent, _highContrast);
+
+        SetBrush(Root.Resources, "SurfaceBrush", surfaceColor);
         SetBrush(Root.Resources, "SurfaceHoverBrush", _highContrast ? _palette.AccentSoft :
-            LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.10 : 0.05));
+            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.12 : 0.06),
+                translucent ? (byte)Math.Min(255, surfaceColor.A + 22) : (byte)255));
         SetBrush(Root.Resources, "SurfacePressedBrush", _highContrast ? _palette.AccentSoft :
-            LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.18 : 0.10));
+            WithAlpha(LauncherPalette.Mix(_palette.Surface, _palette.Accent, _palette.IsDark ? 0.20 : 0.12),
+                translucent ? (byte)Math.Min(255, surfaceColor.A + 34) : (byte)255));
         SetBrush(Root.Resources, "SurfaceHoverBorderBrush", _highContrast ? _palette.Accent :
             LauncherPalette.Mix(_palette.Line, _palette.AccentStrong, _palette.IsDark ? 0.35 : 0.28));
         SetBrush(Root.Resources, "RailButtonHoverBrush", _palette.AccentSoft);
         SetBrush(Root.Resources, "RailButtonPressedBrush", _highContrast ? _palette.AccentSoft :
             LauncherPalette.Mix(_palette.AccentSoft, _palette.Accent, _palette.IsDark ? 0.22 : 0.16));
         SetBrush(Root.Resources, "RailButtonHoverForegroundBrush", _palette.OnAccentSoft);
-        SetBrush(Root.Resources, "LineBrush", _palette.Line);
+        SetBrush(Root.Resources, "LineBrush", lineColor);
         SetBrush(Root.Resources, "TextBrush", _palette.Text);
         SetBrush(Root.Resources, "MutedBrush", _palette.Muted);
         SetBrush(Root.Resources, "AccentBrush", _palette.Accent);
@@ -223,6 +229,7 @@ public sealed partial class MainWindow
         // Every repaint is also the moment a theme plugin should hear about, so a handler that
         // only wants the fresh palette does not have to poll.
         _pluginHost?.RaiseThemeChanged();
+        _widgetsSurface?.RefreshContent();
     }
 
     /// <summary>
@@ -527,6 +534,67 @@ public sealed partial class MainWindow
         brush.GradientStops.Add(new GradientStop { Color = bottom, Offset = 1 });
         return brush;
     }
+
+    private static Color ResolveMaterialSurfaceColor(Color baseSurface, bool isDark,
+        AppearanceMaterial material, bool translucent, bool highContrast)
+    {
+        if (highContrast || !translucent || material == AppearanceMaterial.Solid)
+            return baseSurface;
+
+        if (isDark)
+        {
+            byte alpha = material switch
+            {
+                AppearanceMaterial.AcrylicThin => 0x76,  // ~46% glass
+                AppearanceMaterial.AcrylicBase => 0x92,  // ~57% glass
+                AppearanceMaterial.MicaAlt => 0xB0,      // ~69% MicaAlt
+                _ => 0xBC,                               // ~74% Mica
+            };
+            return WithAlpha(baseSurface, alpha);
+        }
+        else
+        {
+            byte alpha = material switch
+            {
+                AppearanceMaterial.AcrylicThin => 0x98,  // ~60% frosted white
+                AppearanceMaterial.AcrylicBase => 0xB2,  // ~70% frosted white
+                AppearanceMaterial.MicaAlt => 0xC6,      // ~78% MicaAlt white
+                _ => 0xD2,                               // ~82% Mica white
+            };
+            return ColorHelper.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
+        }
+    }
+
+    private static Color ResolveMaterialLineColor(Color baseLine, bool isDark,
+        AppearanceMaterial material, bool translucent, bool highContrast)
+    {
+        if (highContrast || !translucent || material == AppearanceMaterial.Solid)
+            return baseLine;
+
+        if (isDark)
+        {
+            byte alpha = material switch
+            {
+                AppearanceMaterial.AcrylicThin => 0x2B,
+                AppearanceMaterial.AcrylicBase => 0x24,
+                _ => 0x1D,
+            };
+            return ColorHelper.FromArgb(alpha, 0xFF, 0xFF, 0xFF);
+        }
+        else
+        {
+            byte alpha = material switch
+            {
+                AppearanceMaterial.AcrylicThin => 0x1A,
+                AppearanceMaterial.AcrylicBase => 0x17,
+                _ => 0x14,
+            };
+            return ColorHelper.FromArgb(alpha, 0x00, 0x00, 0x00);
+        }
+    }
+
+    private static Color WithAlpha(Color color, byte alpha) =>
+        ColorHelper.FromArgb(alpha, color.R, color.G, color.B);
 
     [DllImport("dwmapi.dll", ExactSpelling = true)]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int valueSize);

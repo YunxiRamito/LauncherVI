@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
         // 官网背景图在 Root_Loaded 之后再应用：窗口构造期间解码并赋值位图会和首次
         // 布局竞争，正是启动时 stowed exception（0xC000027B）的来源之一。
         UpdateAccountDisplay();
+        InitializeTelemetryUi();
         PreferencesPane.AccountActionRequested += AccountActionRequested;
         PreferencesPane.AccountPreferencesLoadRequested += AccountPreferencesLoadRequested;
         PreferencesPane.AccountPreferencesSignOutRequested += (_, _) => AccountPreferencesSignedOut();
@@ -160,6 +161,8 @@ public sealed partial class MainWindow : Window
             // 关窗口不再是退出登录：会话已加密落盘，下次启动续用（显式退出才 revoke）。
             if (Root.XamlRoot is { } root)
                 root.Changed -= ContentRoot_Changed;
+            SaveCurrentWindowBounds();
+            DisposeHomeCanvas();
             DisposeAppearance();
             _themePreviewCancellation?.Cancel();
             _themePreviewCancellation = null;
@@ -212,6 +215,7 @@ public sealed partial class MainWindow : Window
         if (_dashboardCardOptions.AnyEnabled)
             UpdateDashboardCards(_dashboardCardOptions);
         _pluginHost?.Events.RaiseLanguageChanged(_text.Language);
+        _widgetsSurface?.SetLanguage(_text.Language);
     }
 
     private void ConfigureNativeTitleBar()
@@ -393,6 +397,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("health", ReportUpdateHealthIfRequestedAsync());
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
+            _ = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
             _ = StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
             RunUiProbe();
@@ -849,6 +854,7 @@ public sealed partial class MainWindow : Window
             return;
         string version = RepositoryPickerPanel.SelectedVersion;
         var ui = LauncherRuntime.Settings.Ui;
+        _widgetsSurface?.SetSelectedRepo(repo);
         if (string.Equals(ui.SelectedRepo, repo, StringComparison.Ordinal)
             && string.Equals(ui.SelectedVersion, version, StringComparison.Ordinal))
             return;

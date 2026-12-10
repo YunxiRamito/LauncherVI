@@ -40,13 +40,15 @@ public sealed partial class MainWindow
     {
         var accent = highContrast ? palette.Text : palette.AccentStrong;
         var accentSoft = highContrast ? palette.Surface : palette.AccentSoft;
+        var pickerSurface = Root.Resources["SurfaceBrush"] as Brush ?? new SolidColorBrush(palette.Surface);
+        var pickerLine = Root.Resources["LineBrush"] as Brush ?? new SolidColorBrush(palette.Line);
         var surface = new SolidColorBrush(palette.Surface);
         var line = new SolidColorBrush(palette.Line);
         var text = new SolidColorBrush(palette.Text);
         var muted = new SolidColorBrush(palette.Muted);
         var accentBrush = new SolidColorBrush(accent);
         var accentSoftBrush = new SolidColorBrush(accentSoft);
-        RepositoryPicker.ApplyPalette(surface, line, text, muted, accentBrush, accentSoftBrush);
+        RepositoryPicker.ApplyPalette(pickerSurface, pickerLine, text, muted, accentBrush, accentSoftBrush);
         RepositoryPickerPanel.ApplyPalette(surface, line, text, muted, accentBrush, accentSoftBrush,
             new SolidColorBrush(palette.Background), palette.IsDark, highContrast,
             // 行内状态标签与 New 红标：颜色由 LauncherPalette 算好、经 SetBrush 注册到 Root 资源，
@@ -123,7 +125,7 @@ public sealed partial class MainWindow
         PreferencesPane.AppearanceChanged += DashboardCardsAppearanceChanged;
         // The settings page saves the card switches itself; without this hook a toggle
         // only showed up after a restart.
-        PreferencesPane.DashboardCardsChanged += DashboardCardsChanged;
+        // Legacy DashboardCardsSettingsControl removed; built-in widgets now live in Settings → 小组件.
         Closed += DashboardCardsWindow_Closed;
         ApplyDashboardCardsPaletteFromRoot();
         UpdateDashboardCards(LauncherDashboardCardsPreferences.Load());
@@ -137,7 +139,7 @@ public sealed partial class MainWindow
 
     private void DashboardCardsWindow_Closed(object sender, WindowEventArgs args)
     {
-        PreferencesPane.DashboardCardsChanged -= DashboardCardsChanged;
+        // Legacy DashboardCardsSettingsControl removed.
         PreferencesPane.AppearanceChanged -= DashboardCardsAppearanceChanged;
         CancelDashboardCardsRequest();
     }

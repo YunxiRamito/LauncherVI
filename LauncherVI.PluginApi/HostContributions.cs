@@ -30,6 +30,9 @@ public sealed class HostWidgetContribution
 
     /// <summary>Code body, when the contributing plugin renders dynamically.</summary>
     public Func<IWidgetContext, UiNode?>? Render { get; set; }
+
+    /// <summary>Invokes a declared command on the contributing plugin when a button node is clicked.</summary>
+    public Action<string>? ExecuteCommand { get; set; }
 }
 
 /// <summary>

@@ -78,7 +78,36 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal void NotifyAccountChanged() => _account.Publish();
 
+    internal event EventHandler? AccountPreferencesUpdated
+    {
+        add => _account.PreferencesUpdated += value;
+        remove => _account.PreferencesUpdated -= value;
+    }
+
     internal IReadOnlyList<LoadedPlugin> Plugins => _plugins;
+
+    /// <summary>Raised when a plugin calls <see cref="IPluginHost.RequestRefresh"/>.</summary>
+    internal event EventHandler<string>? WidgetRefreshRequested;
+
+    /// <summary>Executes a declared command on the specified plugin, logging any failure.</summary>
+    internal void ExecuteCommand(string pluginId, string commandId)
+    {
+        var plugin = _plugins.FirstOrDefault(p =>
+            string.Equals(p.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        var command = plugin?.Commands.FirstOrDefault(c =>
+            string.Equals(c.Id, commandId, StringComparison.OrdinalIgnoreCase));
+        if (command?.Execute is null)
+            return;
+
+        try
+        {
+            command.Execute();
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("plugins", $"{pluginId} 命令 {commandId} 执行失败：{error.Message}");
+        }
+    }
 
     // ---- user-facing management -------------------------------------------------
 
@@ -667,6 +696,7 @@ internal sealed class LauncherPluginHost
                 loaded.LaunchObserver = launchObserver;
 
             var facade = new PluginHostFacade(manifest, _services, _settings, this);
+            facade.RefreshRequested += (_, id) => WidgetRefreshRequested?.Invoke(this, id);
             loaded.Theme = facade.ThemeService;
 
             instance.Initialize(facade);

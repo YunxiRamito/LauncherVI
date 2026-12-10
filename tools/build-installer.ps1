@@ -99,7 +99,7 @@ $requiredInZip = @(
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
     'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
     'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
-    'plugins/com.launcher.canvas/LauncherV.Canvas.dll', 'plugins/com.launcher.danmaku/LauncherV.Danmaku.dll',
+    'plugins/com.launcher.danmaku/LauncherV.Danmaku.dll',
     'assets/themeplayer/index.html', 'Microsoft.Web.WebView2.Core.dll'
 )
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)

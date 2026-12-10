@@ -1,4 +1,5 @@
 using LauncherVI.Updates;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
@@ -18,7 +19,15 @@ public sealed partial class SettingsPane
         UpdateControl.SetState(snapshot);
     }
 
-    /// <summary>「更新」分类页里的焦点站；面板没选中时为空（键盘不会飘到隐藏页）。</summary>
-    private Control[] UpdateFocusStops() =>
-        _selectedIndex == Array.IndexOf(_categories, UpdatesButton) ? UpdateControl.FocusStops() : [];
+    /// <summary>「更新」分类页里的焦点站（启动器更新 + 仓库更新）；面板没选中时为空（键盘不会飘到隐藏页）。</summary>
+    private Control[] UpdateFocusStops()
+    {
+        if (_selectedIndex != Array.IndexOf(_categories, UpdatesButton))
+            return [];
+
+        Control[] repoStops = [PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortCheckNowButton, PortUpdateAllButton];
+        return UpdateControl.FocusStops()
+            .Concat(repoStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible))
+            .ToArray();
+    }
 }

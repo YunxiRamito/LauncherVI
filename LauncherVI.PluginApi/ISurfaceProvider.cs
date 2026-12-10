@@ -21,6 +21,13 @@ public interface ISurfaceProvider
     /// Returning null means the plugin contributes no surface right now.
     /// </summary>
     FrameworkElement? CreateSurface(ISurfaceContext context);
+
+    /// <summary>
+    /// Optional: re-render widget bodies when a contributing plugin calls
+    /// <see cref="IPluginHost.RequestRefresh"/>. Default no-op preserves compatibility
+    /// with earlier surface plugins.
+    /// </summary>
+    void RefreshWidgets() { }
 }
 
 /// <summary>What a surface plugin may ask of the launcher while building and running.</summary>

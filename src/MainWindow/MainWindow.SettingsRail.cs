@@ -18,6 +18,7 @@ public sealed partial class MainWindow
         ("general", "\uE9E9", ""),
         ("account", "\uE77B", ""),
         ("personalization", "\uE790", ""),
+        ("widgets", "\uE8A9", ""),
         ("connection", "\uE839", ""),
         ("gameDirectory", "\uE8D5", "settingsGroupGame"),
         ("launchParams", "\uE9E9", "settingsGroupGame"),

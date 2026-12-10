@@ -17,8 +17,13 @@ namespace LauncherVI;
 
 public sealed partial class SettingsPane : UserControl
 {
-    /// <summary>转交插件宿主给「插件」页。</summary>
-    internal void AttachPluginHost(LauncherPluginHost host) => PluginsControl.AttachHost(host);
+    /// <summary>转交插件宿主给「插件」页与「小组件」页。</summary>
+    internal void AttachPluginHost(LauncherPluginHost host)
+    {
+        _pluginHost = host;
+        PluginsControl.AttachHost(host);
+        RebuildPluginWidgetsList();
+    }
 
     /// <summary>把「插件」页的状态变化冒泡给主窗口。</summary>
     internal event EventHandler? PluginsChanged
@@ -71,7 +76,7 @@ public sealed partial class SettingsPane : UserControl
     private int _openContentGeneration = -1;
     private int _selectedIndex = -1;
     private int _lastCategoryIndex;
-    private readonly bool[] _markerInitialized = new bool[12];
+    private readonly bool[] _markerInitialized;
     private Storyboard? _activeStoryboard;
     private Storyboard? _pageStoryboard;
     private Storyboard? _scaleFieldStoryboard;
@@ -103,7 +108,6 @@ public sealed partial class SettingsPane : UserControl
     public SettingsPane()
     {
         InitializeComponent();
-        DashboardCardsSettingsControl.OptionsChanged += (_, args) => DashboardCardsChanged?.Invoke(this, args);
         ThemeStoreControl.PackInstalled += () => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
         ThemeStoreControl.SetActiveRequested += ThemeStoreSetActiveRequested;
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
@@ -117,25 +121,27 @@ public sealed partial class SettingsPane : UserControl
         // 「更新」面板只发出意图，真正的检查 / 安装仍由外壳执行；事件名与外壳订阅保持不变。
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
+        PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         // Order mirrors the visual order in SettingsPane.xaml, grouped as
         // basics / game / look, and matches LauncherAppearanceSettings.SettingsRailPageOrder
         // so the Up/Down and Tab order never disagrees with what the user sees.
         // 「仓库」分类已移除（仓库选择由主页的仓库按钮负责）；「更新」保留，排在「关于」上方。
-        _categories = [GeneralButton, AccountButton, PersonalizationButton, ConnectionButton,
+        _categories = [GeneralButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
             GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, UpdatesButton,
             PluginsButton, AboutButton];
-        _categoryMarkers = [GeneralMarker, AccountMarker, PersonalizationMarker, ConnectionMarker,
+        _categoryMarkers = [GeneralMarker, AccountMarker, PersonalizationMarker, WidgetsMarker, ConnectionMarker,
             GameDirectoryMarker, LaunchParamsMarker, SavesMarker, RepositoryMarker, PrecompileMarker, UpdatesMarker,
             PluginsMarker, AboutMarker];
-        _categoryIcons = [GeneralIcon, AccountIcon, PersonalizationIcon, ConnectionIcon,
+        _categoryIcons = [GeneralIcon, AccountIcon, PersonalizationIcon, WidgetsIcon, ConnectionIcon,
             GameDirectoryIcon, LaunchParamsIcon, SavesIcon, RepositoryIcon, PrecompileIcon, UpdatesIcon,
             PluginsIcon, AboutIcon];
-        _categoryTexts = [GeneralText, AccountText, PersonalizationText, ConnectionText,
+        _categoryTexts = [GeneralText, AccountText, PersonalizationText, WidgetsText, ConnectionText,
             GameDirectoryText, LaunchParamsText, SavesText, RepositoryText, PrecompileText, UpdatesText,
             PluginsText, AboutText];
-        _categoryChevrons = [GeneralChevron, AccountChevron, PersonalizationChevron, ConnectionChevron,
+        _categoryChevrons = [GeneralChevron, AccountChevron, PersonalizationChevron, WidgetsChevron, ConnectionChevron,
             GameDirectoryChevron, LaunchParamsChevron, SavesChevron, RepositoryChevron, PrecompileChevron, UpdatesChevron,
             PluginsChevron, AboutChevron];
+        _markerInitialized = new bool[_categories.Length];
         foreach (var button in _categories)
             _focusFrost.Attach(button);
         PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
@@ -148,31 +154,27 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AccountPreferencesSaveButton);
         _focusFrost.Attach(PortCheckNowButton);
         _focusFrost.Attach(PortUpdateAllButton, isPrimaryAccent: true);
+        _focusFrost.Attach(WidgetsResetLayoutButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
         _focusFrost.Attach(ThemePackPreviewLoadingButton);
         _focusFrost.Attach(ThemePackInstallButton);
         _focusFrost.Attach(ThemePackRemoveButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
-        // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包 → 界面缩放。
+        // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
         _appearanceFields = [ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
-            ThemeStatusBarScaleSlider, UiScaleModeComboBox, UiScaleNumberBox];
-        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard, ScaleCard];
-        // 左侧快捷栏与窗口比例已移到通用页，这里只保留圆角与弹出层检测需要的引用。
-        // 端口更新的控件也在通用页，一并纳入 Tab 顺序与圆角处理。
-        // 顺序与 GeneralSettingsContent 的视觉顺序一致：语言 → 快捷栏 → 窗口比例 → 端口更新。
-        _generalAppearanceFields = [LanguageSelector, WindowRatioComboBox, SettingsRailToggle, TrayCloseComboBox,
-            RailGeneralCheckBox, RailAccountCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox,
-            RailLaunchParamsCheckBox, RailSavesCheckBox, RailPrecompileCheckBox,
-            RailPersonalizationCheckBox, RailAboutCheckBox,
-            StorageChangeButton, StorageResetButton, StorageOpenButton, StorageCopyExistingCheck,
-            StorageCacheScanButton, StorageCacheCleanButton,
-            PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortCheckNowButton, PortUpdateAllButton];
-        // 顺序与 GeneralSettingsContent 的视觉顺序一致：语言 → 快捷栏 → 窗口比例 → 数据目录 → 旧版缓存 → 端口更新。
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, StorageDataCard, StorageCacheCard,
-            PortUpdateOptionsCard, PortUpdateListCard];
+            ThemeStatusBarScaleSlider];
+        _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
+        // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
+        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 界面缩放。
+        _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, TrayCloseComboBox, WindowRatioComboBox,
+            RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox, RailWidgetsCheckBox,
+            RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
+            RailPrecompileCheckBox, RailUpdatesCheckBox, RailAboutCheckBox];
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -187,7 +189,6 @@ public sealed partial class SettingsPane : UserControl
         UiScaleNumberBox.Minimum = LauncherAppearanceSettings.MinimumUiScale;
         UiScaleNumberBox.Maximum = LauncherAppearanceSettings.MaximumUiScale;
         AboutVersionValue.Text = LauncherBuildInfo.DisplayVersion;
-        InitStorageCard();
     }
 
     public event EventHandler? Dismissed;
@@ -203,10 +204,10 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? AccountPreferencesLoadRequested;
     public event EventHandler? AccountPreferencesSignOutRequested;
     internal event EventHandler<LauncherAccountPreferenceSelection>? AccountPreferencesSaveRequested;
+    internal event EventHandler<bool>? StarScoutConsentChanged;
     public event EventHandler? AuthorizationPageRequested;
     public event EventHandler? UpdateCheckRequested;
     public event EventHandler? UpdateInstallRequested;
-    public event EventHandler<LauncherDashboardCardsChangedEventArgs>? DashboardCardsChanged;
     internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
@@ -228,8 +229,47 @@ public sealed partial class SettingsPane : UserControl
         AccountPreferencesCard.Visibility == Visibility.Visible;
 
     private LauncherDanmakuStyle? _accountDanmakuStyle;
+    private bool _updatingStarScoutToggle;
     private (LauncherAppearanceSettings Settings, LauncherPalette Palette, LauncherText Text, bool HighContrast, bool SignedIn, LauncherDanmakuStyle? Style)? _pendingAppearance;
     private bool _appearanceFlushQueued;
+
+    internal void SetStarScoutConsent(bool accepted)
+    {
+        if (StarScoutTelemetryToggle is null)
+            return;
+        _updatingStarScoutToggle = true;
+        try
+        {
+            StarScoutTelemetryToggle.IsOn = accepted;
+        }
+        finally
+        {
+            _updatingStarScoutToggle = false;
+        }
+    }
+
+    internal void SetStarScoutCount(int count)
+    {
+        if (StarScoutCountText is null)
+            return;
+        if (count >= 0)
+        {
+            StarScoutCountText.Text = $"已有 {count:N0} 人加入星探计划";
+            StarScoutCountText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            StarScoutCountText.Text = string.Empty;
+            StarScoutCountText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void StarScoutTelemetryToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_updatingStarScoutToggle)
+            return;
+        StarScoutConsentChanged?.Invoke(this, StarScoutTelemetryToggle.IsOn);
+    }
 
     internal void SetAccountDanmakuStyle(LauncherDanmakuStyle? style)
     {
@@ -363,9 +403,6 @@ public sealed partial class SettingsPane : UserControl
         // 仓库管理页：卡片 / 描边 / 正文 / 次要文字 / 强调 / 强调淡底，与「目录」「预编译」同一套入参。
         RepositoryManageControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
-            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
-        DashboardCardsSettingsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
-            (Brush)Resources["TitleBrush"], (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
         ThemeStoreControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
@@ -702,7 +739,6 @@ public sealed partial class SettingsPane : UserControl
 
     private void SetCategoryText()
     {
-        DashboardCardsSettingsControl.ApplyLocalization(_text);
         if (_launcherText is not null)
             ConnectionSettingsControl.ApplyLocalization(_launcherText);
         if (_launcherText is not null)
@@ -733,8 +769,8 @@ public sealed partial class SettingsPane : UserControl
         AboutVersionLabel.Text = _text("aboutVersion");
         // 通用页的语言下拉框：标签、说明、候选与选中项都跟着词表重设（换语言时也走这里）。
         UpdateLanguageControls();
-        // 通用页的数据目录 / 旧版缓存：标签与（可能已经变了的）当前路径都要重刷一次。
-        ApplyStorageLocalization();
+        // 小组件页文案与动态插件小组件列表跟着词表重设。
+        ApplyWidgetsLocalization();
         SettingsRailLabel.Text = _text("settingsRailLabel");
         SettingsRailDescription.Text = _text("settingsRailDescription");
         TrayCloseLabel.Text = _text("settingsTrayCloseLabel");
@@ -745,12 +781,14 @@ public sealed partial class SettingsPane : UserControl
         SettingsRailPagesHeading.Text = _text("settingsRailPages");
         RailGeneralCheckBox.Content = _text("general");
         RailAccountCheckBox.Content = _text("account");
+        RailPersonalizationCheckBox.Content = _text("personalization");
+        RailWidgetsCheckBox.Content = WidgetText("widgets", "小组件");
         RailConnectionCheckBox.Content = _text("connection");
         RailGameDirectoryCheckBox.Content = _text("gameDirectory");
         RailLaunchParamsCheckBox.Content = _text("launchParams");
         RailSavesCheckBox.Content = _text("savesSection");
         RailPrecompileCheckBox.Content = _text("precompile");
-        RailPersonalizationCheckBox.Content = _text("personalization");
+        RailUpdatesCheckBox.Content = _text("updates");
         RailAboutCheckBox.Content = _text("about");
         AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
@@ -792,6 +830,9 @@ public sealed partial class SettingsPane : UserControl
         MaterialLabel.Text = _text("appearanceMaterial");
         ScaleLabel.Text = _text("appearanceScale");
         WindowRatioLabel.Text = _text("appearanceWindowRatio");
+        WindowRatioFreeItem.Content = WidgetText("appearanceWindowRatioFree", "自由");
+        RememberWindowBoundsLabel.Text = WidgetText("settingsRememberWindowBounds", "记住上次窗口大小与位置");
+        RememberWindowBoundsDescription.Text = WidgetText("settingsRememberWindowBoundsDescription", "下次启动时恢复上次关闭前的窗口尺寸与屏幕位置");
         AutomationProperties.SetLabeledBy(ThemeColorComboBox, ThemeColorLabel);
         AutomationProperties.SetLabeledBy(ThemeComboBox, ThemeLabel);
         AutomationProperties.SetLabeledBy(WindowStyleComboBox, WindowStyleLabel);
@@ -800,6 +841,7 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetLabeledBy(UiScaleModeComboBox, ScaleLabel);
         AutomationProperties.SetName(UiScaleNumberBox, _text("appearanceScalePercent"));
         AutomationProperties.SetLabeledBy(WindowRatioComboBox, WindowRatioLabel);
+        AutomationProperties.SetName(RememberWindowBoundsToggle, RememberWindowBoundsLabel.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
         ApplyThemeColorOptions();
         ApplyPersonalizationDescription();
@@ -852,13 +894,19 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private CheckBox[] SettingsRailPageCheckBoxes() => [RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox,
-        RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
+        RailWidgetsCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
         RailPrecompileCheckBox, RailUpdatesCheckBox, RailAboutCheckBox];
 
     private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_appearanceReady)
             Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
+    }
+
+    private void RememberWindowBoundsToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_appearanceReady)
+            Commit(_appearance with { RememberWindowBounds = RememberWindowBoundsToggle.IsOn });
     }
 
     /// <summary>托盘关闭行为：和关闭确认框里的「记住我的选择」共用 tray-preferences.json 的 closeAction。</summary>
@@ -932,7 +980,13 @@ public sealed partial class SettingsPane : UserControl
         MotionEffectsComboBox.SelectedIndex = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 1 : 0;
         // 极速档只是临时把「生效材质」压成纯色，用户选的那一项仍然记着；下拉因此只置灰、不改选值。
         MaterialComboBox.IsEnabled = _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio == AppearanceAspectRatio.Ratio16x10 ? 1 : 0;
+        WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio switch
+        {
+            AppearanceAspectRatio.Ratio16x10 => 1,
+            AppearanceAspectRatio.Free => 2,
+            _ => 0,
+        };
+        RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
         SettingsRailToggle.IsOn = _appearance.EnableSettingsRail;
         SyncTrayCloseToggle();
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
@@ -1017,8 +1071,14 @@ public sealed partial class SettingsPane : UserControl
             LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
         foreach (var card in _generalAppearanceCards)
             LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        foreach (var card in new[] { PortUpdateOptionsCard, PortUpdateListCard, WidgetsLayoutCard, BuiltInWidgetsCard, PluginWidgetsCard })
+            LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        foreach (var field in new Control[] { PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, WidgetsResetLayoutButton, WidgetGpuOverrideBox })
+            LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
         LauncherCornerStyle.Apply(AccountDetails, Border.CornerRadiusProperty, surfaceDesign, rounded);
         LauncherCornerStyle.Apply(AccountPreferencesCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(StarScoutTelemetryCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(StarScoutTelemetryToggle, Control.CornerRadiusProperty, controlDesign, rounded);
         LauncherCornerStyle.Apply(AboutVersionCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
         LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
         foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
@@ -1194,6 +1254,7 @@ public sealed partial class SettingsPane : UserControl
 
     private Control? FirstCategoryFocusStop(int index) =>
         index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(control => control.IsEnabled)
+            : index == Array.IndexOf(_categories, WidgetsButton) ? WidgetsFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
             : index == Array.IndexOf(_categories, ConnectionButton) ? ConnectionFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, SavesButton)
@@ -1202,7 +1263,7 @@ public sealed partial class SettingsPane : UserControl
                     ? RepositoryManageControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PrecompileButton)
                     ? PrecompileControl.FocusStops().FirstOrDefault() ?? BackButton
-                : index == Array.IndexOf(_categories, UpdatesButton) ? UpdateControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, UpdatesButton) ? UpdateFocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GeneralButton) ? GeneralSettingsFocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GameDirectoryButton) ? GameDirectoryControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, LaunchParamsButton) ? LaunchParamsControl.FocusStops().FirstOrDefault() ?? BackButton
@@ -1240,6 +1301,7 @@ public sealed partial class SettingsPane : UserControl
     }
 
     internal bool HasOpenTransientPopup => _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
+        .Append(PortIntervalComboBox)
         .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
 
@@ -1473,6 +1535,7 @@ public sealed partial class SettingsPane : UserControl
         bool account = Is(AccountButton);
         bool general = Is(GeneralButton);
         bool personalization = Is(PersonalizationButton);
+        bool widgets = Is(WidgetsButton);
         bool about = Is(AboutButton);
         bool connection = Is(ConnectionButton);
         bool repository = Is(RepositoryButton);
@@ -1486,6 +1549,7 @@ public sealed partial class SettingsPane : UserControl
         AccountScrollViewer.Visibility = account ? Visibility.Visible : Visibility.Collapsed;
         GeneralSettingsScrollViewer.Visibility = general ? Visibility.Visible : Visibility.Collapsed;
         PersonalizationScrollViewer.Visibility = personalization ? Visibility.Visible : Visibility.Collapsed;
+        WidgetsScrollViewer.Visibility = widgets ? Visibility.Visible : Visibility.Collapsed;
         AboutScrollViewer.Visibility = about ? Visibility.Visible : Visibility.Collapsed;
         if (about)
             RefreshAboutPeople();
@@ -1497,7 +1561,7 @@ public sealed partial class SettingsPane : UserControl
         GameDirectoryControl.Visibility = gameDirectory ? Visibility.Visible : Visibility.Collapsed;
         LaunchParamsControl.Visibility = launchParams ? Visibility.Visible : Visibility.Collapsed;
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
-        UpdateControl.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
+        UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1508,6 +1572,7 @@ public sealed partial class SettingsPane : UserControl
         bool childReduceMotion = _reduceMotion || suppressChildEntrance;
         var account = _selectedIndex == Array.IndexOf(_categories, AccountButton);
         var personalization = _selectedIndex == Array.IndexOf(_categories, PersonalizationButton);
+        var widgets = _selectedIndex == Array.IndexOf(_categories, WidgetsButton);
         var about = _selectedIndex == Array.IndexOf(_categories, AboutButton);
         var general = _selectedIndex == Array.IndexOf(_categories, GeneralButton);
         var connection = _selectedIndex == Array.IndexOf(_categories, ConnectionButton);
@@ -1541,10 +1606,11 @@ public sealed partial class SettingsPane : UserControl
         if (general)
         {
             GeneralSettingsScrollViewer.ChangeView(null, 0, null, true);
-            DashboardCardsSettingsControl.AnimateEntrance(reduceMotion: true);
-            // 数据目录可能被「目录」页或环境变量改过；旧版缓存也可能刚被清掉，进页重扫一次。
-            RefreshStorageCard();
-            ScheduleStorageScan();
+        }
+        if (widgets)
+        {
+            WidgetsScrollViewer.ChangeView(null, 0, null, true);
+            RefreshWidgetsPage();
         }
         if (connection)
         {
@@ -1570,7 +1636,8 @@ public sealed partial class SettingsPane : UserControl
         }
         if (updates)
         {
-            // 面板自己滚到顶：版本 / 状态 / 日志每次都从同一处开始读。
+            // 面板自己滚到顶：启动器更新与仓库更新每次都从同一处开始读。
+            UpdatesPageScrollViewer.ChangeView(null, 0, null, true);
             UpdateControl.Refresh();
             UpdateControl.AnimateEntrance(childReduceMotion);
         }
@@ -1826,6 +1893,7 @@ public sealed partial class SettingsPane : UserControl
             RepositoryManageControl.WantsKey(key))
             return;
         var openCombo = _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
+            .Append(PortIntervalComboBox)
             .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
             .Append(ConnectionSettingsControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
         bool repositoryMenuOpen = _selectedIndex >= 0 &&
@@ -1902,6 +1970,7 @@ public sealed partial class SettingsPane : UserControl
             StartSliderRepeatSound(key);
 
         bool generalPage = _selectedIndex == Array.IndexOf(_categories, GeneralButton);
+        bool widgetsPage = _selectedIndex == Array.IndexOf(_categories, WidgetsButton);
         bool repositoryPage = ReferenceEquals(_categories[_selectedIndex], SavesButton);
         bool updatesPage = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
         bool gameDirectoryPage = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
@@ -1910,6 +1979,7 @@ public sealed partial class SettingsPane : UserControl
         if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
             return; // The native popup owns arrows, Tab and Escape while open.
         var previewStops = generalPage ? GeneralSettingsFocusStops()
+            : widgetsPage ? WidgetsFocusStops()
             : repositoryPage ? RepositorySettingsControl.FocusStops()
             : updatesPage ? UpdateFocusStops()
             : gameDirectoryPage ? GameDirectoryControl.FocusStops()
@@ -1950,11 +2020,14 @@ public sealed partial class SettingsPane : UserControl
             }
             if (key is VirtualKey.Left or VirtualKey.Right)
             {
+                if (previewField is TextBox or NumberBox)
+                    return;
                 args.Handled = true;
                 int direction = key == VirtualKey.Right ? 1 : -1;
                 var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
-                    : UpdateControl.FindHorizontalStop(previewField, direction);
+                    : updatesPage ? UpdateControl.FindHorizontalStop(previewField, direction)
+                    : null;
                 if (next is not null || direction < 0)
                     FocusControl(next ?? _categories[_selectedIndex]);
                 return;
@@ -2120,6 +2193,8 @@ public sealed partial class SettingsPane : UserControl
             stops.AddRange(PrecompileControl.FocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
         else if (_selectedIndex == Array.IndexOf(_categories, PersonalizationButton))
             stops.AddRange(_appearanceFields.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
+        else if (_selectedIndex == Array.IndexOf(_categories, WidgetsButton))
+            stops.AddRange(WidgetsFocusStops());
         else if (_selectedIndex == Array.IndexOf(_categories, ConnectionButton))
             stops.AddRange(ConnectionFocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
         else if (_selectedIndex == Array.IndexOf(_categories, AccountButton))

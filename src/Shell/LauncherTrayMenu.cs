@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -71,6 +72,7 @@ internal sealed class LauncherTrayMenu : IDisposable
     private readonly Action _onExit;
     private readonly bool _isDark;
     private Button? _primaryButton;
+    private DispatcherQueueTimer? _dismissTimer;
     private bool _disposed;
     private long _shownAt;
 
@@ -166,10 +168,12 @@ internal sealed class LauncherTrayMenu : IDisposable
 
         // 进程在后台时 Activate 抢不到前台，点击会落空、菜单随即被判 Deactivated 收起。
         SetForegroundWindow(_hwnd);
+        StartDismissWatcher();
     }
 
     internal void Hide()
     {
+        StopDismissWatcher();
         if (!_disposed)
             _appWindow.Hide();
     }
@@ -180,6 +184,7 @@ internal sealed class LauncherTrayMenu : IDisposable
             return;
         _disposed = true;
 
+        StopDismissWatcher();
         _window.Activated -= OnActivated;
         _window.Content = null;
         _appWindow.Hide();
@@ -189,10 +194,41 @@ internal sealed class LauncherTrayMenu : IDisposable
     private void OnActivated(object sender, WindowActivatedEventArgs args)
     {
         // 点菜单外面或切到别的窗口就收起，和系统菜单行为一致。
-        // 刚弹出的 250ms 内忽略，否则抢前台的瞬间会被自己判成 Deactivated。
+        // 刚弹出的 180ms 内忽略，否则抢前台的瞬间会被自己判成 Deactivated。
         if (args.WindowActivationState == WindowActivationState.Deactivated
-            && Environment.TickCount64 - _shownAt > 250)
-            _appWindow.Hide();
+            && Environment.TickCount64 - _shownAt > 180)
+            Hide();
+    }
+
+    private void StartDismissWatcher()
+    {
+        if (_disposed)
+            return;
+        if (_dismissTimer is null)
+        {
+            var dq = DispatcherQueue.GetForCurrentThread();
+            if (dq is null)
+                return;
+            _dismissTimer = dq.CreateTimer();
+            _dismissTimer.Interval = TimeSpan.FromMilliseconds(80);
+            _dismissTimer.IsRepeating = true;
+            _dismissTimer.Tick += (_, _) =>
+            {
+                if (_disposed || !_appWindow.IsVisible)
+                {
+                    StopDismissWatcher();
+                    return;
+                }
+                if (Environment.TickCount64 - _shownAt > 180 && GetForegroundWindow() != _hwnd)
+                    Hide();
+            };
+        }
+        _dismissTimer.Start();
+    }
+
+    private void StopDismissWatcher()
+    {
+        _dismissTimer?.Stop();
     }
 
     private FrameworkElement BuildContent(bool dark, string primaryText, string openText, string settingsText,
@@ -343,6 +379,9 @@ internal sealed class LauncherTrayMenu : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint hwnd);
