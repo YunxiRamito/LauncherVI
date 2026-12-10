@@ -260,7 +260,7 @@ GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀�
 
 ## 10. 发版流程（推包）
 
-三个地方要同时更新：**R2（更新源）、GitHub、gtahub**。少一处就会出现“有的用户收得到更新、有的收不到”。
+四个地方要同时更新：**R2（更新源）、GitHub、gtahub、官网更新日志（`vi.ramirinko.top/changelog/`）**。少一处就会出现“有的用户收得到更新、有的收不到，或官网与客户端版本日志不同步”。
 
 ### 10.1 改版本号
 
@@ -341,7 +341,16 @@ pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -La
 
 `-Version` 管包名，`-Label` 管 tag 与标题。Forgejo 端若已有同名 release，默认不重建，需明确加 `-Update` 才更新文案或预发布标记。`-Action verify` 是只读前置检查。mirror 前先 `git fetch --tags`，再确认远端 main 和 tag 的提交关系。
 
-### 10.6 踩过的坑
+### 10.6 官网更新日志同步（`vi.ramirinko.top/changelog/`）
+
+R2 与 GitHub Release 发完后，同步把本版更新日志发到官网控制台，让首页最新发版卡片、`/changelog/` 页面和 `/rss.xml` 保持一致：
+
+1. 打开 `https://console.vi.ramirinko.top/admin/#/launcher/changelog`（或使用带管理员会话的 `POST /api/admin/launcher/changelog/import-github`）；
+2. 点击 **「从 GitHub 导入草稿」** 自动拉取刚发布的 `vX.Y.Z` Release 标题、正文与分类条目；
+3. 核对并补齐 **简体中文 / 繁體中文 / English / 日本語** 译文、版本号与下载链接（固定使用 `https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe`），将状态切为 `published` 保存；
+4. 线上读回 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vi.ramirinko.top/changelog/` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已展示。
+
+### 10.7 踩过的坑
 
 | 现象 | 原因 / 处理 |
 |---|---|
@@ -352,14 +361,15 @@ pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -La
 | `launcher-strings.json.gz` 冲突 | 二进制资源不手工合并，跑 `tools\Compress-Resources.ps1 -Root "."` 重新生成 |
 | `.preview\publish\setup` 里的安装包忽然没了 | 有脚本/清理把它当临时文件删了。出包后立刻发版，别隔太久 |
 
-### 10.7 发版后自检
+### 10.8 发版后自检
 
 1. R2：`manifest.json` 的 payload `version` / `sha256` / `sizeBytes` 与本地 zip 一致，固定安装包链接可读，旧包清理结果符合脚本输出
 2. 老版本启动器点「检查更新」能收到（清单版本大于本机 `FileVersion`），并能区分安装包与自更新 zip 的 runtime 指纹
-3. 安装后版本角标显示发布标签（`0.2.2-alpha.1`），文件属性和清单使用四段版本 `0.2.2.1`
+3. 安装后版本角标显示发布标签（`0.2.5`），文件属性和清单使用四段版本 `0.2.5.0`
 4. GitHub 与 gtahub 的 release 均指向 `main` 对应提交，附件齐全且 SHA-256 与本地最终产物一致（exe / zip / manifest）
 5. GitHub release 正文包含标签与文件版本，更新说明、修复和累积内容与实际改动一致
-6. 群里公告的下载链接用 `LauncherVI-Setup-latest.exe`，不要贴带版本号的那条
+6. 官网 `vi.ramirinko.top/changelog/`、首页最新发版卡片及 `/rss.xml` 已同步发布对应版本更新日志
+7. 群里公告的下载链接用 `LauncherVI-Setup-latest.exe`，不要贴带版本号的那条
 ---
 
 ## 11. 仓库维护：端口 EXE 发布到 Cloudflare R2
