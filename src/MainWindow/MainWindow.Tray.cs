@@ -224,13 +224,37 @@ public sealed partial class MainWindow
 
     internal void ExitFromTray()
     {
+        if (_exitRequested)
+            return;
+
         _exitRequested = true;
         StopTrayMemoryTimer();
         _trayMenu?.Dispose();
         _trayMenu = null;
         _tray?.Dispose();
         _tray = null;
-        Close();
+
+        try { _lifetime.Cancel(); } catch { }
+
+        // Defer Close/Exit onto the next dispatcher turn so an active ContentDialog
+        // ("点 X -> 关闭程序") finishes closing cleanly instead of swallowing Close().
+        var queue = DispatcherQueue;
+        void FinishExit()
+        {
+            try { Close(); } catch { }
+            try { Application.Current?.Exit(); } catch { }
+            // Safety net: if a WinUI XAML island or hidden tray window keeps the message loop alive, force exit.
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1200).ConfigureAwait(false);
+                Environment.Exit(0);
+            });
+        }
+
+        if (queue is not null && !queue.TryEnqueue(DispatcherQueuePriority.Normal, FinishExit))
+            FinishExit();
+        else if (queue is null)
+            FinishExit();
     }
 
     /// <summary>右键托盘图标：弹启动器样式的 WinUI 菜单（而不是系统 TrackPopupMenu）。</summary>
@@ -241,6 +265,12 @@ public sealed partial class MainWindow
 
         try
         {
+            if (_trayMenu is not null && _trayMenu.IsDark != _palette.IsDark)
+            {
+                _trayMenu.Dispose();
+                _trayMenu = null;
+            }
+
             _trayMenu ??= new LauncherTrayMenu(
                 _palette.IsDark,
                 _text.Get("trayStart"),

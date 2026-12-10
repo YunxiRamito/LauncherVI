@@ -69,13 +69,17 @@ internal sealed class LauncherTrayMenu : IDisposable
     private readonly Action _onOpen;
     private readonly Action _onSettings;
     private readonly Action _onExit;
+    private readonly bool _isDark;
     private Button? _primaryButton;
     private bool _disposed;
     private long _shownAt;
 
+    internal bool IsDark => _isDark;
+
     internal LauncherTrayMenu(bool dark, string primaryText, string openText, string settingsText, string exitText,
         Action onPrimary, Action onOpen, Action onSettings, Action onExit)
     {
+        _isDark = dark;
         _onPrimary = onPrimary;
         _onOpen = onOpen;
         _onSettings = onSettings;
@@ -141,14 +145,22 @@ internal sealed class LauncherTrayMenu : IDisposable
         if (!GetCursorPos(out var point))
             point = default;
 
+        // MoveAndResize operates in physical pixels while XAML layout (MenuWidth/MenuHeight/ItemHeight)
+        // is in 96-DPI DIPs. Scale by the window/monitor DPI so high-DPI screens never clip the menu.
+        uint dpi = GetDpiForWindow(_hwnd);
+        double scale = dpi >= 96 ? dpi / 96.0 : 1.0;
+        int physWidth = (int)Math.Ceiling(MenuWidth * scale);
+        int physHeight = (int)Math.Ceiling(MenuHeight * scale);
+        int margin = (int)Math.Ceiling(8 * scale);
+
         var area = DisplayArea.GetFromPoint(new PointInt32(point.X, point.Y), DisplayAreaFallback.Primary);
         var work = area.WorkArea;
-        int x = Math.Clamp(point.X - MenuWidth + 8, work.X, work.X + work.Width - MenuWidth);
-        int y = point.Y - MenuHeight - 8;
+        int x = Math.Clamp(point.X - physWidth + margin, work.X, Math.Max(work.X, work.X + work.Width - physWidth));
+        int y = point.Y - physHeight - margin;
         if (y < work.Y)
-            y = Math.Min(point.Y + 8, work.Y + work.Height - MenuHeight);
+            y = Math.Min(point.Y + margin, Math.Max(work.Y, work.Y + work.Height - physHeight));
 
-        _appWindow.MoveAndResize(new RectInt32(x, y, MenuWidth, MenuHeight));
+        _appWindow.MoveAndResize(new RectInt32(x, y, physWidth, physHeight));
         _shownAt = Environment.TickCount64;
         _window.Activate();
 
@@ -331,4 +343,7 @@ internal sealed class LauncherTrayMenu : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
 }
