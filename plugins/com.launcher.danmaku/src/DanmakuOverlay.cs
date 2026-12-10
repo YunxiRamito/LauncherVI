@@ -147,6 +147,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private double _width;
     private double _height;
+    private Rect _anchorRect;
     private double _dockWidth = ControlPanelWidth;
     private double _dockHeight = 42;
     private double _collapsedDockWidth = 42;
@@ -280,6 +281,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         _width = Math.Max(0, context.Width);
         _height = Math.Max(0, context.Height);
+        _anchorRect = context.AnchorRect;
         _dockExpanded = context.Settings.GetFlag(DockExpandedSettingKey, true);
         _adminFilter = ReadAdminFilter();
 
@@ -311,7 +313,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         _muteWatch = DanmakuMuteHub.Observe(OnMuteChanged);
 
-        _geometryChangedHandler = (_, args) => OnGeometryChanged(args.Width, args.Height);
+        _geometryChangedHandler = (_, args) => OnGeometryChanged(args);
         context.GeometryChanged += _geometryChangedHandler;
 
         ApplyTheme();
@@ -781,7 +783,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _defaultPlaceholder = Text("pluginsDanmakuSendPlaceholder", "发一条弹幕（1–60 字）");
         _shownPlaceholder = _defaultPlaceholder;
         _inlineSend.PlaceholderText = _defaultPlaceholder;
-        _inlineSend.MinWidth = 96;
+        _inlineSend.MinWidth = 64;
         _inlineSend.MinHeight = 32;
         _inlineSend.Height = 32;
         _inlineSend.FontSize = 12.5;
@@ -3369,16 +3371,25 @@ internal sealed class DanmakuOverlay : IDisposable
 
     // —— 几何布局（与右下角 ControlPanel 378 DIP 右缘严丝合缝对齐）——
 
-    private void OnGeometryChanged(double width, double height)
+    private void OnGeometryChanged(OverlayGeometryChangedEventArgs args)
     {
+        double width = args.Width;
+        double height = args.Height;
+        Rect anchor = args.AnchorRect;
         if (_disposed || width <= 0 || height <= 0)
             return;
-        if (Math.Abs(width - _width) < 0.5 && Math.Abs(height - _height) < 0.5)
+        bool sizeSame = Math.Abs(width - _width) < 0.5 && Math.Abs(height - _height) < 0.5;
+        bool anchorSame = Math.Abs(anchor.X - _anchorRect.X) < 0.5
+            && Math.Abs(anchor.Y - _anchorRect.Y) < 0.5
+            && Math.Abs(anchor.Width - _anchorRect.Width) < 0.5
+            && Math.Abs(anchor.Height - _anchorRect.Height) < 0.5;
+        if (sizeSame && anchorSame)
             return;
         CancelDockAnimation();
         ApplyDockVisualState(_dockExpanded);
         _width = width;
         _height = height;
+        _anchorRect = anchor;
         LayoutEverything();
     }
 
@@ -3393,11 +3404,20 @@ internal sealed class DanmakuOverlay : IDisposable
         double marginRight = compact ? CompactDockMarginRight : DockMarginRight;
         double marginBottom = compact ? CompactDockMarginBottom : DockMarginBottom;
 
-        double panelRight = Math.Max(EdgePadding, _width - marginRight);
-        double panelTop = Math.Max(EdgePadding, _height - marginBottom - ControlPanelHeight);
-        double alignedWidth = _width > 0
-            ? Math.Clamp(ControlPanelWidth, 240, Math.Max(240, _width - marginRight - EdgePadding))
-            : ControlPanelWidth;
+        bool hasAnchor = _anchorRect.Width > 0 && _anchorRect.Height > 0;
+        double panelRight = hasAnchor
+            ? Math.Clamp(_anchorRect.Right, EdgePadding, Math.Max(EdgePadding, _width - EdgePadding))
+            : Math.Max(EdgePadding, _width - marginRight);
+        double panelTop = hasAnchor
+            ? Math.Max(EdgePadding, _anchorRect.Top)
+            : Math.Max(EdgePadding, _height - marginBottom - ControlPanelHeight);
+        double alignedWidth = hasAnchor
+            ? (_width > 0
+                ? Math.Clamp(_anchorRect.Width, 200, Math.Max(200, panelRight - EdgePadding))
+                : _anchorRect.Width)
+            : (_width > 0
+                ? Math.Clamp(ControlPanelWidth, 240, Math.Max(240, _width - marginRight - EdgePadding))
+                : ControlPanelWidth);
 
         bool visualExpanded = _inlineSend.Visibility == Visibility.Visible;
         _dock.Width = visualExpanded ? alignedWidth : double.NaN;
@@ -3418,7 +3438,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         // 详细思考框：锚在输入栏正上方 8 DIP；引用条展开时贴紧到 6 DIP（引用条本身在输入栏内部）。
         double reservedTop = dockTop;
-        double thinkingWidth = Math.Min(alignedWidth, ControlPanelWidth);
+        double thinkingWidth = alignedWidth;
         if (_thinkingDock.Visibility == Visibility.Visible)
         {
             _thinkingDock.Width = thinkingWidth;
@@ -3437,7 +3457,7 @@ internal sealed class DanmakuOverlay : IDisposable
         // 待复核轻浮窗：再往上一格，只在自己可见时扣高度（关着就一点不让位）。
         if (_reviewPeek.Visibility == Visibility.Visible)
         {
-            double peekWidth = Math.Min(alignedWidth, ControlPanelWidth);
+            double peekWidth = alignedWidth;
             _reviewPeek.Width = peekWidth;
             _reviewPeek.MaxWidth = peekWidth;
             _reviewPeek.Measure(new Size(peekWidth, double.PositiveInfinity));

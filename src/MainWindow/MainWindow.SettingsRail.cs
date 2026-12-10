@@ -145,6 +145,7 @@ public sealed partial class MainWindow
         ControlPanel.ColumnDefinitions[0].Width = new GridLength(enabled ? 0 : 60);
         if (ContentViewport.ActualWidth > 0)
             UpdateLayoutWidth(ScaledContent.Width);
+        QueueSyncOverlayGeometry();
 
         string railKey = enabled
             ? $"1|{_text.Language}|{string.Join(',', _appearance.PinnedSettingsPages)}"

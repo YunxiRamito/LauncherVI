@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Rect = Windows.Foundation.Rect;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace LauncherVI;
@@ -60,6 +61,9 @@ public sealed partial class MainWindow
 
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
         PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
+        RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
 
         // 前台判定沿用宿主已有的一条：Activated 的 Deactivated 才是「不在前台」，
@@ -207,6 +211,23 @@ public sealed partial class MainWindow
         }
     }
 
+    private bool _overlayGeometrySyncQueued;
+
+    private void QueueSyncOverlayGeometry()
+    {
+        if (_closed || _overlayGeometrySyncQueued || _overlayMounts.Count == 0)
+            return;
+
+        _overlayGeometrySyncQueued = DispatcherQueue.TryEnqueue(
+            Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () =>
+            {
+                _overlayGeometrySyncQueued = false;
+                if (!_closed)
+                    SyncOverlayGeometry();
+            });
+    }
+
     /// <summary>窗口尺寸变了就把浮层重新撑满，并通知插件重算轨道 / 坐标。</summary>
     private void SyncOverlayGeometry()
     {
@@ -219,12 +240,37 @@ public sealed partial class MainWindow
             return;
 
         double scale = PluginOverlayHost.XamlRoot?.RasterizationScale ?? 1;
+        Rect anchorRect = ComputeOverlayAnchorRect();
         foreach (var mount in _overlayMounts)
         {
             mount.Element.Width = width;
             mount.Element.Height = height;
-            mount.Context.UpdateGeometry(width, height, scale);
+            mount.Context.UpdateGeometry(width, height, scale, anchorRect);
         }
+    }
+
+    private Rect ComputeOverlayAnchorRect()
+    {
+        if (RepositoryPicker is not { ActualWidth: > 0, ActualHeight: > 0 } ||
+            ControlPanel is not { ActualWidth: > 0, ActualHeight: > 0 })
+        {
+            return default;
+        }
+
+        try
+        {
+            var pickerBounds = RepositoryPicker.TransformToVisual(PluginOverlayHost)
+                .TransformBounds(new Rect(0, 0, RepositoryPicker.ActualWidth, RepositoryPicker.ActualHeight));
+            var panelBounds = ControlPanel.TransformToVisual(PluginOverlayHost)
+                .TransformBounds(new Rect(0, 0, ControlPanel.ActualWidth, ControlPanel.ActualHeight));
+            if (pickerBounds.Width > 0 && panelBounds.Height > 0)
+                return new Rect(pickerBounds.X, panelBounds.Y, pickerBounds.Width, panelBounds.Height);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+        }
+
+        return default;
     }
 
     /// <summary>
