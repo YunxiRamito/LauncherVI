@@ -21,6 +21,7 @@ public sealed partial class MainWindow
     private string? _verifiedUpdatePackage;
     // 上一次检查拿到的 release 日志（markdown 原文）：弹窗和设置页共用，不重复抓取。
     private string? _availableUpdateNotes;
+    private bool _availableUpdateNotesFailed;
     private CancellationTokenSource? _updateAction;
     private bool _updateDialogOpen;
 
@@ -113,6 +114,7 @@ public sealed partial class MainWindow
         _updateAction = action;
         _availableUpdate = null;
         _availableUpdateNotes = null;
+        _availableUpdateNotesFailed = false;
         _verifiedUpdatePackage = null;
         UpdateUiActivity resultActivity = UpdateUiActivity.UpToDate;
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
@@ -134,14 +136,16 @@ public sealed partial class MainWindow
             resultActivity = UpdateUiActivity.Available;
             LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（feed={release.FeedUri.Host}）");
             // 日志只抓一次：设置页的预览和弹窗的富文本都用这一份。
-            _availableUpdateNotes = await FetchUpdateNotesAsync(release.Version, action.Token).ConfigureAwait(true);
+            UpdateNotesResult notesResult = await FetchUpdateNotesAsync(release.Version, release.FeedUri, action.Token).ConfigureAwait(true);
+            _availableUpdateNotes = notesResult.Notes;
+            _availableUpdateNotesFailed = notesResult.Failed;
             if (_closed || action.IsCancellationRequested)
                 return;
 
             bool skipped = !interactive
                            && string.Equals(previousSkip, release.Version, StringComparison.OrdinalIgnoreCase);
             if (!skipped)
-                await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes).ConfigureAwait(true);
+                await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes, _availableUpdateNotesFailed).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
@@ -185,14 +189,22 @@ public sealed partial class MainWindow
     /// 点「立即安装」后弹窗不关闭：正文盖一层进度遮罩，主按钮变成「(33%) 正在下载」，
     /// 右侧只剩一个小的「取消」；取消后停止下载并恢复三个按钮。
     /// </summary>
-    private async Task ShowUpdateDialogAsync(string version, CancellationTokenSource action, string? notesOverride = null)
+    private async Task ShowUpdateDialogAsync(string version, CancellationTokenSource action,
+        string? notesOverride = null, bool notesFailedOverride = false)
     {
         if (_closed || _updateDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
 
-        string notes = notesOverride ?? await FetchUpdateNotesAsync(version, action.Token).ConfigureAwait(true) ?? string.Empty;
+        string notes = notesOverride ?? string.Empty;
+        bool notesFailed = notesFailedOverride;
+        if (notesOverride is null && !notesFailed && _availableUpdate is { } currentRelease)
+        {
+            UpdateNotesResult fetched = await FetchUpdateNotesAsync(version, currentRelease.FeedUri, action.Token).ConfigureAwait(true);
+            notes = fetched.Notes ?? string.Empty;
+            notesFailed = fetched.Failed;
+        }
         if (string.IsNullOrWhiteSpace(notes))
-            notes = _text.Get("updateDialogNotesUnavailable");
+            notes = _text.Get(notesFailed ? "updateDialogNotesFailed" : "updateDialogNotesUnavailable");
         if (_closed || action.IsCancellationRequested)
             return;
 
@@ -409,11 +421,11 @@ public sealed partial class MainWindow
             throw new UpdateRuntimeChangedException(installed, release.Runtime);
     }
 
-    /// <summary>取某个版本的 release notes 原文；取不到返回 null（没有日志不该挡住更新）。</summary>
-    private async Task<string?> FetchUpdateNotesAsync(string version, CancellationToken cancellation)
+    /// <summary>取某个版本的 release notes 原文；取不到返回空结果（没有日志不该挡住更新）。</summary>
+    private static async Task<UpdateNotesResult> FetchUpdateNotesAsync(string version, Uri? feedUri, CancellationToken cancellation)
     {
         string repo = LauncherRuntime.Settings.Updates.NotesRepo;
-        return await UpdateNotesClient.FetchAsync(version, repo, cancellation).ConfigureAwait(true);
+        return await UpdateNotesClient.FetchAsync(version, feedUri, repo, cancellation).ConfigureAwait(true);
     }
 
     private async void UpdateInstallRequested(object? sender, EventArgs args)
@@ -518,7 +530,12 @@ public sealed partial class MainWindow
         notes = _demoUpdateNotes ?? notes;
         skipped = _demoSkippedTag ?? skipped;
 #endif
-        PreferencesPane.SetUpdateSnapshot(snapshot with { Notes = notes, SkippedTag = skipped },
+        PreferencesPane.SetUpdateSnapshot(snapshot with
+            {
+                Notes = notes,
+                NotesFailed = string.IsNullOrWhiteSpace(notes) && _availableUpdateNotesFailed,
+                SkippedTag = skipped,
+            },
             key => _text.Get(key));
     }
 

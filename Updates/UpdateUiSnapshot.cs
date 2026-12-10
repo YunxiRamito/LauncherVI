@@ -21,6 +21,8 @@ public sealed record UpdateUiSnapshot(
     bool SourceConfigured = false,
     // Release 日志原文（markdown）。设置页按纯文本预览，弹窗按富文本渲染，两处共用一次抓取。
     string? Notes = null,
+    // 所有日志源都拉取失败（网络/限流/超时）时为 true，用于区分「拉取失败」与「该版本未提供日志」。
+    bool NotesFailed = false,
     // 用户点过「该版本不再提醒」时记下的版本号；面板据此显示「已忽略 + 仍然安装」。
     string? SkippedTag = null)
 {

@@ -248,7 +248,9 @@ public sealed partial class UpdatePane : UserControl
 
         string plain = LauncherMarkdown.ToPlainText(snapshot.Notes);
         bool hasNotes = plain.Length > 0;
-        NotesText.Text = hasNotes ? plain : _loc("updateDialogNotesUnavailable");
+        NotesText.Text = hasNotes
+            ? plain
+            : _loc(snapshot.NotesFailed ? "updateDialogNotesFailed" : "updateDialogNotesUnavailable");
         NotesVersion.Text = "v" + version;
 
         int lines = hasNotes ? plain.Count(character => character == '\n') + 1 : 0;

@@ -7,6 +7,7 @@
 param(
     [string]$Version = '',
     [string]$Channel = 'alpha',
+    [string]$NotesFile = '',
     [string]$AccountId = 'e4d6390df02bcdd069adf5d4916b4ff3',
     [string]$Bucket = 'launcher-assets',
     [string]$Origin = 'https://dl.ramirinko.top',
@@ -68,12 +69,24 @@ $uploads = @(
     @{ Key = 'launcher/manifest-mirror.json'; File = $mirror }
 )
 
+# 可选更新日志（Markdown）：优先用 -NotesFile，否则自动查找 .preview\publish\feed\notes-<Version>.md。
+$resolvedNotes = if ($NotesFile) { $NotesFile } else { Join-Path $feed "notes-$Version.md" }
+$hasNotes = $false
+if ($resolvedNotes -and (Test-Path -LiteralPath $resolvedNotes)) {
+    $uploads += @{ Key = "launcher/notes/$Version.md"; File = $resolvedNotes; ContentType = 'text/markdown; charset=utf-8' }
+    $hasNotes = $true
+} elseif ($NotesFile) {
+    throw "找不到更新日志文件：$NotesFile"
+}
+
 foreach ($item in $uploads) {
     $sizeMb = [math]::Round((Get-Item $item.File).Length / 1MB, 1)
     $done = $false
     for ($attempt = 1; $attempt -le $Attempts -and -not $done; $attempt++) {
         Write-Host ("==> {0}（{1} MB，第 {2}/{3} 次）" -f $item.Key, $sizeMb, $attempt, $Attempts)
-        $output = & $node $wrangler r2 object put "$Bucket/$($item.Key)" --file $item.File 2>&1
+        $wranglerArgs = @($wrangler, 'r2', 'object', 'put', "$Bucket/$($item.Key)", '--file', $item.File)
+        if ($item.ContentType) { $wranglerArgs += @('--content-type', $item.ContentType) }
+        $output = & $node @wranglerArgs 2>&1
         if ($LASTEXITCODE -eq 0) {
             $done = $true
         }
@@ -142,7 +155,12 @@ $packageRemote = Get-Remote "launcher/packages/LauncherVI-$Version.zip"
 $setupRemote = Get-Remote "launcher/setup/LauncherVI-Setup-$Version.exe"
 $latestRemote = Get-Remote 'launcher/setup/LauncherVI-Setup-latest.exe'
 
-foreach ($result in @($manifestRemote, $mirrorRemote, $packageRemote, $setupRemote, $latestRemote)) {
+$verifyList = @($manifestRemote, $mirrorRemote, $packageRemote, $setupRemote, $latestRemote)
+if ($hasNotes) {
+    $notesRemote = Get-Remote "launcher/notes/$Version.md"
+    $verifyList += $notesRemote
+}
+foreach ($result in $verifyList) {
     Write-Host ("    {0}  {1}  length={2}" -f ($(if ($result.Ok) { 'OK  ' } else { 'FAIL' })), $result.Url, $result.Length)
 }
 
