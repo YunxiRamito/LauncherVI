@@ -71,6 +71,7 @@ public partial class App : Application
             window.HandleProtocolActivation(activation);
 
         window.Activate();
+        window.InitializeTrayIcon();
     }
 
     /// <summary>The main window's HWND, needed by the file and folder pickers.</summary>

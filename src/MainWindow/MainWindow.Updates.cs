@@ -332,7 +332,7 @@ public sealed partial class MainWindow
                 download = null;
                 _updateAction = null;
                 dialog.Hide();
-                Close();
+                CloseForUpdate();
                 return;
             }
             catch (UpdateRuntimeChangedException error)
@@ -477,7 +477,7 @@ public sealed partial class MainWindow
             EnsureUpdateDataOutsideInstallation();
             await UpdateHelperLauncher.LaunchAsync(release, _verifiedUpdatePackage, LauncherBuildInfo.Version, action.Token);
             _updateAction = null;
-            Close();
+            CloseForUpdate();
         }
         catch (UpdateRuntimeChangedException error)
         {
