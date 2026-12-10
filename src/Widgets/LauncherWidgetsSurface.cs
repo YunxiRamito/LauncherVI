@@ -52,6 +52,9 @@ internal sealed class LauncherWidgetsSurface : Grid
     private LauncherWidgetSettings _settings;
     private string _selectedRepo;
     private string _language;
+    private string _playabilityStructureKey = string.Empty;
+    private string _fpsStructureKey = string.Empty;
+    private TextBlock? _playabilityLiveBlock;
 
     private bool _dragging;
     private Border? _dragTarget;
@@ -103,11 +106,15 @@ internal sealed class LauncherWidgetsSurface : Grid
         };
     }
 
-    public void RefreshContent()
+    public void RefreshContent() => RefreshContent(forceRebuild: false, refreshPlugins: true);
+
+    public void RefreshPortWatch() => RefreshContent(forceRebuild: false, refreshPlugins: false);
+
+    public void RefreshContent(bool forceRebuild, bool refreshPlugins = true)
     {
         if (DispatcherQueue is { } dq && !dq.HasThreadAccess)
         {
-            dq.TryEnqueue(RefreshContent);
+            dq.TryEnqueue(() => RefreshContent(forceRebuild, refreshPlugins));
             return;
         }
 
@@ -116,16 +123,28 @@ internal sealed class LauncherWidgetsSurface : Grid
         ApplyCardBrushes(_playabilityCard);
         ApplyCardBrushes(_fpsCard);
 
+        var prevPlayabilityVis = _playabilityCard.Visibility;
+        var prevFpsVis = _fpsCard.Visibility;
+        bool layoutDirty = forceRebuild;
+
         _playabilityCard.Visibility = _settings.EnablePlayability ? Visibility.Visible : Visibility.Collapsed;
+        if (_playabilityCard.Visibility != prevPlayabilityVis)
+            layoutDirty = true;
 
         if (_settings.EnablePlayability)
-            RenderPlayabilityCard();
+            layoutDirty |= RenderPlayabilityCard(forceRebuild);
 
-        bool showFps = _settings.EnableFps && RenderFpsCard();
+        bool fpsRebuilt = false;
+        bool showFps = _settings.EnableFps && RenderFpsCard(forceRebuild, out fpsRebuilt);
         _fpsCard.Visibility = showFps ? Visibility.Visible : Visibility.Collapsed;
+        if (_fpsCard.Visibility != prevFpsVis || fpsRebuilt)
+            layoutDirty = true;
 
-        SyncPluginWidgetCards();
-        ApplyResponsiveLayout();
+        if (refreshPlugins || forceRebuild)
+            layoutDirty |= SyncPluginWidgetCards();
+
+        if (layoutDirty)
+            ApplyResponsiveLayout();
     }
 
     public void ReloadSettings()
@@ -137,7 +156,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         }
 
         _settings = LauncherWidgetSettingsStore.Load();
-        RefreshContent();
+        RefreshContent(forceRebuild: true, refreshPlugins: true);
     }
 
     public void ResetLayout()
@@ -293,10 +312,31 @@ internal sealed class LauncherWidgetsSurface : Grid
         LauncherWidgetSettingsStore.Save(_settings);
     }
 
-    private void RenderPlayabilityCard()
+    private bool RenderPlayabilityCard(bool forceRebuild)
     {
-        _playabilityBody.Children.Clear();
         var snap = _getSnapshot();
+        bool hasLive = snap.LiveViewers is int live && live > 0;
+        string structureKey = BuildPlayabilityStructureKey(snap, hasLive);
+
+        if (!forceRebuild &&
+            string.Equals(structureKey, _playabilityStructureKey, StringComparison.Ordinal) &&
+            _playabilityBody.Children.Count > 0)
+        {
+            if (hasLive && _playabilityLiveBlock is not null)
+            {
+                string formatted = string.Format(
+                    CultureInfo.CurrentCulture,
+                    PortWatchStrings.Pick(_language, "watchingFormat"),
+                    snap.LiveViewers!.Value.ToString("N0", CultureInfo.CurrentCulture));
+                if (!string.Equals(_playabilityLiveBlock.Text, formatted, StringComparison.Ordinal))
+                    _playabilityLiveBlock.Text = formatted;
+            }
+            return false;
+        }
+
+        _playabilityStructureKey = structureKey;
+        _playabilityLiveBlock = null;
+        _playabilityBody.Children.Clear();
 
         // Header row: icon + title + inline muted "· 4,980 人在看" right beside the title.
         var headerRow = new StackPanel
@@ -307,13 +347,14 @@ internal sealed class LauncherWidgetsSurface : Grid
         };
         headerRow.Children.Add(MakeHeader("\uE9D2", PortWatchStrings.Pick(_language, "playabilityTitle")));
 
-        if (snap.LiveViewers is int live && live > 0)
+        if (hasLive)
         {
             string formatted = string.Format(
                 CultureInfo.CurrentCulture,
                 PortWatchStrings.Pick(_language, "watchingFormat"),
-                live.ToString("N0", CultureInfo.CurrentCulture));
+                snap.LiveViewers!.Value.ToString("N0", CultureInfo.CurrentCulture));
             var liveBlock = MakeText(formatted, 11.5, "muted");
+            _playabilityLiveBlock = liveBlock;
             headerRow.Children.Add(liveBlock);
         }
 
@@ -325,7 +366,7 @@ internal sealed class LauncherWidgetsSurface : Grid
                 ? PortWatchStrings.Pick(_language, "offline")
                 : PortWatchStrings.Pick(_language, "loading");
             _playabilityBody.Children.Add(MakeText(msg, 12, "muted"));
-            return;
+            return true;
         }
 
         // Tier 1: #1 Leader (full-width top row with WinUI Path crown icon + bold name + 6px bar).
@@ -383,6 +424,24 @@ internal sealed class LauncherWidgetsSurface : Grid
 
             _playabilityBody.Children.Add(runnersGrid);
         }
+
+        return true;
+    }
+
+    private string BuildPlayabilityStructureKey(PortWatchSnapshot snap, bool hasLive)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(_language).Append('|')
+          .Append(hasLive ? '1' : '0').Append('|')
+          .Append(snap.LastError.Length > 0 ? 'E' : 'O').Append('|')
+          .Append(snap.TopBuilds.Count);
+        foreach (var b in snap.TopBuilds)
+        {
+            sb.Append('|').Append(b.Name)
+              .Append(':').Append(b.Score.ToString("0.#", CultureInfo.InvariantCulture))
+              .Append(':').Append(b.Fps?.ToString("0.#", CultureInfo.InvariantCulture) ?? "-");
+        }
+        return sb.ToString();
     }
 
     private FrameworkElement CreateRunnerUpColumn(int rank, PlayabilityBuildEntry build)
@@ -456,15 +515,23 @@ internal sealed class LauncherWidgetsSurface : Grid
         };
     }
 
-    private bool RenderFpsCard()
+    private bool RenderFpsCard(bool forceRebuild, out bool rebuilt)
     {
-        _fpsBody.Children.Clear();
+        rebuilt = false;
         string selectedRepo = _selectedRepo.Length > 0 ? _selectedRepo : (_getSelectedRepo() ?? string.Empty).Trim();
         string gpuOverride = _settings.GpuOverride;
         var snap = _getSnapshot();
 
         if (snap.LabSamples is null && snap.AllBuilds.Count == 0 && snap.SiteStats is null)
+        {
+            if (_fpsBody.Children.Count > 0 || _fpsStructureKey.Length > 0)
+            {
+                _fpsBody.Children.Clear();
+                _fpsStructureKey = string.Empty;
+                rebuilt = true;
+            }
             return false;
+        }
 
         RepoFpsEstimate? estimate = null;
         foreach (var source in _fpsSources)
@@ -479,7 +546,35 @@ internal sealed class LauncherWidgetsSurface : Grid
         }
 
         if (estimate is not { HasData: true })
+        {
+            if (_fpsBody.Children.Count > 0 || _fpsStructureKey.Length > 0)
+            {
+                _fpsBody.Children.Clear();
+                _fpsStructureKey = string.Empty;
+                rebuilt = true;
+            }
             return false;
+        }
+
+        string gpuLine = estimate.MatchedGpu.Length > 0 ? estimate.MatchedGpu : estimate.DetectedGpu;
+        string fpsKey = string.Format(
+            CultureInfo.InvariantCulture,
+            "{0}|{1}|{2:0.#}|{3}|{4}|{5}|{6}|{7}",
+            _language,
+            selectedRepo,
+            estimate.MedianFps!.Value,
+            estimate.MedianLow1?.ToString("0.#", CultureInfo.InvariantCulture) ?? "-",
+            gpuLine,
+            estimate.TestersCount,
+            estimate.SampleCount,
+            gpuOverride);
+
+        if (!forceRebuild && string.Equals(fpsKey, _fpsStructureKey, StringComparison.Ordinal) && _fpsBody.Children.Count > 0)
+            return true;
+
+        _fpsStructureKey = fpsKey;
+        _fpsBody.Children.Clear();
+        rebuilt = true;
 
         _fpsBody.Children.Add(MakeHeader("\uE950", PortWatchStrings.Pick(_language, "fpsTitle")));
 
@@ -504,7 +599,6 @@ internal sealed class LauncherWidgetsSurface : Grid
         }
         _fpsBody.Children.Add(metricRow);
 
-        string gpuLine = estimate.MatchedGpu.Length > 0 ? estimate.MatchedGpu : estimate.DetectedGpu;
         if (gpuLine.Length > 0)
             _fpsBody.Children.Add(MakeText(gpuLine, 11.5, "text"));
 
@@ -519,8 +613,9 @@ internal sealed class LauncherWidgetsSurface : Grid
         return true;
     }
 
-    private void SyncPluginWidgetCards()
+    private bool SyncPluginWidgetCards()
     {
+        bool changed = false;
         IReadOnlyList<HostWidgetContribution> contributions;
         try
         {
@@ -547,6 +642,7 @@ internal sealed class LauncherWidgetsSurface : Grid
                 entry = new PluginCardEntry(key, card, body, contribution);
                 _pluginCards[key] = entry;
                 _stage.Children.Add(card);
+                changed = true;
             }
             else
             {
@@ -556,6 +652,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             }
 
             RenderPluginWidgetCard(entry);
+            changed = true;
         }
 
         // Remove cards for widgets that were disabled or unloaded.
@@ -563,8 +660,13 @@ internal sealed class LauncherWidgetsSurface : Grid
         foreach (string stale in staleKeys)
         {
             if (_pluginCards.Remove(stale, out var entry))
+            {
                 _stage.Children.Remove(entry.Card);
+                changed = true;
+            }
         }
+
+        return changed;
     }
 
     private void RenderPluginWidgetCard(PluginCardEntry entry)
@@ -621,8 +723,10 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (w <= 0 || h <= 0)
             return;
 
-        _stage.Width = w;
-        _stage.Height = h;
+        if (double.IsNaN(_stage.Width) || Math.Abs(_stage.Width - w) > 0.01)
+            _stage.Width = w;
+        if (double.IsNaN(_stage.Height) || Math.Abs(_stage.Height - h) > 0.01)
+            _stage.Height = h;
 
         double usableW = Math.Max(240, w - OuterPaddingX * 2);
         bool sideBySide = usableW >= 540;
@@ -647,12 +751,14 @@ internal sealed class LauncherWidgetsSurface : Grid
         var visibleCards = new List<(string Key, Border Card, double Width, double FallbackHeight)>();
         if (playabilityVisible)
         {
-            _playabilityCard.Width = playabilityW;
+            if (double.IsNaN(_playabilityCard.Width) || Math.Abs(_playabilityCard.Width - playabilityW) > 0.01)
+                _playabilityCard.Width = playabilityW;
             visibleCards.Add((PlayabilityCardKey, _playabilityCard, playabilityW, 148));
         }
         if (fpsVisible)
         {
-            _fpsCard.Width = fpsW;
+            if (double.IsNaN(_fpsCard.Width) || Math.Abs(_fpsCard.Width - fpsW) > 0.01)
+                _fpsCard.Width = fpsW;
             visibleCards.Add((FpsCardKey, _fpsCard, fpsW, 136));
         }
         foreach (var entry in _pluginCards.Values)
@@ -660,7 +766,8 @@ internal sealed class LauncherWidgetsSurface : Grid
             double prefW = entry.Contribution.PreferredWidth > 0 ? entry.Contribution.PreferredWidth : 260;
             double pluginW = Math.Clamp(prefW, 220, Math.Min(360, usableW));
             double prefH = entry.Contribution.PreferredHeight > 0 ? entry.Contribution.PreferredHeight : 110;
-            entry.Card.Width = pluginW;
+            if (double.IsNaN(entry.Card.Width) || Math.Abs(entry.Card.Width - pluginW) > 0.01)
+                entry.Card.Width = pluginW;
             visibleCards.Add((entry.Key, entry.Card, pluginW, prefH));
         }
 
@@ -717,8 +824,12 @@ internal sealed class LauncherWidgetsSurface : Grid
         }
 
         var clamped = ClampPosition(card, targetX, targetY);
-        Canvas.SetLeft(card, clamped.X);
-        Canvas.SetTop(card, clamped.Y);
+        double curLeft = Canvas.GetLeft(card);
+        double curTop = Canvas.GetTop(card);
+        if (double.IsNaN(curLeft) || Math.Abs(curLeft - clamped.X) > 0.01)
+            Canvas.SetLeft(card, clamped.X);
+        if (double.IsNaN(curTop) || Math.Abs(curTop - clamped.Y) > 0.01)
+            Canvas.SetTop(card, clamped.Y);
     }
 
     private Point ClampPosition(Border card, double x, double y)
@@ -794,8 +905,12 @@ internal sealed class LauncherWidgetsSurface : Grid
 
     private void ApplyCardBrushes(Border card)
     {
-        card.Background = _brush(ThemeBrushKeys.Surface);
-        card.BorderBrush = _brush(ThemeBrushKeys.Line);
+        var surface = _brush(ThemeBrushKeys.Surface);
+        var line = _brush(ThemeBrushKeys.Line);
+        if (!ReferenceEquals(card.Background, surface))
+            card.Background = surface;
+        if (!ReferenceEquals(card.BorderBrush, line))
+            card.BorderBrush = line;
     }
 
     private Brush ResolveBrush(string tone) => tone switch

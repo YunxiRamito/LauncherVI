@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using LauncherVI.Engine;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -330,6 +331,7 @@ public sealed partial class MainWindow : Window
         ScaledContent.Width = width / scale;
         ScaledContent.Height = height / scale;
         UpdateLayoutWidth(ScaledContent.Width);
+        QueueSyncOverlayGeometry();
     }
 
     private void UpdateLayoutWidth(double width)
@@ -479,11 +481,25 @@ public sealed partial class MainWindow : Window
         UpdateCaptionInset();
     }
 
+    private static readonly ConditionalWeakTable<FrameworkElement, Storyboard> ActiveEntranceStoryboards = new();
+
     private static void AnimateEntrance(FrameworkElement element, TimeSpan delay, double fadeFrom = 0)
     {
-        var translation = new TranslateTransform { Y = 6 };
-        element.RenderTransform = translation;
-        var storyboard = new Storyboard();
+        if (ActiveEntranceStoryboards.TryGetValue(element, out var previous))
+        {
+            previous.Stop();
+            ActiveEntranceStoryboards.Remove(element);
+        }
+
+        var translation = element.RenderTransform as TranslateTransform ?? new TranslateTransform();
+        translation.Y = 6;
+        if (!ReferenceEquals(element.RenderTransform, translation))
+            element.RenderTransform = translation;
+
+        if (fadeFrom < 1)
+            element.Opacity = fadeFrom;
+
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (fadeFrom < 1)
         {
             var opacity = new DoubleAnimation { From = fadeFrom, To = 1, BeginTime = delay, Duration = TimeSpan.FromMilliseconds(160), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
@@ -495,6 +511,15 @@ public sealed partial class MainWindow : Window
         Storyboard.SetTarget(movement, translation);
         Storyboard.SetTargetProperty(movement, "Y");
         storyboard.Children.Add(movement);
+        storyboard.Completed += (_, _) =>
+        {
+            if (ActiveEntranceStoryboards.TryGetValue(element, out var current) && ReferenceEquals(current, storyboard))
+                ActiveEntranceStoryboards.Remove(element);
+            element.Opacity = 1;
+            translation.Y = 0;
+            storyboard.Stop();
+        };
+        ActiveEntranceStoryboards.AddOrUpdate(element, storyboard);
         storyboard.Begin();
     }
 

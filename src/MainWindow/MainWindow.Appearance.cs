@@ -229,7 +229,7 @@ public sealed partial class MainWindow
         // Every repaint is also the moment a theme plugin should hear about, so a handler that
         // only wants the fresh palette does not have to poll.
         _pluginHost?.RaiseThemeChanged();
-        _widgetsSurface?.RefreshContent();
+        _widgetsSurface?.RefreshContent(forceRebuild: true);
     }
 
     /// <summary>
