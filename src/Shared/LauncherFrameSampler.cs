@@ -27,6 +27,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     private readonly double _warmupSeconds;
     private readonly double _ticksToMs;
     private readonly Func<bool>? _isRecordingActive;
+    private readonly Func<bool>? _isGameForeground;
     private readonly double[] _frameTimesMs = new double[MaxStoredFrames];
     private readonly object _gate = new();
 
@@ -43,18 +44,21 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
     public string TelemetryMode => "etw";
 
-    private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs, Func<bool>? isRecordingActive)
+    private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs,
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground)
     {
         _pid = pid;
         _warmupSeconds = Math.Max(0, warmupSeconds);
         _ticksToMs = ticksToMs;
         _isRecordingActive = isRecordingActive;
+        _isGameForeground = isGameForeground;
     }
 
     internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds) =>
-        TryStart(pid, warmupSeconds, null);
+        TryStart(pid, warmupSeconds, null, null);
 
-    internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds, Func<bool>? isRecordingActive)
+    internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds,
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground = null)
     {
         if (pid <= 0)
             return null;
@@ -62,7 +66,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         if (!QueryPerformanceFrequency(out long qpcFreq) || qpcFreq <= 0)
             return null;
 
-        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive);
+        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive, isGameForeground);
         if (!sampler.StartSession())
         {
             sampler.Dispose();
@@ -193,9 +197,10 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         lock (_gate)
         {
-            // 若挂了玩家操作门控（排除管线预编译/加载阶段），在首次触发前不记录帧数据，
-            // 并清空 _lastTimestamp 避免触发首帧带入一段巨大的等待间隔。
-            if (_isRecordingActive is not null && !_isRecordingActive())
+            // 若挂了玩家操作门控（排除管线预编译/加载阶段）或当前切屏到后台，
+            // 暂停记帧并清空 _lastTimestamp，避免切回首帧带入一段巨大的等待间隔。
+            if ((_isRecordingActive is not null && !_isRecordingActive())
+                || (_isGameForeground is not null && !_isGameForeground()))
             {
                 _lastTimestamp = 0;
                 return;
@@ -265,7 +270,15 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         double? low1 = ComputeSlowestPercentileFps(snapshot, 0.01);
         double? low01 = snapshot.Length >= 500 ? ComputeSlowestPercentileFps(snapshot, 0.001) : null;
 
-        return new BenchmarkFrameStats(avgFps, low1, low01, totalFrames);
+        // 卡顿率：帧耗时同时超过 50ms 且超过中位帧耗时的 2 倍，即视为一次明显卡顿帧。
+        double medianMs = snapshot[snapshot.Length / 2];
+        double stutterThresholdMs = Math.Max(50.0, medianMs * 2.0);
+        int stutterCount = 0;
+        for (int i = snapshot.Length - 1; i >= 0 && snapshot[i] > stutterThresholdMs; i--)
+            stutterCount++;
+        double stutterPct = Math.Round(stutterCount * 100.0 / snapshot.Length, 2);
+
+        return new BenchmarkFrameStats(avgFps, low1, low01, totalFrames, stutterPct);
     }
 
     private static double? ComputeSlowestPercentileFps(double[] sortedAscMs, double fraction)
@@ -521,9 +534,15 @@ internal sealed partial class FallbackFpsCollector
     private long _lastRecordedTick;
     private volatile string _detectedUpscaler = string.Empty;
     private volatile string _detectedWindowMode = string.Empty;
+    private volatile string _detectedConsoleProfile = string.Empty;
+    private volatile string _detectedFrameGenType = string.Empty;
+    private volatile int _detectedFpsCap;
 
     internal string DetectedUpscaler => _detectedUpscaler;
     internal string DetectedWindowMode => _detectedWindowMode;
+    internal string DetectedConsoleProfile => _detectedConsoleProfile;
+    internal string DetectedFrameGenType => _detectedFrameGenType;
+    internal int? DetectedFpsCap => _detectedFpsCap > 0 ? _detectedFpsCap : null;
 
     internal void AttachActivityGate(Func<bool> isRecordingActive) => _isRecordingActive = isRecordingActive;
 
@@ -629,7 +648,40 @@ internal sealed partial class FallbackFpsCollector
         {
             _detectedUpscaler = "fsr";
         }
+
+        if (_detectedConsoleProfile.Length == 0)
+        {
+            if (text.Contains("Series S", StringComparison.OrdinalIgnoreCase))
+                _detectedConsoleProfile = "series-s";
+            else if (text.Contains("Series X", StringComparison.OrdinalIgnoreCase))
+                _detectedConsoleProfile = "series-x";
+        }
+
+        if (_detectedFrameGenType.Length == 0)
+        {
+            if ((text.Contains("dlssg", StringComparison.OrdinalIgnoreCase) || text.Contains("dlss-g", StringComparison.OrdinalIgnoreCase))
+                && !text.Contains("not available", StringComparison.OrdinalIgnoreCase)
+                && !text.Contains("disabled", StringComparison.OrdinalIgnoreCase))
+                _detectedFrameGenType = "dlss";
+            else if (text.Contains("frame generation", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("fsr", StringComparison.OrdinalIgnoreCase)
+                && !text.Contains("disabled", StringComparison.OrdinalIgnoreCase))
+                _detectedFrameGenType = "fsr";
+        }
+
+        if (_detectedFpsCap == 0 && text.Contains("frame_rate", StringComparison.OrdinalIgnoreCase))
+        {
+            var capMatch = FrameRateCapRegex().Match(text);
+            if (capMatch.Success && int.TryParse(capMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cap)
+                && cap is >= 15 and <= 360)
+            {
+                _detectedFpsCap = cap;
+            }
+        }
     }
+
+    [GeneratedRegex(@"\bframe_rate\s*[:=]?\s*(\d{2,3})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FrameRateCapRegex();
 
     internal static bool TryExtractFps(string text, out double fps)
     {
@@ -813,6 +865,7 @@ internal sealed class PlayerActivityGate : IDisposable
     private const int DefaultRequiredInputs = 3;
     private const int DefaultWindowMs = 5000;
     private const int PollIntervalMs = 100;
+    private const int ForegroundPollIntervalMs = 500;
     private const byte TriggerThreshold = 60;
     private const short StickDeadzone = 16000;
 
@@ -825,9 +878,13 @@ internal sealed class PlayerActivityGate : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Thread _worker;
     private volatile bool _armed;
+    private volatile bool _gameForeground;
+    private long _activeForegroundMs;
     private bool _disposed;
 
     public bool IsActive => _armed;
+    public bool IsGameForeground => _gameForeground;
+    public int ActiveGameplaySeconds => (int)Math.Round(Interlocked.Read(ref _activeForegroundMs) / 1000.0);
 
     private PlayerActivityGate(int gamePid, int requiredInputs, int windowMs)
     {
@@ -880,7 +937,9 @@ internal sealed class PlayerActivityGate : IDisposable
         {
             while (!_cts.IsCancellationRequested && !_armed)
             {
-                if (!IsGameWindowForeground(_gamePid))
+                bool fg = IsGameWindowForeground(_gamePid);
+                _gameForeground = fg;
+                if (!fg)
                 {
                     Array.Clear(prevKeys);
                     Array.Clear(prevPadButtons);
@@ -957,6 +1016,7 @@ internal sealed class PlayerActivityGate : IDisposable
                     if (recentInputs.Count >= _requiredInputs)
                     {
                         _armed = true;
+                        _gameForeground = true;
                         LauncherLog.Write("telemetry",
                             $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键盘/手柄输入），正式开始帧率性能采样");
                         break;
@@ -965,6 +1025,23 @@ internal sealed class PlayerActivityGate : IDisposable
 
                 if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
                     break;
+            }
+
+            // 触发后切到超低频（500ms）仅监控游戏是否在前台，用于切屏暂停记帧和统计真实游玩时长。
+            long lastTick = Environment.TickCount64;
+            while (_armed && !_cts.IsCancellationRequested)
+            {
+                if (_cts.Token.WaitHandle.WaitOne(ForegroundPollIntervalMs))
+                    break;
+                long now = Environment.TickCount64;
+                bool fg = IsGameWindowForeground(_gamePid);
+                _gameForeground = fg;
+                if (fg)
+                {
+                    long delta = Math.Clamp(now - lastTick, 0, 2000);
+                    Interlocked.Add(ref _activeForegroundMs, delta);
+                }
+                lastTick = now;
             }
         }
         catch

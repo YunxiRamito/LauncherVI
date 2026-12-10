@@ -21,7 +21,8 @@ internal readonly record struct BenchmarkFrameStats(
     double AvgFps,
     double? Low1Fps,
     double? Low01Fps,
-    int ValidFrames);
+    int ValidFrames,
+    double? StutterPct = null);
 
 /// <summary>
 /// Low-overhead hardware spec and gameplay telemetry collector.
@@ -93,10 +94,16 @@ internal static partial class LauncherBenchmarkCollector
             long peakVramBytes = 0;
             var inferred = InferGraphicsSettings(launchArgs, launchEnv, activeParams);
             bool frameGenDetected = inferred.FrameGenDetected;
+            string frameGenType = inferred.FrameGenType;
+            int? frameGenMultiplier = inferred.FrameGenMultiplier;
             string rayTracing = inferred.RayTracing;
             string upscaler = inferred.Upscaler;
             string graphicsPreset = inferred.GraphicsPreset;
             string settingsSource = inferred.SettingsSource;
+            string consoleProfile = inferred.ConsoleProfile;
+            int? fpsCap = inferred.FpsCap;
+            bool vsyncOn = inferred.VsyncOn;
+            bool checkedProcessModules = false;
 
             var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
             using PlayerActivityGate? activityGate = isConsented() ? PlayerActivityGate.Start(pid) : null;
@@ -153,8 +160,26 @@ internal static partial class LauncherBenchmarkCollector
                     // Process may have exited between checks.
                 }
 
+                if (!checkedProcessModules && (DateTimeOffset.UtcNow - startedAt).TotalSeconds >= 8)
+                {
+                    checkedProcessModules = true;
+                    string moduleFg = DetectInProcessFrameGen(tracked);
+                    if (moduleFg.Length > 0)
+                    {
+                        frameGenDetected = true;
+                        if (frameGenType is "none" or "lossless")
+                            frameGenType = moduleFg;
+                        if (frameGenType == "fsr" && !frameGenMultiplier.HasValue)
+                            frameGenMultiplier = 2;
+                    }
+                }
+
                 if (!frameGenDetected && IsLosslessScalingRunning())
+                {
                     frameGenDetected = true;
+                    if (frameGenType == "none")
+                        frameGenType = "lossless";
+                }
 
                 try
                 {
@@ -243,7 +268,7 @@ internal static partial class LauncherBenchmarkCollector
                 ? SanitizeErrorSummary($"Process exited with code 0x{exitCode:X8} ({exitCode})")
                 : string.Empty;
 
-            // 补入端口运行日志里识别到的显示模式 / 超分信息（仅补充当前仍为空/unknown 的字段）
+            // 补入端口运行日志里识别到的显示模式 / 超分 / 档位 / 锁帧 / 插帧信息
             if (string.IsNullOrEmpty(displayMode) && !string.IsNullOrEmpty(fpsFallback.DetectedWindowMode))
                 displayMode = fpsFallback.DetectedWindowMode;
             if (string.Equals(upscaler, "unknown", StringComparison.OrdinalIgnoreCase)
@@ -253,6 +278,51 @@ internal static partial class LauncherBenchmarkCollector
                 if (string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase))
                     settingsSource = "config";
             }
+            if (string.Equals(consoleProfile, "unknown", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(fpsFallback.DetectedConsoleProfile))
+                consoleProfile = fpsFallback.DetectedConsoleProfile;
+            if (!fpsCap.HasValue && fpsFallback.DetectedFpsCap.HasValue)
+                fpsCap = fpsFallback.DetectedFpsCap;
+            if (!string.IsNullOrEmpty(fpsFallback.DetectedFrameGenType))
+            {
+                frameGenDetected = true;
+                if (frameGenType is "none" or "lossless")
+                    frameGenType = fpsFallback.DetectedFrameGenType;
+                if (frameGenType == "fsr" && !frameGenMultiplier.HasValue)
+                    frameGenMultiplier = 2;
+            }
+
+            // 区分原始帧率与插帧后帧率：
+            // - Lossless Scaling（外部进程）：ETW 过滤游戏 PID，采到的本来就是原始帧率。
+            // - DLSS / FSR（进程内插帧）：ETW 采到的是插帧后输出帧率（presentedAvgFps）；
+            //   已知倍率时除以倍率还原原始帧率，未知倍率时只报 presentedAvgFps，不污染原始帧率均值。
+            double? rawAvgFps = frameStats?.AvgFps;
+            double? rawLow1Fps = frameStats?.Low1Fps;
+            double? rawLow01Fps = frameStats?.Low01Fps;
+            double? presentedAvgFps = null;
+            if (frameStats.HasValue && frameGenType is "dlss" or "fsr")
+            {
+                presentedAvgFps = frameStats.Value.AvgFps;
+                if (frameGenMultiplier is >= 2 and <= 4)
+                {
+                    rawAvgFps = Math.Round(frameStats.Value.AvgFps / frameGenMultiplier.Value, 1);
+                    rawLow1Fps = frameStats.Value.Low1Fps.HasValue
+                        ? Math.Round(frameStats.Value.Low1Fps.Value / frameGenMultiplier.Value, 1)
+                        : null;
+                    rawLow01Fps = frameStats.Value.Low01Fps.HasValue
+                        ? Math.Round(frameStats.Value.Low01Fps.Value / frameGenMultiplier.Value, 1)
+                        : null;
+                }
+                else
+                {
+                    rawAvgFps = null;
+                    rawLow1Fps = null;
+                    rawLow01Fps = null;
+                }
+            }
+
+            bool fpsCapped = DetectFpsCapped(rawAvgFps, rawLow1Fps, fpsCap, vsyncOn);
+            int? activeGameplaySec = activityGate is not null ? activityGate.ActiveGameplaySeconds : null;
 
             var payload = new BenchmarkTelemetryPayload
             {
@@ -277,17 +347,30 @@ internal static partial class LauncherBenchmarkCollector
                 Upscaler = upscaler,
                 GraphicsPreset = graphicsPreset,
                 SettingsSource = settingsSource,
+                ConsoleProfile = consoleProfile,
                 FrameGenDetected = frameGenDetected,
-                AvgFps = frameStats?.AvgFps,
-                Low1Fps = frameStats?.Low1Fps,
-                Low01Fps = frameStats?.Low01Fps,
+                FrameGenType = frameGenType,
+                FrameGenMultiplier = frameGenMultiplier,
+                AvgFps = rawAvgFps,
+                PresentedAvgFps = presentedAvgFps,
+                Low1Fps = rawLow1Fps,
+                Low01Fps = rawLow01Fps,
+                StutterPct = frameStats?.StutterPct,
+                FpsCap = fpsCap,
+                FpsCapped = fpsCapped,
                 ValidFrames = frameStats?.ValidFrames,
                 PresentFrames = frameStats?.ValidFrames,
                 DurationSec = durationSec,
+                ActiveGameplaySec = activeGameplaySec,
                 ExitCode = exitCode,
                 ErrorSummary = errorSummary,
                 TelemetryMode = telemetryMode,
             };
+            LauncherLog.Write("telemetry",
+                $"星探结算：mode={telemetryMode} dur={durationSec}s active={activeGameplaySec}s " +
+                $"rawFps={rawAvgFps} presentedFps={presentedAvgFps} low1={rawLow1Fps} stutter={frameStats?.StutterPct}% " +
+                $"res={resolution} win={displayMode} rt={rayTracing} up={upscaler} preset={graphicsPreset} " +
+                $"profile={consoleProfile} fg={frameGenType}({frameGenMultiplier}) cap={fpsCap}(capped={fpsCapped}) vram={peakVramGb}GB");
             scoutToast?.SendProgress(75, "翻日志查字典中...");
 
             scoutToast?.SendProgress(85, "向星探总部发报中...");
@@ -334,7 +417,7 @@ internal static partial class LauncherBenchmarkCollector
         try
         {
             if (activityGate is not null && ReferenceEquals(factory, DefaultFrameSamplerFactory))
-                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive);
+                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive, () => activityGate.IsGameForeground);
             return factory(pid, WarmupSkipSeconds);
         }
         catch
@@ -631,18 +714,35 @@ internal static partial class LauncherBenchmarkCollector
         }
     }
 
-    private static (string RayTracing, string Upscaler, string GraphicsPreset, string SettingsSource, bool FrameGenDetected)
+    private static (
+        string RayTracing,
+        string Upscaler,
+        string GraphicsPreset,
+        string SettingsSource,
+        string ConsoleProfile,
+        bool FrameGenDetected,
+        string FrameGenType,
+        int? FrameGenMultiplier,
+        int? FpsCap,
+        bool VsyncOn)
         InferGraphicsSettings(string? launchArgs, IReadOnlyDictionary<string, string>? launchEnv, GlobalLaunchParams? activeParams)
     {
         string rt = InferRayTracing(launchArgs);
         string upscaler = InferUpscaler(launchArgs);
         string preset = "unknown";
         string source = "unknown";
+        string consoleProfile = "unknown";
         bool fg = InferFrameGenFromArgs(launchArgs);
+        string fgType = fg ? "dlss" : "none";
+        int? fgMult = null;
+        int? fpsCap = null;
+        bool vsyncOn = false;
 
         if (activeParams is { OverrideGameSettings: true })
         {
             source = "launcher";
+            consoleProfile = activeParams.SeriesS ? "series-s" : "series-x";
+
             string rtVal = (activeParams.RayTracing ?? string.Empty).Trim().ToLowerInvariant();
             if (rtVal is "off" or "0" or "false" or "none")
                 rt = "off";
@@ -652,14 +752,8 @@ internal static partial class LauncherBenchmarkCollector
             string dlssVal = (activeParams.Dlss ?? string.Empty).Trim().ToLowerInvariant();
             if (dlssVal is "off" or "0" or "false" or "none")
                 upscaler = "off";
-            else if (dlssVal.Contains("dlss"))
-                upscaler = "dlss";
-            else if (dlssVal.Contains("fsr"))
-                upscaler = "fsr";
-            else if (dlssVal.Contains("xess"))
-                upscaler = "xess";
             else if (dlssVal.Length > 0 && dlssVal != "auto")
-                upscaler = "dlss";
+                upscaler = NormalizeUpscalerWithTier(dlssVal);
 
             string texVal = (activeParams.TextureQuality ?? string.Empty).Trim().ToLowerInvariant();
             if (texVal is "low" or "medium" or "high" or "ultra")
@@ -667,8 +761,19 @@ internal static partial class LauncherBenchmarkCollector
             else if (rtVal is "low" or "medium" or "high" or "ultra")
                 preset = rtVal;
 
-            if (activeParams.Framegen > 1)
+            if (activeParams.Framegen is >= 2 and <= 4)
+            {
                 fg = true;
+                fgMult = activeParams.Framegen;
+                string rawFgType = (activeParams.FgType ?? string.Empty).Trim().ToLowerInvariant();
+                fgType = rawFgType.Contains("fsr") ? "fsr" : "dlss";
+            }
+
+            if (activeParams.Fps is >= 15 and <= 360)
+                fpsCap = activeParams.Fps;
+
+            string vsVal = (activeParams.VSync ?? string.Empty).Trim().ToLowerInvariant();
+            vsyncOn = vsVal is "on" or "true" or "1";
         }
 
         if (launchEnv is { Count: > 0 })
@@ -693,7 +798,59 @@ internal static partial class LauncherBenchmarkCollector
         if (source == "unknown" && (rt != "unknown" || upscaler != "unknown" || fg))
             source = "launcher";
 
-        return (rt, upscaler, preset, source, fg);
+        return (rt, upscaler, preset, source, consoleProfile, fg, fgType, fgMult, fpsCap, vsyncOn);
+    }
+
+    private static string NormalizeUpscalerWithTier(string raw)
+    {
+        string tech = raw.Contains("fsr") ? "fsr" : raw.Contains("xess") ? "xess" : "dlss";
+        if (raw.Contains("ultra") && raw.Contains("perf")) return $"{tech}-ultra-performance";
+        if (raw.Contains("perf")) return $"{tech}-performance";
+        if (raw.Contains("bal")) return $"{tech}-balanced";
+        if (raw.Contains("qual")) return $"{tech}-quality";
+        if (raw.Contains("dlaa") || raw.Contains("native")) return $"{tech}-native";
+        return tech;
+    }
+
+    private static string DetectInProcessFrameGen(Process tracked)
+    {
+        try
+        {
+            foreach (ProcessModule module in tracked.Modules)
+            {
+                string name = module.ModuleName ?? string.Empty;
+                if (name.Contains("nvngx_dlssg", StringComparison.OrdinalIgnoreCase))
+                    return "dlss";
+                if (name.Contains("fidelityfx_framegeneration", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("ffx_frameinterpolation", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("fsr3_framegeneration", StringComparison.OrdinalIgnoreCase))
+                    return "fsr";
+            }
+        }
+        catch
+        {
+            // Process may restrict module enumeration or have exited.
+        }
+        return string.Empty;
+    }
+
+    private static bool DetectFpsCapped(double? avgFps, double? low1Fps, int? fpsCap, bool vsyncOn)
+    {
+        if (!avgFps.HasValue || avgFps.Value <= 0)
+            return false;
+
+        double avg = avgFps.Value;
+        if (fpsCap is > 0 && avg >= fpsCap.Value * 0.94 && avg <= fpsCap.Value * 1.05)
+            return true;
+
+        bool nearCommonCap = (avg >= 28.8 && avg <= 31.2) || (avg >= 58.0 && avg <= 62.0);
+        if (!nearCommonCap)
+            return false;
+
+        if (vsyncOn && (!low1Fps.HasValue || low1Fps.Value >= avg * 0.85))
+            return true;
+
+        return low1Fps.HasValue && low1Fps.Value >= avg * 0.90;
     }
 
     private static string InferRayTracing(string? launchArgs)

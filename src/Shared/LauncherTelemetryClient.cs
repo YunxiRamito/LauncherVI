@@ -53,13 +53,21 @@ internal sealed class BenchmarkTelemetryPayload
     public string Upscaler { get; init; } = "unknown";
     public string GraphicsPreset { get; init; } = "unknown";
     public string SettingsSource { get; init; } = "unknown";
+    public string ConsoleProfile { get; init; } = "unknown";
     public bool FrameGenDetected { get; init; }
+    public string FrameGenType { get; init; } = "none";
+    public int? FrameGenMultiplier { get; init; }
     public double? AvgFps { get; init; }
+    public double? PresentedAvgFps { get; init; }
     public double? Low1Fps { get; init; }
     public double? Low01Fps { get; init; }
+    public double? StutterPct { get; init; }
+    public int? FpsCap { get; init; }
+    public bool FpsCapped { get; init; }
     public int? ValidFrames { get; init; }
     public int? PresentFrames { get; init; }
     public int DurationSec { get; init; }
+    public int? ActiveGameplaySec { get; init; }
     public int ExitCode { get; init; }
     public string ErrorSummary { get; init; } = string.Empty;
     public string TelemetryMode { get; init; } = "basic";
