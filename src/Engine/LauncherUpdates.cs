@@ -264,12 +264,11 @@ internal static class LauncherUpdates
                 continue;
             }
 
+            string repoLabel = repository.Repo.Contains('/') ? repository.Repo.Split('/')[^1] : repository.Repo;
             result.Updates.Add(new UpdateCandidate
             {
                 Repo = repository.Repo,
-                Title = string.IsNullOrWhiteSpace(repository.Name)
-                    ? latestVersion.DisplayName
-                    : $"{repository.Name} {latestVersion.DisplayName}",
+                Title = $"{repoLabel} {latestVersion.DisplayName}",
                 CurrentVersion = currentVersion,
                 LatestVersion = latestVersion.Name,
                 PublishedAt = latestVersion.BuiltAt,
@@ -376,7 +375,7 @@ internal static class LauncherUpdates
             Repo = build.Repo,
             Version = build.Version,
             PortDir = build.Directory,
-            ExePath = Path.Combine(build.Directory, build.FileName),
+            Exe = build.FileName,
             SizeBytes = build.SizeBytes,
             DeployedAt = build.InstalledAt,
         };
@@ -391,6 +390,6 @@ internal static class LauncherUpdates
         }
 
         job.Log($"已从本站仓库目录更新到 {build.Version}");
-        return new DeployOutcome { Ok = true, Port = installedPort };
+        return new DeployOutcome { Port = installedPort };
     }
 }
