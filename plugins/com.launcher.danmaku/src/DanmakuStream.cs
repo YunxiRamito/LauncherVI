@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Text;
 using System.Text.Json;
 using LauncherVI.Plugins;
@@ -28,15 +29,20 @@ internal sealed class DanmakuStream : IDisposable
 {
     private static readonly TimeSpan[] Backoff =
     [
+        TimeSpan.FromSeconds(1),
         TimeSpan.FromSeconds(2),
         TimeSpan.FromSeconds(4),
         TimeSpan.FromSeconds(8),
-        TimeSpan.FromSeconds(16),
-        TimeSpan.FromSeconds(30),
+        TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(25),
     ];
 
-    private static readonly TimeSpan ReadIdleTimeout = TimeSpan.FromSeconds(95);
+    /// <summary>服务端约每 20 秒发一次 <c>: keepalive</c>；连续 60 秒无数据即判定假死连接并快速重连。</summary>
+    private static readonly TimeSpan ReadIdleTimeout = TimeSpan.FromSeconds(60);
     private const int MaxFrameDataChars = 65_536;
+
+    /// <summary>公开活动载荷允许的最大「本步」跨度（站点 <c>THINKING_TIMEOUT_MS = 125_000</c>）。</summary>
+    private const long ThinkingTimeoutMs = 125_000;
 
     private readonly IPluginLog _log;
     private readonly IHttpAccess _http;
@@ -45,12 +51,15 @@ internal sealed class DanmakuStream : IDisposable
     private readonly object _lifecycleGate = new();
 
     private Task _loop = Task.CompletedTask;
+    private CancellationTokenSource? _backoffWakeup;
+    private bool _networkSubscribed;
     private volatile bool _paused;
     private int _received;
     private int _skippedWhilePaused;
     private string? _lastEventId;
     private string _availability = string.Empty;
     private bool _retryHintLogged;
+    private long _serverClockOffsetMs;
     private volatile bool _disposed;
 
     internal DanmakuStream(IPluginLog log, IHttpAccess http, Func<string> url)
@@ -78,6 +87,9 @@ internal sealed class DanmakuStream : IDisposable
     /// <summary>实时弹幕区开关变化（<c>event: availability</c>，负载 <c>{ active }</c>）。在后台线程上触发。</summary>
     internal event Action<bool>? AvailabilityChanged;
 
+    /// <summary>弹幕 SSE 连接态变化（true = 已连上，false = 已断开正在重连）。在后台线程上触发。</summary>
+    internal event Action<bool>? ConnectionChanged;
+
     /// <summary>
     /// 「我现在还能不能发言」变了：一帧 <c>event: mute</c>，负载就是站点 <c>sendMuteStatus()</c> 的
     /// <c>{ muted, expiresAt, source? }</c>（<c>_danmaku.js:1335-1342、1576</c> 发出）。
@@ -98,6 +110,19 @@ internal sealed class DanmakuStream : IDisposable
         {
             if (_disposed || !_loop.IsCompleted)
                 return;
+            if (!_networkSubscribed)
+            {
+                try
+                {
+                    NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+                    NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+                    _networkSubscribed = true;
+                }
+                catch (Exception error) when (error is NetworkInformationException or PlatformNotSupportedException)
+                {
+                    _ = error;
+                }
+            }
             try
             {
                 _loop = Task.Run(() => RunAsync(_cts.Token));
@@ -106,6 +131,48 @@ internal sealed class DanmakuStream : IDisposable
             {
                 // Disposed concurrently.
             }
+        }
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs args)
+    {
+        if (args.IsAvailable)
+            WakeReconnect();
+    }
+
+    private void OnNetworkAddressChanged(object? sender, EventArgs args) => WakeReconnect();
+
+    /// <summary>切网 / 休眠唤醒后立刻结束退避等待，不等完 25 秒才重连。</summary>
+    private void WakeReconnect()
+    {
+        CancellationTokenSource? wakeup;
+        lock (_lifecycleGate)
+        {
+            if (_disposed)
+                return;
+            wakeup = _backoffWakeup;
+        }
+        try
+        {
+            wakeup?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Delay already finished.
+        }
+    }
+
+    private void RaiseConnectionChanged(bool connected)
+    {
+        if (ConnectionChanged is not { } handler)
+            return;
+        try
+        {
+            handler(connected);
+        }
+        catch (Exception error)
+        {
+            _log.Error("连接状态投递失败", error);
         }
     }
 
@@ -143,18 +210,42 @@ internal sealed class DanmakuStream : IDisposable
             if (token.IsCancellationRequested)
                 break;
 
+            RaiseConnectionChanged(false);
+
             if (gotData)
                 attempt = 0;
             TimeSpan delay = Backoff[Math.Min(attempt, Backoff.Length - 1)];
             attempt = Math.Min(attempt + 1, Backoff.Length - 1);
             _log.Info($"{delay.TotalSeconds:0} 秒后重连弹幕流（第 {attempt} 次）");
+
+            using var wakeup = new CancellationTokenSource();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, wakeup.Token);
+            lock (_lifecycleGate)
+            {
+                if (_disposed)
+                    break;
+                _backoffWakeup = wakeup;
+            }
             try
             {
-                await Task.Delay(delay, token);
+                await Task.Delay(delay, linked.Token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
             }
             catch (OperationCanceledException)
             {
-                break;
+                attempt = 0;
+                _log.Info("检测到网络变化，立即重连弹幕流");
+            }
+            finally
+            {
+                lock (_lifecycleGate)
+                {
+                    if (ReferenceEquals(_backoffWakeup, wakeup))
+                        _backoffWakeup = null;
+                }
             }
         }
         _log.Info($"已断开弹幕流（本次累计收到 {ReceivedCount} 条）");
@@ -181,7 +272,12 @@ internal sealed class DanmakuStream : IDisposable
         }
         _log.Info($"已连接弹幕流：{url} · HTTP {(int)response.StatusCode} · " +
                   $"{response.Content.Headers.ContentType} · 路由={_http.DescribeRoute()}");
+        long clockOffset = response.Headers.Date is DateTimeOffset serverDate
+            ? (long)(serverDate - DateTimeOffset.UtcNow).TotalMilliseconds
+            : 0;
+        Interlocked.Exchange(ref _serverClockOffsetMs, clockOffset);
         DanmakuMuteHub.Reset();
+        RaiseConnectionChanged(true);
 
         using Stream body = await response.Content.ReadAsStreamAsync(token);
         using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
@@ -360,7 +456,13 @@ internal sealed class DanmakuStream : IDisposable
         return true;
     }
 
-    /// <summary>解析 ai-thinking 帧：{ messageId, state: pending|done, activity.phase }。</summary>
+    /// <summary>
+    /// 解析 ai-thinking 帧：<c>{ messageId, state: pending|done, activity: {...} }</c>。
+    /// <c>activity</c> 的字段与校验逐条对照站点 <c>assets/danmaku.js:476-488</c>（<c>readPublicActivity</c>）：
+    /// phase 必须是已知阶段，turnStartedAt ≥ 0，phaseStartedAt ≥ turnStartedAt 且差值不超过 125 秒；
+    /// rateLimited 只在 retry 阶段、cps 限 0–240、firstThinking 只在 thinking、toolName 只在 tool 阶段保留。
+    /// 缺字段或校验不过时 <see cref="DanmakuThinkingState.Activity"/> 为 null，阶段退回 thinking（对齐站点兼容规则）。
+    /// </summary>
     private void RaiseThinking(string payload)
     {
         if (ThinkingChanged is not { } handler)
@@ -381,15 +483,10 @@ internal sealed class DanmakuStream : IDisposable
                 : string.Empty;
             if (id.Length == 0 || state is not ("pending" or "done"))
                 return;
-            string phase = string.Empty;
-            if (root.TryGetProperty("activity", out var activity) && activity.ValueKind == JsonValueKind.Object
-                && activity.TryGetProperty("phase", out var phaseValue) && phaseValue.ValueKind == JsonValueKind.String)
-            {
-                string rawPhase = (phaseValue.GetString() ?? string.Empty).Trim().ToLowerInvariant();
-                if (rawPhase is "waiting" or "thinking" or "writing" or "retry" or "tool" or "skill" or "compaction")
-                    phase = rawPhase;
-            }
-            parsed = new DanmakuThinkingState(id, state == "pending", phase);
+            DanmakuActivitySnapshot? activity = ReadActivity(root);
+            // 无 activity 的兼容 pending 帧对齐站点 danmaku.js:506，默认走 thinking（思考中）而非 waiting。
+            parsed = new DanmakuThinkingState(id, state == "pending", activity?.Phase ?? "thinking", activity,
+                Volatile.Read(ref _serverClockOffsetMs));
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
         {
@@ -405,6 +502,53 @@ internal sealed class DanmakuStream : IDisposable
         {
             _log.Error("ai-thinking 投递失败", error);
         }
+    }
+
+    /// <summary>读出公开活动载荷；字段缺失或校验不过时返回 null（退回 thinking 与本地计时）。</summary>
+    private static DanmakuActivitySnapshot? ReadActivity(JsonElement root)
+    {
+        if (!root.TryGetProperty("activity", out JsonElement activity) || activity.ValueKind != JsonValueKind.Object)
+            return null;
+
+        string phase = activity.TryGetProperty("phase", out JsonElement phaseValue) &&
+                       phaseValue.ValueKind == JsonValueKind.String
+            ? (phaseValue.GetString() ?? string.Empty).Trim().ToLowerInvariant()
+            : string.Empty;
+        if (phase is not ("waiting" or "thinking" or "writing" or "retry" or "tool" or "skill" or "compaction"))
+            return null;
+
+        if (!activity.TryGetProperty("turnStartedAt", out JsonElement turnValue) ||
+            !turnValue.TryGetInt64(out long turnStartedAt) || turnStartedAt < 0)
+            return null;
+        if (!activity.TryGetProperty("phaseStartedAt", out JsonElement phaseStartValue) ||
+            !phaseStartValue.TryGetInt64(out long phaseStartedAt) || phaseStartedAt < turnStartedAt ||
+            phaseStartedAt - turnStartedAt > ThinkingTimeoutMs)
+            return null;
+
+        bool rateLimited = phase == "retry" &&
+                           activity.TryGetProperty("rateLimited", out JsonElement limitedValue) &&
+                           limitedValue.ValueKind == JsonValueKind.True;
+
+        double? cps = null;
+        if (activity.TryGetProperty("cps", out JsonElement cpsValue) && cpsValue.ValueKind == JsonValueKind.Number &&
+            cpsValue.TryGetDouble(out double speed) && speed >= 0 && speed <= 240)
+            cps = speed;
+
+        bool firstThinking = phase == "thinking" &&
+                             activity.TryGetProperty("firstThinking", out JsonElement firstValue) &&
+                             firstValue.ValueKind == JsonValueKind.True;
+
+        string toolName = string.Empty;
+        if (phase == "tool" && activity.TryGetProperty("toolName", out JsonElement toolValue) &&
+            toolValue.ValueKind == JsonValueKind.String)
+        {
+            string raw = (toolValue.GetString() ?? string.Empty).Trim();
+            if (raw is "site-facts" or "web-search")
+                toolName = raw;
+        }
+
+        return new DanmakuActivitySnapshot(phase, turnStartedAt, phaseStartedAt, rateLimited, cps, firstThinking,
+            toolName);
     }
     /// <summary>
     /// 处理一帧 <c>event: mute</c>。判据逐条对照站点前端 <c>setMute()</c>（<c>assets/danmaku.js:3335-3351</c>）：
@@ -565,6 +709,8 @@ internal sealed class DanmakuStream : IDisposable
 
     public void Dispose()
     {
+        CancellationTokenSource? wakeup;
+        bool unsubscribeNetwork;
         lock (_lifecycleGate)
         {
             if (_disposed)
@@ -575,7 +721,12 @@ internal sealed class DanmakuStream : IDisposable
             ThinkingChanged = null;
             Removed = null;
             AvailabilityChanged = null;
+            ConnectionChanged = null;
             MuteChanged = null;
+            wakeup = _backoffWakeup;
+            _backoffWakeup = null;
+            unsubscribeNetwork = _networkSubscribed;
+            _networkSubscribed = false;
             try
             {
                 _cts.Cancel();
@@ -585,6 +736,19 @@ internal sealed class DanmakuStream : IDisposable
                 // Already torn down.
             }
         }
+        if (unsubscribeNetwork)
+        {
+            try
+            {
+                NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+                NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+            }
+            catch (Exception error) when (error is NetworkInformationException or PlatformNotSupportedException)
+            {
+                _ = error;
+            }
+        }
+        try { wakeup?.Cancel(); } catch (ObjectDisposedException) { }
         DanmakuMuteHub.Reset();
         _cts.Dispose();
     }
@@ -1259,8 +1423,30 @@ internal static class DanmakuAnswerLinks
 /// </summary>
 internal sealed record DanmakuLikeCount(string MessageId, int Count);
 
-/// <summary>一条「哦鲸鲸正在想」的状态：pending=开始、done=结束，phase 是六个公开相位之一。</summary>
-internal sealed record DanmakuThinkingState(string MessageId, bool Pending, string Phase);
+/// <summary>
+/// 一帧 <c>ai-thinking</c> 的公开活动载荷（字段与校验对齐站点 <c>assets/danmaku.js:476-488</c>）。
+/// 时间都是 epoch 毫秒；<see cref="RateLimited"/> 只在 <c>retry</c>、<see cref="FirstThinking"/> 只在
+/// <c>thinking</c>、<see cref="ToolName"/> 只在 <c>tool</c>（且只收 <c>site-facts</c> / <c>web-search</c>）时才有值。
+/// </summary>
+internal sealed record DanmakuActivitySnapshot(
+    string Phase,
+    long TurnStartedAt,
+    long PhaseStartedAt,
+    bool RateLimited,
+    double? Cps,
+    bool FirstThinking,
+    string ToolName);
+
+/// <summary>
+/// 一条「哦鲸鲸正在想」的状态：pending=开始、done=结束，phase 是公开相位之一。
+/// <see cref="Activity"/> 为 null 表示这一帧没带活动载荷（兼容模式），界面按站点规则退回 <c>thinking</c> 并用本地起算时间计时。
+/// </summary>
+internal sealed record DanmakuThinkingState(
+    string MessageId,
+    bool Pending,
+    string Phase,
+    DanmakuActivitySnapshot? Activity = null,
+    long ServerClockOffsetMs = 0);
 
 /// <summary>
 /// 站点下发的禁言状态，就是 <c>event: mute</c> 那一帧的负载。

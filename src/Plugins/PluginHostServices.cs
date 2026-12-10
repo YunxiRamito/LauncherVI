@@ -28,6 +28,9 @@ internal interface IPluginHostBridge
     /// <summary>建一枚和主界面一模一样的身份标签；认不出的 rank id 返回 null。</summary>
     FrameworkElement? CreateRankBadge(string rankId, string? colorId);
 
+    /// <summary>同上，但按 <paramref name="fontSize"/> 缩放（弹幕里的标签要比昵称还小一档）。</summary>
+    FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize);
+
     MachineLoad ReadMachineLoad();
 }
 
@@ -176,6 +179,9 @@ internal sealed class PluginRankBadgeService : IRankBadgeService
 
     public FrameworkElement? Create(string rankId, string? colorId = null) =>
         string.IsNullOrWhiteSpace(rankId) ? null : _bridge.CreateRankBadge(rankId.Trim(), colorId);
+
+    public FrameworkElement? Create(string rankId, string? colorId, double fontSize) =>
+        string.IsNullOrWhiteSpace(rankId) ? null : _bridge.CreateRankBadge(rankId.Trim(), colorId, fontSize);
 }
 
 /// <summary>

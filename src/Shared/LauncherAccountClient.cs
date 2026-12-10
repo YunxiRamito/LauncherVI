@@ -72,6 +72,13 @@ internal static class LauncherPreferenceLabels
     };
 }
 
+internal enum LauncherRenewalOutcome
+{
+    Renewed,
+    Rejected,
+    TransientFailure,
+}
+
 internal static class LauncherAccountClient
 {
     private const string CallbackPath = "/launcher/callback";
@@ -128,6 +135,9 @@ internal static class LauncherAccountClient
     private static readonly Regex AuthorizationValue = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
 
     internal static bool CanEditPreferences => Volatile.Read(ref _accessToken) is not null;
+
+    /// <summary>宿主内部读当前令牌（绝不暴露给插件、绝不写日志），用于并发 401 去重。</summary>
+    internal static string? CurrentAccessToken => Volatile.Read(ref _accessToken);
 
     /// <summary>令牌到期时刻（UTC）。没有令牌、或老会话文件没记这一项时为 null。</summary>
     internal static DateTimeOffset? TokenExpiresAt
@@ -472,10 +482,18 @@ internal static class LauncherAccountClient
     /// </para>
     /// 日志只写"已续期，剩余 N 小时"，绝不写令牌本身或其任何片段。
     /// </summary>
-    internal static async Task<bool> RenewAsync(LauncherAccount profile, CancellationToken cancellation)
+    internal static async Task<bool> RenewAsync(LauncherAccount profile, CancellationToken cancellation) =>
+        await RenewWithOutcomeAsync(profile, cancellation).ConfigureAwait(false) == LauncherRenewalOutcome.Renewed;
+
+    /// <summary>
+    /// 静默续期并区分「服务端明确拒绝」与「临时网络抖动」：
+    /// 401/403/404/405 才返回 <see cref="LauncherRenewalOutcome.Rejected"/>（调用方应退出登录态）；
+    /// 超时 / 断网 / 5xx 返回 <see cref="LauncherRenewalOutcome.TransientFailure"/>（保留登录态稍后再试）。
+    /// </summary>
+    internal static async Task<LauncherRenewalOutcome> RenewWithOutcomeAsync(LauncherAccount profile, CancellationToken cancellation)
     {
         if (Volatile.Read(ref _accessToken) is not { } token)
-            return false;
+            return LauncherRenewalOutcome.Rejected;
 
         using var request = new HttpRequestMessage(HttpMethod.Post,
             new Uri(LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top"), "/api/launcher/auth/refresh"));
@@ -494,19 +512,34 @@ internal static class LauncherAccountClient
             LauncherLog.Write("account", error.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
                 ? "站点没有续期接口，令牌到期后需要重新登录"
                 : "续期被站点拒绝（令牌已失效或账号不可用），需要重新登录");
-            return false;
+            return LauncherRenewalOutcome.Rejected;
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
             LauncherLog.Write("account", "续期请求超时，稍后再试");
-            return false;
+            return LauncherRenewalOutcome.TransientFailure;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or SocketException)
+        {
+            LauncherLog.Write("account", $"续期遇到临时网络异常，保留登录状态稍后重试：{error.GetType().Name} — {error.Message}");
+            return LauncherRenewalOutcome.TransientFailure;
         }
 
-        var renewed = JsonSerializer.Deserialize<RenewalResponse>(payload, LauncherData.Json);
+        RenewalResponse? renewed;
+        try
+        {
+            renewed = JsonSerializer.Deserialize<RenewalResponse>(payload, LauncherData.Json);
+        }
+        catch (JsonException)
+        {
+            LauncherLog.Write("account", "续期响应无法解析，保留现有登录状态");
+            return LauncherRenewalOutcome.TransientFailure;
+        }
+
         if (renewed?.AccessToken is not { Length: > 0 and <= 64 } fresh || !AuthorizationValue.IsMatch(fresh))
         {
             LauncherLog.Write("account", "续期响应无法识别，保留现有登录状态");
-            return false;
+            return LauncherRenewalOutcome.TransientFailure;
         }
 
         cancellation.ThrowIfCancellationRequested();
@@ -515,7 +548,7 @@ internal static class LauncherAccountClient
         LauncherAccountSession.Save(fresh, profile, expiresAt);
         LauncherLog.Write("account",
             $"账号令牌已静默续期，剩余 {(expiresAt - DateTimeOffset.UtcNow).TotalHours:0.#} 小时");
-        return true;
+        return LauncherRenewalOutcome.Renewed;
     }
 
     /// <summary>

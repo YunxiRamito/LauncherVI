@@ -33,7 +33,11 @@ public static class PluginContract
     ///
     /// v5 added <see cref="IPluginHost.Badges"/>: a plugin that shows rank badges asks the host for
     /// the real ones instead of drawing its own copy (the shell's badge carries the metallic foil
-    /// animation and follows the window corner style and high contrast).
+    /// animation and follows the window corner style and high contrast). The same v5 also carries
+    /// <see cref="IRankBadgeService.Create(string, string?, double)"/>: a default-implemented
+    /// overload for callers that need a smaller badge (danmaku chips ask for ~9.7 DIP). Plugins
+    /// compiled against v5 keep working, and a host that predates the overload still answers the
+    /// two-argument call.
     /// </summary>
     public const int Version = 5;
 

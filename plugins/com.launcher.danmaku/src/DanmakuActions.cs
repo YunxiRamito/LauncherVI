@@ -62,7 +62,15 @@ internal sealed class DanmakuActions : IDisposable
     private const string DefaultConsoleOrigin = "https://console.vi.ramirinko.top";
 
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan MentionCacheLifetime = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// @ 候选缓存寿命。服务端在场 TTL 只有 45 秒、站点每 20 秒心跳一次，
+    /// 缓存必须比它短：8 秒（空查询 5 秒），否则在线 / 离线分组会长期陈旧。
+    /// </summary>
+    private static readonly TimeSpan MentionCacheLifetime = TimeSpan.FromSeconds(8);
+
+    /// <summary>空查询（只敲了一个 <c>@</c>）的缓存寿命，更短。</summary>
+    private static readonly TimeSpan MentionCacheLifetimeEmpty = TimeSpan.FromSeconds(5);
 
     private readonly IPluginLog _log;
     private readonly IHttpAccess _http;
@@ -88,13 +96,40 @@ internal sealed class DanmakuActions : IDisposable
     private bool _lastUseAccount;
     private bool _accountFallbackLogged;
     private long _launcherDanmakuEndpoint404Until;
+
+    /// <summary>
+    /// 管理接口（<c>/api/launcher/danmaku/admin/*</c>）的<b>独立</b> 404/405 标记。
+    ///
+    /// <para>和发送链路的 <see cref="_launcherDanmakuEndpoint404Until"/> 严格分开：管理接口没上线
+    /// 绝不能让普通发送跟着回落到公开通道，反之亦然。</para>
+    /// </summary>
+    private long _adminEndpointUnavailableUntil;
+
+    private const string AdminUnavailableDetail = "弹幕管理接口尚未在服务端开放（已记录，稍后自动重试）";
+
+    /// <summary><c>GET /api/launcher/danmaku/status</c> 里的 <c>canModerate</c>（owner / admin / moderator）。</summary>
+    private volatile bool _canModerate;
+
+    /// <summary>同一响应里的 <c>staff</c>（空串 = 没有管理身份）。</summary>
+    private string _staffRole = string.Empty;
+
+    /// <summary>同一响应里的 <c>gold</c>（站长 / 管理的金色身份）。</summary>
+    private bool _gold;
+
     private volatile bool _disposed;
 
     private bool IsLauncherEndpointMarked404 =>
         Environment.TickCount64 < Volatile.Read(ref _launcherDanmakuEndpoint404Until);
 
+    private bool AdminEndpointUnavailable =>
+        Environment.TickCount64 < Volatile.Read(ref _adminEndpointUnavailableUntil);
+
     private void MarkLauncherEndpoint404() =>
         Volatile.Write(ref _launcherDanmakuEndpoint404Until, Environment.TickCount64 + 300_000);
+
+    /// <summary>管理接口 404/405：十分钟内不再尝试（服务端没部署 / 路由不对）。</summary>
+    private void MarkAdminEndpointsUnavailable() =>
+        Volatile.Write(ref _adminEndpointUnavailableUntil, Environment.TickCount64 + 600_000);
 
     private static bool IsEndpointNotDeployed(HttpReply reply) =>
         reply.Status == 404 && string.Equals(ReadString(reply.Body, "error"), "not_found", StringComparison.Ordinal);
@@ -116,6 +151,8 @@ internal sealed class DanmakuActions : IDisposable
             {
                 // 身份变了，旧客户端的 Cookie 与身份头都不再适用。
                 ResetAccountClient();
+                // 权限是账号属性：先一刀切关掉，再让上层重新问一次 status（绝不沿用上一个人的能力）。
+                ApplyModerationCapability(false, string.Empty, false, "账号变化");
                 LogAccountChannel("账号变化");
                 AccountChanged?.Invoke(this, EventArgs.Empty);
             };
@@ -138,6 +175,26 @@ internal sealed class DanmakuActions : IDisposable
 
     /// <summary>这一次请求要不要带账号身份：登录了、且玩家没有关掉 <c>useAccount</c>。</summary>
     internal bool AccountChannelActive => UseAccount && _account?.SignedIn == true;
+
+    /// <summary>
+    /// 当前账号有没有弹幕管理权限（站点 <c>MODERATOR_ROLES</c> = <c>owner</c> / <c>admin</c> / <c>moderator</c>）。
+    ///
+    /// <para>真相源只有一个：<c>GET /api/launcher/danmaku/status</c> 的 <c>canModerate</c>。
+    /// 登录 / 登出 / 换号时先强制置 <c>false</c> 再重问一次，绝不把上一个人的权限带下去。</para>
+    ///
+    /// <para>这条和 <see cref="UseAccount"/> 无关：玩家在设置里选「匿名发言」只是发言不带身份，
+    /// 不会丢掉自己的管理权限。</para>
+    /// </summary>
+    internal bool CanModerate => _canModerate;
+
+    /// <summary>站点给的管理角色串（<c>owner</c> / <c>admin</c> / <c>moderator</c>），没有就是空串。</summary>
+    internal string StaffRole => _staffRole;
+
+    /// <summary>站长 / 管理的金色身份（站点 <c>status.gold</c>）。</summary>
+    internal bool Gold => _gold;
+
+    /// <summary>管理能力变了（拿到 / 丢掉 / 角色换了 / 登出）。UI 与后台订阅都挂在它上面。</summary>
+    internal event EventHandler? ModerationCapabilityChanged;
 
     /// <summary>控制台服务根地址：优先读环境变量 <c>LAUNCHER_AUTH_ORIGIN</c>，默认官方控制台。</summary>
     internal string ConsoleOrigin => ResolveConsoleOrigin();
@@ -175,6 +232,7 @@ internal sealed class DanmakuActions : IDisposable
         }
         Interlocked.Increment(ref _mentionGeneration);
         Volatile.Write(ref _launcherDanmakuEndpoint404Until, 0);
+        Volatile.Write(ref _adminEndpointUnavailableUntil, 0);
     }
 
     private static void DisposeClientSafe(HttpClient? client)
@@ -667,22 +725,67 @@ internal sealed class DanmakuActions : IDisposable
         return (color, ReadStringArray(prefs, "rankTags"));
     }
 
-    /// <summary>查询账号侧禁言状态（<c>GET /api/launcher/danmaku/status</c>）；404 时静默忽略。</summary>
-    internal async Task<DanmakuMuteState?> GetAccountMuteStatusAsync(CancellationToken cancel = default)
+    /// <summary>
+    /// 读一次 <c>GET /api/launcher/danmaku/status</c>：同时拿到「我还能不能发言」和「我有没有管理权限」。
+    ///
+    /// <para><b>必须优先用 <see cref="IPluginAccount.CreateAuthorizedClient"/>：</b>服务端就是靠这个
+    /// Bearer 认人的（<c>launcherAuth.account(req)</c>），走匿名客户端永远只能得到
+    /// <c>canModerate:false</c>。未登录时一个请求都不发，能力直接判 false。</para>
+    ///
+    /// <para>这条通道和 <see cref="UseLauncherDanmakuChannel"/> 无关：匿名发言的玩家照样要能管理。</para>
+    /// </summary>
+    internal async Task<DanmakuMuteState?> RefreshStatusAsync(CancellationToken cancel = default)
     {
-        if (!UseLauncherDanmakuChannel || IsLauncherEndpointMarked404)
+        if (_account is null || !_account.SignedIn)
+        {
+            ApplyModerationCapability(false, string.Empty, false, "未登录");
             return null;
+        }
+
+        if (IsLauncherEndpointMarked404)
+        {
+            ApplyModerationCapability(false, string.Empty, false, "启动器弹幕接口未部署");
+            return null;
+        }
 
         HttpReply reply = await CallAsync(HttpMethod.Get, $"{ConsoleOrigin}/api/launcher/danmaku/status", null, cancel,
             useAccount: true).ConfigureAwait(false);
+
         if (IsEndpointNotDeployed(reply))
         {
             MarkLauncherEndpoint404();
+            ApplyModerationCapability(false, string.Empty, false, "启动器弹幕接口未部署（404）");
             _log.Info("启动器账号弹幕状态接口返回 404（服务端未部署），跳过账号禁言预检");
             return null;
         }
-        if (!reply.Reached || reply.Status != 200)
+        if (!reply.Reached)
+        {
+            // 网络抖动不改变已知权限：保持现状，等下一次心跳再对账。
             return null;
+        }
+        if (reply.Status == 401)
+        {
+            ApplyModerationCapability(false, string.Empty, false, "登录已过期（401）");
+            return null;
+        }
+        if (reply.Status == 403)
+        {
+            ApplyModerationCapability(false, string.Empty, false, "无管理权限（403）");
+            return null;
+        }
+        if (reply.Status != 200)
+        {
+            // 429 / 5xx / 其它：这是<b>瞬时</b>故障，不是降权信号。和上面的网络抖动同样处理 ——
+            // 保持已知权限，等下一次心跳再对账（否则一次 502 就会把「管」入口、SSE 和复核队列全清掉）。
+            _log.Info($"状态接口暂时不可用（HTTP {reply.Status}）：保持当前管理权限，等下次心跳对账");
+            return null;
+        }
+
+        ApplyModerationCapability(
+            ReadBool(reply.Body, "canModerate", false),
+            ReadString(reply.Body, "staff"),
+            ReadBool(reply.Body, "gold", false),
+            "status");
 
         if (!DanmakuMuteState.TryParse(reply.Body, out DanmakuMuteState state))
             return null;
@@ -690,6 +793,48 @@ internal sealed class DanmakuActions : IDisposable
         DanmakuMuteHub.Publish(state);
         return state;
     }
+
+    /// <summary>兼容旧调用点：拿到禁言状态，顺带把管理能力对齐（同一个请求，不重复发）。</summary>
+    internal Task<DanmakuMuteState?> GetAccountMuteStatusAsync(CancellationToken cancel = default) =>
+        RefreshStatusAsync(cancel);
+
+    /// <summary>写入管理能力；真的变了才广播 <see cref="ModerationCapabilityChanged"/>。</summary>
+    private void ApplyModerationCapability(bool canModerate, string staff, bool gold, string reason)
+    {
+        string nextStaff = (staff ?? string.Empty).Trim();
+        bool changed = _canModerate != canModerate ||
+                       !string.Equals(_staffRole, nextStaff, StringComparison.Ordinal) ||
+                       _gold != gold;
+        _canModerate = canModerate;
+        _staffRole = nextStaff;
+        _gold = gold;
+        if (!changed)
+            return;
+        _log.Info(canModerate
+            ? $"弹幕管理权限：已开启（角色 {nextStaff}{(_gold ? " · 金色" : string.Empty)}，来源 {reason}）"
+            : $"弹幕管理权限：已关闭（来源 {reason}）");
+        try
+        {
+            ModerationCapabilityChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _ = error;
+        }
+    }
+
+    /// <summary>
+    /// 权限被撤销（实时订阅收到 401/403、或上层确认降权）：立刻关能力并广播，让 UI 与后台连接同一帧停下。
+    /// </summary>
+    internal void InvalidateModeration(string reason) =>
+        ApplyModerationCapability(false, string.Empty, false, reason);
+
+    /// <summary>
+    /// 玩家手动打开 / 刷新管理面板时清掉「接口未开放」标记：万一是服务端刚部署上去的，
+    /// 不该让他白等十分钟。只由用户动作触发，后台轮询不会调它。
+    /// </summary>
+    internal void ClearAdminEndpointMarker() =>
+        Volatile.Write(ref _adminEndpointUnavailableUntil, 0);
 
     /// <summary>上报启动器弹幕在线心跳（<c>POST /api/launcher/danmaku/presence</c>）；返回实时区开关（未知为 null）。</summary>
     internal async Task<bool?> SendPresenceAsync(CancellationToken cancel = default)
@@ -712,6 +857,354 @@ internal sealed class DanmakuActions : IDisposable
             activeEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
             return activeEl.GetBoolean();
         return null;
+    }
+
+    // ================================================================ 管理员动作（WP3）
+    //
+    // 全部走 /api/launcher/danmaku/admin/*：Bearer 鉴权 + 一次性 nonce + 服务端角色校验。
+    // 这一组的失败**绝不**影响普通发送链路：独立的 _adminEndpointUnavailableUntil 标记，
+    // 服务端没部署就十分钟内不再问，发送照常。
+
+    /// <summary>管理接口根地址（和弹幕接口同一个控制台源）。</summary>
+    private string AdminUrl(string suffix) => $"{ConsoleOrigin}/api/launcher/danmaku/admin/{suffix}";
+
+    /// <summary>写操作前的统一闸门：没权限 / 接口没部署都在这里挡下，一个请求都不发。</summary>
+    private bool TryBlockAdmin(out DanmakuAdminOutcome outcome, out string detail)
+    {
+        if (AdminEndpointUnavailable)
+        {
+            outcome = DanmakuAdminOutcome.NotDeployed;
+            detail = AdminUnavailableDetail;
+            return true;
+        }
+        if (!IsSignedIn)
+        {
+            outcome = DanmakuAdminOutcome.NotPermitted;
+            detail = "尚未登录启动器账号";
+            return true;
+        }
+        if (!CanModerate)
+        {
+            outcome = DanmakuAdminOutcome.NotPermitted;
+            detail = "当前账号没有弹幕管理权限";
+            return true;
+        }
+        outcome = DanmakuAdminOutcome.Ok;
+        detail = string.Empty;
+        return false;
+    }
+
+    /// <summary>管理接口的状态码 → 结果分类 + 给玩家看的一句话（403 / 402 必须说清是权限问题）。</summary>
+    private DanmakuAdminOutcome ReadAdminStatus(HttpReply reply, out string detail)
+    {
+        string code = ReadString(reply.Body, "code");
+        string error = ErrorText(reply.Body, string.Empty);
+        switch (reply.Status)
+        {
+            case 200 or 201:
+                detail = string.Empty;
+                return DanmakuAdminOutcome.Ok;
+            case 400:
+                detail = error.Length > 0 ? error : "管理请求无效";
+                return DanmakuAdminOutcome.Rejected;
+            case 401:
+                detail = "账号登录已过期，请重新登录启动器账号";
+                return DanmakuAdminOutcome.Unauthorized;
+            case 402:
+                detail = error.Length > 0 ? error : "账号权限不足（HTTP 402），请确认这个账号已开通弹幕管理";
+                return DanmakuAdminOutcome.NotPermitted;
+            case 403:
+                detail = error.Length > 0 ? error : "当前账号无弹幕管理权限。";
+                return DanmakuAdminOutcome.NotPermitted;
+            case 404:
+                // 只有「整条路由不存在」（服务端回 {error:"not_found"}）才算接口没部署；
+                // 单条记录不存在（例如解禁一条已经结束的禁言）是业务 404，绝不能因此把整个管理接口停掉。
+                if (IsEndpointNotDeployed(reply))
+                {
+                    MarkAdminEndpointsUnavailable();
+                    detail = AdminUnavailableDetail;
+                    return DanmakuAdminOutcome.NotDeployed;
+                }
+                detail = error.Length > 0 ? error : "这条记录已不存在";
+                return DanmakuAdminOutcome.NotFound;
+            case 405:
+                MarkAdminEndpointsUnavailable();
+                detail = "管理接口不接受这个请求方法（HTTP 405）";
+                return DanmakuAdminOutcome.NotDeployed;
+            case 409:
+                detail = error.Length > 0 ? error : "这条记录已被其他操作处理";
+                return string.Equals(code, "stale_request", StringComparison.Ordinal)
+                    ? DanmakuAdminOutcome.StaleRequest
+                    : DanmakuAdminOutcome.Conflict;
+            case 415:
+                detail = error.Length > 0 ? error : "管理请求的 Content-Type 不被接受";
+                return DanmakuAdminOutcome.Rejected;
+            case 429:
+                detail = error.Length > 0 ? error : "管理操作太频繁，稍后再试";
+                return DanmakuAdminOutcome.RateLimited;
+            default:
+                detail = error.Length > 0 ? $"{error}（HTTP {reply.Status}）" : $"弹幕管理暂时不可用（HTTP {reply.Status}）";
+                return DanmakuAdminOutcome.Unavailable;
+        }
+    }
+
+    /// <summary>
+    /// 取一次性 nonce：<c>GET /api/launcher/danmaku/admin/nonce?action=mute|review</c>。
+    /// 写操作（禁言 / 复核）必须先拿它，服务端会把 nonce 绑到 <c>launcher-admin:动作:账号</c>。
+    /// </summary>
+    internal async Task<DanmakuAdminNonceResult> GetAdminNonceAsync(string action, CancellationToken cancel = default)
+    {
+        string wanted = (action ?? string.Empty).Trim();
+        if (wanted is not ("mute" or "review"))
+            return new DanmakuAdminNonceResult(false, string.Empty, "管理操作只能是 mute 或 review", DanmakuAdminOutcome.Rejected);
+        if (TryBlockAdmin(out DanmakuAdminOutcome blocked, out string blockedDetail))
+            return new DanmakuAdminNonceResult(false, string.Empty, blockedDetail, blocked);
+
+        HttpReply reply = await CallAsync(HttpMethod.Get, $"{AdminUrl("nonce")}?action={wanted}", null, cancel,
+            useAccount: true).ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuAdminNonceResult(false, string.Empty, reply.Failure, DanmakuAdminOutcome.Offline);
+
+        DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+        if (outcome != DanmakuAdminOutcome.Ok)
+            return new DanmakuAdminNonceResult(false, string.Empty, detail, outcome);
+
+        string nonce = ReadString(reply.Body, "nonce");
+        if (nonce.Length is < 8 or > 128)
+            return new DanmakuAdminNonceResult(false, string.Empty, "服务端给的 nonce 结构不认识", DanmakuAdminOutcome.Unavailable);
+        return new DanmakuAdminNonceResult(true, nonce, string.Empty, DanmakuAdminOutcome.Ok);
+    }
+
+    /// <summary>
+    /// 封禁一条弹幕并对发送者禁言：<c>action=mute</c> nonce → <c>POST /api/launcher/danmaku/admin/mutes</c>。
+    ///
+    /// <para>时长用站点自己的令牌：<c>10m</c> / <c>30m</c> / <c>24h</c> / <c>3d</c> / <c>7d</c> / <c>30d</c> /
+    /// <c>180d</c> / <c>permanent</c>，自定义 <c>{1-4320}h</c> 与 <c>{1-180}d</c>。</para>
+    /// </summary>
+    internal async Task<DanmakuMuteActionResult> MuteMessageAsync(string messageId, string duration,
+        CancellationToken cancel = default)
+    {
+        if (!Guid.TryParseExact(messageId, "D", out _))
+            return new DanmakuMuteActionResult(false, null, "弹幕编号不是 UUID", DanmakuAdminOutcome.Rejected);
+        string span = (duration ?? string.Empty).Trim();
+        if (!DanmakuMuteDuration.IsValidToken(span))
+            return new DanmakuMuteActionResult(false, null, "禁言时长无效", DanmakuAdminOutcome.Rejected);
+
+        // stale_request（nonce 被别处消费 / 过期）重试一次就够了，再失败就是真的不对。
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            DanmakuAdminNonceResult nonce = await GetAdminNonceAsync("mute", cancel).ConfigureAwait(false);
+            if (!nonce.Ok)
+                return new DanmakuMuteActionResult(false, null, nonce.Detail, nonce.Outcome);
+
+            string payload = WriteJson(writer =>
+            {
+                writer.WriteString("nonce", nonce.Nonce);
+                writer.WriteString("messageId", messageId);
+                writer.WriteString("duration", span);
+            });
+
+            HttpReply reply = await CallAsync(HttpMethod.Post, AdminUrl("mutes"), payload, cancel, useAccount: true)
+                .ConfigureAwait(false);
+            if (!reply.Reached)
+                return new DanmakuMuteActionResult(false, null, reply.Failure, DanmakuAdminOutcome.Offline);
+
+            DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+            if (outcome == DanmakuAdminOutcome.StaleRequest && attempt == 0)
+                continue;
+            if (outcome != DanmakuAdminOutcome.Ok)
+                return new DanmakuMuteActionResult(false, null, detail, outcome);
+
+            DanmakuMuteRecord? mute = TryReadMute(reply.Body, "mute");
+            _log.Info($"管理禁言成功：{messageId} · {span}");
+            return new DanmakuMuteActionResult(true, mute, "已封禁这条弹幕并对发送者禁言", DanmakuAdminOutcome.Ok);
+        }
+
+        return new DanmakuMuteActionResult(false, null, "管理请求已失效，请重试一次", DanmakuAdminOutcome.StaleRequest);
+    }
+
+    /// <summary>生效中的禁言列表：<c>GET /api/launcher/danmaku/admin/mutes</c>。</summary>
+    internal async Task<DanmakuMutesResult> ListMutesAsync(CancellationToken cancel = default)
+    {
+        if (TryBlockAdmin(out DanmakuAdminOutcome blocked, out string blockedDetail))
+            return new DanmakuMutesResult(false, [], blockedDetail, blocked);
+
+        HttpReply reply = await CallAsync(HttpMethod.Get, AdminUrl("mutes"), null, cancel, useAccount: true)
+            .ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuMutesResult(false, [], reply.Failure, DanmakuAdminOutcome.Offline);
+
+        DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+        if (outcome != DanmakuAdminOutcome.Ok)
+            return new DanmakuMutesResult(false, [], detail, outcome);
+
+        var list = new List<DanmakuMuteRecord>();
+        if (TryReadProperty(reply.Body, "mutes", out JsonElement mutes) && mutes.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement entry in mutes.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+                if (DanmakuMuteRecord.TryParse(entry, out DanmakuMuteRecord? record) && record is not null)
+                    list.Add(record);
+            }
+        }
+        return new DanmakuMutesResult(true, list, string.Empty, DanmakuAdminOutcome.Ok);
+    }
+
+    /// <summary>解除一条禁言：<c>DELETE /api/launcher/danmaku/admin/mutes/{id}</c>。</summary>
+    internal async Task<DanmakuLiftMuteResult> LiftMuteAsync(string muteId, CancellationToken cancel = default)
+    {
+        string raw = (muteId ?? string.Empty).Trim();
+        if (!Guid.TryParseExact(raw, "D", out _))
+            return new DanmakuLiftMuteResult(false, "禁言编号不是 UUID", DanmakuAdminOutcome.Rejected);
+        // 服务端路由只认小写 UUID（^admin\/mutes\/[a-f0-9-]{36}$），归一后再拼路径。
+        string id = raw.ToLowerInvariant();
+        if (TryBlockAdmin(out DanmakuAdminOutcome blocked, out string blockedDetail))
+            return new DanmakuLiftMuteResult(false, blockedDetail, blocked);
+
+        HttpReply reply = await CallAsync(HttpMethod.Delete, AdminUrl($"mutes/{id}"), null, cancel, useAccount: true)
+            .ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuLiftMuteResult(false, reply.Failure, DanmakuAdminOutcome.Offline);
+
+        DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+        if (outcome == DanmakuAdminOutcome.NotFound)
+            detail = "这条禁言已经结束了";
+        _log.Info(outcome == DanmakuAdminOutcome.Ok ? $"已解除禁言 {id}" : $"解除禁言失败：{detail}");
+        return new DanmakuLiftMuteResult(outcome == DanmakuAdminOutcome.Ok, detail, outcome);
+    }
+
+    /// <summary>
+    /// 人工复核队列：<c>GET /api/launcher/danmaku/admin/word-review?status=&amp;limit=&amp;cursor=</c>。
+    /// <paramref name="status"/> ∈ <c>pending</c> / <c>released</c> / <c>banned</c> / <c>all</c>，游标原样回传。
+    /// </summary>
+    internal async Task<DanmakuWordReviewPage> ListWordReviewsAsync(string status = "pending", int limit = 50,
+        string? cursor = null, CancellationToken cancel = default)
+    {
+        string filter = (status ?? "pending").Trim();
+        if (filter is not ("pending" or "released" or "banned" or "all"))
+            return new DanmakuWordReviewPage(false, [], string.Empty, false, "复核状态无效", DanmakuAdminOutcome.Rejected);
+        int take = Math.Clamp(limit, 1, 100);
+        if (TryBlockAdmin(out DanmakuAdminOutcome blocked, out string blockedDetail))
+            return new DanmakuWordReviewPage(false, [], string.Empty, false, blockedDetail, blocked);
+
+        var query = new StringBuilder();
+        query.Append("?status=").Append(filter).Append("&limit=").Append(take.ToString(CultureInfo.InvariantCulture));
+        if (cursor is { Length: > 0 } pointer && pointer.Length <= 128)
+            query.Append("&cursor=").Append(Uri.EscapeDataString(pointer));
+
+        HttpReply reply = await CallAsync(HttpMethod.Get, AdminUrl("word-review") + query, null, cancel,
+            useAccount: true).ConfigureAwait(false);
+        if (!reply.Reached)
+            return new DanmakuWordReviewPage(false, [], string.Empty, false, reply.Failure, DanmakuAdminOutcome.Offline);
+
+        DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+        if (outcome != DanmakuAdminOutcome.Ok)
+            return new DanmakuWordReviewPage(false, [], string.Empty, false, detail, outcome);
+
+        var records = new List<DanmakuWordReview>();
+        if (TryReadProperty(reply.Body, "records", out JsonElement array) && array.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement entry in array.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object)
+                    continue;
+                if (DanmakuWordReview.TryParse(entry, out DanmakuWordReview? record) && record is not null)
+                    records.Add(record);
+            }
+        }
+        string next = ReadString(reply.Body, "nextCursor");
+        bool hasMore = reply.Body.Length > 0 && TryReadProperty(reply.Body, "hasMore", out JsonElement more) &&
+                       more.ValueKind == JsonValueKind.True;
+        return new DanmakuWordReviewPage(true, records, next, hasMore, string.Empty, DanmakuAdminOutcome.Ok);
+    }
+
+    /// <summary>
+    /// 决断一条待复核：<c>action=review</c> nonce → <c>POST /api/launcher/danmaku/admin/word-review</c>。
+    /// <paramref name="action"/> 是 <c>release</c> 或 <c>ban</c>；<paramref name="duration"/> 只在 <c>ban</c> 时需要。
+    /// </summary>
+    internal async Task<DanmakuWordDecisionResult> DecideWordReviewAsync(string messageId, string action,
+        string? duration, CancellationToken cancel = default)
+    {
+        if (!Guid.TryParseExact(messageId, "D", out _))
+            return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                "弹幕编号不是 UUID", DanmakuAdminOutcome.Rejected);
+        string verb = (action ?? string.Empty).Trim();
+        if (verb is not ("release" or "ban"))
+            return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                "复核动作只能是 release 或 ban", DanmakuAdminOutcome.Rejected);
+        string span = verb == "ban" ? (duration ?? string.Empty).Trim() : string.Empty;
+        if (verb == "ban" && !DanmakuMuteDuration.IsValidToken(span))
+            return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                "封禁时长无效", DanmakuAdminOutcome.Rejected);
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            DanmakuAdminNonceResult nonce = await GetAdminNonceAsync("review", cancel).ConfigureAwait(false);
+            if (!nonce.Ok)
+                return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                    nonce.Detail, nonce.Outcome);
+
+            string payload = WriteJson(writer =>
+            {
+                writer.WriteString("nonce", nonce.Nonce);
+                writer.WriteString("messageId", messageId);
+                writer.WriteString("action", verb);
+                if (span.Length > 0)
+                    writer.WriteString("duration", span);
+            });
+
+            HttpReply reply = await CallAsync(HttpMethod.Post, AdminUrl("word-review"), payload, cancel,
+                useAccount: true).ConfigureAwait(false);
+            if (!reply.Reached)
+                return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                    reply.Failure, DanmakuAdminOutcome.Offline);
+
+            DanmakuAdminOutcome outcome = ReadAdminStatus(reply, out string detail);
+            if (outcome == DanmakuAdminOutcome.StaleRequest && attempt == 0)
+                continue;
+            if (outcome != DanmakuAdminOutcome.Ok)
+                return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+                    detail, outcome);
+
+            bool muted = ReadBool(reply.Body, "muted", false);
+            string status = ReadString(reply.Body, "status");
+            bool permanent = false;
+            DateTimeOffset? expiresAt = null;
+            if (TryReadProperty(reply.Body, "expiresAt", out JsonElement until))
+            {
+                if (until.ValueKind == JsonValueKind.Null)
+                    permanent = muted;
+                else if (until.ValueKind == JsonValueKind.String &&
+                         DanmakuMuteState.TryParseTimestamp(until.GetString() ?? string.Empty, out DateTimeOffset parsed))
+                    expiresAt = parsed;
+            }
+            string sanctionSpan = ReadString(reply.Body, "sanction", "duration");
+            if (permanent && sanctionSpan.Length == 0)
+                sanctionSpan = "permanent";
+            string note = ReadString(reply.Body, "sanction", "reason");
+            _log.Info($"人工复核：{messageId} → {status}（{verb}{(span.Length > 0 ? " · " + span : string.Empty)}）");
+            return new DanmakuWordDecisionResult(true, status, muted, permanent, expiresAt, sanctionSpan, note,
+                string.Empty, DanmakuAdminOutcome.Ok);
+        }
+
+        return new DanmakuWordDecisionResult(false, string.Empty, false, false, null, string.Empty, string.Empty,
+            "复核请求已失效，请重试一次", DanmakuAdminOutcome.StaleRequest);
+    }
+
+    /// <summary>
+    /// 造一条实时订阅（SSE → 轮询降级）。工厂放在动作层：账号 / 日志 / 控制台源都在这一侧，
+    /// 浮层不用再摸 <see cref="IPluginAccount"/>。
+    /// </summary>
+    internal DanmakuModerationStream CreateModerationStream(Func<bool> quiet) =>
+        new(this, _account, _log, quiet);
+
+    private static DanmakuMuteRecord? TryReadMute(string json, string name)
+    {
+        if (!TryReadProperty(json, name, out JsonElement nested) || nested.ValueKind != JsonValueKind.Object)
+            return null;
+        return DanmakuMuteRecord.TryParse(nested, out DanmakuMuteRecord? record) ? record : null;
     }
 
     private DanmakuSendResult InterpretSend(HttpReply reply, bool usedAccount)
@@ -891,14 +1384,15 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>
     /// @ 补全：<c>GET /api/danmaku/mentions?q=</c>。
     ///
-    /// <para>60 秒结果缓存 + 请求代际防乱序（去抖由 UI 层统一做，避免双重延迟）；
+    /// <para>空查询也是合法请求：服务端 <c>_danmaku-presence.js:160-183</c> 对 <c>q=</c> 返回在线优先、
+    /// 离线在后的候选（含哦鲸鲸），站点也是空字符串直发 —— 所以这里<b>不</b>短路。</para>
+    ///
+    /// <para>8 秒结果缓存（空查询 5 秒）+ 请求代际防乱序（去抖由 UI 层统一做，避免双重延迟）；
     /// 被后一次顶掉的那次返回 <see cref="DanmakuMentionsOutcome.Superseded"/>（UI 直接忽略即可）。</para>
     /// </summary>
     internal async Task<DanmakuMentionsResult> SearchMentionsAsync(string query, CancellationToken cancel = default)
     {
         string q = (query ?? string.Empty).Trim();
-        if (q.Length == 0)
-            return new DanmakuMentionsResult(DanmakuMentionsOutcome.Ok, [], string.Empty);
         if (q.Length > MentionQueryLimit)
             return new DanmakuMentionsResult(DanmakuMentionsOutcome.Ok, [],
                 $"查询超过 {MentionQueryLimit} 字，站点只会返回空");
@@ -955,7 +1449,8 @@ internal sealed class DanmakuActions : IDisposable
                     ReadString(entry, "type"),
                     entry.TryGetProperty("online", out JsonElement online) && online.ValueKind == JsonValueKind.True,
                     ReadString(entry, "unavailableReason"),
-                    avatar));
+                    avatar,
+                    ReadString(entry, "roleBadge")));
             }
             return true;
         }
@@ -985,12 +1480,15 @@ internal sealed class DanmakuActions : IDisposable
 
     private void StoreCachedMentions(string query, DanmakuMentionsResult result)
     {
+        // 缓存键是 BaseUrl|账号通道|查询；查询本身在最后一段，空查询要按更短的寿命存。
+        bool emptyQuery = query.EndsWith("|", StringComparison.Ordinal);
+        TimeSpan lifetime = emptyQuery ? MentionCacheLifetimeEmpty : MentionCacheLifetime;
         lock (_gate)
         {
             if (_mentionCache.Count >= MentionCacheEntries)
                 _mentionCache.Clear();
             _mentionCache[query] = new MentionCacheEntry(result,
-                Environment.TickCount64 + (long)MentionCacheLifetime.TotalMilliseconds);
+                Environment.TickCount64 + (long)lifetime.TotalMilliseconds);
         }
     }
 
@@ -1223,6 +1721,11 @@ internal sealed class DanmakuActions : IDisposable
         TryReadProperty(json, name, out JsonElement element) && element.ValueKind == JsonValueKind.Number &&
         element.TryGetInt32(out int value)
             ? value
+            : fallback;
+
+    private static bool ReadBool(string json, string name, bool fallback) =>
+        TryReadProperty(json, name, out JsonElement element) && element.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? element.GetBoolean()
             : fallback;
 
     private static int ReadInt(string json, string parent, string name, int fallback)
@@ -1498,14 +2001,20 @@ internal sealed record DanmakuHistoryResult(
     bool Partial,
     string Detail);
 
-/// <summary>一个 @ 候选。<see cref="IsBot"/> 为真的就是哦鲸鲸（uid 0）。</summary>
+/// <summary>
+/// 一个 @ 候选。字段对齐站点 <c>danmaku-mentions.js:99-109</c>：<c>type</c>（<c>bot</c> / <c>account</c>）、
+/// <c>uid</c>、<c>nickname</c>、<c>avatar</c>（32 位小写 hex，否则空）、<c>online</c>、
+/// <c>unavailableReason</c>（只在机器人不可用时给出）。<see cref="Available"/> 是能不能 @ 的判据，
+/// <see cref="RoleBadge"/> 是服务端可选的额外身份标记（没有就从 <see cref="IsBot"/> 推）。
+/// </summary>
 internal sealed record DanmakuMention(
     int Uid,
     string Nickname,
     string Type,
     bool Online,
     string UnavailableReason,
-    string Avatar = "")
+    string Avatar = "",
+    string RoleBadge = "")
 {
     /// <summary>哦鲸鲸：站点给的 <c>type:"bot"</c> 或 uid 0。</summary>
     internal bool IsBot => Uid == DanmakuActions.BotUid ||
@@ -1513,6 +2022,9 @@ internal sealed record DanmakuMention(
 
     /// <summary>能不能 @（在线的账号 / 就绪的机器人）。</summary>
     internal bool Available => Online && UnavailableReason.Length == 0;
+
+    /// <summary>显示用身份标记（哦鲸鲸 = 弹幕纪委）；服务端给了就用它的，否则由 <see cref="IsBot"/> 推。</summary>
+    internal string Badge => RoleBadge.Length > 0 ? RoleBadge : IsBot ? "bot" : string.Empty;
 }
 
 /// <summary>启动器账号弹幕外观偏好（<c>GET /api/launcher/preferences</c>）。</summary>
@@ -1571,3 +2083,219 @@ internal sealed record DanmakuMentionsResult(
     DanmakuMentionsOutcome Outcome,
     IReadOnlyList<DanmakuMention> Entries,
     string Detail);
+
+/// <summary>管理动作失败到哪一步：UI 靠它决定说哪句话、要不要再试、要不要关掉入口。</summary>
+internal enum DanmakuAdminOutcome
+{
+    /// <summary>成了。</summary>
+    Ok,
+
+    /// <summary>400 / 415：请求本身不合法（时长档位、UUID、动作名）。</summary>
+    Rejected,
+
+    /// <summary>401：账号登录过期，需要重新登录。</summary>
+    Unauthorized,
+
+    /// <summary>402 / 403：账号没有弹幕管理权限（或服务端要求付费/白名单）。</summary>
+    NotPermitted,
+
+    /// <summary>404：这条记录已经不在了（不是接口缺失）。</summary>
+    NotFound,
+
+    /// <summary>409：这条记录正被别的操作处理 / 已经处理过。</summary>
+    Conflict,
+
+    /// <summary>409 <c>stale_request</c>：一次性 nonce 失效，重取一次即可。</summary>
+    StaleRequest,
+
+    /// <summary>429：管理操作太频繁。</summary>
+    RateLimited,
+
+    /// <summary>5xx / 结构不认识：服务端暂时不可用。</summary>
+    Unavailable,
+
+    /// <summary>没连上（超时 / 代理断 / DNS）。</summary>
+    Offline,
+
+    /// <summary>404 / 405：<c>/api/launcher/danmaku/admin/*</c> 还没在服务端开放。</summary>
+    NotDeployed,
+}
+
+/// <summary>管理 nonce 的取用结果（写操作前必过的一道门）。</summary>
+internal sealed record DanmakuAdminNonceResult(bool Ok, string Nonce, string Detail, DanmakuAdminOutcome Outcome);
+
+/// <summary>封禁一条弹幕的结果（<c>POST /admin/mutes</c> 的 <c>{ mute }</c>）。</summary>
+internal sealed record DanmakuMuteActionResult(bool Ok, DanmakuMuteRecord? Mute, string Detail, DanmakuAdminOutcome Outcome);
+
+/// <summary>解除一条禁言的结果。</summary>
+internal sealed record DanmakuLiftMuteResult(bool Ok, string Detail, DanmakuAdminOutcome Outcome);
+
+/// <summary>生效中的禁言列表。</summary>
+internal sealed record DanmakuMutesResult(
+    bool Ok,
+    IReadOnlyList<DanmakuMuteRecord> Mutes,
+    string Detail,
+    DanmakuAdminOutcome Outcome);
+
+/// <summary>
+/// 一条生效中的禁言（站点 <c>mutes.list()</c> 的公开投影）：
+/// <c>{ id, duration, createdAt, expiresAt, message:{ id, text, createdAt } }</c>。
+/// <see cref="ExpiresAt"/> 为 null 就是永久禁言（站点用 <c>expiresAt:null</c> 表达）。
+/// </summary>
+internal sealed record DanmakuMuteRecord(
+    string Id,
+    string Duration,
+    DateTimeOffset? CreatedAt,
+    DateTimeOffset? ExpiresAt,
+    string MessageId,
+    string MessageText)
+{
+    internal bool Permanent => ExpiresAt is null;
+
+    internal static bool TryParse(JsonElement entry, out DanmakuMuteRecord? record)
+    {
+        record = null;
+        if (entry.ValueKind != JsonValueKind.Object)
+            return false;
+        string id = DanmakuAdminJson.Text(entry, "id");
+        if (id.Length == 0)
+            return false;
+
+        DateTimeOffset? expiresAt = null;
+        if (entry.TryGetProperty("expiresAt", out JsonElement expires) && expires.ValueKind == JsonValueKind.String &&
+            DanmakuMuteState.TryParseTimestamp(expires.GetString() ?? string.Empty, out DateTimeOffset parsedExpires))
+            expiresAt = parsedExpires;
+        DateTimeOffset? createdAt = null;
+        if (entry.TryGetProperty("createdAt", out JsonElement created) && created.ValueKind == JsonValueKind.String &&
+            DanmakuMuteState.TryParseTimestamp(created.GetString() ?? string.Empty, out DateTimeOffset parsedCreated))
+            createdAt = parsedCreated;
+
+        string messageId = string.Empty;
+        string text = string.Empty;
+        if (entry.TryGetProperty("message", out JsonElement message) && message.ValueKind == JsonValueKind.Object)
+        {
+            messageId = DanmakuAdminJson.Text(message, "id");
+            text = DanmakuAdminJson.Text(message, "text");
+        }
+
+        record = new DanmakuMuteRecord(id, DanmakuAdminJson.Text(entry, "duration"), createdAt, expiresAt, messageId, text);
+        return true;
+    }
+}
+
+/// <summary>
+/// 一条人工复核记录（站点 <c>wordReviewEventRecord</c> 的公开投影）：
+/// <c>{ id, status, receivedAt, reason, matchedWordKey?, decidedAt?, sanction?, message:{ id, text, createdAt, nickname? } }</c>。
+/// <see cref="SanctionExpiresAt"/> 为 null 且 <see cref="SanctionMuted"/> 为真 = 永久禁言。
+/// </summary>
+internal sealed record DanmakuWordReview(
+    string Id,
+    string Status,
+    DateTimeOffset? ReceivedAt,
+    string Reason,
+    string MatchedWord,
+    DateTimeOffset? DecidedAt,
+    bool Sanctioned,
+    bool SanctionMuted,
+    string SanctionDuration,
+    DateTimeOffset? SanctionExpiresAt,
+    string MessageId,
+    string MessageText,
+    string Author)
+{
+    internal bool IsPending => string.Equals(Status, "pending", StringComparison.Ordinal);
+    internal bool IsReleased => string.Equals(Status, "released", StringComparison.Ordinal);
+    internal bool IsBanned => string.Equals(Status, "banned", StringComparison.Ordinal);
+
+    /// <summary>永久禁言：有 sanction、确实禁言、且没有到期时间。</summary>
+    internal bool Permanent => Sanctioned && SanctionMuted && SanctionExpiresAt is null;
+
+    /// <summary>封禁了但没禁言（保护账号 / 已经在禁言中 / 拿不到对象）。</summary>
+    internal bool BanWithoutMute => IsBanned && Sanctioned && !SanctionMuted;
+
+    internal static bool TryParse(JsonElement entry, out DanmakuWordReview? record)
+    {
+        record = null;
+        if (entry.ValueKind != JsonValueKind.Object)
+            return false;
+        string id = DanmakuAdminJson.Text(entry, "id");
+        if (id.Length == 0)
+            return false;
+
+        DateTimeOffset? receivedAt = null;
+        if (entry.TryGetProperty("receivedAt", out JsonElement received) && received.ValueKind == JsonValueKind.String &&
+            DanmakuMuteState.TryParseTimestamp(received.GetString() ?? string.Empty, out DateTimeOffset parsedReceived))
+            receivedAt = parsedReceived;
+        DateTimeOffset? decidedAt = null;
+        if (entry.TryGetProperty("decidedAt", out JsonElement decided) && decided.ValueKind == JsonValueKind.String &&
+            DanmakuMuteState.TryParseTimestamp(decided.GetString() ?? string.Empty, out DateTimeOffset parsedDecided))
+            decidedAt = parsedDecided;
+
+        bool sanctioned = false;
+        bool muted = false;
+        string duration = string.Empty;
+        DateTimeOffset? expiresAt = null;
+        if (entry.TryGetProperty("sanction", out JsonElement sanction) && sanction.ValueKind == JsonValueKind.Object)
+        {
+            sanctioned = true;
+            muted = sanction.TryGetProperty("muted", out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
+            duration = DanmakuAdminJson.Text(sanction, "duration");
+            if (sanction.TryGetProperty("expiresAt", out JsonElement until) && until.ValueKind == JsonValueKind.String &&
+                DanmakuMuteState.TryParseTimestamp(until.GetString() ?? string.Empty, out DateTimeOffset parsedUntil))
+                expiresAt = parsedUntil;
+        }
+
+        string messageId = string.Empty;
+        string text = string.Empty;
+        string author = string.Empty;
+        if (entry.TryGetProperty("message", out JsonElement message) && message.ValueKind == JsonValueKind.Object)
+        {
+            messageId = DanmakuAdminJson.Text(message, "id");
+            text = DanmakuAdminJson.Text(message, "text");
+            author = DanmakuAdminJson.Text(message, "nickname");
+        }
+
+        record = new DanmakuWordReview(id, DanmakuAdminJson.Text(entry, "status"), receivedAt,
+            DanmakuAdminJson.Text(entry, "reason"), DanmakuAdminJson.Text(entry, "matchedWordKey"), decidedAt,
+            sanctioned, muted, duration, expiresAt, messageId, text, author);
+        return true;
+    }
+}
+
+/// <summary>
+/// 管理记录解析用的小工具：<see cref="DanmakuMuteRecord"/> / <see cref="DanmakuWordReview"/> 是顶层记录类型，
+/// 调不到 <see cref="DanmakuActions"/> 里的私有 JSON 助手，所以留一个只有两行的公共取字段函数。
+/// </summary>
+internal static class DanmakuAdminJson
+{
+    internal static string Text(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement element) &&
+        element.ValueKind == JsonValueKind.String
+            ? element.GetString() ?? string.Empty
+            : string.Empty;
+}
+
+/// <summary>一页人工复核记录（游标原样回传，别自己拼）。</summary>
+internal sealed record DanmakuWordReviewPage(
+    bool Ok,
+    IReadOnlyList<DanmakuWordReview> Records,
+    string NextCursor,
+    bool HasMore,
+    string Detail,
+    DanmakuAdminOutcome Outcome);
+
+/// <summary>
+/// 决断一条待复核的结果。站点在 <c>sanction.muted:false</c> 时会带 <c>reason</c>
+/// （<c>protected_sender</c> / <c>already_muted</c> / <c>no_subject</c>）：弹幕封了但没禁言，UI 必须说清。
+/// </summary>
+internal sealed record DanmakuWordDecisionResult(
+    bool Ok,
+    string Status,
+    bool Muted,
+    bool Permanent,
+    DateTimeOffset? ExpiresAt,
+    string Duration,
+    string Note,
+    string Detail,
+    DanmakuAdminOutcome Outcome);
+

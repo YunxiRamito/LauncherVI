@@ -122,8 +122,12 @@ internal sealed class DanmakuTheme : IDisposable
     internal CornerRadius SmallRadius(double zoom = 1) =>
         SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(4 * zoom, 1));
 
-    internal CornerRadius PillRadius() =>
-        SquareCorners ? new CornerRadius(0) : new CornerRadius(999);
+    /// <summary>
+    /// 胶囊圆角按控件实际高度折半（WinUI 的 Border.CornerRadius 不会像 CSS <c>border-radius: 999px</c>
+    /// 那样自动截断成半圆，写死大数会把长条拉成极端椭圆）。高度未知时用 22 的缺省值。
+    /// </summary>
+    internal CornerRadius PillRadius(double height = 22) =>
+        SquareCorners ? new CornerRadius(0) : new CornerRadius(Math.Round(Math.Max(0, height) / 2.0, 1));
 
     /// <summary>
     /// 挂到浮层根画布上：监听 ActualThemeChanged 与宿主圆角扫树（LauncherCornerStyle.Sweep），
@@ -525,6 +529,15 @@ internal static class DanmakuLocale
             _ => zhCn,
         };
 
+    /// <summary>语言序号（0 = 简体中文，1 = 繁體中文，2 = English，3 = 日本語），供多语数据表取列。</summary>
+    internal static int LanguageIndex(string? language) => Detect(language) switch
+    {
+        Lang.ZhHant => 1,
+        Lang.En => 2,
+        Lang.Ja => 3,
+        _ => 0,
+    };
+
     internal static string GuestName(string? language) => Pick(language, "游客", "訪客", "Guest", "ゲスト");
     internal static string MemberFallbackName(string? language) => Pick(language, "用户", "用戶", "Member", "ユーザー");
     internal static string AdminFallbackName(string? language) => Pick(language, "管理员", "管理員", "Admin", "管理者");
@@ -555,6 +568,7 @@ internal static class DanmakuLocale
     internal static string StyleTitle(string? language) => Pick(language, "弹幕样式", "彈幕樣式", "Danmaku style", "弾幕スタイル");
     internal static string SendLabel(string? language) => Pick(language, "发送", "傳送", "Send", "送信");
     internal static string ClosedNotice(string? language) => Pick(language, "实时弹幕已关闭", "即時彈幕已關閉", "Live danmaku is closed", "リアルタイム弾幕は停止中です");
+    internal static string ReconnectingNotice(string? language) => Pick(language, "弹幕重连中…", "彈幕重連中…", "Reconnecting danmaku…", "弾幕に再接続中…");
     internal static string WheelPreviewHint(string? language, int backCount) => backCount > 0
         ? Pick(language, $"滚轮预览（-{backCount}）· 点击回实时", $"滾輪預覽（-{backCount}）· 點擊回即時", $"Preview (-{backCount}) · Back to live", $"プレビュー（-{backCount}）· ライブへ")
         : Pick(language, "滚轮预览 · 向下滚回实时", "滾輪預覽 · 向下滾回即時", "Preview · Scroll down for live", "プレビュー · 下スクロールでライブへ");
@@ -609,4 +623,188 @@ internal static class DanmakuLocale
         Pick(language, "已切换为账号身份发言", "已切換為帳號身分發言", "Now posting as your launcher account", "アカウント名義で投稿します");
     internal static string UseAccountOff(string? language) =>
         Pick(language, "已切换为匿名发言", "已切換為匿名發言", "Now posting anonymously", "匿名で投稿します");
+
+    // —— 输入框上方详细思考框（本轮 / 本步 / 同时处理 N 条）——
+
+    internal static string ActivityTurn(string? language) => Pick(language, "本轮", "本輪", "Turn", "全体");
+    internal static string ActivityStep(string? language) => Pick(language, "本步", "本步", "Step", "ステップ");
+    internal static string ActivityPending(string? language, int count) => Pick(language,
+        $"同时处理 {count} 条", $"同時處理 {count} 條", $"{count} pending", $"{count} 件を処理中");
+    internal static string ActivityOpenHint(string? language) => Pick(language,
+        "查看哦鲸鲸的处理详情 · 点击切换本轮 / 本步",
+        "檢視哦鯨鯨的處理詳情 · 點擊切換本輪 / 本步",
+        "View Ohjingjing activity details · click to switch Turn / Step",
+        "哦鲸鲸の処理の詳細 · クリックで全体 / ステップを切り替え");
+
+    // —— @ 艾特补全 ——
+
+    internal static string MentionOnline(string? language) => Pick(language, "在线", "線上", "Online", "オンライン");
+    internal static string MentionOffline(string? language) => Pick(language, "离线", "離線", "Offline", "オフライン");
+    internal static string MentionLoading(string? language) =>
+        Pick(language, "正在加载…", "正在載入…", "Loading…", "読み込み中…");
+    internal static string MentionEmpty(string? language) => Pick(language,
+        "没有匹配", "沒有符合", "No matching users", "一致するユーザーはいません");
+    internal static string MentionUnavailable(string? language) =>
+        Pick(language, "暂时无法查找", "暫時無法查找", "Search unavailable", "検索できません");
+    internal static string MentionRoleBadge(string? language) =>
+        Pick(language, "弹幕纪委", "彈幕紀委", "Chat moderator", "弾幕モデレーター");
+    internal static string MentionPendingHint(string? language) =>
+        Pick(language, "这一位现在不能 @", "這一位現在不能 @", "This person cannot be mentioned now", "このユーザーは今メンションできません");
+    internal static string MentionSelectHint(string? language) =>
+        Pick(language, "Enter 选中", "Enter 選取", "Press Enter to select", "Enter で選択");
+
+    // ================================================================ WP3 · 启动器管理员系统
+    //
+    // 三块：底栏「管」入口 + 管理 Flyout（人工复核 / 禁言管理）+ 统一禁言时长弹窗。
+    // 全部按 Pick(简 / 繁 / 英 / 日) 存，不新造第二套机制。
+
+    // —— 底栏入口与 Flyout 骨架 ——
+
+    /// <summary>底栏管理徽章上的那个字（英文一枚 M，中日文「管」）。</summary>
+    internal static string ModerationEntryGlyph(string? language) => Pick(language, "管", "管", "M", "管");
+    internal static string ModerationEntryTitle(string? language) =>
+        Pick(language, "弹幕管理", "彈幕管理", "Danmaku moderation", "弾幕管理");
+    internal static string ModerationEntryPending(string? language, int count) => Pick(language,
+        $"{count} 条待复核", $"{count} 條待覆核", $"{count} pending", $"{count} 件の審査待ち");
+    internal static string ModerationTabReview(string? language) =>
+        Pick(language, "人工复核", "人工覆核", "Word review", "ワード審査");
+    internal static string ModerationTabMutes(string? language) =>
+        Pick(language, "禁言管理", "禁言管理", "Mutes", "ミュート管理");
+    internal static string ModerationRefresh(string? language) =>
+        Pick(language, "刷新", "重新整理", "Refresh", "更新");
+    internal static string ModerationLoading(string? language) =>
+        Pick(language, "正在读取…", "正在讀取…", "Loading…", "読み込み中…");
+    internal static string ModerationLoadFailed(string? language, string detail) => Pick(language,
+        $"读取失败：{detail}", $"讀取失敗：{detail}", $"Could not load: {detail}", $"読み込み失敗：{detail}");
+    internal static string ModerationRetry(string? language) =>
+        Pick(language, "重试", "重試", "Retry", "再試行");
+
+    // —— 人工复核 Tab ——
+
+    internal static string ModerationFilterPending(string? language) =>
+        Pick(language, "待复核", "待覆核", "Pending", "審査待ち");
+    internal static string ModerationFilterReleased(string? language) =>
+        Pick(language, "已放行", "已放行", "Released", "公開済み");
+    internal static string ModerationFilterBanned(string? language) =>
+        Pick(language, "已封禁", "已封禁", "Banned", "封禁済み");
+    internal static string ModerationEmptyPending(string? language) =>
+        Pick(language, "暂无待复核弹幕", "暫無待覆核彈幕", "No pending word reviews", "審査待ちの弾幕はありません");
+    internal static string ModerationEmptyDecided(string? language) =>
+        Pick(language, "暂无已决断的记录", "暫無已決斷的記錄", "No decided records yet", "決裁済みの記録はありません");
+    internal static string ModerationEmptyMutes(string? language) =>
+        Pick(language, "当前没有生效中的禁言", "目前沒有生效中的禁言", "No active mutes", "有効なミュートはありません");
+    internal static string ModerationStatusPending(string? language) =>
+        Pick(language, "待复核", "待覆核", "Pending", "審査待ち");
+    internal static string ModerationStatusReleased(string? language) =>
+        Pick(language, "已放行", "已放行", "Released", "公開済み");
+    internal static string ModerationStatusBanned(string? language) =>
+        Pick(language, "已封禁", "已封禁", "Banned", "封禁済み");
+    internal static string ModerationRule(string? language, string rule) => Pick(language,
+        $"命中规则：{rule}", $"命中規則：{rule}", $"Matched rule: {rule}", $"一致ルール：{rule}");
+    internal static string ModerationRelease(string? language) =>
+        Pick(language, "放行", "放行", "Release", "公開");
+    internal static string ModerationBan(string? language) =>
+        Pick(language, "封禁…", "封禁…", "Ban…", "封禁…");
+    internal static string ModerationBanAction(string? language) =>
+        Pick(language, "管理封禁…", "管理封禁…", "Moderate…", "管理封禁…");
+    internal static string ModerationBanHint(string? language) =>
+        Pick(language, "先选禁言时长，再确认", "先選禁言時長，再確認", "Pick a mute duration, then confirm", "ミュート期間を選んでから確定します");
+    internal static string ModerationBanNoMute(string? language) =>
+        Pick(language, "仅封禁（未禁言）", "僅封禁（未禁言）", "Banned (not muted)", "封禁のみ（ミュートなし）");
+
+    // —— 禁言管理 Tab ——
+
+    internal static string ModerationLift(string? language) =>
+        Pick(language, "解除禁言", "解除禁言", "Lift mute", "ミュート解除");
+    internal static string ModerationLiftConfirm(string? language) =>
+        Pick(language, "确认解除这条禁言？", "確認解除這條禁言？", "Lift this mute?", "このミュートを解除しますか？");
+    internal static string ModerationLiftYes(string? language) =>
+        Pick(language, "解除", "解除", "Lift", "解除");
+    internal static string ModerationLiftNo(string? language) =>
+        Pick(language, "取消", "取消", "Cancel", "キャンセル");
+    internal static string ModerationLifted(string? language) =>
+        Pick(language, "已解除禁言", "已解除禁言", "Mute lifted", "ミュートを解除しました");
+    internal static string ModerationMuteUntil(string? language, string clock) => Pick(language,
+        $"到期 {clock}", $"到期 {clock}", $"Until {clock}", $"期限 {clock}");
+    internal static string ModerationPermanent(string? language) =>
+        Pick(language, "永久禁言", "永久禁言", "Permanently muted", "永久ミュート");
+    internal static string ModerationBeiJingTime(string? language) =>
+        Pick(language, "北京时间", "北京時間", "Beijing time", "北京時間");
+
+    // —— 待复核轻浮窗 ——
+
+    internal static string ModerationPeekTitle(string? language) =>
+        Pick(language, "新待复核弹幕", "新待覆核彈幕", "New pending review", "審査待ちの新着");
+    internal static string ModerationPeekGo(string? language) =>
+        Pick(language, "去复核", "去覆核", "Open queue", "審査へ");
+    internal static string ModerationPeekClose(string? language) =>
+        Pick(language, "关闭提醒", "關閉提醒", "Dismiss", "通知を閉じる");
+    internal static string ModerationPollingHint(string? language) => Pick(language,
+        "实时推送不可用，已改为定时轮询", "即時推送不可用，已改為定時輪詢",
+        "Live push unavailable; polling every 20 s", "リアルタイム配信が使えないため定期取得に切り替えました");
+
+    // —— 统一禁言时长弹窗（右键禁言 / 历史右键 / 人工复核封禁 三处共用）——
+
+    internal static string ModerationDialogMessageTitle(string? language) =>
+        Pick(language, "封禁这条弹幕并禁言", "封禁這條彈幕並禁言", "Ban this message and mute the sender", "この弾幕を封禁してミュート");
+    internal static string ModerationDialogReviewTitle(string? language) =>
+        Pick(language, "封禁待复核弹幕并禁言", "封禁待覆核彈幕並禁言", "Ban this pending message and mute the sender",
+            "審査待ちの弾幕を封禁してミュート");
+    internal static string ModerationDialogDuration(string? language) =>
+        Pick(language, "禁言时长", "禁言時長", "Mute duration", "ミュート期間");
+    internal static string ModerationDialogCustom(string? language) =>
+        Pick(language, "自定义时长", "自訂時長", "Custom duration", "カスタム期間");
+    internal static string ModerationDialogHours(string? language) =>
+        Pick(language, "按小时（1–4320）", "按小時（1–4320）", "Hours (1–4320)", "時間（1–4320）");
+    internal static string ModerationDialogDays(string? language) =>
+        Pick(language, "按天（1–180）", "按天（1–180）", "Days (1–180)", "日（1–180）");
+    internal static string ModerationDialogConfirm(string? language) =>
+        Pick(language, "确认封禁并禁言", "確認封禁並禁言", "Ban and mute", "封禁とミュートを実行");
+    internal static string ModerationDialogSubmitting(string? language) =>
+        Pick(language, "提交中…", "提交中…", "Submitting…", "送信中…");
+    internal static string ModerationDialogCancel(string? language) =>
+        Pick(language, "取消", "取消", "Cancel", "キャンセル");
+    internal static string ModerationDialogSender(string? language) =>
+        Pick(language, "作者", "作者", "Sender", "投稿者");
+    internal static string ModerationDialogBadDuration(string? language) =>
+        Pick(language, "请选择有效的禁言时长", "請選擇有效的禁言時長", "Choose a valid mute duration", "有効なミュート期間を選んでください");
+    internal static string ModerationDialogCanceled(string? language) =>
+        Pick(language, "已取消", "已取消", "Canceled", "キャンセルしました");
+    internal static string ModerationDialogRequestFailed(string? language) =>
+        Pick(language, "请求失败，请重试", "請求失敗，請重試", "Request failed, please retry",
+            "リクエストに失敗しました。再試行してください");
+    internal static string ModerationDialogOpenFailed(string? language) =>
+        Pick(language, "弹窗打开失败，请重试", "彈窗開啟失敗，請重試", "Could not open the dialog, please retry",
+            "ダイアログを開けませんでした。再試行してください");
+    internal static string ModerationLoadCanceled(string? language) =>
+        Pick(language, "已取消", "已取消", "Canceled", "キャンセルしました");
+    internal static string ModerationLoadFailedGeneric(string? language) =>
+        Pick(language, "读取失败", "讀取失敗", "Could not load", "読み込みに失敗しました");
+    internal static string ModerationDialogDone(string? language, string span) => Pick(language,
+        $"已禁言（{span}）", $"已禁言（{span}）", $"Muted ({span})", $"ミュートしました（{span}）");
+    internal static string ModerationDialogDonePermanent(string? language) =>
+        Pick(language, "已永久禁言", "已永久禁言", "Permanently muted", "永久ミュートしました");
+    internal static string ModerationDialogReleased(string? language) =>
+        Pick(language, "已放行", "已放行", "Released", "公開しました");
+    internal static string ModerationDialogProtected(string? language) => Pick(language,
+        "对方是管理身份：弹幕已封禁，发送者不禁言",
+        "對方是管理身分：彈幕已封禁，發送者不禁言",
+        "The sender is staff: message banned, no mute applied",
+        "相手は運営のため、弾幕のみ封禁しました（ミュートなし）");
+    internal static string ModerationDialogAlreadyMuted(string? language) => Pick(language,
+        "该发送者已在禁言中，沿用现有禁言", "該發送者已在禁言中，沿用現有禁言",
+        "That sender is already muted; the existing mute stays", "送信者は既にミュート中です（既存の設定を維持）");
+    internal static string ModerationDialogNoSubject(string? language) => Pick(language,
+        "拿不到发送对象（访客尚无设备标识）：只封禁了这条弹幕",
+        "拿不到發送對象（訪客尚無裝置標識）：只封禁了這條彈幕",
+        "No mute target (the guest has no device id yet): only the message was banned",
+        "ミュート対象を特定できません（端末識別子なし）：弾幕のみ封禁しました");
+
+    /// <summary>管理接口 402 / 403 的统一说法（服务端原话优先）。</summary>
+    internal static string ModerationForbidden(string? language, string detail) =>
+        detail.Length > 0
+            ? detail
+            : Pick(language, "当前账号没有弹幕管理权限", "目前帳號沒有彈幕管理權限",
+                "This account has no danmaku moderation rights", "このアカウントには弾幕管理権限がありません");
 }
+

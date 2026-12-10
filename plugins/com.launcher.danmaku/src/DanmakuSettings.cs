@@ -24,6 +24,12 @@ internal sealed class DanmakuSettings
     private const string KeyStreamUrl = "streamUrl";
     internal const string KeyGroupTag = "groupTag";
 
+    /// <summary>
+    /// 设置项：管理面板「人工复核」上次停留的筛选（<c>pending</c> / <c>released</c> / <c>banned</c>）。
+    /// 只有管理员会读到它，普通玩家这份键一直是默认值。
+    /// </summary>
+    internal const string KeyModerationFilter = "moderationFilter";
+
     private readonly IPluginSettings _store;
 
     internal DanmakuSettings(IPluginSettings store)
@@ -99,6 +105,7 @@ internal sealed class DanmakuSettings
         if (_store.Get(KeyBlockedWords, missing) == missing) { _store.Set(KeyBlockedWords, string.Empty); dirty = true; }
         if (_store.Get(KeyStreamUrl, missing) == missing) { _store.Set(KeyStreamUrl, DefaultStreamUrl); dirty = true; }
         if (_store.Get(KeyGroupTag, missing) == missing) { _store.SetNumber(KeyGroupTag, 0); dirty = true; }
+        if (_store.Get(KeyModerationFilter, missing) == missing) { _store.Set(KeyModerationFilter, "pending"); dirty = true; }
 
         if (dirty)
             _store.Save();

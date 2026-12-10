@@ -1,12 +1,58 @@
 # 变更记录
 
-## 未发布
+## 0.2.4 · 2026-12-10
+
+- 版本：`0.2.4`，文件版本：`0.2.4.0`。
 
 - 弹幕插件里的身份标签改成直接问宿主要（插件契约 v5 的 `IPluginHost.Badges`）：以前弹幕卡片自己画了一份
   静态渐变徽章，没有主界面那枚的金属薄膜动效，所以「标签不会动」。现在用的是同一枚控件，动效、Win11 / Win10
   圆角与高对比度策略全部跟主界面一致；认不出的 `rankId` 仍退回自绘。`contractVersion` 3 → 5。
+- **身份标签跟着弹幕字号缩放**：`IRankBadgeService` 新增带默认实现的
+  `Create(rankId, colorId, fontSize)`（契约仍为 v5，旧两参路径二进制与行为不变）。`LauncherRankBadgeData`
+  加了 `FontSize`，按 8–16 钳制后行高 ×1.16、左右内边距 ×0.28、上下 ×0.11、圆角 clamp 2–3.5 等比缩放；
+  弹幕里传 `0.84 × 头部字号`（默认约 9.7 DIP，总高 15.5 DIP，略低于 18 DIP 头像，对齐官网
+  `.danmaku-rank` 的 15–16px）。主界面 `44px` 大昵称那枚传 12 DIP，总高 18.5（原常量算出 19），
+  差 0.5 DIP 属于公式统一后的必然结果，没有为它单开分支。
+- **共创徽章恢复随色**：`DanmakuChip.BuildBadge` 重新把 `colorId` 透传给宿主（此前只传了 `rankId`），
+  `LauncherRankBadgeStyles` 里那 13 种共创金属随色方案重新生效。
+- **新增「AI 纪委」金属箔样式**：`ByRank["ai"]` 按官网 `danmaku.css` 的色值实现，四语文案键 `rankAi`
+  （AI 纪委 / AI 紀委 / AI Mod / AI 委員）。`LauncherPreferenceLabels.IsTitle("ai")` 保持 `false`，
+  玩家个人资料里仍选不到，只有弹幕身份走特判构造。
+- **思考徽章不再是「雷霆椭圆」**：`DanmakuTheme.PillRadius` 改为按实际高度折半（方角模式返回 0），
+  徽章头行用 `SizeChanged` 动态重算，全仓库不再有 `CornerRadius(999)`；徽章内换成短阶段名
+  （思考中 / 等待回复 / 输出中 / 调用工具中 / 查看技能 / 等待重试），字号 `10.5 × 缩放`、
+  鲸尾 `18 × 14.4 × 缩放`。
+- **鲸尾改 Alpha 掩码动态染色**（新增 `DanmakuWhaleAnimation`）：首次使用时从 `assets/whale` 的
+  60 帧 28×28 PNG 解出单通道 Alpha（约 47 KB），按颜色懒合成预乘 BGRA 位图并保留最近 3 套颜色，
+  换深浅色 / 高对比度即时换肤。此前帧是按深色预染的 `#D0E8FF`，叠在浅色主题 `#E8F1FD` 上对比度只有
+  1.15:1，等于看不见。关动效、系统减弱动态或资产缺失时切回官网同源矢量鲸尾，且不起 50ms 定时器。
+- **输入框上方详细思考框**：完整解析 SSE `activity` 载荷（`turnStartedAt` / `phaseStartedAt` /
+  `rateLimited` / `cps` / `firstThinking` / `toolName`），移植官网的 7 种阶段标题、固定副标题、
+  4 秒确定性轮播副标题池（夜间 / 长考 30s·1m·5m / 首次思考 / 周末）、`本轮 / 本步 m:ss` 计时与
+  多问 `×N` 汇总。打开历史 / 样式 / 管理 / 艾特浮层时自动隐藏，`LayoutEverything` 按
+  输入栏 → 思考框 → 复核轻浮窗 → 弹幕区 逐层让位；AI 回复到达、消息撤回或 125s 兜底时清理。
+- **`@` 艾特补全**：删掉空查询短路（只敲 `@` 必然「没有匹配」的根因），候选缓存 60s → 8s
+  （空查询 5s），在线心跳 45s → 20s（此前正好撞上服务端 45s 在线 TTL，每轮都会短暂掉进离线分组），
+  防抖 220ms → 140ms，按官网 `BEFORE_MENTION` 规则判触发（`abc@`、`test@a` 不误触发）。
+  候选改在线 / 离线分组 + `弹幕纪委` 徽章 + 离线行降权，`PointerPressed` 取代会丢事件的点击，
+  拖滚动条或点弹窗空白不再误关，上下键只在可用项之间移动并自动滚入视口。
+- **接入网页那套弹幕管理**：`/api/launcher/danmaku/status` 读 `canModerate` / `staff` / `gold`，
+  底栏出现暖金 `管` 徽章（普通账号、未登录、降权后完全不可见），管理面板分「人工复核」「禁言管理」
+  两个 Tab；新增共用禁言时长弹窗（8 档 + 自定义 1–4320 小时 / 1–180 天，默认 30 分钟），实时弹幕与
+  历史卡片右键都挂「管理封禁…」。待复核优先走 `/api/launcher/danmaku/admin/events` SSE，未部署或
+  连续断线自动降级 20s 轮询（非前台 60s）。权限撤销四条对账路径：心跳每 3 拍（约 60s）、SSE 401/403、
+  轮询 `NotPermitted`、每次打开面板；瞬时 429 / 5xx 只记日志，不再误当作降权把入口收掉。
+- **思考计时、WinUI 管理图标与长连防掉线**：
+  - 修复不带 `activity` 的 `ai-thinking` 帧把 `TurnStartedAt`/`PhaseStartedAt` 填为 `0` 且阶段退回 `waiting` 导致计时卡死在 `本轮 0:00`、副标题永久停在 `等候首字` 的问题（现对齐站点 `danmaku.js:506`，默认走 `thinking` 并沿用本地起算时间）；同步读取 SSE 握手 `Date` 头与帧到达时刻对齐服务端时钟偏移，定时器改 250ms 采样 + 整秒去重并保证显示态必启定时器。
+  - 底栏管理入口按 WinUI 3 原生风格重绘：去掉暖金圆底「管」字，改为与历史（`↑`）/ 样式（`🎨`）统一的 30×32 Subtle IconButton + Segoe MDL2/Fluent 盾牌轮廓图标（`\uEA18`），有待复核时轻点亮图标并挂右上角 WinUI `InfoBadge` 风格数字角标，同时纳入底栏展开/收起贝塞尔动画。
+  - 弹幕长连稳定性与登录态同步：`SocketsHttpHandler` 开启 25s HTTP/2 KeepAlive Ping；`DanmakuStream` 监听系统网络变化立即唤醒重连、缩短死链检测至 60s（退避 1/2/4/8/15/25s），断连时输入框提示「弹幕重连中…」且重连后立即对账权限；宿主 `PluginAccountService` + `MainWindow.Account` 接入单飞 401 抢救：收到 401 时先静默续期（GET 请求无缝重试一次），仅在服务端明确拒绝续期时同步退回未登录态，临时网络抖动不踢下线。
+  - 按 Enter 发送弹幕后不再丢焦点：发送中改为 `IsReadOnly = true`（不禁用正在持焦的 `TextBox`），发送结束后若输入框仍展开且未打开其它浮层则把焦点归还输入框。
 - 验证：`LauncherVI` Debug 0 警告 0 错误；`PluginManifestChecks` 69/69、`RepositoryBuildChecks` 303/303、
   `AdapterContractChecks` 55/55 通过。
+- 验证（本批）：`LauncherVI` Debug 0 警告 0 错误（25.24s）、插件 `LauncherV.Danmaku` Debug 0 警告 0 错误、
+  `PluginManifestChecks` 69/69 全过。**未启动真实 GUI**：`管` 入口、管理面板、思考框、`@` 弹窗的视觉与
+  交互仍需真机验收（深色 / 浅色 / 高对比度、Win11 圆角 / Win10 方角、最小宽度窗口、权限撤销与
+  `/admin/*` 未部署时的降级）。
 
 ## 0.2.3 · 2026-12-10
 

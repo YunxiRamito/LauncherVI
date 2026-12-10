@@ -18,6 +18,18 @@ public interface IRankBadgeService
     /// <param name="colorId">只有 <c>sponsor</c> 用得上：账号自定义色（<c>mint</c> / <c>sky</c> / …），其余传 null。</param>
     /// <returns>能直接放进视觉树的元素；认不出的键返回 null，调用方自己决定退回什么。</returns>
     FrameworkElement? Create(string rankId, string? colorId = null);
+
+    /// <summary>
+    /// 按自己的字号创建同一枚身份标签：弹幕里的标签要小一档（比昵称还小），
+    /// 内边距、行高、圆角都跟着字号按比例缩，标签总高才不会顶过 18 DIP 的头像。
+    /// </summary>
+    /// <param name="rankId">同 <see cref="Create(string, string?)"/>。</param>
+    /// <param name="colorId">同 <see cref="Create(string, string?)"/>。</param>
+    /// <param name="fontSize">
+    /// 期望字号（DIP）。&lt;= 0 时沿用主界面默认的 12 DIP；实现方按 8–16 收敛。
+    /// </param>
+    /// <returns>同 <see cref="Create(string, string?)"/>。</returns>
+    FrameworkElement? Create(string rankId, string? colorId, double fontSize) => Create(rankId, colorId);
 }
 
 /// <summary>

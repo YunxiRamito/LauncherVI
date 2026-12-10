@@ -13,6 +13,7 @@ using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.UI;
 
 namespace LauncherV.Danmaku;
 
@@ -52,7 +53,11 @@ internal sealed class DanmakuOverlay : IDisposable
     private const double EdgePadding = 8;
     private const double MinimumBand = 96;
 
-    private static readonly TimeSpan PresenceInterval = TimeSpan.FromSeconds(45);
+    /// <summary>在线心跳间隔：与站点 <c>danmaku.js:3320</c> 的 20 秒对齐（服务端在场 TTL 是 45 秒）。</summary>
+    private static readonly TimeSpan PresenceInterval = TimeSpan.FromSeconds(20);
+
+    /// <summary>@ 候选查询的最大长度（服务端 <c>_danmaku-presence.js:12</c> 的 <c>MAX_QUERY_LENGTH = 48</c>）。</summary>
+    private const int MentionQueryLimit = 48;
 
     private readonly IOverlayContext _context;
     private readonly DanmakuTheme _theme;
@@ -106,6 +111,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private IDisposable? _muteWatch;
 
     private bool _streamAvailable = true;
+    private bool _streamConnected = true;
     private DanmakuMessage? _replyTarget;
     private bool _initialPreloaded;
 
@@ -157,11 +163,105 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private Popup? _mentionPopup;
     private Border? _mentionShell;
+    private ScrollViewer? _mentionScroll;
     private StackPanel? _mentionList;
     private readonly List<Border> _mentionRows = [];
     private List<DanmakuMention> _mentionEntries = [];
     private int _mentionIndex = -1;
+    private bool _mentionLoading;
+
+    /// <summary>指针是否正压在艾特弹窗里（拖滚动条 / 点弹窗空白）。</summary>
+    private bool _mentionPointerInside;
+
+    /// <summary>刚才那次弹窗内指针交互的截止时刻（TickCount64 毫秒）：期间 LostFocus 不许关弹窗。</summary>
+    private long _mentionPointerUntil;
+
     private readonly List<(int Uid, string Nickname)> _pendingMentions = [];
+
+    // —— 输入框上方详细思考框（站点 danmaku-activity-view.js / danmaku-activity.css）——
+
+    private readonly Border _thinkingDock = new() { Visibility = Visibility.Collapsed };
+    private readonly DanmakuWhaleAnimation.WhalePlayer _thinkingWhale = new(24, 19.2);
+    private readonly TextBlock _thinkingStage = new();
+    private readonly Border _thinkingCountPill = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock _thinkingCountLabel = new();
+    private readonly TextBlock _thinkingLineA = new();
+    private readonly TextBlock _thinkingLineB = new();
+    private readonly Border _thinkingDivider = new();
+    private readonly TextBlock _thinkingClock = new();
+    private readonly Dictionary<string, ThinkingSession> _thinking = new(StringComparer.Ordinal);
+    private DispatcherQueueTimer? _thinkingClockTimer;
+    private string _thinkingShownLine = string.Empty;
+    private long _thinkingSlot = -1;
+    private long _thinkingClockSecond = -1;
+    private bool _thinkingClockStep;
+    private bool _thinkingLineOnA = true;
+
+    /// <summary>
+    /// 一条正在进行的公开思考：活动载荷、本地首次登记时刻（无 activity 帧的计时基准）、
+    /// 最近一帧到达时刻（125 秒兜底基准）、服务端相对本机的时钟偏移，以及是否来自服务端 activity 载荷。
+    /// </summary>
+    private readonly record struct ThinkingSession(
+        DanmakuActivitySnapshot Activity,
+        long StartedAt,
+        long ReceivedAt,
+        long ClockOffsetMs,
+        bool HasServerActivity);
+
+    private TextBlock _thinkingLineCurrent => _thinkingLineOnA ? _thinkingLineA : _thinkingLineB;
+
+    // —— 管理员系统（WP3）：WinUI 3 底栏盾牌入口 · 管理 Flyout（人工复核 / 禁言管理）· 待复核轻浮窗 ——
+
+    /// <summary>底栏管理按钮外框：与历史 / 样式按钮同尺寸（30×32），右上角挂 WinUI InfoBadge 风格待复核角标。</summary>
+    private readonly Grid _adminShell = new() { Visibility = Visibility.Collapsed };
+    private readonly Button _adminButton = new();
+    /// <summary>Segoe MDL2 / Fluent 盾牌轮廓图标（\uEA18 DefenderApp），与 ↑ / 🎨 保持同一套线条粗细与视觉风格。</summary>
+    private readonly FontIcon _adminIcon = new() { Glyph = "\uEA18", FontSize = 13 };
+    private readonly Border _adminBadge = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock _adminBadgeLabel = new();
+    private int _adminPendingCount;
+
+    private Flyout? _adminFlyout;
+    private ScrollViewer? _adminScroll;
+    private StackPanel? _adminBody;
+    private Button? _adminTabReview;
+    private Button? _adminTabMutes;
+    private Button? _adminRefreshButton;
+    private TextBlock? _adminStatus;
+    private Button? _adminRetryButton;
+    private bool _adminOpen;
+
+    /// <summary>0 = 人工复核，1 = 禁言管理。</summary>
+    private int _adminTab;
+    private string _adminFilter = "pending";
+    private int _adminGeneration;
+    private bool _adminLoading;
+    private string _adminError = string.Empty;
+
+    /// <summary>面板底部的操作回执（解禁 / 放行 / 封禁成功）。刷新结束时优先恢复它，别让一次拉取把回执抹掉。</summary>
+    private string _adminNote = string.Empty;
+    private readonly List<DanmakuWordReview> _adminReviews = [];
+    private readonly List<DanmakuMuteRecord> _adminMutes = [];
+
+    /// <summary>已知的待复核队列（SSE 单条 + 轮询快照，去重后就是角标上的数字）。</summary>
+    private readonly Dictionary<string, DanmakuWordReview> _pendingReviews = new(StringComparer.Ordinal);
+
+    /// <summary>已经有过一次完整快照：之后才知道哪条是「新到的」（首次快照不弹提示）。</summary>
+    private bool _pendingReviewsKnown;
+
+    /// <summary>待复核轻浮窗：只在管理 Flyout 关着、且真有新记录时出现，一层让位在思考框之上。</summary>
+    private readonly Border _reviewPeek = new() { Visibility = Visibility.Collapsed };
+    private TextBlock? _reviewPeekTitle;
+    private TextBlock? _reviewPeekAuthor;
+    private TextBlock? _reviewPeekBody;
+    private DanmakuWordReview? _reviewPeekRecord;
+
+    private DanmakuModerationStream? _moderationStream;
+    private DanmakuModerationDialog? _moderationDialog;
+    private bool _moderationBusy;
+
+    /// <summary>心跳里每三拍（约 60 秒）对一次 status：权限被撤销时不用等下次打开面板才收手。</summary>
+    private int _presenceStatusTick;
 
     private readonly Dictionary<string, DanmakuChip.ChipVisual> _historyVisuals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FrameworkElement> _historyRows = new(StringComparer.Ordinal);
@@ -181,6 +281,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _width = Math.Max(0, context.Width);
         _height = Math.Max(0, context.Height);
         _dockExpanded = context.Settings.GetFlag(DockExpandedSettingKey, true);
+        _adminFilter = ReadAdminFilter();
 
         _root.Width = _width;
         _root.Height = _height;
@@ -194,12 +295,19 @@ internal sealed class DanmakuOverlay : IDisposable
         _board.BubbleTapped += OnBubbleTapped;
         _board.QuoteRequested += OnQuoteRequested;
         _actions.AccountChanged += OnAccountChanged;
+        _actions.ModerationCapabilityChanged += OnModerationCapabilityChanged;
+        _board.ModerationRequested += OnCanvasModerationRequested;
+        _board.CanModerate = _actions.CanModerate;
 
         _preferences = new DanmakuPreferenceHub(_actions, context.Log);
         _preferences.Changed += OnPreferencesChanged;
 
         BuildDock();
         _root.Children.Add(_dock);
+        BuildThinkingDock();
+        _root.Children.Add(_thinkingDock);
+        BuildReviewPeek();
+        _root.Children.Add(_reviewPeek);
 
         _muteWatch = DanmakuMuteHub.Observe(OnMuteChanged);
 
@@ -242,6 +350,7 @@ internal sealed class DanmakuOverlay : IDisposable
             CloseMentionPopup();
             HideNoticePopup();
             _styleFlyout?.Hide();
+            _adminFlyout?.Hide();   // 锚点缩成「弹」按钮了，管理面板跟着收
         }
 
         bool animate = _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) && _dock.IsLoaded;
@@ -251,6 +360,7 @@ internal sealed class DanmakuOverlay : IDisposable
             ApplyDockVisualState(expanded);
             RefreshSendAvailability();
             LayoutEverything();
+            UpdateThinkingDockVisibility();
             if (moveFocus)
                 FocusDockAfterTransition(expanded);
             _context.Log.Info(expanded ? "弹幕输入栏已展开" : "弹幕输入栏已收起（弹幕保持显示）");
@@ -260,12 +370,14 @@ internal sealed class DanmakuOverlay : IDisposable
         if (expanded)
         {
             AnimateDockExpand();
+            UpdateThinkingDockVisibility();
             if (moveFocus)
                 FocusDockAfterTransition(expanded: true);
         }
         else
         {
             AnimateDockCollapse(refocusToggle: moveFocus);
+            UpdateThinkingDockVisibility();
         }
 
         _context.Log.Info(expanded ? "弹幕输入栏展开（贝塞尔动效）" : "弹幕输入栏收起（贝塞尔动效，弹幕保持显示）");
@@ -292,6 +404,7 @@ internal sealed class DanmakuOverlay : IDisposable
         RefreshSendAvailability();
         ApplyTheme();
         LayoutEverything();
+        UpdateThinkingDockVisibility();
     }
 
     // —— Composition 贝塞尔展开 / 收起动效 ——
@@ -315,7 +428,7 @@ internal sealed class DanmakuOverlay : IDisposable
     }
 
     private FrameworkElement[] DockInnerElements() =>
-        [_historyButton, _styleButton, _inlineSend, _sendButton];
+        [_historyButton, _styleButton, _adminShell, _inlineSend, _sendButton];
 
     private static void ResetChildVisual(FrameworkElement element)
     {
@@ -558,10 +671,13 @@ internal sealed class DanmakuOverlay : IDisposable
         _dock.BorderBrush = _theme.LineBrush;
         _dock.CornerRadius = cardRadius;
 
-        foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _sendIcon, _collapseIcon })
+        ApplyThinkingDockTheme();
+        ApplyModerationTheme();
+
+        foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _adminIcon, _sendIcon, _collapseIcon })
             icon.FontFamily = iconFont;
 
-        foreach (Button button in new[] { _historyButton, _styleButton, _toggleButton })
+        foreach (Button button in new[] { _historyButton, _styleButton, _adminButton, _toggleButton })
         {
             button.CornerRadius = controlRadius;
             button.Foreground = _theme.TextBrush;
@@ -637,9 +753,10 @@ internal sealed class DanmakuOverlay : IDisposable
 
         _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 0 历史（上拉箭头）
         _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 1 样式
-        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 2 输入框
-        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 3 发送
-        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 4 收起 / 「弹」
+        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 2 管理（仅管理员）
+        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 3 输入框
+        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 4 发送
+        _dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // 5 收起 / 「弹」
 
         ConfigureSubtleIconButton(_historyButton, _historyIcon, "DanmakuHistoryButton",
             Text("pluginsDanmakuHistory", DanmakuLocale.HistoryTitle(lang)),
@@ -659,6 +776,8 @@ internal sealed class DanmakuOverlay : IDisposable
             ShowStyleFlyout();
         };
 
+        BuildAdminEntry(lang);
+
         _defaultPlaceholder = Text("pluginsDanmakuSendPlaceholder", "发一条弹幕（1–60 字）");
         _shownPlaceholder = _defaultPlaceholder;
         _inlineSend.PlaceholderText = _defaultPlaceholder;
@@ -675,7 +794,15 @@ internal sealed class DanmakuOverlay : IDisposable
         AutomationProperties.SetName(_inlineSend, Text("pluginsDanmakuSend", DanmakuLocale.SendLabel(lang)));
         _inlineSend.TextCompositionStarted += (_, _) => _imeComposing = true;
         _inlineSend.TextCompositionEnded += (_, _) => _imeComposing = false;
-        _inlineSend.LostFocus += (_, _) => CloseMentionPopup();
+        _inlineSend.LostFocus += (_, _) =>
+        {
+            // 鼠标点候选行 / 拖滚动条时 TextBox 会先丢焦点：焦点还在弹窗里、或者刚刚才在弹窗里
+            // 按过指针（滚动条拖动期间焦点可能已经回到别处），都不能据此把弹窗收掉。
+            // 真点了外面（下一次 LostFocus 或空查询）才关。
+            if (_disposed || MentionPopupHasFocus() || MentionPointerActive())
+                return;
+            CloseMentionPopup();
+        };
         _inlineSend.TextChanged += (_, _) =>
         {
             if (!_suppressMentionSearch)
@@ -721,7 +848,7 @@ internal sealed class DanmakuOverlay : IDisposable
                         }
                         CloseMentionPopup();
                         _context.PlaySound("selected");
-                        await SendInlineAsync().ConfigureAwait(true);
+                        await SendInlineAsync(refocusInput: true).ConfigureAwait(true);
                         return;
                 }
             }
@@ -774,12 +901,14 @@ internal sealed class DanmakuOverlay : IDisposable
 
         Grid.SetColumn(_historyButton, 0);
         Grid.SetColumn(_styleButton, 1);
-        Grid.SetColumn(_inlineSend, 2);
-        Grid.SetColumn(_sendButton, 3);
-        Grid.SetColumn(_toggleButton, 4);
+        Grid.SetColumn(_adminShell, 2);
+        Grid.SetColumn(_inlineSend, 3);
+        Grid.SetColumn(_sendButton, 4);
+        Grid.SetColumn(_toggleButton, 5);
 
         _dockRow.Children.Add(_historyButton);
         _dockRow.Children.Add(_styleButton);
+        _dockRow.Children.Add(_adminShell);
         _dockRow.Children.Add(_inlineSend);
         _dockRow.Children.Add(_sendButton);
         _dockRow.Children.Add(_toggleButton);
@@ -829,7 +958,8 @@ internal sealed class DanmakuOverlay : IDisposable
         if (_dispatcher is not null)
         {
             _mentionDebounce = _dispatcher.CreateTimer();
-            _mentionDebounce.Interval = TimeSpan.FromMilliseconds(220);
+            // 140ms 防抖：与站点 danmaku-mentions.js 的 SEARCH_DELAY 一致（原来 220ms 偏慢）。
+            _mentionDebounce.Interval = TimeSpan.FromMilliseconds(140);
             _mentionDebounce.IsRepeating = false;
             _mentionDebounce.Tick += OnMentionDebounceElapsed;
 
@@ -843,6 +973,1816 @@ internal sealed class DanmakuOverlay : IDisposable
             _presenceTimer.IsRepeating = true;
             _presenceTimer.Tick += OnPresenceTick;
         }
+    }
+
+    // —— 输入框上方详细思考框 ——
+
+    /// <summary>
+    /// 对齐站点截图 3 的浮动详细思考栏：
+    /// <code>
+    /// ┌────────────────────────────────────────────────────┐
+    /// │ [🐋 24×19]  思考中  [×2]     │    本轮 0:01        │
+    /// │             把容易混淆的事分开                     │
+    /// └────────────────────────────────────────────────────┘
+    /// </code>
+    /// 左鲸尾、中两行（阶段标题 + 4 秒轮播副标题）、竖分隔线、右侧等宽数字计时（点击切换本轮 / 本步）。
+    /// </summary>
+    private void BuildThinkingDock()
+    {
+        _thinkingWhale.SetInk(_theme.TextColor);
+
+        var labelRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _thinkingStage.FontSize = 13;
+        _thinkingStage.FontWeight = FontWeights.SemiBold;
+        _thinkingStage.TextTrimming = TextTrimming.CharacterEllipsis;
+        _thinkingStage.MaxLines = 1;
+        _thinkingStage.TextWrapping = TextWrapping.NoWrap;
+        _thinkingStage.VerticalAlignment = VerticalAlignment.Center;
+        _thinkingCountLabel.FontSize = 10.5;
+        _thinkingCountLabel.FontWeight = FontWeights.SemiBold;
+        _thinkingCountLabel.VerticalAlignment = VerticalAlignment.Center;
+        _thinkingCountPill.Padding = new Thickness(5, 1, 5, 1);
+        _thinkingCountPill.BorderThickness = new Thickness(1);
+        _thinkingCountPill.VerticalAlignment = VerticalAlignment.Center;
+        _thinkingCountPill.Child = _thinkingCountLabel;
+        labelRow.Children.Add(_thinkingStage);
+        labelRow.Children.Add(_thinkingCountPill);
+
+        foreach (TextBlock line in new[] { _thinkingLineA, _thinkingLineB })
+        {
+            line.FontSize = 11.5;
+            line.TextWrapping = TextWrapping.NoWrap;
+            line.TextTrimming = TextTrimming.CharacterEllipsis;
+            line.MaxLines = 1;
+        }
+        // 透明度只走 Composition 一条通道（见 SetLineOpacity）：初值 A 透明、B 不透明。
+        SetLineOpacity(_thinkingLineA, 0);
+        SetLineOpacity(_thinkingLineB, 1);
+
+        var lines = new Grid();
+        lines.Children.Add(_thinkingLineA);
+        lines.Children.Add(_thinkingLineB);
+
+        var copy = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        copy.Children.Add(labelRow);
+        copy.Children.Add(lines);
+
+        _thinkingDivider.Width = 1;
+        _thinkingDivider.Height = 18;
+        _thinkingDivider.Margin = new Thickness(10, 0, 10, 0);
+        _thinkingDivider.VerticalAlignment = VerticalAlignment.Center;
+
+        _thinkingClock.FontSize = 11.5;
+        _thinkingClock.VerticalAlignment = VerticalAlignment.Center;
+        // WinUI 3 的 TextBlock 没有 WPF 的 Typography.NumeralAlignment，等宽字体是这里唯一的等宽数字通道。
+        _thinkingClock.FontFamily = new FontFamily("Consolas, Cascadia Mono, Segoe UI Variable Text, Segoe UI");
+
+        var grid = new Grid { ColumnSpacing = 0 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // 鲸尾与「思考中」之间留 10 像素（与下面竖分隔线左右 10 的内边距同一套节奏），别贴在一起。
+        _thinkingWhale.Root.Margin = new Thickness(0, 0, 10, 0);
+        Grid.SetColumn(_thinkingWhale.Root, 0);
+        Grid.SetColumn(copy, 1);
+        Grid.SetColumn(_thinkingDivider, 2);
+        Grid.SetColumn(_thinkingClock, 3);
+        grid.Children.Add(_thinkingWhale.Root);
+        grid.Children.Add(copy);
+        grid.Children.Add(_thinkingDivider);
+        grid.Children.Add(_thinkingClock);
+
+        _thinkingDock.Child = grid;
+        _thinkingDock.BorderThickness = new Thickness(1);
+        _thinkingDock.Padding = new Thickness(12, 8, 14, 8);
+        _thinkingDock.VerticalAlignment = VerticalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(_thinkingDock, "DanmakuThinkingDock");
+        ToolTipService.SetToolTip(_thinkingDock, DanmakuLocale.ActivityOpenHint(_context.Language));
+        _thinkingDock.PointerPressed += (_, args) =>
+        {
+            if (_disposed)
+                return;
+            _thinkingClockStep = !_thinkingClockStep;
+            // 本轮 / 本步在首个阶段里秒数相同，不重置这一格就永远不重绘文字。
+            _thinkingClockSecond = -1;
+            _thinkingClock.Text = string.Empty;
+            _context.PlaySound("select");
+            args.Handled = true;
+            RefreshThinking(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        };
+
+        if (_dispatcher is not null)
+        {
+            _thinkingClockTimer = _dispatcher.CreateTimer();
+            // 250ms 采样 + 按整秒去重，避免 1s 定时器抖动跳秒；只在思考框可见时运行。
+            _thinkingClockTimer.Interval = TimeSpan.FromMilliseconds(250);
+            _thinkingClockTimer.IsRepeating = true;
+            _thinkingClockTimer.Tick += OnThinkingClockTick;
+        }
+    }
+
+    /// <summary>接入一条思考状态（<see cref="DanmakuPlugin"/> 把 SSE 的 ThinkingChanged 同时投到这里）。</summary>
+    internal void SetThinking(DanmakuThinkingState state)
+    {
+        if (_disposed || state.MessageId.Length == 0)
+            return;
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => SetThinking(state));
+            return;
+        }
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (state.Pending)
+        {
+            bool existed = _thinking.TryGetValue(state.MessageId, out ThinkingSession existing);
+            long startedAt = existed ? existing.StartedAt : nowMs;
+            if (state.Activity is { } serverActivity)
+            {
+                // 对齐站点 danmaku.js:623-624：同条弹幕不接受乱序或倒退的阶段帧。
+                if (existed && existing.HasServerActivity &&
+                    (serverActivity.TurnStartedAt != existing.Activity.TurnStartedAt ||
+                     serverActivity.PhaseStartedAt < existing.Activity.PhaseStartedAt))
+                {
+                    return;
+                }
+                DanmakuActivitySnapshot normalized = serverActivity.TurnStartedAt > 0
+                    ? serverActivity
+                    : serverActivity with
+                    {
+                        TurnStartedAt = startedAt,
+                        PhaseStartedAt = serverActivity.PhaseStartedAt > 0 ? serverActivity.PhaseStartedAt : startedAt,
+                    };
+                // 本机时钟慢于服务端时（哪怕慢 3 秒），phaseStartedAt 会落在本机"未来"，
+                // 结合流握手拿到的 Date 偏移与帧到达时刻对齐，避免首几秒一直卡在 0:00。
+                long clockOffset = serverActivity.TurnStartedAt > 0
+                    ? Math.Max(state.ServerClockOffsetMs, normalized.PhaseStartedAt - nowMs)
+                    : 0;
+                _thinking[state.MessageId] = new ThinkingSession(
+                    normalized, startedAt, nowMs, clockOffset, HasServerActivity: true);
+            }
+            else
+            {
+                if (existed && existing.HasServerActivity)
+                    return;
+                // 兼容不带 activity 的 pending 帧（对照站点 danmaku.js:506）：
+                // 保留首次起算时间，绝不填 0，让计时与 4 秒轮播副标题正常运转。
+                string fallbackPhase = !string.IsNullOrWhiteSpace(state.Phase) && state.Phase != "waiting"
+                    ? state.Phase
+                    : "thinking";
+                var fallback = new DanmakuActivitySnapshot(
+                    fallbackPhase, startedAt, startedAt, RateLimited: false, Cps: null,
+                    FirstThinking: fallbackPhase == "thinking", ToolName: string.Empty);
+                _thinking[state.MessageId] = new ThinkingSession(
+                    fallback, startedAt, nowMs, ClockOffsetMs: 0, HasServerActivity: false);
+            }
+        }
+        else if (!_thinking.Remove(state.MessageId))
+        {
+            return;
+        }
+
+        RefreshThinking(nowMs);
+    }
+
+    /// <summary>AI 回复到达：对应 <c>ReplyTo</c> 的那条思考立刻收起来（从 SSE 线程进来，先切到 UI 线程）。</summary>
+    internal void NoteReply(string? replyTo)
+    {
+        if (_disposed || string.IsNullOrEmpty(replyTo))
+            return;
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => NoteReply(replyTo));
+            return;
+        }
+
+        if (!_thinking.Remove(replyTo))
+            return;
+        RefreshThinking(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    /// <summary>某条弹幕被撤回 / 消失：连带清掉它的活跃思考（同样先切到 UI 线程）。</summary>
+    internal void ClearThinking(string messageId)
+    {
+        if (_disposed || messageId.Length == 0)
+            return;
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            _dispatcher.TryEnqueue(() => ClearThinking(messageId));
+            return;
+        }
+
+        if (!_thinking.Remove(messageId))
+            return;
+        RefreshThinking(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    private void OnThinkingClockTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed || _thinking.Count == 0)
+            return;
+        RefreshThinking(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
+
+    /// <summary>按当前活跃思考刷新整条浮动框（标题 / ×N / 副标题 / 计时 / 显隐）。</summary>
+    private void RefreshThinking(long nowMs)
+    {
+        // 125 秒兜底：服务端问题截止时间就在这附近，过期的一律当作结束，避免永久挂着。
+        foreach ((string id, ThinkingSession session) in _thinking.ToArray())
+        {
+            if (nowMs - session.ReceivedAt > 125_000)
+                _thinking.Remove(id);
+        }
+
+        if (_thinking.Count == 0)
+        {
+            HideThinkingDock();
+            return;
+        }
+
+        string primaryId = string.Empty;
+        ThinkingSession primary = default;
+        foreach ((string id, ThinkingSession session) in _thinking)
+        {
+            // 对齐站点 danmaku.js:563：并发时优先展示已进入真实阶段（非 waiting）的那条。
+            bool prefer = primaryId.Length == 0
+                || (primary.Activity.Phase == "waiting" && session.Activity.Phase != "waiting")
+                || ((primary.Activity.Phase == "waiting") == (session.Activity.Phase == "waiting")
+                    && session.Activity.PhaseStartedAt >= primary.Activity.PhaseStartedAt);
+            if (prefer)
+            {
+                primaryId = id;
+                primary = session;
+            }
+        }
+
+        long effectiveNowMs = nowMs + primary.ClockOffsetMs;
+        DanmakuActivityReading reading = DanmakuActivity.Describe(
+            primary.Activity.Phase, primary.Activity.TurnStartedAt, primary.Activity.PhaseStartedAt,
+            primary.Activity.RateLimited, primary.Activity.Cps, primary.Activity.FirstThinking,
+            primary.Activity.ToolName, primaryId, effectiveNowMs, _context.Language);
+
+        _thinkingStage.Text = reading.Label;
+        int count = _thinking.Count;
+        _thinkingCountLabel.Text = $"×{count}";
+        _thinkingCountPill.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        long slot = primary.Activity.PhaseStartedAt > 0 ? reading.PhaseElapsedMs / DanmakuActivity.SlotMs : 0;
+        if (slot != _thinkingSlot || _thinkingShownLine != reading.Text)
+        {
+            _thinkingSlot = slot;
+            PaintThinkingLine(reading.Text);
+        }
+
+        long seconds = (_thinkingClockStep ? reading.PhaseElapsedMs : reading.TurnElapsedMs) / 1000;
+        if (seconds != _thinkingClockSecond || _thinkingClock.Text.Length == 0)
+        {
+            _thinkingClockSecond = seconds;
+            string label = _thinkingClockStep
+                ? DanmakuLocale.ActivityStep(_context.Language)
+                : DanmakuLocale.ActivityTurn(_context.Language);
+            _thinkingClock.Text = $"{label} {DanmakuActivity.FormatElapsed(_thinkingClockStep
+                ? reading.PhaseElapsedMs : reading.TurnElapsedMs)}";
+        }
+
+        ShowThinkingDock();
+    }
+
+    /// <summary>副标题两行叠化：旧句 160ms 淡出、新句 160ms 淡入（站点同款；关动效时直接换字）。</summary>
+    private void PaintThinkingLine(string text)
+    {
+        _thinkingShownLine = text;
+        TextBlock previous = _thinkingLineCurrent;
+        TextBlock next = _thinkingLineOnA ? _thinkingLineB : _thinkingLineA;
+        if (previous.Text == text)
+            return;
+        _thinkingLineOnA = !_thinkingLineOnA;
+        next.Text = text;
+
+        if (!EffectsOn())
+        {
+            SetLineOpacity(previous, 0);
+            SetLineOpacity(next, 1);
+            return;
+        }
+
+        if (previous.Text.Length > 0)
+            FadeLine(previous, 1, 0);
+        else
+            SetLineOpacity(previous, 0);
+        FadeLine(next, 0, 1);
+    }
+
+    /// <summary>
+    /// 只设 Composition 的 <c>Visual.Opacity</c>：XAML 的 <c>TextBlock.Opacity</c> 会被动画值盖住，
+    /// 两边混用就会出现「关了又亮 / 亮了不动」的失步。取不到 visual 时才退到元素属性。
+    /// </summary>
+    private static void SetLineOpacity(TextBlock line, double value)
+    {
+        try
+        {
+            ElementCompositionPreview.GetElementVisual(line).Opacity = (float)value;
+            return;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            _ = error;
+        }
+        line.Opacity = value;
+    }
+
+    /// <summary>显式给起点与终点关键帧，避免动画从"当前值"起跳造成跳变。</summary>
+    private static void FadeLine(TextBlock line, double from, double to)
+    {
+        try
+        {
+            Visual visual = ElementCompositionPreview.GetElementVisual(line);
+            ScalarKeyFrameAnimation fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(0f, (float)from);
+            fade.InsertKeyFrame(1f, (float)to);
+            fade.Duration = TimeSpan.FromMilliseconds(160);
+            visual.StartAnimation("Opacity", fade);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            line.Opacity = to;
+        }
+    }
+
+    private bool EffectsOn() =>
+        _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true) && _thinkingDock.IsLoaded;
+
+    private bool OverlayPanelOpen() =>
+        _historyOpen || _styleFlyout?.IsOpen == true || _noticeFlyout?.IsOpen == true ||
+        _mentionPopup?.IsOpen == true || _adminOpen || _moderationDialog?.IsOpen == true;
+
+    private bool ShouldShowThinkingDock() =>
+        _thinking.Count > 0 && _inlineSend.Visibility == Visibility.Visible && !OverlayPanelOpen();
+
+    private void ShowThinkingDock()
+    {
+        bool show = ShouldShowThinkingDock();
+        if (!show)
+        {
+            HideThinkingDock();
+            return;
+        }
+
+        bool wasVisible = _thinkingDock.Visibility == Visibility.Visible;
+        _thinkingDock.Visibility = Visibility.Visible;
+        _thinkingWhale.Start();
+        StartThinkingClock();
+        if (!wasVisible)
+            LayoutEverything();
+    }
+
+    private void HideThinkingDock()
+    {
+        bool wasVisible = _thinkingDock.Visibility == Visibility.Visible;
+        _thinkingDock.Visibility = Visibility.Collapsed;
+        _thinkingWhale.Stop();
+        StopThinkingClock();
+        ResetThinkingLines();
+        _thinkingSlot = -1;
+        _thinkingClockSecond = -1;
+        if (wasVisible)
+            LayoutEverything();
+    }
+
+    /// <summary>收起时把两行副标题、叠化状态与计时全部归零，下次显示从干净状态重新淡入。</summary>
+    private void ResetThinkingLines()
+    {
+        _thinkingLineA.Text = string.Empty;
+        _thinkingLineB.Text = string.Empty;
+        SetLineOpacity(_thinkingLineA, 0);
+        SetLineOpacity(_thinkingLineB, 1);
+        _thinkingLineOnA = true;
+        _thinkingShownLine = string.Empty;
+        _thinkingClock.Text = string.Empty;
+        _thinkingStage.Text = string.Empty;
+        _thinkingCountPill.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>浮层（历史 / 样式 / 艾特 / 通知 / 管理）开合后调用：思考框让位，关掉后自动恢复。</summary>
+    private void UpdateThinkingDockVisibility()
+    {
+        if (_disposed)
+            return;
+        if (ShouldShowThinkingDock())
+            // 直接走刷新：收起时两行文案与叠化状态都归过零，重新显示要立即画出内容而不是等下一次 tick。
+            RefreshThinking(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        else
+            HideThinkingDock();
+    }
+
+    private void StartThinkingClock()
+    {
+        if (_thinkingClockTimer is null || _thinkingClockTimer.IsRunning)
+            return;
+        try
+        {
+            _thinkingClockTimer.Start();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _thinkingClockTimer = null;
+            _ = error;
+        }
+    }
+
+    private void StopThinkingClock()
+    {
+        try
+        {
+            _thinkingClockTimer?.Stop();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _ = error;
+        }
+    }
+
+    private void ApplyThinkingDockTheme()
+    {
+        DanmakuTheme.CardAppearance appearance = _theme.ResolveCard(DanmakuColors.AiBlue, 1, history: false);
+        _thinkingDock.Background = new SolidColorBrush(DanmakuTheme.WithAlpha(appearance.ThinkingBackground, 236));
+        _thinkingDock.BorderBrush = new SolidColorBrush(appearance.ThinkingBorder);
+        _thinkingDock.CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(16);
+        _thinkingStage.Foreground = new SolidColorBrush(_theme.TextColor);
+        _thinkingLineA.Foreground = new SolidColorBrush(_theme.MutedColor);
+        _thinkingLineB.Foreground = new SolidColorBrush(_theme.MutedColor);
+        _thinkingClock.Foreground = new SolidColorBrush(_theme.MutedColor);
+        _thinkingDivider.Background = new SolidColorBrush(_theme.LineColor);
+        _thinkingCountPill.Background = new SolidColorBrush(DanmakuTheme.Mix(_theme.SurfaceColor, appearance.ThinkingInk, 0.18));
+        _thinkingCountPill.BorderBrush = new SolidColorBrush(appearance.ThinkingBorder);
+        _thinkingCountLabel.Foreground = new SolidColorBrush(appearance.ThinkingInk);
+        _thinkingWhale.SetInk(appearance.ThinkingInk);
+    }
+
+    // ================================================================ 管理员系统（WP3）
+    //
+    // 三层：
+    //   1. 底栏「管」徽章（只有 canModerate 才可见，0 干扰普通玩家）；
+    //   2. 管理 Flyout（人工复核 / 禁言管理）；
+    //   3. 待复核轻浮窗（新 pending 到达时的单条提醒，管理 Flyout 关着才出）。
+    // 权限生命周期只有一个入口：DanmakuActions.ModerationCapabilityChanged。
+
+    /// <summary>底栏管理入口：沿用 WinUI 3 Subtle IconButton（30×32 透明底 + 盾牌线框图标），右上角挂待复核角标。</summary>
+    private void BuildAdminEntry(string lang)
+    {
+        _adminShell.Width = 30;
+        _adminShell.Height = 32;
+        _adminShell.VerticalAlignment = VerticalAlignment.Center;
+        _adminShell.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_adminShell, "DanmakuAdminEntry");
+
+        ConfigureSubtleIconButton(_adminButton, _adminIcon, "DanmakuAdminButton",
+            DanmakuLocale.ModerationEntryTitle(lang), DanmakuLocale.ModerationEntryTitle(lang));
+        _adminButton.HorizontalAlignment = HorizontalAlignment.Center;
+        _adminButton.VerticalAlignment = VerticalAlignment.Center;
+        _adminButton.Click += (_, _) =>
+        {
+            if (_disposed)
+                return;
+            _context.PlaySound("selected");
+            ShowAdminFlyout();
+        };
+
+        _adminBadgeLabel.FontSize = 9;
+        _adminBadgeLabel.FontWeight = FontWeights.SemiBold;
+        _adminBadgeLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _adminBadgeLabel.VerticalAlignment = VerticalAlignment.Center;
+        _adminBadge.Child = _adminBadgeLabel;
+        _adminBadge.MinWidth = 14;
+        _adminBadge.Height = 14;
+        _adminBadge.Padding = new Thickness(3, 0, 3, 0);
+        _adminBadge.Margin = new Thickness(0, 1, 0, 0);
+        _adminBadge.BorderThickness = new Thickness(1.5);
+        _adminBadge.HorizontalAlignment = HorizontalAlignment.Right;
+        _adminBadge.VerticalAlignment = VerticalAlignment.Top;
+        _adminBadge.IsHitTestVisible = false;
+        AutomationProperties.SetAutomationId(_adminBadge, "DanmakuAdminBadge");
+
+        _adminShell.Children.Add(_adminButton);
+        _adminShell.Children.Add(_adminBadge);
+    }
+
+    /// <summary>警示色：深色用站点管理红，浅色压暗（与网页 / 后台一致的观感）。</summary>
+    private Color DangerInk() =>
+        _theme.IsHighContrast ? _theme.TextColor
+            : _theme.IsDark ? DanmakuColors.Moderation.Accent
+            : Color.FromArgb(255, 0xC9, 0x26, 0x3F);
+
+    private void ApplyModerationTheme()
+    {
+        // WinUI 3 原生图标按钮（底色/悬停/圆角由 ApplyTheme 统一配给 Subtle IconButton）：
+        // 平时和 ↑ / 🎨 一样用标准正文墨色，有待复核时用主题强调色轻点亮。
+        _adminIcon.Foreground = _adminPendingCount > 0 && !_theme.IsHighContrast
+            ? _theme.AccentStrongBrush
+            : _theme.TextBrush;
+
+        _adminBadge.Background = new SolidColorBrush(DangerInk());
+        _adminBadge.BorderBrush = _theme.SurfaceBrush;
+        _adminBadge.CornerRadius = _theme.PillRadius(14);
+        _adminBadgeLabel.Foreground = new SolidColorBrush(_theme.IsHighContrast ? _theme.AccentLabelColor : Colors.White);
+
+        _reviewPeek.Background = new SolidColorBrush(DanmakuTheme.WithAlpha(
+            DanmakuTheme.Mix(_theme.SurfaceColor, DangerInk(), _theme.IsDark ? 0.14 : 0.07), 244));
+        _reviewPeek.BorderBrush = new SolidColorBrush(DanmakuTheme.Mix(_theme.LineColor, DangerInk(), 0.45));
+        _reviewPeek.CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(14);
+        if (_reviewPeekTitle is not null)
+            _reviewPeekTitle.Foreground = new SolidColorBrush(DangerInk());
+        if (_reviewPeekAuthor is not null)
+            _reviewPeekAuthor.Foreground = _theme.MutedBrush;
+        if (_reviewPeekBody is not null)
+            _reviewPeekBody.Foreground = _theme.TextBrush;
+    }
+
+    /// <summary>角标：0 就藏起来（不留一个 0 在底栏晃）。</summary>
+    private void SetPendingReviewCount(int count)
+    {
+        int shown = Math.Max(0, count);
+        _adminPendingCount = shown;
+        string lang = _context.Language;
+        _adminBadge.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _adminBadgeLabel.Text = shown > 9 ? "9+" : shown.ToString(CultureInfo.InvariantCulture);
+        _adminIcon.Foreground = shown > 0 && !_theme.IsHighContrast
+            ? _theme.AccentStrongBrush
+            : _theme.TextBrush;
+        AutomationProperties.SetName(_adminBadge, DanmakuLocale.ModerationEntryPending(lang, shown));
+        ToolTipService.SetToolTip(_adminButton, shown > 0
+            ? $"{DanmakuLocale.ModerationEntryTitle(lang)} · {DanmakuLocale.ModerationEntryPending(lang, shown)}"
+            : DanmakuLocale.ModerationEntryTitle(lang));
+    }
+
+    /// <summary>待复核轻浮窗：一行作者 + 两行正文 + 放行 / 封禁… / 去复核。</summary>
+    private void BuildReviewPeek()
+    {
+        string lang = _context.Language;
+        _reviewPeek.BorderThickness = new Thickness(1);
+        _reviewPeek.Padding = new Thickness(10, 7, 8, 7);
+        _reviewPeek.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_reviewPeek, "DanmakuModerationPeek");
+
+        var title = new TextBlock
+        {
+            Text = DanmakuLocale.ModerationPeekTitle(lang),
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(DangerInk()),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _reviewPeekTitle = title;
+        _reviewPeekAuthor = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = _theme.MutedBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _reviewPeekBody = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = _theme.TextBrush,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+
+        var close = new Button
+        {
+            Content = "×",
+            Width = 20,
+            Height = 20,
+            MinWidth = 20,
+            MinHeight = 20,
+            Padding = new Thickness(0),
+            FontSize = 12,
+            BorderThickness = new Thickness(0),
+            Background = new SolidColorBrush(Colors.Transparent),
+            Foreground = _theme.MutedBrush,
+        };
+        AutomationProperties.SetAutomationId(close, "DanmakuModerationPeekClose");
+        ToolTipService.SetToolTip(close, DanmakuLocale.ModerationPeekClose(lang));
+        close.Click += (_, _) =>
+        {
+            if (_disposed)
+                return;
+            _context.PlaySound("back");
+            HideReviewPeek();
+        };
+
+        var head = new Grid { ColumnSpacing = 6 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(_reviewPeekAuthor, 1);
+        Grid.SetColumn(close, 2);
+        head.Children.Add(title);
+        head.Children.Add(_reviewPeekAuthor);
+        head.Children.Add(close);
+
+        var release = MakeModerationButton(DanmakuLocale.ModerationRelease(lang), primary: false, danger: false);
+        release.Click += (_, _) =>
+        {
+            if (_reviewPeekRecord is { } record)
+                _ = DecideReviewAsync(record, ban: false, null);
+        };
+        var ban = MakeModerationButton(DanmakuLocale.ModerationBan(lang), primary: true, danger: true);
+        ban.Click += (_, _) =>
+        {
+            if (_reviewPeekRecord is { } record)
+                _ = ModerateReviewAsync(record);
+        };
+        var go = MakeModerationButton(DanmakuLocale.ModerationPeekGo(lang), primary: false, danger: false);
+        go.Click += (_, _) =>
+        {
+            if (_disposed || !_actions.CanModerate)
+                return;
+            _context.PlaySound("selected");
+            // 「去复核」要直达人工复核的待复核队列，所以三件事一起做：
+            // 收起这张轻浮窗（否则它挂在面板后面）、切回 Tab 0、筛选回到 pending —
+            // 不然上次停在「禁言管理 / 已封禁」时点进来会进错页。
+            HideReviewPeek();
+            _adminTab = 0;
+            if (!string.Equals(_adminFilter, "pending", StringComparison.Ordinal))
+            {
+                _adminFilter = "pending";
+                SaveAdminFilter(_adminFilter);
+            }
+            _adminNote = string.Empty;
+            ShowAdminFlyout();
+        };
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        actions.Children.Add(release);
+        actions.Children.Add(ban);
+        actions.Children.Add(go);
+
+        var stack = new StackPanel { Spacing = 4 };
+        stack.Children.Add(head);
+        stack.Children.Add(_reviewPeekBody);
+        stack.Children.Add(actions);
+        _reviewPeek.Child = stack;
+    }
+
+    private Button MakeModerationButton(string text, bool primary, bool danger)
+    {
+        Color accent = danger ? DangerInk() : _theme.AccentStrongColor;
+        var button = new Button
+        {
+            Content = text,
+            FontSize = 11,
+            Padding = new Thickness(9, 2, 9, 2),
+            MinHeight = 24,
+            MinWidth = 0,
+            BorderThickness = new Thickness(1),
+            Background = primary ? new SolidColorBrush(accent) : new SolidColorBrush(Colors.Transparent),
+            Foreground = primary
+                ? new SolidColorBrush(_theme.IsHighContrast ? _theme.AccentLabelColor : Colors.White)
+                : new SolidColorBrush(accent),
+            BorderBrush = new SolidColorBrush(_theme.IsHighContrast
+                ? _theme.LineColor
+                : DanmakuTheme.Mix(_theme.LineColor, accent, 0.5)),
+            CornerRadius = _theme.SmallRadius(),
+        };
+        button.FocusVisualPrimaryBrush = _theme.FocusBrush;
+        button.FocusVisualSecondaryBrush = _theme.FocusHaloBrush;
+        return button;
+    }
+
+    private TextBlock HintText(string text) => new()
+    {
+        Text = text,
+        FontSize = 11.5,
+        Foreground = _theme.MutedBrush,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(2, 4, 2, 4),
+    };
+
+    private static string DisplayAuthor(DanmakuWordReview record, string lang) =>
+        record.Author.Length > 0 ? record.Author : DanmakuLocale.GuestName(lang);
+
+    // —— 权限生命周期 ——
+
+    /// <summary>能力一变：底栏入口显隐、画布右键菜单、后台订阅、本地复核缓存，一起换。</summary>
+    private void OnModerationCapabilityChanged(object? sender, EventArgs args)
+    {
+        if (_disposed)
+            return;
+        bool can = _actions.CanModerate;
+        TryPostToUi(() =>
+        {
+            if (_disposed)
+                return;
+            _board.CanModerate = can;
+            ApplyDockVisualState(_dockExpanded);
+            if (!can)
+                ClearModerationState();
+            SyncModerationStream();
+            LayoutEverything();
+        });
+    }
+
+    /// <summary>登出 / 降权：管理 UI、后台连接、本地复核缓存同时清空（绝不留下上一个人的队列）。</summary>
+    private void ClearModerationState()
+    {
+        _moderationStream?.Stop(_actions.IsSignedIn ? "账号没有弹幕管理权限" : "已登出");
+        _pendingReviews.Clear();
+        _pendingReviewsKnown = false;
+        _adminReviews.Clear();
+        _adminMutes.Clear();
+        _adminError = string.Empty;
+        _adminNote = string.Empty;
+        _adminGeneration++;
+        _adminLoading = false;
+        SetPendingReviewCount(0);
+        _reviewPeekRecord = null;
+        _reviewPeek.Visibility = Visibility.Collapsed;
+        _adminOpen = false;
+        _adminBody?.Children.Clear();
+        try
+        {
+            _adminFlyout?.Hide();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _ = error;
+        }
+        UpdateThinkingDockVisibility();
+        LayoutEverything();
+    }
+
+    /// <summary>只有「已登录 + 有管理权限」才跑实时订阅；其它情况立刻停。</summary>
+    private void SyncModerationStream()
+    {
+        if (_disposed)
+            return;
+        if (!_actions.CanModerate || !_actions.IsSignedIn)
+        {
+            _moderationStream?.Stop(_actions.IsSignedIn ? "没有管理权限" : "未登录");
+            return;
+        }
+        if (_moderationStream is null)
+        {
+            _moderationStream = _actions.CreateModerationStream(ModerationQuietNow);
+            _moderationStream.ReviewArrived += OnModerationReviewArrived;
+            _moderationStream.QueuePolled += OnModerationQueuePolled;
+            _moderationStream.ModeChanged += OnModerationModeChanged;
+        }
+        if (!_moderationStream.IsRunning)
+            _moderationStream.Start();
+    }
+
+    /// <summary>窗口最小化 / 非前台 → 轮询降到 60 秒。</summary>
+    private bool ModerationQuietNow()
+    {
+        try
+        {
+            IHostWindowState? window = _context.Window;
+            return window is null || window.IsMinimized || !window.IsActive;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _ = error;
+            return false;
+        }
+    }
+
+    private void OnModerationReviewArrived(DanmakuWordReview record)
+    {
+        if (_disposed || record.Id.Length == 0)
+            return;
+        TryPostToUi(() =>
+        {
+            if (_disposed)
+                return;
+            if (record.IsPending)
+            {
+                bool isNew = !_pendingReviews.ContainsKey(record.Id);
+                _pendingReviews[record.Id] = record;
+                // SSE 只推「刚刚发生」的事，所以每一条 pending 都是新的；首次快照那一套去抖只对轮询有意义。
+                _pendingReviewsKnown = true;
+                SetPendingReviewCount(_pendingReviews.Count);
+                if (isNew && !_adminOpen)
+                    ShowReviewPeek(record);
+                if (_adminOpen && _adminTab == 0)
+                    UpsertAdminReview(record);
+                return;
+            }
+
+            _pendingReviews.Remove(record.Id);
+            SetPendingReviewCount(_pendingReviews.Count);
+            if (_reviewPeekRecord is { } peek && string.Equals(peek.Id, record.Id, StringComparison.Ordinal))
+                HideReviewPeek();
+            if (_adminOpen && _adminTab == 0)
+                UpsertAdminReview(record);
+        });
+    }
+
+    private void OnModerationQueuePolled(IReadOnlyList<DanmakuWordReview> records)
+    {
+        if (_disposed)
+            return;
+        var incoming = new List<DanmakuWordReview>(records);
+        TryPostToUi(() =>
+        {
+            if (_disposed)
+                return;
+            var known = new HashSet<string>(_pendingReviews.Keys, StringComparer.Ordinal);
+            _pendingReviews.Clear();
+            DanmakuWordReview? newest = null;
+            foreach (DanmakuWordReview record in incoming)
+            {
+                if (record.Id.Length == 0)
+                    continue;
+                _pendingReviews[record.Id] = record;
+                if (known.Contains(record.Id))
+                    continue;
+                DateTimeOffset stamp = record.ReceivedAt ?? DateTimeOffset.MinValue;
+                if (newest is null || stamp > (newest.ReceivedAt ?? DateTimeOffset.MinValue))
+                    newest = record;
+            }
+            bool firstSnapshot = !_pendingReviewsKnown;
+            _pendingReviewsKnown = true;
+            SetPendingReviewCount(_pendingReviews.Count);
+            // 首次快照是「现状」而不是「新到」：不弹提醒，免得一登录就糊一脸。
+            if (!firstSnapshot && newest is not null && !_adminOpen)
+                ShowReviewPeek(newest);
+            if (_adminOpen && _adminTab == 0 && string.Equals(_adminFilter, "pending", StringComparison.Ordinal))
+                _ = RefreshAdminAsync(force: true);
+        });
+    }
+
+    private void OnModerationModeChanged(DanmakuModerationStreamMode mode)
+    {
+        if (_disposed)
+            return;
+        TryPostToUi(() =>
+        {
+            if (_disposed || !_adminOpen || _adminStatus is null || _adminLoading || _adminError.Length > 0)
+                return;
+            if (mode == DanmakuModerationStreamMode.Polling)
+            {
+                _adminStatus.Text = DanmakuLocale.ModerationPollingHint(_context.Language);
+                _adminStatus.Foreground = _theme.MutedBrush;
+            }
+            else if (mode == DanmakuModerationStreamMode.Streaming)
+            {
+                _adminStatus.Text = string.Empty;
+            }
+        });
+    }
+
+    private void ShowReviewPeek(DanmakuWordReview record)
+    {
+        if (_disposed || _adminOpen || _reviewPeekAuthor is null || _reviewPeekBody is null)
+            return;
+        string lang = _context.Language;
+        _reviewPeekRecord = record;
+        _reviewPeekAuthor.Text = DisplayAuthor(record, lang);
+        _reviewPeekBody.Text = record.MessageText.Length > 0
+            ? record.MessageText
+            : DanmakuLocale.ModerationRule(lang, record.MatchedWord);
+        if (_reviewPeek.Visibility != Visibility.Visible)
+        {
+            _reviewPeek.Visibility = Visibility.Visible;
+            LayoutEverything();
+        }
+    }
+
+    private void HideReviewPeek()
+    {
+        _reviewPeekRecord = null;
+        if (_reviewPeek.Visibility != Visibility.Visible)
+            return;
+        _reviewPeek.Visibility = Visibility.Collapsed;
+        LayoutEverything();
+    }
+
+    // —— 管理 Flyout ——
+
+    private void ShowAdminFlyout()
+    {
+        if (_disposed || !_actions.CanModerate)
+            return;
+        try
+        {
+            CloseMentionPopup();
+            // 与历史 / 样式 / 通知互斥：WinUI 同一时刻只该有一个浮层开着。
+            _historyFlyout?.Hide();
+            _styleFlyout?.Hide();
+            _noticeFlyout?.Hide();
+            if (_adminFlyout is null)
+                _adminFlyout = BuildAdminFlyout();
+            if (_adminScroll is not null)
+            {
+                double dockTop = Canvas.GetTop(_dock);
+                double available = double.IsNaN(dockTop) || dockTop <= 0 ? _height * 0.62 : dockTop - 16;
+                _adminScroll.MaxHeight = Math.Clamp(available - 46, 180, 460);
+            }
+            _adminFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            // 每次打开都对一次权限：服务端随时可能把这个人降权；顺手清掉「接口未开放」的旧标记。
+            _actions.ClearAdminEndpointMarker();
+            _ = _actions.RefreshStatusAsync(_cancel);
+            // 之前因为「接口没开放 / 连续断线」自己停过的订阅，打开面板时给它一次重新启动的机会。
+            SyncModerationStream();
+        }
+        catch (Exception error)
+        {
+            _context.Log.Error("打开管理面板失败", error);
+        }
+    }
+
+    private Flyout BuildAdminFlyout()
+    {
+        string lang = _context.Language;
+
+        _adminTabReview = new Button
+        {
+            FontSize = 11.5,
+            Padding = new Thickness(9, 3, 9, 3),
+            MinHeight = 26,
+            MinWidth = 0,
+            BorderThickness = new Thickness(1),
+            Content = DanmakuLocale.ModerationTabReview(lang),
+        };
+        _adminTabMutes = new Button
+        {
+            FontSize = 11.5,
+            Padding = new Thickness(9, 3, 9, 3),
+            MinHeight = 26,
+            MinWidth = 0,
+            BorderThickness = new Thickness(1),
+            Content = DanmakuLocale.ModerationTabMutes(lang),
+        };
+        AutomationProperties.SetAutomationId(_adminTabReview, "DanmakuAdminTabReview");
+        AutomationProperties.SetAutomationId(_adminTabMutes, "DanmakuAdminTabMutes");
+        _adminTabReview.Click += (_, _) => SwitchAdminTab(0);
+        _adminTabMutes.Click += (_, _) => SwitchAdminTab(1);
+
+        var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        tabs.Children.Add(_adminTabReview);
+        tabs.Children.Add(_adminTabMutes);
+
+        var refreshIcon = new FontIcon { Glyph = "\uE72C", FontSize = 12 };
+        _adminRefreshButton = new Button
+        {
+            Width = 28,
+            Height = 26,
+            MinWidth = 28,
+            MinHeight = 26,
+            Padding = new Thickness(0),
+            BorderThickness = new Thickness(1),
+            BorderBrush = _theme.LineBrush,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Content = refreshIcon,
+        };
+        AutomationProperties.SetAutomationId(_adminRefreshButton, "DanmakuAdminRefresh");
+        AutomationProperties.SetName(_adminRefreshButton, DanmakuLocale.ModerationRefresh(lang));
+        ToolTipService.SetToolTip(_adminRefreshButton, DanmakuLocale.ModerationRefresh(lang));
+        _adminRefreshButton.Click += (_, _) =>
+        {
+            if (_disposed)
+                return;
+            _context.PlaySound("selected");
+            _adminNote = string.Empty;
+            _actions.ClearAdminEndpointMarker();
+            _ = RefreshAdminAsync(force: true);
+        };
+
+        var header = new Grid { ColumnSpacing = 6 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(tabs, 0);
+        Grid.SetColumn(_adminRefreshButton, 1);
+        header.Children.Add(tabs);
+        header.Children.Add(_adminRefreshButton);
+
+        _adminStatus = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = _theme.MutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetAutomationId(_adminStatus, "DanmakuAdminStatus");
+
+        _adminRetryButton = new Button
+        {
+            Content = DanmakuLocale.ModerationRetry(lang),
+            FontSize = 11,
+            Padding = new Thickness(8, 2, 8, 2),
+            MinHeight = 24,
+            MinWidth = 0,
+            BorderThickness = new Thickness(1),
+            BorderBrush = _theme.LineBrush,
+            Background = new SolidColorBrush(Colors.Transparent),
+            Foreground = _theme.AccentStrongBrush,
+            CornerRadius = _theme.SmallRadius(),
+            Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetAutomationId(_adminRetryButton, "DanmakuAdminRetry");
+        _adminRetryButton.Click += (_, _) =>
+        {
+            if (_disposed)
+                return;
+            _context.PlaySound("selected");
+            _adminNote = string.Empty;
+            _actions.ClearAdminEndpointMarker();
+            _ = RefreshAdminAsync(force: true);
+        };
+
+        var footer = new Grid { ColumnSpacing = 8 };
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_adminStatus, 0);
+        Grid.SetColumn(_adminRetryButton, 1);
+        footer.Children.Add(_adminStatus);
+        footer.Children.Add(_adminRetryButton);
+
+        _adminBody = new StackPanel { Spacing = 6 };
+        _adminScroll = new ScrollViewer
+        {
+            Content = _adminBody,
+            MaxHeight = 460,
+            MinWidth = 330,
+            MaxWidth = 378,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Enabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+
+        var root = new StackPanel { Spacing = 6 };
+        root.Children.Add(header);
+        root.Children.Add(_adminScroll);
+        root.Children.Add(footer);
+
+        var flyout = new Flyout { Placement = FlyoutPlacementMode.Top, Content = root };
+        flyout.Opened += (_, _) =>
+        {
+            _adminOpen = true;
+            UpdateThinkingDockVisibility();
+            LayoutEverything();
+            _ = RefreshAdminAsync(force: true);
+        };
+        flyout.Closed += (_, _) =>
+        {
+            _adminOpen = false;
+            _adminNote = string.Empty;
+            UpdateThinkingDockVisibility();
+            LayoutEverything();
+        };
+
+        RenderAdminHeader();
+        return flyout;
+    }
+
+    private void SwitchAdminTab(int tab)
+    {
+        if (_disposed || _adminTab == tab)
+            return;
+        _adminTab = tab;
+        _adminNote = string.Empty;
+        _context.PlaySound("select");
+        RenderAdminBody();
+        _ = RefreshAdminAsync(force: true);
+    }
+
+    /// <summary>人工复核上次停在哪一档（设置里的 <c>moderationFilter</c>）。</summary>
+    private string ReadAdminFilter()
+    {
+        string value = _context.Settings.Get(DanmakuSettings.KeyModerationFilter, "pending").Trim();
+        return value is "pending" or "released" or "banned" ? value : "pending";
+    }
+
+    private void SaveAdminFilter(string filter)
+    {
+        if (string.Equals(_context.Settings.Get(DanmakuSettings.KeyModerationFilter, "pending"), filter,
+                StringComparison.Ordinal))
+            return;
+        _context.Settings.Set(DanmakuSettings.KeyModerationFilter, filter);
+        _context.Settings.Save();
+    }
+
+    private void RenderAdminHeader()
+    {
+        string lang = _context.Language;
+        if (_adminTabReview is not null)
+        {
+            int pending = _pendingReviews.Count;
+            _adminTabReview.Content = pending > 0
+                ? $"{DanmakuLocale.ModerationTabReview(lang)} ({pending})"
+                : DanmakuLocale.ModerationTabReview(lang);
+            StyleAdminTab(_adminTabReview, _adminTab == 0);
+        }
+        if (_adminTabMutes is not null)
+        {
+            _adminTabMutes.Content = DanmakuLocale.ModerationTabMutes(lang);
+            StyleAdminTab(_adminTabMutes, _adminTab == 1);
+        }
+        if (_adminRefreshButton is not null)
+        {
+            _adminRefreshButton.CornerRadius = _theme.SmallRadius();
+            _adminRefreshButton.Background = new SolidColorBrush(Colors.Transparent);
+            _adminRefreshButton.BorderBrush = _theme.LineBrush;
+            _adminRefreshButton.IsEnabled = !_adminLoading;
+            if (_adminRefreshButton.Content is FontIcon icon)
+            {
+                icon.FontFamily = _theme.IconFont;
+                icon.Foreground = _theme.TextBrush;
+            }
+        }
+    }
+
+    private void StyleAdminTab(Button button, bool selected)
+    {
+        button.CornerRadius = _theme.SmallRadius();
+        button.Background = new SolidColorBrush(selected
+            ? DanmakuTheme.Mix(_theme.SurfaceColor, _theme.AccentColor, _theme.IsDark ? 0.30 : 0.18)
+            : Colors.Transparent);
+        button.BorderBrush = new SolidColorBrush(selected ? _theme.AccentColor : _theme.LineColor);
+        button.Foreground = new SolidColorBrush(selected ? _theme.TextColor : _theme.MutedColor);
+        button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+    }
+
+    private void RenderAdminBody()
+    {
+        if (_disposed || _adminBody is null)
+            return;
+        RenderAdminHeader();
+        _adminBody.Children.Clear();
+        if (_adminRetryButton is not null)
+            _adminRetryButton.Visibility = _adminError.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_adminTab == 0)
+            RenderReviewTab();
+        else
+            RenderMuteTab();
+    }
+
+    private void RenderReviewTab()
+    {
+        if (_adminBody is null)
+            return;
+        string lang = _context.Language;
+
+        var filters = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        (string Filter, string Label)[] options =
+        [
+            ("pending", DanmakuLocale.ModerationFilterPending(lang)),
+            ("released", DanmakuLocale.ModerationFilterReleased(lang)),
+            ("banned", DanmakuLocale.ModerationFilterBanned(lang)),
+        ];
+        foreach ((string filter, string label) in options)
+        {
+            bool selected = string.Equals(_adminFilter, filter, StringComparison.Ordinal);
+            var button = new Button
+            {
+                Content = label,
+                FontSize = 11,
+                Padding = new Thickness(8, 2, 8, 2),
+                MinHeight = 24,
+                MinWidth = 0,
+                BorderThickness = new Thickness(1),
+                CornerRadius = _theme.SmallRadius(),
+                Background = new SolidColorBrush(selected
+                    ? DanmakuTheme.Mix(_theme.SurfaceColor, _theme.AccentColor, _theme.IsDark ? 0.30 : 0.18)
+                    : Colors.Transparent),
+                BorderBrush = new SolidColorBrush(selected ? _theme.AccentColor : _theme.LineColor),
+                Foreground = new SolidColorBrush(selected ? _theme.TextColor : _theme.MutedColor),
+            };
+            AutomationProperties.SetAutomationId(button, $"DanmakuAdminFilter_{filter}");
+            string captured = filter;
+            button.Click += (_, _) =>
+            {
+                if (_disposed || string.Equals(_adminFilter, captured, StringComparison.Ordinal))
+                    return;
+                _adminFilter = captured;
+                _adminNote = string.Empty;
+                SaveAdminFilter(captured);
+                _context.PlaySound("select");
+                _ = RefreshAdminAsync(force: true);
+            };
+            filters.Children.Add(button);
+        }
+        _adminBody.Children.Add(filters);
+
+        if (_adminLoading && _adminReviews.Count == 0)
+        {
+            _adminBody.Children.Add(HintText(DanmakuLocale.ModerationLoading(lang)));
+            return;
+        }
+        if (!_adminLoading && _adminReviews.Count == 0)
+        {
+            _adminBody.Children.Add(HintText(string.Equals(_adminFilter, "pending", StringComparison.Ordinal)
+                ? DanmakuLocale.ModerationEmptyPending(lang)
+                : DanmakuLocale.ModerationEmptyDecided(lang)));
+            return;
+        }
+        foreach (DanmakuWordReview record in _adminReviews)
+            _adminBody.Children.Add(BuildReviewCard(record));
+    }
+
+    private void RenderMuteTab()
+    {
+        if (_adminBody is null)
+            return;
+        string lang = _context.Language;
+        if (_adminLoading && _adminMutes.Count == 0)
+        {
+            _adminBody.Children.Add(HintText(DanmakuLocale.ModerationLoading(lang)));
+            return;
+        }
+        if (!_adminLoading && _adminMutes.Count == 0)
+        {
+            _adminBody.Children.Add(HintText(DanmakuLocale.ModerationEmptyMutes(lang)));
+            return;
+        }
+        foreach (DanmakuMuteRecord record in _adminMutes)
+            _adminBody.Children.Add(BuildMuteCard(record));
+    }
+
+    private FrameworkElement BuildReviewCard(DanmakuWordReview record)
+    {
+        string lang = _context.Language;
+        var stack = new StackPanel { Spacing = 3 };
+
+        var author = new TextBlock
+        {
+            Text = DisplayAuthor(record, lang),
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _theme.TextBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var stamp = new TextBlock
+        {
+            Text = record.ReceivedAt is { } received ? DanmakuModerationClock.Beijing(received) : string.Empty,
+            FontSize = 10.5,
+            Foreground = _theme.MutedBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var head = new Grid { ColumnSpacing = 6 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(author, 0);
+        Grid.SetColumn(stamp, 1);
+        head.Children.Add(author);
+        head.Children.Add(stamp);
+        stack.Children.Add(head);
+
+        if (record.MatchedWord.Length > 0)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = DanmakuLocale.ModerationRule(lang, record.MatchedWord),
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(DanmakuTheme.Mix(_theme.MutedColor, DangerInk(),
+                    _theme.IsDark ? 0.55 : 0.45)),
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = record.MessageText.Length > 0 ? record.MessageText : "…",
+            FontSize = 12.5,
+            Foreground = _theme.TextBrush,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 4,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+
+        if (record.IsPending)
+        {
+            var release = MakeModerationButton(DanmakuLocale.ModerationRelease(lang), primary: false, danger: false);
+            release.Click += (_, _) => _ = DecideReviewAsync(record, ban: false, null);
+            var ban = MakeModerationButton(DanmakuLocale.ModerationBan(lang), primary: true, danger: true);
+            ban.Click += (_, _) => _ = ModerateReviewAsync(record);
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 3, 0, 0),
+            };
+            actions.Children.Add(release);
+            actions.Children.Add(ban);
+            stack.Children.Add(actions);
+        }
+        else
+        {
+            var state = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Margin = new Thickness(0, 3, 0, 0),
+            };
+            state.Children.Add(StatusBadge(record));
+            if (record.IsBanned)
+            {
+                state.Children.Add(new TextBlock
+                {
+                    Text = record.BanWithoutMute
+                        ? DanmakuLocale.ModerationBanNoMute(lang)
+                        : record.Permanent
+                            ? DanmakuLocale.ModerationPermanent(lang)
+                            : record.SanctionExpiresAt is { } until
+                                ? DanmakuLocale.ModerationMuteUntil(lang, DanmakuModerationClock.Beijing(until))
+                                : DanmakuLocale.ModerationBanNoMute(lang),
+                    FontSize = 10.5,
+                    Foreground = _theme.MutedBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+            stack.Children.Add(state);
+        }
+
+        return new Border
+        {
+            Background = new SolidColorBrush(DanmakuTheme.Mix(_theme.SurfaceColor, _theme.TextColor,
+                _theme.IsHighContrast ? 0 : (_theme.IsDark ? 0.06 : 0.035))),
+            BorderBrush = _theme.LineBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = _theme.ControlRadius(),
+            Padding = new Thickness(9, 7, 9, 7),
+            Child = stack,
+        };
+    }
+
+    private Border StatusBadge(DanmakuWordReview record)
+    {
+        string lang = _context.Language;
+        (string text, Color tint) = record.IsReleased
+            ? (DanmakuLocale.ModerationStatusReleased(lang),
+                _theme.IsDark ? Color.FromArgb(255, 0x8B, 0xE0, 0xA8) : Color.FromArgb(255, 0x1F, 0x7A, 0x45))
+            : record.IsBanned
+                ? (DanmakuLocale.ModerationStatusBanned(lang), DangerInk())
+                : (DanmakuLocale.ModerationStatusPending(lang), _theme.MutedColor);
+
+        var label = new TextBlock
+        {
+            Text = text,
+            FontSize = 10.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(tint),
+        };
+        return new Border
+        {
+            Background = new SolidColorBrush(DanmakuTheme.WithAlpha(
+                DanmakuTheme.Mix(_theme.SurfaceColor, tint, 0.22), 235)),
+            BorderBrush = new SolidColorBrush(DanmakuTheme.Mix(_theme.LineColor, tint, 0.5)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = _theme.PillRadius(18),
+            Padding = new Thickness(7, 1, 7, 1),
+            Child = label,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private FrameworkElement BuildMuteCard(DanmakuMuteRecord record)
+    {
+        string lang = _context.Language;
+        var stack = new StackPanel { Spacing = 3 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = record.MessageText.Length > 0 ? record.MessageText : "…",
+            FontSize = 12.5,
+            Foreground = _theme.TextBrush,
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 3,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+
+        string expiry = record.Permanent
+            ? DanmakuLocale.ModerationPermanent(lang)
+            : record.ExpiresAt is { } until
+                ? DanmakuLocale.ModerationMuteUntil(lang, DanmakuModerationClock.Beijing(until))
+                : DanmakuLocale.ModerationPermanent(lang);
+        var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        meta.Children.Add(new TextBlock
+        {
+            Text = DanmakuMuteDuration.Label(lang, record.Duration),
+            FontSize = 10.5,
+            Foreground = _theme.MutedBrush,
+        });
+        meta.Children.Add(new TextBlock
+        {
+            Text = expiry,
+            FontSize = 10.5,
+            Foreground = _theme.MutedBrush,
+        });
+        stack.Children.Add(meta);
+
+        var lift = MakeModerationButton(DanmakuLocale.ModerationLift(lang), primary: false, danger: true);
+        var liftRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 3, 0, 0),
+        };
+        liftRow.Children.Add(lift);
+
+        // 二次确认（内联）防误触：点一次只是把确认条展开，真正动手要再点一次。
+        var confirm = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 3, 0, 0),
+        };
+        confirm.Children.Add(new TextBlock
+        {
+            Text = DanmakuLocale.ModerationLiftConfirm(lang),
+            FontSize = 10.5,
+            Foreground = _theme.MutedBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var no = MakeModerationButton(DanmakuLocale.ModerationLiftNo(lang), primary: false, danger: false);
+        var yes = MakeModerationButton(DanmakuLocale.ModerationLiftYes(lang), primary: true, danger: true);
+        confirm.Children.Add(no);
+        confirm.Children.Add(yes);
+
+        lift.Click += (_, _) =>
+        {
+            _context.PlaySound("selected");
+            liftRow.Visibility = Visibility.Collapsed;
+            confirm.Visibility = Visibility.Visible;
+        };
+        no.Click += (_, _) =>
+        {
+            _context.PlaySound("back");
+            confirm.Visibility = Visibility.Collapsed;
+            liftRow.Visibility = Visibility.Visible;
+        };
+        yes.Click += (_, _) => _ = LiftMuteAsync(record);
+
+        stack.Children.Add(liftRow);
+        stack.Children.Add(confirm);
+
+        return new Border
+        {
+            Background = new SolidColorBrush(DanmakuTheme.Mix(_theme.SurfaceColor, _theme.TextColor,
+                _theme.IsHighContrast ? 0 : (_theme.IsDark ? 0.06 : 0.035))),
+            BorderBrush = _theme.LineBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = _theme.ControlRadius(),
+            Padding = new Thickness(9, 7, 9, 7),
+            Child = stack,
+        };
+    }
+
+    private async Task RefreshAdminAsync(bool force)
+    {
+        if (_disposed || !_actions.CanModerate || !_adminOpen)
+            return;
+        if (!force && _adminLoading)
+            return;
+
+        int generation = ++_adminGeneration;
+        _adminLoading = true;
+        _adminError = string.Empty;
+        RenderAdminHeader();
+        if (_adminStatus is not null)
+        {
+            _adminStatus.Text = DanmakuLocale.ModerationLoading(_context.Language);
+            _adminStatus.Foreground = _theme.MutedBrush;
+        }
+
+        try
+        {
+            if (_adminTab == 0)
+            {
+                DanmakuWordReviewPage page = await _actions
+                    .ListWordReviewsAsync(_adminFilter, 50, null, _cancel).ConfigureAwait(true);
+                if (_disposed || generation != _adminGeneration)
+                    return;
+                if (!page.Ok)
+                {
+                    _adminError = page.Detail;
+                }
+                else
+                {
+                    _adminReviews.Clear();
+                    _adminReviews.AddRange(page.Records);
+                    if (string.Equals(_adminFilter, "pending", StringComparison.Ordinal))
+                    {
+                        _pendingReviews.Clear();
+                        foreach (DanmakuWordReview record in page.Records)
+                            _pendingReviews[record.Id] = record;
+                        _pendingReviewsKnown = true;
+                        SetPendingReviewCount(_pendingReviews.Count);
+                        if (_reviewPeekRecord is { } peek && !_pendingReviews.ContainsKey(peek.Id))
+                            HideReviewPeek();
+                    }
+                }
+            }
+            else
+            {
+                DanmakuMutesResult mutes = await _actions.ListMutesAsync(_cancel).ConfigureAwait(true);
+                if (_disposed || generation != _adminGeneration)
+                    return;
+                if (!mutes.Ok)
+                {
+                    _adminError = mutes.Detail;
+                }
+                else
+                {
+                    _adminMutes.Clear();
+                    _adminMutes.AddRange(mutes.Mutes);
+                }
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _adminError = error is OperationCanceledException
+                ? DanmakuLocale.ModerationLoadCanceled(_context.Language)
+                : DanmakuLocale.ModerationLoadFailedGeneric(_context.Language);
+            _ = error;
+        }
+        finally
+        {
+            if (!_disposed && generation == _adminGeneration)
+            {
+                _adminLoading = false;
+                if (_adminStatus is not null)
+                {
+                    if (_adminError.Length > 0)
+                    {
+                        _adminStatus.Text = DanmakuLocale.ModerationLoadFailed(_context.Language, _adminError);
+                        _adminStatus.Foreground = new SolidColorBrush(DangerInk());
+                    }
+                    else if (_adminNote.Length > 0)
+                    {
+                        _adminStatus.Text = _adminNote;
+                        _adminStatus.Foreground = new SolidColorBrush(_theme.AccentStrongColor);
+                    }
+                    else
+                    {
+                        _adminStatus.Text = string.Empty;
+                        _adminStatus.Foreground = _theme.MutedBrush;
+                    }
+                }
+                RenderAdminBody();
+            }
+        }
+    }
+
+    private void UpsertAdminReview(DanmakuWordReview record)
+    {
+        bool matches = string.Equals(_adminFilter, "all", StringComparison.Ordinal) ||
+                       string.Equals(_adminFilter, record.Status, StringComparison.Ordinal);
+        int index = _adminReviews.FindIndex(item => string.Equals(item.Id, record.Id, StringComparison.Ordinal));
+        if (matches)
+        {
+            if (index >= 0)
+                _adminReviews[index] = record;
+            else
+                _adminReviews.Insert(0, record);
+        }
+        else if (index >= 0)
+        {
+            _adminReviews.RemoveAt(index);
+        }
+        RenderAdminBody();
+    }
+
+    // —— 复核决断 / 解禁 ——
+
+    private async Task DecideReviewAsync(DanmakuWordReview record, bool ban, string? duration)
+    {
+        if (_disposed || !_actions.CanModerate || !record.IsPending || _moderationBusy)
+            return;
+        _moderationBusy = true;
+        string lang = _context.Language;
+        try
+        {
+            DanmakuWordDecisionResult decision = await _actions
+                .DecideWordReviewAsync(record.Id, ban ? "ban" : "release", ban ? duration : null, _cancel)
+                .ConfigureAwait(true);
+            if (_disposed)
+                return;
+            if (!decision.Ok)
+            {
+                ModerationNote(decision.Detail);
+                return;
+            }
+            _pendingReviews.Remove(record.Id);
+            SetPendingReviewCount(_pendingReviews.Count);
+            if (_reviewPeekRecord is { } peek && string.Equals(peek.Id, record.Id, StringComparison.Ordinal))
+                HideReviewPeek();
+            ModerationNote(ban
+                ? decision.Permanent || string.Equals(decision.Duration, "permanent", StringComparison.Ordinal)
+                    ? DanmakuLocale.ModerationDialogDonePermanent(lang)
+                    : DanmakuLocale.ModerationDialogDone(lang,
+                        DanmakuMuteDuration.Label(lang, decision.Duration.Length > 0 ? decision.Duration : duration ?? string.Empty))
+                : DanmakuLocale.ModerationDialogReleased(lang));
+            if (_adminOpen)
+                await RefreshAdminAsync(force: true).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _context.Log.Warn($"复核决断失败（{error.GetType().Name}）：{error.Message}");
+        }
+        finally
+        {
+            _moderationBusy = false;
+            UpdateThinkingDockVisibility();
+            LayoutEverything();
+        }
+    }
+
+    private async Task LiftMuteAsync(DanmakuMuteRecord record)
+    {
+        if (_disposed || !_actions.CanModerate || _moderationBusy)
+            return;
+        _moderationBusy = true;
+        try
+        {
+            DanmakuLiftMuteResult result = await _actions.LiftMuteAsync(record.Id, _cancel).ConfigureAwait(true);
+            if (_disposed)
+                return;
+            if (!result.Ok)
+            {
+                ModerationNote(result.Detail);
+                return;
+            }
+            _adminMutes.RemoveAll(item => string.Equals(item.Id, record.Id, StringComparison.Ordinal));
+            ModerationNote(DanmakuLocale.ModerationLifted(_context.Language));
+            RenderAdminBody();
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _context.Log.Warn($"解除禁言失败（{error.GetType().Name}）：{error.Message}");
+        }
+        finally
+        {
+            _moderationBusy = false;
+        }
+    }
+
+    // —— 统一的禁言时长弹窗（三处共用） ——
+
+    private void OnCanvasModerationRequested(object? sender, DanmakuMessage message) =>
+        _ = ModerateMessageAsync(message);
+
+    private async Task ModerateMessageAsync(DanmakuMessage message)
+    {
+        if (_disposed || !_actions.CanModerate)
+            return;
+        if (message.Id.Length == 0 || message.Admin || message.IsModeration || message.IsAi)
+            return;
+        if (_moderationBusy || _moderationDialog?.IsOpen == true)
+            return;
+
+        string lang = _context.Language;
+        var target = new DanmakuModerationTarget(DanmakuModerationTargetKind.Message, message.Id,
+            DanmakuChip.DisplayName(message, lang), message.Text, string.Empty,
+            message.Anonymous && !message.Member);
+        await RunModerationDialogAsync(target, reopenAdmin: _adminOpen).ConfigureAwait(true);
+    }
+
+    private async Task ModerateReviewAsync(DanmakuWordReview record)
+    {
+        if (_disposed || !_actions.CanModerate || !record.IsPending)
+            return;
+        if (_moderationBusy || _moderationDialog?.IsOpen == true)
+            return;
+
+        string lang = _context.Language;
+        var target = new DanmakuModerationTarget(DanmakuModerationTargetKind.WordReview, record.Id,
+            DisplayAuthor(record, lang), record.MessageText, record.MatchedWord, record.Author.Length == 0);
+        DanmakuModerationOutcome? outcome =
+            await RunModerationDialogAsync(target, reopenAdmin: _adminOpen).ConfigureAwait(true);
+        if (outcome is not { Ok: true } || _disposed)
+            return;
+
+        _pendingReviews.Remove(record.Id);
+        SetPendingReviewCount(_pendingReviews.Count);
+        if (_reviewPeekRecord is { } peek && string.Equals(peek.Id, record.Id, StringComparison.Ordinal))
+            HideReviewPeek();
+    }
+
+    private async Task<DanmakuModerationOutcome?> RunModerationDialogAsync(DanmakuModerationTarget target,
+        bool reopenAdmin)
+    {
+        _moderationBusy = true;
+        // 回执先攒着：要不要当场弹轻提示，取决于结束后面板会不会自动重开。
+        string note = string.Empty;
+        try
+        {
+            // 同一时刻只留一个 Flyout：先把历史 / 样式 / 管理 / 通知收掉，再开禁言弹窗。
+            try
+            {
+                _historyFlyout?.Hide();
+            }
+            catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+            {
+                _ = error;
+            }
+            _styleFlyout?.Hide();
+            _adminFlyout?.Hide();
+            _noticeFlyout?.Hide();
+            UpdateThinkingDockVisibility();
+
+            _moderationDialog ??= new DanmakuModerationDialog(_theme, _actions, _context.Log,
+                () => _context.Language);
+            DanmakuModerationOutcome outcome =
+                await _moderationDialog.ShowAsync(target, _dock, _cancel).ConfigureAwait(true);
+            if (_disposed)
+                return null;
+
+            if (outcome.Ok)
+            {
+                string lang = _context.Language;
+                note = target.Kind == DanmakuModerationTargetKind.WordReview
+                    ? outcome.Detail
+                    : string.Equals(outcome.Duration, "permanent", StringComparison.Ordinal)
+                        ? DanmakuLocale.ModerationDialogDonePermanent(lang)
+                        : DanmakuLocale.ModerationDialogDone(lang, DanmakuMuteDuration.Label(lang, outcome.Duration));
+            }
+            else if (outcome.Detail.Length > 0)
+            {
+                note = outcome.Detail;
+            }
+
+            // 面板马上会重开：这一句必须留在面板底部，别先弹一个会被重开动作秒关的轻提示。
+            bool keepInPanel = reopenAdmin && !_disposed && _actions.CanModerate;
+            if (!keepInPanel)
+                ModerationNote(note);
+            return outcome;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            _context.Log.Error("管理封禁弹窗失败", error);
+            return null;
+        }
+        finally
+        {
+            _moderationBusy = false;
+            UpdateThinkingDockVisibility();
+            LayoutEverything();
+            if (reopenAdmin && !_disposed && _actions.CanModerate)
+            {
+                ShowAdminFlyout();
+                // ShowAdminFlyout 会顺手 Hide 掉通知轻提示、并触发一次拉取：打开之后再写回执，
+                // 拉取结束时会由 RefreshAdminAsync 从 _adminNote 里把它补回底部状态行。
+                NoteAdminStatus(note);
+            }
+        }
+    }
+
+    /// <summary>把一句话写进管理面板底部（持久，直到关面板 / 切 Tab / 换筛选）。</summary>
+    private void NoteAdminStatus(string note)
+    {
+        if (note.Length == 0 || _adminStatus is null)
+            return;
+        _adminNote = note;
+        _adminStatus.Text = note;
+        _adminStatus.Foreground = new SolidColorBrush(_theme.AccentStrongColor);
+    }
+
+    /// <summary>管理面板开着就把结果写在面板底部，否则弹一条轻提示（避免两个 Flyout 打架）。</summary>
+    private void ModerationNote(string text)
+    {
+        if (text.Length == 0)
+            return;
+        if (_adminOpen && _adminStatus is not null)
+        {
+            NoteAdminStatus(text);
+            return;
+        }
+        FlashNotice(text);
     }
 
     private void ConfigureSubtleIconButton(Button button, FontIcon icon, string automationId, string name, string tooltip)
@@ -961,8 +2901,15 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private List<Control> VisibleDockControls()
     {
-        Control[] all = [_historyButton, _styleButton, _inlineSend, _sendButton, _toggleButton];
-        var visible = new List<Control>(all.Length);
+        // 管理入口是包在 _adminShell 里的：外壳收起时它不算可聚焦项，方向键不能跳进看不见的格子。
+        var all = new List<Control>(6) { _historyButton, _styleButton };
+        if (_adminShell.Visibility == Visibility.Visible)
+            all.Add(_adminButton);
+        all.Add(_inlineSend);
+        all.Add(_sendButton);
+        all.Add(_toggleButton);
+
+        var visible = new List<Control>(all.Count);
         foreach (Control control in all)
         {
             if (control.Visibility == Visibility.Visible && control.IsEnabled)
@@ -1023,6 +2970,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _dockRow.ColumnSpacing = expanded ? 3 : 0;
         _historyButton.Visibility = expandedVis;
         _styleButton.Visibility = expandedVis;
+        _adminShell.Visibility = expanded && (_actions?.CanModerate ?? false) ? Visibility.Visible : Visibility.Collapsed;
         _inlineSend.Visibility = expandedVis;
         _sendButton.Visibility = expandedVis;
         _quoteBar.Visibility = expanded && _replyTarget is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -1060,23 +3008,34 @@ internal sealed class DanmakuOverlay : IDisposable
         bool sendEnabled = _actions?.SendEnabled ?? false;
         string notice = NoticeText(sendEnabled);
         bool locked = _lock != SendLock.None;
-        bool allowed = sendEnabled && !locked && !_sending;
+        bool canType = sendEnabled && !locked;
+        bool allowed = canType && !_sending;
 
-        _inlineSend.IsEnabled = allowed;
+        // 发送中改用 IsReadOnly 而非禁用 TextBox：WinUI 3 禁用正在持焦的 TextBox 会把键盘焦点弹到别处。
+        _inlineSend.IsEnabled = canType;
+        _inlineSend.IsReadOnly = _sending;
         _sendButton.IsEnabled = allowed;
         _sendButton.Opacity = allowed ? 1.0 : 0.48;
 
-        string placeholder = notice.Length > 0 ? notice : _defaultPlaceholder;
+        string placeholder = notice.Length > 0
+            ? notice
+            : !_streamConnected
+                ? DanmakuLocale.ReconnectingNotice(_context.Language)
+                : _defaultPlaceholder;
         if (_shownPlaceholder != placeholder)
         {
             _shownPlaceholder = placeholder;
             _inlineSend.PlaceholderText = placeholder;
         }
 
-        string hint = notice.Length > 0 ? notice : Text("pluginsDanmakuSend", DanmakuLocale.SendLabel(_context.Language));
+        string hint = notice.Length > 0
+            ? notice
+            : !_streamConnected
+                ? DanmakuLocale.ReconnectingNotice(_context.Language)
+                : Text("pluginsDanmakuSend", DanmakuLocale.SendLabel(_context.Language));
         AutomationProperties.SetHelpText(_sendButton, hint);
         AutomationProperties.SetHelpText(_inlineSend, hint);
-        ToolTipService.SetToolTip(_inlineSend, notice.Length > 0 ? notice : null);
+        ToolTipService.SetToolTip(_inlineSend, notice.Length > 0 ? notice : (!_streamConnected ? hint : null));
     }
 
     private string NoticeText(bool sendEnabled)
@@ -1206,6 +3165,31 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
+    internal void ApplyStreamConnection(bool connected)
+    {
+        if (_disposed)
+            return;
+        if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
+        {
+            TryPostToUi(() => ApplyStreamConnection(connected));
+            return;
+        }
+
+        if (_streamConnected == connected)
+            return;
+        bool reconnected = !_streamConnected && connected;
+        _streamConnected = connected;
+        RefreshSendAvailability();
+
+        if (reconnected)
+        {
+            // 流刚重连回来：立刻重新对账禁言 / 身份 / 复核状态（若令牌已失效会触发宿主静默续期或同步退登）。
+            if (_actions.IsSignedIn)
+                _ = _actions.RefreshStatusAsync(_cancel);
+            SyncModerationStream();
+        }
+    }
+
     internal void ApplyAvailability(bool active)
     {
         if (_disposed)
@@ -1332,6 +3316,7 @@ internal sealed class DanmakuOverlay : IDisposable
             _noticeText.Text = text;
             AutomationProperties.SetName(_noticeText, text);
             _noticeFlyout.ShowAt(_inlineSend, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Top });
+            UpdateThinkingDockVisibility();
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
                                           or System.Runtime.InteropServices.COMException)
@@ -1352,6 +3337,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _ = error;
         }
+        UpdateThinkingDockVisibility();
     }
 
     private void EnsureLockTimer()
@@ -1430,8 +3416,42 @@ internal sealed class DanmakuOverlay : IDisposable
         Canvas.SetLeft(_dock, dockLeft);
         Canvas.SetTop(_dock, dockTop);
 
+        // 详细思考框：锚在输入栏正上方 8 DIP；引用条展开时贴紧到 6 DIP（引用条本身在输入栏内部）。
+        double reservedTop = dockTop;
+        double thinkingWidth = Math.Min(alignedWidth, ControlPanelWidth);
+        if (_thinkingDock.Visibility == Visibility.Visible)
+        {
+            _thinkingDock.Width = thinkingWidth;
+            _thinkingDock.MaxWidth = thinkingWidth;
+            _thinkingDock.Measure(new Size(thinkingWidth, double.PositiveInfinity));
+            double thinkingHeight = Math.Max(0, Math.Ceiling(_thinkingDock.DesiredSize.Height));
+            double gap = _quoteBar.Visibility == Visibility.Visible ? 6 : DockGap;
+            double thinkingTop = Math.Max(EdgePadding, dockTop - gap - thinkingHeight);
+            double thinkingLeft = Math.Clamp(panelRight - thinkingWidth, EdgePadding,
+                Math.Max(EdgePadding, _width - thinkingWidth - EdgePadding));
+            Canvas.SetLeft(_thinkingDock, thinkingLeft);
+            Canvas.SetTop(_thinkingDock, thinkingTop);
+            reservedTop = thinkingTop;
+        }
+
+        // 待复核轻浮窗：再往上一格，只在自己可见时扣高度（关着就一点不让位）。
+        if (_reviewPeek.Visibility == Visibility.Visible)
+        {
+            double peekWidth = Math.Min(alignedWidth, ControlPanelWidth);
+            _reviewPeek.Width = peekWidth;
+            _reviewPeek.MaxWidth = peekWidth;
+            _reviewPeek.Measure(new Size(peekWidth, double.PositiveInfinity));
+            double peekHeight = Math.Max(0, Math.Ceiling(_reviewPeek.DesiredSize.Height));
+            double peekTop = Math.Max(EdgePadding, reservedTop - DockGap - peekHeight);
+            double peekLeft = Math.Clamp(panelRight - peekWidth, EdgePadding,
+                Math.Max(EdgePadding, _width - peekWidth - EdgePadding));
+            Canvas.SetLeft(_reviewPeek, peekLeft);
+            Canvas.SetTop(_reviewPeek, peekTop);
+            reservedTop = peekTop;
+        }
+
         double bandTop = EdgePadding;
-        double bandBottom = dockTop - BandGap;
+        double bandBottom = reservedTop - BandGap;
         double bandHeight = bandBottom - bandTop;
         if (bandHeight < MinimumBand)
         {
@@ -1445,13 +3465,16 @@ internal sealed class DanmakuOverlay : IDisposable
             Rect = new Rect(0, bandTop, Math.Max(0, _width), Math.Max(0, bandHeight)),
         };
         Canvas.SetZIndex(_dock, 10);
+        Canvas.SetZIndex(_thinkingDock, 9);
+        Canvas.SetZIndex(_reviewPeek, 8);
         Canvas.SetZIndex(_boardWindow, 0);
 
         Rect visibleBand = new(EdgePadding, bandTop, Math.Max(0, panelRight - EdgePadding), Math.Max(0, bandHeight));
         _board.UpdateViewport(_width, _height, visibleBand, alignedWidth);
 
+        // 思考框 / 窗口尺寸一变就重算落点，而不是直接把正在输入的 @ 弹窗关掉。
         if (_mentionPopup is { IsOpen: true })
-            CloseMentionPopup();
+            PlaceMentionPopup();
     }
 
     // —— 点赞 ——
@@ -1497,6 +3520,7 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             CloseMentionPopup();
+            _adminFlyout?.Hide();   // 与右侧栏「管理」互斥：同一时刻只开一个
             if (_historyFlyout is null)
                 _historyFlyout = BuildHistoryFlyout();
             if (_historyScroll is not null)
@@ -1605,6 +3629,25 @@ internal sealed class DanmakuOverlay : IDisposable
 
         menu.Items.Add(likeItem);
         menu.Items.Add(quoteItem);
+
+        // 管理入口：只有拿到管理权限、且这条不是系统 / AI / 管理公告、带编号时才有这一行。
+        if ((_actions?.CanModerate ?? false) && !message.Admin && !message.IsModeration && !message.IsAi &&
+            message.Id.Length > 0)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var banItem = new MenuFlyoutItem
+            {
+                Text = DanmakuLocale.ModerationBanAction(lang),
+                Icon = new FontIcon { Glyph = "\uE72E", FontFamily = _theme.IconFont },
+            };
+            AutomationProperties.SetAutomationId(banItem, "DanmakuHistoryItemModerate");
+            AutomationProperties.SetName(banItem, DanmakuLocale.ModerationBanAction(lang));
+            ToolTipService.SetToolTip(banItem, DanmakuLocale.ModerationBanHint(lang));
+            DanmakuMessage captured = message;
+            banItem.Click += (_, _) => _ = ModerateMessageAsync(captured);
+            menu.Items.Add(banItem);
+        }
+
         return menu;
     }
 
@@ -1666,8 +3709,16 @@ internal sealed class DanmakuOverlay : IDisposable
             Placement = FlyoutPlacementMode.Top,
             Content = new StackPanel { Spacing = 6, Children = { scroll, footer } },
         };
-        flyout.Opened += (_, _) => _historyOpen = true;
-        flyout.Closed += (_, _) => _historyOpen = false;
+        flyout.Opened += (_, _) =>
+        {
+            _historyOpen = true;
+            UpdateThinkingDockVisibility();
+        };
+        flyout.Closed += (_, _) =>
+        {
+            _historyOpen = false;
+            UpdateThinkingDockVisibility();
+        };
 
         _historyList = list;
         _historyScroll = scroll;
@@ -2023,12 +4074,17 @@ internal sealed class DanmakuOverlay : IDisposable
                 }
             }
 
-            if (_disposed || !_actions.AccountChannelActive)
+            if (_disposed || !_actions.IsSignedIn)
                 return;
 
-            DanmakuMuteState? mute = await _actions.GetAccountMuteStatusAsync(_cancel).ConfigureAwait(true);
-            if (!_disposed && mute is not null)
+            // 一条请求同时回答两件事：「我还能不能发言」与「我有没有管理权限」。
+            // 走 CreateAuthorizedClient（Bearer），匿名客户端认不出人，永远拿不到 canModerate。
+            DanmakuMuteState? mute = await _actions.RefreshStatusAsync(_cancel).ConfigureAwait(true);
+            if (!_disposed && mute is not null && _actions.AccountChannelActive)
                 ApplyMute(mute);
+
+            if (_disposed || !_actions.AccountChannelActive)
+                return;
 
             _ = await _actions.SendPresenceAsync(_cancel).ConfigureAwait(true);
 
@@ -2066,14 +4122,29 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private async void OnPresenceTick(DispatcherQueueTimer sender, object args)
     {
-        if (_disposed || _actions is null || !_actions.AccountChannelActive)
+        if (_disposed || _actions is null)
+            return;
+
+        // 每三拍（约 60 秒）对一次 status：站长把权限收回时，不用等玩家下次打开管理面板才发现。
+        // 未登录时这条网关自己就关着（RefreshStatusAsync 直接返回），不发请求。
+        try
+        {
+            if (_actions.IsSignedIn && ++_presenceStatusTick % 3 == 0)
+                _ = await _actions.RefreshStatusAsync(_cancel).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
+        {
+            _ = error;
+        }
+
+        if (_disposed || !_actions.AccountChannelActive)
             return;
         try
         {
             _ = await _actions.SendPresenceAsync(_cancel).ConfigureAwait(true);
 
             // 心跳顺带把账号外观拉齐：离线时排队的那一笔先补发，再强制重读一次偏好。
-            // 启动器设置页改过颜色 / 标签的话，最多隔一个心跳（45 秒）这里就生效。
+            // 启动器设置页改过颜色 / 标签的话，最多隔一个心跳（20 秒）这里就生效。
             if (_preferences is { } preferences)
             {
                 await preferences.FlushPendingAsync(_cancel).ConfigureAwait(true);
@@ -2104,9 +4175,12 @@ internal sealed class DanmakuOverlay : IDisposable
             _selectedRankTags = null;
             _hasSponsorTag = false;
             _sponsorTagFollowColor = false;
+            // 管理权限是账号属性：先整块收掉（UI + 后台连接 + 本地复核缓存），再重新问一次 status。
+            ClearModerationState();
+            SyncModerationStream();
             if (_lock is SendLock.Muted or SendLock.RateLimited)
                 ClearLock(string.Empty);
-            if (_actions.AccountChannelActive)
+            if (_actions.AccountChannelActive || _actions.IsSignedIn)
                 _ = InitialLoadAsync();
         });
     }
@@ -2209,6 +4283,7 @@ internal sealed class DanmakuOverlay : IDisposable
         try
         {
             CloseMentionPopup();
+            _adminFlyout?.Hide();   // 与右侧栏「管理」互斥
             var rootPanel = new StackPanel { Spacing = 10, MinWidth = 240, MaxWidth = 300 };
             var statusText = new TextBlock
             {
@@ -2298,9 +4373,11 @@ internal sealed class DanmakuOverlay : IDisposable
                     return;
                 _styleFlyout = null;
                 _paintPreferences = null;
+                UpdateThinkingDockVisibility();
             };
             _styleFlyout = flyout;
             _styleFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            UpdateThinkingDockVisibility();
         }
         catch (Exception error)
         {
@@ -2655,13 +4732,14 @@ internal sealed class DanmakuOverlay : IDisposable
 
     // —— 发送弹幕 ——
 
-    private async Task SendInlineAsync()
+    private async Task SendInlineAsync(bool refocusInput = false)
     {
         if (_actions is null || !_actions.SendEnabled || _sending || _lock != SendLock.None)
             return;
         string text = _inlineSend.Text.Trim();
         if (text.Length == 0)
             return;
+        bool restoreFocus = refocusInput || _inlineSend.FocusState != FocusState.Unfocused;
 
         // 发送前先让账号外观保鲜：启动器设置页可能刚换过颜色 / 标签，或上一次保存还排在队列里。
         // 失败也不挡发送 —— 沿用上一次读到的值，绝不因为读偏好失败就不让玩家说话。
@@ -2742,6 +4820,23 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _sending = false;
             RefreshSendAvailability();
+            if (restoreFocus && !_disposed && _dockExpanded && _inlineSend.Visibility == Visibility.Visible &&
+                _inlineSend.IsEnabled && !OverlayPanelOpen())
+            {
+                _dispatcher?.TryEnqueue(() =>
+                {
+                    if (_disposed || !_dockExpanded || !_inlineSend.IsEnabled || OverlayPanelOpen())
+                        return;
+                    try
+                    {
+                        _inlineSend.Focus(FocusState.Programmatic);
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                    {
+                        _ = error;
+                    }
+                });
+            }
         }
     }
 
@@ -2813,6 +4908,11 @@ internal sealed class DanmakuOverlay : IDisposable
         _mentionDebounce.Start();
     }
 
+    /// <summary>
+    /// 找到当前正在输入的 <c>@</c> 起点；规则与站点 <c>danmaku-mentions.js:20</c> 的
+    /// <c>BEFORE_MENTION</c> 一致：<c>@</c> 在行首，或前一个字符是空白 / 括号 / 中英标点 / 汉字 / 假名时才触发。
+    /// 前一个字符是 ASCII 字母、数字、下划线、点号（<c>abc@</c>、<c>foo@bar</c>）时<b>不</b>触发。
+    /// </summary>
     private static int MentionAnchor(string text, int caret)
     {
         int pos = Math.Clamp(caret, 0, text.Length) - 1;
@@ -2820,12 +4920,28 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             char c = text[pos];
             if (c is '@' or '＠')
-                return pos;
+                return BeforeMention(text, pos) ? pos : -1;
             if (c is ' ' or '　' or '\t' or '\r' or '\n')
                 return -1;
             pos--;
         }
         return -1;
+    }
+
+    private static bool BeforeMention(string text, int at)
+    {
+        if (at <= 0)
+            return true;
+        char previous = text[at - 1];
+        if (char.IsWhiteSpace(previous))
+            return true;
+        if (previous is '(' or '[' or '{' or '（' or '【' or '《' or '「' or '『'
+            or '，' or '。' or '！' or '？' or '、' or '；' or '：' or ',' or ';' or '!' or '?' or ':')
+            return true;
+        // 汉字（基本区 / 扩展 A）与平假名 / 片假名都算「词边界」。
+        return previous is >= '\u4E00' and <= '\u9FFF'
+            or >= '\u3400' and <= '\u4DBF'
+            or >= '\u3040' and <= '\u30FF';
     }
 
     private static int QueryLength(string tail)
@@ -2849,27 +4965,75 @@ internal sealed class DanmakuOverlay : IDisposable
                 return;
 
             string query = text.Substring(anchor + 1, caret - (anchor + 1));
-            if (query.Length > 24)
+            if (query.Length > MentionQueryLimit)
                 return;
+
+            // 拉取期间先给轻提示，别让用户先看到闪一下的「没有匹配」。
+            ShowMentionLoading();
 
             DanmakuMentionsResult result = await _actions.SearchMentionsAsync(query, _cancel).ConfigureAwait(true);
             if (_disposed || result.Outcome is DanmakuMentionsOutcome.Superseded)
                 return;
-            if (result.Outcome is not DanmakuMentionsOutcome.Ok)
+            string current = _inlineSend.Text ?? string.Empty;
+            if (MentionAnchor(current, Math.Clamp(_inlineSend.SelectionStart, 0, current.Length)) < 0)
             {
+                // 输入已经离开这个 @（打了空格 / 删掉了）：关掉弹窗，别留一条「正在加载…」在那儿。
                 CloseMentionPopup();
                 return;
             }
-            ShowMentionPopup(result.Entries);
+            switch (result.Outcome)
+            {
+                case DanmakuMentionsOutcome.Ok:
+                    ShowMentionPopup(result.Entries);
+                    return;
+                case DanmakuMentionsOutcome.Offline:
+                case DanmakuMentionsOutcome.Unavailable:
+                    ShowMentionUnavailable(NonEmpty(result.Detail, DanmakuLocale.MentionUnavailable(_context.Language)));
+                    return;
+            }
         }
         catch (Exception error)
         {
             _context.Log.Error("@ 补全查询失败", error);
+            // 任何异常都要把「拉取中」收掉，否则弹窗会永久停在加载提示上。
+            if (!_disposed && _mentionLoading)
+                ShowMentionUnavailable(DanmakuLocale.MentionUnavailable(_context.Language));
         }
+    }
+
+    /// <summary>新焦点是否还落在艾特弹窗里（是就别关）。用 FocusManager 查真实焦点，不靠事件顺序猜。</summary>
+    private bool MentionPopupHasFocus()
+    {
+        if (_mentionPopup?.IsOpen != true || _mentionShell is null)
+            return false;
+        // 兜底：候选行是 Border、滚动条不参与 Tab，真实焦点常常已经回到别处 —— 指针还压着弹窗就算「在弹窗内」。
+        if (_mentionPointerInside)
+            return true;
+        if (_root.XamlRoot is null)
+            return false;
+        try
+        {
+            object? focused = FocusManager.GetFocusedElement(_root.XamlRoot);
+            if (focused is not DependencyObject node)
+                return false;
+            for (DependencyObject? walk = node; walk is not null; walk = VisualTreeHelper.GetParent(walk))
+            {
+                if (ReferenceEquals(walk, _mentionShell))
+                    return true;
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+        {
+            _ = error;
+        }
+        return false;
     }
 
     private void ShowMentionPopup(IReadOnlyList<DanmakuMention> entries)
     {
+        // 请求已经回来了：先收掉「拉取中」状态，再决定是空态还是列表。
+        // 顺序反了会让 0 匹配被 ShowMentionEmpty 的 loading 守卫挡掉，永久停在「正在加载…」。
+        _mentionLoading = false;
         if (entries.Count == 0)
         {
             ShowMentionEmpty();
@@ -2877,16 +5041,26 @@ internal sealed class DanmakuOverlay : IDisposable
         }
 
         EnsureMentionPopup();
-        _mentionEntries = entries.ToList();
+        // 在线在前、离线在后（服务端本来就按在线排序，这里再稳一次）；分组标题不可被上下键选中。
+        _mentionEntries = [.. entries.OrderByDescending(entry => entry.Online)];
         _mentionRows.Clear();
-        _mentionList!.Children.Clear();
+        ClearMentionChildren();
+
+        bool? lastOnline = null;
         for (int index = 0; index < _mentionEntries.Count; index++)
         {
+            DanmakuMention entry = _mentionEntries[index];
+            if (lastOnline != entry.Online)
+            {
+                _mentionList!.Children.Add(BuildMentionGroupHeading(entry.Online));
+                lastOnline = entry.Online;
+            }
             Border row = BuildMentionRow(index);
             _mentionRows.Add(row);
-            _mentionList.Children.Add(row);
+            _mentionList!.Children.Add(row);
         }
 
+        _mentionLoading = false;
         _mentionIndex = -1;
         for (int index = 0; index < _mentionEntries.Count; index++)
         {
@@ -2896,31 +5070,67 @@ internal sealed class DanmakuOverlay : IDisposable
             break;
         }
         PaintMentionSelection();
-        PlaceMentionPopup(_mentionList);
+        PlaceMentionPopup();
+    }
+
+    /// <summary>拉取中的轻提示（不是「没有匹配」）。</summary>
+    private void ShowMentionLoading()
+    {
+        ShowMentionNotice(DanmakuLocale.MentionLoading(_context.Language), loading: true);
     }
 
     private void ShowMentionEmpty()
     {
+        // 只有请求真的回来且确实 0 条才说「没有匹配」；在途时界面显示的是加载提示。
+        if (_mentionLoading)
+            return;
+        ShowMentionNotice(DanmakuLocale.MentionEmpty(_context.Language), loading: false);
+    }
+
+    private void ShowMentionUnavailable(string detail)
+    {
+        ShowMentionNotice(NonEmpty(detail, DanmakuLocale.MentionUnavailable(_context.Language)), loading: false);
+    }
+
+    private void ShowMentionNotice(string message, bool loading)
+    {
         EnsureMentionPopup();
+        _mentionLoading = loading;
         _mentionEntries = [];
         _mentionRows.Clear();
         _mentionIndex = -1;
-        _mentionList!.Children.Clear();
-        _mentionList.Children.Add(new TextBlock
+        ClearMentionChildren();
+        _mentionList!.Children.Add(new TextBlock
         {
-            Text = Text("pluginsDanmakuMentionEmpty", "没有匹配"),
+            Text = message,
             FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
             Foreground = _theme.MutedBrush,
             Margin = new Thickness(8, 5, 8, 5),
         });
-        PlaceMentionPopup(_mentionList);
+        PlaceMentionPopup();
+    }
+
+    private void ClearMentionChildren()
+    {
+        _mentionList?.Children.Clear();
     }
 
     private void EnsureMentionPopup()
     {
         if (_mentionPopup is not null)
             return;
-        _mentionList = new StackPanel { Spacing = 2, MinWidth = 180, MaxWidth = 280 };
+        _mentionList = new StackPanel { Spacing = 2, MinWidth = 200 };
+        _mentionScroll = new ScrollViewer
+        {
+            MaxHeight = 260,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            IsTabStop = false,
+            Content = _mentionList,
+        };
         _mentionShell = new Border
         {
             Background = _theme.SurfaceBrush,
@@ -2928,7 +5138,9 @@ internal sealed class DanmakuOverlay : IDisposable
             BorderThickness = new Thickness(1),
             CornerRadius = _theme.CardRadius(),
             Padding = new Thickness(4),
-            Child = _mentionList,
+            MinWidth = 220,
+            MaxWidth = 280,
+            Child = _mentionScroll,
         };
         _mentionPopup = new Popup
         {
@@ -2938,7 +5150,48 @@ internal sealed class DanmakuOverlay : IDisposable
         };
         AutomationProperties.SetAutomationId(_mentionPopup, "DanmakuMentionPopup");
         AutomationProperties.SetName(_mentionShell, "@ 候选");
+
+        // 弹窗内的一次指针交互（点候选、点空白、拖滚动条）先把「正在交互」标记上，
+        // 把焦点还给输入框，这样 TextBox.LostFocus 不会抢在 PointerPressed 之前把弹窗关掉。
+        // 用 AddHandler(handledEventsToo) 抓：滚动条滑块自己会把 PointerPressed 标成 Handled。
+        _mentionShell.PointerEntered += (_, _) => _mentionPointerInside = true;
+        _mentionShell.PointerExited += (_, _) => _mentionPointerInside = false;
+        _mentionShell.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => MarkMentionPointer()), handledEventsToo: true);
+        _mentionShell.AddHandler(UIElement.PointerReleasedEvent,
+            new PointerEventHandler((_, _) => MarkMentionPointer()), handledEventsToo: true);
+        _mentionScroll.ViewChanging += (_, _) => MarkMentionPointer();
     }
+
+    /// <summary>标记一次弹窗内的指针交互（400ms 内视为「刚交互过」），并顺手把焦点还给输入框。</summary>
+    private void MarkMentionPointer()
+    {
+        _mentionPointerInside = true;
+        _mentionPointerUntil = Environment.TickCount64 + 400;
+        TryPostToUi(() =>
+        {
+            if (_disposed || _mentionPopup?.IsOpen != true || !_inlineSend.IsEnabled)
+                return;
+            _inlineSend.Focus(FocusState.Programmatic);
+        });
+    }
+
+    /// <summary>刚刚（400ms 内）在弹窗里按过 / 拖过，或者指针还压在上面。</summary>
+    private bool MentionPointerActive() =>
+        _mentionPointerInside || Environment.TickCount64 < _mentionPointerUntil;
+
+    /// <summary>「在线」/「离线」分组小标题（11.5px SemiBold、静音色，只做视觉分段，不参与键盘选择）。</summary>
+    private TextBlock BuildMentionGroupHeading(bool online) => new()
+    {
+        Text = online
+            ? DanmakuLocale.MentionOnline(_context.Language)
+            : DanmakuLocale.MentionOffline(_context.Language),
+        FontSize = 11.5,
+        FontWeight = FontWeights.SemiBold,
+        Foreground = _theme.MutedBrush,
+        Margin = new Thickness(7, 4, 7, 3),
+        IsHitTestVisible = false,
+    };
 
     private Border BuildMentionRow(int index)
     {
@@ -2949,9 +5202,9 @@ internal sealed class DanmakuOverlay : IDisposable
 
         var avatar = new Grid
         {
-            Width = 18,
-            Height = 18,
-            CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(9),
+            Width = 24,
+            Height = 24,
+            CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(12),
             Background = new SolidColorBrush(entry.IsBot
                 ? DanmakuColors.AiBlue.Accent
                 : _theme.BadgeColor),
@@ -2961,7 +5214,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 new TextBlock
                 {
                     Text = DanmakuChip.InitialOf(entry.Nickname),
-                    FontSize = 10,
+                    FontSize = 11,
                     FontWeight = FontWeights.Bold,
                     Foreground = new SolidColorBrush(entry.IsBot ? Colors.White : _theme.BadgeLabelColor),
                     HorizontalAlignment = HorizontalAlignment.Center,
@@ -2983,39 +5236,89 @@ internal sealed class DanmakuOverlay : IDisposable
         var name = new TextBlock
         {
             Text = entry.Nickname,
-            FontSize = 12,
+            FontSize = 13,
             FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(entry.Available ? ink : DanmakuTheme.WithAlpha(ink, 130)),
+            Foreground = new SolidColorBrush(entry.Available ? ink : DanmakuTheme.WithAlpha(ink, 150)),
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
         };
+
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { avatar, name },
+        };
+
+        if (entry.IsBot)
+            content.Children.Add(BuildMentionRoleBadge());
+        if (!entry.Available && entry.UnavailableReason.Length > 0)
+        {
+            string reason = entry.IsBot && entry.UnavailableReason == "chat_closed"
+                ? DanmakuLocale.ClosedNotice(_context.Language)
+                : entry.UnavailableReason;
+            content.Children.Add(new TextBlock
+            {
+                Text = reason,
+                FontSize = 10.5,
+                Foreground = _theme.MutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxLines = 1,
+            });
+        }
 
         var row = new Border
         {
             CornerRadius = _theme.ControlRadius(),
-            Padding = new Thickness(6, 4, 8, 4),
+            Padding = new Thickness(7, 4, 9, 4),
             Background = new SolidColorBrush(Colors.Transparent),
             BorderBrush = _theme.AccentBrush,
             BorderThickness = new Thickness(0),
-            Child = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 6,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { avatar, name },
-            },
+            Opacity = entry.Online ? 1.0 : 0.62,
+            Child = content,
         };
         AutomationProperties.SetName(row, entry.Nickname);
-        AutomationProperties.SetHelpText(row, entry.Available ? "Enter 选中" : "这一位现在不能 @");
+        AutomationProperties.SetHelpText(row, entry.Available
+            ? DanmakuLocale.MentionSelectHint(_context.Language)
+            : DanmakuLocale.MentionPendingHint(_context.Language));
 
         DanmakuMention captured = entry;
-        row.Tapped += (_, args) =>
+        // PointerPressed 先于 TextBox.LostFocus 拿到事件：用 Tapped 会被「先关弹窗」吞掉。
+        row.PointerPressed += (_, args) =>
         {
             args.Handled = true;
-            if (captured.Available)
-                InsertMention(captured);
+            if (!captured.Available)
+                return;
+            _context.PlaySound("selected");
+            InsertMention(captured);
+            _inlineSend.Focus(FocusState.Programmatic);
         };
         return row;
+    }
+
+    /// <summary>哦鲸鲸的「弹幕纪委」紧凑蓝底徽章。</summary>
+    private Border BuildMentionRoleBadge()
+    {
+        Windows.UI.Color ink = DanmakuTheme.ReadableAccent(DanmakuColors.AiBlue.Accent, _theme.SurfaceColor, _theme.TextColor);
+        return new Border
+        {
+            Background = new SolidColorBrush(DanmakuTheme.Mix(_theme.SurfaceColor, ink, _theme.IsDark ? 0.24 : 0.14)),
+            BorderBrush = new SolidColorBrush(DanmakuTheme.Mix(_theme.LineColor, ink, 0.42)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = _theme.SmallRadius(),
+            Padding = new Thickness(4, 0.5, 4, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = DanmakuLocale.MentionRoleBadge(_context.Language),
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(ink),
+            },
+        };
     }
 
     private void MoveMention(int delta)
@@ -3032,6 +5335,8 @@ internal sealed class DanmakuOverlay : IDisposable
                 continue;
             _mentionIndex = next;
             PaintMentionSelection();
+            if (next < _mentionRows.Count)
+                _mentionRows[next].StartBringIntoView();
             return;
         }
         _mentionIndex = start;
@@ -3042,22 +5347,32 @@ internal sealed class DanmakuOverlay : IDisposable
         for (int index = 0; index < _mentionRows.Count; index++)
         {
             bool selected = index == _mentionIndex;
-            _mentionRows[index].Background = selected ? _theme.BadgeBrush : new SolidColorBrush(Colors.Transparent);
-            _mentionRows[index].BorderBrush = _theme.AccentBrush;
-            _mentionRows[index].BorderThickness = new Thickness(selected ? 1 : 0);
-            _mentionRows[index].CornerRadius = _theme.ControlRadius();
+            Border row = _mentionRows[index];
+            row.Background = selected ? _theme.BadgeBrush : new SolidColorBrush(Colors.Transparent);
+            row.BorderBrush = _theme.AccentBrush;
+            row.BorderThickness = new Thickness(selected ? 1 : 0);
+            row.CornerRadius = _theme.ControlRadius();
+            bool online = index < _mentionEntries.Count && _mentionEntries[index].Online;
+            // 离线行平时 0.62 降权，选中时恢复清晰可读。
+            row.Opacity = online || selected ? 1.0 : 0.62;
         }
     }
 
-    private void PlaceMentionPopup(FrameworkElement content)
+    private void PlaceMentionPopup()
     {
         if (_mentionPopup is null)
             return;
+        FrameworkElement content = _mentionScroll ?? (FrameworkElement)_mentionList!;
+        double available = _width > 0 ? Math.Max(180, _width - 2 * EdgePadding) : 280;
+        if (_mentionShell is not null)
+            _mentionShell.MaxWidth = Math.Min(300, available);
 
-        content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double height = Math.Max(24, content.DesiredSize.Height + 10);
         try
         {
+            content.Measure(new Size(available, double.PositiveInfinity));
+            double width = Math.Clamp(Math.Ceiling(content.DesiredSize.Width) + 10, 220, available);
+            double height = Math.Max(24, Math.Ceiling(content.DesiredSize.Height) + 10);
+            _mentionShell!.MaxWidth = width;
             _mentionPopup.XamlRoot = _root.XamlRoot;
             Point inWindow = _inlineSend.TransformToVisual(null).TransformPoint(new Point(0, 0));
             _mentionPopup.HorizontalOffset = Math.Max(0, inWindow.X);
@@ -3073,10 +5388,14 @@ internal sealed class DanmakuOverlay : IDisposable
     private void CloseMentionPopup()
     {
         _mentionIndex = -1;
+        _mentionLoading = false;
+        _mentionPointerInside = false;
+        _mentionPointerUntil = 0;
         _mentionEntries.Clear();
         _mentionRows.Clear();
         if (_mentionPopup is { IsOpen: true } popup)
             popup.IsOpen = false;
+        UpdateThinkingDockVisibility();
     }
 
     private void InsertMention(DanmakuMention mention)
@@ -3196,6 +5515,19 @@ internal sealed class DanmakuOverlay : IDisposable
             _presenceTimer = null;
         }
 
+        if (_thinkingClockTimer is not null)
+        {
+            try
+            {
+                _thinkingClockTimer.Stop();
+                _thinkingClockTimer.Tick -= OnThinkingClockTick;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException) { _ = error; }
+            _thinkingClockTimer = null;
+        }
+        _thinking.Clear();
+        _thinkingWhale.Stop();
+
         IDisposable? muteWatch = _muteWatch;
         _muteWatch = null;
         if (muteWatch is not null)
@@ -3226,11 +5558,56 @@ internal sealed class DanmakuOverlay : IDisposable
         _noticeText = null;
         CloseMentionPopup();
 
+        // —— 管理员系统：停订阅、收浮层、清缓存 ——
+        DanmakuModerationStream? stream = _moderationStream;
+        _moderationStream = null;
+        if (stream is not null)
+        {
+            try
+            {
+                stream.ReviewArrived -= OnModerationReviewArrived;
+                stream.QueuePolled -= OnModerationQueuePolled;
+                stream.ModeChanged -= OnModerationModeChanged;
+                stream.Dispose();
+            }
+            catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException)
+            {
+                _ = error;
+            }
+        }
+        try
+        {
+            _adminFlyout?.Hide();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            _ = error;
+        }
+        _adminFlyout = null;
+        _adminBody = null;
+        _adminScroll = null;
+        _adminStatus = null;
+        _adminRetryButton = null;
+        _adminTabReview = null;
+        _adminTabMutes = null;
+        _adminRefreshButton = null;
+        _adminOpen = false;
+        _adminLoading = false;
+        _adminReviews.Clear();
+        _adminMutes.Clear();
+        _pendingReviews.Clear();
+        _pendingReviewsKnown = false;
+        _reviewPeekRecord = null;
+        _moderationDialog = null;
+        _board.CanModerate = false;
+
         try
         {
             _board.BubbleTapped -= OnBubbleTapped;
             _board.QuoteRequested -= OnQuoteRequested;
+            _board.ModerationRequested -= OnCanvasModerationRequested;
             _actions.AccountChanged -= OnAccountChanged;
+            _actions.ModerationCapabilityChanged -= OnModerationCapabilityChanged;
             if (_preferences is { } preferences)
                 preferences.Changed -= OnPreferencesChanged;
             _preferences = null;

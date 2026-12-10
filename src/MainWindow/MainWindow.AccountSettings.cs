@@ -105,6 +105,11 @@ public sealed partial class MainWindow
         {
             // 关窗口 / 取消：什么都不用做。
         }
+        catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            // 后台偏好同步收到 401：走统一静默续期 / 过期退登对账，避免界面长期假装在线。
+            _ = HandlePluginAuthRejectedAsync(LauncherAccountClient.CurrentAccessToken ?? string.Empty, _lifetime.Token);
+        }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException
                                           or InvalidDataException or LauncherAuthorizationUnavailableException
                                           or InvalidOperationException)

@@ -13,7 +13,8 @@ using static LauncherVI.LauncherRankBadgeStyles;
 
 namespace LauncherVI;
 
-internal sealed record LauncherRankBadgeData(string Id, string Label, string? ColorId, bool HighContrast, bool ReduceMotion)
+internal sealed record LauncherRankBadgeData(string Id, string Label, string? ColorId, bool HighContrast, bool ReduceMotion,
+    double FontSize = 12)
 {
     internal static LauncherRankBadgeData[] Create(IEnumerable<string> ranks, Func<string, string> text,
         string? colorId, bool highContrast, bool reduceMotion) => ranks
@@ -28,11 +29,12 @@ internal sealed record LauncherRankBadgeData(string Id, string Label, string? Co
 // executable style is received from the account service.
 public sealed class LauncherRankBadge : UserControl
 {
-    private const float InnerRadius = 2;
     private readonly Grid _foilHost = new() { IsHitTestVisible = false };
     private readonly TextBlock _text = CreateText();
     private readonly TextBlock _textShadow = CreateText();
     private readonly Border _frame = new() { CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1) };
+    // 薄膜层的裁剪半径比外框小 1 DIP（CSS 的 inset 描边），要跟着字号一起缩，所以不是常量。
+    private float _innerRadius = 2;
     private Foil? _style;
     private ContainerVisual? _layers;
     private RectangleClip? _clip;
@@ -69,10 +71,33 @@ public sealed class LauncherRankBadge : UserControl
         TextWrapping = TextWrapping.NoWrap,
     };
 
+    /// <summary>
+    /// 尺寸全部按字号算，比例照抄官网 <c>.danmaku-rank</c>（padding <c>.15em .22em</c>、
+    /// <c>line-height 1.1</c>、<c>border-radius .28em</c>）：字号 12 → 主界面那枚，
+    /// 字号 9.7 → 弹幕头行那枚（总高 ~15.5 DIP，低于 18 DIP 的头像）。
+    /// </summary>
+    private void ApplySize(double requested)
+    {
+        double fontSize = Math.Clamp(requested > 0 ? requested : 12, 8, 16);
+        double padX = Math.Round(fontSize * 0.28, 1);
+        double padY = Math.Round(fontSize * 0.11, 1);
+        double lineHeight = Math.Round(fontSize * 1.16, 1);
+        double frameRadius = Math.Round(Math.Clamp(fontSize * 0.28, 2, 3.5), 1);
+
+        _text.FontSize = _textShadow.FontSize = fontSize;
+        _text.LineHeight = _textShadow.LineHeight = lineHeight;
+        _text.Margin = _textShadow.Margin = new Thickness(padX, padY, padX, padY);
+        _innerRadius = (float)Math.Max(1, frameRadius - 1);
+        // 自己登记圆角设计值，别指望外面 Sweep 来登记：DataContext 什么时候落到这颗控件上不确定，
+        // 顺序一反过来，构造函数里的 3 就成了"设计值"，Win10 方角档切回来时弹幕那枚会弹回大圆角。
+        LauncherCornerStyle.Apply(_frame, Border.CornerRadiusProperty, new CornerRadius(frameRadius));
+    }
+
     private void ApplyData()
     {
         DetachFoil();
         var data = DataContext as LauncherRankBadgeData;
+        ApplySize(data?.FontSize ?? 12);
         _style = data is null || data.HighContrast ? null : Get(data.Id, data.ColorId);
         _text.Text = _textShadow.Text = data?.Label ?? string.Empty;
         AutomationProperties.SetName(this, _text.Text);
@@ -99,7 +124,7 @@ public sealed class LauncherRankBadge : UserControl
         var compositor = ElementCompositionPreview.GetElementVisual(_foilHost).Compositor;
         _layers = compositor.CreateContainerVisual();
         _clip = compositor.CreateRectangleClip();
-        _clip.TopLeftRadius = _clip.TopRightRadius = _clip.BottomLeftRadius = _clip.BottomRightRadius = new Vector2(InnerRadius);
+        _clip.TopLeftRadius = _clip.TopRightRadius = _clip.BottomLeftRadius = _clip.BottomRightRadius = new Vector2(_innerRadius);
         _layers.Clip = _clip;
 
         // Background size is 240% wide. Only the metallic layer drifts; the

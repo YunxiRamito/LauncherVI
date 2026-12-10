@@ -11,6 +11,10 @@ internal static class LauncherConnectionHttp
         UseCookies = false,
         AllowAutoRedirect = false,
         ConnectTimeout = TimeSpan.FromSeconds(5),
+        // 长连 SSE / API 通道保持 HTTP/2 活跃心跳，减少 NAT / 代理 / CDN 静默断链。
+        KeepAlivePingDelay = TimeSpan.FromSeconds(25),
+        KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+        KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
     };
 
     internal static SocketsHttpHandler CreateHandler(LauncherConnectionSettings settings, LauncherNetworkScope scope)

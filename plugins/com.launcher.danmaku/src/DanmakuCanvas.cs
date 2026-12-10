@@ -5,6 +5,7 @@ using LauncherVI.Plugins;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
@@ -247,6 +248,18 @@ internal sealed class DanmakuCanvas : IDisposable
 
     internal event EventHandler<DanmakuMessage>? BubbleTapped;
     internal event EventHandler<DanmakuMessage>? QuoteRequested;
+
+    /// <summary>
+    /// 玩家在在屏卡片上选了「管理封禁…」。外壳接住它再去开统一的禁言时长弹窗
+    /// （画布不认识网络，也不该认识）。
+    /// </summary>
+    internal event EventHandler<DanmakuMessage>? ModerationRequested;
+
+    /// <summary>
+    /// 当前账号有没有弹幕管理权限。为假时右键菜单里<b>不出现</b>「管理封禁…」——
+    /// 普通玩家完全看不到这个入口。由浮层在能力变化时写入。
+    /// </summary>
+    internal bool CanModerate { get; set; }
 
     /// <summary>由外壳同步视口、可见带与右下角对齐宽度；展开/收起输入栏时不清空现有卡片。</summary>
     internal void UpdateViewport(double width, double height, Rect band, double feedWidth)
@@ -756,6 +769,8 @@ internal sealed class DanmakuCanvas : IDisposable
             _ => MotionMode.Feed, // "feed" 与旧配置 "up" 统一使用 WinUI 纵向卡片流
         };
         _effects = _context.Settings.GetFlag(EffectsSettingKey, true);
+        // 关掉动效时鲸尾停在第一帧（不跑 50ms 定时器），气泡内徽章与输入框上方思考框共用这一开关。
+        DanmakuWhaleAnimation.MotionEnabled = _effects;
         _showAvatars = _context.Settings.GetFlag(AvatarSettingKey, true);
         _showBadges = _context.Settings.GetFlag(BadgeSettingKey, true);
         _showLikes = _context.Settings.GetFlag(LikesSettingKey, true);
@@ -1260,6 +1275,39 @@ internal sealed class DanmakuCanvas : IDisposable
 
         menu.Items.Add(likeItem);
         menu.Items.Add(quoteItem);
+
+        // 管理入口：只有拿到管理权限、且这条不是系统 / AI / 管理公告、带编号时才有。
+        // 普通玩家菜单里连这一行都不出现（不是画灰），和网页端一致。
+        if (CanModerate && !message.Admin && !message.IsModeration && !message.IsAi && message.Id.Length > 0)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var banItem = new MenuFlyoutItem
+            {
+                Text = DanmakuLocale.ModerationBanAction(lang),
+                Icon = new FontIcon
+                {
+                    Glyph = "\uE72E",
+                    FontFamily = _theme.IconFont,
+                },
+            };
+            AutomationProperties.SetAutomationId(banItem, "DanmakuChipModerate");
+            AutomationProperties.SetName(banItem, DanmakuLocale.ModerationBanAction(lang));
+            ToolTipService.SetToolTip(banItem, DanmakuLocale.ModerationBanHint(lang));
+            DanmakuMessage captured = message;
+            banItem.Click += (_, _) =>
+            {
+                try
+                {
+                    ModerationRequested?.Invoke(this, captured);
+                }
+                catch (Exception error)
+                {
+                    _context.Log.Error("打开管理封禁弹窗失败", error);
+                }
+            };
+            menu.Items.Add(banItem);
+        }
+
         return menu;
     }
 
@@ -1472,20 +1520,16 @@ internal sealed class DanmakuCanvas : IDisposable
             _thinkingBadges.Add(badge);
     }
 
-    private static string ThinkingTextFor(string? phase)
+    /// <summary>
+    /// 气泡内徽章只写短阶段名（思考中 / 等待回复 / 输出中 / 调用工具中 / 查看技能 / 等待重试），
+    /// 不再拼成「哦鲸鲸…思考中…」这种长句；文案与站点 <c>danmaku-activity.js</c> 的四语标题一致。
+    /// </summary>
+    private string ThinkingTextFor(string? phase)
     {
-        string label = phase?.Trim().ToLowerInvariant() switch
-        {
-            "waiting" => "等待回复",
-            "thinking" => "思考中",
-            "writing" => "输出中",
-            "retry" => "等待重试",
-            "tool" => "调用工具中",
-            "skill" => "查看技能",
-            "compaction" => "压缩上下文",
-            _ => string.Empty,
-        };
-        return label.Length == 0 ? DanmakuChip.ThinkingText : $"哦鲸鲸{label}…";
+        string key = (phase ?? string.Empty).Trim().ToLowerInvariant();
+        if (key.Length == 0 || !DanmakuActivity.IsKnownPhase(key) || key == "idle")
+            key = "thinking";
+        return DanmakuActivity.PhaseLabel(key, _context.Language);
     }
 
     private void RefreshThinkingChips(double now)
@@ -1765,6 +1809,8 @@ internal sealed class DanmakuCanvas : IDisposable
         _feedStack.Children.Clear();
         _scrollLayer.Children.Clear();
         _root.Children.Clear();
+        ModerationRequested = null;
+        CanModerate = false;
         _context.Log.Info($"WinUI 弹幕层已关闭（本次渲染 {_rendered} 条，丢 {_dropped} 条，峰值在屏 {_peakOnScreen} 条）");
     }
 }

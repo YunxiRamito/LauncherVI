@@ -73,7 +73,11 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
 
             _stream = new DanmakuStream(context.Log, _host.Http,
                 () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
-            _stream.ThinkingChanged += t => _canvas?.SetThinking(t.MessageId, t.Pending, t.Phase);
+            _stream.ThinkingChanged += t =>
+            {
+                _canvas?.SetThinking(t.MessageId, t.Pending, t.Phase);
+                _overlay?.SetThinking(t);
+            };
             _stream.LikeReceived += l =>
             {
                 _canvas?.ApplyLike(l.MessageId, l.Count, fromStream: true);
@@ -83,8 +87,10 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
             {
                 _canvas?.RemoveMessage(id);
                 _overlay?.RemoveMessage(id);
+                _overlay?.ClearThinking(id);
             };
             _stream.AvailabilityChanged += active => _overlay?.ApplyAvailability(active);
+            _stream.ConnectionChanged += connected => _overlay?.ApplyStreamConnection(connected);
             _stream.Received += OnMessage;
 
             _window = context.Window;
@@ -107,6 +113,9 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
     {
         _canvas?.Submit(message);
         _overlay?.OnLiveMessage(message);
+        // 只有哦鲸鲸的回复才收起对应那问的思考；普通玩家「引用同一条问题」不是回复。
+        if (message.IsAiReply && !string.IsNullOrEmpty(message.ReplyTo))
+            _overlay?.NoteReply(message.ReplyTo);
     }
 
     /// <summary>

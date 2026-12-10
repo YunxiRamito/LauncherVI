@@ -38,5 +38,7 @@ internal sealed class DefaultHostBridge : IPluginHostBridge
     /// <summary>窗口还没起来时没有真标签可借：返回 null，插件自己决定退回什么。</summary>
     public Microsoft.UI.Xaml.FrameworkElement? CreateRankBadge(string rankId, string? colorId) => null;
 
+    public Microsoft.UI.Xaml.FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize) => null;
+
     public MachineLoad ReadMachineLoad() => new(-1, -1, -1);
 }

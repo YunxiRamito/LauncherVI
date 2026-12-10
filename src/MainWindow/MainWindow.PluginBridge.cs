@@ -107,20 +107,37 @@ public sealed partial class MainWindow : IPluginHostBridge
     /// 插件要身份标签就给主界面那枚：同一个控件、同一套金属薄膜动效，圆角与高对比度也归窗口管，
     /// 插件不必自己画一份会"不动"的静态副本。
     /// </summary>
-    FrameworkElement? IPluginHostBridge.CreateRankBadge(string rankId, string? colorId)
+    FrameworkElement? IPluginHostBridge.CreateRankBadge(string rankId, string? colorId) =>
+        CreateRankBadge(rankId, colorId, 0);
+
+    FrameworkElement? IPluginHostBridge.CreateRankBadge(string rankId, string? colorId, double fontSize) =>
+        CreateRankBadge(rankId, colorId, fontSize);
+
+    /// <summary>
+    /// <paramref name="fontSize"/> &lt;= 0 就是主界面那枚（12 DIP）。弹幕传 9.7 DIP 左右要小一档。
+    /// </summary>
+    private FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize)
     {
-        if (!LauncherPreferenceLabels.IsTitle(rankId))
+        string id = (rankId ?? string.Empty).Trim();
+        // "ai" 是弹幕里的「AI 纪委」：站点不让玩家自选（IsTitle 保持 false），
+        // 但插件该借到主界面那枚带金属动效的标签，所以这里单独放行。
+        bool ai = string.Equals(id, "ai", StringComparison.Ordinal);
+        if (!ai && !LauncherPreferenceLabels.IsTitle(id))
             return null;
 
         var badge = new LauncherRankBadge
         {
             DataContext = new LauncherRankBadgeData(
-                rankId,
-                _text.Get(LauncherPreferenceLabels.Title(rankId)),
-                string.Equals(rankId, "sponsor", StringComparison.Ordinal) ? colorId : null,
+                id,
+                ai ? _text.Get("rankAi") : _text.Get(LauncherPreferenceLabels.Title(id)),
+                string.Equals(id, "sponsor", StringComparison.Ordinal) ? colorId : null,
                 _highContrast,
-                _reduceMotion),
+                _reduceMotion,
+                fontSize),
         };
+        // 先让紧凑圆角落地（DataContext 一到手 ApplyData 就按字号改 _frame.CornerRadius），
+        // 再登记设计值；顺序反了 LauncherCornerStyle 记的是构造函数里的 3，
+        // Win10 切回 Win11 时弹幕那枚就会弹回大圆角。
         LauncherCornerStyle.Sweep(badge);
         return badge;
     }

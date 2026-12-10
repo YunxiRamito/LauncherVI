@@ -709,7 +709,12 @@ internal static class DanmakuChip
                 foreach (BadgeSpec spec in ResolveBadges(message))
                 {
                     bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
-                    FrameworkElement badge = BuildBadge(spec, style, palette, followColor);
+                    // 「共创徽章跟随弹幕色」选上时，把这条弹幕自己的色 id 也交给宿主：
+                    // 宿主那 13 套金属随色方案就在 LauncherRankBadgeStyles 里，不给颜色就只能是默认金。
+                    string? sponsorColorId = followColor
+                        ? (string.IsNullOrWhiteSpace(message.Color) ? "default" : message.Color)
+                        : null;
+                    FrameworkElement badge = BuildBadge(spec, style, palette, followColor, sponsorColorId);
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
@@ -1166,17 +1171,21 @@ internal static class DanmakuChip
         return null;
     }
 
-    private static FrameworkElement BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor)
+    private static FrameworkElement BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor,
+        string? sponsorColorId)
     {
+        // 标签字号比昵称还小一档（官网 .danmaku-rank 是 0.9em，头行昵称 0.74em），
+        // 内边距/行高/圆角在宿主那边按这个字号等比缩，总高才会低于 18 DIP 的头像。
+        double badgeFont = Math.Round(0.84 * style.HeadFont, 1);
         // 宿主有真的那枚就借来用：同一套金属薄膜动效、同一个圆角与高对比度策略，
         // 自绘的那份是静帧，弹幕里的标签会「不动」，所以只在宿主没给时才退回自绘。
-        if (style.Badges?.Create(spec.Key) is { } hostBadge)
+        if (style.Badges?.Create(spec.Key, sponsorColorId, badgeFont) is { } hostBadge)
         {
             hostBadge.VerticalAlignment = VerticalAlignment.Center;
             return hostBadge;
         }
 
-        double font = Math.Round(0.84 * style.HeadFont, 1);
+        double font = badgeFont;
         Brush background;
         Color borderColor;
         Color inkColor;
@@ -1314,37 +1323,33 @@ internal static class DanmakuChip
         return (box, label);
     }
 
-    /// <summary>「哦鲸鲸思考中…」状态药丸：支持深浅主题与圆角/方角同步。</summary>
+    /// <summary>
+    /// 气泡内的「思考中」状态药丸：紧凑短阶段名 + 鲸尾动效，支持深浅主题与圆角/方角同步。
+    /// 圆角按实际高度折半（不是写死的大数），WinUI 不会把长条拉成极端椭圆。
+    /// </summary>
     internal sealed class ThinkingBadge
     {
-        private const double FrameIntervalMs = 50;
         private const double FadeMs = 180;
-
-        private static ImageSource[]? _whaleFrames;
-        private static bool _whaleFramesTried;
 
         private readonly Border _row;
         private readonly TextBlock _label;
-        private readonly Image _whale;
-        private DispatcherQueueTimer? _timer;
-        private TypedEventHandler<DispatcherQueueTimer, object>? _tick;
-        private int _frame;
+        private readonly DanmakuWhaleAnimation.WhalePlayer _whale;
+        private readonly DanmakuTheme _theme;
+        private readonly double _zoom;
         private long _collapseAt;
 
         internal ThinkingBadge(ChipStyle style, DanmakuTheme.CardAppearance appearance)
         {
-            double font = Math.Round(11 * style.Zoom, 1);
-            _whale = new Image
-            {
-                Width = Math.Round(20 * style.Zoom, 1),
-                Height = Math.Round(16 * style.Zoom, 1),
-                Stretch = Stretch.Uniform,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+            double zoom = style.Zoom;
+            _theme = style.Theme;
+            _zoom = zoom;
+            _whale = new DanmakuWhaleAnimation.WhalePlayer(
+                Math.Round(18 * zoom, 1), Math.Round(14.4 * zoom, 1));
+            _whale.SetInk(appearance.ThinkingInk);
             _label = new TextBlock
             {
-                Text = ThinkingText,
-                FontSize = font,
+                Text = DanmakuActivity.PhaseLabel("thinking", style.Language),
+                FontSize = Math.Round(10.5 * zoom, 1),
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(appearance.ThinkingInk),
                 TextWrapping = TextWrapping.NoWrap,
@@ -1356,37 +1361,50 @@ internal static class DanmakuChip
                 Background = new SolidColorBrush(appearance.ThinkingBackground),
                 BorderBrush = new SolidColorBrush(appearance.ThinkingBorder),
                 BorderThickness = new Thickness(1),
-                CornerRadius = style.Theme.PillRadius(),
-                Padding = new Thickness(Math.Round(6 * style.Zoom, 1), Math.Round(2 * style.Zoom, 1),
-                    Math.Round(8 * style.Zoom, 1), Math.Round(2 * style.Zoom, 1)),
+                CornerRadius = style.Theme.PillRadius(20 * zoom),
+                Padding = new Thickness(Math.Round(6 * zoom, 1), Math.Round(2 * zoom, 1),
+                    Math.Round(8 * zoom, 1), Math.Round(2 * zoom, 1)),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Visibility = Visibility.Collapsed,
                 Child = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = Math.Round(4 * style.Zoom, 1),
+                    Spacing = Math.Round(4 * zoom, 1),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { _whale, _label },
+                    Children = { _whale.Root, _label },
                 },
             };
+            // 高度由字号决定（10.5z / 行高 / 上下 2z 内边距），量到实际值后折半才是真胶囊。
+            _row.SizeChanged += (_, _) => UpdateCornerRadius();
             _row.Loaded += (_, _) =>
             {
+                UpdateCornerRadius();
                 if (_row.Visibility == Visibility.Visible)
-                    StartWhale();
+                    _whale.Start();
             };
         }
 
         internal FrameworkElement Root => _row;
         internal bool CanCollapse => _collapseAt > 0 && Environment.TickCount64 >= _collapseAt;
         internal string Text => _label.Text;
-        internal int CurrentFrame => _frame;
 
         internal void ApplyTheme(DanmakuTheme.CardAppearance appearance, bool squareCorners)
         {
+            _ = squareCorners; // 方角/圆角由 PillRadius 现读 DanmakuTheme.SquareCorners，这里不必再存一份。
             _row.Background = new SolidColorBrush(appearance.ThinkingBackground);
             _row.BorderBrush = new SolidColorBrush(appearance.ThinkingBorder);
-            _row.CornerRadius = squareCorners ? new CornerRadius(0) : new CornerRadius(999);
             _label.Foreground = new SolidColorBrush(appearance.ThinkingInk);
+            _whale.SetInk(appearance.ThinkingInk);
+            UpdateCornerRadius();
+        }
+
+        private void UpdateCornerRadius()
+        {
+            // 高度 = 字号 10.5z + 行高 + 上下 2z 内边距 + 1px 边框，量到实际值后折半才是真胶囊。
+            double height = _row.ActualHeight > 0 ? _row.ActualHeight : 20 * _zoom;
+            CornerRadius radius = _theme.PillRadius(height);
+            if (Math.Abs(_row.CornerRadius.TopLeft - radius.TopLeft) > 0.05)
+                _row.CornerRadius = radius;
         }
 
         internal void Show(string text)
@@ -1397,18 +1415,18 @@ internal static class DanmakuChip
 
             if (_row.Visibility == Visibility.Visible)
             {
-                StartWhale();
+                _whale.Start();
                 return;
             }
 
             _row.Visibility = Visibility.Visible;
             Animate(incoming: true);
-            StartWhale();
+            _whale.Start();
         }
 
         internal void Hide()
         {
-            StopWhale();
+            _whale.Stop();
             if (_row.Visibility != Visibility.Visible)
                 return;
             Animate(incoming: false);
@@ -1417,7 +1435,7 @@ internal static class DanmakuChip
 
         internal void Collapse()
         {
-            StopWhale();
+            _whale.Stop();
             _collapseAt = 0;
             _row.Visibility = Visibility.Collapsed;
             _row.Opacity = 1;
@@ -1466,95 +1484,12 @@ internal static class DanmakuChip
 
         private void StartWhale()
         {
-            ImageSource[]? frames = WhaleFrames();
-            if (frames is null || frames.Length == 0)
-            {
-                _whale.Visibility = Visibility.Collapsed;
-                return;
-            }
-
-            _whale.Visibility = Visibility.Visible;
-            _whale.Source ??= frames[0];
-            if (_timer is not null)
-                return;
-
-            DispatcherQueue? queue = _row.DispatcherQueue;
-            if (queue is null)
-                return;
-
-            var timer = queue.CreateTimer();
-            timer.Interval = TimeSpan.FromMilliseconds(FrameIntervalMs);
-            timer.IsRepeating = true;
-            _tick = (_, _) =>
-            {
-                ImageSource[]? current = _whaleFrames;
-                if (current is null || current.Length == 0)
-                    return;
-                _frame = (_frame + 1) % current.Length;
-                _whale.Source = current[_frame];
-            };
-            timer.Tick += _tick;
-            timer.Start();
-            _timer = timer;
+            _whale.Start();
         }
 
         private void StopWhale()
         {
-            if (_timer is not null)
-            {
-                try
-                {
-                    _timer.Stop();
-                    if (_tick is not null)
-                        _timer.Tick -= _tick;
-                }
-                catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
-                {
-                    _ = error;
-                }
-                _timer = null;
-                _tick = null;
-            }
-
-            _frame = 0;
-            if (_whaleFrames is { Length: > 0 } frames)
-                _whale.Source = frames[0];
-        }
-
-        internal static int FrameTotal => WhaleFrames()?.Length ?? 0;
-
-        private static ImageSource[]? WhaleFrames()
-        {
-            if (_whaleFramesTried)
-                return _whaleFrames;
-            _whaleFramesTried = true;
-
-            try
-            {
-                string? directory = Path.GetDirectoryName(typeof(DanmakuChip).Assembly.Location);
-                if (directory is null)
-                    return null;
-
-                string path = Path.Combine(directory, "assets", "whale");
-                if (!Directory.Exists(path))
-                    return null;
-
-                string[] files = Directory.GetFiles(path, "whale_*.png");
-                if (files.Length == 0)
-                    return null;
-                Array.Sort(files, StringComparer.Ordinal);
-
-                var frames = new ImageSource[files.Length];
-                for (int index = 0; index < files.Length; index++)
-                    frames[index] = new BitmapImage(new Uri(files[index]));
-                _whaleFrames = frames;
-                return frames;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException
-                                              or UriFormatException or System.Security.SecurityException)
-            {
-                return null;
-            }
+            _whale.Stop();
         }
     }
 

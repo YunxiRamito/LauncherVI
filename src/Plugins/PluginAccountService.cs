@@ -25,6 +25,7 @@ internal sealed class PluginAccountService : IPluginAccount
     private readonly object _gate = new();
 
     private Func<LauncherAccount?> _source = static () => null;
+    private Func<string, CancellationToken, Task<bool>>? _onAuthRejected;
     private LauncherAccount? _profile;
     private string _token = string.Empty;
     private string _signature = "<guest>";
@@ -34,9 +35,10 @@ internal sealed class PluginAccountService : IPluginAccount
     public event EventHandler? Changed;
 
     /// <summary>Window hands over "where the current account lives"; the first call also publishes.</summary>
-    internal void SetSource(Func<LauncherAccount?> source)
+    internal void SetSource(Func<LauncherAccount?> source, Func<string, CancellationToken, Task<bool>>? onAuthRejected = null)
     {
         _source = source;
+        _onAuthRejected = onAuthRejected;
         Publish();
     }
 
@@ -101,7 +103,7 @@ internal sealed class PluginAccountService : IPluginAccount
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate |
             DecompressionMethods.Brotli;
 
-        var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins());
+        var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins(), HandleAuthRejectedAsync);
         var client = new HttpClient(gate, disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
@@ -199,11 +201,24 @@ internal sealed class PluginAccountService : IPluginAccount
         return handlers?.GetInvocationList() ?? [];
     }
 
+    private async Task<bool> HandleAuthRejectedAsync(string failedToken, CancellationToken cancellationToken)
+    {
+        if (_onAuthRejected is not { } handler)
+            return false;
+        bool renewed = await handler(failedToken, cancellationToken).ConfigureAwait(false);
+        if (renewed)
+            Publish();
+        return renewed;
+    }
+
     /// <summary>Current token for the request being sent, or null once the account is gone.</summary>
     private string? RequestToken()
     {
         var (profile, token) = Snapshot();
-        return profile is not null && token.Length > 0 ? token : null;
+        if (profile is null)
+            return null;
+        string? live = LauncherAccountClient.CurrentAccessToken;
+        return !string.IsNullOrEmpty(live) ? live : (token.Length > 0 ? token : null);
     }
 
     private (LauncherAccount? Profile, string Token) Snapshot()
@@ -255,24 +270,57 @@ internal sealed class PluginAccountService : IPluginAccount
     {
         private readonly Func<string?> _token;
         private readonly IReadOnlyList<Uri> _origins;
+        private readonly Func<string, CancellationToken, Task<bool>> _onAuthRejected;
 
-        internal AccountAuthHandler(HttpMessageHandler inner, Func<string?> token, IReadOnlyList<Uri> origins)
+        internal AccountAuthHandler(
+            HttpMessageHandler inner,
+            Func<string?> token,
+            IReadOnlyList<Uri> origins,
+            Func<string, CancellationToken, Task<bool>> onAuthRejected)
             : base(inner)
         {
             _token = token;
             _origins = origins;
+            _onAuthRejected = onAuthRejected;
         }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            string? sentToken = null;
             if (request.RequestUri is { IsAbsoluteUri: true } target &&
                 _origins.Any(origin => SameAuthority(origin, target)) &&
                 _token() is { Length: > 0 } token)
             {
+                sentToken = token;
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
-            return base.SendAsync(request, cancellationToken);
+
+            HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (sentToken is null || response.StatusCode != HttpStatusCode.Unauthorized)
+                return response;
+
+            bool renewed = await _onAuthRejected(sentToken, cancellationToken).ConfigureAwait(false);
+            if (!renewed || request.Method != HttpMethod.Get || request.Content is not null || request.RequestUri is null)
+                return response;
+
+            string? freshToken = _token();
+            if (string.IsNullOrEmpty(freshToken) || string.Equals(freshToken, sentToken, StringComparison.Ordinal))
+                return response;
+
+            response.Dispose();
+            using var retry = new HttpRequestMessage(HttpMethod.Get, request.RequestUri)
+            {
+                Version = request.Version,
+                VersionPolicy = request.VersionPolicy,
+            };
+            foreach (var header in request.Headers)
+            {
+                if (!string.Equals(header.Key, "Authorization", StringComparison.OrdinalIgnoreCase))
+                    retry.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
+            retry.Headers.Authorization = new AuthenticationHeaderValue("Bearer", freshToken);
+            return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
         }
     }
 }

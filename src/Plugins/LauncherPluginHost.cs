@@ -68,7 +68,8 @@ internal sealed class LauncherPluginHost
     /// The window points the capability at "where the current account lives". Called once,
     /// before <see cref="Start"/>, so plugins can already read it from Initialize.
     /// </summary>
-    internal void AttachAccount(Func<LauncherAccount?> current) => _account.SetSource(current);
+    internal void AttachAccount(Func<LauncherAccount?> current, Func<string, CancellationToken, Task<bool>>? onAuthRejected = null) =>
+        _account.SetSource(current, onAuthRejected);
 
     /// <summary>
     /// Tell the loaded plugins that the account switched (sign-in / sign-out / another

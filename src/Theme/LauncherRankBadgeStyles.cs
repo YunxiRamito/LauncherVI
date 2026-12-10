@@ -33,6 +33,11 @@ internal static class LauncherRankBadgeStyles
         ["vice-city"] = Style(0x74334B, 0xF3D17F, 0xF4A1C0,
             [0xDC7699, 0xF4A1C0, 0xFFE7A0, 0xFFF4D1, 0xE994B1, 0xF6C86F, 0xDA7899],
             0x33FFF8E6, 0xDBFFFFFF, 0x3864233B, 0x73FFFFFF),
+        // AI 纪委：深蓝底 + 麦金渐变（弹幕里的鲸鲸）。玩家不能自选这枚称号
+        // （LauncherPreferenceLabels.IsTitle("ai") 仍然是 false），只有插件按 rankId 借。
+        ["ai"] = Style(0xFFF1C7, 0xD9AD65, 0x213993,
+            [0x131F59, 0x243D9B, 0x3955BF, 0x5E472A, 0x2D468E, 0x192E76, 0x364FBA, 0x694F32, 0x243D9B, 0x182A70],
+            0x24FFCD74, 0xA3FFE092, 0xA3040D37, 0xA3040D37),
     };
 
     private static readonly Foil SponsorTeal = Style(0x103B38, 0x8EE9DF, 0x39C5BB,

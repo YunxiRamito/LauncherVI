@@ -24,6 +24,8 @@ public sealed partial class MainWindow
     private ImageSource? _greetingAvatarSource;
     private (int Greeting, int Details) _accountAvatarSampleSize;
     private bool _accountAvatarResampling;
+    private readonly SemaphoreSlim _accountRenewGate = new(1, 1);
+    private DateTimeOffset _lastAuthRejectedAttempt = DateTimeOffset.MinValue;
 
     private static readonly string[] RankIds = ["owner", "admin", "moderator", "sponsor", "star-scout", "vice-city"];
 
@@ -338,7 +340,14 @@ public sealed partial class MainWindow
         LauncherAccountClient.ResumeStoredToken(stored);
         bool signedIn = LauncherAccountClient.CanEditPreferences;
         if (!signedIn || LauncherAccountClient.TokenNeedsRenewal)
-            signedIn = await TrySilentRenewAsync(profile).ConfigureAwait(true);
+        {
+            LauncherRenewalOutcome outcome = await TrySilentRenewWithOutcomeAsync(profile).ConfigureAwait(true);
+            signedIn = outcome == LauncherRenewalOutcome.Renewed
+                || (outcome == LauncherRenewalOutcome.TransientFailure
+                    && LauncherAccountClient.CanEditPreferences
+                    && LauncherAccountClient.TokenRemaining is { } remaining
+                    && remaining > TimeSpan.Zero);
+        }
         if (!signedIn)
         {
             // 会话里本来就没令牌的话不必重写文件；有令牌但续不上才写一次（只清令牌，资料留下）。
@@ -365,47 +374,132 @@ public sealed partial class MainWindow
     /// 后台静默续期：成功就一声不响地换上新令牌（顺带让插件收到 <c>Changed</c>），
     /// 失败就回落到未登录。任何异常都不向外抛 —— 续期失败不该把界面弄崩。
     /// </summary>
-    private async Task<bool> TrySilentRenewAsync(LauncherAccount profile)
+    private async Task<LauncherRenewalOutcome> TrySilentRenewWithOutcomeAsync(LauncherAccount profile)
     {
         if (_closed || !LauncherAccountClient.CanEditPreferences)
-            return false;
+            return LauncherRenewalOutcome.Rejected;
         try
         {
-            return await LauncherAccountClient.RenewAsync(profile, _lifetime.Token).ConfigureAwait(true);
+            return await LauncherAccountClient.RenewWithOutcomeAsync(profile, _lifetime.Token).ConfigureAwait(true);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or JsonException
                                           or InvalidDataException or OperationCanceledException
                                           or System.Net.Sockets.SocketException)
         {
             LauncherLog.Write("account", $"静默续期失败：{error.GetType().Name} — {error.Message}");
-            return false;
+            return LauncherRenewalOutcome.TransientFailure;
         }
     }
 
-    /// <summary>定时器里的静默续期：令牌快过期就换新的；换不上就悄悄退回未登录。</summary>
+    private void ExpireAccountSession(LauncherAccount account)
+    {
+        // 续不上 / 服务端明确拒绝（401）：把令牌从内存和会话文件清掉，资料留着，界面与插件同步退出登录态。
+        LauncherAccountClient.ForgetToken(account);
+        if (_account?.Uid == account.Uid)
+            _account = null;
+        _accountStatus = "accountNeedsSignIn";
+        if (!_closed)
+        {
+            ApplyAppearance();
+            UpdateAccountDisplay();
+        }
+    }
+
+    /// <summary>定时器里的静默续期：令牌快过期就换新的；仅在服务端明确拒绝时退出登录态，网络抖动不踢下线。</summary>
     private async void AccountRenewalTick()
     {
         if (_closed || _account is not { } account || !LauncherAccountClient.TokenNeedsRenewal)
             return;
         if (!LauncherAccountClient.CanEditPreferences)
             return;
-        if (await TrySilentRenewAsync(account))
-        {
-            // 令牌变了：插件那边靠这次刷新拿到新身份（PluginAccountService.Publish 会比对签名）。
-            UpdateAccountDisplay();
+        if (!await _accountRenewGate.WaitAsync(0))
             return;
-        }
-        if (_closed || !LauncherAccountClient.CanEditPreferences)
+        try
         {
-            // 续不上就静静退回未登录：令牌从内存和会话文件里都清掉，资料留着。
-            LauncherAccountClient.ForgetToken(account);
-            _account = null;
-            _accountStatus = "accountNeedsSignIn";
-            if (!_closed)
+            LauncherRenewalOutcome outcome = await TrySilentRenewWithOutcomeAsync(account);
+            if (_closed)
+                return;
+            if (outcome == LauncherRenewalOutcome.Renewed)
             {
-                ApplyAppearance();
+                // 令牌变了：插件那边靠这次刷新拿到新身份（PluginAccountService.Publish 会比对签名）。
                 UpdateAccountDisplay();
+                return;
             }
+            if (outcome == LauncherRenewalOutcome.Rejected || !LauncherAccountClient.CanEditPreferences)
+            {
+                ExpireAccountSession(account);
+            }
+        }
+        finally
+        {
+            _accountRenewGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 插件或后台携带 Bearer 请求收到 401 时回调：
+    /// 先单飞尝试静默续期（成功则自动换新令牌不掉线）；只有服务端明确拒绝续期时才把启动器同步退回未登录态，
+    /// 避免「弹幕已经 401 掉线，但启动器仍假装已登录」。
+    /// </summary>
+    internal async Task<bool> HandlePluginAuthRejectedAsync(string failedToken, CancellationToken cancellation)
+    {
+        if (_closed)
+            return false;
+
+        try
+        {
+            await _accountRenewGate.WaitAsync(cancellation).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (_closed || _account is not { } account)
+                return false;
+
+            // 并发 401 时可能已经由前一个请求静默换好新令牌：直接放行重试，不再重复打 /refresh。
+            string? current = LauncherAccountClient.CurrentAccessToken;
+            if (!string.IsNullOrEmpty(current) && !string.Equals(current, failedToken, StringComparison.Ordinal))
+                return true;
+
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (now - _lastAuthRejectedAttempt < TimeSpan.FromSeconds(15))
+                return false;
+            _lastAuthRejectedAttempt = now;
+
+            LauncherRenewalOutcome outcome = await LauncherAccountClient
+                .RenewWithOutcomeAsync(account, _lifetime.Token)
+                .ConfigureAwait(false);
+
+            if (_closed)
+                return false;
+
+            if (outcome == LauncherRenewalOutcome.Renewed)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed)
+                        UpdateAccountDisplay();
+                });
+                return true;
+            }
+
+            if (outcome == LauncherRenewalOutcome.Rejected)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed && _account is { } active && active.Uid == account.Uid)
+                        ExpireAccountSession(active);
+                });
+            }
+            return false;
+        }
+        finally
+        {
+            _accountRenewGate.Release();
         }
     }
 
