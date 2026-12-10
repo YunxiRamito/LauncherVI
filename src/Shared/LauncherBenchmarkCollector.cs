@@ -57,7 +57,7 @@ internal static partial class LauncherBenchmarkCollector
         CancellationToken ct = default,
         FallbackFpsCollector? fallbackFps = null,
         IReadOnlyDictionary<string, string>? launchEnv = null,
-        GlobalLaunchParams? activeParams = null)
+        LaunchParamsSettings? activeParams = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo))
             return;
@@ -725,7 +725,7 @@ internal static partial class LauncherBenchmarkCollector
         int? FrameGenMultiplier,
         int? FpsCap,
         bool VsyncOn)
-        InferGraphicsSettings(string? launchArgs, IReadOnlyDictionary<string, string>? launchEnv, GlobalLaunchParams? activeParams)
+        InferGraphicsSettings(string? launchArgs, IReadOnlyDictionary<string, string>? launchEnv, LaunchParamsSettings? activeParams)
     {
         string rt = InferRayTracing(launchArgs);
         string upscaler = InferUpscaler(launchArgs);
