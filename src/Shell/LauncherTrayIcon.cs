@@ -40,17 +40,13 @@ internal sealed class LauncherTrayIcon : IDisposable
     private const uint IMAGE_ICON = 1;
     private const uint LR_LOADFROMFILE = 0x10;
     private const uint LR_DEFAULTSIZE = 0x40;
-    private const uint MF_STRING = 0x0;
-    private const uint MF_SEPARATOR = 0x800;
-    private const uint TPM_RIGHTBUTTON = 0x02;
-    private const uint TPM_LEFTALIGN = 0x0;
-    private const uint TPM_BOTTOMALIGN = 0x20;
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_TOOLWINDOW = 0x00000080;
 
     private readonly Action _onShow;
     private readonly Action _onHide;
     private readonly Action _onExit;
+    private readonly Action _onMenu;
     private readonly string _tip;
     private readonly WndProcDelegate _wndProc;   // 必须字段持有，否则 GC 后回调地址失效
 
@@ -61,12 +57,13 @@ internal sealed class LauncherTrayIcon : IDisposable
     private bool _added;
     private bool _disposed;
 
-    internal LauncherTrayIcon(string iconPath, string tip, Action onShow, Action onHide, Action onExit)
+    internal LauncherTrayIcon(string iconPath, string tip, Action onShow, Action onHide, Action onExit, Action onMenu)
     {
         _tip = string.IsNullOrWhiteSpace(tip) ? "Launcher VI" : tip;
         _onShow = onShow;
         _onHide = onHide;
         _onExit = onExit;
+        _onMenu = onMenu;
         _wndProc = WindowProc;
 
         _classAtom = RegisterHostClass();
@@ -196,7 +193,7 @@ internal sealed class LauncherTrayIcon : IDisposable
                         return 0;
                     case WM_CONTEXTMENU:
                     case WM_RBUTTONUP:
-                        ShowMenu();
+                        _onMenu();
                         return 0;
                 }
                 return 0;
@@ -223,50 +220,6 @@ internal sealed class LauncherTrayIcon : IDisposable
         }
 
         return DefWindowProc(hwnd, message, wParam, lParam);
-    }
-
-    private void ShowMenu()
-    {
-        if (_hwnd == 0)
-            return;
-
-        nint menu = CreatePopupMenu();
-        if (menu == 0)
-            return;
-
-        try
-        {
-            AppendMenu(menu, MF_STRING, CommandShow, "显示主窗口");
-            AppendMenu(menu, MF_STRING, CommandHide, "隐藏到托盘");
-            AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-            AppendMenu(menu, MF_STRING, CommandExit, "退出程序");
-
-            if (!GetCursorPos(out var point))
-                point = default;
-
-            // 弹菜单前必须抢前台，否则点外面菜单不会消失（老 Win32 的老毛病）。
-            SetForegroundWindow(_hwnd);
-            int command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_BOTTOMALIGN,
-                point.X, point.Y, 0, _hwnd, 0);
-            PostMessage(_hwnd, WM_NULL, 0, 0);
-
-            switch (command)
-            {
-                case CommandShow:
-                    _onShow();
-                    break;
-                case CommandHide:
-                    _onHide();
-                    break;
-                case CommandExit:
-                    _onExit();
-                    break;
-            }
-        }
-        finally
-        {
-            DestroyMenu(menu);
-        }
     }
 
     private ushort RegisterHostClass()
@@ -325,13 +278,6 @@ internal sealed class LauncherTrayIcon : IDisposable
         public nint hBalloonIcon;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ushort RegisterClassEx(ref WNDCLASSEXW wndClass);
 
@@ -356,27 +302,6 @@ internal sealed class LauncherTrayIcon : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(nint icon);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint CreatePopupMenu();
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool AppendMenu(nint menu, uint flags, int id, string text);
-
-    [DllImport("user32.dll")]
-    private static extern bool DestroyMenu(nint menu);
-
-    [DllImport("user32.dll")]
-    private static extern int TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint hwnd, nint rect);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT point);
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(nint hwnd);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern bool PostMessage(nint hwnd, uint message, nint wParam, nint lParam);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool Shell_NotifyIcon(int message, ref NOTIFYICONDATAW data);
