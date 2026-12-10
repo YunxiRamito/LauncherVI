@@ -103,13 +103,12 @@ internal static partial class LauncherBenchmarkCollector
             string consoleProfile = inferred.ConsoleProfile;
             int? fpsCap = inferred.FpsCap;
             bool vsyncOn = inferred.VsyncOn;
-            bool checkedProcessModules = false;
 
             var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
             using PlayerActivityGate? activityGate = isConsented() ? PlayerActivityGate.Start(pid) : null;
             if (activityGate is not null)
                 fpsFallback.AttachActivityGate(() => activityGate.IsActive);
-            using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate) : null;
+            using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate, fpsFallback) : null;
             using ProcessVramSampler? vramSampler = isConsented() ? ProcessVramSampler.TryCreate(pid) : null;
 
             // Low-frequency poll while game is running: zero network/disk I/O.
@@ -158,20 +157,6 @@ internal static partial class LauncherBenchmarkCollector
                 catch
                 {
                     // Process may have exited between checks.
-                }
-
-                if (!checkedProcessModules && (DateTimeOffset.UtcNow - startedAt).TotalSeconds >= 8)
-                {
-                    checkedProcessModules = true;
-                    string moduleFg = DetectInProcessFrameGen(tracked);
-                    if (moduleFg.Length > 0)
-                    {
-                        frameGenDetected = true;
-                        if (frameGenType is "none" or "lossless")
-                            frameGenType = moduleFg;
-                        if (frameGenType == "fsr" && !frameGenMultiplier.HasValue)
-                            frameGenMultiplier = 2;
-                    }
                 }
 
                 if (!frameGenDetected && IsLosslessScalingRunning())
@@ -257,8 +242,9 @@ internal static partial class LauncherBenchmarkCollector
             double? peakRamGb = peakWorkingSetBytes > 0
                 ? Math.Round(peakWorkingSetBytes / (1024d * 1024d * 1024d), 2)
                 : null;
-            double? peakVramGb = peakVramBytes > 0
-                ? Math.Round(peakVramBytes / (1024d * 1024d * 1024d), 2)
+            long effectivePeakVramBytes = Math.Max(peakVramBytes, fpsFallback.DetectedPeakVramBytes);
+            double? peakVramGb = effectivePeakVramBytes > 0
+                ? Math.Round(effectivePeakVramBytes / (1024d * 1024d * 1024d), 2)
                 : null;
             scoutToast?.SendProgress(40, "收集零碎的帧数碎片...");
 
@@ -268,9 +254,16 @@ internal static partial class LauncherBenchmarkCollector
                 ? SanitizeErrorSummary($"Process exited with code 0x{exitCode:X8} ({exitCode})")
                 : string.Empty;
 
-            // 补入端口运行日志里识别到的显示模式 / 超分 / 档位 / 锁帧 / 插帧信息
+            // 补入端口运行日志里识别到的显示模式 / 超分 / 光追 / 档位 / 锁帧 / 插帧信息
             if (string.IsNullOrEmpty(displayMode) && !string.IsNullOrEmpty(fpsFallback.DetectedWindowMode))
                 displayMode = fpsFallback.DetectedWindowMode;
+            if (string.Equals(rayTracing, "unknown", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(fpsFallback.DetectedRayTracing))
+            {
+                rayTracing = fpsFallback.DetectedRayTracing;
+                if (string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase))
+                    settingsSource = "config";
+            }
             if (string.Equals(upscaler, "unknown", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(fpsFallback.DetectedUpscaler))
             {
@@ -293,14 +286,14 @@ internal static partial class LauncherBenchmarkCollector
             }
 
             // 区分原始帧率与插帧后帧率：
-            // - Lossless Scaling（外部进程）：ETW 过滤游戏 PID，采到的本来就是原始帧率。
-            // - DLSS / FSR（进程内插帧）：ETW 采到的是插帧后输出帧率（presentedAvgFps）；
-            //   已知倍率时除以倍率还原原始帧率，未知倍率时只报 presentedAvgFps，不污染原始帧率均值。
+            // - Lossless Scaling / 游戏自报原生帧率（basic 模式）：采到的本来就是原始帧率。
+            // - ETW 模式下且明确启用了进程内 DXGI 插帧（DLSS / FSR + 已知倍率）：ETW 采到的是插帧后输出帧率（presentedAvgFps），
+            //   除以倍率还原原始帧率；未知倍率时只报 presentedAvgFps，不污染原始帧率均值。
             double? rawAvgFps = frameStats?.AvgFps;
             double? rawLow1Fps = frameStats?.Low1Fps;
             double? rawLow01Fps = frameStats?.Low01Fps;
             double? presentedAvgFps = null;
-            if (frameStats.HasValue && frameGenType is "dlss" or "fsr")
+            if (frameStats.HasValue && telemetryMode == "etw" && frameGenType is "dlss" or "fsr")
             {
                 presentedAvgFps = frameStats.Value.AvgFps;
                 if (frameGenMultiplier is >= 2 and <= 4)
@@ -409,7 +402,7 @@ internal static partial class LauncherBenchmarkCollector
         return sanitized;
     }
 
-    private static IBenchmarkFrameSampler? TryStartFrameSampler(int pid, PlayerActivityGate? activityGate)
+    private static IBenchmarkFrameSampler? TryStartFrameSampler(int pid, PlayerActivityGate? activityGate, FallbackFpsCollector fpsFallback)
     {
         var factory = FrameSamplerFactory;
         if (factory is null)
@@ -417,7 +410,7 @@ internal static partial class LauncherBenchmarkCollector
         try
         {
             if (activityGate is not null && ReferenceEquals(factory, DefaultFrameSamplerFactory))
-                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive, () => activityGate.IsGameForeground);
+                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive, () => activityGate.IsGameForeground, () => fpsFallback.IsInWorld);
             return factory(pid, WarmupSkipSeconds);
         }
         catch
@@ -810,28 +803,6 @@ internal static partial class LauncherBenchmarkCollector
         if (raw.Contains("qual")) return $"{tech}-quality";
         if (raw.Contains("dlaa") || raw.Contains("native")) return $"{tech}-native";
         return tech;
-    }
-
-    private static string DetectInProcessFrameGen(Process tracked)
-    {
-        try
-        {
-            foreach (ProcessModule module in tracked.Modules)
-            {
-                string name = module.ModuleName ?? string.Empty;
-                if (name.Contains("nvngx_dlssg", StringComparison.OrdinalIgnoreCase))
-                    return "dlss";
-                if (name.Contains("fidelityfx_framegeneration", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("ffx_frameinterpolation", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("fsr3_framegeneration", StringComparison.OrdinalIgnoreCase))
-                    return "fsr";
-            }
-        }
-        catch
-        {
-            // Process may restrict module enumeration or have exited.
-        }
-        return string.Empty;
     }
 
     private static bool DetectFpsCapped(double? avgFps, double? low1Fps, int? fpsCap, bool vsyncOn)

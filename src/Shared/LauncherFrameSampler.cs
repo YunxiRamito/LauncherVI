@@ -27,6 +27,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     private readonly double _ticksToMs;
     private readonly Func<bool>? _isRecordingActive;
     private readonly Func<bool>? _isGameForeground;
+    private readonly Func<bool>? _isInWorld;
     private readonly double[] _frameTimesMs = new double[MaxStoredFrames];
     private readonly object _gate = new();
 
@@ -44,20 +45,21 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     public string TelemetryMode => "etw";
 
     private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs,
-        Func<bool>? isRecordingActive, Func<bool>? isGameForeground)
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground, Func<bool>? isInWorld)
     {
         _pid = pid;
         _warmupSeconds = Math.Max(0, warmupSeconds);
         _ticksToMs = ticksToMs;
         _isRecordingActive = isRecordingActive;
         _isGameForeground = isGameForeground;
+        _isInWorld = isInWorld;
     }
 
     internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds) =>
-        TryStart(pid, warmupSeconds, null, null);
+        TryStart(pid, warmupSeconds, null, null, null);
 
     internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds,
-        Func<bool>? isRecordingActive, Func<bool>? isGameForeground = null)
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground = null, Func<bool>? isInWorld = null)
     {
         if (pid <= 0)
             return null;
@@ -65,7 +67,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         if (!QueryPerformanceFrequency(out long qpcFreq) || qpcFreq <= 0)
             return null;
 
-        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive, isGameForeground);
+        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive, isGameForeground, isInWorld);
         if (!sampler.StartSession())
         {
             sampler.Dispose();
@@ -196,10 +198,11 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         lock (_gate)
         {
-            // 若挂了玩家操作门控（排除管线预编译/加载阶段）或当前切屏到后台，
-            // 暂停记帧并清空 _lastTimestamp，避免切回首帧带入一段巨大的等待间隔。
+            // 若挂了玩家操作门控、当前切屏到后台，或端口日志表明当前处于菜单/加载画面（draws/frame < 500），
+            // 暂停记帧并清空 _lastTimestamp，避免恢复首帧带入一段巨大的等待间隔。
             if ((_isRecordingActive is not null && !_isRecordingActive())
-                || (_isGameForeground is not null && !_isGameForeground()))
+                || (_isGameForeground is not null && !_isGameForeground())
+                || (_isInWorld is not null && !_isInWorld()))
             {
                 _lastTimestamp = 0;
                 return;
@@ -535,13 +538,21 @@ internal sealed partial class FallbackFpsCollector
     private volatile string _detectedWindowMode = string.Empty;
     private volatile string _detectedConsoleProfile = string.Empty;
     private volatile string _detectedFrameGenType = string.Empty;
+    private volatile string _detectedRayTracing = string.Empty;
     private volatile int _detectedFpsCap;
+    private volatile int _detectedPeakVramMb;
+    private volatile bool _hasDrawCountSignal;
+    private volatile bool _inWorld = true;
 
     internal string DetectedUpscaler => _detectedUpscaler;
     internal string DetectedWindowMode => _detectedWindowMode;
     internal string DetectedConsoleProfile => _detectedConsoleProfile;
     internal string DetectedFrameGenType => _detectedFrameGenType;
+    internal string DetectedRayTracing => _detectedRayTracing;
     internal int? DetectedFpsCap => _detectedFpsCap > 0 ? _detectedFpsCap : null;
+    internal long DetectedPeakVramBytes => _detectedPeakVramMb > 0 ? (long)_detectedPeakVramMb * 1024L * 1024L : 0;
+    /// <summary>当端口输出 draws/frame 时，&lt; 500 代表加载/菜单/黑屏；无该信号时默认 true。</summary>
+    internal bool IsInWorld => !_hasDrawCountSignal || _inWorld;
 
     internal void AttachActivityGate(Func<bool> isRecordingActive) => _isRecordingActive = isRecordingActive;
 
@@ -553,6 +564,10 @@ internal sealed partial class FallbackFpsCollector
         ObserveGraphicsHints(text);
 
         if (_isRecordingActive is not null && !_isRecordingActive())
+            return;
+
+        // 端口明确汇报 draws/frame < 500（菜单/读条/黑屏）时不记录该行帧率。
+        if (_hasDrawCountSignal && !_inWorld)
             return;
 
         if (!TryExtractFps(text, out double fps))
@@ -677,10 +692,58 @@ internal sealed partial class FallbackFpsCollector
                 _detectedFpsCap = cap;
             }
         }
+
+        // larp 系端口每 5 秒打印 "<N> draws/frame"：少于 500 draws 代表加载/菜单/黑屏，>= 500 代表真正进入 3D 世界。
+        if (text.Contains("draws/frame", StringComparison.OrdinalIgnoreCase))
+        {
+            var drawMatch = DrawsPerFrameRegex().Match(text);
+            if (drawMatch.Success && int.TryParse(drawMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int draws))
+            {
+                _hasDrawCountSignal = true;
+                _inWorld = draws >= 500;
+            }
+        }
+
+        // larp_gpu::sessionwatch 每分钟打印真实显存占用、光线追踪池和帧生成池大小（MB）。
+        if (text.Contains("session watch", StringComparison.OrdinalIgnoreCase))
+        {
+            var vramMatch = SessionWatchVramRegex().Match(text);
+            if (vramMatch.Success && int.TryParse(vramMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vramMb)
+                && vramMb > _detectedPeakVramMb && vramMb <= 262_144)
+            {
+                _detectedPeakVramMb = vramMb;
+            }
+
+            if (_detectedRayTracing.Length == 0)
+            {
+                var rtMatch = SessionWatchRtRegex().Match(text);
+                if (rtMatch.Success && int.TryParse(rtMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int rtMb) && rtMb > 0)
+                    _detectedRayTracing = "on";
+            }
+
+            if (_detectedFrameGenType.Length == 0)
+            {
+                var fgMatch = SessionWatchFgRegex().Match(text);
+                if (fgMatch.Success && int.TryParse(fgMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int fgMb) && fgMb > 0)
+                    _detectedFrameGenType = "lossless"; // 端口自报帧生成池存在，且日志帧率仍为原帧率，按不除倍率的原生帧率口径处理
+            }
+        }
     }
 
     [GeneratedRegex(@"\bframe_rate\s*[:=]?\s*(\d{2,3})\b", RegexOptions.IgnoreCase)]
     private static partial Regex FrameRateCapRegex();
+
+    [GeneratedRegex(@"\b(\d{1,6})\s+draws/frame\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DrawsPerFrameRegex();
+
+    [GeneratedRegex(@"the card's own in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SessionWatchVramRegex();
+
+    [GeneratedRegex(@"(?:光线追踪|ray\s*tracing)\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SessionWatchRtRegex();
+
+    [GeneratedRegex(@"(?:帧生成|frame\s*gen(?:eration)?)\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SessionWatchFgRegex();
 
     internal static bool TryExtractFps(string text, out double fps)
     {
