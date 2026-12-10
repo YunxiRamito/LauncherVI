@@ -259,6 +259,23 @@
                                         </Grid>
                                     </StackPanel>
                                 </Border>
+                                <!-- 托盘行为：关闭窗口时是每次问、直接收进托盘还是直接退出。
+     选择记在 tray-preferences.json 的 closeAction，和关闭确认框里的「记住我的选择」是同一项。 -->
+                                <Border x:Name="TrayBehaviorCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="4" VerticalAlignment="Center">
+                                            <TextBlock x:Name="TrayCloseLabel" Style="{StaticResource AppearanceLabelStyle}" />
+                                        </StackPanel>
+                                        <ComboBox x:Name="TrayCloseComboBox" Grid.Column="1" MinWidth="168"
+                                                  SelectionChanged="TrayCloseSelection_Changed"
+                                                  AutomationProperties.AutomationId="TrayCloseComboBox">
+                                            <ComboBoxItem x:Name="TrayCloseOptionAsk" Tag="ask" />
+                                            <ComboBoxItem x:Name="TrayCloseOptionTray" Tag="tray" />
+                                            <ComboBoxItem x:Name="TrayCloseOptionExit" Tag="exit" />
+                                        </ComboBox>
+                                    </Grid>
+                                </Border>
                                 <Border x:Name="WindowRatioCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>

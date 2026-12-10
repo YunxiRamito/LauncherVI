@@ -61,6 +61,7 @@ public sealed partial class SettingsPane : UserControl
     private (double Width, double Height, bool NavigationOnly)? _lastResponsiveLayout;
     private bool _focusDetailAfterTransition;
     private bool _appearanceReady;
+    private bool _trayCloseSyncing;
     private int _animationGeneration;
     // 最近一次应用静态文案时使用的词表。文案只在首次打开或词表变化（语言切换）时重设，
     // 后续 Open() 跳过这几百次属性赋值。用委托相等比较而不是引用比较：MainWindow 传进来的
@@ -162,7 +163,7 @@ public sealed partial class SettingsPane : UserControl
         // 左侧快捷栏与窗口比例已移到通用页，这里只保留圆角与弹出层检测需要的引用。
         // 端口更新的控件也在通用页，一并纳入 Tab 顺序与圆角处理。
         // 顺序与 GeneralSettingsContent 的视觉顺序一致：语言 → 快捷栏 → 窗口比例 → 端口更新。
-        _generalAppearanceFields = [LanguageSelector, WindowRatioComboBox, SettingsRailToggle,
+        _generalAppearanceFields = [LanguageSelector, WindowRatioComboBox, SettingsRailToggle, TrayCloseComboBox,
             RailGeneralCheckBox, RailAccountCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox,
             RailLaunchParamsCheckBox, RailSavesCheckBox, RailPrecompileCheckBox,
             RailPersonalizationCheckBox, RailAboutCheckBox,
@@ -170,7 +171,7 @@ public sealed partial class SettingsPane : UserControl
             StorageCacheScanButton, StorageCacheCleanButton,
             PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortCheckNowButton, PortUpdateAllButton];
         // 顺序与 GeneralSettingsContent 的视觉顺序一致：语言 → 快捷栏 → 窗口比例 → 数据目录 → 旧版缓存 → 端口更新。
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, WindowRatioCard, StorageDataCard, StorageCacheCard,
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, StorageDataCard, StorageCacheCard,
             PortUpdateOptionsCard, PortUpdateListCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
@@ -736,6 +737,11 @@ public sealed partial class SettingsPane : UserControl
         ApplyStorageLocalization();
         SettingsRailLabel.Text = _text("settingsRailLabel");
         SettingsRailDescription.Text = _text("settingsRailDescription");
+        TrayCloseLabel.Text = _text("settingsTrayCloseLabel");
+        TrayCloseOptionAsk.Content = _text("settingsTrayCloseAsk");
+        TrayCloseOptionTray.Content = _text("settingsTrayCloseTray");
+        TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
+        AutomationProperties.SetName(TrayCloseComboBox, _text("settingsTrayCloseLabel"));
         SettingsRailPagesHeading.Text = _text("settingsRailPages");
         RailGeneralCheckBox.Content = _text("general");
         RailAccountCheckBox.Content = _text("account");
@@ -855,6 +861,38 @@ public sealed partial class SettingsPane : UserControl
             Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
     }
 
+    /// <summary>托盘关闭行为：和关闭确认框里的「记住我的选择」共用 tray-preferences.json 的 closeAction。</summary>
+    private void TrayCloseSelection_Changed(object sender, SelectionChangedEventArgs args)
+    {
+        if (_trayCloseSyncing || !_appearanceReady)
+            return;
+
+        LauncherTrayPreferences.SaveCloseAction(TrayCloseComboBox.SelectedIndex switch
+        {
+            1 => LauncherCloseAction.Tray,
+            2 => LauncherCloseAction.Exit,
+            _ => LauncherCloseAction.Ask,
+        });
+    }
+
+    /// <summary>打开设置页时把落盘的偏好灌回下拉，灌的过程不触发写回。</summary>
+    private void SyncTrayCloseToggle()
+    {
+        _trayCloseSyncing = true;
+        try
+        {
+            TrayCloseComboBox.SelectedIndex = LauncherTrayPreferences.CloseAction() switch
+            {
+                LauncherCloseAction.Tray => 1,
+                LauncherCloseAction.Exit => 2,
+                _ => 0,
+            };
+        }
+        finally
+        {
+            _trayCloseSyncing = false;
+        }
+    }
     private void SettingsRailPage_Changed(object sender, RoutedEventArgs args)
     {
         if (!_appearanceReady)
@@ -896,6 +934,7 @@ public sealed partial class SettingsPane : UserControl
         MaterialComboBox.IsEnabled = _appearance.MotionEffects == AppearanceMotionEffects.Full;
         WindowRatioComboBox.SelectedIndex = _appearance.WindowRatio == AppearanceAspectRatio.Ratio16x10 ? 1 : 0;
         SettingsRailToggle.IsOn = _appearance.EnableSettingsRail;
+        SyncTrayCloseToggle();
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
             pageCheckBox.IsChecked = pageCheckBox.Tag is string page && pinned.Contains(page);
