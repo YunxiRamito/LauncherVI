@@ -418,9 +418,16 @@ internal sealed class LauncherPluginHost
         }
     }
 
-    /// <summary>Delete folders left behind by an earlier <see cref="Remove"/>.</summary>
+    private static readonly HashSet<string> RetiredPluginIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "com.launcher.canvas",
+        "com.launcher.portwatch",
+    };
+
+    /// <summary>Delete folders left behind by an earlier <see cref="Remove"/> and retired built-in plugins.</summary>
     internal void CleanupRemoved()
     {
+        CleanupRetiredPlugins();
         foreach (var (root, _) in PluginScanRoots())
         {
             try
@@ -467,12 +474,84 @@ internal sealed class LauncherPluginHost
         return [(builtIn, true), (user, false)];
     }
 
+    /// <summary>Remove retired built-in plugins (such as legacy com.launcher.canvas) left behind by hot updates.</summary>
+    private void CleanupRetiredPlugins()
+    {
+        foreach (var (root, _) in PluginScanRoots())
+        {
+            try
+            {
+                if (!Directory.Exists(root))
+                    continue;
+                foreach (string dir in Directory.GetDirectories(root))
+                {
+                    string folderName = Path.GetFileName(dir);
+                    if (folderName.StartsWith(".removed-", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!IsRetiredPluginFolder(dir, folderName))
+                        continue;
+                    try
+                    {
+                        Directory.Delete(dir, recursive: true);
+                        LauncherLog.Write("plugins", $"已自动清理退役插件目录：{folderName}");
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        try
+                        {
+                            string retiredPath = Path.Combine(root, $".removed-retired-{Guid.NewGuid():N}");
+                            Directory.Move(dir, retiredPath);
+                            LauncherLog.Write("plugins", $"已隔离退役插件目录：{folderName}");
+                        }
+                        catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+                        {
+                            LauncherLog.Write("plugins", $"退役插件目录暂无法删除（将在加载阶段拦截）：{folderName}");
+                        }
+                    }
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        bool changed = false;
+        foreach (string retiredId in RetiredPluginIds)
+        {
+            if (_disabled.Remove(retiredId))
+                changed = true;
+        }
+        if (changed)
+            SaveDisabledList();
+    }
+
+    private static bool IsRetiredPluginFolder(string folder, string folderName)
+    {
+        if (RetiredPluginIds.Contains(folderName))
+            return true;
+        string manifestPath = Path.Combine(folder, PluginContract.ManifestFileName);
+        if (!File.Exists(manifestPath))
+            return false;
+        try
+        {
+            using var stream = File.OpenRead(manifestPath);
+            var manifest = System.Text.Json.JsonSerializer.Deserialize<PluginManifest>(stream, PluginJson.Options);
+            return manifest is not null && RetiredPluginIds.Contains(manifest.Id);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                          or System.Text.Json.JsonException or InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Discover, validate and initialize every plugin. Never throws.</summary>
     internal void Start()
     {
         if (_started)
             return;
         _started = true;
+        CleanupRetiredPlugins();
         var discovered = ScanForNew(initiallyDisabled: !_disabledListExisted);
         if (!_disabledListExisted && discovered.Count > 0)
             SaveDisabledList();
@@ -589,6 +668,11 @@ internal sealed class LauncherPluginHost
         if (!manifest.IsLoadable(out string reason))
         {
             LauncherLog.Write("plugins", $"{name}：{reason}，已跳过");
+            return;
+        }
+        if (RetiredPluginIds.Contains(manifest.Id))
+        {
+            LauncherLog.Write("plugins", $"{name}：已退役插件 {manifest.Id}，已拦截不加载");
             return;
         }
         if (_plugins.Any(p => string.Equals(p.Manifest.Id, manifest.Id, StringComparison.OrdinalIgnoreCase)))
