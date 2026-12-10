@@ -1,5 +1,16 @@
 # 变更记录
 
+## 未发布
+
+- 插件契约升到 **v6（纯增量，v1–v5 插件照旧加载）**：`IPluginHost` 新增 `ShowNotice` / `CopyToClipboard` / `Files` / `Bus`，`IThemeService` 新增主题包安装 / 卸载。
+  - **通知与剪贴板**：`host.ShowNotice(title, detail)` 弹启动器自己的通知窗（游戏跑起来后仍在最上层），`host.CopyToClipboard(text)` 给玩家可粘出的文本；两者都由宿主封送到 UI 线程，插件在工作线程调用也安全。
+  - **文件选择**：`host.Files.PickFileAsync` / `PickFolderAsync` / `SaveFileAsync`，走启动器自己的原生对话框（复用主题导入器那套 COM 定义，同一份 vtable，不要求包身份，会记住上次目录）；筛选器写 `dll` 或 `*.dll` 都能用，取消返回 `null`。
+  - **插件间总线**：`host.Bus` 提供 `Publish` / `Subscribe(topic, handler)` / `KnownTopics`，进程内主题订阅表，回调在 UI 线程按发布顺序送达，单个订阅者抛异常只记日志；topic ≤ 128 字符且不许控制字符，payload 超过 64 KB 截断并记日志。
+  - **主题包装卸**：`Theme.InstallThemePackAsync(path)` / `UninstallThemePack(id)` 与设置页导入按钮做同一件事，受 `theme.override` 能力与「允许插件替换界面主题的颜色」开关约束；装上后 `Theme.Packs` 立刻可见。
+- 构建：`LauncherPowerShell` 兜底增加 Microsoft Store 版 PowerShell 7 的路径（`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`）。只装了 Store 版 pwsh 的机器此前会回落到 Windows PowerShell 5.1，`Sync-InfoHostPayload.ps1` 直接以 `CommandNotFoundException` 失败、构建中断。
+- 文档：`plugins/README.md` 新增 5.6–5.9（通知与剪贴板 / 文件选择 / 插件总线 / 主题包装卸），第 10 节契约版本更新为 v6。
+- 验证：`LauncherVI.csproj` Debug 构建 0 警告 0 错误；`RepositoryBuildChecks` 303/303、`AdapterContractChecks` 55/55、`PluginManifestChecks` 69/69。
+
 ## 0.2.6.2 · 2026-12-11
 
 - 版本：`0.2.6.2`，文件版本：`0.2.6.2`（正式 Release）。

@@ -136,18 +136,18 @@ internal static class LauncherThemeFilePicker
         [MarshalAs(UnmanagedType.Interface)] out IShellItem? item);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct FileTypeFilter
+    internal struct FileTypeFilter
     {
         [MarshalAs(UnmanagedType.LPWStr)] public string Name;
         [MarshalAs(UnmanagedType.LPWStr)] public string Pattern;
     }
 
     [ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
-    private class FileOpenDialog { }
+    internal class FileOpenDialog { }
 
     // Keep the native vtable order, including unused slots before GetResult.
     [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IFileDialog
+    internal interface IFileDialog
     {
         [PreserveSig] int Show(IntPtr owner);
         void SetFileTypes(uint count, in FileTypeFilter filters);
@@ -170,7 +170,7 @@ internal static class LauncherThemeFilePicker
     }
 
     [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItem
+    internal interface IShellItem
     {
         void BindToHandler(IntPtr bindContext, in Guid handler, in Guid riid, out IntPtr result);
         void GetParent(out IShellItem parent);

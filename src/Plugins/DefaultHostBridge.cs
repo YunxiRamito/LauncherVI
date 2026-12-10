@@ -35,6 +35,16 @@ internal sealed class DefaultHostBridge : IPluginHostBridge
     public void ShowNotice(string title, string detail) =>
         LauncherVI.Engine.LauncherLog.Write("plugins", $"[通知] {title}：{detail}");
 
+    public void CopyText(string text) =>
+        LauncherVI.Engine.LauncherLog.Write("plugins", $"[剪贴板] 窗口未就绪，{text.Length} 个字符未写入");
+
+    public Task<ThemePackInfo?> InstallThemePackAsync(string archivePath) =>
+        Task.FromResult<ThemePackInfo?>(null);
+
+    public bool UninstallThemePack(string themePackId) => false;
+
+    public Task<string?> PickPathAsync(PluginPathRequest request) => Task.FromResult<string?>(null);
+
     /// <summary>窗口还没起来时没有真标签可借：返回 null，插件自己决定退回什么。</summary>
     public Microsoft.UI.Xaml.FrameworkElement? CreateRankBadge(string rankId, string? colorId) => null;
 

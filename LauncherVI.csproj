@@ -38,6 +38,8 @@
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
          免得又出现「字符串改了但嵌入资源没更新」的静默坑。 -->
     <LauncherPowerShell Condition="'$(LauncherPowerShell)' == '' and Exists('C:\Program Files\PowerShell\7\pwsh.exe')">C:\Program Files\PowerShell\7\pwsh.exe</LauncherPowerShell>
+    <!-- Microsoft Store 版 pwsh 装在这里；它也是 PowerShell 7，只是不在 Program Files。 -->
+    <LauncherPowerShell Condition="'$(LauncherPowerShell)' == '' and Exists('$(LOCALAPPDATA)\Microsoft\WindowsApps\pwsh.exe')">$(LOCALAPPDATA)\Microsoft\WindowsApps\pwsh.exe</LauncherPowerShell>
     <LauncherPowerShell Condition="'$(LauncherPowerShell)' == ''">powershell.exe</LauncherPowerShell>
   </PropertyGroup>
   <ItemGroup>
@@ -99,6 +101,8 @@
          免得又出现“字符串改了但嵌入资源没更新”的静默坑。 -->
     <PropertyGroup>
       <LauncherPowerShell Condition="'$(LauncherPowerShell)' == '' and Exists('C:\Program Files\PowerShell\7\pwsh.exe')">C:\Program Files\PowerShell\7\pwsh.exe</LauncherPowerShell>
+    <!-- Microsoft Store 版 pwsh 装在这里；它也是 PowerShell 7，只是不在 Program Files。 -->
+    <LauncherPowerShell Condition="'$(LauncherPowerShell)' == '' and Exists('$(LOCALAPPDATA)\Microsoft\WindowsApps\pwsh.exe')">$(LOCALAPPDATA)\Microsoft\WindowsApps\pwsh.exe</LauncherPowerShell>
       <LauncherPowerShell Condition="'$(LauncherPowerShell)' == ''">powershell.exe</LauncherPowerShell>
     </PropertyGroup>
     <Exec Command="&quot;$(LauncherPowerShell)&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\Compress-Resources.ps1&quot; -Root &quot;$(MSBuildProjectDirectory)&quot;"

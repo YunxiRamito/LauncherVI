@@ -439,6 +439,78 @@ if (host.Badges.Create("vice-city") is { } badge)
     panel.Children.Add(badge);
 ```
 
+## 5.6 通知与剪贴板（契约 v6）
+
+插件想让玩家知道一件事时，别去自己弹窗口：`host.ShowNotice` 弹的是启动器自己的通知窗，
+样式一致，而且游戏跑起来之后它仍然在最上面。`host.CopyToClipboard` 用来给玩家一份能粘出去的
+文本（日志、配置片段、诊断信息）。
+
+```csharp
+host.ShowNotice("我的插件", "已加载 3 个 Mod");
+host.CopyToClipboard(string.Join(Environment.NewLine, lines));
+```
+
+两个调用都由宿主封送到 UI 线程，插件在工作线程里直接调也安全。
+
+## 5.7 文件与文件夹选择（契约 v6）
+
+要玩家挑一个 mod 文件、一个存档目录、或者给导出文件选位置，用 `host.Files`。
+弹的是启动器自己的原生对话框（不是插件自己拼的窗口），会记住上次打开的目录。
+
+```csharp
+string? modPath = await host.Files.PickFileAsync("选择 Mod 文件",
+    [new FilePickerFilter("Mod 库", "*.dll", "*.pak")]);
+
+string? folder = await host.Files.PickFolderAsync("选择存档目录");
+
+string? exportPath = await host.Files.SaveFileAsync("导出配置", "my-plugin.json",
+    [new FilePickerFilter("JSON", "*.json")]);
+```
+
+取消时返回 `null`——那不是错误，按“什么都没发生”处理即可。筛选器里写 `*.dll` 或 `dll` 都行，
+宿主会补成 `*.dll`。
+
+## 5.8 插件间总线（契约 v6）
+
+两个插件要协作（主题插件改完颜色通知 HUD、Mod 插件告诉统计插件加载了几份）时，不必互相引用：
+`host.Bus` 是一张进程内的主题订阅表。消息在 UI 线程按发布顺序送达，一个订阅者抛异常只记日志，
+不影响其它订阅者。
+
+```csharp
+// 发布
+host.Bus.Publish("theme.accent", "#2FE6D0");
+
+// 订阅（记得 Dispose 退订；"*" 可以听全部主题，调试覆盖层常用）
+using IDisposable subscription = host.Bus.Subscribe("theme.accent", (publisherId, payload) =>
+    host.Log.Info($"{publisherId} 把强调色改成了 {payload}"));
+
+foreach (string topic in host.Bus.KnownTopics)
+    host.Log.Info($"有人发布过：{topic}");   // 诊断用
+```
+
+边界：topic 最长 128 字符、不能含控制字符；payload 超过 64 KB 会被截断并记日志。
+这是协作工具，不是传大数据的通道——要传文件就走 `host.Storage` 或路径。
+
+## 5.9 主题包的安装与卸载（契约 v6）
+
+`host.Theme` 除了改画刷，也能装卸 `.vitheme` 主题包（和设置页里那个导入按钮做同一件事）：
+
+```csharp
+string? archive = await host.Files.PickFileAsync("选择主题包",
+    [new FilePickerFilter("主题包", "*.vitheme")]);
+if (archive is not null)
+{
+    ThemePackInfo? installed = await host.Theme.InstallThemePackAsync(archive);
+    if (installed is not null)
+        host.Theme.ActivateThemePack(installed.Id);
+}
+
+host.Theme.UninstallThemePack("some-theme");
+```
+
+两件事都受 `theme.override` 能力与「允许插件替换界面主题的颜色」开关约束：装上或卸掉一个主题包
+对整个界面的改动，和替换画刷是同一级别。装上后 `Theme.Packs` 立刻能看到新的包。
+
 ## 5.5 能力（capabilities）与设置里的开关（契约 v4）
 
 清单的 `capabilities` 是"没写就等于没有"的白名单；其中三项还要玩家在
@@ -578,8 +650,13 @@ public sealed class MyPlugin : ILauncherPlugin, ISurfaceProvider
 
 ## 10. 契约版本
 
-`PluginContract.Version` 当前为 **5**。清单里写的 `contractVersion` 若高于启动器实现的版本，
+`PluginContract.Version` 当前为 **6**。清单里写的 `contractVersion` 若高于启动器实现的版本，
 插件会被拒绝加载并在日志里说明原因 —— 避免半加载导致的怪异行为。
+
+v6 在 v5 基础上加了一组"插件替玩家做事"的能力：`host.ShowNotice`（通知窗）、
+`host.CopyToClipboard`（剪贴板）、`host.Files`（原生文件/文件夹/另存为对话框）、
+`host.Bus`（插件间主题订阅总线），以及 `IThemeService` 上的主题包安装 / 卸载。
+依旧纯增量：v5 插件原样加载。
 
 v5 在 v4 基础上加了一项：`IPluginHost.Badges`。要显示 `rankTags` 徽章的插件直接问宿主要一枚，
 别再自绘 —— 自绘的那份没有金属薄膜动效（看着「不动」），也不跟随窗口圆角与高对比度。
