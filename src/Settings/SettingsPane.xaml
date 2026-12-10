@@ -266,8 +266,6 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <StackPanel Spacing="4" VerticalAlignment="Center">
                                             <TextBlock x:Name="TrayCloseLabel" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <TextBlock x:Name="TrayCloseDescription" Style="{StaticResource PreviewLocationValueStyle}"
-                                                       TextWrapping="Wrap" />
                                         </StackPanel>
                                         <ComboBox x:Name="TrayCloseComboBox" Grid.Column="1" MinWidth="168"
                                                   SelectionChanged="TrayCloseSelection_Changed"

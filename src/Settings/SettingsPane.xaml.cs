@@ -738,7 +738,6 @@ public sealed partial class SettingsPane : UserControl
         SettingsRailLabel.Text = _text("settingsRailLabel");
         SettingsRailDescription.Text = _text("settingsRailDescription");
         TrayCloseLabel.Text = _text("settingsTrayCloseLabel");
-        TrayCloseDescription.Text = _text("settingsTrayCloseDescription");
         TrayCloseOptionAsk.Content = _text("settingsTrayCloseAsk");
         TrayCloseOptionTray.Content = _text("settingsTrayCloseTray");
         TrayCloseOptionExit.Content = _text("settingsTrayCloseExit");
