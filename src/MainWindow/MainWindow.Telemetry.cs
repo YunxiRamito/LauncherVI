@@ -89,12 +89,12 @@ public sealed partial class MainWindow
 
         scopeStack.Children.Add(MakeTelemetryRow(
             "\uE950", "硬件配置",
-            "显卡（GPU）、处理器（CPU）、内存与系统版本",
+            "显卡（GPU、显存与驱动）、处理器（CPU）、内存（容量/代数/频率）与系统版本",
             theme.Accent, theme.Text, theme.Muted));
 
         scopeStack.Children.Add(MakeTelemetryRow(
-            "\uE9D9", "运行性能",
-            "所选仓库/构建版本、渲染分辨率、平均帧率与 1% Low 帧、报错日志信息等",
+            "\uE9D9", "运行性能与画质",
+            "所选仓库/构建版本、渲染与输出分辨率、超分/光追/插帧状态、平均帧率与 1% Low 帧、显存与 GPU 负载、脱敏报错信息等",
             theme.Accent, theme.Text, theme.Muted));
 
         scopeStack.Children.Add(new Border
@@ -121,7 +121,7 @@ public sealed partial class MainWindow
 
         var promiseText = new TextBlock
         {
-            Text = "不采集任何个人文件、账号密码或隐私信息；数据仅在游戏退出后静默上报，不影响游戏性能，随时可在「设置 → 账号」一键关闭。",
+            Text = "不采集任何个人文件、账号密码或隐私信息；仅在进入游戏并开始实际操作后才采样（自动跳过菜单与管线编译期），退出后静默上报，不影响游戏性能，随时可在「设置 → 账号」一键关闭。",
             FontSize = 12,
             Foreground = new SolidColorBrush(theme.Muted),
             TextWrapping = TextWrapping.Wrap,
@@ -246,7 +246,7 @@ public sealed partial class MainWindow
             var settings = LauncherRuntime.Settings;
             bool accepted = result == ContentDialogResult.Primary;
             settings.Telemetry.ConsentState = accepted ? "accepted" : "declined";
-            settings.Telemetry.ConsentVersion = 1;
+            settings.Telemetry.ConsentVersion = 2;
             if (!accepted)
                 settings.Telemetry.StarScoutSynced = false;
             LauncherRuntime.Save();

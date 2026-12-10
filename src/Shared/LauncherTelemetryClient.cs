@@ -47,10 +47,12 @@ internal sealed class BenchmarkTelemetryPayload
     public double? PeakRamGb { get; init; }
     public string OsVersion { get; init; } = string.Empty;
     public string Resolution { get; init; } = string.Empty;
+    public string RenderResolution { get; init; } = string.Empty;
     public string DisplayMode { get; init; } = string.Empty;
     public string WindowMode { get; init; } = string.Empty;
     public string RayTracing { get; init; } = "unknown";
     public string Upscaler { get; init; } = "unknown";
+    public bool? Hdr { get; init; }
     public string GraphicsPreset { get; init; } = "unknown";
     public string SettingsSource { get; init; } = "unknown";
     public string ConsoleProfile { get; init; } = "unknown";
@@ -62,6 +64,9 @@ internal sealed class BenchmarkTelemetryPayload
     public double? Low1Fps { get; init; }
     public double? Low01Fps { get; init; }
     public double? StutterPct { get; init; }
+    public double? GpuBusyPct { get; init; }
+    public double? PeakSharedVramGb { get; init; }
+    public bool? VramStreamPressure { get; init; }
     public int? FpsCap { get; init; }
     public bool FpsCapped { get; init; }
     public int? ValidFrames { get; init; }

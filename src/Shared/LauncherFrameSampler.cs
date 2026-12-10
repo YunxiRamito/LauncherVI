@@ -531,28 +531,54 @@ internal sealed partial class FallbackFpsCollector
 
     private readonly object _gate = new();
     private readonly List<(double ElapsedSec, double Fps)> _samples = new(128);
+    private readonly List<double> _p99FrameTimeMsSamples = new(128);
+    private readonly List<double> _gpuBusyPctSamples = new(128);
     private readonly long _startedTick = Environment.TickCount64;
     private Func<bool>? _isRecordingActive;
     private long _lastRecordedTick;
     private volatile string _detectedUpscaler = string.Empty;
+    private volatile string _detectedRenderResolution = string.Empty;
+    private volatile string _detectedOutputResolution = string.Empty;
     private volatile string _detectedWindowMode = string.Empty;
     private volatile string _detectedConsoleProfile = string.Empty;
     private volatile string _detectedFrameGenType = string.Empty;
     private volatile string _detectedRayTracing = string.Empty;
+    private volatile int _detectedHdrState; // 0=unknown, 1=off, 2=on
     private volatile int _detectedFpsCap;
     private volatile int _detectedPeakVramMb;
+    private volatile int _detectedPeakSharedVramMb;
+    private volatile bool _detectedVramStreamPressure;
     private volatile bool _hasDrawCountSignal;
     private volatile bool _inWorld = true;
+    private volatile int _pipelinesBeingMade;
 
     internal string DetectedUpscaler => _detectedUpscaler;
+    internal string DetectedRenderResolution => _detectedRenderResolution;
+    internal string DetectedOutputResolution => _detectedOutputResolution;
     internal string DetectedWindowMode => _detectedWindowMode;
     internal string DetectedConsoleProfile => _detectedConsoleProfile;
     internal string DetectedFrameGenType => _detectedFrameGenType;
     internal string DetectedRayTracing => _detectedRayTracing;
+    internal bool? DetectedHdr => _detectedHdrState switch { 2 => true, 1 => false, _ => null };
     internal int? DetectedFpsCap => _detectedFpsCap > 0 ? _detectedFpsCap : null;
     internal long DetectedPeakVramBytes => _detectedPeakVramMb > 0 ? (long)_detectedPeakVramMb * 1024L * 1024L : 0;
-    /// <summary>当端口输出 draws/frame 时，&lt; 500 代表加载/菜单/黑屏；无该信号时默认 true。</summary>
-    internal bool IsInWorld => !_hasDrawCountSignal || _inWorld;
+    internal long DetectedPeakSharedVramBytes => _detectedPeakSharedVramMb > 0 ? (long)_detectedPeakSharedVramMb * 1024L * 1024L : 0;
+    internal bool? DetectedVramStreamPressure => _detectedVramStreamPressure ? true : null;
+    /// <summary>当端口输出 draws/frame 时，&lt; 500 或后台仍有大量管线在编译（&gt; 50）代表加载/菜单/编译期；无该信号时默认 true。</summary>
+    internal bool IsInWorld => (!_hasDrawCountSignal || _inWorld) && _pipelinesBeingMade <= 50;
+
+    internal double? ComputeAverageGpuBusyPct()
+    {
+        lock (_gate)
+        {
+            if (_gpuBusyPctSamples.Count == 0)
+                return null;
+            double sum = 0;
+            for (int i = 0; i < _gpuBusyPctSamples.Count; i++)
+                sum += _gpuBusyPctSamples[i];
+            return Math.Round(sum / _gpuBusyPctSamples.Count, 1);
+        }
+    }
 
     internal void AttachActivityGate(Func<bool> isRecordingActive) => _isRecordingActive = isRecordingActive;
 
@@ -561,14 +587,19 @@ internal sealed partial class FallbackFpsCollector
         if (string.IsNullOrWhiteSpace(text))
             return;
 
+        if (text.IndexOf('\x1b') >= 0)
+            text = AnsiEscapeRegex().Replace(text, string.Empty);
+
         ObserveGraphicsHints(text);
 
         if (_isRecordingActive is not null && !_isRecordingActive())
             return;
 
-        // 端口明确汇报 draws/frame < 500（菜单/读条/黑屏）时不记录该行帧率。
-        if (_hasDrawCountSignal && !_inWorld)
+        // 端口明确汇报 draws/frame < 500（菜单/读条/黑屏）或后台仍在大量编译管线时不记录该行帧率。
+        if (!IsInWorld)
             return;
+
+        ObserveInWorldMetrics(text);
 
         if (!TryExtractFps(text, out double fps))
             return;
@@ -621,13 +652,66 @@ internal sealed partial class FallbackFpsCollector
             sum += values[i];
         double avgFps = Math.Round(sum / values.Count, 1);
 
-        int lowCount = Math.Max(1, (int)Math.Ceiling(values.Count * 0.05));
-        double lowSum = 0;
-        for (int i = 0; i < lowCount; i++)
-            lowSum += values[i];
-        double low1Fps = Math.Round(lowSum / lowCount, 1);
+        double low1Fps;
+        List<double>? p99Snapshot = null;
+        lock (_gate)
+        {
+            if (_p99FrameTimeMsSamples.Count >= 3)
+                p99Snapshot = new List<double>(_p99FrameTimeMsSamples);
+        }
+        if (p99Snapshot is not null)
+        {
+            p99Snapshot.Sort();
+            double medianP99Ms = p99Snapshot[p99Snapshot.Count / 2];
+            low1Fps = medianP99Ms > 0
+                ? Math.Round(Math.Clamp(1000.0 / medianP99Ms, 0.1, 500.0), 1)
+                : avgFps;
+        }
+        else
+        {
+            int lowCount = Math.Max(1, (int)Math.Ceiling(values.Count * 0.05));
+            double lowSum = 0;
+            for (int i = 0; i < lowCount; i++)
+                lowSum += values[i];
+            low1Fps = Math.Round(lowSum / lowCount, 1);
+        }
 
         return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count);
+    }
+
+    private void ObserveInWorldMetrics(string text)
+    {
+        // larp_gpu::host 每 5 秒打印 "the card about 43% busy"
+        if (text.Contains("% busy", StringComparison.OrdinalIgnoreCase))
+        {
+            var busyMatch = GpuBusyRegex().Match(text);
+            if (busyMatch.Success
+                && double.TryParse(busyMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
+                && pct is >= 0 and <= 100)
+            {
+                lock (_gate)
+                {
+                    if (_gpuBusyPctSamples.Count < MaxSamples)
+                        _gpuBusyPctSamples.Add(pct);
+                }
+            }
+        }
+
+        // larp_gpu::host 每 5 秒打印 "times between presents ... 99th 139.0"（无管理员 ETW 时的精准 1% Low 兜底）
+        if (text.Contains("times between presents", StringComparison.OrdinalIgnoreCase))
+        {
+            var p99Match = PresentP99Regex().Match(text);
+            if (p99Match.Success
+                && double.TryParse(p99Match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double p99Ms)
+                && p99Ms is >= 2.0 and <= 2000.0)
+            {
+                lock (_gate)
+                {
+                    if (_p99FrameTimeMsSamples.Count < MaxSamples)
+                        _p99FrameTimeMsSamples.Add(p99Ms);
+                }
+            }
+        }
     }
 
     private void ObserveGraphicsHints(string text)
@@ -663,11 +747,29 @@ internal sealed partial class FallbackFpsCollector
             _detectedUpscaler = "fsr";
         }
 
-        if (_detectedConsoleProfile.Length == 0)
+        if (text.Contains("console=", StringComparison.OrdinalIgnoreCase)
+            || (text.Contains("settings menu:", StringComparison.OrdinalIgnoreCase) && text.Contains("console", StringComparison.OrdinalIgnoreCase)))
         {
-            if (text.Contains("Series S", StringComparison.OrdinalIgnoreCase))
+            if (text.Contains("series_s", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series-s", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series s", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("lockhart", StringComparison.OrdinalIgnoreCase))
                 _detectedConsoleProfile = "series-s";
-            else if (text.Contains("Series X", StringComparison.OrdinalIgnoreCase))
+            else if (text.Contains("series_x", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series-x", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series x", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("anaconda", StringComparison.OrdinalIgnoreCase))
+                _detectedConsoleProfile = "series-x";
+        }
+        else if (_detectedConsoleProfile.Length == 0)
+        {
+            if (text.Contains("Series S", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series_s", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("lockhart", StringComparison.OrdinalIgnoreCase))
+                _detectedConsoleProfile = "series-s";
+            else if (text.Contains("Series X", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("series_x", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("anaconda", StringComparison.OrdinalIgnoreCase))
                 _detectedConsoleProfile = "series-x";
         }
 
@@ -693,7 +795,90 @@ internal sealed partial class FallbackFpsCollector
             }
         }
 
-        // larp 系端口每 5 秒打印 "<N> draws/frame"：少于 500 draws 代表加载/菜单/黑屏，>= 500 代表真正进入 3D 世界。
+        // larp_gpu::dlss 精确输出内部渲染分辨率、输出分辨率与 perf_quality 档位：
+        // "DLSS: feature made render=1280x720 output=2560x1440 perf_quality=0 preset=\"M\""
+        if (text.Contains("DLSS: feature made", StringComparison.OrdinalIgnoreCase))
+        {
+            var m = DlssFeatureMadeRegex().Match(text);
+            if (m.Success)
+            {
+                _detectedRenderResolution = $"{m.Groups[1].Value}x{m.Groups[2].Value}";
+                _detectedOutputResolution = $"{m.Groups[3].Value}x{m.Groups[4].Value}";
+                string tier = m.Groups[5].Value switch
+                {
+                    "0" => "dlss-performance",
+                    "1" => "dlss-balanced",
+                    "2" => "dlss-quality",
+                    "3" => "dlss-ultra-performance",
+                    "4" => "dlss-ultra-quality",
+                    "5" => "dlss-dlaa",
+                    _ => "dlss",
+                };
+                _detectedUpscaler = tier;
+            }
+        }
+        else if (text.Contains("max_render=", StringComparison.OrdinalIgnoreCase))
+        {
+            var m = FidelityFxContextRegex().Match(text);
+            if (m.Success)
+            {
+                string tech = m.Groups[1].Value.Trim().ToLowerInvariant();
+                if (_detectedUpscaler.Length == 0 || _detectedUpscaler is "dlss" or "fsr" or "xess")
+                {
+                    if (tech.Contains("dlss")) _detectedUpscaler = "dlss";
+                    else if (tech.Contains("fsr")) _detectedUpscaler = "fsr";
+                    else if (tech.Contains("xess")) _detectedUpscaler = "xess";
+                }
+                if (_detectedRenderResolution.Length == 0)
+                    _detectedRenderResolution = $"{m.Groups[3].Value}x{m.Groups[4].Value}";
+                if (_detectedOutputResolution.Length == 0)
+                    _detectedOutputResolution = $"{m.Groups[5].Value}x{m.Groups[6].Value}";
+                if (m.Groups[2].Success)
+                    _detectedHdrState = m.Groups[2].Value.Equals("true", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+            }
+        }
+
+        // larp_gpu::rt 精确输出光追实际开启状态
+        if (text.Contains("host ray tracing:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (text.Contains("host ray tracing: on", StringComparison.OrdinalIgnoreCase))
+                _detectedRayTracing = "on";
+            else if (text.Contains("host ray tracing: off", StringComparison.OrdinalIgnoreCase))
+                _detectedRayTracing = "off";
+        }
+
+        // larp_gpu::frame 精确输出游戏请求的帧间隔（如 interval=16.667ms -> 60fps）
+        if (text.Contains("asked by the title interval=", StringComparison.OrdinalIgnoreCase))
+        {
+            var intervalMatch = FrameIntervalRegex().Match(text);
+            if (intervalMatch.Success
+                && double.TryParse(intervalMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double intervalMs)
+                && intervalMs is >= 2.5 and <= 100.0)
+            {
+                int cap = (int)Math.Round(1000.0 / intervalMs);
+                if (cap is >= 15 and <= 360)
+                    _detectedFpsCap = cap;
+            }
+        }
+
+        // larp 局内菜单实时切换帧生成：settings menu: frame_generator ... -> dlss / fsr / off
+        if (text.Contains("frame_generator", StringComparison.OrdinalIgnoreCase) && text.Contains("->", StringComparison.Ordinal))
+        {
+            var fgMenuMatch = MenuFrameGenRegex().Match(text);
+            if (fgMenuMatch.Success)
+            {
+                string targetFg = fgMenuMatch.Groups[1].Value.Trim().ToLowerInvariant();
+                if (targetFg is "off" or "none" or "0" or "false")
+                    _detectedFrameGenType = string.Empty;
+                else if (targetFg.Contains("dlss"))
+                    _detectedFrameGenType = "dlss";
+                else if (targetFg.Contains("fsr"))
+                    _detectedFrameGenType = "fsr";
+            }
+        }
+
+        // larp 系端口每 5 秒打印 "<N> draws/frame" 和 "(<M> being made)"：
+        // 少于 500 draws 代表加载/菜单/黑屏，>= 500 代表真正进入 3D 世界；> 50 being made 代表仍在后台预编译管线。
         if (text.Contains("draws/frame", StringComparison.OrdinalIgnoreCase))
         {
             var drawMatch = DrawsPerFrameRegex().Match(text);
@@ -702,10 +887,14 @@ internal sealed partial class FallbackFpsCollector
                 _hasDrawCountSignal = true;
                 _inWorld = draws >= 500;
             }
+
+            var pipeMatch = PipelinesBeingMadeRegex().Match(text);
+            if (pipeMatch.Success && int.TryParse(pipeMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int making))
+                _pipelinesBeingMade = making;
         }
 
-        // larp_gpu::sessionwatch 每分钟打印真实显存占用、光线追踪池和帧生成池大小（MB）。
-        if (text.Contains("session watch", StringComparison.OrdinalIgnoreCase))
+        // larp_gpu::host 每 5 秒和 larp_gpu::sessionwatch 每分钟打印独立显存与共享内存占用（MB）
+        if (text.Contains("the card's own in use", StringComparison.OrdinalIgnoreCase))
         {
             var vramMatch = SessionWatchVramRegex().Match(text);
             if (vramMatch.Success && int.TryParse(vramMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vramMb)
@@ -714,6 +903,25 @@ internal sealed partial class FallbackFpsCollector
                 _detectedPeakVramMb = vramMb;
             }
 
+            var sharedMatch = SharedVramRegex().Match(text);
+            if (sharedMatch.Success && int.TryParse(sharedMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sharedMb)
+                && sharedMb > _detectedPeakSharedVramMb && sharedMb <= 524_288)
+            {
+                _detectedPeakSharedVramMb = sharedMb;
+            }
+        }
+
+        // larp_gpu::pager 流式显存拒绝计数（爆显存导致贴图/模型降级）
+        if (!_detectedVramStreamPressure && text.Contains("streamed memory:", StringComparison.OrdinalIgnoreCase))
+        {
+            var refMatch = StreamedRefusalsRegex().Match(text);
+            if (refMatch.Success && long.TryParse(refMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long refusals) && refusals > 0)
+                _detectedVramStreamPressure = true;
+        }
+
+        // larp_gpu::sessionwatch 每分钟打印光线追踪池和帧生成池大小（MB）。
+        if (text.Contains("session watch", StringComparison.OrdinalIgnoreCase))
+        {
             if (_detectedRayTracing.Length == 0)
             {
                 var rtMatch = SessionWatchRtRegex().Match(text);
@@ -730,14 +938,44 @@ internal sealed partial class FallbackFpsCollector
         }
     }
 
+    [GeneratedRegex(@"\x1b\[[0-9;]*m")]
+    private static partial Regex AnsiEscapeRegex();
+
+    [GeneratedRegex(@"render=(\d{3,5})x(\d{3,5})\s+output=(\d{3,5})x(\d{3,5})\s+perf_quality=(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex DlssFeatureMadeRegex();
+
+    [GeneratedRegex(@"upscaler=""([^""]+)"".*?(?:hdr=(true|false).*?)?max_render=(\d{3,5})x(\d{3,5})\s+max_upscale=(\d{3,5})x(\d{3,5})", RegexOptions.IgnoreCase)]
+    private static partial Regex FidelityFxContextRegex();
+
+    [GeneratedRegex(@"interval=(\d{1,3}(?:\.\d{1,3})?)ms\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FrameIntervalRegex();
+
+    [GeneratedRegex(@"frame_generator\b.*?->\s*([a-zA-Z0-9_-]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex MenuFrameGenRegex();
+
     [GeneratedRegex(@"\bframe_rate\s*[:=]?\s*(\d{2,3})\b", RegexOptions.IgnoreCase)]
     private static partial Regex FrameRateCapRegex();
 
     [GeneratedRegex(@"\b(\d{1,6})\s+draws/frame\b", RegexOptions.IgnoreCase)]
     private static partial Regex DrawsPerFrameRegex();
 
+    [GeneratedRegex(@"\((\d{1,7})\s+being made\)", RegexOptions.IgnoreCase)]
+    private static partial Regex PipelinesBeingMadeRegex();
+
+    [GeneratedRegex(@"the card about\s+(\d{1,3}(?:\.\d{1,2})?)%\s+busy", RegexOptions.IgnoreCase)]
+    private static partial Regex GpuBusyRegex();
+
+    [GeneratedRegex(@"\b99th(?:\s+percentile)?\s+(\d{1,4}(?:\.\d{1,2})?)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PresentP99Regex();
+
     [GeneratedRegex(@"the card's own in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
     private static partial Regex SessionWatchVramRegex();
+
+    [GeneratedRegex(@"shared with the card in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SharedVramRegex();
+
+    [GeneratedRegex(@"streamed memory:\s*(\d+)\s+refusals\b", RegexOptions.IgnoreCase)]
+    private static partial Regex StreamedRefusalsRegex();
 
     [GeneratedRegex(@"(?:光线追踪|ray\s*tracing)\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
     private static partial Regex SessionWatchRtRegex();

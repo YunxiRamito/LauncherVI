@@ -226,17 +226,17 @@ internal static partial class LauncherBenchmarkCollector
                     frameStats = null;
                 }
             }
-            if (!frameStats.HasValue)
+            BenchmarkFrameStats? fallbackStats = null;
+            try
             {
-                try
-                {
-                    frameStats = fpsFallback.TryFinalize();
-                }
-                catch
-                {
-                    frameStats = null;
-                }
+                fallbackStats = fpsFallback.TryFinalize();
             }
+            catch
+            {
+                fallbackStats = null;
+            }
+            if (!frameStats.HasValue)
+                frameStats = fallbackStats;
 
             HardwareTelemetryPayload hw = GetHardwareSpec();
             double? peakRamGb = peakWorkingSetBytes > 0
@@ -246,6 +246,15 @@ internal static partial class LauncherBenchmarkCollector
             double? peakVramGb = effectivePeakVramBytes > 0
                 ? Math.Round(effectivePeakVramBytes / (1024d * 1024d * 1024d), 2)
                 : null;
+            double? peakSharedVramGb = fpsFallback.DetectedPeakSharedVramBytes > 0
+                ? Math.Round(fpsFallback.DetectedPeakSharedVramBytes / (1024d * 1024d * 1024d), 2)
+                : null;
+            double? gpuBusyPct = fpsFallback.ComputeAverageGpuBusyPct();
+            bool? vramStreamPressure = fpsFallback.DetectedVramStreamPressure;
+            bool? hdrEnabled = fpsFallback.DetectedHdr;
+            string renderResolution = fpsFallback.DetectedRenderResolution;
+            if (!string.IsNullOrEmpty(fpsFallback.DetectedOutputResolution))
+                resolution = fpsFallback.DetectedOutputResolution;
             scoutToast?.SendProgress(40, "收集零碎的帧数碎片...");
 
             scoutToast?.SendProgress(58, "翻日志查字典中...");
@@ -257,15 +266,17 @@ internal static partial class LauncherBenchmarkCollector
             // 补入端口运行日志里识别到的显示模式 / 超分 / 光追 / 档位 / 锁帧 / 插帧信息
             if (string.IsNullOrEmpty(displayMode) && !string.IsNullOrEmpty(fpsFallback.DetectedWindowMode))
                 displayMode = fpsFallback.DetectedWindowMode;
-            if (string.Equals(rayTracing, "unknown", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrEmpty(fpsFallback.DetectedRayTracing))
+            if (!string.IsNullOrEmpty(fpsFallback.DetectedRayTracing)
+                && (string.Equals(rayTracing, "unknown", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase)))
             {
                 rayTracing = fpsFallback.DetectedRayTracing;
                 if (string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase))
                     settingsSource = "config";
             }
-            if (string.Equals(upscaler, "unknown", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrEmpty(fpsFallback.DetectedUpscaler))
+            if (!string.IsNullOrEmpty(fpsFallback.DetectedUpscaler)
+                && (string.Equals(upscaler, "unknown", StringComparison.OrdinalIgnoreCase)
+                    || (!upscaler.Contains('-') && fpsFallback.DetectedUpscaler.Contains('-'))))
             {
                 upscaler = fpsFallback.DetectedUpscaler;
                 if (string.Equals(settingsSource, "unknown", StringComparison.OrdinalIgnoreCase))
@@ -287,8 +298,8 @@ internal static partial class LauncherBenchmarkCollector
 
             // 区分原始帧率与插帧后帧率：
             // - Lossless Scaling / 游戏自报原生帧率（basic 模式）：采到的本来就是原始帧率。
-            // - ETW 模式下且明确启用了进程内 DXGI 插帧（DLSS / FSR + 已知倍率）：ETW 采到的是插帧后输出帧率（presentedAvgFps），
-            //   除以倍率还原原始帧率；未知倍率时只报 presentedAvgFps，不污染原始帧率均值。
+            // - ETW 模式下且明确启用了进程内 DXGI 插帧（DLSS / FSR）：ETW 采到的是插帧后输出帧率（presentedAvgFps）；
+            //   优先使用端口日志同步记录的原生渲染帧率（fallbackStats），其次按已知倍率除以倍率还原，避免污染原始帧率均值。
             double? rawAvgFps = frameStats?.AvgFps;
             double? rawLow1Fps = frameStats?.Low1Fps;
             double? rawLow01Fps = frameStats?.Low01Fps;
@@ -296,7 +307,13 @@ internal static partial class LauncherBenchmarkCollector
             if (frameStats.HasValue && telemetryMode == "etw" && frameGenType is "dlss" or "fsr")
             {
                 presentedAvgFps = frameStats.Value.AvgFps;
-                if (frameGenMultiplier is >= 2 and <= 4)
+                if (fallbackStats.HasValue && fallbackStats.Value.AvgFps > 0)
+                {
+                    rawAvgFps = fallbackStats.Value.AvgFps;
+                    rawLow1Fps = fallbackStats.Value.Low1Fps ?? rawLow1Fps;
+                    rawLow01Fps = null;
+                }
+                else if (frameGenMultiplier is >= 2 and <= 4)
                 {
                     rawAvgFps = Math.Round(frameStats.Value.AvgFps / frameGenMultiplier.Value, 1);
                     rawLow1Fps = frameStats.Value.Low1Fps.HasValue
@@ -331,13 +348,17 @@ internal static partial class LauncherBenchmarkCollector
                 RamSpeedMhz = hw.RamSpeedMhz,
                 RamChannels = hw.RamChannels,
                 PeakVramGb = peakVramGb,
+                PeakSharedVramGb = peakSharedVramGb,
+                VramStreamPressure = vramStreamPressure,
                 PeakRamGb = peakRamGb,
                 OsVersion = hw.OsVersion,
                 Resolution = resolution,
+                RenderResolution = renderResolution,
                 DisplayMode = displayMode,
                 WindowMode = displayMode,
                 RayTracing = rayTracing,
                 Upscaler = upscaler,
+                Hdr = hdrEnabled,
                 GraphicsPreset = graphicsPreset,
                 SettingsSource = settingsSource,
                 ConsoleProfile = consoleProfile,
@@ -349,6 +370,7 @@ internal static partial class LauncherBenchmarkCollector
                 Low1Fps = rawLow1Fps,
                 Low01Fps = rawLow01Fps,
                 StutterPct = frameStats?.StutterPct,
+                GpuBusyPct = gpuBusyPct,
                 FpsCap = fpsCap,
                 FpsCapped = fpsCapped,
                 ValidFrames = frameStats?.ValidFrames,
@@ -362,8 +384,9 @@ internal static partial class LauncherBenchmarkCollector
             LauncherLog.Write("telemetry",
                 $"星探结算：mode={telemetryMode} dur={durationSec}s active={activeGameplaySec}s " +
                 $"rawFps={rawAvgFps} presentedFps={presentedAvgFps} low1={rawLow1Fps} stutter={frameStats?.StutterPct}% " +
-                $"res={resolution} win={displayMode} rt={rayTracing} up={upscaler} preset={graphicsPreset} " +
-                $"profile={consoleProfile} fg={frameGenType}({frameGenMultiplier}) cap={fpsCap}(capped={fpsCapped}) vram={peakVramGb}GB");
+                $"res={resolution} render={renderResolution} win={displayMode} hdr={hdrEnabled} rt={rayTracing} up={upscaler} preset={graphicsPreset} " +
+                $"profile={consoleProfile} fg={frameGenType}({frameGenMultiplier}) cap={fpsCap}(capped={fpsCapped}) " +
+                $"vram={peakVramGb}GB shared={peakSharedVramGb}GB gpuBusy={gpuBusyPct}%");
             scoutToast?.SendProgress(75, "翻日志查字典中...");
 
             scoutToast?.SendProgress(85, "向星探总部发报中...");

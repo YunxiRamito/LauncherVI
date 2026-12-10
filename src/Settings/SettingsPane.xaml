@@ -483,7 +483,7 @@
                                         <StackPanel Spacing="4" VerticalAlignment="Center">
                                             <TextBlock x:Name="StarScoutTelemetryTitle" Text="星探众测计划（隐私授权）" Style="{StaticResource AppearanceLabelStyle}" />
                                             <TextBlock x:Name="StarScoutTelemetrySubtitle"
-                                                       Text="游戏退出后匿名上报硬件配置、帧率与脱敏报错，帮助社区建立兼容数据库；登录网站账号后自动点亮「星探」专属身份头衔。"
+                                                       Text="仅在进入游戏实际操作后匿名采样硬件配置、渲染分辨率、画质/超分/光追、帧率与脱敏报错，退出后静默上报；登录网站账号后自动点亮「星探」专属身份头衔。"
                                                        FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                             <TextBlock x:Name="StarScoutCountText"
                                                        FontSize="11.5" Foreground="{StaticResource AccentStrongBrush}"
