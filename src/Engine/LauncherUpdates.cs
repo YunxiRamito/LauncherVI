@@ -199,13 +199,8 @@ internal static class LauncherUpdates
     }
 
     /// <summary>
-    /// Check every deployed port against its upstream release feed and persist the result.
-    /// Ports the user brought in locally ("adopt") are never part of cloud updates.
-    /// <para>
-    /// 上游不再写死 GitHub：先按契约里的 <c>source.url</c> 解析 host（Gitea 也一样），
-    /// 解析不到或者这个 host 没有 releases 接口就跳过 —— 跳过是「没查成」，
-    /// 不是「检查过了」，更不是每次刷一行 404。
-    /// </para>
+    /// 检查已安装仓库的新版本：统一走本站仓库目录（api.ramirinko.top / R2），
+    /// 不再直连上游 GitHub / Gitea Releases，避免拉到未适配测试版或国内直连超时。
     /// </summary>
     internal static async Task<UpdateCheckResult> CheckAsync(CancellationToken cancellation, Action<string>? log = null,
         bool includeSourceBuilds = true)
@@ -213,77 +208,75 @@ internal static class LauncherUpdates
         var settings = LauncherSettingsStore.Current;
         var result = new UpdateCheckResult { CheckedAt = DateTime.UtcNow.ToString("o") };
         int skipped = 0;
-        // 源码编译功能已移除：第三个参数只为保持既有调用签名，不再影响检查范围。
         _ = includeSourceBuilds;
 
-        // 仓库目录里的上游地址（repo → source.url）；拿不到就是空表，全部退回 github.com。
-        var contracts = await LauncherReleaseSource.ContractSourceUrlsAsync(cancellation).ConfigureAwait(false);
-        var adapters = LauncherRuntime.Adapters;
+        var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
+        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation).ConfigureAwait(false);
+        log?.Invoke($"仓库目录已载入：{repoCatalog.Repositories.Count} 个仓库（本站目录）");
 
+        // 汇总本机已安装的仓库（launcher-builds.json 优先，兼容旧版 settings.Installed）
+        var installedByRepo = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var build in LauncherInstalledBuilds.Load())
+        {
+            if (string.IsNullOrWhiteSpace(build.Repo) || string.IsNullOrWhiteSpace(build.Version))
+                continue;
+            if (!installedByRepo.TryGetValue(build.Repo, out string? existing)
+                || IsCatalogVersionNewer(existing, build.Version))
+            {
+                installedByRepo[build.Repo] = build.Version;
+            }
+        }
         foreach (var (repo, entry) in settings.Installed.ToArray())
         {
-            cancellation.ThrowIfCancellationRequested();
-            if (entry.IsAdopted)
+            if (entry.IsAdopted || entry.IsBuilt)
                 continue;
-            // 历史遗留的源码编译端口没有可对比的 Release，直接跳过。
-            if (entry.IsBuilt)
-                continue;
+            if (!installedByRepo.ContainsKey(repo) && !string.IsNullOrWhiteSpace(entry.Version))
+                installedByRepo[repo] = entry.Version;
+        }
 
+        foreach (var (repo, currentVersion) in installedByRepo)
+        {
+            cancellation.ThrowIfCancellationRequested();
             result.CheckedCount += 1;
 
-            var source = LauncherReleaseSource.Resolve(repo,
-                contracts.TryGetValue(repo, out string? contractUrl) ? contractUrl : string.Empty,
-                adapters.Get(repo)?.Url);
-            if (!source.Supported)
+            var repository = repoCatalog.Repositories.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo));
+            if (repository is null)
             {
                 skipped += 1;
-                log?.Invoke($"{repo} 跳过：{source.SkipReason}");
+                log?.Invoke($"{repo} 跳过：本站仓库目录中未收录");
                 continue;
             }
 
-            try
+            var latestVersion = LauncherRepositoryInstall.PickVersion(repository, versionName: null);
+            if (latestVersion is null)
             {
-                if (!string.Equals(source.Origin, "default", StringComparison.Ordinal))
-                    log?.Invoke($"{repo}：发布源 {source.Describe()}");
-
-                var query = await LauncherReleaseSource.QueryAsync(source, cancellation).ConfigureAwait(false);
-                if (!query.Ok)
-                {
-                    // 404 / 没有 releases 接口 / 连不上都走这里：一条 info，不写成「检查失败」。
-                    skipped += 1;
-                    log?.Invoke($"{repo} 跳过：{query.Note}");
-                    continue;
-                }
-
-                var diff = DiffRelease(entry, query.Releases);
-                if (diff.Release is null)
-                {
-                    skipped += 1;
-                    continue;
-                }
-                if (!diff.HasUpdate)
-                    continue;
-
-                var asset = LauncherDeploy.PickAsset(diff.Release.Assets, new LauncherAdapter());
-                result.Updates.Add(new UpdateCandidate
-                {
-                    Repo = repo,
-                    Title = diff.Release.Name,
-                    CurrentVersion = diff.Current,
-                    LatestVersion = diff.Latest,
-                    PublishedAt = diff.Release.PublishedAt,
-                    AssetName = asset?.Name ?? string.Empty,
-                    AssetUrl = asset?.Url ?? string.Empty,
-                    AssetSize = asset?.Size ?? 0,
-                });
+                skipped += 1;
+                continue;
             }
-            catch (Exception error) when (error is HttpRequestException or InvalidDataException or ArgumentException
-                                              or IOException or OperationCanceledException)
+
+            if (!IsCatalogVersionNewer(currentVersion, latestVersion.Name, latestVersion.BuiltAt))
+                continue;
+
+            var (build, _) = LauncherRepositoryInstall.PickBuild(latestVersion);
+            if (build is null || !build.Asset.IsUsable)
             {
-                if (cancellation.IsCancellationRequested)
-                    throw;
-                log?.Invoke($"{repo} 检查失败：{error.Message}");
+                skipped += 1;
+                continue;
             }
+
+            result.Updates.Add(new UpdateCandidate
+            {
+                Repo = repository.Repo,
+                Title = string.IsNullOrWhiteSpace(repository.Name)
+                    ? latestVersion.DisplayName
+                    : $"{repository.Name} {latestVersion.DisplayName}",
+                CurrentVersion = currentVersion,
+                LatestVersion = latestVersion.Name,
+                PublishedAt = latestVersion.BuiltAt,
+                AssetName = build.Asset.FileName,
+                AssetUrl = string.Empty,
+                AssetSize = build.Asset.SizeBytes,
+            });
         }
 
         result.Updates = result.Updates
@@ -295,8 +288,40 @@ internal static class LauncherUpdates
         LauncherSettingsStore.Save(settings);
         log?.Invoke(FormatSummary(result.Updates));
         if (skipped > 0)
-            log?.Invoke($"{skipped} 个仓库没有可用的发布版本，已跳过");
+            log?.Invoke($"{skipped} 个仓库在目录中暂无可用更新，已跳过");
         return result;
+    }
+
+    /// <summary>判断站点目录中的目标版本是否严格新于当前已装版本。</summary>
+    internal static bool IsCatalogVersionNewer(string? currentVersion, string? latestVersion, string? latestBuiltAt = null)
+    {
+        string current = (currentVersion ?? string.Empty).Trim();
+        string latest = (latestVersion ?? string.Empty).Trim();
+        if (current.Length == 0 || latest.Length == 0)
+            return false;
+        if (string.Equals(current, latest, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool hasCurStamp = LauncherVersionNames.TryParse(current, out var curStamp);
+        bool hasLatStamp = LauncherVersionNames.TryParse(latest, out var latStamp);
+        if (hasCurStamp && hasLatStamp)
+        {
+            if (latStamp.Date != curStamp.Date)
+                return latStamp.Date > curStamp.Date;
+            return latStamp.Ordinal > curStamp.Ordinal;
+        }
+
+        int cmp = CompareVersions(current, latest);
+        if (cmp != 0)
+            return cmp < 0;
+
+        if (!string.IsNullOrWhiteSpace(latestBuiltAt) && hasCurStamp)
+        {
+            DateTime builtAt = LauncherVersionNames.ParseTime(latestBuiltAt);
+            if (builtAt != DateTime.MinValue)
+                return builtAt.Date > curStamp.Date;
+        }
+        return false;
     }
 
     private static DateTime ParseDate(string value) =>
@@ -317,47 +342,55 @@ internal static class LauncherUpdates
         return $"{updates.Count} 个仓库有新版本：{string.Join('、', shown)}{tail}";
     }
 
-    /// <summary>Apply one update by redeploying the port from the newest release.</summary>
+    /// <summary>通过本站仓库目录（api.ramirinko.top / R2）下载并安装最新版本。</summary>
     internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, LauncherAdapterRegistry registry,
         LauncherCatalog catalog, CancellationToken cancellation)
     {
-        var adapter = registry.Get(repo);
-        if (adapter is null)
-            return new DeployOutcome { Error = "没有该仓库的适配配置" };
+        _ = registry;
+        _ = catalog;
 
-        // 源码编译功能已移除：所有端口都按 Release 产物重新部署。
-        DeployOutcome outcome = await LauncherDeploy.DeployAsync(job, adapter, catalog, preferGithub: true, cancellation)
-            .ConfigureAwait(false);
+        var settings = LauncherSettingsStore.Current;
+        var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
+        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation).ConfigureAwait(false);
 
-        // 部署链路（LauncherDeploy）目前只认 GitHub Release。上游在 Gitea 的端口现在能查出
-        // 「有新版本」，但一键覆盖落不下来 —— 失败时把原因写清楚，别让用户对着一个
-        // 「GitHub 返回 HTTP 404」猜。（改部署链路不在这条 P1 的文件范围内。）
-        if (!outcome.Ok && !outcome.Skipped && !string.IsNullOrWhiteSpace(outcome.Error))
+        var install = await LauncherRepositoryInstall.InstallAsync(
+            repoCatalog,
+            settings,
+            downloader,
+            repo,
+            versionName: null,
+            accessToken: LauncherAccountClient.CurrentAccessToken,
+            progress: null,
+            cancellation).ConfigureAwait(false);
+
+        if (!install.Ok || install.Build is not { } build)
         {
-            var contracts = await LauncherReleaseSource.ContractSourceUrlsAsync(cancellation).ConfigureAwait(false);
-            var source = LauncherReleaseSource.Resolve(repo,
-                contracts.TryGetValue(repo, out string? contractUrl) ? contractUrl : string.Empty,
-                adapter.Url);
-            if (source.Kind is not ReleaseHostKind.GitHub && source.Host.Length > 0)
-            {
-                job.Log($"该仓库上游在 {source.Host}，一键更新只支持 GitHub 产物", "warn");
-                return new DeployOutcome
-                {
-                    Error = $"{outcome.Error}（上游在 {source.Host}，一键更新只支持 GitHub 产物，请到上游发布页手动下载）",
-                };
-            }
+            string message = string.IsNullOrWhiteSpace(install.Message) ? "从本站仓库目录下载失败" : install.Message;
+            job.Log(message, "warn");
+            return new DeployOutcome { Error = message };
         }
 
-        if (outcome.Ok)
+        // 同步更新旧版 settings.Installed 登记，保证两处状态一致。
+        var installedPort = new InstalledPort
         {
-            var settings = LauncherSettingsStore.Current;
-            if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(repo, out var seen) &&
-                seen.Length > 0 && !string.Equals(seen, outcome.Port?.Version, StringComparison.Ordinal))
-            {
-                job.Log($"版本 {seen} → {outcome.Port?.Version}，清理旧着色器缓存", "warn");
-                LauncherPrecompile.ClearCache(settings, repo);
-            }
+            Repo = build.Repo,
+            Version = build.Version,
+            PortDir = build.Directory,
+            ExePath = Path.Combine(build.Directory, build.FileName),
+            SizeBytes = build.SizeBytes,
+            DeployedAt = build.InstalledAt,
+        };
+        settings.Installed[build.Repo] = installedPort;
+        LauncherSettingsStore.Save(settings);
+
+        if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(build.Repo, out var seen) &&
+            seen.Length > 0 && !string.Equals(seen, build.Version, StringComparison.Ordinal))
+        {
+            job.Log($"版本 {seen} → {build.Version}，清理旧着色器缓存", "warn");
+            LauncherPrecompile.ClearCache(settings, build.Repo);
         }
-        return outcome;
+
+        job.Log($"已从本站仓库目录更新到 {build.Version}");
+        return new DeployOutcome { Ok = true, Port = installedPort };
     }
 }

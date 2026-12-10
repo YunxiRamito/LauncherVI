@@ -72,14 +72,14 @@ public sealed partial class RepositoryManagePane : UserControl
 
         internal bool PrimaryFolderExists { get; set; } = true;
         internal bool FolderMissing => PrimaryDirectory.Length == 0 || !PrimaryFolderExists;
-        internal bool HasUpdate => LatestVersion.Length > 0 && CurrentVersion.Length > 0
-                                   && !string.Equals(LatestVersion, CurrentVersion, StringComparison.OrdinalIgnoreCase);
+        internal bool HasUpdate => LauncherUpdates.IsCatalogVersionNewer(CurrentVersion, LatestVersion);
     }
 
     private sealed class DiskScanInput
     {
         internal string Repo { get; init; } = string.Empty;
         internal string PrimaryDirectory { get; init; } = string.Empty;
+        internal string SharedShaderDirectory { get; init; } = string.Empty;
         internal List<(string Version, List<string> Directories, List<string> CandidateShaders)> Versions { get; } = [];
     }
 
@@ -377,6 +377,10 @@ public sealed partial class RepositoryManagePane : UserControl
             {
                 Repo = repo,
                 PrimaryDirectory = repository.PrimaryDirectory,
+                // 共享缓存模式下，实际着色器落在共享缓存根（仅用于统计显示，不加入可随单仓库卸载删除的列表）。
+                SharedShaderDirectory = settings.Precompile.CacheMode != "perPort"
+                    ? LauncherPrecompile.PortCacheDir(settings, repo)
+                    : string.Empty,
             };
             foreach (var version in repository.Versions)
             {
@@ -470,6 +474,11 @@ public sealed partial class RepositoryManagePane : UserControl
 
                 result.ShaderDirectories.AddRange(allShaders);
                 long shaderBytes = allShaders.Sum(dir => LauncherPaths.DirSize(dir, 50_000));
+                if (shaderBytes == 0 && input.SharedShaderDirectory.Length > 0
+                    && System.IO.Directory.Exists(input.SharedShaderDirectory))
+                {
+                    shaderBytes = LauncherPaths.DirSize(input.SharedShaderDirectory, 50_000);
+                }
                 list.Add(new DiskScanResult
                 {
                     Repo = result.Repo,
@@ -1039,6 +1048,8 @@ public sealed partial class RepositoryManagePane : UserControl
         // 版本隔离模式下按当前仓库和版本清理，所有端口共享时不能随单个仓库卸载。
         if (repo.Length > 0 && settings.Precompile.CacheMode == "perPort")
             yield return LauncherPrecompile.PortCacheDir(settings, repo);
+        if (repo.Length > 0 && settings.EffectiveShaderDir.Length > 0)
+            yield return Path.Combine(settings.EffectiveShaderDir, LauncherPaths.RepoSegment(repo));
         if (repo.Length > 0 && version.Length > 0)
             yield return settings.ShaderDirFor(repo, version);
     }
@@ -1083,12 +1094,9 @@ public sealed partial class RepositoryManagePane : UserControl
         }).OfType<string>();
 
     private static string NewestCatalogVersion(RepositoryRecord? record) =>
-        record?.Versions
-            .OrderByDescending(version => LauncherVersionNames.TryParse(version.Name, out var stamp)
-                ? (stamp.Date, stamp.Ordinal)
-                : (LauncherVersionNames.ParseTime(version.BuiltAt), 0))
-            .Select(version => version.Name)
-            .FirstOrDefault() ?? string.Empty;
+        record is null
+            ? string.Empty
+            : LauncherRepositoryInstall.PickVersion(record, versionName: null)?.Name ?? string.Empty;
 
     private static string BuiltAtOf(RepositoryRecord? record, string version) =>
         record?.Versions.FirstOrDefault(entry => Same(entry.Name, version))?.BuiltAt ?? string.Empty;

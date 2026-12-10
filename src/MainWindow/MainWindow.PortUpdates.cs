@@ -195,9 +195,6 @@ public sealed partial class MainWindow
         foreach (string repo in repos)
         {
             cancellation.ThrowIfCancellationRequested();
-            var adapter = registry.Get(repo);
-            if (adapter is null)
-                continue;
 
             string note = string.Format(_text.Get("portUpdateWorking"), done + 1, repos.Count, repo);
             PreferencesPane.SetPortUpdateProgress(repos.Count, done, note);
