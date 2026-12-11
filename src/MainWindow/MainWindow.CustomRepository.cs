@@ -401,6 +401,7 @@ public sealed partial class MainWindow
                 // 脚本/解释器仓库（powershell -File launch.ps1 之类）缺配置时会秒退，端口日志一条都不会留；
                 // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
                 EnsureScriptPackageGameDir(localPlan);
+                BeginPluginLaunch(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 var tail = new Queue<string>();
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
@@ -423,6 +424,7 @@ public sealed partial class MainWindow
             else
             {
                 await PrepareLarpShaderHeapAsync(localPlan, gpu, _lifetime.Token);
+                BeginPluginLaunch(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
                     {

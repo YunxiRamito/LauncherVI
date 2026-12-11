@@ -200,7 +200,9 @@ public sealed partial class MainWindow
                 ShellInteractive = SetShellControlsEnabled,
             };
 
-            _pluginSurfaceElement = provider.SurfaceProvider.CreateSurface(context);            PluginSurfaceHost.Content = _pluginSurfaceElement;
+            _pluginSurfaceElement = _pluginHost.Guard(provider,
+                () => provider.SurfaceProvider!.CreateSurface(context));
+            PluginSurfaceHost.Content = _pluginSurfaceElement;
             PluginSurfaceHost.Visibility = _pluginSurfaceElement is null
                 ? Visibility.Collapsed
                 : Visibility.Visible;

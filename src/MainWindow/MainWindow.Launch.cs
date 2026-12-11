@@ -1098,24 +1098,10 @@ public sealed partial class MainWindow
             // DLL) shows up in the console and the log instead of vanishing.
             var gameJob = job;
 
-            // 插件 Mod：在进程拉起之前把参数、环境变量和文件挂进这次启动。
-            // 插件抛错只会少它这一份贡献，启动照常继续。
-            var launchSession = new LaunchSessionInfo
-            {
-                RepositoryId = repo,
-                Executable = plan.Exe,
-                Arguments = plan.Args.ToArray(),
-                WorkingDirectory = plan.Workdir,
-                Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal),
-            };
-            if (_pluginHost is not null)
-            {
-                foreach (string note in _pluginHost.ApplyMods(plan, repo, repo, installed.Version))
-                    job.Log(note);
-                launchSession.Arguments = plan.Args.ToArray();
-                launchSession.Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
-                _pluginHost.NotifyLaunching(launchSession);
-            }
+            // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
+            // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
+            LaunchSessionInfo launchSession = BeginPluginLaunch(plan, repo, installed.Version, note => job.Log(note));
+            _ = launchSession;
 
             job.Log($"启动：{plan.Exe}");
             job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
@@ -1139,11 +1125,7 @@ public sealed partial class MainWindow
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
                 }, showConsole);
-            if (_pluginHost is not null && _gameProcess is { } startedGame)
-            {
-                launchSession.ProcessId = startedGame.Id;
-                _pluginHost.NotifyStarted(launchSession);
-            }
+            MarkPluginSessionStarted(_gameProcess);
             UpdateForceStopButton();
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
@@ -2088,15 +2070,9 @@ public sealed partial class MainWindow
                 UpdateForceStopButton();
         }
 
-        _pluginHost?.NotifyExited(new GameExitInfo
-        {
-            RepositoryId = repo,
-            Executable = plan?.Exe ?? string.Empty,
-            ExitCode = code,
-            DurationSeconds = _launchFlowStartedAt is { } startedAt
-                ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
-                : 0,
-        });
+        EndPluginSession(code, _launchFlowStartedAt is { } startedAt
+            ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
+            : 0);
 
         if (_closed)
             return;
@@ -2227,6 +2203,8 @@ public sealed partial class MainWindow
 
         PlayThemeSound("back");
         _forceStoppedByUser = true;
+        // 会话若还开着（加载中/已拉起），这里先收口：插件不该永远停在 running。
+        EndPluginSessionIfOpen();
         CancelPendingLaunch();
         if (hadPending)
         {

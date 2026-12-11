@@ -711,8 +711,15 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (node is not null)
         {
             var renderer = new UiNodeRenderer(ResolveUiToneBrush, c.ExecuteCommand);
-            if (renderer.Render(node) is { } rendered)
-                entry.Body.Children.Add(rendered);
+            try
+            {
+                if (renderer.Render(node) is { } rendered)
+                    entry.Body.Children.Add(rendered);
+            }
+            catch (Exception ex)
+            {
+                LauncherLog.Write("widgets", $"声明式节点渲染失败 ({entry.Key})：{ex.Message}");
+            }
         }
     }
 

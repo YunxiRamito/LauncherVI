@@ -42,6 +42,7 @@ internal static class Program
         DanmakuManifestSettingsAreRenderable();
         ModsRoundTrip();
         CapabilitiesAreClassified();
+        DeclarativePluginIsLoadable();
 
         Console.WriteLine();
         Console.WriteLine(_fail == 0 ? $"ALL PASS  ({_pass})" : $"FAILED: {_fail} / {_pass + _fail}");
@@ -214,6 +215,49 @@ internal static class Program
             string.Join(",", unknown));
         Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
         Check("契约版本为 6", PluginContract.Version == 6, PluginContract.Version.ToString());
+    }
+
+    /// <summary>
+    /// 只写 JSON 的声明式插件：没有入口程序集时，只要带了 widgets 就必须能加载。
+    /// 这条规则曾被 IsLoadable 的「必须有 entryAssembly」判据挡住，导致 README 承诺的
+    /// 「一个 plugin.json 就能用」实际装不上。
+    /// </summary>
+    private static void DeclarativePluginIsLoadable()
+    {
+        var withWidget = new PluginManifest
+        {
+            Id = "com.test.declarative",
+            Name = "Declarative",
+            ContractVersion = PluginContract.Version,
+            Widgets =
+            [
+                new DeclarativeWidget { Id = "hello", Title = "Hi" },
+            ],
+        };
+        Check("声明式插件（无入口程序集）可加载", withWidget.IsLoadable(out string reason1), reason1);
+
+        var empty = new PluginManifest
+        {
+            Id = "com.test.empty",
+            Name = "Empty",
+        };
+        Check("既无入口也无 widgets 的清单被拒", !empty.IsLoadable(out string reason2), reason2);
+
+        var halfWritten = new PluginManifest
+        {
+            Id = "com.test.half",
+            Name = "Half",
+            EntryAssembly = "Half.dll",
+        };
+        Check("只写 entryAssembly 的清单被拒", !halfWritten.IsLoadable(out string reason3), reason3);
+
+        var typesOnly = new PluginManifest
+        {
+            Id = "com.test.types",
+            Name = "Types",
+            EntryType = "X.Y",
+        };
+        Check("只写 entryType 的清单被拒", !typesOnly.IsLoadable(out string reason4), reason4);
     }
 
     private static void MalformedJsonDoesNotThrow()

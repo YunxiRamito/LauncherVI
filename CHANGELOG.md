@@ -11,6 +11,12 @@
   - 将 `skuza-oss/vodka`、`recklessfish/CNF-Larp`、`Decbuan/Larp-D`、`Androtim/MiniXS`、`kodachromez/nerr-kodachrome` 纳入 `IsLarpRepo()` 识别，读取 `<cacheDir>/pipelines/created-pipelines.bin` 与 `blobs*` / `warm-manifest-v1.bin`，消除启动日志与诊断报告中误报「没有 `known-pipelines.bin` / `0 pipelines known`」的问题；
   - 同步将 `vodka` / `minixs` / `nerr` 纳入 `LauncherSaves.PortHints`（`UsesDirectDataDir`），与在线契约 `LARP_DATA_DIR={dataDir}` 的直挂存档路径保持一致。
 
+- **插件层审计修复（三批，详见 `docs/plugin-layer-audit-2026-12-11.md`）**：
+  - **边界收敛**：`IsLoadable` 放行「没有入口程序集、但带了 widgets」的声明式插件（此前该分支永远不可达，README 承诺的「一个 plugin.json 就能用」实际装不上）；`ActivateThemePack` 补 `theme.override` 检查；存储写权限改为每次现读（关掉开关立即生效）；`FolderFor` 找不到插件时返回空而不是回退到共享根；`UiNodeRenderer` 补空值兜底与深度/节点上限；`Guard` 接到 surface / overlay 创建点，失败计数真正开始工作。
+  - **启动与退出记账**：新增 `MainWindow.PluginSession` 会话助手（`BeginPluginLaunch` / `MarkPluginSessionStarted` / `EndPluginSession`），自定义仓库启动、Series S 重试、Larp 恢复启动统一走它——此前自定义仓库完全绕过插件管线却仍会发出 Exited，重试则有 Started 无 Launching；强停与关窗时补发一次 `NotifyExited`（退出码 -1），插件不再永远停在 running。
+  - **安全与语义**：Mod 文件操作改用 `LauncherPaths.TryResolveInside` / `HasReparsePoint`（修掉尾分隔符误拒与 junction 穿透），复制源限定为插件目录或数据目录；主题覆盖表加锁；总线注释改为「同步、在发布线程执行」并写明 64 000 字符截断；高对比度下忽略插件画刷覆盖；`LoadOne` 失败路径不再重复登记插件。
+  - 验证：Debug 构建 0 警告 0 错误；`PluginManifestChecks` **73/73**（新增 4 条声明式插件用例）、`RepositoryBuildChecks` 303/303、`AdapterContractChecks` 55/55；实机替换本地构建后：后台线程压力插件 230 轮零 `RPC_E_WRONG_THREAD`、纯 JSON 插件成功加载（`已加载声明式插件（1 个组件）`）、`storage.write` 写入照常。
+
 ## 0.3.1 · 2026-12-11
 
 - 版本：`0.3.1`，文件版本：`0.3.1.0`（正式 Release）。

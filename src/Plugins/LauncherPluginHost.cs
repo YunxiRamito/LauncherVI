@@ -44,6 +44,13 @@ internal sealed class LauncherPluginHost
     /// </summary>
     private bool _pendingRepaint;
 
+    /// <summary>
+    /// Guards <see cref="_brushOverrides"/>. The contract lets a plugin restyle a brush from any
+    /// thread while the UI thread is reading the table during ApplyAppearance, so the dictionary
+    /// must not be touched without it.
+    /// </summary>
+    private readonly object _overridesGate = new();
+
     /// <summary>The shared language / repository bus for this window.</summary>
     internal PluginEventBus Events => _services.Events;
 
@@ -808,7 +815,10 @@ internal sealed class LauncherPluginHost
         {
             loaded.Enabled = false;
             loaded.Error = error.Message;
-            _plugins.Add(loaded);
+            // 加载中途抛错（Initialize / RestoreBrushOverrides）时实例可能已经登记过，
+            // 再 Add 一份会让按 id 查找拿到错误条目。
+            if (!_plugins.Contains(loaded))
+                _plugins.Add(loaded);
             LauncherLog.Write("plugins", $"{name}：加载失败 —— {error}");
         }
     }
@@ -929,10 +939,17 @@ internal sealed class LauncherPluginHost
 
     internal IPluginLog LogFor(string pluginId) => new PluginLogger(pluginId);
 
+    /// <summary>
+    /// The plugin's own folder, or empty when it is no longer loaded.
+    ///
+    /// Deliberately not falling back to a shared root: a disabled plugin whose background thread
+    /// still holds the facade would otherwise write into the plugin root, outside its own sandbox.
+    /// The storage service turns the empty string into "refuse everything".
+    /// </summary>
     internal string FolderFor(string pluginId) =>
         _plugins.FirstOrDefault(plugin =>
             string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Folder
-        ?? PluginRoot();
+        ?? string.Empty;
 
     internal bool CanThemeOverride(PluginManifest manifest, out string reason)
     {
@@ -1007,10 +1024,13 @@ internal sealed class LauncherPluginHost
     internal IReadOnlyDictionary<string, Windows.UI.Color> OverridesOf(string pluginId)
     {
         var result = new Dictionary<string, Windows.UI.Color>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, entry) in _brushOverrides)
+        lock (_overridesGate)
         {
-            if (string.Equals(entry.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-                result[key] = entry.Color;
+            foreach (var (key, entry) in _brushOverrides)
+            {
+                if (string.Equals(entry.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                    result[key] = entry.Color;
+            }
         }
         return result;
     }
@@ -1019,32 +1039,43 @@ internal sealed class LauncherPluginHost
     internal IReadOnlyDictionary<string, Windows.UI.Color> AllBrushOverrides()
     {
         var result = new Dictionary<string, Windows.UI.Color>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, entry) in _brushOverrides)
-            result[key] = entry.Color;
+        lock (_overridesGate)
+        {
+            foreach (var (key, entry) in _brushOverrides)
+                result[key] = entry.Color;
+        }
         return result;
     }
 
     /// <summary>What the window should paint <paramref name="brushKey"/> with, if a plugin claimed it.</summary>
-    internal Windows.UI.Color? BrushOverrideFor(string brushKey) =>
-        _brushOverrides.TryGetValue(brushKey, out var entry) ? entry.Color : null;
+    internal Windows.UI.Color? BrushOverrideFor(string brushKey)
+    {
+        lock (_overridesGate)
+            return _brushOverrides.TryGetValue(brushKey, out var entry) ? entry.Color : null;
+    }
 
     internal void SetBrushOverride(string pluginId, string brushKey, Windows.UI.Color color, IPluginSettings settings)
     {
-        if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
-            !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+        lock (_overridesGate)
         {
-            LauncherLog.Write("plugins", $"{pluginId}：{brushKey} 已被 {existing.PluginId} 占用，先到先得");
-            return;
+            if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
+                !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+            {
+                LauncherLog.Write("plugins", $"{pluginId}：{brushKey} 已被 {existing.PluginId} 占用，先到先得");
+                return;
+            }
+
+            // Writing the same colour again is common (a theme plugin re-applying its palette on
+            // every tick). Skipping it keeps that from becoming a repaint request each time.
+            if (existing.Color == color &&
+                string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _brushOverrides[brushKey] = (pluginId, color);
         }
 
-        // Writing the same colour again is common (a theme plugin re-applying its palette on
-        // every tick). Skipping it keeps that from becoming a repaint request each time.
-        if (_brushOverrides.TryGetValue(brushKey, out var current) &&
-            current.Color == color &&
-            string.Equals(current.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        _brushOverrides[brushKey] = (pluginId, color);
+        // Persisting and repainting stay outside the lock: both can be slow and neither may run
+        // while another plugin is reading the table.
         settings.Set(OverrideSettingKey(brushKey), FormatColor(color));
         settings.Save();
         RequestRepaint();
@@ -1052,11 +1083,15 @@ internal sealed class LauncherPluginHost
 
     internal bool ClearBrushOverride(string pluginId, string brushKey, IPluginSettings settings)
     {
-        if (!_brushOverrides.TryGetValue(brushKey, out var existing) ||
-            !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-            return false;
+        lock (_overridesGate)
+        {
+            if (!_brushOverrides.TryGetValue(brushKey, out var existing) ||
+                !string.Equals(existing.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                return false;
 
-        _brushOverrides.Remove(brushKey);
+            _brushOverrides.Remove(brushKey);
+        }
+
         settings.Set(OverrideSettingKey(brushKey), string.Empty);
         settings.Save();
         RequestRepaint();
@@ -1065,18 +1100,22 @@ internal sealed class LauncherPluginHost
 
     internal void ClearBrushOverrides(string pluginId, IPluginSettings settings)
     {
-        var mine = _brushOverrides
-            .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
-            .Select(pair => pair.Key)
-            .ToArray();
+        string[] mine;
+        lock (_overridesGate)
+        {
+            mine = _brushOverrides
+                .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Key)
+                .ToArray();
+            foreach (string key in mine)
+                _brushOverrides.Remove(key);
+        }
+
         if (mine.Length == 0)
             return;
 
         foreach (string key in mine)
-        {
-            _brushOverrides.Remove(key);
             settings.Set(OverrideSettingKey(key), string.Empty);
-        }
         settings.Save();
         RequestRepaint();
     }
@@ -1110,10 +1149,19 @@ internal sealed class LauncherPluginHost
             string brushKey = key["theme.brush.".Length..];
             if (!PluginPaletteKeys.IsOverridable(brushKey) || !TryParseColor(value, out var color))
                 continue;
-            if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
-                !string.Equals(existing.PluginId, manifest.Id, StringComparison.OrdinalIgnoreCase))
+
+            // 全透明的可读性画刷在写入时就被拒，恢复路径也必须拒绝：设置文件是插件自己写的，
+            // 绕过 OverrideBrush 直接改文件不能成为后门。
+            if (color.A == 0 && PluginPaletteKeys.MustStayVisible(brushKey))
                 continue;
-            _brushOverrides[brushKey] = (manifest.Id, color);
+
+            lock (_overridesGate)
+            {
+                if (_brushOverrides.TryGetValue(brushKey, out var existing) &&
+                    !string.Equals(existing.PluginId, manifest.Id, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                _brushOverrides[brushKey] = (manifest.Id, color);
+            }
         }
     }
 
@@ -1254,7 +1302,9 @@ internal sealed class LauncherPluginHost
 
             foreach (ModFileAction action in contribution.Files)
             {
-                string failure = ApplyModFileAction(plan.Workdir, action);
+                string pluginFolder = plugin.Folder;
+                string pluginDataDir = Path.Combine(plugin.Folder, "data");
+                string failure = ApplyModFileAction(plan.Workdir, action, pluginFolder, pluginDataDir);
                 if (failure.Length > 0)
                 {
                     LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：{failure}");
@@ -1275,8 +1325,17 @@ internal sealed class LauncherPluginHost
         return notes;
     }
 
-    /// <summary>Applies one file step inside the game directory. Returns an error, or empty.</summary>
-    internal static string ApplyModFileAction(string gameDirectory, ModFileAction action)
+    /// <summary>
+    /// Applies one file step inside the game directory. Returns an error, or empty.
+    ///
+    /// The target is resolved through <see cref="LauncherPaths.TryResolveInside"/> (which trims
+    /// trailing separators and compares segment-wise) and refused when its parent chain crosses a
+    /// reparse point, so a junction inside the game folder cannot be used to write outside it.
+    /// A copy source must come from the plugin's own folder or data folder: otherwise a mod could
+    /// quietly copy any file the launcher can read into the game directory.
+    /// </summary>
+    internal static string ApplyModFileAction(string gameDirectory, ModFileAction action,
+        string? pluginFolder = null, string? pluginDataDir = null)
     {
         if (string.IsNullOrWhiteSpace(gameDirectory))
             return "游戏目录未知，文件操作已跳过";
@@ -1284,25 +1343,19 @@ internal sealed class LauncherPluginHost
         string root;
         try
         {
-            root = Path.GetFullPath(gameDirectory);
+            root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
         }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
         {
             return $"游戏目录无效：{error.Message}";
         }
 
-        string target;
-        try
-        {
-            target = Path.GetFullPath(Path.Combine(root, action.RelativeTarget ?? string.Empty));
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return $"目标路径无效：{action.RelativeTarget}";
-        }
-
-        if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (!LauncherPaths.TryResolveInside(root, Path.Combine(root, action.RelativeTarget ?? string.Empty), out string target))
             return $"拒绝越界写入：{action.RelativeTarget}";
+
+        string targetParent = Path.GetDirectoryName(target) ?? string.Empty;
+        if (targetParent.Length > 0 && LauncherPaths.HasReparsePoint(root, targetParent))
+            return $"拒绝穿过符号链接写入：{action.RelativeTarget}";
 
         try
         {
@@ -1311,9 +1364,11 @@ internal sealed class LauncherPluginHost
                 case ModFileActionKind.Copy:
                     if (string.IsNullOrWhiteSpace(action.SourcePath) || !File.Exists(action.SourcePath))
                         return $"源文件不存在：{action.SourcePath}";
+                    if (!SourceIsOwnedByPlugin(action.SourcePath, pluginFolder, pluginDataDir))
+                        return $"拒绝从插件目录之外复制：{action.SourcePath}";
                     if (File.Exists(target) && !action.Overwrite)
                         return string.Empty;
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    Directory.CreateDirectory(targetParent);
                     File.Copy(action.SourcePath, target, overwrite: action.Overwrite);
                     return string.Empty;
 
@@ -1323,6 +1378,8 @@ internal sealed class LauncherPluginHost
                     return string.Empty;
 
                 case ModFileActionKind.Delete:
+                    if (LauncherPaths.HasReparsePoint(root, target))
+                        return $"拒绝删除符号链接：{action.RelativeTarget}";
                     if (File.Exists(target))
                         File.Delete(target);
                     else if (Directory.Exists(target))
@@ -1338,6 +1395,28 @@ internal sealed class LauncherPluginHost
         {
             return $"文件操作失败（{action.RelativeTarget}）：{error.Message}";
         }
+    }
+
+    /// <summary>A copy source may only come from the plugin's folder or its data folder.</summary>
+    private static bool SourceIsOwnedByPlugin(string sourcePath, string? pluginFolder, string? pluginDataDir)
+    {
+        // No ownership information (direct calls / tests): keep the old behaviour instead of
+        // refusing everything. ApplyMods always passes both folders, so real launches are gated.
+        if (string.IsNullOrEmpty(pluginFolder) && string.IsNullOrEmpty(pluginDataDir))
+            return true;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(sourcePath);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        return (!string.IsNullOrEmpty(pluginFolder) && LauncherPaths.IsInside(pluginFolder, full))
+               || (!string.IsNullOrEmpty(pluginDataDir) && LauncherPaths.IsInside(pluginDataDir, full));
     }
 
     // ---- launch observers -------------------------------------------------------

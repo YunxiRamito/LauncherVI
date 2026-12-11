@@ -361,7 +361,7 @@ internal sealed class PluginHostFacade : IPluginHost
 
     public IStorageService Storage =>
         _storage ??= new PluginStorageService(Manifest.Id, () => _owner.FolderFor(Manifest.Id),
-            Manifest.HasCapability(PluginCapabilities.StorageWrite) && _owner.AllowStorage);
+            () => Manifest.HasCapability(PluginCapabilities.StorageWrite) && _owner.AllowStorage);
 
     public ISystemService System => _system ??= new PluginSystemService(_services.ReadLoad);
 

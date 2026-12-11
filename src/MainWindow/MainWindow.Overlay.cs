@@ -162,7 +162,9 @@ public sealed partial class MainWindow
             };
             mount.Context = context;
 
-            var element = plugin.OverlayProvider.CreateOverlay(context);
+            // Guard 让插件回调失败计入该插件的失败次数（否则 Failures 永远是 0，
+            // 类注释里"反复失败的插件会被记下来"就只是句空话）。
+            var element = _pluginHost.Guard(plugin, () => plugin.OverlayProvider!.CreateOverlay(context));
             if (element is null)
                 return null;
 

@@ -48,13 +48,16 @@ public sealed class FilePickerFilter
 /// A small in-process message bus so two plugins can cooperate without knowing each other.
 ///
 /// Topics are plain strings; a theme plugin can announce <c>"theme.accent"</c> and a HUD can
-/// follow without either plugin referencing the other's assembly. Messages are delivered on the
-/// UI thread, in publish order, and a handler that throws is logged and skipped — one bad
-/// subscriber never stops the others.
+/// follow without either plugin referencing the other's assembly.
 ///
-/// This is not a security boundary: the payload is a string the host copies for every
-/// subscriber. Keep it small (the host drops anything over 64 KB) and put paths or ids in it,
-/// not megabytes of data.
+/// <para><b>Threading:</b> delivery is synchronous and happens <em>on the thread that calls
+/// <see cref="Publish"/></em>, in publish order. A handler that touches UI must marshal itself
+/// (a publish from a worker thread would otherwise reach a handler on that worker thread). A
+/// handler that throws is logged and skipped — one bad subscriber never stops the others.</para>
+///
+/// <para>This is not a security boundary: the payload is a string the host copies for every
+/// subscriber. Keep it small — the host truncates anything over 64 000 characters and logs it —
+/// and put paths or ids in it, not megabytes of data.</para>
 /// </summary>
 public interface IPluginBus
 {

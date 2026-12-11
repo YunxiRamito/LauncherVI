@@ -57,8 +57,12 @@ public sealed partial class MainWindow
         LauncherLog.Write("launch", $"Series S 重试：{repo} {LauncherLaunch.DescribeArgv(args)}");
         try
         {
+            // 重试同样是"一次启动"：插件要重新拿到 Contribute / Launching / Started，
+            // 否则一个启动周期里会出现两次 Exited、零次 Started。
+            BeginPluginLaunch(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
             var process = LauncherExe.StartDetached(retry.Exe, retry.Args, retry.Workdir, retry.Env,
                 LauncherRuntime.Settings.Ui.LogMode);
+            MarkPluginSessionStarted(process);
             _gameProcess = process;
             UpdateForceStopButton();
             var settings = LauncherRuntime.Settings;
