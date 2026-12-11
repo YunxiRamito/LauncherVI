@@ -130,6 +130,7 @@ public sealed partial class LauncherConsolePane : UserControl
         PaneSubtitle.Text = Text("consoleSubtitle");
         ClearButton.Content = Text("consoleClear");
         CopyButton.Content = Text("consoleCopy");
+        ExportButton.Content = Text("consoleExport");
         CancelAllButton.Content = Text("moreCancelAll");
         FollowCheck.Content = Text("consoleFollow");
         LogModeCheck.Content = Text("consoleLogMode");
@@ -805,24 +806,50 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void CopyButton_Click(object sender, RoutedEventArgs args)
     {
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(BuildTranscript());
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+    }
+
+    /// <summary>
+    /// 一键导出：把「上次 + 本次」两段完整抄成一个文件，再打开日志目录。
+    /// 导的是磁盘上的全量（不受 INFO/WARN/ERROR 勾选影响），因为目的就是发给别人排查。
+    /// </summary>
+    private void ExportButton_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            Directory.CreateDirectory(LauncherPaths.LogDir);
+            string exportPath = Path.Combine(LauncherPaths.LogDir, $"launcher-export-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            File.WriteAllText(exportPath, BuildTranscript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            LauncherPaths.OpenExternal(LauncherPaths.LogDir);
+            LauncherLog.Write("console", $"{Text("consoleExportLog")}（{exportPath}）");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            LauncherLog.Warn("console", $"导出日志失败：{error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    /// <summary>日志正文（两段会话全文），复制与导出共用。</summary>
+    private string BuildTranscript()
+    {
         var builder = new StringBuilder();
         if (_previousLines.Count > 0)
         {
-            builder.Append(PreviousHeader.Text).Append('\n');
+            builder.AppendLine(PreviousHeader.Text);
             foreach (string line in _previousLines)
-                builder.Append(line).Append('\n');
-            builder.Append('\n');
+                builder.AppendLine(line);
+            builder.AppendLine();
         }
         if (_currentLines.Count > 0)
         {
-            builder.Append(CurrentHeader.Text).Append('\n');
+            builder.AppendLine(CurrentHeader.Text);
             foreach (string line in _currentLines)
-                builder.Append(line).Append('\n');
+                builder.AppendLine(line);
         }
 
-        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(builder.ToString());
-        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        return builder.ToString();
     }
 
     /// <summary>日志模式开关：写回设置（要落盘，下次启动仍生效）。</summary>

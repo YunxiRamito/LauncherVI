@@ -208,6 +208,8 @@
                                 Click="CancelAllButton_Click" />
                         <Button x:Name="ClearButton" Style="{StaticResource ConsoleButtonStyle}"
                                 AutomationProperties.AutomationId="ConsoleClearButton" Click="ClearButton_Click" />
+                        <Button x:Name="ExportButton" Style="{StaticResource ConsoleButtonStyle}"
+                                AutomationProperties.AutomationId="ConsoleExportButton" Click="ExportButton_Click" />
                         <Button x:Name="CopyButton" Style="{StaticResource ConsoleButtonStyle}"
                                 AutomationProperties.AutomationId="ConsoleCopyAllButton" Click="CopyButton_Click" />
                     </StackPanel>
