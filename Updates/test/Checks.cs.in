@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.IO.Pipes;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -226,6 +227,17 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     }
     Console.WriteLine("PASS: 4-source latency ranking (R2/VI/VIX/GitHub), autoProbe=false direct/fallback mode, GitHub allowlisted redirects, flattened asset URL, and untrusted redirect rejection");
 
+    await CheckResilientApplyAndRollbackAsync(root);
+    await CheckPendingUpdateWatchdogAndRollbackAsync(root, client, Sign);
+    await CheckHealthReporterOffUiThreadAsync();
+    if (OperatingSystem.IsWindows())
+    {
+        string? selfImage = UpdateParentProcess.TryGetProcessImagePath(Process.GetCurrentProcess());
+        Assert(!string.IsNullOrEmpty(selfImage) && StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(selfImage), Path.GetFullPath(Environment.ProcessPath!)),
+            $"TryGetProcessImagePath must resolve current executable (got '{selfImage}')");
+    }
+    Console.WriteLine("PASS: transient-lock apply/rollback retry, non-aborting full rollback recovery, QueryFullProcessImageNameW, and off-UI-thread health handshake");
+
     byte[] Sign(byte[] package, string version = "1.1.0", string channel = "stable")
     {
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, version, channel, packageFile = $"LauncherVI-{version}.zip", runtime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55", sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(), publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) });
@@ -259,6 +271,294 @@ static async Task CheckParentExitAsync()
     finally { child.StandardInput.Close(); }
 }
 
+static async Task CheckResilientApplyAndRollbackAsync(string root)
+{
+    string work = Path.Combine(root, "resilient-rollback");
+    string install = Path.Combine(work, "install");
+    string prepared = Path.Combine(work, "prepared");
+    string backup = Path.Combine(work, "backup");
+    Directory.CreateDirectory(install);
+    Directory.CreateDirectory(Path.Combine(install, "src"));
+    Directory.CreateDirectory(prepared);
+    Directory.CreateDirectory(Path.Combine(prepared, "src"));
+
+    string[] files = ["a.deps.json", "b.dll", "c.exe", "d.pri", Path.Combine("src", "e.xbf")];
+    foreach (string rel in files)
+    {
+        File.WriteAllText(Path.Combine(install, rel), "v0.3.2:" + rel);
+        File.WriteAllText(Path.Combine(prepared, rel), "v0.3.3:" + rel);
+    }
+    File.WriteAllText(Path.Combine(prepared, "added.dll"), "v0.3.3:added");
+
+    // 1. ApplyAsync transient lock on c.exe (~180ms) must retry and succeed atomically.
+    List<string> logs = [];
+    var journal1 = new UpdateInstallTransaction.OverlayJournal(install, backup, log: logs.Add);
+    var applyLock = new FileStream(Path.Combine(install, "c.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    Task releaseApplyLock = Task.Run(async () =>
+    {
+        await Task.Delay(180);
+        applyLock.Dispose();
+    });
+    try
+    {
+        await journal1.ApplyAsync(prepared, CancellationToken.None);
+    }
+    finally
+    {
+        applyLock.Dispose();
+        await releaseApplyLock;
+    }
+    foreach (string rel in files)
+        Assert(File.ReadAllText(Path.Combine(install, rel)) == "v0.3.3:" + rel, $"apply must update {rel} after transient lock");
+    Assert(File.Exists(Path.Combine(install, "added.dll")), "apply must create added.dll");
+
+    // 2. Rollback transient lock on c.exe (~200ms) must retry and restore ALL files cleanly.
+    var rollbackLock = new FileStream(Path.Combine(install, "c.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    Task releaseRollbackLock = Task.Run(async () =>
+    {
+        await Task.Delay(200);
+        rollbackLock.Dispose();
+    });
+    try
+    {
+        journal1.Rollback();
+    }
+    finally
+    {
+        rollbackLock.Dispose();
+        await releaseRollbackLock;
+    }
+    foreach (string rel in files)
+        Assert(File.ReadAllText(Path.Combine(install, rel)) == "v0.3.2:" + rel, $"rollback must restore {rel} after transient lock");
+    Assert(!File.Exists(Path.Combine(install, "added.dll")), "rollback must remove newly created added.dll");
+    Assert(logs.Any(line => line.Contains("retry", StringComparison.OrdinalIgnoreCase)), "resilient retry must emit diagnostic log entries");
+
+    // 3. Unrecoverable lock on file #3 (c.exe) MUST NOT abort Rollback: files #1, #2, #4, #5 must ALL still be restored!
+    string backup2 = Path.Combine(work, "backup2");
+    var journal2 = new UpdateInstallTransaction.OverlayJournal(
+        install, backup2,
+        applyRetryDelaysMs: [10, 20],
+        rollbackPass1RetryDelaysMs: [10, 20],
+        rollbackPass2RetryDelaysMs: [10, 20],
+        log: logs.Add);
+    await journal2.ApplyAsync(prepared, CancellationToken.None);
+    using (new FileStream(Path.Combine(install, "c.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    {
+        AggregateException? agg = null;
+        try { journal2.Rollback(); }
+        catch (AggregateException ex) { agg = ex; }
+        Assert(agg is not null && agg.InnerExceptions.Count == 1 && agg.InnerExceptions[0].Message.Contains("c.exe", StringComparison.OrdinalIgnoreCase),
+            "unrecoverable lock on c.exe must report AggregateException for c.exe");
+    }
+    Assert(File.ReadAllText(Path.Combine(install, "a.deps.json")) == "v0.3.2:a.deps.json", "file #1 must be restored");
+    Assert(File.ReadAllText(Path.Combine(install, "b.dll")) == "v0.3.2:b.dll", "file #2 must be restored");
+    Assert(File.ReadAllText(Path.Combine(install, "d.pri")) == "v0.3.2:d.pri", "file #4 AFTER locked file #3 must still be restored");
+    Assert(File.ReadAllText(Path.Combine(install, "src", "e.xbf")) == "v0.3.2:" + Path.Combine("src", "e.xbf"), "file #5 AFTER locked file #3 must still be restored");
+    Assert(!File.Exists(Path.Combine(install, "added.dll")), "newly created file must still be deleted");
+}
+
+static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
+    string root,
+    UpdateFeedClient client,
+    Func<byte[], string, string, byte[]> sign)
+{
+    string work = Path.Combine(root, "watchdog-unit");
+    string install = Path.Combine(work, "app");
+    Directory.CreateDirectory(install);
+    Directory.CreateDirectory(Path.Combine(install, "src"));
+    File.WriteAllText(Path.Combine(install, "LauncherVI.exe"), "v0.3.2.0-exe");
+    File.WriteAllText(Path.Combine(install, "LauncherVI.dll"), "v0.3.2.0-dll");
+    File.WriteAllText(Path.Combine(install, "src", "pane.xbf"), "v0.3.2.0-xbf");
+
+    // Create a multi-file zip with both overwritten files and a newly created nested file.
+    byte[] zipBytes;
+    using (var ms = new MemoryStream())
+    {
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            static void AddEntry(ZipArchive a, string name, string body)
+            {
+                using Stream s = a.CreateEntry(name).Open();
+                s.Write(Encoding.UTF8.GetBytes(body));
+            }
+            AddEntry(archive, "LauncherVI.exe", "v0.3.3.1-exe");
+            AddEntry(archive, "LauncherVI.dll", "v0.3.3.1-dll");
+            AddEntry(archive, "src/pane.xbf", "v0.3.3.1-xbf");
+            AddEntry(archive, "added/new-feature.dll", "v0.3.3.1-added");
+        }
+        zipBytes = ms.ToArray();
+    }
+
+    Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
+    UpdateRelease release = client.VerifyConfiguredEnvelope(sign(zipBytes, "0.3.3.1", "stable"), primary);
+    string pkgPath = Path.Combine(work, release.PackageFile);
+    File.WriteAllBytes(pkgPath, zipBytes);
+
+    // 1. ApplyZipAsync must atomically write pending-update.json on success.
+    string backup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) => Task.FromResult(true));
+    string pendingPath = UpdateWatchdog.GetPendingUpdatePath(install);
+    Assert(File.Exists(pendingPath), "ApplyZipAsync must write pending-update.json upon confirmation");
+    PendingUpdateRecord? pending = UpdateWatchdog.TryReadPendingUpdate(install);
+    Assert(pending is not null
+        && pending.Schema == 1
+        && pending.NewVersion == "0.3.3.1"
+        && pending.PreviousVersion == "0.3.2.0"
+        && StringComparer.OrdinalIgnoreCase.Equals(pending.BackupDirectory, backup)
+        && pending.CreatedFiles.Any(f => f.EndsWith("new-feature.dll", StringComparison.OrdinalIgnoreCase))
+        && pending.BootAttempts == 0
+        && pending.MaxCrashBoots == 2,
+        "pending-update.json must record exact schema, versions, backupDirectory, createdFiles, and boot thresholds");
+
+    // 2. Startup boot-attempt counter increments atomically and triggers rollback after exceeding maxCrashBoots.
+    Assert(!UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.2.0", out _, out _),
+        "mismatched version must not touch pending-update.json");
+    Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b1, out bool ex1)
+        && b1!.BootAttempts == 1 && !ex1, "boot attempt 1/2 must not exceed limit");
+    Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b2, out bool ex2)
+        && b2!.BootAttempts == 2 && !ex2, "boot attempt 2/2 must not exceed limit");
+    Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b3, out bool ex3)
+        && b3!.BootAttempts == 3 && ex3, "boot attempt 3/2 must exceed limit and request rollback");
+
+    // 3. Promotion deletes pending-update.json when version matches.
+    Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.2.0"),
+        "promotion must not delete pending record for a different version");
+    Assert(UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1") && !File.Exists(pendingPath),
+        "promotion must delete pending-update.json for matching version");
+
+    // 4. Re-write pending-update.json with a pruned directory present in backup + fake helper log containing PII,
+    //    then execute pending rollback and verify full restore + rollback-state.json + redacted crash receipt.
+    string prunedInBackup = Path.Combine(backup, "legacy-dir");
+    Directory.CreateDirectory(prunedInBackup);
+    File.WriteAllText(Path.Combine(prunedInBackup, "old.txt"), "legacy-content");
+
+    string helperLog = UpdateWatchdog.GetUpdateHelperLogPath(install);
+    File.WriteAllText(helperLog,
+        @"2026-12-12 06:50:00.000 +08:00 [pid=10] Loading from C:\Users\AliceSecret\AppData\Local\LauncherVI\app with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig123456789" + "\n");
+
+    UpdateWatchdog.WritePendingUpdate(install, pending! with
+    {
+        PrunedDirectories = ["legacy-dir"],
+        BootAttempts = 3,
+    });
+
+    PendingRollbackResult rbResult = UpdateWatchdog.ExecutePendingRollback(
+        pendingPath,
+        reason: @"xaml: fail at C:\Users\AliceSecret\file.txt Authorization: Bearer topsecret_token_999",
+        pass1RetryDelaysMs: [10, 20],
+        pass2RetryDelaysMs: [10, 20]);
+
+    Assert(rbResult.FromVersion == "0.3.3.1" && rbResult.ToVersion == "0.3.2.0", "rollback result versions must match");
+    Assert(File.ReadAllText(Path.Combine(install, "LauncherVI.exe")) == "v0.3.2.0-exe", "pending rollback must restore LauncherVI.exe");
+    Assert(File.ReadAllText(Path.Combine(install, "LauncherVI.dll")) == "v0.3.2.0-dll", "pending rollback must restore LauncherVI.dll");
+    Assert(File.ReadAllText(Path.Combine(install, "src", "pane.xbf")) == "v0.3.2.0-xbf", "pending rollback must restore nested files");
+    Assert(!File.Exists(Path.Combine(install, "added", "new-feature.dll")) && !Directory.Exists(Path.Combine(install, "added")),
+        "pending rollback must delete createdFiles and empty created directories");
+    Assert(File.ReadAllText(Path.Combine(install, "legacy-dir", "old.txt")) == "legacy-content",
+        "pending rollback must restore prunedDirectories if present in backup");
+    Assert(!File.Exists(pendingPath), "pending rollback must remove pending-update.json");
+
+    RollbackStateRecord? rbState = UpdateWatchdog.TryReadRollbackState(install);
+    Assert(rbState is not null
+        && rbState.BlockedVersion == "0.3.3.1"
+        && rbState.RolledBackToVersion == "0.3.2.0"
+        && !rbState.Reason.Contains("AliceSecret", StringComparison.OrdinalIgnoreCase)
+        && !rbState.Reason.Contains("topsecret_token_999", StringComparison.OrdinalIgnoreCase),
+        "rollback-state.json must record blockedVersion/rolledBackToVersion and redact reason");
+
+    Assert(rbResult.CrashReceiptPath is not null && File.Exists(rbResult.CrashReceiptPath),
+        "pending rollback must write pending-crash-*.json into runtimeRoot/crash-queue");
+    string receiptRaw = File.ReadAllText(rbResult.CrashReceiptPath!);
+    Assert(!receiptRaw.Contains("AliceSecret", StringComparison.OrdinalIgnoreCase)
+        && !receiptRaw.Contains("topsecret_token_999", StringComparison.OrdinalIgnoreCase)
+        && !receiptRaw.Contains("sig123456789", StringComparison.OrdinalIgnoreCase)
+        && receiptRaw.Contains("<redacted>", StringComparison.Ordinal),
+        "rollback crash receipt must redact usernames, Bearer tokens, and JWTs");
+    using (JsonDocument receiptDoc = JsonDocument.Parse(receiptRaw))
+    {
+        JsonElement r = receiptDoc.RootElement;
+        Assert(r.GetProperty("appVersion").GetString() == "0.3.3.1"
+            && r.GetProperty("source").GetString() == "update-rollback"
+            && r.GetProperty("wasRollback").GetBoolean()
+            && r.GetProperty("rollbackFromVersion").GetString() == "0.3.3.1"
+            && r.GetProperty("rollbackToVersion").GetString() == "0.3.2.0"
+            && r.GetProperty("updateHelperLog").GetString()!.Contains("<redacted>", StringComparison.Ordinal),
+            "rollback crash receipt JSON fields must match server contract");
+    }
+
+    // 5. blockedVersion suppression logic.
+    Assert(UpdateWatchdog.ShouldSuppressAutoUpdate(rbState, "0.3.3.1", out bool clearSame) && !clearSame,
+        "exact blockedVersion must be suppressed without clearing rollback-state");
+    Assert(!UpdateWatchdog.ShouldSuppressAutoUpdate(rbState, "0.3.3.2", out bool clearNewer) && clearNewer,
+        "strictly newer version (> blockedVersion) must NOT be suppressed and must trigger clearing rollback-state");
+    Assert(!UpdateWatchdog.ShouldSuppressAutoUpdate(rbState, "0.3.3.0", out bool clearOlder) && !clearOlder,
+        "older version (< blockedVersion) must not clear rollback-state");
+
+    // 6. Security validation: reject pending file outside runtimeRoot and invalid backup dir names.
+    await Reject<InvalidDataException>(() =>
+    {
+        UpdateWatchdog.ValidatePendingFileLocation(Path.Combine(work, "pending-update.json"), out _, out _);
+        return Task.CompletedTask;
+    });
+    await Reject<InvalidDataException>(() =>
+    {
+        UpdateWatchdog.ValidateBackupDirectory(Path.Combine(work, "not-a-rollback-dir"), work);
+        return Task.CompletedTask;
+    });
+    Console.WriteLine("PASS: post-update watchdog pending-update.json, boot counter, promotion, ExecutePendingRollback, rollback-state suppression, and redacted rollback receipt");
+}
+
+static async Task CheckHealthReporterOffUiThreadAsync()
+{
+    foreach (bool shouldConfirm in new[] { true, false })
+    {
+        string pipeName = "LauncherVI-" + Guid.NewGuid().ToString("N");
+        string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+        string version = "0.3.3.1";
+        await using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+        Task serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync();
+            byte[] buf = new byte[2048];
+            int total = 0;
+            int nl = -1;
+            while (total < buf.Length)
+            {
+                int n = await server.ReadAsync(buf.AsMemory(total));
+                if (n == 0) break;
+                nl = Array.IndexOf(buf, (byte)'\n', total, n);
+                total += n;
+                if (nl >= 0) break;
+            }
+            Assert(nl > 0, "health reporter must send newline-terminated JSON");
+            using JsonDocument doc = JsonDocument.Parse(buf.AsMemory(0, nl));
+            JsonElement root = doc.RootElement;
+            Assert(root.GetProperty("protocol").GetInt32() == 1
+                && root.GetProperty("nonce").GetString() == nonce
+                && root.GetProperty("version").GetString() == version
+                && root.GetProperty("processId").GetInt32() == Environment.ProcessId,
+                "health reporter payload must match protocol v1");
+            await server.WriteAsync(Encoding.ASCII.GetBytes(shouldConfirm ? "READY\n" : "REJECT\n"));
+            await server.FlushAsync();
+        });
+
+        SynchronizationContext? previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new ThrowingSynchronizationContext());
+        bool result;
+        try
+        {
+            result = await UpdateHealthReporter.ReportIfRequestedAsync(["--launchervi-health-v1", pipeName, nonce, version])
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+        await serverTask;
+        Assert(result == shouldConfirm, $"health reporter expected {shouldConfirm}, got {result}");
+    }
+}
+
 static HttpResponseMessage Response(byte[] body) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
 static byte[] Archive(string name)
 {
@@ -290,4 +590,12 @@ sealed class AsyncFakeHandler : HttpMessageHandler
         ct.ThrowIfCancellationRequested();
         return ReplyAsync(request, ct);
     }
+}
+
+sealed class ThrowingSynchronizationContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state) =>
+        throw new InvalidOperationException("UpdateHealthReporter must not resume on a UI SynchronizationContext.");
+    public override void Send(SendOrPostCallback d, object? state) =>
+        throw new InvalidOperationException("UpdateHealthReporter must not send to a UI SynchronizationContext.");
 }

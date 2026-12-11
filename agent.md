@@ -625,3 +625,11 @@ P1-3 之前缓存按版本分：`<数据目录>\ports\<端口>\<版本>\home\cac
 1. **插件系统**：`LauncherVI.PluginApi` 契约版本（`PluginContract.Version`）、`plugin.json` 字段、`PluginCapabilities` 权限名、插件安装目录或加载规则。
 2. **Mod 系统**：工坊 Mod ZIP 结构、`workshop-installed.json` 台账与路径规则、`IModProvider` 注入契约。
 3. **主题包系统**：`.vitheme` 归档结构、`theme.json` 字段、`themes.json` 索引规范、音效 action id 或体积上限。
+
+---
+
+## 15. 启动器崩溃回执闭环（维护前必查）
+
+- Launcher VI 内置的崩溃与自更新回退上报链路会在脱敏后向官网 `POST https://vi.ramirinko.top/api/launcher/crash-report`（备用 `https://vix.ramirinko.top/api/launcher/crash-report`）提交匿名崩溃回执，由服务端按指纹去重并私密归档在运维侧待处理目录（不提供任何公开读取或删除接口）。
+- 具备服务端维护权限的 Agent 在开始启动器开发或例行维护前，应优先巡检运维侧待处理崩溃回执（`open/`）；对应问题修复、验证并正式发版后，须删除已解决的 `<fingerprint>.json` 回执文件，并在运维侧 `HANDOFF.md` 追加结构化交接记录（日期、指纹、受影响版本、根因、修复提交、发布版本）。
+- 严禁将原始崩溃回执、玩家本机用户名/路径、令牌、Cookie 或任何服务器私密坐标写入公开的 `GTAVI_LAUNCHER` 仓库。

@@ -36,6 +36,8 @@
     <Compile Include="../../src/Engine/LauncherPortIniStore.cs" Link="LauncherPortIniStore.cs" />
     <Compile Include="../../src/Engine/LauncherControlsIni.cs" Link="LauncherControlsIni.cs" />
     <Compile Include="../../src/Engine/LauncherPortProfiles.cs" Link="LauncherPortProfiles.cs" />
+    <!-- 崩溃回执脱敏、体积封顶、本地队列与延后上报：纯 Engine 零 WinUI 依赖。 -->
+    <Compile Include="../../src/Engine/LauncherCrashReporter.cs" Link="LauncherCrashReporter.cs" />
     <EmbeddedResource Include="../../Resources/compiled/launch-profiles.json.gz" LogicalName="LauncherVI.PortProfiles" />
   </ItemGroup>
 </Project>

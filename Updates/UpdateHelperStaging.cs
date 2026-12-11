@@ -76,6 +76,48 @@ internal sealed class UpdateHelperStaging
         }
     }
 
+    /// <summary>
+    /// Synchronous staging path safe for unhandled crash handlers (no async SynchronizationContext hops).
+    /// </summary>
+    internal static UpdateHelperStaging CreateSync(string installDirectory, string stagingParent, long additionalRequiredBytes = 0)
+    {
+        if (additionalRequiredBytes < 0) throw new ArgumentOutOfRangeException(nameof(additionalRequiredBytes));
+        string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
+        string parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingParent));
+        EnsureNoReparsePoints(install);
+        EnsureNoReparsePoints(parent);
+        Directory.CreateDirectory(parent);
+        EnsureNoReparsePoints(parent);
+
+        string manifestPath = Path.Combine(install, ManifestFileName);
+        EnsureNoReparsePoints(manifestPath);
+        IReadOnlyList<PayloadFile> files = ReadManifestSync(install, manifestPath);
+        long totalBytes = files.Sum(file => file.Length);
+        EnsureAvailableSpace(parent, checked(totalBytes + additionalRequiredBytes + FreeSpaceReserveBytes));
+
+        string staging = CreateUniqueDirectory(parent, "helper-");
+        try
+        {
+            CreateActiveLockFile(staging).Dispose();
+            foreach (PayloadFile file in files)
+            {
+                string destination = Path.Combine(staging, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                string destinationDirectory = Path.GetDirectoryName(destination)!;
+                Directory.CreateDirectory(destinationDirectory);
+                EnsureNoReparsePoints(destinationDirectory);
+                File.Copy(file.SourcePath, destination, overwrite: false);
+            }
+
+            EnsureNoReparsePoints(Path.Combine(staging, HelperExecutableFileName));
+            return new UpdateHelperStaging(staging, files, totalBytes);
+        }
+        catch
+        {
+            TryDeleteManagedSlot(parent, staging, "helper-");
+            throw;
+        }
+    }
+
     internal static FileStream OpenActiveLock(string directoryPath)
     {
         string path = Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directoryPath)), ActiveLockFileName);
@@ -242,7 +284,7 @@ internal sealed class UpdateHelperStaging
             return false;
         }
     }
-    private static void EnsureNoReparseTree(string root)
+    internal static void EnsureNoReparseTree(string root)
     {
         EnsureNoReparsePoints(root);
         var pending = new Stack<string>();
@@ -269,6 +311,43 @@ internal sealed class UpdateHelperStaging
         using var reader = new StreamReader(input, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
             detectEncodingFromByteOrderMarks: true);
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.Length == 0) throw new InvalidDataException("The helper file manifest contains an empty entry.");
+            string relativePath = ValidateRelativePath(line);
+            if (!seen.Add(relativePath)) throw new InvalidDataException("The helper file manifest contains a duplicate entry.");
+            string sourcePath = Path.GetFullPath(Path.Combine(install, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            string installPrefix = install + Path.DirectorySeparatorChar;
+            if (!sourcePath.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The helper file manifest escapes the installation directory.");
+            EnsureNoReparsePoints(sourcePath);
+            FileInfo info = new(sourcePath);
+            if (!info.Exists || (info.Attributes & FileAttributes.Directory) != 0)
+                throw new FileNotFoundException("A helper file listed in the publish manifest is missing.", sourcePath);
+            if (info.Length > MaxPayloadBytes) throw new InvalidDataException("A helper file is too large.");
+            result.Add(new PayloadFile(relativePath, sourcePath, info.Length));
+            if (result.Count > MaxManifestEntries) throw new InvalidDataException("The helper file manifest has too many entries.");
+        }
+
+        string[] required = [
+            HelperExecutableFileName,
+            "LauncherVI.UpdateHelper.dll",
+            "LauncherVI.UpdateHelper.deps.json",
+            "LauncherVI.UpdateHelper.runtimeconfig.json",
+        ];
+        foreach (string name in required)
+            if (!seen.Contains(name)) throw new InvalidDataException($"The helper file manifest is missing '{name}'.");
+        if (result.Count == 0) throw new InvalidDataException("The helper file manifest is empty.");
+        return result;
+    }
+
+    private static IReadOnlyList<PayloadFile> ReadManifestSync(string install, string manifestPath)
+    {
+        var result = new List<PayloadFile>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var input = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096);
+        using var reader = new StreamReader(input, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+            detectEncodingFromByteOrderMarks: true);
+        while (reader.ReadLine() is { } line)
         {
             if (line.Length == 0) throw new InvalidDataException("The helper file manifest contains an empty entry.");
             string relativePath = ValidateRelativePath(line);

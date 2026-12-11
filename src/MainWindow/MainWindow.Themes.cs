@@ -104,7 +104,10 @@ public sealed partial class MainWindow
         ThemePlayback.SetLoadingScale(_appearance.LoadingStatusBarScalePercent);
         ApplyAppearance();
         // 第一次按方向键之前就把当前档位的播放器建好，别让那次按键替我们付开文件的钱。
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PreloadThemeSoundPlayers);
+        // 自更新健康探针期间延后到握手完成再预热，避免旧版 UpdateHelper 读取 child.MainModule 时
+        // 与 MediaPlayer 加载 Media Foundation DLL 撞车（PEB 模块链变更引发 ERROR_PARTIAL_COPY）。
+        if (!IsUpdateHealthProbeActive())
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PreloadThemeSoundPlayers);
     }
 
     private static bool IsThemeStoreError(Exception error) => error is LauncherThemePackStoreException or IOException or

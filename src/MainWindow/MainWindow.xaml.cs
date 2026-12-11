@@ -389,20 +389,41 @@ public sealed partial class MainWindow : Window
         WireRenderSuspension();
 
         // 非首屏所需的网络/更新检查与图标预热放到首帧绘制之后，避免抢占启动首屏渲染。
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        bool healthProbeActive = IsUpdateHealthProbeActive();
+        Task? healthProbeTask = healthProbeActive
+            ? StartupStepAsync("health", ReportUpdateHealthIfRequestedAsync())
+            : null;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
         {
             if (_closed)
                 return;
+            // 若本次由 UpdateHelper 拉起，先等待健康握手完成（通常 <20ms，上限 3s），
+            // 让旧版 0.3.2 UpdateHelper 在进程 PEB 模块链静止时完成校验，再启动插件/音效/WebView2 加载。
+            if (healthProbeTask is not null)
+            {
+                try
+                {
+                    await Task.WhenAny(healthProbeTask, Task.Delay(TimeSpan.FromSeconds(3), _lifetime.Token)).ConfigureAwait(true);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                if (_closed)
+                    return;
+                PreloadThemeSoundPlayers();
+            }
             RefreshRepositoryList();
             InitializeUpdateSupport();
+            StartPendingUpdatePromotionWatchdog(healthProbeActive);
             LauncherUninstallRegistry.SyncDisplayVersion();
             InitializePortUpdates();
             InitializeHomeCanvas();
             StartIconPrefetch();
+            _ = StartupStepAsync("crash-report", FlushPendingCrashReportsAsync());
             _ = StartupStepAsync("greeting", RefreshGreetingPresenceAsync());
             _ = StartupStepAsync("account-session", RestoreAccountAsync());
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
-            _ = StartupStepAsync("health", ReportUpdateHealthIfRequestedAsync());
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
             _ = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());

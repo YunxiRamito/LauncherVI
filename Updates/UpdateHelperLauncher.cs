@@ -119,6 +119,107 @@ public static class UpdateHelperLauncher
         }
     }
 
+    public static async Task<Process> LaunchPendingRollbackAsync(
+        string installDirectory,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
+        UpdateInstallTransaction.EnsureNoReparsePoints(install);
+        string pendingFile = UpdateWatchdog.GetPendingUpdatePath(install);
+        UpdateWatchdog.ReadPendingUpdateFile(pendingFile);
+
+        string runtimeRoot = UpdateHelperStaging.GetRuntimeRoot(install);
+        string stagingRoot = Path.Combine(runtimeRoot, "staging");
+        Directory.CreateDirectory(runtimeRoot);
+        Directory.CreateDirectory(stagingRoot);
+        UpdateInstallTransaction.EnsureNoReparsePoints(runtimeRoot);
+        UpdateInstallTransaction.EnsureNoReparsePoints(stagingRoot);
+        UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+
+        UpdateHelperStaging? staged = null;
+        try
+        {
+            staged = await UpdateHelperStaging.CreateAsync(install, stagingRoot, 0, cancellationToken).ConfigureAwait(false);
+            ProcessStartInfo start = BuildPendingRollbackStartInfo(staged, pendingFile, reason);
+            return Process.Start(start) ?? throw new InvalidOperationException("Update Helper rollback process did not start.");
+        }
+        catch
+        {
+            if (staged is not null)
+                UpdateHelperStaging.CleanupAfterUse(stagingRoot, staged.DirectoryPath, "helper-");
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Lightweight synchronous rollback launcher safe to invoke inside unhandled crash handlers
+    /// without blocking on a UI <see cref="SynchronizationContext"/>. Never throws.
+    /// </summary>
+    public static bool TryLaunchPendingRollbackSync(string installDirectory, string? reason = null)
+    {
+        UpdateHelperStaging? staged = null;
+        string? stagingRoot = null;
+        try
+        {
+            string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
+            UpdateInstallTransaction.EnsureNoReparsePoints(install);
+            string pendingFile = UpdateWatchdog.GetPendingUpdatePath(install);
+            if (!File.Exists(pendingFile))
+                return false;
+            UpdateWatchdog.ReadPendingUpdateFile(pendingFile);
+
+            string runtimeRoot = UpdateHelperStaging.GetRuntimeRoot(install);
+            stagingRoot = Path.Combine(runtimeRoot, "staging");
+            Directory.CreateDirectory(runtimeRoot);
+            Directory.CreateDirectory(stagingRoot);
+            UpdateInstallTransaction.EnsureNoReparsePoints(runtimeRoot);
+            UpdateInstallTransaction.EnsureNoReparsePoints(stagingRoot);
+
+            staged = UpdateHelperStaging.CreateSync(install, stagingRoot, 0);
+            ProcessStartInfo start = BuildPendingRollbackStartInfo(staged, pendingFile, reason);
+            using Process? proc = Process.Start(start);
+            return proc is not null;
+        }
+        catch
+        {
+            if (staged is not null && stagingRoot is not null)
+                UpdateHelperStaging.CleanupAfterUse(stagingRoot, staged.DirectoryPath, "helper-");
+            return false;
+        }
+    }
+
+    private static ProcessStartInfo BuildPendingRollbackStartInfo(UpdateHelperStaging staged, string pendingFile, string? reason)
+    {
+        using Process parent = Process.GetCurrentProcess();
+        string pid = parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string ticks = parent.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var start = new ProcessStartInfo(staged.HelperExecutablePath)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = staged.DirectoryPath,
+            CreateNoWindow = true,
+        };
+        start.ArgumentList.Add("--rollback-pending");
+        start.ArgumentList.Add(pendingFile);
+        start.ArgumentList.Add("--parent-pid");
+        start.ArgumentList.Add(pid);
+        start.ArgumentList.Add("--parent-start-utc-ticks");
+        start.ArgumentList.Add(ticks);
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            string clean = UpdateWatchdog.RedactSensitiveText(reason).Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (clean.Length > 384)
+                clean = clean[..384];
+            if (clean.Length > 0)
+            {
+                start.ArgumentList.Add("--reason");
+                start.ArgumentList.Add(clean);
+            }
+        }
+        return start;
+    }
+
     private static async Task CopyFileAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
     {
         await using FileStream source = new(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 131072, FileOptions.Asynchronous | FileOptions.SequentialScan);

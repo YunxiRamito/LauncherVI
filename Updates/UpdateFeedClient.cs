@@ -238,7 +238,8 @@ public sealed class UpdateFeedClient : IDisposable
         UpdateRelease verified = VerifyConfiguredEnvelope(release.Envelope, release.FeedUri);
         if (UpdateVersion.Compare(verified.ComparableVersion, installedVersion) <= 0)
             throw new InvalidOperationException("Update must be newer than the installed version.");
-        return UpdateInstallTransaction.ApplyZipAsync(verified, packagePath, installDirectory, confirmNewVersionStartedAsync, cancellationToken);
+        return UpdateInstallTransaction.ApplyZipAsync(verified, packagePath, installDirectory, confirmNewVersionStartedAsync, cancellationToken,
+            previousVersion: installedVersion);
     }
 
     /// <summary>
@@ -479,7 +480,7 @@ internal static class UpdateInstallTransaction
     /// </summary>
     private static readonly string[] LegacyRemovedDirectories = ["info-host"];
 
-    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null)
+    internal static async Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, Func<string, CancellationToken, Task<bool>> confirmNewVersionStartedAsync, CancellationToken cancellationToken, IReadOnlyDictionary<string, byte[]>? preservedFiles = null, Action<string>? log = null, string? previousVersion = null)
     {
         ArgumentNullException.ThrowIfNull(confirmNewVersionStartedAsync);
         string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
@@ -502,7 +503,7 @@ internal static class UpdateInstallTransaction
         string prepared = Path.Combine(staging, "prepared");
         string backup = Path.Combine(parent, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(prepared);
-        var journal = new OverlayJournal(install, backup);
+        var journal = new OverlayJournal(install, backup, log: log);
         try
         {
             ExtractSafeZip(package, prepared, cancellationToken);
@@ -521,19 +522,54 @@ internal static class UpdateInstallTransaction
             cancellationToken.ThrowIfCancellationRequested();
             // 覆盖式应用：zip 里没有的东西（运行时、SDK、用户拖进来的插件）原地留着。
             // 以前是「整个目录换掉」，那也是 app-only zip 会立刻把运行时删光的原因。
+            log?.Invoke($"Applying overlay from staging to '{install}' (backup='{backup}').");
             await journal.ApplyAsync(prepared, cancellationToken);
             journal.PruneLegacyDirectories(LegacyRemovedDirectories, prepared);
+            log?.Invoke($"Overlay applied (overwritten={journal.OverwrittenCount}, created={journal.CreatedCount}); confirming new version startup.");
             if (!await confirmNewVersionStartedAsync(install, cancellationToken)) throw new InvalidOperationException("New version did not confirm startup.");
             // 新版本已经确认起来了：旧布局目录的副本没有保留价值 —— 不删的话等于把这 210 MB
             // 从 info-host\ 挪到备份目录，用户还是没省下空间。
             journal.DropPrunedLegacyDirectories();
+            if (!string.IsNullOrWhiteSpace(previousVersion) && UpdateVersion.IsValid(previousVersion))
+            {
+                try
+                {
+                    Directory.CreateDirectory(backup);
+                    var pendingRecord = new PendingUpdateRecord(
+                        Schema: 1,
+                        NewVersion: release.ComparableVersion,
+                        PreviousVersion: UpdateVersion.Comparable(previousVersion),
+                        BackupDirectory: backup,
+                        CreatedFiles: journal.CreatedFiles.ToArray(),
+                        PrunedDirectories: journal.PrunedDirectories.ToArray(),
+                        AppliedAtUtc: DateTimeOffset.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                        BootAttempts: 0,
+                        MaxCrashBoots: UpdateWatchdog.DefaultMaxCrashBoots,
+                        InstallDirectory: install);
+                    UpdateWatchdog.WritePendingUpdate(install, pendingRecord);
+                    log?.Invoke($"Recorded pending-update.json ({pendingRecord.PreviousVersion} -> {pendingRecord.NewVersion}, maxCrashBoots={pendingRecord.MaxCrashBoots}).");
+                    // 成功安装到新版本后清理旧的 rollback-state（若与本次新版本不同，或本次由用户强制安装）。
+                    UpdateWatchdog.TryClearRollbackState(install);
+                }
+                catch (Exception watchdogError) when (watchdogError is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+                {
+                    log?.Invoke($"Warning: could not write pending-update.json: {watchdogError.GetType().Name}: {watchdogError.Message}");
+                }
+            }
+            log?.Invoke("New version confirmed; update transaction committed.");
             return backup;
         }
         catch (Exception failure)
         {
-            try { journal.Rollback(); }
+            log?.Invoke($"Update transaction failed ({failure.GetType().Name}: {failure.Message}); starting rollback from '{backup}'.");
+            try
+            {
+                journal.Rollback();
+                log?.Invoke("Rollback completed cleanly.");
+            }
             catch (Exception restoreError)
             {
+                log?.Invoke($"Rollback encountered unrecoverable error(s): {restoreError}");
                 throw new IOException($"Update rollback failed; original files are retained at '{backup}'.", new AggregateException(failure, restoreError));
             }
             throw;
@@ -550,15 +586,35 @@ internal static class UpdateInstallTransaction
     /// 剪掉的旧目录整体移到 <c>backup</c>。任何一步失败都能按这份账本原样退回去。
     /// 只有内容真的不一样的文件会写盘 —— 内容相同的直接跳过，这样运行时的 mtime 不会被无谓刷新。
     /// </summary>
-    internal sealed class OverlayJournal(string installDirectory, string backupDirectory)
+    internal sealed class OverlayJournal(
+        string installDirectory,
+        string backupDirectory,
+        int[]? applyRetryDelaysMs = null,
+        int[]? rollbackPass1RetryDelaysMs = null,
+        int[]? rollbackPass2RetryDelaysMs = null,
+        Action<string>? log = null)
     {
+        // 默认重试预算：单文件累计约 5 秒，足以覆盖 child.Kill() 后的内核 SEC_IMAGE 释放或 Windows Defender 短暂扫描锁。
+        internal static readonly int[] DefaultApplyRetryDelaysMs = [50, 100, 150, 250, 400, 600, 800, 1000, 1000];
+        internal static readonly int[] DefaultRollbackPass1RetryDelaysMs = [50, 100, 200, 400, 750];
+        internal static readonly int[] DefaultRollbackPass2RetryDelaysMs = [250, 500, 750, 1000, 1000];
+
         private readonly string _install = installDirectory;
         private readonly string _backup = backupDirectory;
         private readonly string _installPrefix = installDirectory + Path.DirectorySeparatorChar;
+        private readonly int[] _applyRetryDelaysMs = applyRetryDelaysMs ?? DefaultApplyRetryDelaysMs;
+        private readonly int[] _rollbackPass1RetryDelaysMs = rollbackPass1RetryDelaysMs ?? DefaultRollbackPass1RetryDelaysMs;
+        private readonly int[] _rollbackPass2RetryDelaysMs = rollbackPass2RetryDelaysMs ?? DefaultRollbackPass2RetryDelaysMs;
+        private readonly Action<string>? _log = log;
         private readonly List<string> _createdFiles = [];
         private readonly List<string> _createdDirectories = [];
         private readonly List<string> _overwrittenFiles = [];
         private readonly List<string> _prunedDirectories = [];
+
+        internal int OverwrittenCount => _overwrittenFiles.Count;
+        internal int CreatedCount => _createdFiles.Count;
+        internal IReadOnlyList<string> CreatedFiles => _createdFiles;
+        internal IReadOnlyList<string> PrunedDirectories => _prunedDirectories;
 
         internal async Task ApplyAsync(string prepared, CancellationToken cancellationToken)
         {
@@ -579,17 +635,15 @@ internal static class UpdateInstallTransaction
                     if (await HasSameContentAsync(source, target, cancellationToken)) continue;
                     string preserved = Path.Combine(_backup, relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(preserved)!);
-                    File.Copy(target, preserved, overwrite: true);
+                    await CopyFileWithRetryAsync(target, preserved, _applyRetryDelaysMs, cancellationToken, _log, $"backup:{relative}");
                     _overwrittenFiles.Add(relative);
                 }
                 else
                 {
                     _createdFiles.Add(relative);
                 }
-                // 先写临时文件再原子替换：中途被打断也不会留下半个 exe。
-                string temporary = target + ".launchervi-new";
-                File.Copy(source, temporary, overwrite: true);
-                File.Move(temporary, target, overwrite: true);
+                // 先写临时文件再原子替换，并对刚退出进程 / Defender 的短暂占用做退避重试。
+                await ReplaceFileWithRetryAsync(source, target, _applyRetryDelaysMs, cancellationToken, _log, relative);
             }
         }
 
@@ -631,24 +685,336 @@ internal static class UpdateInstallTransaction
             _prunedDirectories.Clear();
         }
 
-        internal void Rollback()        {
+        internal void Rollback()
+        {
+            var failures = new List<Exception>();
+
             foreach (string relative in _createdFiles)
-                TryDelete(_install, relative);
+                TryDeleteWithRetry(_install, relative, _rollbackPass1RetryDelaysMs, _log);
+
             foreach (string directory in _createdDirectories.OrderByDescending(path => path.Length))
             {
                 try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: false); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
+
             foreach (string name in _prunedDirectories)
             {
                 string preserved = Path.Combine(_backup, name);
                 string restored = Path.Combine(_install, name);
-                if (Directory.Exists(preserved) && !Directory.Exists(restored)) Directory.Move(preserved, restored);
+                if (!Directory.Exists(preserved) || Directory.Exists(restored))
+                    continue;
+                try
+                {
+                    MoveDirectoryWithRetry(preserved, restored, _rollbackPass1RetryDelaysMs, _log, name);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    _log?.Invoke($"Rollback failed to restore pruned directory '{name}': {error.GetType().Name}: {error.Message}");
+                    failures.Add(new IOException($"Failed to restore pruned directory '{name}'.", error));
+                }
             }
+
+            // 绝不在首个被锁文件处中断回滚循环：先把其余全部文件恢复，再对暂时锁定的文件做第二轮补救，
+            // 彻底杜绝「LauncherVI.dll 回退到旧版、LauncherVI.pri / *.xbf 留在新版」的混合半残安装。
+            var deferred = new List<(string Relative, string Preserved, string Target)>();
             foreach (string relative in _overwrittenFiles)
             {
                 string preserved = Path.Combine(_backup, relative);
-                if (File.Exists(preserved)) File.Copy(preserved, Path.Combine(_install, relative), overwrite: true);
+                if (!File.Exists(preserved)) continue;
+                string target = Path.Combine(_install, relative);
+                try
+                {
+                    ReplaceFileWithRetrySync(preserved, target, _rollbackPass1RetryDelaysMs, _log, relative, allowDirectCopyFallback: false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    _log?.Invoke($"Rollback pass 1 deferred '{relative}' ({error.GetType().Name}: {error.Message}); continuing with remaining files.");
+                    deferred.Add((relative, preserved, target));
+                }
+            }
+
+            foreach ((string relative, string preserved, string target) in deferred)
+            {
+                try
+                {
+                    ReplaceFileWithRetrySync(preserved, target, _rollbackPass2RetryDelaysMs, _log, relative, allowDirectCopyFallback: true);
+                    _log?.Invoke($"Rollback pass 2 recovered '{relative}'.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    _log?.Invoke($"Rollback pass 2 failed for '{relative}': {error.GetType().Name}: {error.Message}");
+                    failures.Add(new IOException($"Failed to restore '{relative}'.", error));
+                }
+            }
+
+            if (failures.Count > 0)
+                throw new AggregateException($"Rollback could not restore {failures.Count} item(s).", failures);
+        }
+
+        /// <summary>
+        /// Restores an installation directory from a previously persisted backup tree (post-update watchdog rollback).
+        /// Uses the exact same hardened two-pass non-aborting retry strategy as <see cref="Rollback"/>.
+        /// </summary>
+        internal static void RestoreFromBackup(
+            string installDirectory,
+            string backupDirectory,
+            IReadOnlyList<string> createdFiles,
+            IReadOnlyList<string> prunedDirectories,
+            int[]? pass1RetryDelaysMs = null,
+            int[]? pass2RetryDelaysMs = null,
+            Action<string>? log = null)
+        {
+            string install = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installDirectory));
+            string backup = Path.TrimEndingDirectorySeparator(Path.GetFullPath(backupDirectory));
+            string installPrefix = install + Path.DirectorySeparatorChar;
+            string backupPrefix = backup + Path.DirectorySeparatorChar;
+            int[] pass1 = pass1RetryDelaysMs ?? DefaultRollbackPass1RetryDelaysMs;
+            int[] pass2 = pass2RetryDelaysMs ?? DefaultRollbackPass2RetryDelaysMs;
+
+            EnsureNoReparsePoints(install);
+            UpdateHelperStaging.EnsureNoReparseTree(backup);
+
+            var failures = new List<Exception>();
+
+            // 1. Delete newly created files recorded in pending-update.json and prune empty created directories.
+            var candidateEmptyDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawRelative in createdFiles)
+            {
+                if (string.IsNullOrWhiteSpace(rawRelative)) continue;
+                string normalized = ValidateSafeRelativePath(rawRelative);
+                string target = Path.GetFullPath(Path.Combine(install, normalized));
+                if (!target.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Pending rollback createdFile escapes install directory: '{rawRelative}'.");
+                EnsureNoReparsePoints(target);
+                TryDeleteWithRetry(install, normalized, pass1, log);
+
+                for (string? dir = Path.GetDirectoryName(target);
+                     dir is not null && dir.Length > install.Length && dir.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase);
+                     dir = Path.GetDirectoryName(dir))
+                {
+                    candidateEmptyDirs.Add(dir);
+                }
+            }
+
+            foreach (string directory in candidateEmptyDirs.OrderByDescending(path => path.Length))
+            {
+                try
+                {
+                    if (Directory.Exists(directory)
+                        && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0
+                        && !Directory.EnumerateFileSystemEntries(directory).Any())
+                    {
+                        Directory.Delete(directory, recursive: false);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+
+            // 2. Restore pruned directories if still present in backup.
+            var prunedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string rawName in prunedDirectories)
+            {
+                if (string.IsNullOrWhiteSpace(rawName)) continue;
+                string name = ValidateSafeSingleDirectoryName(rawName);
+                prunedSet.Add(name);
+                string preserved = Path.Combine(backup, name);
+                string restored = Path.Combine(install, name);
+                if (!Directory.Exists(preserved) || Directory.Exists(restored))
+                    continue;
+                EnsureNoReparsePoints(restored);
+                try
+                {
+                    MoveDirectoryWithRetry(preserved, restored, pass1, log, name);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    log?.Invoke($"Pending rollback failed to restore pruned directory '{name}': {error.GetType().Name}: {error.Message}");
+                    failures.Add(new IOException($"Failed to restore pruned directory '{name}'.", error));
+                }
+            }
+
+            // 3. Restore ALL files from backup into install (Pass 1 + Pass 2 non-aborting).
+            var deferred = new List<(string Relative, string Preserved, string Target)>();
+            foreach (string preserved in Directory.EnumerateFiles(backup, "*", SearchOption.AllDirectories))
+            {
+                string relative = preserved[backupPrefix.Length..];
+                int sep = relative.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+                string topSegment = sep >= 0 ? relative[..sep] : relative;
+                if (prunedSet.Contains(topSegment))
+                    continue;
+
+                string target = Path.GetFullPath(Path.Combine(install, relative));
+                if (!target.StartsWith(installPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Pending rollback backup entry escapes install directory: '{relative}'.");
+                EnsureNoReparsePoints(target);
+
+                try
+                {
+                    ReplaceFileWithRetrySync(preserved, target, pass1, log, relative, allowDirectCopyFallback: false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    log?.Invoke($"Pending rollback pass 1 deferred '{relative}' ({error.GetType().Name}: {error.Message}); continuing with remaining files.");
+                    deferred.Add((relative, preserved, target));
+                }
+            }
+
+            foreach ((string relative, string preserved, string target) in deferred)
+            {
+                try
+                {
+                    ReplaceFileWithRetrySync(preserved, target, pass2, log, relative, allowDirectCopyFallback: true);
+                    log?.Invoke($"Pending rollback pass 2 recovered '{relative}'.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    log?.Invoke($"Pending rollback pass 2 failed for '{relative}': {error.GetType().Name}: {error.Message}");
+                    failures.Add(new IOException($"Failed to restore '{relative}'.", error));
+                }
+            }
+
+            if (failures.Count > 0)
+                throw new AggregateException($"Pending rollback could not restore {failures.Count} item(s).", failures);
+        }
+
+        private static string ValidateSafeRelativePath(string raw)
+        {
+            if (raw.Length > 1024 || Path.IsPathRooted(raw) || raw.StartsWith('/') || raw.StartsWith('\\')
+                || raw.Contains(':') || raw.Contains('\0'))
+                throw new InvalidDataException($"Unsafe relative path in pending update record: '{raw}'.");
+            string normalized = raw.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+            string[] segments = normalized.Split(Path.DirectorySeparatorChar);
+            if (segments.Any(segment => segment.Length == 0 || segment is "." or ".."))
+                throw new InvalidDataException($"Traversal path in pending update record: '{raw}'.");
+            return normalized;
+        }
+
+        private static string ValidateSafeSingleDirectoryName(string raw)
+        {
+            if (raw.Length is 0 or > 255 || raw is "." or ".."
+                || raw.Contains('/') || raw.Contains('\\') || raw.Contains(':') || raw.Contains('\0'))
+                throw new InvalidDataException($"Unsafe pruned directory name in pending update record: '{raw}'.");
+            return raw;
+        }
+
+        private static async Task CopyFileWithRetryAsync(string source, string destination, int[] retryDelaysMs,
+            CancellationToken cancellationToken, Action<string>? log, string label)
+        {
+            for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    File.Copy(source, destination, overwrite: true);
+                    if (attempt > 0)
+                        log?.Invoke($"Apply recovered '{label}' on retry #{attempt}.");
+                    return;
+                }
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < retryDelaysMs.Length)
+                {
+                    int delay = retryDelaysMs[attempt];
+                    log?.Invoke($"Apply retry #{attempt + 1} for '{label}' after {delay}ms ({error.GetType().Name}: {error.Message}).");
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static async Task ReplaceFileWithRetryAsync(string source, string target, int[] retryDelaysMs,
+            CancellationToken cancellationToken, Action<string>? log, string label)
+        {
+            Exception? lastError = null;
+            for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool isLastAttempt = attempt == retryDelaysMs.Length;
+                try
+                {
+                    ReplaceFileOnce(source, target, allowDirectCopyFallback: isLastAttempt);
+                    if (attempt > 0)
+                        log?.Invoke($"Apply recovered '{label}' on retry #{attempt}.");
+                    return;
+                }
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && !isLastAttempt)
+                {
+                    lastError = error;
+                    int delay = retryDelaysMs[attempt];
+                    log?.Invoke($"Apply retry #{attempt + 1} for '{label}' after {delay}ms ({error.GetType().Name}: {error.Message}).");
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            if (lastError is not null)
+                throw lastError;
+        }
+
+        private static void ReplaceFileWithRetrySync(string source, string target, int[] retryDelaysMs,
+            Action<string>? log, string label, bool allowDirectCopyFallback)
+        {
+            Exception? lastError = null;
+            for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
+            {
+                bool isLastAttempt = attempt == retryDelaysMs.Length;
+                try
+                {
+                    ReplaceFileOnce(source, target, allowDirectCopyFallback: allowDirectCopyFallback && isLastAttempt);
+                    if (attempt > 0)
+                        log?.Invoke($"Rollback recovered '{label}' on retry #{attempt}.");
+                    return;
+                }
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && !isLastAttempt)
+                {
+                    lastError = error;
+                    int delay = retryDelaysMs[attempt];
+                    log?.Invoke($"Rollback retry #{attempt + 1} for '{label}' after {delay}ms ({error.GetType().Name}: {error.Message}).");
+                    if (delay > 0)
+                        Thread.Sleep(delay);
+                }
+            }
+            if (lastError is not null)
+                throw lastError;
+        }
+
+        private static void ReplaceFileOnce(string source, string target, bool allowDirectCopyFallback)
+        {
+            string? targetDir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(targetDir))
+                Directory.CreateDirectory(targetDir);
+
+            // 先写同目录临时文件再原子 File.Move 替换，中途失败也不留下半截二进制。
+            string temporary = target + ".launchervi-swap-" + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.Copy(source, temporary, overwrite: true);
+                File.Move(temporary, target, overwrite: true);
+            }
+            catch (Exception error) when (allowDirectCopyFallback && error is IOException or UnauthorizedAccessException)
+            {
+                TryDeleteFileBestEffort(temporary);
+                File.Copy(source, target, overwrite: true);
+            }
+            finally
+            {
+                TryDeleteFileBestEffort(temporary);
+            }
+        }
+
+        private static void MoveDirectoryWithRetry(string source, string destination, int[] retryDelaysMs,
+            Action<string>? log, string label)
+        {
+            for (int attempt = 0; attempt <= retryDelaysMs.Length; attempt++)
+            {
+                try
+                {
+                    Directory.Move(source, destination);
+                    return;
+                }
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && attempt < retryDelaysMs.Length)
+                {
+                    int delay = retryDelaysMs[attempt];
+                    log?.Invoke($"Rollback retry #{attempt + 1} moving directory '{label}' after {delay}ms ({error.GetType().Name}: {error.Message}).");
+                    if (delay > 0)
+                        Thread.Sleep(delay);
+                }
             }
         }
 
@@ -667,13 +1033,35 @@ internal static class UpdateInstallTransaction
             }
         }
 
-        private static void TryDelete(string install, string relative)
+        private static void TryDeleteWithRetry(string install, string relative, int[] retryDelaysMs, Action<string>? log)
         {
-            try
+            string path = Path.Combine(install, relative);
+            int maxAttempts = Math.Min(3, retryDelaysMs.Length);
+            for (int attempt = 0; attempt <= maxAttempts; attempt++)
             {
-                string path = Path.Combine(install, relative);
-                if (File.Exists(path)) File.Delete(path);
+                try
+                {
+                    if (!File.Exists(path)) return;
+                    File.Delete(path);
+                    return;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == maxAttempts)
+                    {
+                        log?.Invoke($"Rollback could not delete newly created file '{relative}': {error.GetType().Name}: {error.Message}");
+                        return;
+                    }
+                    int delay = retryDelaysMs[attempt];
+                    if (delay > 0)
+                        Thread.Sleep(delay);
+                }
             }
+        }
+
+        private static void TryDeleteFileBestEffort(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
 

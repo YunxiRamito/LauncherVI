@@ -77,6 +77,7 @@ internal static class LauncherPaths
     internal static string DataRootAnchorFile => Path.Combine(DefaultDataDir, "data-root.txt");
 
     internal static string LogDir => Path.Combine(DataDir, "logs");
+    internal static string CrashQueueDir => Path.Combine(LogDir, "crash-queue");
     internal static string CacheDir => Path.Combine(DataDir, "cache");
     internal static string IconCacheDir => Path.Combine(CacheDir, "icons");
     internal static string DownloadDir => Path.Combine(DataDir, "downloads");

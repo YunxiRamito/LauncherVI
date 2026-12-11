@@ -27,6 +27,8 @@ public sealed partial class MainWindow
     private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
     private CancellationTokenSource? _updateAction;
     private bool _updateDialogOpen;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _pendingUpdatePromotionTimer;
+    private bool _pendingUpdatePromotionRetried;
 
     private void InitializeUpdateSupport()
     {
@@ -86,11 +88,72 @@ public sealed partial class MainWindow
 
     private void DisposeUpdateSupport()
     {
+        if (_pendingUpdatePromotionTimer is not null)
+        {
+            _pendingUpdatePromotionTimer.Stop();
+            _pendingUpdatePromotionTimer = null;
+        }
         _updateAction?.Cancel();
         _updateAction?.Dispose();
         _updateAction = null;
         _updateFeed?.Dispose();
         _updateFeed = null;
+    }
+
+    /// <summary>
+    /// 启动自更新稳定观察期计时器（默认 15 秒，可通过 <c>LAUNCHER_VI_PROMOTE_MS</c> 覆盖）：
+    /// 若新版本在观察期内健康运行且未发生未处理异常，自动删除 <c>pending-update.json</c> 完成转正。
+    /// </summary>
+    private void StartPendingUpdatePromotionWatchdog(bool healthProbeActive)
+    {
+        string? installDir = UpdateWatchdog.TryGetCurrentInstallDirectory();
+        if (installDir is null)
+            return;
+
+        if (!healthProbeActive && UpdateWatchdog.TryReadPendingUpdateForVersion(installDir, LauncherBuildInfo.Version) is null)
+            return;
+
+        TimeSpan delay = UpdateWatchdog.GetPromotionDelay();
+        _pendingUpdatePromotionRetried = false;
+        _pendingUpdatePromotionTimer?.Stop();
+        var timer = DispatcherQueue.CreateTimer();
+        timer.IsRepeating = false;
+        timer.Interval = delay;
+        timer.Tick += (_, _) =>
+        {
+            if (_closed || App.HasUnhandledCrashOccurred)
+                return;
+
+            if (UpdateWatchdog.TryPromotePendingUpdate(installDir, LauncherBuildInfo.Version))
+            {
+                LauncherLog.Write("update", "新版本已稳定运行并通过启动观察期");
+                return;
+            }
+
+            // 首次 --launchervi-health-v1 进程可能在 UpdateHelper 写完 pending-update.json 之前起表；
+            // 若观察期极短（如冒烟测试）尚未见到文件，补等 500ms 再检查一次。
+            if (healthProbeActive && !_pendingUpdatePromotionRetried)
+            {
+                _pendingUpdatePromotionRetried = true;
+                timer.Interval = TimeSpan.FromMilliseconds(500);
+                timer.Start();
+            }
+        };
+        _pendingUpdatePromotionTimer = timer;
+        timer.Start();
+    }
+
+    private async Task FlushPendingCrashReportsAsync()
+    {
+        string? installDir = UpdateWatchdog.TryGetCurrentInstallDirectory();
+        string? runtimeCrashQueueDir = installDir is not null
+            ? UpdateWatchdog.GetCrashQueueDirectory(installDir)
+            : null;
+        using var handler = LauncherConnectionHttp.CreateHandler(
+            LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
+        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        await LauncherCrashReporter.FlushPendingReportsAsync(runtimeCrashQueueDir, http, _lifetime.Token)
+            .ConfigureAwait(false);
     }
 
     private async void UpdateCheckRequested(object? sender, EventArgs args) =>
@@ -164,6 +227,23 @@ public sealed partial class MainWindow
 
             resultActivity = UpdateUiActivity.Available;
             LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（选用最快源 {UpdateFeedClient.FormatSourceLabel(release.FeedUri)} / {release.FeedUri.Host}）");
+
+            bool blockedByRollback = false;
+            if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDir)
+            {
+                RollbackStateRecord? rollbackState = UpdateWatchdog.TryReadRollbackState(installDir);
+                blockedByRollback = UpdateWatchdog.ShouldSuppressAutoUpdate(rollbackState, release.Version, out bool shouldClearRollbackState);
+                if (shouldClearRollbackState)
+                {
+                    UpdateWatchdog.TryClearRollbackState(installDir);
+                    LauncherLog.Write("update", $"发现更新版本 {release.Version}，已自动清除曾触发回退版本 {rollbackState!.BlockedVersion} 的跳过状态");
+                }
+                else if (blockedByRollback && !interactive)
+                {
+                    LauncherLog.Write("update", $"已跳过曾触发自动回退的版本 {release.Version}");
+                }
+            }
+
             // 日志只抓一次：设置页的预览和弹窗的富文本都用这一份。
             UpdateNotesResult notesResult = await FetchUpdateNotesAsync(release.Version, release.FeedUri, action.Token).ConfigureAwait(true);
             _availableUpdateNotes = notesResult.Notes;
@@ -172,7 +252,8 @@ public sealed partial class MainWindow
                 return;
 
             bool skipped = !interactive
-                           && string.Equals(previousSkip, release.Version, StringComparison.OrdinalIgnoreCase);
+                           && (blockedByRollback
+                               || string.Equals(previousSkip, release.Version, StringComparison.OrdinalIgnoreCase));
             if (!skipped)
                 await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes, _availableUpdateNotesFailed).ConfigureAwait(true);
         }
@@ -357,6 +438,8 @@ public sealed partial class MainWindow
 
                 progressText.Text = _text.Get("updateDialogStartingHelper");
                 EnsureUpdateDataOutsideInstallation();
+                if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDirForDialog)
+                    UpdateWatchdog.TryClearRollbackState(installDirForDialog);
                 await UpdateHelperLauncher.LaunchAsync(release, _verifiedUpdatePackage,
                     LauncherBuildInfo.Version, download.Token).ConfigureAwait(true);
                 download.Dispose();
@@ -471,12 +554,14 @@ public sealed partial class MainWindow
         if (_closed || _updateAction is not null || _updateFeed is null)
             return;
 
-        // 用户主动安装（含面板里的「仍然安装」）：把「该版本不再提醒」一并清掉。
+        // 用户主动安装（含面板里的「仍然安装」）：把「该版本不再提醒」与旧回退屏蔽状态一并清掉。
         if (string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase))
         {
             LauncherRuntime.Settings.Updates.SkippedTag = string.Empty;
             LauncherRuntime.Save();
         }
+        if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDirForManual)
+            UpdateWatchdog.TryClearRollbackState(installDirForManual);
 
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _updateAction = action;
@@ -628,15 +713,31 @@ public sealed partial class MainWindow
         }
     }
 
+    internal static bool IsUpdateHealthProbeActive()
+    {
+        string[] arguments = Environment.GetCommandLineArgs();
+        return arguments.Length > 1 && arguments[1] == "--launchervi-health-v1";
+    }
+
     private async Task ReportUpdateHealthIfRequestedAsync()
     {
+        string[] arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        if (arguments.Length == 0 || arguments[0] != "--launchervi-health-v1")
+            return;
+
         try
         {
-            string[] arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
-            await UpdateHealthReporter.ReportIfRequestedAsync(arguments, _lifetime.Token);
+            // 放到线程池执行：不占用也不等待 WinUI DispatcherQueue，避免启动阶段插件/主题渲染阻塞握手。
+            bool ready = await Task.Run(
+                () => UpdateHealthReporter.ReportIfRequestedAsync(arguments, _lifetime.Token),
+                _lifetime.Token).ConfigureAwait(false);
+            LauncherLog.Write("update", ready
+                ? $"自更新健康检查握手完成（READY，version={arguments.ElementAtOrDefault(3) ?? "?"}）"
+                : "自更新健康检查握手未收到 READY 确认");
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or TimeoutException or ArgumentException)
         {
+            LauncherLog.Write("update", $"自更新健康检查握手失败：{error.GetType().Name}: {error.Message}");
             Trace.TraceError("Update health handshake failed: {0}", error.GetType().Name);
         }
     }

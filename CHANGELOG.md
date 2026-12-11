@@ -2,31 +2,24 @@
 
 ## 0.3.3.1 · 2026-12-12
 
-- 版本：`0.3.3.1`，文件版本：`0.3.3.1`（正式 Release）。
-
-- **内置原生弹幕插件（`com.launcher.danmaku`）全面升级**（`plugins/com.launcher.danmaku/src/*.cs`、`plugins/com.launcher.danmaku/assets/whale/whale_{2,3,4}.png`、`plugins/com.launcher.danmaku/tests/DanmakuChecks.*`）：
-  - **哦鲸鲸回复全量跳转按钮**：同步接入官网 9 个新增页面键与完整回复直达跳转按钮，在启动器弹幕卡片与历史记录内即可直达对应站点模块；
-  - **思考 / 输出状态实时同步**：与线上 DSH 网关及官网保持一致的思考、推理、输出阶段状态推进与文案展示；
-  - **原版四档鲸尾动画与精灵图**：引入 `whale_2.png` / `whale_3.png` / `whale_4.png` 原版精灵图并还原 `dsh-go` 鲸尾四档形态与速率机制，支持平滑交叉淡变并消除状态刷新时的画面闪烁；
-  - 随本版一并打包发布更新后的 `LauncherV.Danmaku.dll` 与鲸尾资源，同时在 `LauncherVI.csproj` 排除 `plugins/**/tests/**` 避免测试源码混入发布载荷（`DanmakuChecks` 217 项断言全部通过）。
-
-## 0.3.3 · 2026-12-12
-
-- 版本：`0.3.3`，文件版本：`0.3.3.0`（正式 Release）。
+- 版本：`0.3.3.1`，文件版本：`0.3.3.1`（正式 Release；合并此前撤包的 `0.3.3` 全部内容与自更新可靠性修复）。
 
 - **6 端口数据驱动专项启动配置档引擎**（`launch-profiles.json`、`LauncherPortProfiles.cs`、`LauncherPortIniStore.cs`、`LauncherControlsIni.cs`、`LaunchParamsPane.PortProfile.cs`、`LaunchParamsPane.Keybinds.cs`）：
-  - 内置 6 套经二进制实测核对的四语专项配置档，覆盖 **VODKA**（完整对齐图形 / 81 项引擎高级参数 / 启动与主题联动 / 侧载配置 / 键位控制）、**Larp-D**（含 HDR 与光线重建）、**ReVIctory**（含 `overlay.txt` / `bindings.txt`）、**Mandy**（`LEONIDA_*`）、**VIda**（仅覆盖式 `VICTORY_*` 叠加，保留底层调优变量）与 **Larp 上游**（含 `controls.ini`）；
-  - 专项「启动参数」页支持分段导航、81 项高级引擎参数实时搜索与「仅看已修改」筛选、4 位小数灵敏度精度，以及交互式实时按键捕获面板；
+  - 内置 6 套经二进制实测核对的四语专项配置档，覆盖 **VODKA**（完整对齐 29 项图形 + 81 项高级引擎 + 30 项启动/主题/侧载配置 + `bindings.ini`）、**Larp-D**（三区含 HDR 与光线重建 + `bindings.ini`）、**ReVIctory**（含 `overlay.txt` / `bindings.txt`）、**Mandy**（`LEONIDA_*`）、**VIda**（仅覆盖式 `VICTORY_*` 叠加，保留底层调优变量）与 **Larp 上游**（含 `controls.ini`）；
+  - 专项「启动参数」页支持分段导航、81 项高级引擎参数实时搜索与「仅看已修改」筛选、4 位小数鼠标灵敏度精度及交互式实时按键捕获面板；
   - 支持在线目录 `repos.json` / `version.json` 的 `launchProfile` 声明（内置 ID / `"none"` / `false` / `extends` 增量补丁 / 完整内联对象），未命中配置档的仓库（如 Darner 等）保持经典启动参数界面与启动行为 100% 不变。
-- **首次启动专项配置弹窗**（`PortProfileFirstLaunchDialog.cs`、`MainWindow.Launch.cs`、`LauncherSettings.cs`）：
-  - 命中专项配置档的端口在首次启动前弹出快捷配置窗，提供「保存并启动」「前往完整专项设置」与「暂不设置，直接启动」三种操作；
-  - 端口后续版本更新保持静默不重复打扰，仅在卸载该端口后重置首次提醒；未匹配配置档的仓库不弹窗。
-- **启动前弹窗期间保持游戏加载动画连续不断流**（`MainWindow.Launch.cs`、`MainWindow.Themes.cs`、`MainWindow.Larp.cs`）：
-  - 下载可选组件弹窗（`RepositoryExtrasDialog`）、首次启动专项配置弹窗（`PortProfileFirstLaunchDialog`）与 NVIDIA 着色器缓存提示弹窗现在直接浮层覆盖在当前加载动画之上，不再撕裂、中断或重启加载舞台，并同步保护 ESC 返回与 60 秒超时守卫。
+- **首次启动专项配置弹窗与加载动画不断流**（`PortProfileFirstLaunchDialog.cs`、`MainWindow.Launch.cs`、`MainWindow.Themes.cs`、`MainWindow.Larp.cs`、`LauncherSettings.cs`）：
+  - 命中专项配置档的端口在首次启动前弹出快捷配置窗，提供「保存并启动」「前往完整专项设置」「暂不设置，直接启动」三种操作；端口后续更新保持静默不重复打扰，仅在卸载端口后重置，升级启动器后对既有已部署专项端口补弹一次；
+  - 可选组件下载弹窗（`RepositoryExtrasDialog`）、首次启动专项配置弹窗与 NVIDIA 着色器缓存提示弹窗现直接浮层覆盖在当前游戏加载动画之上，不再撕裂、中断或重启加载舞台，并同步保护 ESC 返回与 60 秒超时守卫。
 - **插件层收尾修复合并（PR #81，感谢 @EMUMUI）**（`LauncherPluginHost.cs`、`LauncherPluginServices.cs`、`MainWindow.CustomRepository.cs`、`MainWindow.Overlay.cs`、`MainWindow.PluginSession.cs`、`PluginsPane.xaml.cs`）：
-  - **声明式插件组件正式进入画布**：`AllWidgets()` 展开 `DeclarativeWidgets` 为 `WidgetDescriptor`（标题 / 图标 / 尺寸 / Body），画布与设置页共用同一份组件目录；
-  - **启动会话幂等收口**：`BeginPluginLaunch` 先补齐未结束的旧会话，自定义仓库秒退分支在弹窗前补发 `NotifyExited`，消除插件会话永久停留在 running 的问题；
-  - **设置隔离与稳定性清理**：`PluginSettingsStore` 改用可逆 `Uri.EscapeDataString`（超长 ID 补 SHA-256 后缀）加锁落盘并将损坏文件备份为 `.corrupt-*`；`PluginsPane.ApplyPalette` 仅在画刷颜色实际变化时重建列表避免丢失表单输入；浮层命中测试改为逐 mount 独立控制；移除零引用的死代码 `src/Plugins/PluginUiRenderer.cs`。
+  - 纯 JSON 声明式插件组件正式展开为 `WidgetDescriptor` 进入主页画布与组件目录；幂等收口早退/强停后的启动会话；插件设置文件改用可逆 `Uri.EscapeDataString`（超长 ID 补 SHA-256 后缀）加锁落盘并将损坏文件备份为 `.corrupt-*`；插件设置页仅在画刷颜色真实变化时重建避免丢输入；浮层命中测试逐层控制保持空白穿透；移除零引用死代码 `src/Plugins/PluginUiRenderer.cs`。
+- **内置原生弹幕插件（`com.launcher.danmaku`）全面升级**（`plugins/com.launcher.danmaku/src/*.cs`、`assets/whale/whale_{2,3,4}.png`、`tests/DanmakuChecks.*`）：
+  - 同步接入哦鲸鲸回复全量直达跳转按钮（覆盖 9 个新增页面键）及思考 / 推理 / 输出阶段实时状态推进；
+  - 引入原版 `dsh-go` 三套鲸尾精灵图（`whale_2.png` / `whale_3.png` / `whale_4.png`），还原四档形态速率与 320ms 平滑交叉淡变并消除状态刷新闪烁；同时在 `LauncherVI.csproj` 排除 `plugins/**/tests/**` 避免测试源码混入发布载荷。
+- **自更新可靠性加固、启动失败自动回退看门狗与脱敏崩溃回执闭环**（`Updates/UpdateHealthReporter.cs`、`Updates/UpdateFeedClient.cs`、`Updates/UpdateWatchdog.cs`、`Updates/UpdateHelper/*`、`src/Engine/LauncherCrashReporter.cs`、`src/App/App.xaml.cs`、`src/MainWindow/MainWindow.{xaml,Updates,Themes}.cs`）：
+  - 修复 `0.3.2.0 → 0.3.3.0` 升级握手期间 `UpdateHelper` 通过 `Process.MainModule` 触发的 PEB 竞态（改用 `QueryFullProcessImageNameW` + 重试、先建管道再起子进程、主程序握手移至后台线程并在插件/音频预热前完成）以及 `OverlayJournal.Rollback()` 遇锁文件立即中止导致半回滚坏包的问题（改为两轮非中止重试 + 原子替换，并将更新助手日志持久化至 `.launchervi-update-runtime/update-helper.log`）；
+  - 新增 **15 秒更新后稳定性看门狗**（`pending-update.json`）：新版本启动失败或连续未通过观察期崩溃时自动触发 `UpdateHelper --rollback-pending` 全量原子回退至上一稳定版，并写入 `rollback-state.json` 屏蔽问题版本避免死循环更新；
+  - 新增 **脱敏崩溃回执离线队列与延迟上报**（`LauncherCrashReporter`）：崩溃或自动回退时本地落盘严格脱敏（抹去本机用户名、目录与令牌/Cookie，≤32 KB）的匿名回执并在下次启动非阻塞上报至 `vi` / `vix` 私密待处理队列。
 - **同步补齐全部新增界面的简体中文、繁體中文、English、日本語四语文案与配套发布/维护文档**。
 
 ## 0.3.2 · 2026-12-12

@@ -77,6 +77,8 @@ public static class Program
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            if (App.HandleUnhandledCrash("appdomain", error, triggerRollbackIfPending: true))
+                return 1;
             ShowMessage($"启动器启动失败：{error.Message}\n\n若反复出现，可先安装/修复 Windows App Runtime 1.8。", "Launcher VI", 0x10);
             return 1;
         }

@@ -2690,6 +2690,176 @@ finally
     catch (UnauthorizedAccessException) { }
 }
 
+// -----------------------------------------------------------------------------
+// LauncherCrashReporter：PII/密钥脱敏、<=32KB 硬上限、原子队列、旧文件清理与 HTTP 202/400/503/回退上报
+// -----------------------------------------------------------------------------
+string crashTestRoot = Path.Combine(removalRoot, "crash-reporter-checks");
+string crashQueuePrimary = Path.Combine(crashTestRoot, "logs-queue");
+string crashQueueRuntime = Path.Combine(crashTestRoot, "runtime-queue");
+Directory.CreateDirectory(crashQueuePrimary);
+Directory.CreateDirectory(crashQueueRuntime);
+try
+{
+    // 1. PII & secret redaction.
+    string dirtyText =
+        @"Crash at C:\Users\Alice Smith\AppData\Local\LauncherVI\app\x.dll " +
+        @"game=D:\SecretGames\GTAVI\game.exe " +
+        "Authorization: Bearer abcdef1234567890 " +
+        "jwt=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyIjoiYWxpY2UifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c " +
+        "Cookie: session=my_secret_cookie_val\n" +
+        "apiKey=super_secret_key_99 password=hunter22 alice@example.com";
+    string redacted = LauncherCrashReporter.Redact(dirtyText, [@"D:\SecretGames\GTAVI"]);
+    Check(!redacted.Contains("Alice Smith", StringComparison.OrdinalIgnoreCase)
+          && !redacted.Contains("SecretGames", StringComparison.OrdinalIgnoreCase)
+          && !redacted.Contains("abcdef1234567890", StringComparison.Ordinal)
+          && !redacted.Contains("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", StringComparison.Ordinal)
+          && !redacted.Contains("my_secret_cookie_val", StringComparison.Ordinal)
+          && !redacted.Contains("super_secret_key_99", StringComparison.Ordinal)
+          && !redacted.Contains("hunter22", StringComparison.Ordinal)
+          && !redacted.Contains("alice@example.com", StringComparison.Ordinal)
+          && redacted.Contains(@"C:\Users\<redacted>", StringComparison.Ordinal)
+          && redacted.Contains("<redacted-dir>", StringComparison.Ordinal),
+        "LauncherCrashReporter.Redact strips Windows usernames, private game dirs, Bearer/JWT/Cookie/apiKey/password/email");
+
+    // 2. Hard 32 KB payload cap even with massive multi-byte Unicode input.
+    string hugeChunk = new string('崩', 25_000) + "\n" + new string('X', 30_000);
+    byte[] boundedPayload = LauncherCrashReporter.BuildSanitizedPayloadBytes(
+        appVersion: "0.3.3.1",
+        osVersion: "Microsoft Windows NT 10.0.22631.0",
+        locale: "zh-CN",
+        selectedRepo: "skuza-oss/vodka",
+        source: "xaml",
+        exceptionType: "System.InvalidOperationException",
+        message: hugeChunk,
+        stackTrace: hugeChunk,
+        logTail: hugeChunk,
+        updateHelperLog: hugeChunk,
+        wasRollback: true,
+        rollbackFromVersion: "0.3.3.1",
+        rollbackToVersion: "0.3.2.0",
+        timestampUtc: DateTimeOffset.UtcNow);
+    Check(boundedPayload.Length <= LauncherCrashReporter.MaxPayloadBytes,
+        $"LauncherCrashReporter payload must stay <= 32 KB (actual={boundedPayload.Length} bytes)");
+    using (JsonDocument doc = JsonDocument.Parse(boundedPayload))
+    {
+        JsonElement rootEl = doc.RootElement;
+        Check(rootEl.GetProperty("appVersion").GetString() == "0.3.3.1"
+              && rootEl.GetProperty("exceptionType").GetString() == "System.InvalidOperationException"
+              && rootEl.GetProperty("source").GetString() == "xaml"
+              && rootEl.GetProperty("wasRollback").GetBoolean()
+              && rootEl.GetProperty("rollbackFromVersion").GetString() == "0.3.3.1"
+              && rootEl.GetProperty("rollbackToVersion").GetString() == "0.3.2.0",
+            "LauncherCrashReporter serialized JSON fields match server contract");
+    }
+
+    // 3. Queue write + 10-file cap + >7 days pruning.
+    string fakeLauncherLog = Path.Combine(crashTestRoot, "launcher.log");
+    File.WriteAllLines(fakeLauncherLog, Enumerable.Range(1, 80).Select(i => $"2026-12-12 06:00:{i:00}.000 [INFO ] [test] C:\\Users\\Bob\\line-{i}"));
+    string staleFile = Path.Combine(crashQueuePrimary, "pending-crash-20250101000000000-stale001.json");
+    File.WriteAllText(staleFile, """{"appVersion":"0.3.0.0","exceptionType":"Stale"}""");
+    File.SetLastWriteTimeUtc(staleFile, DateTime.UtcNow.AddDays(-9));
+
+    for (int i = 0; i < 12; i++)
+    {
+        string? written = LauncherCrashReporter.WriteCrashReceipt(
+            appVersion: "0.3.3.1",
+            source: "xaml",
+            exception: new InvalidOperationException($"Boom #{i} at C:\\Users\\Bob\\secret.txt"),
+            selectedRepo: "skuza-oss/vodka",
+            locale: "zh-CN",
+            launcherLogPath: fakeLauncherLog,
+            queueDirectory: crashQueuePrimary,
+            timestampUtc: DateTimeOffset.UtcNow.AddSeconds(i));
+        Check(written is not null && File.Exists(written), $"WriteCrashReceipt #{i} wrote queued file");
+        File.SetLastWriteTimeUtc(written!, DateTime.UtcNow.AddSeconds(-100 + i));
+    }
+    string[] remainingAfterCap = Directory.GetFiles(crashQueuePrimary, "pending-crash-*.json");
+    Check(!File.Exists(staleFile) && remainingAfterCap.Length == LauncherCrashReporter.MaxQueuedFiles,
+        $"crash queue prunes >7d files and caps at {LauncherCrashReporter.MaxQueuedFiles} (got {remainingAfterCap.Length})");
+    string sampleReceiptJson = File.ReadAllText(remainingAfterCap[0]);
+    Check(!sampleReceiptJson.Contains("\\Bob\\", StringComparison.OrdinalIgnoreCase)
+          && sampleReceiptJson.Contains("<redacted>", StringComparison.Ordinal),
+        "queued crash receipt redacts both exception message and launcher.log tail");
+
+    // 4. HTTP 202 upload + delete across BOTH primary and runtime queues, 400 permanent delete, 503 retain + vix fallback.
+    foreach (string f in remainingAfterCap) File.Delete(f);
+    string q1 = LauncherCrashReporter.WriteCrashReceipt("0.3.3.1", "xaml",
+        exception: new InvalidOperationException("primary-202"), queueDirectory: crashQueuePrimary)!;
+    string q2 = LauncherCrashReporter.WriteCrashReceipt("0.3.3.1", "update-rollback",
+        exceptionTypeOverride: "PostUpdateAutoRollback", messageOverride: "runtime-fallback",
+        wasRollback: true, rollbackFromVersion: "0.3.3.1", rollbackToVersion: "0.3.2.0",
+        queueDirectory: crashQueueRuntime)!;
+
+    Uri epPrimary = new("https://vi.invalid/api/launcher/crash-report");
+    Uri epFallback = new("https://vix.invalid/api/launcher/crash-report");
+    var hitUris = new List<Uri>();
+    using (var mockHandler = new CrashMockHttpHandler(async (req, ct) =>
+    {
+        hitUris.Add(req.RequestUri!);
+        string body = await req.Content!.ReadAsStringAsync(ct);
+        Check(req.Method == HttpMethod.Post
+              && req.Content.Headers.ContentType?.MediaType == "application/json"
+              && req.Content.Headers.ContentEncoding.Count == 0,
+            "crash upload sends uncompressed POST application/json");
+        if (body.Contains("runtime-fallback", StringComparison.Ordinal) && req.RequestUri == epPrimary)
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        return new HttpResponseMessage(HttpStatusCode.Accepted)
+        {
+            Content = new StringContent("""{"ok":true,"fingerprint":"a1b2c3d4e5f6","count":1}""", Encoding.UTF8, "application/json")
+        };
+    }))
+    using (var mockClient = new HttpClient(mockHandler))
+    {
+        CrashFlushResult flushOk = await LauncherCrashReporter.FlushPendingReportsAsync(
+            [crashQueuePrimary, crashQueueRuntime], [epPrimary, epFallback], mockClient);
+        Check(flushOk.Uploaded == 2 && flushOk.Discarded == 0 && flushOk.Retained == 0
+              && !File.Exists(q1) && !File.Exists(q2)
+              && flushOk.Fingerprints.Count == 2 && hitUris.Contains(epFallback),
+            "FlushPendingReportsAsync scans both queues, falls back to vix on 503, and deletes files on HTTP 202");
+    }
+
+    // 400 permanent reject deletes file; 503 on all endpoints retains file for retry.
+    string q400 = LauncherCrashReporter.WriteCrashReceipt("0.3.3.1", "appdomain",
+        exception: new ArgumentException("bad-schema"), queueDirectory: crashQueuePrimary)!;
+    string q503 = LauncherCrashReporter.WriteCrashReceipt("0.3.3.1", "appdomain",
+        exception: new IOException("server-down"), queueDirectory: crashQueueRuntime)!;
+    using (var rejectRetryHandler = new CrashMockHttpHandler(async (req, ct) =>
+    {
+        string body = await req.Content!.ReadAsStringAsync(ct);
+        if (body.Contains("bad-schema", StringComparison.Ordinal))
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+    }))
+    using (var rejectRetryClient = new HttpClient(rejectRetryHandler))
+    {
+        CrashFlushResult flushMixed = await LauncherCrashReporter.FlushPendingReportsAsync(
+            [crashQueuePrimary, crashQueueRuntime], [epPrimary, epFallback], rejectRetryClient);
+        Check(flushMixed.Uploaded == 0 && flushMixed.Discarded == 1 && flushMixed.Retained == 1
+              && !File.Exists(q400) && File.Exists(q503),
+            "FlushPendingReportsAsync deletes 4xx permanent rejects and retains 5xx failures for retry");
+    }
+
+    // Env override check.
+    string? prevEnvUrl = Environment.GetEnvironmentVariable(LauncherCrashReporter.EndpointOverrideEnvVar);
+    try
+    {
+        Environment.SetEnvironmentVariable(LauncherCrashReporter.EndpointOverrideEnvVar, "http://127.0.0.1:18999/api/launcher/crash-report");
+        IReadOnlyList<Uri> resolved = LauncherCrashReporter.ResolveEndpoints();
+        Check(resolved.Count == 1 && resolved[0].AbsoluteUri == "http://127.0.0.1:18999/api/launcher/crash-report",
+            "LAUNCHER_VI_CRASH_REPORT_URL overrides default crash-report endpoints");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(LauncherCrashReporter.EndpointOverrideEnvVar, prevEnvUrl);
+    }
+}
+finally
+{
+    try { if (Directory.Exists(crashTestRoot)) Directory.Delete(crashTestRoot, recursive: true); }
+    catch (IOException) { }
+    catch (UnauthorizedAccessException) { }
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {
@@ -2829,5 +2999,11 @@ internal sealed class InlineProgress<T> : IProgress<T>
     internal InlineProgress(Action<T> report) => _report = report;
 
     public void Report(T value) => _report(value);
+}
+
+internal sealed class CrashMockHttpHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        => responder(request, cancellationToken);
 }
 
