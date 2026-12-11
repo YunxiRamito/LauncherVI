@@ -1,5 +1,15 @@
 # 变更记录
 
+## 0.3.3.1 · 2026-12-12
+
+- 版本：`0.3.3.1`，文件版本：`0.3.3.1`（正式 Release）。
+
+- **内置原生弹幕插件（`com.launcher.danmaku`）全面升级**（`plugins/com.launcher.danmaku/src/*.cs`、`plugins/com.launcher.danmaku/assets/whale/whale_{2,3,4}.png`、`plugins/com.launcher.danmaku/tests/DanmakuChecks.*`）：
+  - **哦鲸鲸回复全量跳转按钮**：同步接入官网 9 个新增页面键与完整回复直达跳转按钮，在启动器弹幕卡片与历史记录内即可直达对应站点模块；
+  - **思考 / 输出状态实时同步**：与线上 DSH 网关及官网保持一致的思考、推理、输出阶段状态推进与文案展示；
+  - **原版四档鲸尾动画与精灵图**：引入 `whale_2.png` / `whale_3.png` / `whale_4.png` 原版精灵图并还原 `dsh-go` 鲸尾四档形态与速率机制，支持平滑交叉淡变并消除状态刷新时的画面闪烁；
+  - 随本版一并打包发布更新后的 `LauncherV.Danmaku.dll` 与鲸尾资源，同时在 `LauncherVI.csproj` 排除 `plugins/**/tests/**` 避免测试源码混入发布载荷（`DanmakuChecks` 217 项断言全部通过）。
+
 ## 0.3.3 · 2026-12-12
 
 - 版本：`0.3.3`，文件版本：`0.3.3.0`（正式 Release）。

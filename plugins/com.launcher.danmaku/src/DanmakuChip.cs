@@ -147,6 +147,12 @@ internal static class DanmakuChip
     private sealed record BadgeSpec(string Key, string Label, Color Ink, Color Border,
         IReadOnlyList<(double Offset, uint Rgb)> Stops);
 
+    internal readonly record struct AnswerPillHandle(
+        Button Button,
+        TextBlock Label,
+        TextBlock Glyph,
+        bool IsPage);
+
     /// <summary>
     /// 已构建的弹幕卡片句柄：支持原地更新点赞数、思考中徽章、悬停边框与启动器个性化样式。
     /// </summary>
@@ -169,7 +175,7 @@ internal static class DanmakuChip
         private readonly ThinkingBadge? _thinking;
         private readonly List<FrameworkElement> _rankBadges;
         private readonly (Border Pill, TextBlock Label, Color RawColor)? _groupBadge;
-        private readonly List<(Border Pill, TextBlock Label)> _answerPills;
+        private readonly List<AnswerPillHandle> _answerPills;
         private readonly DanmakuMessage _message;
         private readonly DanmakuPalette _palette;
         private readonly double _zoom;
@@ -196,7 +202,7 @@ internal static class DanmakuChip
             ThinkingBadge? thinking,
             List<FrameworkElement> rankBadges,
             (Border Pill, TextBlock Label, Color RawColor)? groupBadge,
-            List<(Border Pill, TextBlock Label)> answerPills,
+            List<AnswerPillHandle> answerPills,
             DanmakuMessage message,
             DanmakuPalette palette,
             DanmakuTheme.CardAppearance appearance,
@@ -358,13 +364,8 @@ internal static class DanmakuChip
                 group.Label.Foreground = new SolidColorBrush(ink);
             }
 
-            foreach (var (pill, label) in _answerPills)
-            {
-                pill.Background = new SolidColorBrush(next.AnswerPillBackground);
-                pill.BorderBrush = new SolidColorBrush(next.AnswerPillBorder);
-                pill.CornerRadius = theme.SmallRadius(_zoom);
-                label.Foreground = new SolidColorBrush(next.AnswerPillInk);
-            }
+            foreach (AnswerPillHandle handle in _answerPills)
+                StyleAnswerButton(handle.Button, handle.Label, handle.Glyph, handle.IsPage, theme, next, _zoom);
 
             _thinking?.ApplyTheme(next, square);
             if (_likeCount is not null)
@@ -394,18 +395,20 @@ internal static class DanmakuChip
                 _likeHeart.Foreground = brush;
         }
 
-        internal void SetThinking(bool pending, string text, int level = 1, double? tps = null, double? cps = null)
+        internal void SetThinking(bool pending, string text, int level = 1, double? tps = null, double? cps = null,
+            string? phase = null)
         {
             if (_thinking is null)
                 return;
             if (pending)
-                _thinking.Show(text, level, tps, cps);
+                _thinking.Show(text, level, tps, cps, phase);
             else
                 _thinking.Hide();
         }
 
-        internal void RepaintThinking(string text, int level = 1, double? tps = null, double? cps = null) =>
-            _thinking?.Show(text, level, tps, cps);
+        internal void RepaintThinking(string text, int level = 1, double? tps = null, double? cps = null,
+            string? phase = null) =>
+            _thinking?.Show(text, level, tps, cps, phase);
 
         internal string Describe()
         {
@@ -497,7 +500,7 @@ internal static class DanmakuChip
         int row = 0;
 
         var rankBadges = new List<FrameworkElement>();
-        var answerPills = new List<(Border Pill, TextBlock Label)>();
+        var answerPills = new List<AnswerPillHandle>();
         var bodyLinks = new List<Hyperlink>();
 
         // —— 头行（普通游客也显示「游客」与右侧点赞数）——
@@ -895,9 +898,9 @@ internal static class DanmakuChip
         DanmakuMessage message,
         ChipStyle style,
         DanmakuTheme.CardAppearance appearance,
-        List<(Border Pill, TextBlock Label)> answerPills)
+        List<AnswerPillHandle> answerPills)
     {
-        var items = new List<(string Label, string Url)>(6);
+        var items = new List<(string Label, string Url, bool IsPage)>(6);
         var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (message.Page.Length > 0 &&
@@ -905,13 +908,24 @@ internal static class DanmakuChip
                 out string pageLabel, out string pageUrl) &&
             seenUrls.Add(pageUrl))
         {
-            items.Add((pageLabel, pageUrl));
+            items.Add((pageLabel, pageUrl, IsPage: true));
         }
 
         foreach (DanmakuCitation citation in message.Citations)
         {
-            if (citation.Url.Length > 0 && seenUrls.Add(citation.Url))
-                items.Add((citation.Label, citation.Url));
+            if (citation.PageKey.Length > 0)
+            {
+                if (DanmakuAnswerLinks.TryResolvePage(citation.PageKey, style.Origin, style.Language,
+                        out string citeLabel, out string citeUrl) &&
+                    seenUrls.Add(citeUrl))
+                {
+                    items.Add((citeLabel, citeUrl, IsPage: true));
+                }
+            }
+            else if (citation.Url.Length > 0 && seenUrls.Add(citation.Url))
+            {
+                items.Add((citation.Label, citation.Url, IsPage: false));
+            }
         }
 
         if (items.Count == 0)
@@ -921,56 +935,149 @@ internal static class DanmakuChip
         {
             Orientation = Orientation.Vertical,
             Spacing = Math.Round(4 * style.Zoom, 1),
-            Margin = new Thickness(0, Math.Round(2 * style.Zoom, 1), 0, 0),
+            Margin = new Thickness(0, Math.Round(3 * style.Zoom, 1), 0, 0),
         };
 
-        const int perRow = 3;
         double font = Math.Round(11 * style.Zoom, 1);
-        for (int start = 0; start < items.Count; start += perRow)
+        double glyphFont = Math.Round(10 * style.Zoom, 1);
+        double maxLabelWidth = Math.Round(144 * style.Zoom, 1);
+        double rowBudget = Math.Round(316 * style.Zoom, 1);
+        double spacing = Math.Round(5 * style.Zoom, 1);
+
+        int cursor = 0;
+        while (cursor < items.Count)
         {
             var rowPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = Math.Round(5 * style.Zoom, 1),
+                Spacing = spacing,
             };
-            int end = Math.Min(items.Count, start + perRow);
-            for (int index = start; index < end; index++)
+
+            double usedWidth = 0;
+            int countInRow = 0;
+            while (cursor < items.Count && countInRow < 3)
             {
-                (string label, string url) = items[index];
+                (string label, string url, bool isPage) = items[cursor];
+                double estimatedWidth = EstimateAnswerButtonWidth(label, font, maxLabelWidth, style.Zoom);
+                double nextWidth = usedWidth + (countInRow > 0 ? spacing : 0) + estimatedWidth;
+                if (countInRow > 0 && nextWidth > rowBudget)
+                    break;
+
                 var labelBlock = new TextBlock
                 {
                     Text = label,
                     FontSize = font,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(appearance.AnswerPillInk),
+                    FontWeight = isPage ? FontWeights.SemiBold : FontWeights.Medium,
                     TextWrapping = TextWrapping.NoWrap,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxWidth = Math.Round(136 * style.Zoom, 1),
+                    MaxWidth = maxLabelWidth,
+                    VerticalAlignment = VerticalAlignment.Center,
                 };
-                var pill = new Border
+                var glyphBlock = new TextBlock
                 {
-                    Background = new SolidColorBrush(appearance.AnswerPillBackground),
-                    BorderBrush = new SolidColorBrush(appearance.AnswerPillBorder),
+                    Text = "↗",
+                    FontSize = glyphFont,
+                    FontWeight = FontWeights.SemiBold,
+                    Opacity = 0.85,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = Math.Round(4 * style.Zoom, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { labelBlock, glyphBlock },
+                };
+                var button = new Button
+                {
+                    Content = content,
+                    Padding = new Thickness(Math.Round(8 * style.Zoom, 1), Math.Round(3 * style.Zoom, 1),
+                        Math.Round(7 * style.Zoom, 1), Math.Round(3 * style.Zoom, 1)),
+                    MinWidth = 0,
+                    MinHeight = 0,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = style.Theme.SmallRadius(style.Zoom),
-                    Padding = new Thickness(Math.Round(6 * style.Zoom, 1), Math.Round(2 * style.Zoom, 1),
-                        Math.Round(6 * style.Zoom, 1), Math.Round(2 * style.Zoom, 1)),
-                    Child = labelBlock,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsTabStop = true,
                 };
-                ToolTipService.SetToolTip(pill, url);
+                StyleAnswerButton(button, labelBlock, glyphBlock, isPage, style.Theme, appearance, style.Zoom);
+                ToolTipService.SetToolTip(button, url);
+                AutomationProperties.SetName(button, label);
+                AutomationProperties.SetHelpText(button, url);
+
                 string capturedUrl = url;
-                pill.Tapped += (_, args) =>
-                {
-                    args.Handled = true;
-                    LaunchUriSafe(capturedUrl, style.Note);
-                };
-                answerPills.Add((pill, labelBlock));
-                rowPanel.Children.Add(pill);
+                button.Tapped += (_, args) => args.Handled = true;
+                button.Click += (_, _) => LaunchUriSafe(capturedUrl, style.Note);
+
+                answerPills.Add(new AnswerPillHandle(button, labelBlock, glyphBlock, isPage));
+                rowPanel.Children.Add(button);
+
+                usedWidth = nextWidth;
+                countInRow++;
+                cursor++;
             }
             container.Children.Add(rowPanel);
         }
 
         return container;
+    }
+
+    private static double EstimateAnswerButtonWidth(string label, double fontSize, double maxLabelWidth, double zoom)
+    {
+        double textWidth = 0;
+        foreach (char c in label)
+            textWidth += c > 0x7F ? fontSize * 1.02 : fontSize * 0.62;
+        double clampedText = Math.Min(textWidth, maxLabelWidth);
+        return clampedText + Math.Round(30 * zoom, 1);
+    }
+
+    private static void StyleAnswerButton(
+        Button button,
+        TextBlock label,
+        TextBlock glyph,
+        bool isPage,
+        DanmakuTheme theme,
+        DanmakuTheme.CardAppearance appearance,
+        double zoom)
+    {
+        Color bg = isPage || appearance.IsHighContrast
+            ? appearance.AnswerPillBackground
+            : DanmakuTheme.Mix(appearance.Background, appearance.AnswerPillBackground, 0.58);
+        Color border = isPage || appearance.IsHighContrast
+            ? appearance.AnswerPillBorder
+            : DanmakuTheme.Mix(appearance.Border, appearance.AnswerPillBorder, 0.65);
+        Color ink = appearance.AnswerPillInk;
+
+        Color hoverBg = appearance.IsHighContrast
+            ? theme.AccentColor
+            : DanmakuTheme.Mix(bg, ink, appearance.IsDark ? 0.16 : 0.12);
+        Color pressedBg = appearance.IsHighContrast
+            ? theme.AccentColor
+            : DanmakuTheme.Mix(bg, ink, appearance.IsDark ? 0.26 : 0.20);
+        Color hoverBorder = appearance.IsHighContrast
+            ? theme.AccentColor
+            : DanmakuTheme.Mix(border, ink, 0.45);
+        Color pressedBorder = appearance.IsHighContrast
+            ? theme.AccentColor
+            : ink;
+        Color hoverInk = appearance.IsHighContrast ? theme.AccentLabelColor : ink;
+
+        button.Background = new SolidColorBrush(bg);
+        button.BorderBrush = new SolidColorBrush(border);
+        button.Foreground = new SolidColorBrush(ink);
+        button.CornerRadius = theme.SmallRadius(zoom);
+        button.FocusVisualPrimaryBrush = theme.FocusBrush;
+        button.FocusVisualSecondaryBrush = theme.FocusHaloBrush;
+
+        button.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(hoverBg);
+        button.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(pressedBg);
+        button.Resources["ButtonBorderBrushPointerOver"] = new SolidColorBrush(hoverBorder);
+        button.Resources["ButtonBorderBrushPressed"] = new SolidColorBrush(pressedBorder);
+        button.Resources["ButtonForegroundPointerOver"] = new SolidColorBrush(hoverInk);
+        button.Resources["ButtonForegroundPressed"] = new SolidColorBrush(hoverInk);
+
+        var inkBrush = new SolidColorBrush(ink);
+        label.Foreground = inkBrush;
+        glyph.Foreground = inkBrush;
     }
 
     private static void LaunchUriSafe(string url, Action<string>? note)
@@ -1337,6 +1444,7 @@ internal static class DanmakuChip
         private readonly DanmakuWhaleAnimation.WhalePlayer _whale;
         private readonly DanmakuTheme _theme;
         private readonly double _zoom;
+        private string _phase = "thinking";
         private long _collapseAt;
 
         internal ThinkingBadge(ChipStyle style, DanmakuTheme.CardAppearance appearance)
@@ -1408,22 +1516,46 @@ internal static class DanmakuChip
                 _row.CornerRadius = radius;
         }
 
-        internal void Show(string text, int level = 1, double? tps = null, double? cps = null)
+        internal void Show(string text, int level = 1, double? tps = null, double? cps = null, string? phase = null)
         {
-            if (text.Length > 0)
+            if (text.Length > 0 && !string.Equals(_label.Text, text, StringComparison.Ordinal))
                 _label.Text = text;
+            if (!string.IsNullOrWhiteSpace(phase))
+                _phase = DanmakuActivity.Normalize(phase);
+
+            bool wasFadingOut = _collapseAt > 0;
             _collapseAt = 0;
-            _whale.SetSpeed(level, tps, cps);
+            _whale.SetSpeed(level, tps, cps, _phase);
 
             if (_row.Visibility == Visibility.Visible)
             {
+                if (wasFadingOut)
+                    RestoreVisibleOpacity();
                 _whale.Start();
                 return;
             }
 
             _row.Visibility = Visibility.Visible;
-            Animate(incoming: true);
+            if (DanmakuWhaleAnimation.MotionEnabled && DanmakuWhaleAnimation.SystemAnimationsEnabled)
+                Animate(incoming: true);
+            else
+                RestoreVisibleOpacity();
             _whale.Start();
+        }
+
+        private void RestoreVisibleOpacity()
+        {
+            _row.Opacity = 1;
+            try
+            {
+                Visual visual = ElementCompositionPreview.GetElementVisual(_row);
+                visual.StopAnimation("Opacity");
+                visual.Opacity = 1f;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+            {
+                _ = error;
+            }
         }
 
         internal void Hide()

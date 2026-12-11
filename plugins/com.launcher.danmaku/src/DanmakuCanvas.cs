@@ -111,6 +111,7 @@ internal sealed class DanmakuCanvas : IDisposable
     private double _thinkingPaintAt;
 
     private sealed record ThinkingEntry(
+        string Phase,
         string Text,
         int Level,
         double? Tps,
@@ -748,7 +749,9 @@ internal sealed class DanmakuCanvas : IDisposable
 
         double now = _clock.Elapsed.TotalSeconds;
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        string phase = state.Activity?.Phase ?? state.Phase;
+        string phase = DanmakuActivity.Normalize(state.Activity?.Phase ?? state.Phase);
+        if (phase == "idle")
+            phase = "thinking";
         string text = ThinkingTextFor(phase);
         double? tps = state.Activity?.Tps;
         double? cps = state.Activity?.Cps;
@@ -763,18 +766,27 @@ internal sealed class DanmakuCanvas : IDisposable
         {
             if (!hasServerActivity)
                 return;
-            if (turnStartedAt < existing.TurnStartedAt ||
-                (turnStartedAt == existing.TurnStartedAt && phaseStartedAt < existing.PhaseStartedAt))
+            if (turnStartedAt > 0 && existing.TurnStartedAt > 0 &&
+                (turnStartedAt < existing.TurnStartedAt ||
+                 (turnStartedAt == existing.TurnStartedAt &&
+                  phaseStartedAt > 0 && existing.PhaseStartedAt > 0 &&
+                  phaseStartedAt < existing.PhaseStartedAt)))
+            {
                 return;
+            }
         }
-        bool newTurn = !existed || (hasServerActivity && (!existing!.HasServerActivity || turnStartedAt > existing.TurnStartedAt));
+        long effectiveTurnStartedAt = turnStartedAt > 0 ? turnStartedAt : (existed ? existing!.TurnStartedAt : 0);
+        long effectivePhaseStartedAt = phaseStartedAt > 0 ? phaseStartedAt : (existed ? existing!.PhaseStartedAt : 0);
+        bool newTurn = !existed || (hasServerActivity && (!existing!.HasServerActivity ||
+            (effectiveTurnStartedAt > 0 && existing.TurnStartedAt > 0 && effectiveTurnStartedAt > existing.TurnStartedAt)));
         DanmakuSpeedGauge gauge = newTurn ? new DanmakuSpeedGauge() : existing!.Gauge;
         double startedAt = newTurn ? now : existing!.StartedAt;
         int level = gauge.Update(phase, tps, cps, rateLimited, serverLevel, nowMs);
 
         _thinking[state.MessageId] = new ThinkingEntry(
-            text, level, tps, cps, gauge, startedAt, now, turnStartedAt, phaseStartedAt, hasServerActivity);
-        ApplyThinkingToChips(state.MessageId, pending: true, text, level, tps, cps, now);
+            phase, text, level, tps, cps, gauge, startedAt, now,
+            effectiveTurnStartedAt, effectivePhaseStartedAt, hasServerActivity);
+        ApplyThinkingToChips(state.MessageId, pending: true, text, level, tps, cps, phase, now);
     }
 
     internal void SetThinking(string messageId, bool pending, string? phase = null)
@@ -789,21 +801,24 @@ internal sealed class DanmakuCanvas : IDisposable
         }
 
         double now = _clock.Elapsed.TotalSeconds;
-        string text = ThinkingTextFor(phase);
-        int level = DanmakuActivity.ResolveLevel(phase ?? "thinking", tps: null, cps: null, rateLimited: false);
+        string resolvedPhase = DanmakuActivity.Normalize(phase);
+        if (resolvedPhase == "idle")
+            resolvedPhase = "thinking";
+        string text = ThinkingTextFor(resolvedPhase);
+        int level = DanmakuActivity.ResolveLevel(resolvedPhase, tps: null, cps: null, rateLimited: false);
         if (pending)
         {
             bool existed = _thinking.TryGetValue(messageId, out ThinkingEntry? existing);
             DanmakuSpeedGauge gauge = existed ? existing!.Gauge : new DanmakuSpeedGauge();
             double startedAt = existed ? existing!.StartedAt : now;
-            _thinking[messageId] = new ThinkingEntry(text, level, null, null, gauge, startedAt, now);
+            _thinking[messageId] = new ThinkingEntry(resolvedPhase, text, level, null, null, gauge, startedAt, now);
         }
         else
         {
             _thinking.Remove(messageId);
         }
 
-        ApplyThinkingToChips(messageId, pending, text, level, tps: null, cps: null, now);
+        ApplyThinkingToChips(messageId, pending, text, level, tps: null, cps: null, resolvedPhase, now);
     }
 
     /// <summary>实时弹幕区关闭等场景下清掉所有卡在卡片上的思考中徽章。</summary>
@@ -821,13 +836,13 @@ internal sealed class DanmakuCanvas : IDisposable
     }
 
     private void ApplyThinkingToChips(
-        string messageId, bool pending, string text, int level, double? tps, double? cps, double now)
+        string messageId, bool pending, string text, int level, double? tps, double? cps, string phase, double now)
     {
         foreach (FeedEntry entry in _feedItems)
         {
             if (!string.Equals(entry.Message.Id, messageId, StringComparison.Ordinal))
                 continue;
-            entry.Visual.SetThinking(pending, text, level, tps, cps);
+            entry.Visual.SetThinking(pending, text, level, tps, cps, phase);
             if (pending)
             {
                 entry.ExpiresAt = Math.Max(entry.ExpiresAt, now + 10.0);
@@ -840,7 +855,7 @@ internal sealed class DanmakuCanvas : IDisposable
         {
             if (!string.Equals(flight.Message.Id, messageId, StringComparison.Ordinal))
                 continue;
-            flight.Visual.SetThinking(pending, text, level, tps, cps);
+            flight.Visual.SetThinking(pending, text, level, tps, cps, phase);
             if (pending && flight.Visual.Thinking is { } badge)
                 RememberBadge(badge);
         }
@@ -1276,7 +1291,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
         if (_thinking.TryGetValue(message.Id, out ThinkingEntry? thinking))
         {
-            visual.SetThinking(true, thinking.Text, thinking.Level, thinking.Tps, thinking.Cps);
+            visual.SetThinking(true, thinking.Text, thinking.Level, thinking.Tps, thinking.Cps, thinking.Phase);
             if (visual.Thinking is { } badge)
                 RememberBadge(badge);
         }
@@ -1637,12 +1652,12 @@ internal sealed class DanmakuCanvas : IDisposable
             foreach (FeedEntry entry in _feedItems)
             {
                 if (string.Equals(entry.Message.Id, id, StringComparison.Ordinal))
-                    entry.Visual.RepaintThinking(state.Text, state.Level, state.Tps, state.Cps);
+                    entry.Visual.RepaintThinking(state.Text, state.Level, state.Tps, state.Cps, state.Phase);
             }
             foreach (ScrollFlight flight in _riding)
             {
                 if (string.Equals(flight.Message.Id, id, StringComparison.Ordinal))
-                    flight.Visual.RepaintThinking(state.Text, state.Level, state.Tps, state.Cps);
+                    flight.Visual.RepaintThinking(state.Text, state.Level, state.Tps, state.Cps, state.Phase);
             }
         }
     }

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <AssemblyName>DanmakuChecks</AssemblyName>
+    <RootNamespace>LauncherV.Danmaku.Checks</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
+    <ProjectReference Include="../../../LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" />
+    <Compile Include="Program.cs" />
+    <Compile Include="../src/DanmakuColors.cs" Link="DanmakuColors.cs" />
+    <Compile Include="../src/DanmakuTheme.cs" Link="DanmakuTheme.cs" />
+    <Compile Include="../src/DanmakuActivity.cs" Link="DanmakuActivity.cs" />
+    <Compile Include="../src/DanmakuStream.cs" Link="DanmakuStream.cs" />
+    <Compile Include="../src/DanmakuWhaleAnimation.cs" Link="DanmakuWhaleAnimation.cs" />
+    <Content Include="../assets/whale/whale_2.png" Link="assets/whale/whale_2.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../assets/whale/whale_3.png" Link="assets/whale/whale_3.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../assets/whale/whale_4.png" Link="assets/whale/whale_4.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

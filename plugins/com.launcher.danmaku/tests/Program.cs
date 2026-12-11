@@ -1,0 +1,150 @@
+using System.Text.Json;
+using LauncherV.Danmaku;
+
+int passed = 0;
+
+void Assert(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException($"Assertion failed: {message}");
+    passed++;
+}
+
+// 1. DanmakuAnswerLinks: all 9 new keys + announcements + component.* + ?lang + downloads hidden in en + external origins
+string[] newKeys =
+[
+    "about.faq", "stats", "stats.perf", "stats.online", "stats.hardware",
+    "stats.crashes", "workshop", "workshop-docs", "changelog",
+];
+string[] locales = ["zh-CN", "zh-Hant", "en", "ja"];
+
+foreach (string key in newKeys)
+{
+    Assert(DanmakuMessage.IsValidPageKey(key), $"IsValidPageKey should accept {key}");
+    Assert(DanmakuAnswerLinks.IsKnownPageKey(key), $"IsKnownPageKey should accept {key}");
+    foreach (string lang in locales)
+    {
+        bool ok = DanmakuAnswerLinks.TryResolvePage(key, "https://vi.ramirinko.top/", lang, out string label, out string url);
+        Assert(ok, $"TryResolvePage failed for {key} ({lang})");
+        Assert(label.Length > 0, $"Empty label for {key} ({lang})");
+        Assert(url.Contains($"?lang={lang}", StringComparison.Ordinal), $"Missing ?lang={lang} in {url}");
+        int queryIdx = url.IndexOf('?');
+        int hashIdx = url.IndexOf('#');
+        Assert(hashIdx < 0 || queryIdx < hashIdx, $"Query must precede fragment in {url}");
+    }
+}
+
+// announcements route fixed to /#announcements
+Assert(DanmakuAnswerLinks.TryResolvePage("announcements", "https://vix.ramirinko.top/", "en", out string annLabel, out string annUrl),
+    "announcements should resolve");
+Assert(annLabel == "Site Notices", $"Unexpected announcements en label: {annLabel}");
+Assert(annUrl == "https://vix.ramirinko.top/?lang=en#announcements", $"Unexpected announcements url: {annUrl}");
+
+// component.hardware-results (26 chars) accepted by IsValidPageKey (limit 32)
+Assert(DanmakuMessage.IsValidPageKey("component.hardware-results"), "26-char component.hardware-results should be valid");
+Assert(DanmakuMessage.IsValidPageKey("component.hardware-targets"), "26-char component.hardware-targets should be valid");
+Assert(!DanmakuMessage.IsValidPageKey("a" + new string('b', 32)), "33-char key should be rejected");
+Assert(DanmakuAnswerLinks.TryResolvePage("component.hardware-results", "https://vi.ramirinko.top/", "zh-CN",
+    out string hwLabel, out string hwUrl), "component.hardware-results should resolve");
+Assert(hwLabel == "查看对照结果", $"Expected aligned verb label, got {hwLabel}");
+Assert(hwUrl == "https://vi.ramirinko.top/can-i-run/?lang=zh-CN#hardwareResults", $"Unexpected url: {hwUrl}");
+
+// downloads hidden in en, visible in zh-CN / zh-Hant / ja
+Assert(!DanmakuAnswerLinks.TryResolvePage("downloads", "https://vi.ramirinko.top/", "en", out _, out _),
+    "downloads must be hidden in en");
+Assert(DanmakuAnswerLinks.TryResolvePage("downloads", "https://vi.ramirinko.top/", "zh-CN", out string dlLabel, out string dlUrl),
+    "downloads must resolve in zh-CN");
+Assert(dlLabel == "下载区" && dlUrl == "https://vi.ramirinko.top/?lang=zh-CN#downloads", $"Unexpected downloads: {dlLabel} {dlUrl}");
+
+// external origins must not get ?lang
+Assert(DanmakuAnswerLinks.TryResolvePage("login", "https://vix.ramirinko.top/", "ja", out string loginLabel, out string loginUrl),
+    "login should resolve");
+Assert(loginLabel == "ログイン" && loginUrl == "https://account.vi.ramirinko.top/", $"Unexpected login: {loginLabel} {loginUrl}");
+
+// 2. DanmakuMessage.TryParse: page + dynamic PageKey citations + external https citation
+string aiJson = """
+{
+  "id": "ai-1",
+  "text": "当前帧率榜在星探大数据里可以看到。",
+  "nickname": "哦鲸鲸",
+  "color": "ai-blue",
+  "kind": "ai",
+  "uid": 0,
+  "replyTo": "msg-1",
+  "page": "stats.perf",
+  "citations": [
+    { "page": "workshop" },
+    { "page": "component.hardware-results" },
+    { "url": "https://www.rockstargames.com/VI", "label": "Rockstar" }
+  ]
+}
+""";
+Assert(DanmakuMessage.TryParse(aiJson, out DanmakuMessage? aiMsg) && aiMsg is not null, "AI message should parse");
+Assert(aiMsg!.Page == "stats.perf", $"Expected page stats.perf, got {aiMsg.Page}");
+Assert(aiMsg.Citations.Count == 3, $"Expected 3 citations, got {aiMsg.Citations.Count}");
+Assert(aiMsg.Citations[0].PageKey == "workshop" && aiMsg.Citations[0].Url == string.Empty,
+    "Page citation must retain raw PageKey without hardcoded origin/locale");
+Assert(aiMsg.Citations[1].PageKey == "component.hardware-results",
+    "26-char page citation must be retained");
+Assert(aiMsg.Citations[2].PageKey == string.Empty && aiMsg.Citations[2].Label == "Rockstar" &&
+       aiMsg.Citations[2].Url == "https://www.rockstargames.com/VI",
+    "External https citation should preserve label and url");
+
+// 3. DanmakuStream.ReadActivity: missing timestamps must NOT drop writing/level/tps
+using (JsonDocument doc = JsonDocument.Parse("""{"activity":{"phase":"writing","level":3,"tps":42.5}}"""))
+{
+    DanmakuActivitySnapshot? snap = DanmakuStream.ReadActivity(doc.RootElement);
+    Assert(snap is not null, "Simplified activity without timestamps must not be dropped");
+    Assert(snap!.Phase == "writing", $"Expected writing, got {snap.Phase}");
+    Assert(snap.TurnStartedAt == 0 && snap.PhaseStartedAt == 0, "Missing timestamps should default to 0");
+    Assert(snap.Level == 3 && snap.Tps == 42.5, "Level and tps must be preserved");
+}
+using (JsonDocument doc = JsonDocument.Parse("""{"activity":{"phase":"unknown-xyz"}}"""))
+{
+    Assert(DanmakuStream.ReadActivity(doc.RootElement) is null, "Unknown phase must return null");
+}
+
+// 4. DanmakuActivity.TargetTailRate: exact dsh-go whale_tail.dart rateOf (0->0.3, 1->0.5, 2/3/4->1.0)
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(0, phase: "writing") - 0.30) < 1e-6, "level 0 should be 0.30");
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(1, phase: "waiting") - 0.50) < 1e-6, "level 1 should be 0.50");
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(1, phase: "thinking") - 0.50) < 1e-6, "level 1 thinking should be 0.50");
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(2, tps: 10, phase: "writing") - 1.00) < 1e-6, "level 2 should be 1.00");
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(3, tps: 50, phase: "writing") - 1.00) < 1e-6, "level 3 should be 1.00");
+Assert(Math.Abs(DanmakuActivity.TargetTailRate(4, tps: 90, phase: "writing") - 1.00) < 1e-6, "level 4 should be 1.00");
+
+// 5. DanmakuWhaleAnimation: Form 2/3/4 mapping, real dsh-go 120x96 sprite sheets, AdvanceStep continuity
+Assert(DanmakuWhaleAnimation.FormForLevel(0) == 2, "level 0 -> Form 2");
+Assert(DanmakuWhaleAnimation.FormForLevel(1) == 2, "level 1 -> Form 2");
+Assert(DanmakuWhaleAnimation.FormForLevel(2) == 2, "level 2 -> Form 2");
+Assert(DanmakuWhaleAnimation.FormForLevel(3) == 3, "level 3 -> Form 3");
+Assert(DanmakuWhaleAnimation.FormForLevel(4) == 4, "level 4 -> Form 4");
+
+var form2 = DanmakuWhaleAnimation.LoadMaskSheet(2);
+Assert(form2 is not null && form2.Frames.Length == 24, "Form 2 whale_2.png should load 24 frames");
+Assert(form2!.FrameWidth == 120 && form2.FrameHeight == 96, "Form 2 frame size should be 120x96");
+Assert(Math.Abs(form2.NativeFps - 1000.0 / 30.0) < 1e-6, "Form 2 native fps should be 1000/30");
+Assert(form2.Frames[0].Length == 120 * 96 && form2.Frames[0].Any(a => a > 200), "Form 2 frame 0 should have opaque pixels");
+Assert(!form2.Frames[0].SequenceEqual(form2.Frames[6]), "Form 2 frames should animate across cycle");
+
+var form3 = DanmakuWhaleAnimation.LoadMaskSheet(3);
+Assert(form3 is not null && form3.Frames.Length == 24, "Form 3 whale_3.png should load 24 frames");
+Assert(form3!.FrameWidth == 120 && form3.FrameHeight == 96, "Form 3 frame size should be 120x96");
+Assert(Math.Abs(form3.NativeFps - 50.0) < 1e-6, "Form 3 native fps should be 50 (20ms)");
+Assert(form3.Frames[0].Any(a => a > 200), "Form 3 frame 0 should have opaque pixels");
+Assert(!form3.Frames[0].SequenceEqual(form3.Frames[6]), "Form 3 frames should animate across cycle");
+
+var form4 = DanmakuWhaleAnimation.LoadMaskSheet(4);
+Assert(form4 is not null && form4.Frames.Length == 36, "Form 4 whale_4.png should load 36 frames");
+Assert(form4!.FrameWidth == 120 && form4.FrameHeight == 96, "Form 4 frame size should be 120x96");
+Assert(Math.Abs(form4.NativeFps - 50.0) < 1e-6, "Form 4 native fps should be 50 (20ms)");
+Assert(form4.Frames[0].Any(a => a > 200), "Form 4 frame 0 should have opaque silhouette pixels");
+Assert(form4.Frames[0].Any(a => a is >= 10 and <= 200), "Form 4 should preserve anti-aliased/afterimage translucent alpha");
+Assert(!form4.Frames[0].SequenceEqual(form4.Frames[9]), "Form 4 twist frames should vary across cycle");
+
+var step1 = DanmakuWhaleAnimation.AdvanceStep(0.50, 1.00, 10.0, 0.05, 24, DanmakuWhaleAnimation.Form2SpriteNativeFps);
+Assert(step1.Rate > 0.50 && step1.Rate < 1.00, "AdvanceStep should smoothly damp rate toward target");
+Assert(step1.Phase > 10.0, "AdvanceStep should advance phase continuously without resetting");
+var stepForm4 = DanmakuWhaleAnimation.AdvanceStep(1.0, 1.0, 0.0, 0.02, 36, DanmakuWhaleAnimation.FastFormNativeFps);
+Assert(stepForm4.Frame == 1, $"Form 4 at 50fps * 0.02s should advance 1 frame, got {stepForm4.Frame}");
+
+Console.WriteLine($"DanmakuChecks OK: {passed} assertions passed.");

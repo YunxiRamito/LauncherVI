@@ -511,7 +511,7 @@ internal sealed class DanmakuStream : IDisposable
         }
     }
 
-    /// <summary>读出公开活动载荷；字段缺失或校验不过时返回 null（退回 thinking 与本地计时）。</summary>
+    /// <summary>读出公开活动载荷；phase 不认识时返回 null，缺失时间戳按 0 补齐以避免丢弃写作/速度帧。</summary>
     internal static DanmakuActivitySnapshot? ReadActivity(JsonElement root)
     {
         if (!root.TryGetProperty("activity", out JsonElement activity) || activity.ValueKind != JsonValueKind.Object)
@@ -524,13 +524,29 @@ internal sealed class DanmakuStream : IDisposable
         if (!DanmakuActivity.IsKnownPhase(phase))
             return null;
 
-        if (!activity.TryGetProperty("turnStartedAt", out JsonElement turnValue) ||
-            !turnValue.TryGetInt64(out long turnStartedAt) || turnStartedAt < 0)
-            return null;
-        if (!activity.TryGetProperty("phaseStartedAt", out JsonElement phaseStartValue) ||
-            !phaseStartValue.TryGetInt64(out long phaseStartedAt) || phaseStartedAt < turnStartedAt ||
-            phaseStartedAt - turnStartedAt > ThinkingTimeoutMs)
-            return null;
+        long turnStartedAt = 0;
+        if (activity.TryGetProperty("turnStartedAt", out JsonElement turnValue) &&
+            turnValue.ValueKind == JsonValueKind.Number &&
+            turnValue.TryGetInt64(out long parsedTurn) && parsedTurn >= 0)
+        {
+            turnStartedAt = parsedTurn;
+        }
+
+        long phaseStartedAt = 0;
+        if (activity.TryGetProperty("phaseStartedAt", out JsonElement phaseStartValue) &&
+            phaseStartValue.ValueKind == JsonValueKind.Number &&
+            phaseStartValue.TryGetInt64(out long parsedPhaseStart) && parsedPhaseStart >= 0)
+        {
+            phaseStartedAt = parsedPhaseStart;
+        }
+
+        if (turnStartedAt > 0 && phaseStartedAt > 0)
+        {
+            if (phaseStartedAt < turnStartedAt)
+                phaseStartedAt = turnStartedAt;
+            else if (phaseStartedAt - turnStartedAt > ThinkingTimeoutMs)
+                phaseStartedAt = turnStartedAt;
+        }
 
         bool rateLimited = phase == "retry" &&
                            activity.TryGetProperty("rateLimited", out JsonElement limitedValue) &&
@@ -1180,7 +1196,7 @@ internal sealed record DanmakuMessage(
 
     internal static bool IsValidPageKey(string value)
     {
-        if (value.Length is 0 or > 25)
+        if (value.Length is 0 or > 32)
             return false;
         if (value[0] is not (>= 'a' and <= 'z'))
             return false;
@@ -1279,12 +1295,8 @@ internal sealed record DanmakuMessage(
             string pageKey = ReadString(entry, "page");
             if (pageKey.Length > 0)
             {
-                if (IsValidPageKey(pageKey) &&
-                    DanmakuAnswerLinks.TryResolvePage(pageKey, "https://vi.ramirinko.top/", "zh-CN",
-                        out string pageLabel, out string pageUrl))
-                {
-                    citations.Add(new DanmakuCitation(pageLabel, pageUrl));
-                }
+                if (IsValidPageKey(pageKey) && DanmakuAnswerLinks.IsKnownPageKey(pageKey))
+                    citations.Add(new DanmakuCitation(string.Empty, string.Empty, pageKey));
                 continue;
             }
 
@@ -1362,8 +1374,8 @@ internal sealed record DanmakuMessage(
 /// <summary>正文内经审核通过的可点击链接区间（UTF-16 字符偏移）。</summary>
 internal sealed record DanmakuLink(int Start, int End, string Url);
 
-/// <summary>AI 回答附带的外部/站内引用条目。</summary>
-internal sealed record DanmakuCitation(string Label, string Url);
+/// <summary>AI 回答附带的外部/站内引用条目。<see cref="PageKey"/> 非空时在渲染阶段按当前域名与语言动态解析。</summary>
+internal sealed record DanmakuCitation(string Label, string Url, string PageKey = "");
 
 /// <summary>
 /// 站点 <c>assets/danmaku-answer-links.js</c> 的页面键映射，供 AI 回答底部链接药丸使用。
@@ -1382,6 +1394,7 @@ internal static class DanmakuAnswerLinks
             ["repo.cgbj"] = ("/#dashboard", "工程档案", "工程檔案", "Archive", "開発記録"),
             ["config-check"] = ("/can-i-run/", "配置预估", "配置預估", "PC Check", "動作目安"),
             ["about"] = ("/about/", "关于本站", "關於本站", "About", "サイト情報"),
+            ["about.faq"] = ("/about/#faq", "常见问题与星探说明", "常見問題與星探說明", "FAQ & Star-Scout", "よくある質問・星探"),
             ["login"] = ("https://account.vi.ramirinko.top/", "登录", "登錄", "Sign in", "ログイン"),
             ["register"] = ("https://account.vi.ramirinko.top/", "注册", "註冊", "Register", "アカウント作成"),
             ["groups"] = ("/#qqMenu", "QQ 交流群", "QQ 交流群", "QQ Groups", "QQ グループ"),
@@ -1392,28 +1405,39 @@ internal static class DanmakuAnswerLinks
             ["traffic"] = ("/#trafficBoard", "访问统计", "瀏覽統計", "Site Traffic", "アクセス統計"),
             ["music"] = ("/#musicToggle", "音乐播放器", "音樂播放器", "Music Player", "音楽プレーヤー"),
             ["maintenance"] = ("/api/site-maintenance", "公开维护资料", "公開維護資料", "Public maintenance notes", "公開メンテナンス資料"),
+            ["component.menu"] = ("/#siteMenu", "打开网站菜单", "開啟網站選單", "Open site menu", "メニューを開く"),
+            ["component.live-chat"] = ("/#danmakuToggle", "打开实时弹幕", "開啟即時彈幕", "Open live danmaku", "弾幕を開く"),
+            ["component.chat-history"] = ("/#danmakuHistoryToggle", "打开历史弹幕", "開啟歷史彈幕", "Open danmaku history", "弾幕履歴を開く"),
+            ["component.style"] = ("/#danmakuOptions", "打开弹幕样式", "開啟彈幕樣式", "Open danmaku style", "弾幕の表示設定を開く"),
+            ["component.scoring"] = ("/#portScoreDialog", "查看评分规则", "查看評分規則", "See scoring rules", "評価基準を見る"),
+            ["component.hardware-form"] = ("/can-i-run/#hardwareConfigTitle", "选择电脑配置", "選擇電腦配置", "Select hardware", "構成を選択"),
+            ["component.hardware-targets"] = ("/can-i-run/#hardwareTargets", "查看目标配置表", "查看目標配置表", "View target table", "目標別の基準値を見る"),
+            ["component.hardware-results"] = ("/can-i-run/#hardwareResults", "查看对照结果", "查看對照結果", "View comparison results", "比較結果を見る"),
+            ["component.evidence"] = ("/about/#evidence", "查看证据说明", "查看證據說明", "Read evidence guide", "根拠の説明を見る"),
+            ["component.sources"] = ("/about/#sources", "查看公开来源", "查看公開來源", "See public sources", "公開情報源を見る"),
+            ["component.feedback-form"] = ("/feedback/#feedbackForm", "前往反馈表单", "前往反饋表單", "Open feedback form", "フィードバックフォームへ"),
+            ["component.obs-progress"] = ("/obs/#obsConfigProgress", "配置移植进度", "配置移植進度", "Set up OBS progress", "OBS の移植進捗を設定"),
+            ["component.obs-timeline"] = ("/obs/#obsConfigTimeline", "配置新闻时间线", "配置新聞時間線", "Set up OBS timeline", "OBS のタイムラインを設定"),
+            ["component.obs-archive"] = ("/obs/#obsConfigArchive", "配置工程档案", "配置工程檔案", "Set up OBS archive", "OBS の開発記録を設定"),
+            ["component.obs-danmaku"] = ("/obs/#obsConfigDanmaku", "配置实时弹幕", "配置即時彈幕", "Set up OBS danmaku", "OBS の弾幕を設定"),
+            ["component.obs-online"] = ("/obs/#obsConfigOnline", "配置在线人数", "配置線上人數", "Set up OBS online count", "OBS のオンライン人数を設定"),
             ["obs"] = ("/obs/", "OBS 配置", "OBS 配置", "OBS Setup", "OBS 設定"),
             ["rss"] = ("/rss.xml", "RSS 订阅", "RSS 訂閱", "RSS Feed", "RSS 購読"),
             ["feedback"] = ("/feedback/", "反馈建议", "反饋建議", "Feedback", "フィードバック"),
             ["mirror"] = ("https://vix.ramirinko.top/", "备用站", "備用站", "Mirror Site", "ミラーサイト"),
-            ["announcements"] = ("/community-rating/", "社区自评", "社區自評", "Community Ratings", "コミュニティ評価"),
-            ["component.menu"] = ("/#siteMenu", "网站菜单", "網站選單", "Site menu", "サイトメニュー"),
-            ["component.live-chat"] = ("/#danmakuToggle", "实时弹幕", "即時彈幕", "Live danmaku", "リアルタイム弾幕"),
-            ["component.chat-history"] = ("/#danmakuHistoryToggle", "历史弹幕", "歷史彈幕", "Danmaku history", "弾幕履歴"),
-            ["component.style"] = ("/#danmakuOptions", "弹幕样式", "彈幕樣式", "Danmaku style", "弾幕スタイル"),
-            ["component.scoring"] = ("/#portScoreDialog", "评分规则", "評分規則", "Scoring rules", "評価基準"),
-            ["component.hardware-form"] = ("/can-i-run/#hardwareConfigTitle", "选择电脑配置", "選擇電腦配置", "Select hardware", "構成を選択"),
-            ["component.hardware-targets"] = ("/can-i-run/#hardwareTargets", "目标配置表", "目標配置表", "Target table", "目標別の基準値"),
-            ["component.hardware-results"] = ("/can-i-run/#hardwareResults", "对照结果", "對照結果", "Comparison results", "比較結果"),
-            ["component.evidence"] = ("/about/#evidence", "证据说明", "證據說明", "Evidence guide", "根拠の説明"),
-            ["component.sources"] = ("/about/#sources", "公开来源", "公開來源", "Public sources", "公開情報源"),
-            ["component.feedback-form"] = ("/feedback/#feedbackForm", "反馈表单", "反饋表單", "Feedback form", "フィードバックフォーム"),
-            ["component.obs-progress"] = ("/obs/#obsConfigProgress", "OBS 移植进度", "OBS 移植進度", "OBS progress", "OBS 移植進捗"),
-            ["component.obs-timeline"] = ("/obs/#obsConfigTimeline", "OBS 时间线", "OBS 時間線", "OBS timeline", "OBS タイムライン"),
-            ["component.obs-archive"] = ("/obs/#obsConfigArchive", "OBS 工程档案", "OBS 工程檔案", "OBS archive", "OBS 開発記録"),
-            ["component.obs-danmaku"] = ("/obs/#obsConfigDanmaku", "OBS 实时弹幕", "OBS 即時彈幕", "OBS danmaku", "OBS 弾幕"),
-            ["component.obs-online"] = ("/obs/#obsConfigOnline", "OBS 在线人数", "OBS 線上人數", "OBS online", "OBS オンライン人数"),
+            ["announcements"] = ("/#announcements", "站公告", "站公告", "Site Notices", "サイト告知"),
+            ["stats"] = ("/stats/", "星探大数据", "星探大數據", "Star-Scout Stats", "星探統計"),
+            ["stats.perf"] = ("/stats/#statsPerfSection", "仓库与构建性能表现", "倉庫與構建性能表現", "Repo & Build FPS", "リポジトリ・ビルド別 FPS"),
+            ["stats.online"] = ("/stats/#statsOnlineSection", "实时在线来源与版本分布", "實時在線來源與版本分佈", "Live Online Breakdown", "オンライン内訳"),
+            ["stats.hardware"] = ("/stats/#statsHardwareSection", "硬件配置分布", "硬體配置分佈", "Hardware Distribution", "ハードウェア分布"),
+            ["stats.crashes"] = ("/stats/#statsCrashesSection", "常见退出码与崩溃聚类", "常見退出碼與崩潰聚類", "Crash Clusters", "クラッシュ集計"),
+            ["workshop"] = ("/workshop/", "创意工坊", "創意工坊", "Workshop", "ワークショップ"),
+            ["workshop-docs"] = ("/workshop/docs/", "工坊编写文档", "工坊編寫文檔", "Workshop Docs", "ワークショップ開発ガイド"),
+            ["changelog"] = ("/changelog/", "更新日志", "更新日誌", "Changelog", "更新履歴"),
         };
+
+    internal static bool IsKnownPageKey(string? pageKey) =>
+        !string.IsNullOrEmpty(pageKey) && Pages.ContainsKey(pageKey);
 
     internal static bool TryResolvePage(string pageKey, string? origin, string? language,
         out string label, out string url)
@@ -1424,6 +1448,12 @@ internal static class DanmakuAnswerLinks
             return false;
 
         string lang = NormalizeLocale(language);
+        if (string.Equals(pageKey, "downloads", StringComparison.Ordinal) &&
+            string.Equals(lang, "en", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         label = lang switch
         {
             "zh-Hant" => entry.ZhHant,
@@ -1439,7 +1469,10 @@ internal static class DanmakuAnswerLinks
         }
 
         string baseOrigin = string.IsNullOrWhiteSpace(origin) ? DefaultOrigin : origin.TrimEnd('/');
-        url = baseOrigin + entry.Href;
+        int hashIndex = entry.Href.IndexOf('#');
+        string path = hashIndex >= 0 ? entry.Href[..hashIndex] : entry.Href;
+        string fragment = hashIndex >= 0 ? entry.Href[hashIndex..] : string.Empty;
+        url = $"{baseOrigin}{path}?lang={lang}{fragment}";
         return true;
     }
 

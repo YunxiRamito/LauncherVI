@@ -521,40 +521,25 @@ internal static class DanmakuActivity
     }
 
     /// <summary>
-    /// 档位与瞬时思考速度 → 60 帧 MIT 鲸尾的连续目标播放倍率（基准 20fps = 1.0×）：
+    /// 档位 → <c>dsh-go</c> 鲸尾目标播放倍率（严格对齐 <c>whale_tail.dart</c> <c>rateOf</c>）：
     /// <list type="bullet">
-    /// <item>0 档（确认/停止/限流）：0.30×（对齐 <c>dsh-go</c> <c>rateOf(0) = 0.3</c>）；</item>
-    /// <item>1 档（等首字/调工具/查技能，无流式速度）：0.50×（对齐 <c>dsh-go</c> <c>rateOf(1) = 0.5</c>）；</item>
-    /// <item>2 档（慢速吐字，0–30 tok/s）：0.85×–1.35× 平滑递增；</item>
-    /// <item>3 档（正常吐字，30–75 tok/s）：1.35×–2.00× 平滑递增；</item>
-    /// <item>4 档（高速吐字，≥75 tok/s）：2.00×–2.80× 平滑递增封顶。</item>
+    /// <item>0 档（确认/停止/限流）：0.30×（Form 2 慢摆）；</item>
+    /// <item>1 档（等首字/调工具/查技能，无流式速度）：0.50×（Form 2 轻摆）；</item>
+    /// <item>2 档（慢速吐字，&gt;0 tok/s）：1.00×（Form 2 24 帧 @30ms）；</item>
+    /// <item>3 档（正常吐字，≥30 tok/s）：1.00×（Form 3 24 帧 @20ms 大幅甩尾）；</item>
+    /// <item>4 档（高速吐字，≥75 tok/s）：1.00×（Form 4 36 帧 @20ms 3D 拧麻花）。</item>
     /// </list>
     /// </summary>
-    internal static double TargetTailRate(int level, double? tps = null, double? cps = null)
+    internal static double TargetTailRate(int level, double? tps = null, double? cps = null, string? phase = null)
     {
-        int clamped = Math.Clamp(level, 0, 4);
-        bool hasTps = tps is { } t && double.IsFinite(t) && t > 0;
-        bool hasCps = cps is { } c && double.IsFinite(c) && c > 0;
-
-        return clamped switch
+        _ = tps;
+        _ = cps;
+        _ = phase;
+        return Math.Clamp(level, 0, 4) switch
         {
             <= 0 => 0.30,
             1 => 0.50,
-            2 => hasTps
-                ? 0.85 + 0.50 * Math.Clamp(tps!.Value / EnterLevel3Tps, 0.0, 1.0)
-                : hasCps
-                    ? 0.85 + 0.50 * Math.Clamp(cps!.Value / 8.0, 0.0, 1.0)
-                    : 1.00,
-            3 => hasTps
-                ? 1.35 + 0.65 * Math.Clamp((tps!.Value - EnterLevel3Tps) / (EnterLevel4Tps - EnterLevel3Tps), 0.0, 1.0)
-                : hasCps
-                    ? 1.35 + 0.65 * Math.Clamp((cps!.Value - 8.0) / 16.0, 0.0, 1.0)
-                    : 1.60,
-            _ => hasTps
-                ? 2.00 + 0.80 * Math.Clamp((tps!.Value - EnterLevel4Tps) / 75.0, 0.0, 1.0)
-                : hasCps
-                    ? 2.00 + 0.80 * Math.Clamp((cps!.Value - 24.0) / 36.0, 0.0, 1.0)
-                    : 2.35,
+            _ => 1.00,
         };
     }
 
