@@ -38,6 +38,12 @@ internal sealed class LauncherPluginHost
 
     private bool _inThemeNotification;
 
+    /// <summary>
+    /// Set when a brush changed while a theme notification was in flight: the repaint would
+    /// re-enter the notification that produced it, so it is deferred until the notification ends.
+    /// </summary>
+    private bool _pendingRepaint;
+
     /// <summary>The shared language / repository bus for this window.</summary>
     internal PluginEventBus Events => _services.Events;
 
@@ -1031,6 +1037,13 @@ internal sealed class LauncherPluginHost
             return;
         }
 
+        // Writing the same colour again is common (a theme plugin re-applying its palette on
+        // every tick). Skipping it keeps that from becoming a repaint request each time.
+        if (_brushOverrides.TryGetValue(brushKey, out var current) &&
+            current.Color == color &&
+            string.Equals(current.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+            return;
+
         _brushOverrides[brushKey] = (pluginId, color);
         settings.Set(OverrideSettingKey(brushKey), FormatColor(color));
         settings.Save();
@@ -1075,7 +1088,10 @@ internal sealed class LauncherPluginHost
     private void RequestRepaint()
     {
         if (_inThemeNotification)
+        {
+            _pendingRepaint = true;
             return;
+        }
         ThemeOverridesChanged?.Invoke();
     }
 
@@ -1115,6 +1131,13 @@ internal sealed class LauncherPluginHost
         {
             _inThemeNotification = false;
         }
+
+        // A handler that restyled a brush asked for a repaint that could not run inside the
+        // notification. Run it now, once, so the change is not silently lost.
+        if (!_pendingRepaint)
+            return;
+        _pendingRepaint = false;
+        ThemeOverridesChanged?.Invoke();
     }
 
     // ---- mods -------------------------------------------------------------------
