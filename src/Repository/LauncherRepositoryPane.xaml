@@ -13,6 +13,14 @@
         <SolidColorBrush x:Key="RepositoryAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepositoryOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryControlPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryAccentHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryAccentPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryBorderHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryDangerBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryDangerSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepositoryDangerPressedBrush" Color="Transparent" />
         <Style x:Key="RepositoryCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="14,12" />
             <Setter Property="BorderThickness" Value="1" />
@@ -20,16 +28,377 @@
             <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
             <Setter Property="CornerRadius" Value="10" />
         </Style>
-        <Style x:Key="SavesActionButtonStyle" TargetType="Button">
-            <Setter Property="MinHeight" Value="30" />
-            <Setter Property="Padding" Value="8,4" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Style x:Key="SavesAccentButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="FontSize" Value="11" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Background" Value="{StaticResource RepositoryAccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryAccentBrush}" />
             <Setter Property="Foreground" Value="{StaticResource RepositoryOnAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryAccentHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryAccentPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.42" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SavesSecondaryButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="13,6" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Normal" />
+            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryBorderHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.42" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SavesUtilityButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryBorderHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.42" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SavesDangerButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Padding" Value="13,6" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource RepositoryDangerBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryDangerSoftBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryDangerBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryDangerPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryDangerBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryMutedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.68" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SavesGhostButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource RepositoryMutedBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryLineBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryTextBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryControlPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource RepositoryTextBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.42" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SaveSlotCardStyle" TargetType="Button">
+            <Setter Property="Padding" Value="12,11,14,11" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Background" Value="{StaticResource RepositoryCardBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource RepositoryLineBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource RepositoryTextBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid x:Name="RootGrid">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverOverlay" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PressedOverlay" Storyboard.TargetProperty="Opacity" To="0.7" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="RootGrid" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="CardBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}" />
+                            <Border x:Name="HoverOverlay"
+                                    Background="{StaticResource RepositoryControlHoverBrush}"
+                                    BorderBrush="{StaticResource RepositoryBorderHoverBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Opacity="0" IsHitTestVisible="False" />
+                            <Border x:Name="PressedOverlay"
+                                    Background="{StaticResource RepositoryControlPressedBrush}"
+                                    BorderBrush="{StaticResource RepositoryAccentBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Opacity="0" IsHitTestVisible="False" />
+                            <ContentPresenter x:Name="ContentPresenter"
+                                              Padding="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
     <ScrollViewer x:Name="PaneScroller" AutomationProperties.AutomationId="RepositoryPaneScrollViewer"
@@ -110,95 +479,265 @@
                     </StackPanel.ChildrenTransitions>
                 </StackPanel>
             </StackPanel>
-            <StackPanel x:Name="SavesSection" Spacing="12" Visibility="Collapsed">
-                <StackPanel x:Name="SavesHeader" Spacing="3">
-                    <StackPanel.RenderTransform><TranslateTransform x:Name="SavesHeaderMotion" /></StackPanel.RenderTransform>
-                    <TextBlock x:Name="SavesHeading" FontSize="17" FontWeight="SemiBold"
-                               Foreground="{StaticResource RepositoryTitleBrush}" TextWrapping="Wrap" />
-                    <TextBlock x:Name="SavesDescription" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
-                               TextWrapping="Wrap" />
-                </StackPanel>
-                <Border x:Name="SavesStatusCard" Style="{StaticResource RepositoryCardStyle}">
-                    <Border.RenderTransform><TranslateTransform x:Name="SavesStatusMotion" /></Border.RenderTransform>
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="34" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Border Width="34" Height="34" CornerRadius="9" Background="{StaticResource RepositoryAccentSoftBrush}"
-                                VerticalAlignment="Top">
-                            <FontIcon x:Name="SavesIcon" Glyph="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="17" Tag="KeepLegacyIconFont"
-                                      Foreground="{StaticResource RepositoryAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <StackPanel Grid.Column="1" Spacing="4">
-                            <TextBlock x:Name="SavesUnavailableTitle" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
-                            <TextBlock x:Name="SavesUnavailableBody" FontSize="11" Foreground="{StaticResource RepositoryMutedBrush}"
-                                       TextWrapping="Wrap" />
-                            <TextBlock x:Name="SavesActionNoticeText" FontSize="11" Foreground="{StaticResource RepositoryOnAccentSoftBrush}"
-                                       TextWrapping="Wrap" Visibility="Collapsed" Opacity="0" Margin="0,2,0,0">
-                                <TextBlock.RenderTransform><TranslateTransform x:Name="SavesActionNoticeMotion" /></TextBlock.RenderTransform>
-                            </TextBlock>
-                        </StackPanel>
-                    </Grid>
-                </Border>
-                <StackPanel x:Name="SavesSlotsPanel" Spacing="8" XYFocusKeyboardNavigation="Enabled" />
-                <Border x:Name="SavesEmptyCard" Padding="18,16" Background="{StaticResource RepositoryCardBrush}"
-                        BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="10">
-                    <StackPanel Spacing="5">
-                        <TextBlock x:Name="SavesEmptyTitle" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{StaticResource RepositoryMutedBrush}" TextWrapping="Wrap" />
-                        <TextBlock x:Name="SavesEmptyBody" FontSize="11" Foreground="{StaticResource RepositoryMutedBrush}"
-                                   TextWrapping="Wrap" />
-                    </StackPanel>
-                </Border>
-                <Grid x:Name="SavesActionBar" RowSpacing="8" ColumnSpacing="8">
+            <StackPanel x:Name="SavesSection" Spacing="14" Visibility="Collapsed" SizeChanged="SavesSection_SizeChanged">
+                <!-- 1. Header bar: section title + description on left, compact utility buttons (刷新 / 打开目录) on right -->
+                <Grid x:Name="SavesHeader" ColumnSpacing="16" RowSpacing="0">
+                    <Grid.RenderTransform><TranslateTransform x:Name="SavesHeaderMotion" /></Grid.RenderTransform>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Button x:Name="SaveRevealActionButton" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SaveRevealActionButton" />
-                    <Button x:Name="SaveExportSlotActionButton" Grid.Row="1" Grid.Column="3" Grid.ColumnSpan="3"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SaveExportSlotActionButton" />
-                    <Button x:Name="SaveSetActiveActionButton" Grid.Row="1" Grid.Column="6" Grid.ColumnSpan="3"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SaveSetActiveActionButton" />
-                    <Button x:Name="SaveDeleteActionButton" Grid.Row="1" Grid.Column="9" Grid.ColumnSpan="3"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SaveDeleteActionButton" />
-                    <Button x:Name="SavesBrowseButton" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesBrowseButton" />
-                    <Button x:Name="SavesBackupButton" Grid.Row="0" Grid.Column="2" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesBackupButton" />
-                    <Button x:Name="SavesRestoreButton" Grid.Row="0" Grid.Column="4" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesRestoreButton" />
-                    <Button x:Name="SavesImportButton" Grid.Row="0" Grid.Column="6" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesImportButton" />
-                    <Button x:Name="SavesExportButton" Grid.Row="0" Grid.Column="8" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesExportButton" />
-                    <Button x:Name="SavesRefreshButton" Grid.Row="0" Grid.Column="10" Grid.ColumnSpan="2"
-                            Style="{StaticResource SavesActionButtonStyle}"
-                            AutomationProperties.AutomationId="SavesRefreshButton" />
+                    <StackPanel x:Name="SavesHeaderTextPanel" Grid.Row="0" Grid.Column="0" Spacing="4">
+                        <TextBlock x:Name="SavesHeading" FontSize="17" FontWeight="SemiBold"
+                                   Foreground="{StaticResource RepositoryTitleBrush}" TextWrapping="Wrap"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="SavesDescription" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel x:Name="SavesHeaderActions" Grid.Row="0" Grid.Column="1"
+                                Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                        <Button x:Name="SavesRefreshButton" Style="{StaticResource SavesUtilityButtonStyle}"
+                                AutomationProperties.AutomationId="SavesRefreshButton">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="SavesRefreshText" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="SaveRevealActionButton" Style="{StaticResource SavesUtilityButtonStyle}"
+                                AutomationProperties.AutomationId="SaveRevealActionButton">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="SaveRevealActionText" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </Grid>
+
+                <!-- 2. Inline notice banner (always reachable regardless of SavesStatusCard visibility) -->
+                <Border x:Name="SavesNoticeBanner" Padding="12,9"
+                        Background="{StaticResource RepositoryAccentSoftBrush}"
+                        BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="8"
+                        Visibility="Collapsed" Opacity="0" AutomationProperties.LiveSetting="Polite"
+                        AutomationProperties.AutomationId="SavesNoticeBanner">
+                    <Border.RenderTransform><TranslateTransform x:Name="SavesActionNoticeMotion" /></Border.RenderTransform>
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon x:Name="SavesNoticeIcon" Glyph="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                  FontSize="14" Foreground="{StaticResource RepositoryOnAccentSoftBrush}"
+                                  VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+                        <TextBlock x:Name="SavesActionNoticeText" Grid.Column="1" FontSize="12"
+                                   Foreground="{StaticResource RepositoryOnAccentSoftBrush}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button x:Name="SavesNoticeCloseButton" Grid.Column="2"
+                                Style="{StaticResource SavesGhostButtonStyle}"
+                                MinHeight="24" MinWidth="24" Padding="5" VerticalAlignment="Center"
+                                Click="SavesNoticeCloseButton_Click"
+                                AutomationProperties.AutomationId="SavesNoticeCloseButton">
+                            <FontIcon x:Name="SavesNoticeCloseIcon" Glyph="&#xE711;"
+                                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10"
+                                      Foreground="{StaticResource RepositoryOnAccentSoftBrush}"
+                                      AutomationProperties.AccessibilityView="Raw" />
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- 3. Missing directory state card (visible only when no save roots exist) -->
+                <Border x:Name="SavesStatusCard" Style="{StaticResource RepositoryCardStyle}" Visibility="Collapsed">
+                    <Border.RenderTransform><TranslateTransform x:Name="SavesStatusMotion" /></Border.RenderTransform>
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="38" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="SavesStatusIconFrame" Width="38" Height="38" CornerRadius="9"
+                                Background="{StaticResource RepositoryAccentSoftBrush}" VerticalAlignment="Center">
+                            <FontIcon x:Name="SavesIcon" Glyph="&#xE8B7;" FontFamily="Segoe MDL2 Assets" FontSize="17" Tag="KeepLegacyIconFont"
+                                      Foreground="{StaticResource RepositoryAccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      AutomationProperties.AccessibilityView="Raw" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                            <TextBlock x:Name="SavesUnavailableTitle" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="SavesUnavailableBody" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- 4. Save slots list + empty folder card -->
+                <StackPanel x:Name="SavesSlotsPanel" Spacing="8" XYFocusKeyboardNavigation="Enabled" />
+                <Border x:Name="SavesEmptyCard" Padding="18,16" Background="{StaticResource RepositoryCardBrush}"
+                        BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="10"
+                        Visibility="Collapsed">
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="SavesEmptyTitle" FontSize="13.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="SavesEmptyBody" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 5. Selected slot action bar: 设为默认 | 导出存档 (unified) | 删除 -->
+                <Border x:Name="SavesSelectionBar" Padding="14,11"
+                        Background="{StaticResource RepositoryCardBrush}"
+                        BorderBrush="{StaticResource RepositoryLineBrush}" BorderThickness="1" CornerRadius="10"
+                        AutomationProperties.AutomationId="SavesSelectionBar">
+                    <Grid x:Name="SavesSelectionGrid" ColumnSpacing="14" RowSpacing="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel x:Name="SavesSelectionSummaryPanel" Grid.Row="0" Grid.Column="0"
+                                    Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="SavesSelectedLabel" FontSize="11"
+                                       Foreground="{StaticResource RepositoryMutedBrush}" />
+                            <TextBlock x:Name="SavesSelectedTitle" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource RepositoryTextBrush}"
+                                       TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" />
+                        </StackPanel>
+                        <Grid x:Name="SavesSelectionActions" Grid.Row="0" Grid.Column="1"
+                              ColumnSpacing="8" RowSpacing="0" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Button x:Name="SaveSetActiveActionButton" Grid.Row="0" Grid.Column="0"
+                                    Style="{StaticResource SavesAccentButtonStyle}"
+                                    AutomationProperties.AutomationId="SaveSetActiveActionButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon x:Name="SaveSetActiveActionIcon" Glyph="&#xE734;"
+                                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SaveSetActiveActionText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SavesExportButton" Grid.Row="0" Grid.Column="1"
+                                    Style="{StaticResource SavesSecondaryButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesExportButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE898;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesExportText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SaveDeleteActionButton" Grid.Row="0" Grid.Column="2"
+                                    Style="{StaticResource SavesDangerButtonStyle}"
+                                    AutomationProperties.AutomationId="SaveDeleteActionButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE74D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SaveDeleteActionText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!-- 6. Backup & migration card: 立即备份 | 还原备份 | 导入存档 + subtle save folder strip -->
+                <Border x:Name="SavesBackupCard" Style="{StaticResource RepositoryCardStyle}" Padding="16,14"
+                        AutomationProperties.AutomationId="SavesBackupCard">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="3">
+                            <TextBlock x:Name="SavesBackupHeading" FontSize="13.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource RepositoryTitleBrush}" TextWrapping="Wrap"
+                                       AutomationProperties.HeadingLevel="Level3" />
+                            <TextBlock x:Name="SavesBackupDescription" FontSize="12"
+                                       Foreground="{StaticResource RepositoryMutedBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Grid x:Name="SavesBackupActionsGrid" ColumnSpacing="8" RowSpacing="0" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Button x:Name="SavesBackupButton" Grid.Row="0" Grid.Column="0"
+                                    Style="{StaticResource SavesAccentButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesBackupButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE74E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesBackupText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SavesRestoreButton" Grid.Row="0" Grid.Column="1"
+                                    Style="{StaticResource SavesSecondaryButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesRestoreButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesRestoreText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SavesImportButton" Grid.Row="0" Grid.Column="2"
+                                    Style="{StaticResource SavesSecondaryButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesImportButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesImportText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <Border x:Name="SavesDirDivider" Height="1" Background="{StaticResource RepositoryLineBrush}" Opacity="0.6" />
+                        <Grid x:Name="SavesDirStrip" ColumnSpacing="10" RowSpacing="0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid x:Name="SavesDirInfoGrid" Grid.Row="0" Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon x:Name="SavesDirGlyph" Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                          Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="SavesDirLabelText" Grid.Column="1" FontSize="11.5"
+                                           Foreground="{StaticResource RepositoryMutedBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SavesDirPathText" Grid.Column="2" FontSize="11.5"
+                                           Foreground="{StaticResource RepositoryMutedBrush}"
+                                           TextTrimming="CharacterEllipsis" MaxLines="1" VerticalAlignment="Center" />
+                            </Grid>
+                            <Button x:Name="SavesBrowseButton" Grid.Row="0" Grid.Column="1"
+                                    Style="{StaticResource SavesGhostButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesBrowseButton">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE70F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesBrowseText" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Grid>
     </ScrollViewer>

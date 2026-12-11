@@ -139,6 +139,7 @@ public sealed partial class SettingsPane : UserControl
         // 「更新」面板只发出意图，真正的检查 / 安装仍由外壳执行；事件名与外壳订阅保持不变。
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
+        UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.ThemePackInstalled += (_, _) => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
@@ -185,6 +186,10 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AccountPreferencesSaveButton);
         _focusFrost.Attach(PortCheckNowButton);
         _focusFrost.Attach(PortUpdateAllButton, isPrimaryAccent: true);
+        _focusFrost.Attach(AboutLinkWebsiteButton);
+        _focusFrost.Attach(AboutLinkGitHubButton);
+        _focusFrost.Attach(AboutLinkGtaHubButton);
+        _focusFrost.Attach(AboutLinkChangelogButton);
         _focusFrost.Attach(WidgetsResetLayoutButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
         _focusFrost.Attach(ThemePackPreviewLoadingButton);
@@ -220,7 +225,9 @@ public sealed partial class SettingsPane : UserControl
         ThemeStatusBarScaleSlider.LostFocus += (_, _) => StopSliderRepeatSound();
         UiScaleNumberBox.Minimum = LauncherAppearanceSettings.MinimumUiScale;
         UiScaleNumberBox.Maximum = LauncherAppearanceSettings.MaximumUiScale;
+        AboutPeopleHost.SizeChanged += AboutPeopleHost_SizeChanged;
         AboutVersionValue.Text = LauncherBuildInfo.DisplayVersion;
+        UpdateAboutStaticMetadata();
     }
 
     public event EventHandler? Dismissed;
@@ -240,6 +247,7 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? AuthorizationPageRequested;
     public event EventHandler? UpdateCheckRequested;
     public event EventHandler? UpdateInstallRequested;
+    internal event EventHandler<(bool AutoProbe, string PreferredSource)>? UpdateSourcePreferenceChanged;
     internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
@@ -415,7 +423,7 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdateLocalization();
         SetPaletteResources(palette, highContrast);
         ApplyConnectionPalette();
-        ApplyPortUpdatePalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
+        ApplyPortUpdatePalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
         GameDirectoryControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
@@ -430,6 +438,8 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
+        UpdateControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["AccentBrush"],
+            (Brush)ContentArea.Resources["DetailOnAccent"], (Brush)Resources["OnAccentSoftBrush"]);
         PluginsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
@@ -805,7 +815,7 @@ public sealed partial class SettingsPane : UserControl
         OpenAuthorizationText.Text = _text("accountOpenPage");
         AuthorizationPageHint.Text = _text("accountOpenHint");
         AutomationProperties.SetName(OpenAuthorizationButton, OpenAuthorizationText.Text);
-        AboutVersionLabel.Text = _text("aboutVersion");
+        ApplyAboutLocalization();
         // 通用页的语言下拉框：标签、说明、候选与选中项都跟着词表重设（换语言时也走这里）。
         UpdateLanguageControls();
         // 小组件页文案与动态插件小组件列表跟着词表重设。
@@ -834,7 +844,6 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
             AutomationProperties.SetName(pageCheckBox, pageCheckBox.Content?.ToString() ?? string.Empty);
-        AboutVersionValue.Text = LauncherBuildInfo.DisplayVersion;
         RefreshAccountContent();
         _categoryTextSource = _text;
     }
@@ -1121,9 +1130,14 @@ public sealed partial class SettingsPane : UserControl
         LauncherCornerStyle.Apply(StarScoutTelemetryCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
         LauncherCornerStyle.Apply(StarScoutTelemetryToggle, Control.CornerRadiusProperty, controlDesign, rounded);
         LauncherCornerStyle.Apply(AboutVersionCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
-        LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
+        LauncherCornerStyle.Apply(AboutMetaCard, Border.CornerRadiusProperty, surfaceDesign, rounded);
+        LauncherCornerStyle.Apply(AboutEmblemBadge, Border.CornerRadiusProperty, new CornerRadius(12), rounded);
+        LauncherCornerStyle.Apply(AboutEmblemBar, Border.CornerRadiusProperty, new CornerRadius(2, 2, 0, 0), rounded);
+        LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, new CornerRadius(6), rounded);
+        LauncherCornerStyle.Apply(AboutChannelBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
         foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
-                     AccountPreferencesSaveButton, PortCheckNowButton, PortUpdateAllButton })
+                     AccountPreferencesSaveButton, PortCheckNowButton, PortUpdateAllButton,
+                     AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
@@ -1221,6 +1235,7 @@ public sealed partial class SettingsPane : UserControl
         ContentArea.Margin = new Thickness(leftMargin, 30, rightMargin, 30);
         double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin);
         bool stackCards = !navigationOnly && detailWidth < 450;
+        UpdateAboutAndPortResponsiveLayout(detailWidth);
         PaneHeader.Margin = new Thickness(16, shortPane ? 8 : 11, 14, shortPane ? 4 : 6);
         PersonalizationContent.Spacing = shortPane ? 10 : 14;
         // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
@@ -1312,6 +1327,7 @@ public sealed partial class SettingsPane : UserControl
                 : index == Array.IndexOf(_categories, LaunchParamsButton) ? LaunchParamsControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, WorkshopButton) ? WorkshopControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PluginsButton) ? PluginsControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, AboutButton) ? AboutFocusStops().FirstOrDefault() ?? BackButton
                 : BackButton;
 
     private void ReturnToNavigation()
@@ -2031,6 +2047,7 @@ public sealed partial class SettingsPane : UserControl
         bool modsPage = _selectedIndex == Array.IndexOf(_categories, ModsButton);
         bool workshopPage = _selectedIndex == Array.IndexOf(_categories, WorkshopButton);
         bool pluginsPage = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
+        bool aboutPage = _selectedIndex == Array.IndexOf(_categories, AboutButton);
         if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
             return; // The native popup owns arrows, Tab and Escape while open.
         var previewStops = generalPage ? GeneralSettingsFocusStops()
@@ -2041,7 +2058,8 @@ public sealed partial class SettingsPane : UserControl
             : launchParamsPage ? LaunchParamsControl.FocusStops()
             : modsPage ? ModsControl.FocusStops()
             : workshopPage ? WorkshopControl.FocusStops()
-            : pluginsPage ? PluginsControl.FocusStops() : Array.Empty<Control>();
+            : pluginsPage ? PluginsControl.FocusStops()
+            : aboutPage ? AboutFocusStops() : Array.Empty<Control>();
         var previewField = FindSettingsFocusStop(focused, previewStops);
         if (openCombo is not null)
             return;
@@ -2068,7 +2086,8 @@ public sealed partial class SettingsPane : UserControl
                 int target = Array.IndexOf(previewStops, previewField) + direction;
                 var sameRow = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
-                    : updatesPage ? UpdateControl.FindHorizontalStop(previewField, direction)
+                    : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
+                    : aboutPage ? FindAboutHorizontalStop(previewField, direction)
                     : null;
                 if (target >= 0 && target < previewStops.Length && ReferenceEquals(previewStops[target], sameRow))
                     target += direction;
@@ -2083,7 +2102,8 @@ public sealed partial class SettingsPane : UserControl
                 int direction = key == VirtualKey.Right ? 1 : -1;
                 var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
-                    : updatesPage ? UpdateControl.FindHorizontalStop(previewField, direction)
+                    : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
+                    : aboutPage ? FindAboutHorizontalStop(previewField, direction)
                     : null;
                 if (next is not null || direction < 0)
                     FocusControl(next ?? _categories[_selectedIndex]);
@@ -2268,6 +2288,8 @@ public sealed partial class SettingsPane : UserControl
             stops.AddRange(WorkshopControl.FocusStops());
         else if (_selectedIndex == Array.IndexOf(_categories, PluginsButton))
             stops.AddRange(PluginsControl.FocusStops());
+        else if (_selectedIndex == Array.IndexOf(_categories, AboutButton))
+            stops.AddRange(AboutFocusStops());
 
         int index = stops.IndexOf(field ?? focused as Control ?? BackButton);
         // 焦点落在仓库列表的某一行上时，行本身不是一个焦点站：按它所在的列表算。

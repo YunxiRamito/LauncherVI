@@ -4,17 +4,26 @@
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentFillBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneOnAccentBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSoftHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSoftPressedBrush" Color="Transparent" />
+
         <Style x:Key="PaneCardStyle" TargetType="Border">
-            <Setter Property="Padding" Value="14,12" />
+            <Setter Property="Padding" Value="18,15" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
             <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="CornerRadius" Value="10" />
         </Style>
         <Style x:Key="PaneLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
@@ -27,108 +36,369 @@
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Foreground" Value="{StaticResource PaneMutedBrush}" />
         </Style>
-        <!-- 事实行的值：比说明文字重一档，允许换行，窄宽度下不撑破卡片。 -->
-        <Style x:Key="PaneValueStyle" TargetType="TextBlock">
+        <Style x:Key="PanePrimaryButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="{StaticResource PaneAccentFillBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneOnAccentBrush}" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PaneSecondaryButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneOnAccentSoftBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSoftHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSoftPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PaneMirrorPillButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PillChrome"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <DoubleAnimation Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="Opacity" To="0.82" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="Opacity" To="0.52" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
     <ScrollViewer x:Name="Scroller" AutomationProperties.AutomationId="UpdatesScrollViewer"
                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled"
-                  HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0,0,8,3">
-        <StackPanel x:Name="PaneBody" Spacing="10" Margin="2,2,2,8">
+                  HorizontalScrollBarVisibility="Disabled" IsTabStop="False" Padding="0">
+        <StackPanel x:Name="PaneBody" Spacing="10" Margin="0">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
-            <!-- 一、二：版本信息与检查状态在横屏下并排显示，不再窄成一条竖栏。 -->
-            <Grid x:Name="TopRowLayout" ColumnSpacing="10" RowSpacing="10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="TopCol0" Width="*" />
-                    <ColumnDefinition x:Name="TopCol1" Width="1.15*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+            <!-- 一、启动器更新主卡：版本/渠道、实时状态与操作、四源延迟测速栏、完整性说明统一收口。 -->
+            <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}">
+                <StackPanel Spacing="12">
+                    <!-- 顶行：图标徽章 + Launcher VI 版本/渠道 + 实时状态徽章 | 右侧主操作按钮 -->
+                    <Grid x:Name="HeroHeaderGrid" ColumnSpacing="14" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="HeroCol0" Width="*" />
+                            <ColumnDefinition x:Name="HeroCol1" Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-                <!-- 一、版本信息：当前版本 / 构建渠道 / 更新源（跟随连接源，可能带镜像前缀）。 -->
-                <Border x:Name="VersionCard" Grid.Row="0" Grid.Column="0" Style="{StaticResource PaneCardStyle}" VerticalAlignment="Stretch">
-                    <StackPanel Spacing="9">
-                        <TextBlock x:Name="VersionTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <Grid ColumnSpacing="12" RowSpacing="7">
+                        <Grid Grid.Row="0" Grid.Column="0" ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" MinWidth="72" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <TextBlock x:Name="CurrentVersionLabel" Grid.Row="0" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
-                            <TextBlock x:Name="CurrentVersionValue" Grid.Row="0" Grid.Column="1" FontSize="16" FontWeight="SemiBold"
-                                       TextWrapping="Wrap" Foreground="{StaticResource PaneTextBrush}"
-                                       AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
-                            <TextBlock x:Name="ChannelLabel" Grid.Row="1" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
-                            <TextBlock x:Name="ChannelValue" Grid.Row="1" Grid.Column="1" Style="{StaticResource PaneValueStyle}"
-                                       AutomationProperties.AutomationId="UpdateChannelValue" />
-                            <TextBlock x:Name="SourceLabel" Grid.Row="2" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Top" />
-                            <TextBlock x:Name="SourceValue" Grid.Row="2" Grid.Column="1" Style="{StaticResource PaneValueStyle}"
-                                       IsTextSelectionEnabled="True" AutomationProperties.AutomationId="UpdateSourceValue" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
 
-                <!-- 二、检查状态：未配置 / 空闲 / 检查中 / 有新版本 / 已是最新 / 失败，全在这一处表达。 -->
-                <Border x:Name="StatusCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource PaneCardStyle}" VerticalAlignment="Stretch">
-                    <StackPanel Spacing="9">
-                        <Grid ColumnSpacing="12">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock x:Name="StatusTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                            <ProgressRing x:Name="StatusRing" Grid.Column="1" Width="18" Height="18" IsActive="False" Visibility="Collapsed" />
-                        </Grid>
-                        <TextBlock x:Name="StatusValue" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"
-                                   Foreground="{StaticResource PaneTextBrush}" AutomationProperties.LiveSetting="Polite"
-                                   AutomationProperties.AutomationId="UpdateStatusValue" />
-                        <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
-                                   AutomationProperties.AutomationId="UpdateStatusDetail" />
-                        <ProgressBar x:Name="ProgressBar" Minimum="0" Maximum="100" Value="0" Height="4" Visibility="Collapsed" />
-                        <!-- 用户点过「该版本不再提醒」时的可见提示 + 仍然安装。 -->
-                        <Border x:Name="IgnoredNotice" Visibility="Collapsed" Background="{StaticResource PaneAccentSoftBrush}"
-                                Padding="10,8" CornerRadius="6">
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                <StackPanel Spacing="3" VerticalAlignment="Center">
-                                    <TextBlock x:Name="IgnoredTitle" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
-                                               Foreground="{StaticResource PaneAccentBrush}"
-                                               AutomationProperties.AutomationId="UpdateIgnoredTitle" />
-                                    <TextBlock x:Name="IgnoredHint" Style="{StaticResource PaneHintStyle}" />
+                            <Border x:Name="HeroIconBadge" Width="44" Height="44" CornerRadius="10"
+                                    Background="{StaticResource PaneAccentSoftBrush}"
+                                    BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                    VerticalAlignment="Center">
+                                <FontIcon x:Name="HeroStatusIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                          Glyph="&#xE895;" FontSize="19"
+                                          Foreground="{StaticResource PaneOnAccentSoftBrush}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+
+                            <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center" MinWidth="0">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <TextBlock x:Name="VersionTitle" Text="Launcher VI" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                    <Border x:Name="VersionPill" Background="{StaticResource PaneAccentSoftBrush}"
+                                            CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
+                                        <TextBlock x:Name="CurrentVersionValue" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaneOnAccentSoftBrush}"
+                                                   AutomationProperties.AutomationId="UpdateCurrentVersionValue" />
+                                    </Border>
+                                    <Border x:Name="ChannelPill" Background="{StaticResource PaneSurfaceBrush}"
+                                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                            CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ChannelValue" FontSize="11.5"
+                                                   Foreground="{StaticResource PaneMutedBrush}"
+                                                   AutomationProperties.AutomationId="UpdateChannelValue" />
+                                    </Border>
                                 </StackPanel>
-                                <Button x:Name="InstallAnywayButton" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                        VerticalAlignment="Center" Click="InstallAnyway_Click"
-                                        AutomationProperties.AutomationId="UpdateInstallAnywayButton" />
-                            </Grid>
-                        </Border>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button x:Name="CheckButton" MinHeight="34" Padding="12,6" Click="Check_Click"
-                                    AutomationProperties.AutomationId="CheckUpdatesButton" />
-                            <Button x:Name="InstallButton" MinHeight="34" Padding="12,6" Visibility="Collapsed"
-                                    Click="Install_Click" AutomationProperties.AutomationId="InstallUpdateButton" />
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-            </Grid>
 
-            <!-- 三、更新日志：有新版本时直接把 release notes（去 markdown 标记）显示在这里。 -->
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Border x:Name="StatusBadge" Background="{StaticResource PaneSurfaceBrush}"
+                                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                            CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
+                                                     Fill="{StaticResource PaneMutedBrush}"
+                                                     AutomationProperties.AccessibilityView="Raw" />
+                                            <ProgressRing x:Name="StatusRing" Width="13" Height="13"
+                                                          IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="StatusValue" FontSize="12.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                                       AutomationProperties.LiveSetting="Polite"
+                                                       AutomationProperties.AutomationId="UpdateStatusValue" />
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}"
+                                               VerticalAlignment="Center" Visibility="Collapsed"
+                                               AutomationProperties.AutomationId="UpdateStatusDetail" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel x:Name="HeroActionPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                                    Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <Button x:Name="CheckButton" Style="{StaticResource PanePrimaryButtonStyle}"
+                                    Click="Check_Click" AutomationProperties.AutomationId="CheckUpdatesButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon x:Name="CheckButtonIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                              Glyph="&#xE72C;" FontSize="12.5" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="CheckButtonText" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="InstallButton" Style="{StaticResource PanePrimaryButtonStyle}"
+                                    Visibility="Collapsed" Click="Install_Click"
+                                    AutomationProperties.AutomationId="InstallUpdateButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                              Glyph="&#xE896;" FontSize="12.5" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="InstallButtonText" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <ProgressBar x:Name="ProgressBar" Minimum="0" Maximum="100" Value="0" Height="4" Visibility="Collapsed" />
+
+                    <!-- 用户点过「该版本不再提醒」时的可见提示 + 仍然安装。 -->
+                    <Border x:Name="IgnoredNotice" Visibility="Collapsed" Background="{StaticResource PaneAccentSoftBrush}"
+                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                            Padding="12,9" CornerRadius="8">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="IgnoredTitle" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           Foreground="{StaticResource PaneOnAccentSoftBrush}"
+                                           AutomationProperties.AutomationId="UpdateIgnoredTitle" />
+                                <TextBlock x:Name="IgnoredHint" Style="{StaticResource PaneHintStyle}" />
+                            </StackPanel>
+                            <Button x:Name="InstallAnywayButton" Grid.Column="1" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                    MinHeight="32" Padding="12,5" VerticalAlignment="Center" Click="InstallAnyway_Click"
+                                    AutomationProperties.AutomationId="UpdateInstallAnywayButton" />
+                        </Grid>
+                    </Border>
+
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+
+                    <!-- 四源镜像栏（R2 / VI / VIX / GitHub）：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
+                    <StackPanel Spacing="7">
+                        <Grid x:Name="SourceHeaderGrid" ColumnSpacing="10" RowSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE774;" FontSize="12"
+                                          Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="SourceLabel" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="·" FontSize="12" Foreground="{StaticResource PaneMutedBrush}" Opacity="0.6"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="SourceValue" Grid.Column="3" FontSize="12"
+                                           Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           AutomationProperties.AutomationId="UpdateSourceValue" />
+                            </Grid>
+                            <StackPanel x:Name="AutoProbePanel" Grid.Column="1" Orientation="Horizontal"
+                                        Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                <TextBlock x:Name="AutoProbeLabel" FontSize="12"
+                                           Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                <ToggleSwitch x:Name="AutoProbeToggle" OnContent="" OffContent="" MinWidth="0"
+                                              IsOn="True" VerticalAlignment="Center"
+                                              Toggled="AutoProbeToggle_Toggled"
+                                              AutomationProperties.AutomationId="UpdateAutoProbeToggle" />
+                            </StackPanel>
+                        </Grid>
+                        <Grid x:Name="MirrorPillsGrid" ColumnSpacing="6" RowSpacing="6"
+                              AutomationProperties.AutomationId="UpdateMirrorPillsGrid" />
+                    </StackPanel>
+
+                    <!-- 底部签名校验提示：自然收进主卡页脚，不再悬浮占高 -->
+                    <Grid ColumnSpacing="6" Margin="0,1,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xEA18;" FontSize="11.5"
+                                  Foreground="{StaticResource PaneMutedBrush}" Opacity="0.85" VerticalAlignment="Center" />
+                        <TextBlock x:Name="SafetyNote" Grid.Column="1" FontSize="11.5"
+                                   Foreground="{StaticResource PaneMutedBrush}" Opacity="0.88"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.AutomationId="UpdateSafetyNote" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- 二、更新日志：有新版本时直接把 release notes（去 markdown 标记）显示在这里。 -->
             <Border x:Name="NotesCard" Style="{StaticResource PaneCardStyle}" Visibility="Collapsed">
                 <StackPanel Spacing="9">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <TextBlock x:Name="NotesTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="NotesVersion" Grid.Column="1" Style="{StaticResource PaneHintStyle}"
-                                   Foreground="{StaticResource PaneAccentBrush}" VerticalAlignment="Center" />
+                        <Border x:Name="NotesVersionPill" Grid.Column="1" Background="{StaticResource PaneAccentSoftBrush}"
+                                CornerRadius="5" Padding="8,2" VerticalAlignment="Center">
+                            <TextBlock x:Name="NotesVersion" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PaneOnAccentSoftBrush}" VerticalAlignment="Center" />
+                        </Border>
                     </Grid>
-                    <Border BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                    <Border x:Name="NotesInnerBox" Background="{StaticResource PaneSurfaceBrush}"
+                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                            CornerRadius="7" Padding="12,10">
                         <ScrollViewer x:Name="NotesScroller" MaxHeight="220" VerticalScrollBarVisibility="Auto"
                                       VerticalScrollMode="Enabled" HorizontalScrollBarVisibility="Disabled" IsTabStop="False">
                             <TextBlock x:Name="NotesText" FontSize="12.5" LineHeight="19" TextWrapping="Wrap"
@@ -136,14 +406,12 @@
                                        AutomationProperties.AutomationId="UpdateNotesText" />
                         </ScrollViewer>
                     </Border>
-                    <Button x:Name="NotesToggleButton" MinHeight="32" Padding="10,4" HorizontalAlignment="Left"
+                    <Button x:Name="NotesToggleButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                            MinHeight="32" Padding="12,4" HorizontalAlignment="Left"
                             Visibility="Collapsed" Click="NotesToggle_Click"
                             AutomationProperties.AutomationId="UpdateNotesToggleButton" />
                 </StackPanel>
             </Border>
-
-            <TextBlock x:Name="SafetyNote" Style="{StaticResource PaneHintStyle}" Margin="2,0,2,0"
-                       AutomationProperties.AutomationId="UpdateSafetyNote" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

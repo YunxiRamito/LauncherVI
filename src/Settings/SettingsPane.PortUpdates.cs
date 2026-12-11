@@ -157,10 +157,13 @@ public sealed partial class SettingsPane
             Content = _text("portUpdateApply"),
             MinHeight = 32,
             Padding = new Thickness(12, 4, 12, 4),
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = RowBrush(_portRowLine, "LineBrush", Windows.UI.Color.FromArgb(255, 0xE6, 0xCB, 0xD6)),
             Background = RowBrush(_portRowAccentSoft, "AccentSoftBrush", Windows.UI.Color.FromArgb(255, 0xF9, 0xE6, 0xEE)),
             Foreground = RowBrush(_portRowAccent, "OnAccentSoftBrush", Windows.UI.Color.FromArgb(255, 0x30, 0x21, 0x2D)),
+            FontSize = 12.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             IsEnabled = !working,
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -172,16 +175,16 @@ public sealed partial class SettingsPane
 
         var card = new Border
         {
-            Padding = new Thickness(11, 8, 9, 8),
-            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12, 9, 10, 9),
+            CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
             BorderBrush = RowBrush(_portRowLine, "LineBrush", Windows.UI.Color.FromArgb(255, 0xE6, 0xCB, 0xD6)),
             Background = RowBrush(_portRowSurface, "SurfaceBrush", Microsoft.UI.Colors.White),
             Child = grid,
         };
-        // 端口更新行是代码 new 的，卡片 6 / 按钮 5 的圆角跟着窗口风格走（Win10 档直角）。
+        // 端口更新行是代码 new 的，卡片 8 / 按钮 6 的圆角跟着窗口风格走（Win10 档直角）。
         // 按钮还没进可视树，Sweep 可能走不到它，所以单独登记一次。
-        LauncherCornerStyle.Apply(apply, Control.CornerRadiusProperty, new CornerRadius(5));
+        LauncherCornerStyle.Apply(apply, Control.CornerRadiusProperty, new CornerRadius(6));
         LauncherCornerStyle.Sweep(card);
         return card;
     }
@@ -223,8 +226,8 @@ public sealed partial class SettingsPane
         PortAutoApplyLabel.Text = _text("portAutoApply");
         PortIntervalLabel.Text = _text("portCheckInterval");
         PortUpdateListLabel.Text = _text("portUpdateList");
-        PortCheckNowButton.Content = _text("portCheckNow");
-        PortUpdateAllButton.Content = _text("portUpdateAll");
+        PortCheckNowText.Text = _text("portCheckNow");
+        PortUpdateAllText.Text = _text("portUpdateAll");
         for (int i = 0; i < PortIntervalComboBox.Items.Count; i++)
         {
             if (PortIntervalComboBox.Items[i] is not ComboBoxItem item)

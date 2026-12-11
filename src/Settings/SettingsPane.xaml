@@ -501,26 +501,38 @@
                         </ScrollViewer>
                         <!-- 「更新」页整合启动器更新（UpdatePane）与仓库更新（原端口更新）两块，统一滚屏。 -->
                         <ScrollViewer x:Name="UpdatesPageScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
-                                      VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
-                            <StackPanel x:Name="UpdatesPageContent" Spacing="12" Padding="0,0,0,18"
+                            <StackPanel x:Name="UpdatesPageContent" Spacing="10" Padding="0,2,0,14"
                                         XYFocusKeyboardNavigation="Enabled">
                                 <local:UpdatePane x:Name="UpdateControl" />
-                                <Border x:Name="PortUpdateOptionsCard" Style="{StaticResource AppearanceCardStyle}">
-                                    <StackPanel Spacing="12">
-                                        <TextBlock x:Name="PortUpdateOptionsLabel" Style="{StaticResource AppearanceLabelStyle}"/>
+
+                                <!-- 分区标题：区分启动器本体更新与已部署游戏仓库更新 -->
+                                <StackPanel x:Name="PortUpdatesSectionHeader" Orientation="Horizontal" Spacing="8" Margin="2,4,0,0">
+                                    <Border Width="3" Height="14" CornerRadius="1.5" Background="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="PortUpdateOptionsLabel" FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="{StaticResource TitleBrush}" VerticalAlignment="Center"
+                                               AutomationProperties.HeadingLevel="Level2" />
+                                </StackPanel>
+
+                                <Border x:Name="PortUpdateOptionsCard" Style="{StaticResource AppearanceCardStyle}" Padding="18,11" MinHeight="0">
+                                    <StackPanel Spacing="7">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBlock x:Name="PortAutoCheckLabel" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             <ToggleSwitch x:Name="PortAutoCheckToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                          VerticalAlignment="Center"
                                                           Toggled="PortAutoCheckToggle_Toggled" AutomationProperties.AutomationId="PortAutoCheckToggle"/>
                                         </Grid>
+                                        <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.45" />
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBlock x:Name="PortAutoApplyLabel" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                             <ToggleSwitch x:Name="PortAutoApplyToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                          VerticalAlignment="Center"
                                                           Toggled="PortAutoApplyToggle_Toggled" AutomationProperties.AutomationId="PortAutoApplyToggle"/>
                                         </Grid>
+                                        <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.45" />
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                             <TextBlock x:Name="PortIntervalLabel" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -531,30 +543,65 @@
                                         </Grid>
                                     </StackPanel>
                                 </Border>
-                                <Border x:Name="PortUpdateListCard" Style="{StaticResource AppearanceCardStyle}">
-                                    <StackPanel Spacing="11">
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <StackPanel Spacing="3">
+
+                                <Border x:Name="PortUpdateListCard" Style="{StaticResource AppearanceCardStyle}" Padding="18,13" MinHeight="0">
+                                    <StackPanel Spacing="9">
+                                        <Grid x:Name="PortUpdateListHeaderGrid" ColumnSpacing="12" RowSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition x:Name="PortListCol0" Width="*" />
+                                                <ColumnDefinition x:Name="PortListCol1" Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                                                 <TextBlock x:Name="PortUpdateListLabel" Style="{StaticResource AppearanceLabelStyle}"/>
                                                 <TextBlock x:Name="PortUpdateSummaryText" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                                             </StackPanel>
-                                            <ProgressRing x:Name="PortUpdateRing" Grid.Column="1" Width="20" Height="20" IsActive="False" Visibility="Collapsed"/>
+                                            <StackPanel x:Name="PortUpdateActionsPanel" Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                                                        Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                <ProgressRing x:Name="PortUpdateRing" Width="18" Height="18" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center"/>
+                                                <Button x:Name="PortCheckNowButton" MinHeight="34" Padding="13,6" Click="PortCheckNowButton_Click"
+                                                        Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
+                                                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6"
+                                                        FocusVisualPrimaryBrush="{StaticResource AccentBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
+                                                        AutomationProperties.AutomationId="PortCheckNowButton">
+                                                    <Button.Resources>
+                                                        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="CategoryHoverBrush" />
+                                                        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="CategoryPressedBrush" />
+                                                        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="OnAccentSoftBrush" />
+                                                        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="OnAccentSoftBrush" />
+                                                        <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="AccentStrongBrush" />
+                                                        <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="AccentStrongBrush" />
+                                                    </Button.Resources>
+                                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72C;" FontSize="12.5" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="PortCheckNowText" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button x:Name="PortUpdateAllButton" MinHeight="34" Padding="13,6" Click="PortUpdateAllButton_Click"
+                                                        Background="{StaticResource AccentBrush}" Foreground="{StaticResource DetailOnAccent}"
+                                                        BorderThickness="0" CornerRadius="6"
+                                                        FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
+                                                        Visibility="Collapsed" AutomationProperties.AutomationId="PortUpdateAllButton">
+                                                    <Button.Resources>
+                                                        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="DetailAccentHover" />
+                                                        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="DetailAccentPressed" />
+                                                        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="DetailOnAccent" />
+                                                        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="DetailOnAccent" />
+                                                    </Button.Resources>
+                                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE896;" FontSize="12.5" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="PortUpdateAllText" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </StackPanel>
                                         </Grid>
+                                        <ProgressBar x:Name="PortUpdateProgressBar" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed" Height="4"/>
                                         <StackPanel x:Name="PortUpdatesPanel" Spacing="7"/>
                                         <TextBlock x:Name="PortUpdateEmptyText" FontSize="12" Foreground="{StaticResource MutedBrush}"
                                                    TextWrapping="Wrap" Visibility="Collapsed"/>
-                                        <StackPanel Orientation="Horizontal" Spacing="10">
-                                            <Button x:Name="PortCheckNowButton" MinHeight="40" Padding="16,8" Click="PortCheckNowButton_Click"
-                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}" BorderThickness="0" CornerRadius="6"
-                                                    FocusVisualPrimaryBrush="{StaticResource AccentBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
-                                                    AutomationProperties.AutomationId="PortCheckNowButton"/>
-                                            <Button x:Name="PortUpdateAllButton" MinHeight="40" Padding="16,8" Click="PortUpdateAllButton_Click"
-                                                    Background="{StaticResource AccentBrush}" Foreground="{StaticResource SurfaceBrush}" BorderThickness="0" CornerRadius="6"
-                                                    FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
-                                                    Visibility="Collapsed" AutomationProperties.AutomationId="PortUpdateAllButton"/>
-                                        </StackPanel>
-                                        <ProgressBar x:Name="PortUpdateProgressBar" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed" Height="6"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -563,33 +610,323 @@
                         <local:WorkshopPane x:Name="WorkshopControl" Grid.Row="1" Visibility="Collapsed" />
                         <local:PluginsPane x:Name="PluginsControl" Grid.Row="1" Visibility="Collapsed" />
                         <ScrollViewer x:Name="AboutScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
-                                      VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
-                            <StackPanel x:Name="AboutContent" Spacing="14" Padding="3,4,12,18">
+                            <ScrollViewer.Resources>
+                                <Style x:Key="AboutLinkButtonStyle" TargetType="Button">
+                                    <Setter Property="MinHeight" Value="32" />
+                                    <Setter Property="Padding" Value="12,5" />
+                                    <Setter Property="CornerRadius" Value="7" />
+                                    <Setter Property="Background" Value="{StaticResource SurfaceBrush}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                    <Setter Property="BorderThickness" Value="1" />
+                                    <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                    <Setter Property="FontSize" Value="12.5" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                    <Setter Property="HorizontalAlignment" Value="Stretch" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Center" />
+                                    <Setter Property="VerticalContentAlignment" Value="Center" />
+                                    <Setter Property="UseSystemFocusVisuals" Value="False" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="Button">
+                                                <ContentPresenter x:Name="ContentPresenter"
+                                                                  Background="{TemplateBinding Background}"
+                                                                  Foreground="{TemplateBinding Foreground}"
+                                                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                                                  CornerRadius="{TemplateBinding CornerRadius}"
+                                                                  Padding="{TemplateBinding Padding}"
+                                                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                                  Content="{TemplateBinding Content}"
+                                                                  ContentTemplate="{TemplateBinding ContentTemplate}">
+                                                    <VisualStateManager.VisualStateGroups>
+                                                        <VisualStateGroup x:Name="CommonStates">
+                                                            <VisualState x:Name="Normal" />
+                                                            <VisualState x:Name="PointerOver">
+                                                                <Storyboard>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryHoverBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                            <VisualState x:Name="Pressed">
+                                                                <Storyboard>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryPressedBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                            <VisualState x:Name="Disabled">
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0" />
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                        </VisualStateGroup>
+                                                    </VisualStateManager.VisualStateGroups>
+                                                </ContentPresenter>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                                <Style x:Key="AboutPersonCardStyle" TargetType="Button">
+                                    <Setter Property="CornerRadius" Value="11" />
+                                    <Setter Property="Background" Value="{StaticResource CardBrush}" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                    <Setter Property="BorderThickness" Value="1" />
+                                    <Setter Property="Foreground" Value="{StaticResource TitleBrush}" />
+                                    <Setter Property="HorizontalAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalAlignment" Value="Stretch" />
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                    <Setter Property="UseSystemFocusVisuals" Value="False" />
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="Button">
+                                                <ContentPresenter x:Name="ContentPresenter"
+                                                                  Background="{TemplateBinding Background}"
+                                                                  Foreground="{TemplateBinding Foreground}"
+                                                                  BorderBrush="{TemplateBinding BorderBrush}"
+                                                                  BorderThickness="{TemplateBinding BorderThickness}"
+                                                                  CornerRadius="{TemplateBinding CornerRadius}"
+                                                                  Padding="{TemplateBinding Padding}"
+                                                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                                  Content="{TemplateBinding Content}"
+                                                                  ContentTemplate="{TemplateBinding ContentTemplate}">
+                                                    <VisualStateManager.VisualStateGroups>
+                                                        <VisualStateGroup x:Name="CommonStates">
+                                                            <VisualState x:Name="Normal" />
+                                                            <VisualState x:Name="PointerOver">
+                                                                <Storyboard>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryHoverBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                            <VisualState x:Name="Pressed">
+                                                                <Storyboard>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource CategoryPressedBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                    <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="BorderBrush">
+                                                                        <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource AccentStrongBrush}" />
+                                                                    </ObjectAnimationUsingKeyFrames>
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                            <VisualState x:Name="Disabled">
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0" />
+                                                                </Storyboard>
+                                                            </VisualState>
+                                                        </VisualStateGroup>
+                                                    </VisualStateManager.VisualStateGroups>
+                                                </ContentPresenter>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ScrollViewer.Resources>
+                            <StackPanel x:Name="AboutContent" Spacing="14" Padding="2,4,2,18">
                                 <StackPanel.RenderTransform><TranslateTransform x:Name="AboutTranslation" /></StackPanel.RenderTransform>
-                                <Border x:Name="AboutVersionCard" Style="{StaticResource AppearanceCardStyle}" Padding="22,18">
-                                    <Grid ColumnSpacing="16">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Spacing="4" VerticalAlignment="Center">
-                                            <TextBlock Text="LAUNCHER VI" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentStrongBrush}" />
-                                            <TextBlock Text="Launcher VI" FontSize="24" FontWeight="SemiBold" Foreground="{StaticResource TitleBrush}" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock x:Name="AboutVersionLabel" FontSize="13" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
-                                            <Border x:Name="AboutVersionBadge" Background="{StaticResource AccentSoftBrush}" Padding="10,5" CornerRadius="4">
-                                                <TextBlock x:Name="AboutVersionValue" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource OnAccentSoftBrush}"
-                                                           TextWrapping="Wrap" AutomationProperties.AutomationId="AboutVersionValue" />
+
+                                <!-- 一、品牌主卡：VI 徽章 + 标题与副标 + 版本/渠道胶囊 + 快捷外部链接 -->
+                                <Border x:Name="AboutVersionCard" Style="{StaticResource AppearanceCardStyle}" Padding="20,17">
+                                    <StackPanel Spacing="14">
+                                        <Grid x:Name="AboutHeroGrid" ColumnSpacing="14" RowSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition x:Name="AboutHeroRightCol" Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+
+                                            <Border x:Name="AboutEmblemBadge" Grid.Row="0" Grid.Column="0" Width="52" Height="52"
+                                                    CornerRadius="12" Background="{StaticResource AccentSoftBrush}"
+                                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                                    VerticalAlignment="Center">
+                                                <Grid>
+                                                    <TextBlock Text="VI" FontSize="22" FontWeight="Bold" CharacterSpacing="40"
+                                                               Foreground="{StaticResource OnAccentSoftBrush}"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0"
+                                                               AutomationProperties.AccessibilityView="Raw" />
+                                                    <Border x:Name="AboutEmblemBar" Height="3" Margin="11,0,11,0" CornerRadius="2,2,0,0"
+                                                            Background="{StaticResource AccentStrongBrush}" VerticalAlignment="Bottom" />
+                                                </Grid>
                                             </Border>
-                                        </StackPanel>
-                                    </Grid>
+
+                                            <StackPanel Grid.Row="0" Grid.Column="1" Spacing="3" VerticalAlignment="Center" MinWidth="0">
+                                                <TextBlock FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " Foreground="{StaticResource TitleBrush}" /><Run Text="VI" Foreground="{StaticResource AccentStrongBrush}" /></TextBlock>
+                                                <TextBlock x:Name="AboutTaglineText" FontSize="12.5"
+                                                           Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+
+                                            <StackPanel x:Name="AboutVersionCluster" Grid.Row="0" Grid.Column="2" Spacing="5"
+                                                        VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                <StackPanel x:Name="AboutVersionRow" Orientation="Horizontal" Spacing="7" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="AboutVersionLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                                                    <Border x:Name="AboutVersionBadge" Background="{StaticResource AccentSoftBrush}" Padding="10,4" CornerRadius="6" VerticalAlignment="Center">
+                                                        <TextBlock x:Name="AboutVersionValue" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource OnAccentSoftBrush}"
+                                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="AboutVersionValue" />
+                                                    </Border>
+                                                    <Border x:Name="AboutChannelBadge" Background="{StaticResource SurfaceBrush}"
+                                                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                                            Padding="8,3" CornerRadius="6" VerticalAlignment="Center">
+                                                        <TextBlock x:Name="AboutChannelValue" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.55" />
+
+                                        <Grid x:Name="AboutLinksGrid" ColumnSpacing="8" RowSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition x:Name="AboutLinkCol0" Width="Auto" />
+                                                <ColumnDefinition x:Name="AboutLinkCol1" Width="Auto" />
+                                                <ColumnDefinition x:Name="AboutLinkCol2" Width="Auto" />
+                                                <ColumnDefinition x:Name="AboutLinkCol3" Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+
+                                            <Button x:Name="AboutLinkWebsiteButton" Grid.Row="0" Grid.Column="0"
+                                                    Style="{StaticResource AboutLinkButtonStyle}"
+                                                    Tag="https://vi.ramirinko.top" ToolTipService.ToolTip="https://vi.ramirinko.top"
+                                                    Click="AboutExternalLink_Click" AutomationProperties.AutomationId="AboutLinkWebsiteButton">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE774;" FontSize="12.5"
+                                                              Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="AboutLinkWebsiteText" VerticalAlignment="Center" />
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8A7;" FontSize="9.5"
+                                                              Foreground="{StaticResource MutedBrush}" Opacity="0.7" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button x:Name="AboutLinkGitHubButton" Grid.Row="0" Grid.Column="1"
+                                                    Style="{StaticResource AboutLinkButtonStyle}"
+                                                    Tag="https://github.com/YunxiRamito/LauncherVI" ToolTipService.ToolTip="https://github.com/YunxiRamito/LauncherVI"
+                                                    Click="AboutExternalLink_Click" AutomationProperties.AutomationId="AboutLinkGitHubButton">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE943;" FontSize="12.5"
+                                                              Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="GitHub" VerticalAlignment="Center" />
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8A7;" FontSize="9.5"
+                                                              Foreground="{StaticResource MutedBrush}" Opacity="0.7" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button x:Name="AboutLinkGtaHubButton" Grid.Row="0" Grid.Column="2"
+                                                    Style="{StaticResource AboutLinkButtonStyle}"
+                                                    Tag="https://git.gtahub.st/KitamaruRamito/LauncherVI" ToolTipService.ToolTip="https://git.gtahub.st/KitamaruRamito/LauncherVI"
+                                                    Click="AboutExternalLink_Click" AutomationProperties.AutomationId="AboutLinkGtaHubButton">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8F1;" FontSize="12.5"
+                                                              Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="gtahub" VerticalAlignment="Center" />
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8A7;" FontSize="9.5"
+                                                              Foreground="{StaticResource MutedBrush}" Opacity="0.7" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button x:Name="AboutLinkChangelogButton" Grid.Row="0" Grid.Column="3"
+                                                    Style="{StaticResource AboutLinkButtonStyle}"
+                                                    Tag="https://vi.ramirinko.top/changelog/" ToolTipService.ToolTip="https://vi.ramirinko.top/changelog/"
+                                                    Click="AboutExternalLink_Click" AutomationProperties.AutomationId="AboutLinkChangelogButton">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE81C;" FontSize="12.5"
+                                                              Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                    <TextBlock x:Name="AboutLinkChangelogText" VerticalAlignment="Center" />
+                                                    <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE8A7;" FontSize="9.5"
+                                                              Foreground="{StaticResource MutedBrush}" Opacity="0.7" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+                                    </StackPanel>
                                 </Border>
-                                <!-- 创作者与贡献者：名单来自 GitHub contributors，缓存一天。 -->
+
+                                <!-- 二、创作者与贡献者：名单来自 GitHub contributors，缓存一天。 -->
                                 <StackPanel x:Name="AboutPeopleHost" Spacing="10" AutomationProperties.AutomationId="AboutPeopleHost" />
-                                <!-- 版本号与「更新」页的版本信息行同源（LauncherBuildInfo），
-                                     这里只做展示，不重复提供检查 / 安装动作。 -->
+
+                                <!-- 三、开源协议与项目技术栈信息卡 -->
+                                <Border x:Name="AboutMetaCard" Style="{StaticResource AppearanceCardStyle}" Padding="18,13" MinHeight="0">
+                                    <StackPanel Spacing="10">
+                                        <Grid x:Name="AboutMetaGrid" ColumnSpacing="16" RowSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition x:Name="AboutMetaCol0" Width="*" />
+                                                <ColumnDefinition x:Name="AboutMetaCol1" Width="*" />
+                                                <ColumnDefinition x:Name="AboutMetaCol2" Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+
+                                            <Grid x:Name="AboutMetaLicense" Grid.Row="0" Grid.Column="0" ColumnSpacing="9" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE72E;" FontSize="14"
+                                                          Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" Spacing="1">
+                                                    <TextBlock x:Name="AboutLicenseLabel" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                                    <TextBlock Text="GNU GPL-3.0" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <Grid x:Name="AboutMetaStack" Grid.Row="0" Grid.Column="1" ColumnSpacing="9" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE943;" FontSize="14"
+                                                          Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" Spacing="1">
+                                                    <TextBlock x:Name="AboutStackLabel" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                                    <TextBlock Text="WinUI 3 · .NET 8" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <Grid x:Name="AboutMetaBuild" Grid.Row="0" Grid.Column="2" ColumnSpacing="9" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE7F8;" FontSize="14"
+                                                          Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" Spacing="1">
+                                                    <TextBlock x:Name="AboutBuildLabel" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
+                                                    <TextBlock x:Name="AboutBuildValue" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Grid>
+
+                                        <Border Height="1" Background="{StaticResource LineBrush}" Opacity="0.45" />
+
+                                        <TextBlock x:Name="AboutFooterNote" FontSize="11.5" Foreground="{StaticResource MutedBrush}"
+                                                   Opacity="0.88" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </ScrollViewer>
                         <ScrollViewer x:Name="PersonalizationScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"

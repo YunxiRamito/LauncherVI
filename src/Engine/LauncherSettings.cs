@@ -237,6 +237,8 @@ internal sealed class LaunchSettings
     public Dictionary<string, SilentOverride> SilentOverrides { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool SingleInstance { get; set; } = true;
     public bool AutoRetrySeriesS { get; set; } = true;
+    /// <summary>用户勾选「不再提醒」后，启动前不再主动弹出 NVIDIA 着色器缓存配置提醒（设置页与 0x887A0005 崩溃弹窗仍可手动应用）。</summary>
+    public bool DismissNvidiaProfilePrompt { get; set; }
 }
 
 internal sealed class CloneEntry
@@ -286,6 +288,10 @@ internal sealed class UpdateSettings
 
     /// <summary>更新日志从哪个 GitHub 仓库取；默认是启动器自己的发布仓库。</summary>
     public string NotesRepo { get; set; } = "YunxiRamito/LauncherVI";
+    /// <summary>检查更新时是否先并发测速选最快源（默认开启；关闭后不再每次测速，直接按选定/默认顺序拉取）。</summary>
+    public bool AutoProbeSource { get; set; } = true;
+    /// <summary>关闭自动测速时优先使用的更新源标签（R2 / VI / VIX / GitHub）；留空按默认顺序。</summary>
+    public string PreferredSource { get; set; } = string.Empty;
     public string LastCheckAt { get; set; } = string.Empty;
     public UpdateCheckResult? LastResult { get; set; }
 }
@@ -901,6 +907,14 @@ internal sealed class LauncherSettings
         Updates.LastCheckAt = Clean(Updates.LastCheckAt);
         Updates.SkippedTag = Clean(Updates.SkippedTag);
         Updates.NotesRepo = GithubApi.IsValidRepo(Updates.NotesRepo) ? Updates.NotesRepo : "YunxiRamito/LauncherVI";
+        Updates.PreferredSource = Clean(Updates.PreferredSource).ToUpperInvariant() switch
+        {
+            "R2" => "R2",
+            "VI" => "VI",
+            "VIX" => "VIX",
+            "GITHUB" => "GitHub",
+            _ => string.Empty,
+        };
 
         Saves ??= new SaveSettings();
         Saves.Dir = Clean(Saves.Dir);

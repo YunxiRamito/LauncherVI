@@ -1,46 +1,95 @@
+using System.Globalization;
 using System.IO;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
 
 /// <summary>
-/// Saves management: import an archive, export the current set, restore a backup,
-/// mark a slot as the default that gets loaded on launch, and delete a slot.
+/// Saves management: import an archive, export the selected slot (or the current set),
+/// restore a backup, mark a slot as the default that gets loaded on launch, and delete a slot.
 ///
 /// The engine (LauncherSaves) already implements every one of these; this partial
-/// wires them to buttons so the panel matches the source launcher's saves page.
+/// wires them to grouped WinUI 3 / Fluent 2 actions cleanly without duplicate export buttons.
 /// </summary>
 public sealed partial class LauncherRepositoryPane
 {
+    private sealed class SaveSlotCardView
+    {
+        public required string RootDir { get; init; }
+        public required string SlotId { get; init; }
+        public required string SlotDir { get; init; }
+        public required string DisplayTitle { get; init; }
+        public string? SlotBadgeText { get; init; }
+        public required bool IsAutosave { get; init; }
+        public required bool IsActive { get; init; }
+        public required Button Card { get; init; }
+        public required Border SelectionIndicator { get; init; }
+        public required Border IconFrame { get; init; }
+        public required FontIcon SlotIcon { get; init; }
+        public required TextBlock TitleText { get; init; }
+        public Border? SlotBadgeBorder { get; init; }
+        public TextBlock? SlotBadgeLabel { get; init; }
+        public required TextBlock MetaText { get; init; }
+        public Border? ActiveBadgeBorder { get; init; }
+        public FontIcon? ActiveBadgeIcon { get; init; }
+        public TextBlock? ActiveBadgeLabel { get; init; }
+    }
+
     private bool _savesBusy;
+    private bool _hasSaveRoots;
+    private bool _hasAnySaveSlots;
+    private bool _currentSavesDirExists;
+    private string _currentSavesDir = string.Empty;
     private string _selectedSaveRoot = string.Empty;
     private string _selectedSaveId = string.Empty;
     private string _selectedSaveDir = string.Empty;
     private string _selectedSaveTitle = string.Empty;
-    private Button? _selectedSaveCard;
+    private string? _selectedSaveBadge;
+    private SaveSlotCardView? _selectedSaveView;
+    private readonly List<SaveSlotCardView> _saveCards = [];
     private readonly List<Control> _saveRowStops = [];
 
     private void InitSavesActions()
     {
         SavesImportButton.Click += (_, _) => _ = ImportSavesAsync();
-        SavesExportButton.Click += (_, _) => _ = ExportSavesAsync();
+        SavesExportButton.Click += (_, _) => _ = ExportUnifiedSavesAsync();
         SavesRestoreButton.Click += (_, _) => _ = RestoreSavesAsync();
         SavesBackupButton.Click += SavesBackup_Click;
         SavesRefreshButton.Click += SavesRefresh_Click;
         SavesBrowseButton.Click += SavesBrowseButton_Click;
         SaveRevealActionButton.Click += SaveRevealActionButton_Click;
-        SaveExportSlotActionButton.Click += (_, _) => _ = ExportSelectedSlotAsync();
         SaveSetActiveActionButton.Click += SaveSetActiveActionButton_Click;
         SaveDeleteActionButton.Click += SaveDeleteActionButton_Click;
     }
 
+    private string ResolveRevealDir()
+    {
+        if (_selectedSaveDir.Length > 0 && Directory.Exists(_selectedSaveDir))
+            return _selectedSaveDir;
+        if (_selectedSaveRoot.Length > 0 && Directory.Exists(_selectedSaveRoot))
+            return _selectedSaveRoot;
+        if (_currentSavesDirExists && _currentSavesDir.Length > 0)
+            return _currentSavesDir;
+        return string.Empty;
+    }
+
     private void SaveRevealActionButton_Click(object sender, RoutedEventArgs args)
     {
-        if (_selectedSaveDir.Length > 0)
-            LauncherPaths.RevealInExplorer(_selectedSaveDir);
+        string target = ResolveRevealDir();
+        if (target.Length == 0)
+        {
+            string current = SavesDirNow();
+            if (current.Length > 0 && Directory.Exists(current))
+                target = current;
+        }
+        if (target.Length > 0)
+            LauncherPaths.RevealInExplorer(target);
+        else
+            ShowSavesNotice("savesUnavailableTitle");
     }
 
     private void SaveSetActiveActionButton_Click(object sender, RoutedEventArgs args)
@@ -57,52 +106,130 @@ public sealed partial class LauncherRepositoryPane
         string root = _selectedSaveRoot;
         string id = _selectedSaveId;
         await DeleteSlotAsync(root, id);
-        ClearSaveSelection();
     }
 
-    private void SelectSave(string root, string id, string dir, string title, Button card)
+    private void SelectSave(SaveSlotCardView view)
     {
-        if (_selectedSaveCard is not null)
-        {
-            _selectedSaveCard.Background = _cardBrush;
-            _selectedSaveCard.BorderBrush = _lineBrush;
-        }
-        _selectedSaveRoot = root;
-        _selectedSaveId = id;
-        _selectedSaveDir = dir;
-        _selectedSaveTitle = title;
-        _selectedSaveCard = card;
-        card.Background = _accentSoftBrush;
-        card.BorderBrush = _accentBrush;
+        if (_selectedSaveView is not null && !ReferenceEquals(_selectedSaveView, view))
+            ApplyCardVisualState(_selectedSaveView, selected: false);
+
+        _selectedSaveRoot = view.RootDir;
+        _selectedSaveId = view.SlotId;
+        _selectedSaveDir = view.SlotDir;
+        _selectedSaveTitle = view.DisplayTitle;
+        _selectedSaveBadge = view.SlotBadgeText;
+        _selectedSaveView = view;
+        ApplyCardVisualState(view, selected: true);
         UpdateSaveSelectionActions();
     }
 
     private void ClearSaveSelection()
     {
-        if (_selectedSaveCard is not null)
-        {
-            _selectedSaveCard.Background = _cardBrush;
-            _selectedSaveCard.BorderBrush = _lineBrush;
-        }
+        if (_selectedSaveView is not null)
+            ApplyCardVisualState(_selectedSaveView, selected: false);
         _selectedSaveRoot = string.Empty;
         _selectedSaveId = string.Empty;
         _selectedSaveDir = string.Empty;
         _selectedSaveTitle = string.Empty;
-        _selectedSaveCard = null;
+        _selectedSaveBadge = null;
+        _selectedSaveView = null;
         UpdateSaveSelectionActions();
+    }
+
+    private bool IsHighContrastPalette() =>
+        _textBrush is SolidColorBrush text && _accentBrush is SolidColorBrush accent && text.Color == accent.Color;
+
+    private void ApplyCardVisualState(SaveSlotCardView view, bool selected)
+    {
+        bool highContrastSelected = selected && IsHighContrastPalette();
+        view.Card.Background = selected ? _accentSoftBrush : _cardBrush;
+        view.Card.BorderBrush = selected ? _accentBrush : _lineBrush;
+        view.SelectionIndicator.Background = highContrastSelected ? _onAccentSoftBrush : _accentBrush;
+        view.SelectionIndicator.Opacity = selected ? 1 : 0;
+        view.IconFrame.Background = selected ? _cardBrush : _accentSoftBrush;
+        view.IconFrame.BorderBrush = selected ? _accentBrush : _lineBrush;
+        view.SlotIcon.Foreground = selected ? _accentBrush : _onAccentSoftBrush;
+        view.TitleText.Foreground = highContrastSelected ? _onAccentSoftBrush : _textBrush;
+        view.MetaText.Foreground = highContrastSelected ? _onAccentSoftBrush : _mutedBrush;
+        if (view.SlotBadgeBorder is not null && view.SlotBadgeLabel is not null)
+        {
+            view.SlotBadgeBorder.Background = view.IsAutosave || selected ? _cardBrush : _accentSoftBrush;
+            view.SlotBadgeBorder.BorderBrush = !view.IsAutosave && selected ? _accentBrush : _lineBrush;
+            view.SlotBadgeLabel.Foreground = view.IsAutosave
+                ? _mutedBrush
+                : (selected ? _accentBrush : _onAccentSoftBrush);
+        }
+        if (view.ActiveBadgeBorder is not null && view.ActiveBadgeIcon is not null && view.ActiveBadgeLabel is not null)
+        {
+            view.ActiveBadgeBorder.Background = selected ? _cardBrush : _accentSoftBrush;
+            view.ActiveBadgeBorder.BorderBrush = _accentBrush;
+            Brush activeFg = selected ? _accentBrush : _onAccentSoftBrush;
+            view.ActiveBadgeIcon.Foreground = activeFg;
+            view.ActiveBadgeLabel.Foreground = activeFg;
+        }
+        SetFocusBrushes(view.Card, _accentBrush, _accentSoftBrush);
+    }
+
+    private void ApplySaveCardsPalette()
+    {
+        foreach (var view in _saveCards)
+            ApplyCardVisualState(view, ReferenceEquals(view, _selectedSaveView));
+    }
+
+    private void UpdateSavesDirSummary()
+    {
+        string displayPath = _currentSavesDir.Length > 0
+            ? _currentSavesDir
+            : Loc("savesCurrentDirEmpty", "未检测到存档目录");
+        SavesDirPathText.Text = displayPath;
+        ToolTipService.SetToolTip(SavesDirPathText, displayPath);
+        SavesBrowseButton.Style = (Style)Resources[_hasSaveRoots ? "SavesGhostButtonStyle" : "SavesAccentButtonStyle"];
+        SavesBackupButton.IsEnabled = _hasSaveRoots;
+        SaveRevealActionButton.IsEnabled = ResolveRevealDir().Length > 0 || _currentSavesDirExists;
     }
 
     private void UpdateSaveSelectionActions()
     {
         bool has = _selectedSaveId.Length > 0;
         bool active = has && string.Equals(ActiveSlotForCurrentRepo(), _selectedSaveId, StringComparison.OrdinalIgnoreCase);
-        string action = Get(active ? "savesReapplyAction" : "savesSetActiveAction");
-        SaveSetActiveActionButton.Content = action;
-        AutomationProperties.SetName(SaveRevealActionButton, Get("savesRevealAction"));
-        AutomationProperties.SetName(SaveExportSlotActionButton, Get("savesExportSlotAction"));
-        AutomationProperties.SetName(SaveSetActiveActionButton, action);
+        string setActiveLabel = Get(active ? "savesReapplyAction" : "savesSetActiveAction");
+
+        SavesSelectedLabel.Text = Loc("savesSelectedSlotLabel", "已选存档");
+        if (has)
+        {
+            SavesSelectedTitle.Text = !string.IsNullOrEmpty(_selectedSaveBadge)
+                ? $"{_selectedSaveTitle} · {_selectedSaveBadge}"
+                : _selectedSaveTitle;
+            SavesSelectedTitle.Foreground = _textBrush;
+        }
+        else
+        {
+            SavesSelectedTitle.Text = Loc("savesNoSlotSelected", "点击上方存档槽以设为默认、导出或删除");
+            SavesSelectedTitle.Foreground = _mutedBrush;
+        }
+
+        SaveSetActiveActionText.Text = setActiveLabel;
+        SaveSetActiveActionIcon.Glyph = active ? "\uE895" : "\uE734";
+        SaveSetActiveActionButton.Style = (Style)Resources[has && !active ? "SavesAccentButtonStyle" : "SavesSecondaryButtonStyle"];
+        SaveSetActiveActionButton.IsEnabled = has;
+
+        SavesExportButton.IsEnabled = has || _hasAnySaveSlots;
+        string exportTooltip = has
+            ? string.Format(CultureInfo.CurrentCulture, Loc("savesExportSelectedTooltip", "将当前所选存档「{0}」导出为 ZIP 压缩包"), _selectedSaveTitle)
+            : Loc("savesExportAllTooltip", "将当前目录的全部存档导出为 ZIP 压缩包");
+        ToolTipService.SetToolTip(SavesExportButton, exportTooltip);
+
+        SaveDeleteActionButton.IsEnabled = has;
+        SaveRevealActionButton.IsEnabled = ResolveRevealDir().Length > 0;
+
+        AutomationProperties.SetName(SaveRevealActionButton, SaveRevealActionText.Text);
+        AutomationProperties.SetName(SavesExportButton, $"{SavesExportText.Text} · {exportTooltip}");
+        AutomationProperties.SetName(SaveSetActiveActionButton, setActiveLabel);
         AutomationProperties.SetName(SaveDeleteActionButton, Get("savesDeleteAction"));
     }
+
+    private Task ExportUnifiedSavesAsync() =>
+        _selectedSaveId.Length > 0 ? ExportSelectedSlotAsync() : ExportSavesAsync();
 
     private string SavesDirNow()
     {

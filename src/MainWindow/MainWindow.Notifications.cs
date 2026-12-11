@@ -75,8 +75,15 @@ public sealed partial class MainWindow
     /// </para>
     /// </summary>
     /// <param name="decoys">false 时只显示弹窗本身（给 UI 验证留一个对照组）。</param>
+    private readonly record struct NvidiaProfileCrashFix(
+        string Repo,
+        string Exe,
+        string Workdir,
+        NvidiaProfileProtocol Protocol,
+        int TargetMiB);
+
     private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport,
-        bool decoys = true)
+        bool decoys = true, NvidiaProfileCrashFix? nvidiaProfileFix = null)
     {
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
@@ -88,8 +95,79 @@ public sealed partial class MainWindow
             string.Format(_text.Get("gameCrashReasonFormat"), reason, $"0x{exitCode:X8}") + "\n" +
             _text.Get("gameCrashHelp");
 
+        UIElement dialogContent;
+        if (nvidiaProfileFix is { } fix)
+        {
+            var stack = new StackPanel { Spacing = 12 };
+            stack.Children.Add(LauncherDialog.Text(body, theme));
+
+            var fixHint = new TextBlock
+            {
+                Text = _text.Get("nvidiaProfileCrashHint"),
+                FontSize = 12.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(theme.Text),
+            };
+            var fixStatus = new TextBlock
+            {
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(_palette.AccentStrong),
+                Visibility = Visibility.Collapsed,
+            };
+            var fixButton = new Button
+            {
+                Content = _text.Get("nvidiaProfileApplyAdmin"),
+                MinHeight = 32,
+                Padding = new Thickness(12, 5, 12, 6),
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+                Background = new SolidColorBrush(_palette.AccentStrong),
+                Foreground = new SolidColorBrush(_palette.AccentText),
+                BorderThickness = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            fixButton.Click += async (_, _) =>
+            {
+                fixButton.IsEnabled = false;
+                var outcome = await LauncherNvidiaProfile
+                    .ApplyAsync(fix.Repo, fix.Exe, fix.Workdir, fix.Protocol, fix.TargetMiB, _lifetime.Token)
+                    .ConfigureAwait(true);
+                fixStatus.Visibility = Visibility.Visible;
+                if (outcome.Applied)
+                {
+                    fixStatus.Text = _text.Get("nvidiaProfileAppliedNotice");
+                }
+                else
+                {
+                    fixButton.IsEnabled = true;
+                    fixStatus.Text = outcome.Canceled
+                        ? _text.Get("nvidiaProfileCanceledNotice")
+                        : string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                            _text.Get("nvidiaProfileFailedFormat"), outcome.Detail);
+                }
+            };
+            var fixBox = new StackPanel { Spacing = 8 };
+            fixBox.Children.Add(fixHint);
+            fixBox.Children.Add(fixButton);
+            fixBox.Children.Add(fixStatus);
+            stack.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(_palette.AccentSoft),
+                BorderBrush = new SolidColorBrush(_palette.AccentStrong),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(theme.Rounded ? 6 : 0),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = fixBox,
+            });
+            dialogContent = stack;
+        }
+        else
+        {
+            dialogContent = LauncherDialog.Text(body, theme);
+        }
+
         var dialog = LauncherDialog.Create(xamlRoot, theme, _text.Get("gameCrashTitle"),
-            LauncherDialog.Text(body, theme),
+            dialogContent,
             primaryButtonText: _text.Get("gameCrashViewLog"),
             secondaryButtonText: _text.Get("gameCrashCopyReport"),
             closeButtonText: _text.Get("gameCrashOk"),

@@ -4,7 +4,9 @@
   "manifestPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAzFXXL8jvtXyQ1ywZ3BNb\nBEAH4+1wLOyBrLH2Evo4EFZkxB4wTn16R+STplyHdG74WgSd96Ku0eQskbnE2JYt\nB6skSx62unlsjEXp8aj2R8qzI0uoyZY1km6LrzBe5Hc/JNQVRTGX3LjbDSIq75KI\nFZBXbERRu+N7IYnnR3+UVbKmq/9kI3q4ZU2CIBTkTzp61TUDfoPxoh1t7YygPPPK\nJvexAokuvKcKdy6QW6M4856EaVoedqwkcJvsveYGTW9xKgU6sV1GPoIprv+MeOah\nYCg84ZH0S/RELyybCYKAt6d+PHBD9r+TOjuYaoinfZs4elPefoq0ZRAizT5C4Bhw\nXrOx9ZoqBzvtBXn877rud3RGJlgkm/TqVHEu/wSC8JlTngs7xOFoUdgyh1QdEtwl\nSdJ3qE1lk+iuO9afyhm+aYChXYq+Q6FoXOCDcHt50KENFJOgJiL17sILgWph39tL\nq/VbviTaMC2TkxOw+1Rm0y8dOlT0WF9gz6fSu0Zj0XvZAgMBAAE=\n-----END PUBLIC KEY-----",
   "feedUris": [
     "https://dl.ramirinko.top/launcher/manifest.json",
-    "https://dl.ramirinko.top/launcher/manifest-mirror.json"
+    "https://vi.ramirinko.top/api/launcher/update/manifest.json",
+    "https://vix.ramirinko.top/api/launcher/update/manifest.json",
+    "https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json"
   ]
 }
 

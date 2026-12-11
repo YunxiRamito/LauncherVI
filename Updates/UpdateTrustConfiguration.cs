@@ -7,13 +7,18 @@ namespace LauncherVI.Updates;
 
 public sealed class UpdateTrustConfiguration
 {
-    // 渠道不是一个自由字段：每个渠道只认一种固定形状的 feed 路径。
+    // 渠道不是一个自由字段：每个渠道只认固定形状的 feed 路径。
     // 这样嵌入的信任材料也无法把更新流量指到任意端点，Release 的稳定渠道规则原样保留。
     private static readonly Dictionary<string, Regex> FeedPaths = new(StringComparer.Ordinal)
     {
         ["stable"] = new Regex(@"\A/api/launcher/updates/stable/latest\z", RegexOptions.CultureInvariant),
-        ["alpha"] = new Regex(@"\A/launcher/manifest(?:-mirror)?\.json\z", RegexOptions.CultureInvariant),
+        ["alpha"] = new Regex(
+            @"\A(?:/launcher/manifest(?:-mirror)?\.json|/api/launcher/update/manifest\.json|/YunxiRamito/LauncherVI/releases/latest/download/manifest\.json)\z",
+            RegexOptions.CultureInvariant),
     };
+
+    private const int MinFeedCount = 2;
+    private const int MaxFeedCount = 8;
 
     private static readonly Lazy<UpdateTrustConfiguration> Build = new(Load, LazyThreadSafetyMode.ExecutionAndPublication);
     private readonly string _manifestPublicKeyPem;
@@ -24,7 +29,7 @@ public sealed class UpdateTrustConfiguration
         => (_manifestPublicKeyPem, _channel, _feedUris) = (publicKeyPem, channel, feeds);
 
     public static UpdateTrustConfiguration Compiled => Build.Value;
-    public bool IsConfigured => _feedUris.Length == 2 && _manifestPublicKeyPem.Length != 0;
+    public bool IsConfigured => _feedUris.Length is >= MinFeedCount and <= MaxFeedCount && _manifestPublicKeyPem.Length != 0;
     public IReadOnlyList<Uri> FeedUris => Array.AsReadOnly((Uri[])_feedUris.Clone());
 
     /// <summary>信任材料声明的更新渠道（stable / alpha）；清单里的 channel 必须与它一致。</summary>
@@ -52,8 +57,8 @@ public sealed class UpdateTrustConfiguration
         string publicKey = root.GetProperty("manifestPublicKeyPem").GetString() ?? string.Empty;
         string[] feedValues = root.GetProperty("feedUris").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray();
         if (publicKey.Length == 0 && feedValues.Length == 0) return new UpdateTrustConfiguration(string.Empty, channel, []);
-        if (publicKey.Length == 0 || feedValues.Length != 2 || feedValues.Any(string.IsNullOrEmpty))
-            throw new InvalidDataException("Update trust must contain both the public key and exactly two feeds, or remain fully unconfigured.");
+        if (publicKey.Length == 0 || feedValues.Length is < MinFeedCount or > MaxFeedCount || feedValues.Any(string.IsNullOrEmpty))
+            throw new InvalidDataException("Update trust must contain both the public key and between 2 and 8 trusted feeds, or remain fully unconfigured.");
         return Validate(publicKey, channel, feedValues.Select(value => new Uri(value, UriKind.Absolute)));
     }
 
@@ -64,8 +69,8 @@ public sealed class UpdateTrustConfiguration
         rsa.ImportFromPem(publicKeyPem);
         if (rsa.KeySize < 2048) throw new InvalidDataException("Update manifest RSA key must be at least 2048 bits.");
         Uri[] endpoints = feeds.ToArray();
-        if (endpoints.Length != 2 || endpoints.Distinct().Count() != 2)
-            throw new InvalidDataException("Exactly two different trusted update feeds are required.");
+        if (endpoints.Length is < MinFeedCount or > MaxFeedCount || endpoints.Distinct().Count() != endpoints.Length)
+            throw new InvalidDataException("Between 2 and 8 distinct trusted update feeds are required.");
         foreach (Uri endpoint in endpoints) ValidateFeedUri(endpoint, feedPath);
         return new UpdateTrustConfiguration(publicKeyPem, channel, endpoints);
     }
@@ -78,6 +83,9 @@ public sealed class UpdateTrustConfiguration
             || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)
             || !feedPath.IsMatch(uri.AbsolutePath))
             throw new InvalidDataException("Trusted feeds must be the exact HTTPS endpoints of the configured channel.");
+        if (uri.AbsolutePath.StartsWith("/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal)
+            && !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("GitHub release update feed must use github.com.");
         return uri;
     }
 

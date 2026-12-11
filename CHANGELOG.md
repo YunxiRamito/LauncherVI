@@ -1,5 +1,22 @@
 # 变更记录
 
+## 0.3.2 · 2026-12-12
+
+- 版本：`0.3.2`，文件版本：`0.3.2.0`（正式 Release）。
+
+- **四源并发测速自动更新与更新源开关**（`Updates/trust.alpha.json`、`Updates/UpdateFeedClient.cs`、`Updates/UpdateTrustConfiguration.cs`、`MainWindow.Updates.cs`、`UpdatePane.xaml*`、`LauncherSettings.cs`）：
+  - 启动器更新源扩展至 **4 个受信任 HTTPS 节点**（Cloudflare R2、`vi.ramirinko.top`、`vix.ramirinko.top`、GitHub Releases），检查更新时并发测速并优先从延迟最低的可用源拉取清单与更新包，失败自动按延迟序回退，且仅对 GitHub Release 资产放行受信任 HTTPS 跳转；
+  - 更新页新增 **「自动测速」开关**（默认开启）：开启时展示四节点实时延迟与最快源；关闭后不再每次测速，支持直接点击四源胶囊固定首选源（不可用时仍自动回退其他源）。
+- **NVIDIA 着色器缓存配置检测与一键应用（缓解 8 GB 显卡 `0x887A0005` 设备重置崩溃）**（`LauncherNvidiaProfile.cs`、`PrecompilePane.xaml*`、`MainWindow.Larp.cs`、`MainWindow.Launch.cs`、`MainWindow.Notifications.cs`）：
+  - 支持双协议探测（`nvprofile` / `nv-profile`），覆盖 Larp / VODKA 系等使用自定义着色器堆的移植仓库；
+  - 检测到驱动着色器缓存堆仍停留在默认 512 MB 时，提供启动前提醒弹窗（含「一键应用 / 暂不应用 / 不再提醒」）、预编译设置页状态与一键 UAC 提权应用卡片，以及命中 `0x887A0005` / `0x887A0006` 崩溃弹窗内的直接修复入口。
+- **设置页视觉改版（关于 / 更新 / 存档）**（`SettingsPane.xaml*`、`UpdatePane.xaml*`、`LauncherRepositoryPane.xaml*`、`LauncherRepositoryPane.Saves.cs`）：
+  - **关于页**：重排为品牌 Hero 卡片、4 项快捷外链条、创作者卡片、贡献者双列网格与开源/运行环境元信息卡，消除长用户名与窄屏元信息截断；
+  - **更新页**：整合版本/渠道/状态与操作按钮为单张 Hero 主卡，内嵌四源测速与切换栏，并收紧下方「仓库更新」布局层次；
+  - **存档页**：移除重复的「导出此档」按钮，将 8 项常用操作按语义清晰分组（标题栏 `刷新 / 打开目录`、已选存档栏 `设为默认 / 导出存档 / 删除`、备份与迁移卡 `立即备份 / 还原备份 / 导入存档`），并将「选择目录」收拢至底部路径条；
+  - 同步补齐全部新增界面的简体中文、繁體中文、English、日本語四语文案。
+- **插件层审计修复合并（PR #80，感谢 @EMUMUI）**：合入声明式插件加载、会话启动/退出记账、路径防逃逸与主题覆盖并发安全加固。
+
 ## 0.3.1.1 · 2026-12-11
 
 - 版本：`0.3.1.1`，文件版本：`0.3.1.1`（正式 Release 热修复）。

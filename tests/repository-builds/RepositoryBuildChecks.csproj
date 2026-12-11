@@ -30,5 +30,7 @@
     <Compile Include="../../src/Engine/LauncherVersionOrder.cs" Link="LauncherVersionOrder.cs" />
     <!-- 标题自带的崩溃转储：退出后从端口临时目录抄进 logs\crashes。 -->
     <Compile Include="../../src/Engine/LauncherTitleDumps.cs" Link="LauncherTitleDumps.cs" />
+    <!-- NVIDIA 驱动着色器堆配置：双协议（nvprofile / nv-profile）探测与 0x887A0005 判定。 -->
+    <Compile Include="../../src/Engine/LauncherNvidiaProfile.cs" Link="LauncherNvidiaProfile.cs" />
   </ItemGroup>
 </Project>

@@ -27,6 +27,12 @@ public sealed partial class PrecompilePane : UserControl
     private CancellationTokenSource? _cancellation;
     private RepositoryCatalog? _catalog;
     private bool _fetchingCatalog;
+    private CancellationTokenSource? _nvidiaProbeCts;
+    private NvidiaProfileProbeResult _lastNvidiaProbe;
+    private string _lastNvidiaRepo = string.Empty;
+    private string _lastNvidiaExe = string.Empty;
+    private string _lastNvidiaWorkdir = string.Empty;
+    private bool _nvidiaApplying;
 
     public PrecompilePane()
     {
@@ -53,6 +59,11 @@ public sealed partial class PrecompilePane : UserControl
         RunButton.Content = _loc("precompileRun");
         ArgsTitle.Text = _loc("precompileArgsTitle");
         ArgsHint.Text = _loc("precompileArgsHint");
+        NvidiaProfileTitle.Text = _loc("nvidiaProfileTitle");
+        NvidiaProfileHint.Text = _loc("nvidiaProfileHint");
+        NvidiaProfileBadgeText.Text = _loc("nvidiaProfileRecommendedBadge");
+        NvidiaProfileApplyButton.Content = _loc("nvidiaProfileApplyAdmin");
+        NvidiaProfileRecheckButton.Content = _loc("nvidiaProfileRecheck");
         FillSelectors();
         Refresh();
     }
@@ -78,7 +89,7 @@ public sealed partial class PrecompilePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, RunButton, ArgsBox];
+        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -98,6 +109,7 @@ public sealed partial class PrecompilePane : UserControl
             : LauncherPrecompile.ResolveCacheDir(settings);
         CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")} · {cachePath}";
         UpdateSupport();
+        _ = RefreshNvidiaProfileAsync();
     }
 
     private static void SelectByValue(ComboBox selector, string value)
@@ -404,7 +416,165 @@ public sealed partial class PrecompilePane : UserControl
         }
     }
 
-    internal void CancelPendingRun() => _cancellation?.Cancel();
+    internal void CancelPendingRun()
+    {
+        _cancellation?.Cancel();
+        _nvidiaProbeCts?.Cancel();
+    }
+
+    private async Task RefreshNvidiaProfileAsync()
+    {
+        _nvidiaProbeCts?.Cancel();
+        _nvidiaProbeCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _nvidiaProbeCts = cts;
+
+        var settings = LauncherRuntime.Settings;
+        string repo = settings.Ui.SelectedRepo;
+        string exe = string.Empty;
+        string workdir = string.Empty;
+
+        if (repo == LauncherLocalRepository.Id)
+        {
+            exe = settings.Ui.CustomRepositoryExecutable;
+            workdir = Path.GetDirectoryName(exe) ?? string.Empty;
+        }
+        else if (!string.IsNullOrWhiteSpace(repo))
+        {
+            var adapter = LauncherRuntime.AdapterFor(repo);
+            var installed = ResolveInstalled(settings, repo, adapter);
+            if (installed is not null)
+            {
+                exe = installed.ExePath;
+                workdir = installed.PortDir;
+            }
+        }
+
+        _lastNvidiaRepo = repo;
+        _lastNvidiaExe = exe;
+        _lastNvidiaWorkdir = workdir;
+        _lastNvidiaProbe = default;
+
+        var adapters = LauncherGpuInventory.Detect();
+        if (!LauncherGpuInventory.HasVendor("Nvidia", adapters))
+        {
+            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
+            NvidiaProfileApplyButton.IsEnabled = false;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
+        {
+            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Text = _loc("nvidiaProfileNoPort");
+            NvidiaProfileApplyButton.IsEnabled = false;
+            return;
+        }
+
+        if (!LauncherNvidiaProfile.IsCandidatePort(repo, exe))
+        {
+            NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+            NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
+            NvidiaProfileApplyButton.IsEnabled = false;
+            return;
+        }
+
+        NvidiaProfileStatus.Text = _loc("nvidiaProfileChecking");
+        NvidiaProfileApplyButton.IsEnabled = false;
+        try
+        {
+            var probe = await LauncherNvidiaProfile.ProbeAsync(repo, exe, workdir, adapters, cts.Token)
+                .ConfigureAwait(true);
+            if (!ReferenceEquals(_nvidiaProbeCts, cts) || cts.IsCancellationRequested)
+                return;
+
+            _lastNvidiaProbe = probe;
+            switch (probe.Status)
+            {
+                case Engine.NvidiaProfileStatus.Applied:
+                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusApplied");
+                    NvidiaProfileApplyButton.IsEnabled = false;
+                    break;
+                case Engine.NvidiaProfileStatus.NeedsApply:
+                    NvidiaProfileBadge.Visibility = Visibility.Visible;
+                    NvidiaProfileStatus.Text = _loc("nvidiaProfileStatusDefault512");
+                    NvidiaProfileApplyButton.IsEnabled = !_nvidiaApplying;
+                    break;
+                case Engine.NvidiaProfileStatus.NotApplicable:
+                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Text = _loc("nvidiaProfileNonNvidia");
+                    NvidiaProfileApplyButton.IsEnabled = false;
+                    break;
+                default:
+                    NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                    NvidiaProfileStatus.Text = _loc("nvidiaProfileUnsupportedPort");
+                    NvidiaProfileApplyButton.IsEnabled = false;
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (ReferenceEquals(_nvidiaProbeCts, cts))
+            {
+                NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), error.Message);
+                NvidiaProfileApplyButton.IsEnabled = false;
+            }
+        }
+    }
+
+    private async void NvidiaProfileApply_Click(object sender, RoutedEventArgs args)
+    {
+        if (_nvidiaApplying || _lastNvidiaProbe.Status != Engine.NvidiaProfileStatus.NeedsApply
+            || string.IsNullOrWhiteSpace(_lastNvidiaExe))
+            return;
+
+        _nvidiaApplying = true;
+        NvidiaProfileApplyButton.IsEnabled = false;
+        NvidiaProfileRecheckButton.IsEnabled = false;
+        NvidiaProfileStatus.Text = _loc("nvidiaProfileApplying");
+        try
+        {
+            var outcome = await LauncherNvidiaProfile.ApplyAsync(
+                _lastNvidiaRepo, _lastNvidiaExe, _lastNvidiaWorkdir,
+                _lastNvidiaProbe.Protocol, _lastNvidiaProbe.TargetMiB, CancellationToken.None)
+                .ConfigureAwait(true);
+            if (outcome.Applied)
+            {
+                if (LauncherRuntime.Settings.Launch.DismissNvidiaProfilePrompt)
+                {
+                    LauncherRuntime.Settings.Launch.DismissNvidiaProfilePrompt = false;
+                    LauncherRuntime.Save();
+                }
+                NvidiaProfileBadge.Visibility = Visibility.Collapsed;
+                NvidiaProfileStatus.Text = _loc("nvidiaProfileAppliedNotice");
+                _lastNvidiaProbe = _lastNvidiaProbe with { Status = Engine.NvidiaProfileStatus.Applied };
+            }
+            else if (outcome.Canceled)
+            {
+                NvidiaProfileStatus.Text = _loc("nvidiaProfileCanceledNotice");
+                NvidiaProfileApplyButton.IsEnabled = true;
+            }
+            else
+            {
+                NvidiaProfileStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("nvidiaProfileFailedFormat"), outcome.Detail);
+                NvidiaProfileApplyButton.IsEnabled = true;
+            }
+        }
+        finally
+        {
+            _nvidiaApplying = false;
+            NvidiaProfileRecheckButton.IsEnabled = true;
+        }
+    }
+
+    private void NvidiaProfileRecheck_Click(object sender, RoutedEventArgs args) =>
+        _ = RefreshNvidiaProfileAsync();
 
     internal void AnimateEntrance(bool reduceMotion)
     {

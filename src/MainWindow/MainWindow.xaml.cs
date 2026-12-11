@@ -86,6 +86,7 @@ public sealed partial class MainWindow : Window
         PreferencesPane.AuthorizationPageRequested += AuthorizationPageRequested;
         PreferencesPane.UpdateCheckRequested += UpdateCheckRequested;
         PreferencesPane.UpdateInstallRequested += UpdateInstallRequested;
+        PreferencesPane.UpdateSourcePreferenceChanged += UpdateSourcePreferenceChanged;
         // 设置 → 通用 → 语言：文案是各处现取 LauncherText 得来的，这里统一负责换词表与重刷。
         PreferencesPane.LanguageChangeRequested += LanguageChangeRequested;
         // 设置页「仓库」卸载 / 切换版本之后：先把首页面板的选择对齐到设置里真正的状态，

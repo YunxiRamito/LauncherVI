@@ -43,6 +43,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private Brush _accentBrush = null!;
     private Brush _accentSoftBrush = null!;
     private Brush _onAccentSoftBrush = null!;
+    private Brush _dangerBrush = null!;
 
     public LauncherRepositoryPane()
     {
@@ -58,6 +59,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         _focusStops.Add(DemoCancelButton);
         _installedBrush = StateBrush("SystemFillColorSuccessBrush");
         _availableBrush = StateBrush("SystemFillColorCautionBrush");
+        _dangerBrush = StateBrush("SystemFillColorCriticalBrush");
         ApplyLocalization(FallbackText);
         _noticeTimer.Tick += NoticeTimer_Tick;
         InitSavesActions();
@@ -73,6 +75,26 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
     internal Control? FindHorizontalStop(Control focused, int direction)
     {
+        if (_showSaves)
+        {
+            Control[][] groups =
+            [
+                [SavesRefreshButton, SaveRevealActionButton],
+                [SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton],
+                [SavesBackupButton, SavesRestoreButton, SavesImportButton],
+            ];
+            foreach (var group in groups)
+            {
+                var visible = group.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
+                int index = Array.IndexOf(visible, focused);
+                if (index >= 0)
+                {
+                    int next = index + (direction > 0 ? 1 : -1);
+                    return next >= 0 && next < visible.Length ? visible[next] : null;
+                }
+            }
+            return null;
+        }
         foreach (var row in _rows)
         {
             if (row.UpdateButton is null)
@@ -206,17 +228,32 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesUnavailableBody.Text = Get("savesUnavailableBody");
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
         SavesEmptyBody.Text = Get("savesEmptyBody");
-        SavesBrowseButton.Content = Get("savesBrowsePreviewAction");
-        SavesBackupButton.Content = Get("savesBackupAction");
-        SavesRefreshButton.Content = Get("savesRefreshAction");
-        SavesImportButton.Content = Get("savesImportAction");
-        SavesExportButton.Content = Get("savesExportAction");
-        SavesRestoreButton.Content = Get("savesRestoreAction");
-        SaveRevealActionButton.Content = Get("savesRevealAction");
-        SaveExportSlotActionButton.Content = Get("savesExportSlotAction");
-        SaveSetActiveActionButton.Content = Get("savesSetActiveAction");
-        SaveDeleteActionButton.Content = Get("savesDeleteAction");
+        SavesRefreshText.Text = Get("savesRefreshAction");
+        SaveRevealActionText.Text = Loc("savesOpenFolderAction", "打开目录");
+        SavesExportText.Text = Get("savesExportAction");
+        SaveDeleteActionText.Text = Get("savesDeleteAction");
+        SavesBackupHeading.Text = Loc("savesBackupGroupHeading", "备份与迁移");
+        SavesBackupDescription.Text = Loc("savesBackupGroupDescription", "创建本地存档备份、从历史备份还原，或导入外部存档压缩包。");
+        SavesBackupText.Text = Get("savesBackupAction");
+        SavesRestoreText.Text = Get("savesRestoreAction");
+        SavesImportText.Text = Get("savesImportAction");
+        SavesBrowseText.Text = Get("savesBrowsePreviewAction");
+        SavesDirLabelText.Text = Loc("savesCurrentDirLabel", "当前目录：");
+        AutomationProperties.SetName(SavesRefreshButton, SavesRefreshText.Text);
+        AutomationProperties.SetName(SaveRevealActionButton, SaveRevealActionText.Text);
+        AutomationProperties.SetName(SavesBackupButton, SavesBackupText.Text);
+        AutomationProperties.SetName(SavesRestoreButton, SavesRestoreText.Text);
+        AutomationProperties.SetName(SavesImportButton, SavesImportText.Text);
+        AutomationProperties.SetName(SavesBrowseButton, SavesBrowseText.Text);
+        string dismissLabel = Loc("savesDismissNoticeAction", "关闭提示");
+        AutomationProperties.SetName(SavesNoticeCloseButton, dismissLabel);
+        ToolTipService.SetToolTip(SavesNoticeCloseButton, dismissLabel);
         SavesActionNoticeText.Text = string.Empty;
+        SavesNoticeBanner.Visibility = Visibility.Collapsed;
+        UpdateSavesDirSummary();
+        UpdateSaveSelectionActions();
+        if (_showSaves && IsLoaded)
+            RefreshSaves();
 
         foreach (var row in _rows)
         {
@@ -250,6 +287,24 @@ public sealed partial class LauncherRepositoryPane : UserControl
         _accentBrush = accent;
         _accentSoftBrush = accentSoft;
         _onAccentSoftBrush = onAccentSoft;
+        _dangerBrush = StateBrush("SystemFillColorCriticalBrush");
+
+        Tint("RepositoryCardBrush", card);
+        Tint("RepositoryLineBrush", line);
+        Tint("RepositoryTitleBrush", title);
+        Tint("RepositoryTextBrush", text);
+        Tint("RepositoryMutedBrush", muted);
+        Tint("RepositoryAccentBrush", accent);
+        Tint("RepositoryAccentSoftBrush", accentSoft);
+        Tint("RepositoryOnAccentSoftBrush", onAccentSoft);
+        Tint("RepositoryControlHoverBrush", MixBrush(card, accent, 0.13, accentSoft));
+        Tint("RepositoryControlPressedBrush", MixBrush(card, accent, 0.22, accentSoft));
+        Tint("RepositoryAccentHoverBrush", MixBrush(accentSoft, accent, 0.18, accentSoft));
+        Tint("RepositoryAccentPressedBrush", MixBrush(accentSoft, accent, 0.30, accentSoft));
+        Tint("RepositoryBorderHoverBrush", MixBrush(line, accent, 0.45, accent));
+        Tint("RepositoryDangerBrush", _dangerBrush);
+        Tint("RepositoryDangerSoftBrush", MixBrush(card, _dangerBrush, 0.14, accentSoft));
+        Tint("RepositoryDangerPressedBrush", MixBrush(card, _dangerBrush, 0.24, accentSoft));
 
         RepositoryHeading.Foreground = title;
         RepositoryDescription.Foreground = muted;
@@ -260,16 +315,18 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoBannerIcon.Foreground = onAccentSoft;
         foreach (var button in new[]
                  {
-                     SaveRevealActionButton, SaveExportSlotActionButton, SaveSetActiveActionButton, SaveDeleteActionButton,
-                     SavesBrowseButton, SavesBackupButton, SavesRefreshButton,
-                     SavesImportButton, SavesExportButton, SavesRestoreButton,
+                     SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton,
+                     SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton,
+                     SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                  })
         {
-            button.Background = accentSoft;
-            button.Foreground = onAccentSoft;
             SetFocusBrushes(button, accent, accentSoft);
         }
-        SavesActionNoticeText.Foreground = accent;
+        SavesNoticeBanner.Background = accentSoft;
+        SavesNoticeBanner.BorderBrush = line;
+        SavesNoticeIcon.Foreground = onAccentSoft;
+        SavesActionNoticeText.Foreground = onAccentSoft;
+        SavesNoticeCloseIcon.Foreground = onAccentSoft;
         CandidatesHeading.Foreground = title;
         CandidatesDescription.Foreground = muted;
         RepositoryEmptyText.Foreground = muted;
@@ -288,13 +345,27 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesDescription.Foreground = muted;
         SavesStatusCard.Background = card;
         SavesStatusCard.BorderBrush = line;
+        SavesStatusIconFrame.Background = accentSoft;
         SavesUnavailableTitle.Foreground = text;
         SavesUnavailableBody.Foreground = muted;
         SavesIcon.Foreground = accent;
         SavesEmptyCard.Background = card;
         SavesEmptyCard.BorderBrush = line;
-        SavesEmptyTitle.Foreground = muted;
+        SavesEmptyTitle.Foreground = text;
         SavesEmptyBody.Foreground = muted;
+        SavesSelectionBar.Background = card;
+        SavesSelectionBar.BorderBrush = line;
+        SavesSelectedLabel.Foreground = muted;
+        SavesBackupCard.Background = card;
+        SavesBackupCard.BorderBrush = line;
+        SavesBackupHeading.Foreground = title;
+        SavesBackupDescription.Foreground = muted;
+        SavesDirDivider.Background = line;
+        SavesDirGlyph.Foreground = muted;
+        SavesDirLabelText.Foreground = muted;
+        SavesDirPathText.Foreground = muted;
+        ApplySaveCardsPalette();
+        UpdateSaveSelectionActions();
 
         foreach (var row in _rows)
         {
@@ -319,10 +390,24 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SetFocusBrushes(DemoCancelButton, accent, accentSoft);
     }
 
-    internal Control[] FocusStops() => _showSaves
-        ? [.. _saveRowStops, SaveRevealActionButton, SaveExportSlotActionButton, SaveSetActiveActionButton, SaveDeleteActionButton,
-           SavesBrowseButton, SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesExportButton, SavesRefreshButton]
-        : _focusStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
+    internal Control[] FocusStops()
+    {
+        if (!_showSaves)
+            return _focusStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
+
+        var stops = new List<Control> { SavesRefreshButton, SaveRevealActionButton };
+        if (SavesNoticeBanner.Visibility == Visibility.Visible)
+            stops.Add(SavesNoticeCloseButton);
+        stops.AddRange(_saveRowStops);
+        stops.Add(SaveSetActiveActionButton);
+        stops.Add(SavesExportButton);
+        stops.Add(SaveDeleteActionButton);
+        stops.Add(SavesBackupButton);
+        stops.Add(SavesRestoreButton);
+        stops.Add(SavesImportButton);
+        stops.Add(SavesBrowseButton);
+        return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
+    }
 
     /// <summary>Re-resolve icons and rebuild the list without reopening the page.</summary>
     internal void ReloadRepositoryRows()
@@ -767,12 +852,19 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// <summary>Rebuild the saves section from the real save roots and slots.</summary>
     internal void RefreshSaves()
     {
+        string previousRoot = _selectedSaveRoot;
+        string previousId = _selectedSaveId;
+
         SavesSlotsPanel.Children.Clear();
         _saveRowStops.Clear();
+        _saveCards.Clear();
         var settings = LauncherRuntime.Settings;
         var roots = LauncherSaves.DiscoverRoots(settings);
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
-        string activeSavesDir = LauncherSaves.CanonicalPath(SavesDirNow());
+        string currentSavesDir = SavesDirNow();
+        _currentSavesDir = currentSavesDir;
+        _currentSavesDirExists = currentSavesDir.Length > 0 && Directory.Exists(currentSavesDir);
+        string activeSavesDir = LauncherSaves.CanonicalPath(currentSavesDir);
         var activeRoot = roots.FirstOrDefault(r =>
             string.Equals(LauncherSaves.CanonicalPath(r.SavesDir), activeSavesDir, StringComparison.OrdinalIgnoreCase));
 
@@ -820,11 +912,16 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));
 
         bool hasRoots = roots.Count > 0;
+        _hasSaveRoots = hasRoots;
+        _hasAnySaveSlots = slots.Count > 0;
         SavesStatusCard.Visibility = hasRoots ? Visibility.Collapsed : Visibility.Visible;
         SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
         SavesEmptyBody.Text = Get("savesEmptyBody");
-        ClearSaveSelection();
+
+        SaveSlotCardView? matchPrevious = null;
+        SaveSlotCardView? matchActive = null;
+        SaveSlotCardView? firstView = null;
 
         foreach (var (root, slot) in slots.Take(30))
         {
@@ -845,144 +942,269 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
             var card = new Button
             {
-                Padding = new Thickness(12, 10, 12, 10),
-                BorderThickness = new Thickness(1),
-                BorderBrush = _lineBrush,
-                Background = _cardBrush,
-                CornerRadius = new CornerRadius(10),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Center,
+                Style = (Style)Resources["SaveSlotCardStyle"],
             };
             var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+            var selectionIndicator = new Border
+            {
+                Width = 3,
+                Height = 26,
+                CornerRadius = new CornerRadius(2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0,
+            };
+            AutomationProperties.SetAccessibilityView(selectionIndicator,
+                Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            Grid.SetColumn(selectionIndicator, 0);
+            grid.Children.Add(selectionIndicator);
+
+            var slotIcon = new FontIcon
+            {
+                Glyph = slot.IsAutosave ? "\uE81C" : "\uE74E",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 17,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAccessibilityView(slotIcon,
+                Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
             var thumbnail = new Border
             {
-                Width = 48,
-                Height = 48,
-                CornerRadius = new CornerRadius(10),
-                Background = _accentSoftBrush,
+                Width = 42,
+                Height = 42,
+                CornerRadius = new CornerRadius(9),
+                BorderThickness = new Thickness(1),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new FontIcon
-                {
-                    Glyph = "\uE8D5",
-                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe MDL2 Assets"),
-                    FontSize = 19,
-                    Foreground = _onAccentSoftBrush,
-                },
+                Child = slotIcon,
             };
-            Grid.SetColumn(thumbnail, 0);
+            Grid.SetColumn(thumbnail, 1);
             grid.Children.Add(thumbnail);
 
             var stack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-            var titleRow = new StackPanel
+            var titleGrid = new Grid
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 7,
-                VerticalAlignment = VerticalAlignment.Center,
+                ColumnSpacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Left,
             };
-            titleRow.Children.Add(new TextBlock
+            titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleText = new TextBlock
             {
                 Text = displayTitle,
                 FontSize = 14,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = _textBrush,
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            if (slotBadge is not null)
-            {
-                titleRow.Children.Add(new Border
-                {
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(6, 1, 6, 1),
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = _lineBrush,
-                    Background = slot.IsAutosave ? _cardBrush : _accentSoftBrush,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = slotBadge,
-                        FontSize = 10,
-                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                        Foreground = slot.IsAutosave ? _mutedBrush : _onAccentSoftBrush,
-                    },
-                });
-            }
-            stack.Children.Add(titleRow);
-            stack.Children.Add(new TextBlock
-            {
-                Text = metaText,
-                FontSize = 11,
-                Foreground = _mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            Grid.SetColumn(stack, 1);
-            grid.Children.Add(stack);
-
-            var tail = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 8,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            Grid.SetColumn(titleText, 0);
+            titleGrid.Children.Add(titleText);
+
+            Border? slotBadgeBorder = null;
+            TextBlock? slotBadgeLabel = null;
+            if (slotBadge is not null)
+            {
+                slotBadgeLabel = new TextBlock
+                {
+                    Text = slotBadge,
+                    FontSize = 10.5,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                };
+                slotBadgeBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = slotBadgeLabel,
+                };
+                Grid.SetColumn(slotBadgeBorder, 1);
+                titleGrid.Children.Add(slotBadgeBorder);
+            }
+            stack.Children.Add(titleGrid);
+
+            var metaBlock = new TextBlock
+            {
+                Text = metaText,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            stack.Children.Add(metaBlock);
+            Grid.SetColumn(stack, 2);
+            grid.Children.Add(stack);
+
+            Border? activeBadgeBorder = null;
+            FontIcon? activeBadgeIcon = null;
+            TextBlock? activeBadgeLabel = null;
             if (isActive)
             {
-                tail.Children.Add(new TextBlock
+                activeBadgeIcon = new FontIcon
+                {
+                    Glyph = "\uE73E",
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    FontSize = 10,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                AutomationProperties.SetAccessibilityView(activeBadgeIcon,
+                    Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+                activeBadgeLabel = new TextBlock
                 {
                     Text = Get("savesActiveAction"),
                     FontSize = 11,
-                    Foreground = _accentBrush,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center,
-                });
+                };
+                var activeBadgeContent = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                activeBadgeContent.Children.Add(activeBadgeIcon);
+                activeBadgeContent.Children.Add(activeBadgeLabel);
+                activeBadgeBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(11),
+                    Padding = new Thickness(9, 3, 9, 3),
+                    BorderThickness = new Thickness(1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = activeBadgeContent,
+                };
+                Grid.SetColumn(activeBadgeBorder, 3);
+                grid.Children.Add(activeBadgeBorder);
             }
-            tail.Children.Add(new FontIcon
-            {
-                Glyph = "\uE76C",
-                FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe MDL2 Assets"),
-                FontSize = 11,
-                Foreground = _mutedBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            Grid.SetColumn(tail, 2);
-            grid.Children.Add(tail);
 
             card.Content = grid;
-            card.Click += (_, _) => SelectSave(root.SavesDir, slot.Id, slot.Dir, displayTitle, card);
-            card.PointerEntered += (_, _) =>
+            var view = new SaveSlotCardView
             {
-                if (!ReferenceEquals(_selectedSaveCard, card))
-                    card.Background = _accentSoftBrush;
+                RootDir = root.SavesDir,
+                SlotId = slot.Id,
+                SlotDir = slot.Dir,
+                DisplayTitle = displayTitle,
+                SlotBadgeText = slotBadge,
+                IsAutosave = slot.IsAutosave,
+                IsActive = isActive,
+                Card = card,
+                SelectionIndicator = selectionIndicator,
+                IconFrame = thumbnail,
+                SlotIcon = slotIcon,
+                TitleText = titleText,
+                SlotBadgeBorder = slotBadgeBorder,
+                SlotBadgeLabel = slotBadgeLabel,
+                MetaText = metaBlock,
+                ActiveBadgeBorder = activeBadgeBorder,
+                ActiveBadgeIcon = activeBadgeIcon,
+                ActiveBadgeLabel = activeBadgeLabel,
             };
-            card.PointerExited += (_, _) =>
-            {
-                if (!ReferenceEquals(_selectedSaveCard, card))
-                    card.Background = _cardBrush;
-            };
-            AutomationProperties.SetName(card, $"{displayTitle} · {metaText}");
+
+            ApplyCardVisualState(view, selected: false);
+            card.Click += (_, _) => SelectSave(view);
+            string automationSummary = isActive
+                ? $"{displayTitle} · {Get("savesActiveAction")} · {metaText}"
+                : $"{displayTitle} · {metaText}";
+            AutomationProperties.SetName(card, automationSummary);
             AutomationProperties.SetAutomationId(card, $"SaveSlot_{slot.Id}");
             // 存档卡片是代码 new 的：建完按当前窗口风格落一次圆角（Win10 档直角）。
             LauncherCornerStyle.Sweep(card);
+            _saveCards.Add(view);
             _saveRowStops.Add(card);
             SavesSlotsPanel.Children.Add(card);
+
+            firstView ??= view;
+            if (isActive && matchActive is null)
+                matchActive = view;
+            if (previousId.Length > 0
+                && string.Equals(previousId, slot.Id, StringComparison.OrdinalIgnoreCase)
+                && (previousRoot.Length == 0 || string.Equals(LauncherSaves.CanonicalPath(previousRoot), rootCanonical, StringComparison.OrdinalIgnoreCase)))
+            {
+                matchPrevious = view;
+            }
         }
+
+        var initialSelection = matchPrevious ?? matchActive ?? firstView;
+        if (initialSelection is not null)
+            SelectSave(initialSelection);
+        else
+            ClearSaveSelection();
+
+        UpdateSavesDirSummary();
+    }
+
+    private void SavesSection_SizeChanged(object sender, SizeChangedEventArgs args) =>
+        ConfigureResponsiveSavesLayout(args.NewSize.Width);
+
+    private void ConfigureResponsiveSavesLayout(double width)
+    {
+        if (width <= 0)
+            return;
+
+        bool narrowHeader = width < 410;
+        SavesHeader.RowSpacing = narrowHeader ? 8 : 0;
+        Grid.SetRow(SavesHeaderActions, narrowHeader ? 1 : 0);
+        Grid.SetColumn(SavesHeaderActions, narrowHeader ? 0 : 1);
+        Grid.SetColumnSpan(SavesHeaderActions, narrowHeader ? 2 : 1);
+        SavesHeaderActions.HorizontalAlignment = narrowHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        Grid.SetColumnSpan(SavesHeaderTextPanel, narrowHeader ? 2 : 1);
+
+        bool narrowSelection = width < 470;
+        SavesSelectionGrid.RowSpacing = narrowSelection ? 10 : 0;
+        Grid.SetRow(SavesSelectionActions, narrowSelection ? 1 : 0);
+        Grid.SetColumn(SavesSelectionActions, narrowSelection ? 0 : 1);
+        Grid.SetColumnSpan(SavesSelectionActions, narrowSelection ? 2 : 1);
+        SavesSelectionActions.HorizontalAlignment = narrowSelection ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        Grid.SetColumnSpan(SavesSelectionSummaryPanel, narrowSelection ? 2 : 1);
+
+        bool narrowSelectionButtons = width < 430;
+        SavesSelectionActions.RowSpacing = narrowSelectionButtons ? 8 : 0;
+        Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
+        Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 0 : 2);
+
+        bool narrowBackup = width < 500;
+        SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
+        Grid.SetRow(SavesImportButton, narrowBackup ? 1 : 0);
+        Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : 2);
+
+        bool narrowDir = width < 480;
+        SavesDirStrip.RowSpacing = narrowDir ? 6 : 0;
+        Grid.SetRow(SavesBrowseButton, narrowDir ? 1 : 0);
+        Grid.SetColumn(SavesBrowseButton, narrowDir ? 0 : 1);
+        Grid.SetColumnSpan(SavesBrowseButton, narrowDir ? 2 : 1);
+        SavesBrowseButton.HorizontalAlignment = narrowDir ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        Grid.SetColumnSpan(SavesDirInfoGrid, narrowDir ? 2 : 1);
+    }
+
+    private void SavesNoticeCloseButton_Click(object sender, RoutedEventArgs args)
+    {
+        SavesNoticeBanner.Visibility = Visibility.Collapsed;
+        SavesNoticeBanner.Opacity = 0;
+        SavesActionNoticeText.Text = string.Empty;
     }
 
     private void ShowSavesNotice(string key) => ShowSavesNoticeText(Get(key));
 
     private void ShowSavesNoticeText(string message)
     {
-        SavesActionNoticeText.Text = message;
-        SavesActionNoticeText.Visibility = Visibility.Visible;
-        if (_reduceMotion)
+        if (string.IsNullOrWhiteSpace(message))
         {
-            SavesActionNoticeText.Opacity = 1;
+            SavesNoticeBanner.Visibility = Visibility.Collapsed;
+            SavesActionNoticeText.Text = string.Empty;
             return;
         }
-        AnimatePair(SavesActionNoticeText, SavesActionNoticeMotion, 0, 1, 5, 0, 0, 190);
+        SavesActionNoticeText.Text = message;
+        SavesActionNoticeText.Visibility = Visibility.Visible;
+        SavesNoticeBanner.Visibility = Visibility.Visible;
+        if (_reduceMotion)
+        {
+            SavesNoticeBanner.Opacity = 1;
+            SavesActionNoticeMotion.Y = 0;
+            return;
+        }
+        AnimatePair(SavesNoticeBanner, SavesActionNoticeMotion, 0, 1, 5, 0, 0, 190);
     }
 
     private void ShowActionNotice(string key)
@@ -1083,6 +1305,37 @@ public sealed partial class LauncherRepositoryPane : UserControl
         storyboard.Children.Add(animation);
     }
 
+    private void Tint(string key, Brush source)
+    {
+        if (Resources.TryGetValue(key, out object? existing) && existing is SolidColorBrush target
+            && source is SolidColorBrush solid)
+        {
+            target.Color = solid.Color;
+            return;
+        }
+        Resources[key] = source;
+    }
+
+    private static Brush MixBrush(Brush baseBrush, Brush accentBrush, double weight, Brush fallback)
+    {
+        if (baseBrush is not SolidColorBrush a || accentBrush is not SolidColorBrush b)
+            return fallback;
+        byte Blend(byte from, byte to) => (byte)Math.Clamp(Math.Round(from + (to - from) * weight), 0, 255);
+        return new SolidColorBrush(Windows.UI.Color.FromArgb(
+            a.Color.A == 0 ? b.Color.A : a.Color.A,
+            Blend(a.Color.R, b.Color.R),
+            Blend(a.Color.G, b.Color.G),
+            Blend(a.Color.B, b.Color.B)));
+    }
+
+    private string Loc(string key, string fallback)
+    {
+        var localized = _text(key);
+        return string.IsNullOrWhiteSpace(localized) || string.Equals(localized, key, StringComparison.Ordinal)
+            ? fallback
+            : localized;
+    }
+
     private string Get(string key)
     {
         var localized = _text(key);
@@ -1128,8 +1381,19 @@ public sealed partial class LauncherRepositoryPane : UserControl
         "savesEmptyBody" => "目录存在但还没有存档槽位。",
         "savesBrowsePreviewAction" => "选择目录",
         "savesBackupAction" => "立即备份",
+        "savesRestoreAction" => "还原备份",
+        "savesImportAction" => "导入存档",
+        "savesExportAction" => "导出存档",
         "savesRefreshAction" => "刷新",
         "savesRevealAction" => "打开",
+        "savesOpenFolderAction" => "打开目录",
+        "savesSetActiveAction" => "设为默认",
+        "savesActiveAction" => "当前默认",
+        "savesReapplyAction" => "重新应用此存档",
+        "savesDeleteAction" => "删除",
+        "savesSlotAutosaveBadge" => "自动保存槽",
+        "savesSlotManualBadgeFormat" => "手动槽位 {0}",
+        "savesSlotAutosaveHint" => "游戏自动写入，与手动槽位独立",
         "savesBrowseDone" => "已更新存档目录。",
         "repositoryApiLoading" => "正在读取本站仓库…",
         "repositoryApiEmpty" => "本站仓库目录为空。",

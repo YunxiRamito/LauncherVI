@@ -22,6 +22,9 @@ public sealed partial class MainWindow
     // 上一次检查拿到的 release 日志（markdown 原文）：弹窗和设置页共用，不重复抓取。
     private string? _availableUpdateNotes;
     private bool _availableUpdateNotesFailed;
+    private IReadOnlyList<UpdateFeedProbeResult>? _lastUpdateProbeResults;
+    private string? _activeUpdateSourceLabel;
+    private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
     private CancellationTokenSource? _updateAction;
     private bool _updateDialogOpen;
 
@@ -93,6 +96,18 @@ public sealed partial class MainWindow
     private async void UpdateCheckRequested(object? sender, EventArgs args) =>
         await CheckForUpdatesAsync(interactive: true).ConfigureAwait(true);
 
+    private void UpdateSourcePreferenceChanged(object? sender, (bool AutoProbe, string PreferredSource) pref)
+    {
+        var updates = LauncherRuntime.Settings.Updates;
+        updates.AutoProbeSource = pref.AutoProbe;
+        updates.PreferredSource = pref.PreferredSource ?? string.Empty;
+        LauncherRuntime.Save();
+        LauncherLog.Write("update", pref.AutoProbe
+            ? "更新源设置：已开启自动测速选源"
+            : $"更新源设置：已关闭自动测速，优先使用 {(string.IsNullOrEmpty(updates.PreferredSource) ? "默认顺序 (R2)" : updates.PreferredSource)}");
+        PublishUpdateState(_lastUpdateSnapshot);
+    }
+
     /// <summary>
     /// 检查更新。手动（设置页按钮）会把失败原因说清楚；静默检查只在发现新版本时弹窗。
     /// 被「稍后」忽略的版本不会在静默检查里弹，但手动检查仍然弹。
@@ -120,11 +135,25 @@ public sealed partial class MainWindow
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
         try
         {
+            var updateSettings = LauncherRuntime.Settings.Updates;
+            bool autoProbe = updateSettings.AutoProbeSource;
+            string preferredSource = updateSettings.PreferredSource;
             using var feed = CreateUpdateOperationClient();
-            UpdateRelease? release = await feed.CheckAsync(LauncherBuildInfo.Version, action.Token);
+            UpdateRelease? release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
             if (_closed || action.IsCancellationRequested)
                 return;
 
+            if (autoProbe)
+                LogUpdateProbeRanking(feed.LastProbeResults, release?.FeedUri ?? feed.LastActiveFeedUri);
+            else if (feed.LastActiveFeedUri is { } activeFeed)
+                LauncherLog.Write("update", $"更新源（固定模式，未测速）：使用 {UpdateFeedClient.FormatSourceLabel(activeFeed)} ({activeFeed.Host})");
+
+            _lastUpdateProbeResults = autoProbe ? feed.LastProbeResults : [];
+            _activeUpdateSourceLabel = release is not null
+                ? UpdateFeedClient.FormatSourceLabel(release.FeedUri)
+                : feed.LastActiveFeedUri is { } verifiedFeed
+                    ? UpdateFeedClient.FormatSourceLabel(verifiedFeed)
+                    : feed.LastProbeResults.FirstOrDefault(r => r.Reachable)?.SourceLabel;
             _availableUpdate = release;
             if (release is null)
             {
@@ -134,7 +163,7 @@ public sealed partial class MainWindow
             }
 
             resultActivity = UpdateUiActivity.Available;
-            LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（feed={release.FeedUri.Host}）");
+            LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（选用最快源 {UpdateFeedClient.FormatSourceLabel(release.FeedUri)} / {release.FeedUri.Host}）");
             // 日志只抓一次：设置页的预览和弹窗的富文本都用这一份。
             UpdateNotesResult notesResult = await FetchUpdateNotesAsync(release.Version, release.FeedUri, action.Token).ConfigureAwait(true);
             _availableUpdateNotes = notesResult.Notes;
@@ -321,6 +350,8 @@ public sealed partial class MainWindow
                         if (total > 0)
                             Report(received * 100d / total);
                     }).ConfigureAwait(true);
+                if (feed.LastDownloadFeedUri is { } dlFeed)
+                    LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
                 if (_closed)
                     return;
 
@@ -469,6 +500,8 @@ public sealed partial class MainWindow
                                 percent, IsWorking: true, SourceConfigured: true));
                     });
                 });
+            if (feed.LastDownloadFeedUri is { } dlFeed)
+                LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
             if (_closed || action.IsCancellationRequested)
                 return;
 
@@ -524,8 +557,10 @@ public sealed partial class MainWindow
     /// </summary>
     private void PublishUpdateState(UpdateUiSnapshot snapshot)
     {
+        _lastUpdateSnapshot = snapshot;
         string? notes = _availableUpdateNotes;
-        string? skipped = LauncherRuntime.Settings.Updates.SkippedTag;
+        var updateSettings = LauncherRuntime.Settings.Updates;
+        string? skipped = updateSettings.SkippedTag;
 #if DEBUG
         notes = _demoUpdateNotes ?? notes;
         skipped = _demoSkippedTag ?? skipped;
@@ -535,12 +570,26 @@ public sealed partial class MainWindow
                 Notes = notes,
                 NotesFailed = string.IsNullOrWhiteSpace(notes) && _availableUpdateNotesFailed,
                 SkippedTag = skipped,
+                ProbeResults = _lastUpdateProbeResults,
+                ActiveSourceLabel = _activeUpdateSourceLabel,
+                AutoProbeSource = updateSettings.AutoProbeSource,
+                PreferredSource = updateSettings.PreferredSource,
             },
             key => _text.Get(key));
     }
 
     private static UpdateFeedClient CreateUpdateOperationClient() =>
         new(LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download));
+
+    private static void LogUpdateProbeRanking(IReadOnlyList<UpdateFeedProbeResult> results, Uri? chosenFeed)
+    {
+        if (results.Count == 0)
+            return;
+        string summary = string.Join(" · ", results.Select(r =>
+            r.Reachable ? $"{r.SourceLabel} {r.LatencyMs}ms" : $"{r.SourceLabel} {r.Error ?? "不可达"}"));
+        string chosen = chosenFeed is not null ? $" → 选用 {UpdateFeedClient.FormatSourceLabel(chosenFeed)}" : string.Empty;
+        LauncherLog.Write("update", $"更新源延迟测速：{summary}{chosen}");
+    }
 
     private static void EnsureUpdateDataOutsideInstallation()
     {

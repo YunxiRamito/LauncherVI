@@ -1,16 +1,20 @@
 using System.Globalization;
 using LauncherVI.Updates;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.UI;
 
 namespace LauncherVI;
 
 /// <summary>
-/// 设置页的「更新」面板：版本 / 构建渠道 / 更新源、检查与安装状态、更新日志预览、
-/// 两个动作按钮，以及「该版本已忽略」的可见提示。
+/// 设置页的「更新」面板：Launcher VI 版本/渠道/状态主卡、四源并发测速镜像栏（R2 / VI / VIX / GitHub）、
+/// 检查与安装动作、更新日志预览，以及「该版本已忽略」的可见提示。
 /// 状态只有这一个出口（<see cref="SetState"/>），安装进度也回填到这里，
 /// 不再出现「设置页里一个状态、弹窗里另一个状态」的分叉。
 /// </summary>
@@ -22,14 +26,20 @@ public sealed partial class UpdatePane : UserControl
     private const double NotesCollapsedHeight = 104;
     private const double NotesExpandedHeight = 226;
 
+    private static readonly string[] DefaultMirrorLabels = ["R2", "VI", "VIX", "GitHub"];
+
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
     private UpdateUiSnapshot? _snapshot;
     private string? _notesVersion;
     private bool _notesExpanded;
+    private bool _rounded = true;
+    private bool _mirrorTwoColumn;
+    private bool _syncingAutoProbe;
 
     internal event EventHandler? CheckRequested;
     internal event EventHandler? InstallRequested;
+    internal event EventHandler<(bool AutoProbe, string PreferredSource)>? SourcePreferenceChanged;
 
     public UpdatePane()
     {
@@ -37,53 +47,68 @@ public sealed partial class UpdatePane : UserControl
         SizeChanged += (_, _) => UpdateResponsiveLayout();
     }
 
-    private void UpdateResponsiveLayout()
+    private string TextOr(string key, string fallback)
     {
-        if (TopRowLayout is null)
-            return;
-
-        bool stacked = ActualWidth > 0 && ActualWidth < 640;
-        if (stacked)
-        {
-            TopCol0.Width = new GridLength(1, GridUnitType.Star);
-            TopCol1.Width = new GridLength(0);
-            Grid.SetRow(VersionCard, 0);
-            Grid.SetColumn(VersionCard, 0);
-            Grid.SetColumnSpan(VersionCard, 2);
-            Grid.SetRow(StatusCard, 1);
-            Grid.SetColumn(StatusCard, 0);
-            Grid.SetColumnSpan(StatusCard, 2);
-            return;
-        }
-
-        TopCol0.Width = new GridLength(1, GridUnitType.Star);
-        TopCol1.Width = new GridLength(1.15, GridUnitType.Star);
-        Grid.SetRow(VersionCard, 0);
-        Grid.SetColumn(VersionCard, 0);
-        Grid.SetColumnSpan(VersionCard, 1);
-        Grid.SetRow(StatusCard, 0);
-        Grid.SetColumn(StatusCard, 1);
-        Grid.SetColumnSpan(StatusCard, 1);
+        string value = _loc(key);
+        return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
-    /// <summary>四语文案。切语言时整页重设，再按最新状态重绘（日志与忽略提示都在 ApplyState 里）。</summary>
+    private void UpdateResponsiveLayout()
+    {
+        if (HeroHeaderGrid is null)
+            return;
+
+        bool stacked = ActualWidth > 0 && ActualWidth < 430;
+        if (stacked)
+        {
+            HeroCol0.Width = new GridLength(1, GridUnitType.Star);
+            HeroCol1.Width = new GridLength(0);
+            Grid.SetRow(HeroActionPanel, 1);
+            Grid.SetColumn(HeroActionPanel, 0);
+            Grid.SetColumnSpan(HeroActionPanel, 2);
+            HeroActionPanel.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+        else
+        {
+            HeroCol0.Width = new GridLength(1, GridUnitType.Star);
+            HeroCol1.Width = GridLength.Auto;
+            Grid.SetRow(HeroActionPanel, 0);
+            Grid.SetColumn(HeroActionPanel, 1);
+            Grid.SetColumnSpan(HeroActionPanel, 1);
+            HeroActionPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+
+        bool twoCol = ActualWidth > 0 && ActualWidth < 460;
+        if (twoCol != _mirrorTwoColumn)
+        {
+            _mirrorTwoColumn = twoCol;
+            ApplyMirrorBar(_snapshot ?? new UpdateUiSnapshot(UpdateUiActivity.NotConfigured));
+        }
+    }
+
+    /// <summary>四语文案。切语言时整页重设，再按最新状态重绘（日志、测速栏与忽略提示都在 ApplyState 里）。</summary>
     internal void ApplyLocalization(LauncherText text)
     {
         ArgumentNullException.ThrowIfNull(text);
         _loc = text.Get;
-        VersionTitle.Text = _loc("updateVersionHeading");
-        CurrentVersionLabel.Text = _loc("updateCurrentVersion");
-        ChannelLabel.Text = _loc("updateChannelLabel");
+        VersionTitle.Text = "Launcher VI";
         SourceLabel.Text = _loc("updateSource");
-        StatusTitle.Text = _loc("updateStatus");
+        string autoProbeLabel = TextOr("updateAutoProbeLabel", "自动测速");
+        AutoProbeLabel.Text = autoProbeLabel;
+        string autoProbeTip = TextOr("updateAutoProbeTooltip", "开启后每次检查更新都会并发测速并选用最快源；关闭后直接使用下方选定的固定源（失败时仍会自动回退）");
+        ToolTipService.SetToolTip(AutoProbePanel, autoProbeTip);
+        ToolTipService.SetToolTip(AutoProbeToggle, autoProbeTip);
+        AutomationProperties.SetName(AutoProbeToggle, autoProbeLabel);
         NotesTitle.Text = _loc("updateNotesHeading");
-        CheckButton.Content = _loc("updateCheck");
-        InstallButton.Content = _loc("updateDialogInstall");
+        string checkLabel = _loc("updateCheck");
+        string installLabel = _loc("updateDialogInstall");
+        CheckButtonText.Text = checkLabel;
+        InstallButtonText.Text = installLabel;
+        AutomationProperties.SetName(CheckButton, checkLabel);
+        AutomationProperties.SetName(InstallButton, installLabel);
         InstallAnywayButton.Content = _loc("updateIgnoredInstall");
         IgnoredHint.Text = _loc("updateIgnoredHint");
         SafetyNote.Text = _loc("updateSafetyNote");
-        // 三个值块不给 AutomationProperties.Name：TextBlock 默认就用正文当 Name，
-        // 覆盖成标签会让读屏把「当前版本」念两遍（值反而读不到）。
         AutomationProperties.SetName(NotesScroller, _loc("updateNotesHeading"));
         RefreshEnvironment();
         ApplyState();
@@ -92,25 +117,87 @@ public sealed partial class UpdatePane : UserControl
     /// <summary>调色板：卡片 / 线条 / 文字 / 弱化文字 / 强调色都来自外壳的当前主题。</summary>
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
-        ((SolidColorBrush)Resources["PaneCardBrush"]).Color = ((SolidColorBrush)surface).Color;
-        ((SolidColorBrush)Resources["PaneLineBrush"]).Color = ((SolidColorBrush)line).Color;
-        ((SolidColorBrush)Resources["PaneTextBrush"]).Color = ((SolidColorBrush)text).Color;
-        ((SolidColorBrush)Resources["PaneMutedBrush"]).Color = ((SolidColorBrush)muted).Color;
-        ((SolidColorBrush)Resources["PaneAccentBrush"]).Color = ((SolidColorBrush)accent).Color;
-        ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color = ((SolidColorBrush)accentSoft).Color;
+        Color cardColor = ((SolidColorBrush)surface).Color;
+        Color lineColor = ((SolidColorBrush)line).Color;
+        Color textColor = ((SolidColorBrush)text).Color;
+        Color mutedColor = ((SolidColorBrush)muted).Color;
+        Color accentColor = ((SolidColorBrush)accent).Color;
+        Color accentSoftColor = ((SolidColorBrush)accentSoft).Color;
+        bool isDark = RelativeLuminance(cardColor) < 0.35;
+
+        SetPaneBrush("PaneCardBrush", cardColor);
+        SetPaneBrush("PaneSurfaceBrush", LauncherPalette.Mix(cardColor, isDark ? Colors.Black : Colors.White, isDark ? 0.22 : 0.45));
+        SetPaneBrush("PaneLineBrush", lineColor);
+        SetPaneBrush("PaneTextBrush", textColor);
+        SetPaneBrush("PaneMutedBrush", mutedColor);
+        SetPaneBrush("PaneAccentBrush", accentColor);
+        SetPaneBrush("PaneAccentSoftBrush", accentSoftColor);
+        SetPaneBrush("PaneAccentFillBrush", accentColor);
+        SetPaneBrush("PaneAccentHoverBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.White : Colors.Black, 0.10));
+        SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
+        SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
+        SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
+        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
+        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
         ApplyState();
     }
 
-    /// <summary>窗口风格切到直角模式时，面板里的按钮跟着变方（与设置页其它按钮同步）。</summary>
+    /// <summary>补充外壳已经按 WCAG ≥4.5:1 算好的主按钮 / 淡强调前景色与表层色。</summary>
+    internal void ApplyExtendedPalette(Brush surface, Brush accentFill, Brush onAccent, Brush onAccentSoft)
+    {
+        Color surfaceColor = ((SolidColorBrush)surface).Color;
+        Color fillColor = ((SolidColorBrush)accentFill).Color;
+        Color onAccentColor = ((SolidColorBrush)onAccent).Color;
+        Color onSoftColor = ((SolidColorBrush)onAccentSoft).Color;
+        Color softColor = ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color;
+        bool isDark = RelativeLuminance(surfaceColor) < 0.35;
+
+        SetPaneBrush("PaneSurfaceBrush", surfaceColor);
+        SetPaneBrush("PaneAccentFillBrush", fillColor);
+        SetPaneBrush("PaneAccentHoverBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.12));
+        SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
+        SetPaneBrush("PaneOnAccentBrush", onAccentColor);
+        SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
+        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
+        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        ApplyState();
+    }
+
+    private void SetPaneBrush(string key, Color color)
+    {
+        if (Resources[key] is SolidColorBrush brush)
+            brush.Color = color;
+    }
+
+    /// <summary>窗口风格切到直角模式时，面板里的卡片、徽章与按钮同步切直角。</summary>
     internal void ApplyCornerRadius(CornerRadius radius)
     {
+        _rounded = radius.TopLeft > 0;
+        var card = new CornerRadius(_rounded ? 10 : 0);
+        var notice = new CornerRadius(_rounded ? 8 : 0);
+        var inner = new CornerRadius(_rounded ? 7 : 0);
+        var pill = new CornerRadius(_rounded ? 5 : 0);
+
+        HeroCard.CornerRadius = card;
+        NotesCard.CornerRadius = card;
+        HeroIconBadge.CornerRadius = card;
+        IgnoredNotice.CornerRadius = notice;
+        NotesInnerBox.CornerRadius = inner;
+        VersionPill.CornerRadius = pill;
+        ChannelPill.CornerRadius = pill;
+        StatusBadge.CornerRadius = pill;
+        NotesVersionPill.CornerRadius = pill;
+
         CheckButton.CornerRadius = radius;
         InstallButton.CornerRadius = radius;
         InstallAnywayButton.CornerRadius = radius;
         NotesToggleButton.CornerRadius = radius;
+
+        foreach (Control mirrorPill in MirrorPillsGrid.Children.OfType<Control>())
+            mirrorPill.CornerRadius = inner;
     }
 
-    /// <summary>外壳每次拿到新快照就调这里；进度、日志、忽略状态都从同一个快照派生。</summary>
+    /// <summary>外壳每次拿到新快照就调这里；进度、测速栏、日志、忽略状态都从同一个快照派生。</summary>
     internal void SetState(UpdateUiSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -126,7 +213,7 @@ public sealed partial class UpdatePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [CheckButton, InstallButton, InstallAnywayButton, NotesToggleButton];
+        Control[] stops = [CheckButton, InstallButton, InstallAnywayButton, AutoProbeToggle, NotesToggleButton];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -141,13 +228,12 @@ public sealed partial class UpdatePane : UserControl
         return next.IsEnabled && next.Visibility == Visibility.Visible ? next : null;
     }
 
-    /// <summary>版本号、构建渠道（版本号后缀）与更新源（跟随连接源，镜像前缀如实写出来）。</summary>
+    /// <summary>版本号与构建渠道（版本号后缀）。</summary>
     private void RefreshEnvironment()
     {
         string version = LauncherBuildInfo.DisplayVersion;
         CurrentVersionValue.Text = "v" + version;
         ChannelValue.Text = ChannelText(version);
-        SourceValue.Text = SourceText();
     }
 
     private string ChannelText(string version)
@@ -162,19 +248,6 @@ public sealed partial class UpdatePane : UserControl
         return string.Format(CultureInfo.CurrentCulture, _loc("updateChannelPrereleaseFormat"), suffix);
     }
 
-    private string SourceText()
-    {
-        var decision = LauncherConnectionRoutes.Resolve(LauncherConnectionRuntime.Settings,
-            LauncherConnectionRuntime.LastProbeResults);
-        string label = LauncherConnectionRoutes.All
-            .FirstOrDefault(route => route.Source == decision.EffectiveSource)?.Label
-            ?? decision.EffectiveSource.ToString();
-        bool mirror = decision.EffectiveSource is LauncherConnectionSource.GhproxyNet
-            or LauncherConnectionSource.GhProxyCom or LauncherConnectionSource.Ghfast;
-        return string.Format(CultureInfo.CurrentCulture,
-            _loc(mirror ? "updateSourceMirrorFormat" : "updateSourceDirectFormat"), label);
-    }
-
     private void ApplyState()
     {
         if (StatusValue is null)
@@ -186,10 +259,7 @@ public sealed partial class UpdatePane : UserControl
         bool working = snapshot.IsWorking;
 
         StatusValue.Text = _loc(snapshot.StatusKey);
-        StatusValue.Foreground = StatusBrush(snapshot.Activity);
-
-        StatusRing.IsActive = working;
-        StatusRing.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        ApplyStatusVisuals(snapshot.Activity, working);
 
         ProgressBar.Visibility = progress is null ? Visibility.Collapsed : Visibility.Visible;
         if (progress is { } percent)
@@ -197,19 +267,430 @@ public sealed partial class UpdatePane : UserControl
 
         (StatusDetail.Text, StatusDetail.Visibility) = Detail(snapshot, version, progress);
 
-        // 动作：未配置签名源时不给一个点了没反应的按钮，改为在详情里说明原因。
+        // 动作层级：可安装时「立即安装」为主按钮，「检查更新」降为次按钮；平时「检查更新」为主按钮。
+        bool showInstall = snapshot.CanInstall && version is not null;
         CheckButton.IsEnabled = snapshot.SourceConfigured && !working;
-        InstallButton.Visibility = snapshot.CanInstall && version is not null ? Visibility.Visible : Visibility.Collapsed;
-        InstallButton.IsEnabled = snapshot.CanInstall && !working;
+        CheckButton.Style = (Style)Resources[showInstall ? "PaneSecondaryButtonStyle" : "PanePrimaryButtonStyle"];
+        InstallButton.Visibility = showInstall ? Visibility.Visible : Visibility.Collapsed;
+        InstallButton.IsEnabled = showInstall && !working;
 
-        bool ignored = version is not null && snapshot.CanInstall && !string.IsNullOrWhiteSpace(snapshot.SkippedTag)
+        bool ignored = showInstall && !string.IsNullOrWhiteSpace(snapshot.SkippedTag)
             && string.Equals(snapshot.SkippedTag, version, StringComparison.OrdinalIgnoreCase);
         IgnoredNotice.Visibility = ignored ? Visibility.Visible : Visibility.Collapsed;
         if (ignored)
             IgnoredTitle.Text = string.Format(CultureInfo.CurrentCulture, _loc("updateIgnoredFormat"), "v" + version);
         InstallAnywayButton.IsEnabled = ignored && !working;
 
+        ApplyMirrorBar(snapshot);
         ApplyNotes(snapshot, version);
+    }
+
+    private void ApplyStatusVisuals(UpdateUiActivity activity, bool working)
+    {
+        StatusRing.IsActive = working;
+        StatusRing.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        StatusDot.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
+
+        HeroStatusIcon.Glyph = activity switch
+        {
+            UpdateUiActivity.UpToDate => "\uE73E",
+            UpdateUiActivity.Available or UpdateUiActivity.Downloading or UpdateUiActivity.StartingHelper => "\uE896",
+            UpdateUiActivity.Failed => "\uE783",
+            _ => "\uE895",
+        };
+
+        Brush accentSoft = (Brush)Resources["PaneAccentSoftBrush"];
+        Brush onAccentSoft = (Brush)Resources["PaneOnAccentSoftBrush"];
+        Brush accent = (Brush)Resources["PaneAccentBrush"];
+        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
+        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush muted = (Brush)Resources["PaneMutedBrush"];
+        Brush success = SystemBrush("SystemFillColorSuccessBrush") ?? accent;
+        Brush critical = SystemBrush("SystemFillColorCriticalBrush") ?? accent;
+
+        switch (activity)
+        {
+            case UpdateUiActivity.Available:
+                StatusBadge.Background = accentSoft;
+                StatusBadge.BorderBrush = accent;
+                StatusDot.Fill = accent;
+                StatusValue.Foreground = onAccentSoft;
+                break;
+            case UpdateUiActivity.UpToDate:
+                StatusBadge.Background = surface;
+                StatusBadge.BorderBrush = line;
+                StatusDot.Fill = success;
+                StatusValue.Foreground = success;
+                break;
+            case UpdateUiActivity.Failed:
+                StatusBadge.Background = surface;
+                StatusBadge.BorderBrush = line;
+                StatusDot.Fill = critical;
+                StatusValue.Foreground = critical;
+                break;
+            case UpdateUiActivity.Checking:
+            case UpdateUiActivity.Downloading:
+            case UpdateUiActivity.StartingHelper:
+                StatusBadge.Background = accentSoft;
+                StatusBadge.BorderBrush = line;
+                StatusDot.Fill = accent;
+                StatusValue.Foreground = onAccentSoft;
+                break;
+            default:
+                StatusBadge.Background = surface;
+                StatusBadge.BorderBrush = line;
+                StatusDot.Fill = muted;
+                StatusValue.Foreground = muted;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 四源镜像栏（R2 / VI / VIX / GitHub）：
+    /// 开启「自动测速」时，未测速前显示「智能测速选源」与 4 个待命节点胶囊，测速完成后按延迟排序渲染实时状态；
+    /// 关闭「自动测速」后不再每次测速，改为 4 选 1 固定首选源（点击任一胶囊可随时切换）。
+    /// </summary>
+    private void ApplyMirrorBar(UpdateUiSnapshot snapshot)
+    {
+        if (MirrorPillsGrid is null)
+            return;
+
+        bool autoProbe = snapshot.AutoProbeSource;
+        bool checking = snapshot.Activity == UpdateUiActivity.Checking;
+
+        if (AutoProbeToggle is not null)
+        {
+            _syncingAutoProbe = true;
+            try
+            {
+                AutoProbeToggle.IsOn = autoProbe;
+                AutoProbeToggle.IsEnabled = !checking;
+            }
+            finally
+            {
+                _syncingAutoProbe = false;
+            }
+        }
+
+        if (!autoProbe)
+        {
+            string selected = ResolveSelectedSourceLabel(snapshot);
+            SourceValue.Text = checking
+                ? _loc("updateChecking")
+                : string.Format(CultureInfo.CurrentCulture,
+                    TextOr("updateSourceFixedFormat", "已固定：{0}"), selected);
+            BuildFixedMirrorPills(selected, checking);
+            return;
+        }
+
+        IReadOnlyList<UpdateFeedProbeResult>? probes = snapshot.ProbeResults;
+        bool hasProbes = probes is { Count: > 0 };
+
+        if (!hasProbes)
+        {
+            SourceValue.Text = checking
+                ? TextOr("updateSourceProbing", "正在并发测速…")
+                : TextOr("updateSourceAutoProbe", "智能测速选源");
+            BuildStandbyMirrorPills(checking);
+            return;
+        }
+
+        string? activeLabel = !string.IsNullOrWhiteSpace(snapshot.ActiveSourceLabel)
+            ? snapshot.ActiveSourceLabel.Trim()
+            : probes!.FirstOrDefault(p => p.Reachable)?.SourceLabel;
+
+        if (checking)
+        {
+            SourceValue.Text = TextOr("updateSourceProbing", "正在并发测速…");
+        }
+        else if (!string.IsNullOrWhiteSpace(activeLabel))
+        {
+            SourceValue.Text = string.Format(CultureInfo.CurrentCulture,
+                TextOr("updateSourceActiveFormat", "当前最快：{0}"), activeLabel);
+        }
+        else
+        {
+            SourceValue.Text = TextOr("updateProbeUnavailable", "不可用");
+        }
+
+        BuildMeasuredMirrorPills(probes!, activeLabel, checking);
+    }
+
+    private static string ResolveSelectedSourceLabel(UpdateUiSnapshot? snapshot)
+    {
+        if (snapshot is not null && IsKnownMirrorLabel(snapshot.PreferredSource))
+            return CanonicalMirrorLabel(snapshot.PreferredSource!);
+        if (snapshot is not null && IsKnownMirrorLabel(snapshot.ActiveSourceLabel))
+            return CanonicalMirrorLabel(snapshot.ActiveSourceLabel!);
+        return DefaultMirrorLabels[0];
+    }
+
+    private static bool IsKnownMirrorLabel(string? label) =>
+        !string.IsNullOrWhiteSpace(label)
+        && DefaultMirrorLabels.Any(known => known.Equals(label.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static string CanonicalMirrorLabel(string label) =>
+        DefaultMirrorLabels.FirstOrDefault(known => known.Equals(label.Trim(), StringComparison.OrdinalIgnoreCase))
+        ?? DefaultMirrorLabels[0];
+
+    private void BuildFixedMirrorPills(string selectedLabel, bool checking)
+    {
+        int count = DefaultMirrorLabels.Length;
+        PrepareMirrorGrid(count);
+
+        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
+        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush text = (Brush)Resources["PaneTextBrush"];
+        Brush muted = (Brush)Resources["PaneMutedBrush"];
+        Brush accent = (Brush)Resources["PaneAccentBrush"];
+        Brush accentSoft = (Brush)Resources["PaneAccentSoftBrush"];
+        Brush onAccentSoft = (Brush)Resources["PaneOnAccentSoftBrush"];
+        var corner = new CornerRadius(_rounded ? 7 : 0);
+        string selectedTag = TextOr("updateSourceSelected", "已选");
+        string pickTip = TextOr("updateSourcePickTooltip", "点击切换为首选更新源（关闭自动测速后生效，不可用时自动回退其他源）");
+
+        for (int i = 0; i < count; i++)
+        {
+            string label = DefaultMirrorLabels[i];
+            bool isSelected = label.Equals(selectedLabel, StringComparison.OrdinalIgnoreCase);
+            var dot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = isSelected ? accent : muted,
+                Opacity = isSelected ? 1.0 : 0.45,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+
+            var pill = CreateMirrorPill(dot, label, isSelected ? selectedTag : string.Empty,
+                isSelected ? accentSoft : surface,
+                isSelected ? accent : line,
+                isSelected ? onAccentSoft : text,
+                isSelected ? onAccentSoft : muted,
+                labelWeight: FontWeights.SemiBold,
+                latencyWeight: isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                corner: corner,
+                opacity: checking ? 0.72 : (isSelected ? 1.0 : 0.88),
+                tooltip: $"{label} · {pickTip}",
+                enabled: !checking);
+            PlaceMirrorPill(pill, i);
+        }
+    }
+
+    private void BuildStandbyMirrorPills(bool measuring)
+    {
+        string statusText = measuring
+            ? TextOr("updateProbeMeasuring", "测速中")
+            : TextOr("updateProbeStandby", "待测速");
+        string pickTip = TextOr("updateSourcePickTooltip", "点击切换为首选更新源（关闭自动测速后生效，不可用时自动回退其他源）");
+        int count = DefaultMirrorLabels.Length;
+        PrepareMirrorGrid(count);
+
+        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
+        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush text = (Brush)Resources["PaneTextBrush"];
+        Brush muted = (Brush)Resources["PaneMutedBrush"];
+        var corner = new CornerRadius(_rounded ? 7 : 0);
+
+        for (int i = 0; i < count; i++)
+        {
+            string label = DefaultMirrorLabels[i];
+            var dot = new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = muted,
+                Opacity = measuring ? 0.72 : 0.45,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+
+            var pill = CreateMirrorPill(dot, label, statusText, surface, line, text, muted,
+                labelWeight: FontWeights.SemiBold, latencyWeight: FontWeights.Normal,
+                corner: corner, opacity: 0.90, tooltip: $"{label} · {pickTip}", enabled: !measuring);
+            PlaceMirrorPill(pill, i);
+        }
+    }
+
+    private void BuildMeasuredMirrorPills(IReadOnlyList<UpdateFeedProbeResult> probes, string? activeLabel, bool dimming)
+    {
+        int count = probes.Count;
+        PrepareMirrorGrid(count);
+
+        Brush surface = (Brush)Resources["PaneSurfaceBrush"];
+        Brush line = (Brush)Resources["PaneLineBrush"];
+        Brush text = (Brush)Resources["PaneTextBrush"];
+        Brush muted = (Brush)Resources["PaneMutedBrush"];
+        Brush accent = (Brush)Resources["PaneAccentBrush"];
+        Brush accentSoft = (Brush)Resources["PaneAccentSoftBrush"];
+        Brush onAccentSoft = (Brush)Resources["PaneOnAccentSoftBrush"];
+        Brush success = SystemBrush("SystemFillColorSuccessBrush") ?? accent;
+        var corner = new CornerRadius(_rounded ? 7 : 0);
+        string pickTip = TextOr("updateSourcePickTooltip", "点击切换为首选更新源（关闭自动测速后生效，不可用时自动回退其他源）");
+
+        for (int i = 0; i < count; i++)
+        {
+            UpdateFeedProbeResult probe = probes[i];
+            bool isActive = probe.Reachable && !string.IsNullOrWhiteSpace(activeLabel)
+                && string.Equals(probe.SourceLabel, activeLabel, StringComparison.OrdinalIgnoreCase);
+
+            Ellipse dot;
+            string detail;
+            Brush bg;
+            Brush border;
+            Brush nameFg;
+            Brush detailFg;
+            Windows.UI.Text.FontWeight detailWeight;
+            double opacity;
+
+            if (probe.Reachable)
+            {
+                detail = string.Format(CultureInfo.InvariantCulture, "{0}ms", Math.Max(1, probe.LatencyMs));
+                dot = new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Fill = isActive ? accent : success,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                bg = isActive ? accentSoft : surface;
+                border = isActive ? accent : line;
+                nameFg = isActive ? onAccentSoft : text;
+                detailFg = isActive ? onAccentSoft : muted;
+                detailWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal;
+                opacity = dimming ? 0.72 : 1.0;
+            }
+            else
+            {
+                bool timeout = string.Equals(probe.Error, "timeout", StringComparison.OrdinalIgnoreCase);
+                detail = timeout
+                    ? TextOr("updateProbeTimeout", "超时")
+                    : TextOr("updateProbeUnavailable", "不可用");
+                dot = new Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Fill = new SolidColorBrush(Colors.Transparent),
+                    Stroke = muted,
+                    StrokeThickness = 1.2,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                bg = surface;
+                border = line;
+                nameFg = muted;
+                detailFg = muted;
+                detailWeight = FontWeights.Normal;
+                opacity = dimming ? 0.52 : 0.68;
+            }
+
+            AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            string tip = $"{probe.SourceLabel} · {probe.FeedUri.Host} ({detail})\n{pickTip}";
+            var pill = CreateMirrorPill(dot, probe.SourceLabel, detail, bg, border, nameFg, detailFg,
+                labelWeight: FontWeights.SemiBold, latencyWeight: detailWeight,
+                corner: corner, opacity: opacity, tooltip: tip, enabled: !dimming);
+            PlaceMirrorPill(pill, i);
+        }
+    }
+
+    private void PrepareMirrorGrid(int itemCount)
+    {
+        MirrorPillsGrid.Children.Clear();
+        MirrorPillsGrid.ColumnDefinitions.Clear();
+        MirrorPillsGrid.RowDefinitions.Clear();
+
+        int cols = _mirrorTwoColumn ? Math.Min(2, Math.Max(1, itemCount)) : Math.Clamp(itemCount, 1, 4);
+        int rows = Math.Max(1, (itemCount + cols - 1) / cols);
+        for (int c = 0; c < cols; c++)
+            MirrorPillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int r = 0; r < rows; r++)
+            MirrorPillsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+    }
+
+    private void PlaceMirrorPill(FrameworkElement pill, int index)
+    {
+        int cols = Math.Max(1, MirrorPillsGrid.ColumnDefinitions.Count);
+        Grid.SetRow(pill, index / cols);
+        Grid.SetColumn(pill, index % cols);
+        MirrorPillsGrid.Children.Add(pill);
+    }
+
+    private Button CreateMirrorPill(Ellipse dot, string label, string detail,
+        Brush background, Brush borderBrush, Brush labelForeground, Brush detailForeground,
+        Windows.UI.Text.FontWeight labelWeight, Windows.UI.Text.FontWeight latencyWeight,
+        CornerRadius corner, double opacity, string? tooltip, bool enabled)
+    {
+        var grid = new Grid { ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        Grid.SetColumn(dot, 0);
+        grid.Children.Add(dot);
+
+        var nameBlock = new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            FontWeight = labelWeight,
+            Foreground = labelForeground,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(nameBlock, 1);
+        grid.Children.Add(nameBlock);
+
+        if (!string.IsNullOrEmpty(detail))
+        {
+            var detailBlock = new TextBlock
+            {
+                Text = detail,
+                FontSize = 11,
+                FontWeight = latencyWeight,
+                Foreground = detailForeground,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(detailBlock, 2);
+            grid.Children.Add(detailBlock);
+        }
+
+        var pill = new Button
+        {
+            Style = (Style)Resources["PaneMirrorPillButtonStyle"],
+            Background = background,
+            BorderBrush = borderBrush,
+            CornerRadius = corner,
+            Opacity = opacity,
+            IsEnabled = enabled,
+            Tag = label,
+            Content = grid,
+        };
+        pill.Click += MirrorPill_Click;
+        AutomationProperties.SetAutomationId(pill, $"UpdateMirrorPill_{label}");
+        AutomationProperties.SetName(pill, string.IsNullOrEmpty(detail) ? label : $"{label} {detail}");
+        if (!string.IsNullOrEmpty(tooltip))
+            ToolTipService.SetToolTip(pill, tooltip);
+        return pill;
+    }
+
+    private void AutoProbeToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_syncingAutoProbe)
+            return;
+
+        bool autoProbe = AutoProbeToggle.IsOn;
+        string preferred = autoProbe
+            ? (_snapshot?.PreferredSource ?? string.Empty)
+            : ResolveSelectedSourceLabel(_snapshot);
+        SourcePreferenceChanged?.Invoke(this, (autoProbe, preferred));
+    }
+
+    private void MirrorPill_Click(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Tag: string label } && IsKnownMirrorLabel(label))
+            SourcePreferenceChanged?.Invoke(this, (false, CanonicalMirrorLabel(label)));
     }
 
     private (string Text, Visibility Visibility) Detail(UpdateUiSnapshot snapshot, string? version, double? progress) =>
@@ -262,20 +743,29 @@ public sealed partial class UpdatePane : UserControl
         NotesCard.Visibility = Visibility.Visible;
     }
 
-    private Brush StatusBrush(UpdateUiActivity activity) => activity switch
-    {
-        UpdateUiActivity.Available => (Brush)Resources["PaneAccentBrush"],
-        UpdateUiActivity.UpToDate => SystemBrush("SystemFillColorSuccessBrush") ?? (Brush)Resources["PaneTextBrush"],
-        UpdateUiActivity.Failed => SystemBrush("SystemFillColorCriticalBrush") ?? (Brush)Resources["PaneAccentBrush"],
-        UpdateUiActivity.Checking or UpdateUiActivity.Downloading or UpdateUiActivity.StartingHelper =>
-            (Brush)Resources["PaneTextBrush"],
-        _ => (Brush)Resources["PaneMutedBrush"],
-    };
-
     private static Brush? SystemBrush(string key) =>
         Application.Current?.Resources.TryGetValue(key, out object? value) == true && value is Brush brush
             ? brush
             : null;
+
+    private static double RelativeLuminance(Color color)
+    {
+        static double Channel(byte value)
+        {
+            double s = value / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+    }
+
+    private static Color BestOnColor(Color background)
+    {
+        double bgLum = RelativeLuminance(background);
+        double whiteContrast = 1.05 / (bgLum + 0.05);
+        Color ink = Color.FromArgb(255, 0x21, 0x0F, 0x1B);
+        double inkContrast = (bgLum + 0.05) / (RelativeLuminance(ink) + 0.05);
+        return whiteContrast >= inkContrast ? Colors.White : ink;
+    }
 
     private void Check_Click(object sender, RoutedEventArgs args) => CheckRequested?.Invoke(this, EventArgs.Empty);
 

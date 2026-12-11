@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
-using System.Security.Principal;
 using LauncherVI.Engine;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
 
@@ -26,38 +27,113 @@ public sealed partial class MainWindow
         job?.Log($"启动前预检：已定位到含游戏程序和完整归档的子目录 {nested}");
     }
 
-    private static Task PrepareLarpShaderHeapAsync(LaunchPlan plan, GpuAdapter? gpu, CancellationToken token) =>
-        PrepareLarpShaderHeapAsync(plan.Exe, plan.Args, plan.Workdir, gpu, token);
+    private Task PrepareLarpShaderHeapAsync(LaunchPlan plan, GpuAdapter? gpu, CancellationToken token,
+        string? repo = null, LauncherJob? job = null, bool interactive = true) =>
+        PrepareLarpShaderHeapAsync(plan.Exe, plan.Args, plan.Workdir, gpu, token, repo, job, interactive);
 
-    private static async Task PrepareLarpShaderHeapAsync(string exe, IReadOnlyList<string> args, string workdir,
-        GpuAdapter? gpu, CancellationToken token)
+    private async Task PrepareLarpShaderHeapAsync(string exe, IReadOnlyList<string> args, string workdir,
+        GpuAdapter? gpu, CancellationToken token, string? repo = null, LauncherJob? job = null, bool interactive = false)
     {
-        int target = LauncherLarpLaunch.ShaderHeapMiB(gpu);
-        if (target == 0 || !args.Contains("run", StringComparer.Ordinal))
+        if (!args.Contains("run", StringComparer.Ordinal))
             return;
 
-        var timeout = TimeSpan.FromSeconds(8);
-        var probe = await LauncherProcess.RunAsync(exe, ["nv-profile", "--lang", "en"], timeout,
-            workdir, token).ConfigureAwait(false);
+        var adapters = LauncherGpuInventory.Detect();
+        if (!LauncherNvidiaProfile.IsCandidatePort(repo, exe) || !LauncherGpuInventory.HasVendor("Nvidia", adapters))
+            return;
+
+        var probe = await LauncherNvidiaProfile.ProbeAsync(repo, exe, workdir, adapters, token).ConfigureAwait(true);
         token.ThrowIfCancellationRequested();
-        if (!probe.Ok || !probe.Output.Contains("shader heap not set", StringComparison.OrdinalIgnoreCase))
+        if (probe.Status == NvidiaProfileStatus.Applied)
+        {
+            job?.Log("启动前预检：NVIDIA 驱动着色器缓存配置已生效");
+            return;
+        }
+        if (probe.Status != NvidiaProfileStatus.NeedsApply)
             return;
 
-        using var identity = WindowsIdentity.GetCurrent();
-        if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        if (LauncherNvidiaProfile.IsCurrentProcessElevated())
         {
-            LauncherLog.Write("launch", $"larp: NVIDIA shader heap is still at the driver default. Applying {target} MiB requires administrator rights.");
+            var applied = await LauncherNvidiaProfile.ApplyAsync(repo, exe, workdir, probe.Protocol, probe.TargetMiB, token)
+                .ConfigureAwait(true);
+            string msg = applied.Applied
+                ? "NVIDIA 驱动着色器缓存配置已自动应用（防 0x887A0005 设备重置）"
+                : $"NVIDIA 驱动着色器缓存配置写入失败：{applied.Detail}";
+            LauncherLog.Write("launch", msg);
+            job?.Log(msg);
             return;
         }
 
-        // The port is already being launched under this token. Never elevate a port or replace an existing profile.
-        var result = await LauncherProcess.RunAsync(exe,
-            ["nv-profile", "--mb", target.ToString(CultureInfo.InvariantCulture)], timeout, workdir, token)
-            .ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        LauncherLog.Write("launch", result.Ok
-            ? $"larp: set the per-executable NVIDIA shader heap to {target} MiB"
-            : $"larp: NVIDIA shader heap update failed (exit {result.ExitCode})");
+        LauncherLog.Write("launch", $"NVIDIA 着色器堆仍为驱动默认 512 MB（protocol={probe.Protocol}），应用需要管理员权限。");
+        job?.Log("启动前预检：NVIDIA 驱动着色器堆仍为默认 512 MB，建议应用配置以减少 0x887A0005 设备重置崩溃");
+
+        if (!interactive || _closed || _errorDialogOpen || LauncherRuntime.Settings.Launch.DismissNvidiaProfilePrompt
+            || Root.XamlRoot is not { } xamlRoot)
+            return;
+
+        await ShowNvidiaProfilePromptAsync(xamlRoot, repo, exe, workdir, probe, job, token).ConfigureAwait(true);
+    }
+
+    private async Task ShowNvidiaProfilePromptAsync(XamlRoot xamlRoot, string? repo, string exe, string workdir,
+        NvidiaProfileProbeResult probe, LauncherJob? job, CancellationToken token)
+    {
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+
+        var dialog = LauncherDialog.Create(
+            xamlRoot,
+            theme,
+            _text.Get("nvidiaProfilePromptTitle"),
+            LauncherDialog.Text(_text.Get("nvidiaProfilePromptBody"), theme),
+            primaryButtonText: _text.Get("nvidiaProfileApplyAdmin"),
+            secondaryButtonText: _text.Get("nvidiaProfileContinueAnyway"),
+            closeButtonText: _text.Get("nvidiaProfileDontAskAgain"),
+            defaultButton: ContentDialogButton.Primary);
+        AttachDialogBackSound(dialog);
+
+        ContentDialogResult result;
+        _errorDialogOpen = true;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("ui", $"NVIDIA 着色器缓存提醒弹窗失败：{error.Message}");
+            return;
+        }
+        finally
+        {
+            _errorDialogOpen = false;
+        }
+
+        if (result == ContentDialogResult.Primary)
+        {
+            var outcome = await LauncherNvidiaProfile.ApplyAsync(repo, exe, workdir, probe.Protocol, probe.TargetMiB, token)
+                .ConfigureAwait(true);
+            if (outcome.Applied)
+            {
+                LauncherLog.Write("launch", "用户已通过 UAC 应用 NVIDIA 着色器缓存配置");
+                job?.Log("已应用 NVIDIA 着色器缓存配置（本次及后续启动生效）");
+                ShowLauncherNotice(_text.Get("nvidiaProfileTitle"), _text.Get("nvidiaProfileAppliedNotice"));
+            }
+            else if (outcome.Canceled)
+            {
+                LauncherLog.Write("launch", "用户取消了 NVIDIA 着色器缓存配置的管理员授权，继续启动游戏");
+                job?.Log("已取消管理员授权，本次按默认驱动配置继续启动");
+            }
+            else
+            {
+                LauncherLog.Write("launch", $"NVIDIA 着色器缓存配置应用失败：{outcome.Detail}");
+                ShowLauncherNotice(_text.Get("nvidiaProfileTitle"),
+                    string.Format(CultureInfo.CurrentCulture, _text.Get("nvidiaProfileFailedFormat"), outcome.Detail));
+            }
+        }
+        else if (result == ContentDialogResult.None)
+        {
+            LauncherRuntime.Settings.Launch.DismissNvidiaProfilePrompt = true;
+            LauncherRuntime.Save();
+            LauncherLog.Write("launch", "用户选择不再提醒 NVIDIA 着色器缓存配置（仍可在设置→预编译中随时应用）");
+        }
     }
 
     private bool TryRestartLarp(LaunchPlan recovery, string repo, GpuAdapter? gpu)

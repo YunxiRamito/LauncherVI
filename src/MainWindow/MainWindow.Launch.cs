@@ -1051,8 +1051,8 @@ public sealed partial class MainWindow
             var larpGpu = LauncherLarpLaunch.IsPackage(plan.Exe) ? LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect()) : null;
             plan = LauncherLarpLaunch.Prepare(plan, larpGpu, gameExe, LauncherPaths.DataDir);
             var larpOutput = LauncherLarpLaunch.IsPackage(plan.Exe) ? new LauncherLarpLaunch.Output() : null;
-            if (larpOutput is not null)
-                await PrepareLarpShaderHeapAsync(plan, larpGpu, token).ConfigureAwait(true);
+            if (larpOutput is not null || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
+                await PrepareLarpShaderHeapAsync(plan, larpGpu, token, repo, job, interactive: true).ConfigureAwait(true);
 
             if (activeParams.OverrideGameSettings)
             {
@@ -2167,8 +2167,22 @@ public sealed partial class MainWindow
         string diagnosticReport = BuildCrashDiagnosticReport(repo, code, detail, plan);
         // 进程已经退出了，副标题别再挂着「游戏运行中」。
         SetLaunchHint(null);
-        // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」。
-        await ShowGameCrashDialogAsync(reason, code, diagnosticReport).ConfigureAwait(true);
+        // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」；
+        // 若为 0x887A0005/0x887A0006 设备重置且当前端口尚未应用 NVIDIA 着色器缓存配置，附带一键提权修复条。
+        NvidiaProfileCrashFix? nvFix = null;
+        if (LauncherNvidiaProfile.IsDeviceRemovedCrash(code, larpFailures, detail)
+            && LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
+        {
+            try
+            {
+                var nvProbe = await LauncherNvidiaProfile.ProbeAsync(repo, plan.Exe, plan.Workdir, adapters: null, _lifetime.Token)
+                    .ConfigureAwait(true);
+                if (nvProbe.Status == NvidiaProfileStatus.NeedsApply)
+                    nvFix = new NvidiaProfileCrashFix(repo, plan.Exe, plan.Workdir, nvProbe.Protocol, nvProbe.TargetMiB);
+            }
+            catch (OperationCanceledException) { }
+        }
+        await ShowGameCrashDialogAsync(reason, code, diagnosticReport, nvidiaProfileFix: nvFix).ConfigureAwait(true);
     }
 
     private static string BuildCrashDiagnosticReport(string repo, int exitCode, string summary, LaunchPlan? plan)

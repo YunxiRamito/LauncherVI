@@ -2207,6 +2207,50 @@ Check(LauncherVersionNames.TryParseReleaseLabel("v1.3.1-rc.3-test1 (test)", out 
 Check(LauncherVersionNames.CompareReleaseDigits([1, 3, 1], [1, 3, 1, 2]) > 0,
     "plain release ranks above its pre-releases");
 
+// ---- NVIDIA 着色器缓存配置（P1：双协议 nvprofile / nv-profile 分类与 0x887A0005 崩溃判定） ----
+var nvApplied = LauncherNvidiaProfile.ClassifyNvProfileOutput(0,
+    "NVIDIA driver profile: the shader heap setting is set for vodka.exe (0x001abc0f = 0x40000000)", 1024);
+Check(nvApplied is { Status: NvidiaProfileStatus.Applied, Protocol: NvidiaProfileProtocol.NvProfile },
+    "nvprofile exit 0 classifies as Applied");
+var nvNeedsAdmin = LauncherNvidiaProfile.ClassifyNvProfileOutput(2,
+    "NVIDIA driver profile: writing the shader heap setting needs administrator rights (NVAPI_INVALID_USER_PRIVILEGE)", 1024);
+Check(nvNeedsAdmin is { Status: NvidiaProfileStatus.NeedsApply, Protocol: NvidiaProfileProtocol.NvProfile },
+    "nvprofile exit 2 with NVIDIA admin text classifies as NeedsApply");
+var nvClapError = LauncherNvidiaProfile.ClassifyNvProfileOutput(2,
+    "error: unrecognized subcommand 'nvprofile'\nUsage: larp.exe <COMMAND>", 1024);
+Check(nvClapError is null,
+    "clap unrecognized subcommand exit 2 must return null to fall back to nv-profile");
+var nvNonNvidia = LauncherNvidiaProfile.ClassifyNvProfileOutput(3,
+    "NVIDIA driver profile: nothing to set here (no NVAPI)", 1024);
+Check(nvNonNvidia is { Status: NvidiaProfileStatus.NotApplicable },
+    "nvprofile exit 3 classifies as NotApplicable");
+var hyphenNeeds = LauncherNvidiaProfile.ClassifyHyphenProfileOutput(0,
+    "larp: shader heap not set for larp.exe", 2048);
+Check(hyphenNeeds is { Status: NvidiaProfileStatus.NeedsApply, Protocol: NvidiaProfileProtocol.NvProfileHyphen, TargetMiB: 2048 },
+    "nv-profile --lang en 'shader heap not set' classifies as NeedsApply");
+var hyphenApplied = LauncherNvidiaProfile.ClassifyHyphenProfileOutput(0,
+    "larp: shader heap already configured (2048 MiB)", 2048);
+Check(hyphenApplied is { Status: NvidiaProfileStatus.Applied, Protocol: NvidiaProfileProtocol.NvProfileHyphen },
+    "nv-profile --lang en already configured classifies as Applied");
+var hyphenUnsupported = LauncherNvidiaProfile.ClassifyHyphenProfileOutput(2,
+    "error: unrecognized subcommand 'nv-profile'", 1024);
+Check(hyphenUnsupported is { Status: NvidiaProfileStatus.Unsupported },
+    "unsupported binary returns Unsupported cleanly");
+Check(LauncherNvidiaProfile.IsDeviceRemovedCrash(unchecked((int)0x887A0005), LauncherLarpLaunch.Failure.None, null),
+    "exit code 0x887A0005 detected as device-removed crash");
+Check(LauncherNvidiaProfile.IsDeviceRemovedCrash(1, LauncherLarpLaunch.Failure.DeviceLost, null),
+    "DeviceLost failure flag detected as device-removed crash");
+Check(LauncherNvidiaProfile.IsDeviceRemovedCrash(1, LauncherLarpLaunch.Failure.None, "DXGI_ERROR_DEVICE_HUNG (0x887A0006)"),
+    "detail mentioning 0x887A0006 detected as device-removed crash");
+Check(!LauncherNvidiaProfile.IsDeviceRemovedCrash(unchecked((int)0xC0000005), LauncherLarpLaunch.Failure.None, "Access violation"),
+    "unrelated access violation is not misclassified as device-removed");
+Check(LauncherNvidiaProfile.ResolveTargetMiB([new GpuAdapter("Nvidia", "RTX 5060", "Blackwell", "RTX 5060") { DedicatedMemoryMiB = 8151 }]) == 1024,
+    "8 GB NVIDIA GPU targets 1024 MiB shader heap");
+Check(LauncherNvidiaProfile.ResolveTargetMiB([new GpuAdapter("Nvidia", "RTX 5080", "Blackwell", "RTX 5080") { DedicatedMemoryMiB = 16303 }]) == 2048,
+    "16 GB NVIDIA GPU targets 2048 MiB shader heap");
+Check(LauncherNvidiaProfile.ResolveTargetMiB([new GpuAdapter("AMD", "RX 7900 XTX", "RDNA 3", "RX 7900 XTX") { DedicatedMemoryMiB = 24576 }]) == 0,
+    "AMD-only system returns 0 target MiB");
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

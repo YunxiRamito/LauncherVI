@@ -30,4 +30,18 @@ public sealed partial class SettingsPane
             .Concat(repoStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible))
             .ToArray();
     }
+
+    /// <summary>更新页里同一行的水平相邻按钮（启动器检查/安装 或 仓库立即检查/全部更新）。</summary>
+    private Control? FindUpdateHorizontalStop(Control focused, int direction)
+    {
+        if (UpdateControl.FindHorizontalStop(focused, direction) is { } launcherStop)
+            return launcherStop;
+
+        Control[] portRow = [PortCheckNowButton, PortUpdateAllButton];
+        int index = Array.IndexOf(portRow, focused) + direction;
+        if (index < 0 || index >= portRow.Length)
+            return null;
+        Control next = portRow[index];
+        return next.IsEnabled && next.Visibility == Visibility.Visible ? next : null;
+    }
 }

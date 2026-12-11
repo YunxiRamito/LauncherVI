@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -5,11 +6,13 @@ using System.Text.Json;
 
 namespace LauncherVI.Updates;
 
+public sealed record UpdateFeedProbeResult(Uri FeedUri, string SourceLabel, bool Reachable, long LatencyMs, string? Error = null);
+
 public sealed class UpdateRelease
 {
-    internal UpdateRelease(string version, string comparableVersion, string channel, string packageFile, Uri feedUri, string runtime, string sha256, long sizeBytes, byte[] envelope)
-        => (Version, ComparableVersion, Channel, PackageFile, FeedUri, Runtime, Sha256, SizeBytes, Envelope)
-            = (version, comparableVersion, channel, packageFile, feedUri, runtime, sha256, sizeBytes, envelope);
+    internal UpdateRelease(string version, string comparableVersion, string channel, string packageFile, Uri feedUri, string runtime, string sha256, long sizeBytes, byte[] envelope, IReadOnlyList<Uri>? rankedFeedUris = null)
+        => (Version, ComparableVersion, Channel, PackageFile, FeedUri, Runtime, Sha256, SizeBytes, Envelope, RankedFeedUris)
+            = (version, comparableVersion, channel, packageFile, feedUri, runtime, sha256, sizeBytes, envelope, rankedFeedUris ?? [feedUri]);
 
     /// <summary>清单里写的版本原文（四段版本或 0.1.0-alpha.1 这样的发布标签）。</summary>
     public string Version { get; }
@@ -20,6 +23,9 @@ public sealed class UpdateRelease
     public string Channel { get; }
     public string PackageFile { get; }
     public Uri FeedUri { get; }
+
+    /// <summary>本次测速后按延迟从低到高排出的候选源顺序（用于下载阶段优先从最快源拉包并依次回退）。</summary>
+    public IReadOnlyList<Uri> RankedFeedUris { get; }
 
     /// <summary>
     /// 这份包假设安装目录里有哪一套运行时（见 <see cref="UpdateRuntimeIdentity"/>）。
@@ -35,10 +41,23 @@ public sealed class UpdateRelease
 
 public sealed class UpdateFeedClient : IDisposable
 {
+    private const int ProbeMaxTimeoutMs = 3500;
+    private const int ProbeFastGraceMs = 600;
+    private const int MaxGitHubRedirects = 4;
+
     private readonly string _trustedRsaPublicKeyPem;
     private readonly string _expectedChannel;
     private readonly Uri[] _feedUris;
     private HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
+
+    /// <summary>最近一次 <see cref="CheckAsync"/> 的并发测速结果（已按延迟排序）；关闭自动测速时为空。</summary>
+    public IReadOnlyList<UpdateFeedProbeResult> LastProbeResults { get; private set; } = [];
+
+    /// <summary>最近一次 <see cref="CheckAsync"/> 实际返回有效签名清单的源。</summary>
+    public Uri? LastActiveFeedUri { get; private set; }
+
+    /// <summary>最近一次 <see cref="DownloadVerifiedAsync"/> 实际交付校验通过压缩包的源。</summary>
+    public Uri? LastDownloadFeedUri { get; private set; }
 
     public UpdateFeedClient() : this(UpdateTrustConfiguration.Compiled, null) { }
 
@@ -46,7 +65,7 @@ public sealed class UpdateFeedClient : IDisposable
     public UpdateFeedClient(HttpMessageHandler handler) : this(UpdateTrustConfiguration.Compiled, handler ?? throw new ArgumentNullException(nameof(handler))) { }
 
     internal UpdateFeedClient(HttpMessageHandler handler, string publicKeyPem, string channel, IEnumerable<Uri> feeds)
-        : this(UpdateTrustConfiguration.ForTesting(publicKeyPem, feeds), handler, channel) { }
+        : this(UpdateTrustConfiguration.ForTesting(publicKeyPem, feeds, channel), handler, channel) { }
 
     internal UpdateFeedClient(UpdateTrustConfiguration trust, HttpMessageHandler? handler = null, string? channel = null)
     {
@@ -61,31 +80,81 @@ public sealed class UpdateFeedClient : IDisposable
         }
     }
 
-    public async Task<UpdateRelease?> CheckAsync(string installedVersion, CancellationToken cancellationToken = default)
+    public static string FormatSourceLabel(Uri feedUri)
+    {
+        string host = feedUri.Host;
+        if (host.Equals("dl.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "R2";
+        if (host.Equals("vi.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "VI";
+        if (host.Equals("vix.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "VIX";
+        if (host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return "GitHub";
+        return host;
+    }
+
+    internal static bool IsGitHubReleaseUri(Uri uri) =>
+        uri.IsAbsoluteUri
+        && uri.Scheme == Uri.UriSchemeHttps
+        && uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.StartsWith("/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal);
+
+    internal static bool IsAllowedGitHubRedirectHost(string host) =>
+        host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+        || host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+        || host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+
+    internal static Uri ResolvePackageUri(Uri feedUri, string packageFile) =>
+        IsGitHubReleaseUri(feedUri)
+            ? new Uri(feedUri, packageFile)
+            : new Uri(feedUri, "packages/" + packageFile);
+
+    public Task<UpdateRelease?> CheckAsync(string installedVersion, CancellationToken cancellationToken = default) =>
+        CheckAsync(installedVersion, autoProbe: true, preferredSourceLabel: null, cancellationToken);
+
+    public async Task<UpdateRelease?> CheckAsync(string installedVersion, bool autoProbe,
+        string? preferredSourceLabel = null, CancellationToken cancellationToken = default)
     {
         EnsureConfigured();
         if (!UpdateVersion.IsValid(installedVersion)) throw new ArgumentException("Invalid installed version.", nameof(installedVersion));
+        LastActiveFeedUri = null;
+        Uri[] rankedFeeds;
+        if (autoProbe)
+        {
+            rankedFeeds = await RankFeedsByLatencyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            LastProbeResults = [];
+            rankedFeeds = OrderFeedsByPreference(preferredSourceLabel);
+        }
+
         List<string> errors = [];
         bool trustedResponse = false;
-        foreach (Uri feedUri in _feedUris)
+        foreach (Uri feedUri in rankedFeeds)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(6));
             try
             {
-                using HttpResponseMessage response = await GetAsync(feedUri, deadline.Token);
+                using HttpResponseMessage response = await GetAsync(feedUri, deadline.Token).ConfigureAwait(false);
                 if (response.Content.Headers.ContentLength is > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
-                byte[] envelopeBytes = await ReadBoundedAsync(response.Content, 262144, deadline.Token);
-                UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri);
+                byte[] envelopeBytes = await ReadBoundedAsync(response.Content, 262144, deadline.Token).ConfigureAwait(false);
+                UpdateRelease release = VerifyEnvelope(envelopeBytes, _trustedRsaPublicKeyPem, feedUri, rankedFeeds);
                 if (!StringComparer.Ordinal.Equals(release.Channel, _expectedChannel))
                     throw new InvalidDataException("Update feed channel does not match the configured channel.");
                 trustedResponse = true;
-                if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0) return release;
+                LastActiveFeedUri ??= feedUri;
+                if (UpdateVersion.Compare(release.ComparableVersion, installedVersion) > 0)
+                {
+                    LastActiveFeedUri = feedUri;
+                    return release;
+                }
+                // 关闭自动测速时，首选/回退源已返回有效签名清单且本机已是最新，直接结束以免继续等待后续慢源超时。
+                if (!autoProbe)
+                    return null;
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { errors.Add($"{feedUri.Host}: timed out"); }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { errors.Add($"{FormatSourceLabel(feedUri)}: timed out"); }
             catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or CryptographicException or InvalidDataException or FormatException or KeyNotFoundException or InvalidOperationException)
             {
-                errors.Add($"{feedUri.Host}: {ex.GetType().Name}");
+                errors.Add($"{FormatSourceLabel(feedUri)}: {ex.GetType().Name}");
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -93,21 +162,54 @@ public sealed class UpdateFeedClient : IDisposable
         throw new InvalidOperationException("No trusted update feed could be read. " + string.Join(" | ", errors));
     }
 
+    private Uri[] OrderFeedsByPreference(string? preferredSourceLabel)
+    {
+        if (string.IsNullOrWhiteSpace(preferredSourceLabel) || _feedUris.Length <= 1)
+            return _feedUris;
+
+        string target = preferredSourceLabel.Trim();
+        int match = Array.FindIndex(_feedUris, uri => FormatSourceLabel(uri).Equals(target, StringComparison.OrdinalIgnoreCase));
+        if (match <= 0)
+            return _feedUris;
+
+        Uri[] ordered = new Uri[_feedUris.Length];
+        ordered[0] = _feedUris[match];
+        int dest = 1;
+        for (int i = 0; i < _feedUris.Length; i++)
+        {
+            if (i != match)
+                ordered[dest++] = _feedUris[i];
+        }
+        return ordered;
+    }
+
     public async Task<string> DownloadVerifiedAsync(UpdateRelease release, string stagingDirectory, CancellationToken cancellationToken = default,
         Action<long, long>? progress = null)
     {
         EnsureConfigured();
+        IReadOnlyList<Uri> rankedOrder = release.RankedFeedUris;
         release = VerifyConfiguredEnvelope(release.Envelope, release.FeedUri);
         string staging = Path.GetFullPath(stagingDirectory);
         UpdateInstallTransaction.EnsureNoReparsePoints(staging);
         Directory.CreateDirectory(staging);
         UpdateInstallTransaction.EnsureNoReparsePoints(staging);
         string destination = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
-        foreach (Uri feed in _feedUris.Prepend(release.FeedUri).Distinct())
+        IEnumerable<Uri> orderedFeeds = rankedOrder
+            .Prepend(release.FeedUri)
+            .Concat(_feedUris)
+            .Where(feed => _feedUris.Contains(feed))
+            .Distinct();
+        foreach (Uri feed in orderedFeeds)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromMinutes(15));
-            try { return await DownloadFromAsync(release, new Uri(feed, "packages/" + release.PackageFile), destination, deadline.Token, progress); }
+            try
+            {
+                string path = await DownloadFromAsync(release, ResolvePackageUri(feed, release.PackageFile), destination, deadline.Token, progress)
+                    .ConfigureAwait(false);
+                LastDownloadFeedUri = feed;
+                return path;
+            }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException) { }
         }
@@ -126,8 +228,8 @@ public sealed class UpdateFeedClient : IDisposable
 
     private void EnsureConfigured()
     {
-        if (_feedUris.Length != 2 || string.IsNullOrEmpty(_trustedRsaPublicKeyPem))
-            throw new InvalidOperationException("Self-update is disabled until an approved signing key and both production HTTPS feeds are embedded.");
+        if (_feedUris.Length is < 2 or > 8 || string.IsNullOrEmpty(_trustedRsaPublicKeyPem))
+            throw new InvalidOperationException("Self-update is disabled until an approved signing key and trusted production HTTPS feeds are embedded.");
     }
 
     public Task<string> ApplyZipAsync(UpdateRelease release, string packagePath, string installDirectory, string installedVersion,
@@ -139,13 +241,109 @@ public sealed class UpdateFeedClient : IDisposable
         return UpdateInstallTransaction.ApplyZipAsync(verified, packagePath, installDirectory, confirmNewVersionStartedAsync, cancellationToken);
     }
 
-    private async Task<HttpResponseMessage> GetAsync(Uri uri, CancellationToken ct)
+    /// <summary>
+    /// 并发探测所有受信任更新源的延迟并从低到高排序：首个源响应后再给其余源 600ms 宽限窗口以比较真实延迟，
+    /// 避免被国内不可达源（如直连 GitHub）拖满 3.5s 超时。不可达源排在末尾留作回退。
+    /// </summary>
+    private async Task<Uri[]> RankFeedsByLatencyAsync(CancellationToken cancellationToken)
     {
-        HttpResponseMessage response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentEncoding.Count == 0) return response;
-        response.Dispose();
-        throw new HttpRequestException("Expected HTTP 200 without redirect or content encoding.");
+        if (_feedUris.Length <= 1)
+            return _feedUris;
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(ProbeMaxTimeoutMs);
+        int fastWindowTriggered = 0;
+
+        async Task<(int Index, UpdateFeedProbeResult Result)> ProbeOneAsync(int index, Uri feedUri)
+        {
+            string label = FormatSourceLabel(feedUri);
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using HttpResponseMessage response = await SendAsync(HttpMethod.Head, feedUri, probeCts.Token, acceptMethodNotAllowed: true)
+                    .ConfigureAwait(false);
+                sw.Stop();
+                if (Interlocked.Exchange(ref fastWindowTriggered, 1) == 0)
+                {
+                    try { probeCts.CancelAfter(ProbeFastGraceMs); }
+                    catch (ObjectDisposedException) { }
+                }
+                return (index, new UpdateFeedProbeResult(feedUri, label, Reachable: true, LatencyMs: sw.ElapsedMilliseconds));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                sw.Stop();
+                return (index, new UpdateFeedProbeResult(feedUri, label, Reachable: false, LatencyMs: sw.ElapsedMilliseconds, Error: "timeout"));
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or InvalidDataException)
+            {
+                sw.Stop();
+                return (index, new UpdateFeedProbeResult(feedUri, label, Reachable: false, LatencyMs: sw.ElapsedMilliseconds, Error: ex.GetType().Name));
+            }
+        }
+
+        var tasks = new Task<(int Index, UpdateFeedProbeResult Result)>[_feedUris.Length];
+        for (int i = 0; i < _feedUris.Length; i++)
+            tasks[i] = ProbeOneAsync(i, _feedUris[i]);
+
+        (int Index, UpdateFeedProbeResult Result)[] measured = await Task.WhenAll(tasks).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var ordered = measured
+            .OrderByDescending(item => item.Result.Reachable)
+            .ThenBy(item => item.Result.Reachable ? item.Result.LatencyMs : long.MaxValue)
+            .ThenBy(item => item.Index)
+            .ToArray();
+
+        LastProbeResults = ordered.Select(item => item.Result).ToArray();
+        return ordered.Select(item => item.Result.FeedUri).ToArray();
     }
+
+    private Task<HttpResponseMessage> GetAsync(Uri uri, CancellationToken ct) =>
+        SendAsync(HttpMethod.Get, uri, ct, acceptMethodNotAllowed: false);
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, bool acceptMethodNotAllowed)
+    {
+        bool allowGitHubRedirects = IsGitHubReleaseUri(uri);
+        Uri current = uri;
+
+        for (int hop = 0; hop <= (allowGitHubRedirects ? MaxGitHubRedirects : 0); hop++)
+        {
+            using var request = new HttpRequestMessage(method, current);
+            request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+            HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+
+            if (response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentEncoding.Count == 0)
+                return response;
+            if (acceptMethodNotAllowed && response.StatusCode == HttpStatusCode.MethodNotAllowed)
+                return response;
+
+            if (allowGitHubRedirects && hop < MaxGitHubRedirects && IsRedirectStatus(response.StatusCode)
+                && response.Headers.Location is { } location)
+            {
+                Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                response.Dispose();
+                if (!next.IsAbsoluteUri || next.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(next.UserInfo)
+                    || !IsAllowedGitHubRedirectHost(next.Host))
+                    throw new HttpRequestException($"Blocked untrusted redirect target '{next.Host}'.");
+                current = next;
+                continue;
+            }
+
+            response.Dispose();
+            throw new HttpRequestException("Expected HTTP 200 without redirect or content encoding.");
+        }
+
+        throw new HttpRequestException("Too many redirects while reading update source.");
+    }
+
+    private static bool IsRedirectStatus(HttpStatusCode status) =>
+        status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
 
     private async Task<string> DownloadFromAsync(UpdateRelease release, Uri packageUri, string destination, CancellationToken cancellationToken,
         Action<long, long>? progress)
@@ -192,7 +390,7 @@ public sealed class UpdateFeedClient : IDisposable
         }
     }
 
-    private static UpdateRelease VerifyEnvelope(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem, Uri feedUri)
+    private static UpdateRelease VerifyEnvelope(ReadOnlySpan<byte> envelopeBytes, string publicKeyPem, Uri feedUri, IReadOnlyList<Uri>? rankedFeedUris = null)
     {
         if (envelopeBytes.Length > 262144) throw new InvalidDataException("Update manifest exceeds the size limit.");
         using JsonDocument envelope = JsonDocument.Parse(envelopeBytes.ToArray());
@@ -238,7 +436,7 @@ public sealed class UpdateFeedClient : IDisposable
             || !System.Text.RegularExpressions.Regex.IsMatch(hash, @"\A[a-f0-9]{64}\z") || size is < 1 or > 2147483648
             || published > now.AddMinutes(10) || published < now.AddDays(-90))
             throw new InvalidDataException("Signed manifest fields are invalid.");
-        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray());
+        return new UpdateRelease(version, comparableVersion, channel, packageFile, feedUri, runtime, hash, size, envelopeBytes.ToArray(), rankedFeedUris);
     }
 
     private static string ComparableVersionOf(string version)

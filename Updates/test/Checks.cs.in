@@ -100,6 +100,132 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     Assert(!UpdateVersion.IsValid("0.1.1-alpha.1"), "semver text is not a manifest version");
     Assert(!UpdateVersion.IsValid("0.1.01.0"), "numeric components reject leading zeroes");
 
+    // 4-source latency ranking (R2 / VI / VIX / GitHub) + GitHub allowlisted HTTPS redirects & flattened asset path
+    Uri r2Feed = new("https://dl.ramirinko.top/launcher/manifest.json");
+    Uri viFeed = new("https://vi.ramirinko.top/api/launcher/update/manifest.json");
+    Uri vixFeed = new("https://vix.ramirinko.top/api/launcher/update/manifest.json");
+    Uri ghFeed = new("https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json");
+    Uri ghAssetDirect = new("https://release-assets.githubusercontent.com/github-production-release-asset/1/manifest.json");
+    Uri ghZipDirect = new("https://release-assets.githubusercontent.com/github-production-release-asset/1/LauncherVI-0.3.1.2.zip");
+    byte[] alphaEnvelope = Sign(zip, version: "0.3.1.2", channel: "alpha");
+
+    using (var fastHandler = new AsyncFakeHandler())
+    using (var alphaClient = new UpdateFeedClient(fastHandler, publicKey, "alpha", [r2Feed, viFeed, vixFeed, ghFeed]))
+    {
+        List<Uri> downloadRequests = [];
+        fastHandler.ReplyAsync = async (req, ct) =>
+        {
+            Uri uri = req.RequestUri!;
+            if (req.Method == HttpMethod.Head)
+            {
+                if (uri == r2Feed) await Task.Delay(180, ct);
+                else if (uri == viFeed) await Task.Delay(120, ct);
+                else if (uri == vixFeed) await Task.Delay(5, ct);
+                else if (uri == ghFeed) await Task.Delay(260, ct);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+            if (uri.AbsolutePath.EndsWith(".zip", StringComparison.Ordinal))
+            {
+                downloadRequests.Add(uri);
+                return Response(zip);
+            }
+            return Response(alphaEnvelope);
+        };
+        UpdateRelease fastest = (await alphaClient.CheckAsync("0.3.1.1"))!;
+        Assert(fastest.FeedUri == vixFeed, $"fastest feed should win (expected VIX, got {fastest.FeedUri})");
+        Assert(alphaClient.LastProbeResults.Count == 4 && alphaClient.LastProbeResults[0].FeedUri == vixFeed,
+            "LastProbeResults must report all 4 feeds sorted by latency");
+        string dlPath = await alphaClient.DownloadVerifiedAsync(fastest, Path.Combine(root, "dl-vix"));
+        Assert(File.ReadAllBytes(dlPath).SequenceEqual(zip), "VIX download bytes verified");
+        Assert(alphaClient.LastDownloadFeedUri == vixFeed && downloadRequests.First() == new Uri(vixFeed, "packages/LauncherVI-0.3.1.2.zip"),
+            "DownloadVerifiedAsync must hit fastest VIX feed first");
+    }
+
+    // GitHub redirect chain (allowlisted HTTPS redirect + flattened asset path) and untrusted redirect rejection
+    using (var ghHandler = new AsyncFakeHandler())
+    using (var ghClient = new UpdateFeedClient(ghHandler, publicKey, "alpha", [r2Feed, viFeed, vixFeed, ghFeed]))
+    {
+        ghHandler.ReplyAsync = (req, _) =>
+        {
+            Uri uri = req.RequestUri!;
+            if (uri == r2Feed || uri == viFeed || uri == vixFeed)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            if (uri == ghFeed)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = ghAssetDirect;
+                return Task.FromResult(r);
+            }
+            if (uri == ghAssetDirect)
+                return Task.FromResult(req.Method == HttpMethod.Head ? new HttpResponseMessage(HttpStatusCode.OK) : Response(alphaEnvelope));
+            if (uri == new Uri(ghFeed, "LauncherVI-0.3.1.2.zip"))
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = ghZipDirect;
+                return Task.FromResult(r);
+            }
+            if (uri == ghZipDirect)
+                return Task.FromResult(Response(zip));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        };
+        UpdateRelease ghRelease = (await ghClient.CheckAsync("0.3.1.1"))!;
+        Assert(ghRelease.FeedUri == ghFeed, "GitHub feed must succeed via allowlisted HTTPS redirects");
+        string ghDl = await ghClient.DownloadVerifiedAsync(ghRelease, Path.Combine(root, "dl-gh"));
+        Assert(File.ReadAllBytes(ghDl).SequenceEqual(zip) && ghClient.LastDownloadFeedUri == ghFeed,
+            "GitHub download must resolve flattened asset URL and verify SHA-256");
+
+        // Untrusted redirect host from GitHub must be rejected
+        ghHandler.ReplyAsync = (req, _) =>
+        {
+            if (req.RequestUri == ghFeed)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://evil.invalid/manifest.json");
+                return Task.FromResult(r);
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        };
+        await Reject<InvalidOperationException>(() => ghClient.CheckAsync("0.3.1.1"));
+    }
+
+    // Manual/fixed source mode (autoProbe: false): zero HEAD probes, preferred source hit first, automatic fallback on error
+    using (var manualHandler = new AsyncFakeHandler())
+    using (var manualClient = new UpdateFeedClient(manualHandler, publicKey, "alpha", [r2Feed, viFeed, vixFeed, ghFeed]))
+    {
+        int headCount = 0;
+        List<Uri> getUris = [];
+        manualHandler.ReplyAsync = (req, _) =>
+        {
+            if (req.Method == HttpMethod.Head) { headCount++; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)); }
+            getUris.Add(req.RequestUri!);
+            return Task.FromResult(Response(alphaEnvelope));
+        };
+        UpdateRelease viRelease = (await manualClient.CheckAsync("0.3.1.1", autoProbe: false, preferredSourceLabel: "VI"))!;
+        Assert(headCount == 0, "autoProbe=false must send zero HEAD latency probes");
+        Assert(manualClient.LastProbeResults.Count == 0, "autoProbe=false must clear LastProbeResults");
+        Assert(viRelease.FeedUri == viFeed && getUris.Count == 1 && getUris[0] == viFeed, "preferred source VI must be queried directly first");
+
+        // Already up-to-date in manual mode should stop after the first valid signed manifest without polling remaining mirrors
+        getUris.Clear();
+        UpdateRelease? upToDate = await manualClient.CheckAsync("0.3.1.2", autoProbe: false, preferredSourceLabel: "VI");
+        Assert(upToDate is null && headCount == 0 && getUris.Count == 1 && manualClient.LastActiveFeedUri == viFeed,
+            "autoProbe=false up-to-date check must finish on first valid signed feed");
+
+        // Fallback when preferred source fails
+        getUris.Clear();
+        manualHandler.ReplyAsync = (req, _) =>
+        {
+            if (req.Method == HttpMethod.Head) { headCount++; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)); }
+            getUris.Add(req.RequestUri!);
+            if (req.RequestUri == viFeed) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(Response(alphaEnvelope));
+        };
+        UpdateRelease fallback = (await manualClient.CheckAsync("0.3.1.1", autoProbe: false, preferredSourceLabel: "VI"))!;
+        Assert(headCount == 0 && fallback.FeedUri == r2Feed && getUris.SequenceEqual([viFeed, r2Feed]),
+            "autoProbe=false must fall back to R2 when preferred VI fails");
+    }
+    Console.WriteLine("PASS: 4-source latency ranking (R2/VI/VIX/GitHub), autoProbe=false direct/fallback mode, GitHub allowlisted redirects, flattened asset URL, and untrusted redirect rejection");
+
     byte[] Sign(byte[] package, string version = "1.1.0", string channel = "stable")
     {
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { schema = 1, version, channel, packageFile = $"LauncherVI-{version}.zip", runtime = "net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55", sizeBytes = package.Length, sha256 = Convert.ToHexString(SHA256.HashData(package)).ToLowerInvariant(), publishedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) });
@@ -154,5 +280,14 @@ sealed class FakeHandler : HttpMessageHandler
     {
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(Reply(request.RequestUri!));
+    }
+}
+sealed class AsyncFakeHandler : HttpMessageHandler
+{
+    public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> ReplyAsync = (_, _) => throw new InvalidOperationException();
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return ReplyAsync(request, ct);
     }
 }
