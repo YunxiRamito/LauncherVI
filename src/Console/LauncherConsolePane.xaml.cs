@@ -541,13 +541,48 @@ public sealed partial class LauncherConsolePane : UserControl
         CurrentBody.Children.Clear();
         _currentBlocks.Clear();
         foreach (string line in _previousLines)
-            PreviousBody.Children.Add(NewLine(line));
+        {
+            if (Shows(LevelOf(line)))
+                PreviousBody.Children.Add(NewLine(line));
+        }
         foreach (string line in _currentLines)
         {
+            if (!Shows(LevelOf(line)))
+                continue;
             var block = NewLine(line);
             CurrentBody.Children.Add(block);
             _currentBlocks.Add(block);
         }
+    }
+
+    /// <summary>级别过滤：勾了才显示。日志文件本身永远写全，这里只管这一页。</summary>
+    private bool Shows(LauncherLogLevel level) => level switch
+    {
+        LauncherLogLevel.Warn => WarnCheck.IsChecked != false,
+        LauncherLogLevel.Error => ErrorCheck.IsChecked != false,
+        _ => InfoCheck.IsChecked != false,
+    };
+
+    private void LevelCheck_Click(object sender, RoutedEventArgs args)
+    {
+        RebuildBlocks();
+        UpdateSectionHeaders();
+        if (FollowCheck.IsChecked == true)
+            ScrollToEnd();
+    }
+
+    /// <summary>一行的级别：新格式读行里的标记，旧行照旧按文本判据兜底。</summary>
+    private static LauncherLogLevel LevelOf(string line)
+    {
+        if (LauncherLog.TryParseLevel(line, out LauncherLogLevel level))
+            return level;
+        if (line.Contains("[crash:", StringComparison.Ordinal) ||
+            line.Contains("] 失败", StringComparison.Ordinal) ||
+            line.Contains("失败：", StringComparison.Ordinal))
+            return LauncherLogLevel.Error;
+        if (line.Contains("[warn", StringComparison.OrdinalIgnoreCase))
+            return LauncherLogLevel.Warn;
+        return LauncherLogLevel.Info;
     }
 
     private TextBlock NewLine(string text)
@@ -570,22 +605,18 @@ public sealed partial class LauncherConsolePane : UserControl
     }
 
     /// <summary>
-    /// 级别靠日志行里的标记判断。启动器日志格式是
-    /// <c>yyyy-MM-dd HH:mm:ss.fff [area] message</c>，区域名带 job/ 的是端口输出，
-    /// 崩溃行由 Notifications 侧写成 <c>[crash:…]</c>。
+    /// 行首颜色的唯一依据。
+    /// <para>
+    /// 新格式是 <c>yyyy-MM-dd HH:mm:ss.fff [LEVEL] [area] message</c>，级别从标记里读；
+    /// 没有标记的旧行（历史日志、端口输出）继续按文本判据兜底，观感不变。
+    /// </para>
     /// </summary>
-    private Color LevelColor(string line)
+    private Color LevelColor(string line) => LevelOf(line) switch
     {
-        if (line.Contains("[crash:", StringComparison.Ordinal) ||
-            line.Contains("] 失败", StringComparison.Ordinal) ||
-            line.Contains("失败：", StringComparison.Ordinal))
-            return _levelError;
-        if (line.Contains("[warn", StringComparison.OrdinalIgnoreCase))
-            return _levelWarn;
-        if (line.Contains("[debug", StringComparison.OrdinalIgnoreCase))
-            return _levelDebug;
-        return _levelInfo;
-    }
+        LauncherLogLevel.Error => _levelError,
+        LauncherLogLevel.Warn => _levelWarn,
+        _ => line.Contains("[debug", StringComparison.OrdinalIgnoreCase) ? _levelDebug : _levelInfo,
+    };
 
     private void UpdateSectionHeaders()
     {
@@ -686,6 +717,9 @@ public sealed partial class LauncherConsolePane : UserControl
                 if (line.Length == 0)
                     continue;
                 _currentLines.Add(line);
+                // 被过滤掉的行仍然留在缓存里（切回勾选就能看到），只是不建 TextBlock。
+                if (!Shows(LevelOf(line)))
+                    continue;
                 var block = NewLine(line);
                 CurrentBody.Children.Add(block);
                 _currentBlocks.Add(block);

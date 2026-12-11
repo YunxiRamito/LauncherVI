@@ -31,10 +31,8 @@ public partial class App : Application
     {
         try
         {
-            System.IO.Directory.CreateDirectory(Engine.LauncherPaths.LogDir);
             string thread = Environment.CurrentManagedThreadId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            System.IO.File.AppendAllText(Engine.LauncherPaths.LogFile,
-                $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [crash:{source}] thread={thread} {error}{Environment.NewLine}");
+            Engine.LauncherLog.Error($"crash:{source}", $"thread={thread} {error}");
         }
         catch
         {

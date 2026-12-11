@@ -10,6 +10,14 @@ internal sealed record LauncherLogSession(DateTime At, string Path, IReadOnlyLis
 /// <summary>「上次会话 + 本次会话」，日志面板的唯一数据源。</summary>
 internal sealed record LauncherLogSessions(LauncherLogSession Previous, LauncherLogSession Current);
 
+/// <summary>日志级别。只有三级：面板的过滤勾选就是按这个分。</summary>
+internal enum LauncherLogLevel
+{
+    Info = 0,
+    Warn = 1,
+    Error = 2,
+}
+
 /// <summary>
 /// 启动器自己的运行日志：写盘策略（会话滚动 / 按日期清理）与限量读取。
 /// <para>
@@ -77,17 +85,62 @@ internal static class LauncherLog
     /// <summary>这次写失败的具体路径（写不进去的那个文件），供提示里说清"哪一份写不了"。</summary>
     internal static string LogFilePath => LauncherPaths.LogFile;
 
+    /// <summary>
+    /// 写一行日志。级别默认 <see cref="LauncherLogLevel.Info"/>；要标警告/错误用
+    /// <see cref="Warn"/> / <see cref="Error"/>，不要在正文里自己写「警告 —— 」，格式由这里统一。
+    /// </summary>
     internal static void Write(string area, string message) => TryWrite(area, message);
+
+    internal static void Warn(string area, string message) => TryWrite(area, message, LauncherLogLevel.Warn);
+
+    internal static void Error(string area, string message) => TryWrite(area, message, LauncherLogLevel.Error);
+
+    /// <summary>级别在行里的固定写法：等宽 5 字符，面板用等宽字体时能对齐。</summary>
+    internal static string LevelTag(LauncherLogLevel level) => level switch
+    {
+        LauncherLogLevel.Warn => "WARN ",
+        LauncherLogLevel.Error => "ERROR",
+        _ => "INFO ",
+    };
+
+    /// <summary>
+    /// 从一行日志里读级别。<c>yyyy-MM-dd HH:mm:ss.fff [LEVEL] [area] message</c>；
+    /// 没有级别标记的旧行（以及端口输出）按 Info 处理。
+    /// </summary>
+    internal static bool TryParseLevel(string line, out LauncherLogLevel level)
+    {
+        level = LauncherLogLevel.Info;
+        // 时间戳固定 23 字符（yyyy-MM-dd HH:mm:ss.fff），紧跟一个空格后是级别标记。
+        int open = line.Length > 24 ? line.IndexOf('[', 24) : -1;
+        if (open < 0)
+            return false;
+        int close = line.IndexOf(']', open + 1);
+        if (close < 0)
+            return false;
+        ReadOnlySpan<char> tag = line.AsSpan(open + 1, close - open - 1).Trim();
+        if (tag.Equals("WARN", StringComparison.OrdinalIgnoreCase))
+        {
+            level = LauncherLogLevel.Warn;
+            return true;
+        }
+        if (tag.Equals("ERROR", StringComparison.OrdinalIgnoreCase))
+        {
+            level = LauncherLogLevel.Error;
+            return true;
+        }
+        return tag.Equals("INFO", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// 写一行日志并**告诉调用方成不成**。失败一定不会抛（日志绝不拖垮启动器），
     /// 但会记在 <see cref="WriteBroken"/> / <see cref="LastWriteFailure"/> 上。
     /// </summary>
-    internal static bool TryWrite(string area, string message)
+    internal static bool TryWrite(string area, string message, LauncherLogLevel level = LauncherLogLevel.Info)
     {
         if (_unavailable)
             return false;
-        string line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{area}] {message}{Environment.NewLine}";
+        string line =
+            $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{LevelTag(level)}] [{area}] {message}{Environment.NewLine}";
         lock (Gate)
         {
             try
