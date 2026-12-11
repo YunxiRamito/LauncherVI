@@ -28,6 +28,10 @@ public sealed partial class MainWindow
     private LaunchSessionInfo BeginPluginLaunch(LaunchPlan plan, string repositoryId,
         string repositoryVersion, Action<string>? log = null)
     {
+        // 上一次启动若没走到自然结束（脚本秒退、强停后立刻重来），先给它补一个结束：
+        // 否则新会话会把它顶掉，插件永远停在 running。
+        EndPluginSessionIfOpen();
+
         var session = new LaunchSessionInfo
         {
             RepositoryId = repositoryId,

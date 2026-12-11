@@ -1,5 +1,11 @@
 # 变更记录
 
+## 未发布
+
+- **修复声明式插件（纯 JSON）的组件从未进入画布**：上一版放行了 `IsLoadable` 的声明式分支，但 `AllWidgets()` 只遍历 `CodeWidgets`，`DeclarativeWidgets` 仅在设置页被统计一次——插件"加载成功（1 个组件）"，画布上却什么都不出现。现在 `AllWidgets()` 会把声明式组件展开成 `WidgetDescriptor`（标题 / 图标 / 尺寸 / Body），画布与设置页拿到的是同一份。
+- **修复启动会话悬挂**：`BeginPluginLaunch` 现在先给上一次未收口的会话补一个结束（脚本秒退、强停后立刻重来都不会让插件永远停在 running）；自定义仓库"两秒内秒退"分支在弹窗前补发 `NotifyExited`。
+- 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` 73/73、`AdapterContractChecks` 55/55、`RepositoryBuildChecks` 304/304；实机替换本地构建后声明式插件日志 `已加载声明式插件（1 个组件）`，进程稳定（验证后已还原安装版）。
+
 ## 0.3.2 · 2026-12-12
 
 - 版本：`0.3.2`，文件版本：`0.3.2.0`（正式 Release）。
