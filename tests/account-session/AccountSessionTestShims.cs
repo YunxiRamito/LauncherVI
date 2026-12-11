@@ -1,0 +1,42 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LauncherVI.Engine
+{
+    internal static class LauncherPaths
+    {
+        internal static string DataDir { get; set; } = Path.Combine(Path.GetTempPath(), "LauncherVI-account-test");
+    }
+
+    internal static class LauncherLog
+    {
+        internal static readonly List<string> Entries = [];
+        internal static void Write(string category, string message) => Entries.Add($"[{category}] {message}");
+    }
+}
+
+namespace LauncherVI
+{
+    internal sealed record LauncherAccount(string Username, string Nickname, string Avatar, string[] RankTags)
+    {
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public long Uid { get; init; }
+    }
+
+    internal enum LauncherRenewalOutcome
+    {
+        Renewed,
+        Rejected,
+        TransientFailure,
+    }
+
+    internal static class LauncherData
+    {
+        internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    }
+
+    internal static class LauncherBuildInfo
+    {
+        internal static string DisplayVersion => "0.3.0.1";
+    }
+}

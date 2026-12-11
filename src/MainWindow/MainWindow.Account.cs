@@ -26,6 +26,7 @@ public sealed partial class MainWindow
     private bool _accountAvatarResampling;
     private readonly SemaphoreSlim _accountRenewGate = new(1, 1);
     private DateTimeOffset _lastAuthRejectedAttempt = DateTimeOffset.MinValue;
+    private LauncherAccount? _rememberedAccount;
 
     private static readonly string[] RankIds = ["owner", "admin", "moderator", "sponsor", "star-scout", "vice-city"];
 
@@ -41,6 +42,7 @@ public sealed partial class MainWindow
         if (_account is not null)
         {
             _account = null;
+            _rememberedAccount = null;
             _wornRankTags = null;
             _accountAvatar = null;
             _greetingAvatarSource = null;
@@ -197,9 +199,23 @@ public sealed partial class MainWindow
         if (nickname is not null && changed && NicknameText.IsLoaded && !_reduceMotion)
             AnimateEntrance(GreetingIdentity, TimeSpan.Zero);
 
+        string? statusTextOverride = null;
+        if (_account is null && _rememberedAccount is { } remembered && _accountStatus == "accountNeedsSignIn")
+        {
+            string rememberedName = string.IsNullOrWhiteSpace(remembered.Nickname)
+                ? remembered.Username
+                : remembered.Nickname;
+            statusTextOverride = string.Format(
+                CultureInfo.CurrentCulture,
+                _text.Get("accountNeedsSignInNamed"),
+                rememberedName,
+                remembered.Uid);
+        }
+
         PreferencesPane.SetAccountDanmakuStyle(_account?.DanmakuStyle);
         PreferencesPane.SetAccountDetails(nickname, _account?.Username, _account?.Uid.ToString(CultureInfo.InvariantCulture),
-            _accountAvatar, _signIn is not null, LauncherAccountClient.CanEditPreferences, _accountStatus, AccountExpiryText());
+            _accountAvatar, _signIn is not null, LauncherAccountClient.CanEditPreferences, _accountStatus, AccountExpiryText(),
+            statusTextOverride);
         RequestAccountAvatarResample();
 
         // 账号这一份状态也要到插件那里：登录完成、退出登录、换账号都在这里汇合，
@@ -317,6 +333,7 @@ public sealed partial class MainWindow
         _accountAvatarSampleSize = sampleSize;
         (_greetingAvatarSource, _accountAvatar) = pictures;
         _account = account;
+        _rememberedAccount = null;
         _wornRankTags = null;
         _accountStatus = LauncherAccountClient.CanEditPreferences ? null : "accountPreferencesReadOnly";
         ApplyAppearance();
@@ -345,30 +362,48 @@ public sealed partial class MainWindow
             return;
 
         var profile = stored.Profile;
-        LauncherAccountClient.ResumeStoredToken(stored);
-        bool signedIn = LauncherAccountClient.CanEditPreferences;
-        if (!signedIn || LauncherAccountClient.TokenNeedsRenewal)
+        if (string.IsNullOrWhiteSpace(stored.Token))
         {
-            LauncherRenewalOutcome outcome = await TrySilentRenewWithOutcomeAsync(profile).ConfigureAwait(true);
-            signedIn = outcome == LauncherRenewalOutcome.Renewed
-                || (outcome == LauncherRenewalOutcome.TransientFailure
-                    && LauncherAccountClient.CanEditPreferences
-                    && LauncherAccountClient.TokenRemaining is { } remaining
-                    && remaining > TimeSpan.Zero);
-        }
-        if (!signedIn)
-        {
-            // 会话里本来就没令牌的话不必重写文件；有令牌但续不上才写一次（只清令牌，资料留下）。
-            LauncherAccountClient.ForgetToken(profile, !string.IsNullOrWhiteSpace(stored.Token));
+            LauncherLog.Write("account", LauncherAccountClient.DescribeMissingTokenLog(stored.TokenClearedReason));
+            _rememberedAccount = profile;
             _accountStatus = "accountNeedsSignIn";
             UpdateAccountDisplay();
             return;
         }
 
+        LauncherAccountClient.ResumeStoredToken(stored);
+        bool signedIn = LauncherAccountClient.CanEditPreferences;
+        bool pendingTransientRenewal = false;
+        if (!signedIn || LauncherAccountClient.TokenNeedsRenewal)
+        {
+            LauncherRenewalOutcome outcome = await TrySilentRenewWithOutcomeAsync(profile).ConfigureAwait(true);
+            signedIn = LauncherAccountClient.ShouldKeepSessionOnRestore(
+                outcome,
+                LauncherAccountClient.CanEditPreferences,
+                LauncherAccountClient.TokenExpiresAt,
+                DateTimeOffset.UtcNow);
+            if (!signedIn)
+            {
+                string reason = outcome == LauncherRenewalOutcome.Rejected ? "rejected" : "expired";
+                LauncherAccountClient.ForgetToken(profile, writeSession: true, reason: reason);
+                _rememberedAccount = profile;
+                _accountStatus = "accountNeedsSignIn";
+                UpdateAccountDisplay();
+                return;
+            }
+            if (outcome == LauncherRenewalOutcome.TransientFailure)
+            {
+                pendingTransientRenewal = true;
+                LauncherLog.Write("account", "启动时静默续期遇到临时网络异常，已保留本地会话令牌等待稍后重试");
+            }
+        }
+
         try
         {
             await ApplyAccountAsync(profile, _lifetime.Token);
-            if (LauncherAccountClient.TokenExpiresAt is { } expiresAt)
+            if (pendingTransientRenewal)
+                LauncherLog.Write("account", "临时网络异常，保留令牌等待稍后静默续期");
+            else if (LauncherAccountClient.TokenExpiresAt is { } expiresAt)
                 LauncherLog.Write("account", $"账号已恢复，令牌有效期至 {expiresAt.ToLocalTime():yyyy-MM-dd HH:mm}");
         }
         catch (Exception error) when (error is OperationCanceledException or IOException or InvalidOperationException
@@ -402,7 +437,8 @@ public sealed partial class MainWindow
     private void ExpireAccountSession(LauncherAccount account)
     {
         // 续不上 / 服务端明确拒绝（401）：把令牌从内存和会话文件清掉，资料留着，界面与插件同步退出登录态。
-        LauncherAccountClient.ForgetToken(account);
+        LauncherAccountClient.ForgetToken(account, writeSession: true, reason: "rejected");
+        _rememberedAccount = account;
         if (_account?.Uid == account.Uid)
         {
             _account = null;
@@ -514,13 +550,15 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>账号页上那句"已登录，有效期至 …"；没有令牌或有效期未知时不显示。</summary>
+    /// <summary>账号页上那句"已登录，有效期至 …"；临时网络异常等待自动续期时给友好提示。</summary>
     private string? AccountExpiryText()
     {
         if (_account is null || !LauncherAccountClient.CanEditPreferences)
             return null;
         if (LauncherAccountClient.TokenExpiresAt is not { } expiresAt)
             return null;
+        if (expiresAt <= DateTimeOffset.UtcNow)
+            return _text.Get("accountPendingRenewal");
         string local = expiresAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);
         return string.Format(CultureInfo.CurrentCulture, _text.Get("accountExpiresAt"), local);
     }

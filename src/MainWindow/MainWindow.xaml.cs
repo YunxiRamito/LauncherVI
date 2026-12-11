@@ -392,6 +392,7 @@ public sealed partial class MainWindow : Window
                 return;
             RefreshRepositoryList();
             InitializeUpdateSupport();
+            LauncherUninstallRegistry.SyncDisplayVersion();
             InitializePortUpdates();
             InitializeHomeCanvas();
             StartIconPrefetch();

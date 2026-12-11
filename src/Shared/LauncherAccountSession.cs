@@ -16,7 +16,11 @@ namespace LauncherVI;
 /// 反序列化后是 <c>null</c>，调用方按"未知有效期"处理。
 /// </para>
 /// </summary>
-internal sealed record LauncherStoredSession(string? Token, LauncherAccount Profile, DateTimeOffset? ExpiresAt = null);
+internal sealed record LauncherStoredSession(
+    string? Token,
+    LauncherAccount Profile,
+    DateTimeOffset? ExpiresAt = null,
+    string? TokenClearedReason = null);
 
 /// <summary>
 /// 登录状态的本地保存。
@@ -34,15 +38,62 @@ internal static class LauncherAccountSession
 {
     private static readonly byte[] Entropy = Encoding.ASCII.GetBytes("LauncherVI.AccountSession.v1");
 
+    // 站点 `_launcher-auth.js` 的 LAUNCHER_REFRESH_GRACE_MS：令牌过期后 7 天内仍可静默续期。
+    internal static readonly TimeSpan RefreshGracePeriod = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// 判断令牌是否仍处在服务端 7 天静默续期宽限期内（未知到期时刻按宽限内处理，交由服务端权威判定）。
+    /// </summary>
+    internal static bool IsTokenWithinRefreshGrace(DateTimeOffset? expiresAt, DateTimeOffset nowUtc) =>
+        expiresAt is null || (expiresAt.Value - nowUtc) >= -RefreshGracePeriod;
+
+    /// <summary>
+    /// 启动恢复阶段是否保留当前登录态与本地令牌：
+    /// 仅在续期成功，或遭遇临时网络异常且令牌仍处于 7 天可续期宽限期内时保留；
+    /// 服务端明确拒绝（401/403/404/405）或已超过 7 天宽限期则不再保留。
+    /// </summary>
+    internal static bool ShouldKeepSessionOnRestore(
+        LauncherRenewalOutcome outcome,
+        bool hasToken,
+        DateTimeOffset? expiresAt,
+        DateTimeOffset nowUtc) =>
+        outcome == LauncherRenewalOutcome.Renewed
+        || (outcome == LauncherRenewalOutcome.TransientFailure
+            && hasToken
+            && IsTokenWithinRefreshGrace(expiresAt, nowUtc));
+
+    internal static string DescribeMissingTokenLog(string? clearedReason) =>
+        clearedReason is "rejected" or "expired"
+            ? "上次登录令牌已失效，已保留账号资料，请重新授权登录"
+            : "账号会话里没有令牌，需要重新登录后才能带身份";
+
     private static string FilePath => Path.Combine(LauncherPaths.DataDir, "account-session.bin");
 
-    internal static LauncherStoredSession? Load()
+    internal static string BackupPathFor(string primaryPath) => primaryPath + ".bak";
+
+    internal static LauncherStoredSession? Load() => LoadFrom(FilePath);
+
+    internal static LauncherStoredSession? LoadFrom(string primaryPath)
+    {
+        if (TryLoadFile(primaryPath) is { } primary)
+            return primary;
+
+        string backupPath = BackupPathFor(primaryPath);
+        if (File.Exists(backupPath) && TryLoadFile(backupPath) is { } backup)
+        {
+            LauncherLog.Write("account", "主会话文件读取失败，已从 account-session.bak 恢复");
+            return backup;
+        }
+        return null;
+    }
+
+    private static LauncherStoredSession? TryLoadFile(string path)
     {
         try
         {
-            if (!File.Exists(FilePath))
+            if (!File.Exists(path))
                 return null;
-            byte[] prot = File.ReadAllBytes(FilePath);
+            byte[] prot = File.ReadAllBytes(path);
             if (prot.Length is 0 or > 64 * 1024)
                 return null;
             byte[] plain = Unprotect(prot);
@@ -58,17 +109,27 @@ internal static class LauncherAccountSession
         }
     }
 
-    internal static void Save(string? token, LauncherAccount profile, DateTimeOffset? expiresAt = null)
+    internal static void Save(string? token, LauncherAccount profile, DateTimeOffset? expiresAt = null,
+        string? tokenClearedReason = null) =>
+        SaveTo(FilePath, token, profile, expiresAt, tokenClearedReason);
+
+    internal static void SaveTo(string primaryPath, string? token, LauncherAccount profile,
+        DateTimeOffset? expiresAt = null, string? tokenClearedReason = null)
     {
         try
         {
-            Directory.CreateDirectory(LauncherPaths.DataDir);
-            byte[] plain = JsonSerializer.SerializeToUtf8Bytes(new LauncherStoredSession(token, profile, expiresAt),
+            string? dir = Path.GetDirectoryName(primaryPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+            byte[] plain = JsonSerializer.SerializeToUtf8Bytes(
+                new LauncherStoredSession(token, profile, expiresAt, tokenClearedReason),
                 LauncherData.Json);
             byte[] prot = Protect(plain);
-            string temporary = FilePath + ".tmp";
-            File.WriteAllBytes(temporary, prot);
-            File.Move(temporary, FilePath, overwrite: true);
+            WriteAtomic(primaryPath, prot);
+
+            // 仅在写入有效令牌时同步更新备份副本；清令牌时不覆盖 .bak，避免瞬态故障或文件损坏丢失最后一次有效会话。
+            if (!string.IsNullOrWhiteSpace(token))
+                WriteAtomic(BackupPathFor(primaryPath), prot);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException
                                           or NotSupportedException)
@@ -77,12 +138,27 @@ internal static class LauncherAccountSession
         }
     }
 
-    internal static void Clear()
+    private static void WriteAtomic(string destinationPath, byte[] bytes)
+    {
+        string temporary = destinationPath + ".tmp";
+        File.WriteAllBytes(temporary, bytes);
+        File.Move(temporary, destinationPath, overwrite: true);
+    }
+
+    internal static void Clear() => ClearAt(FilePath);
+
+    internal static void ClearAt(string primaryPath)
+    {
+        TryDeleteFile(primaryPath);
+        TryDeleteFile(BackupPathFor(primaryPath));
+    }
+
+    private static void TryDeleteFile(string path)
     {
         try
         {
-            if (File.Exists(FilePath))
-                File.Delete(FilePath);
+            if (File.Exists(path))
+                File.Delete(path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

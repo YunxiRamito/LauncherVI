@@ -128,6 +128,7 @@ internal static class LauncherAccountClient
     private static readonly TimeSpan DefaultTokenLifetime = TimeSpan.FromHours(12);
     // 剩余不到这个时间就静默续期，不打扰玩家。一次续期换一整段新的 12 小时。
     internal static readonly TimeSpan RenewalLeadTime = TimeSpan.FromHours(1);
+    internal static TimeSpan RefreshGracePeriod => LauncherAccountSession.RefreshGracePeriod;
     private static string? _accessToken;
     private static DateTimeOffset? _expiresAt;
     // 令牌与到期时刻要成对读写（续期会同时换掉两者），改动都在这把锁里。
@@ -154,6 +155,19 @@ internal static class LauncherAccountClient
 
     /// <summary>令牌缺失 / 已过期 / 剩余时间不足 <see cref="RenewalLeadTime"/>：该走一次静默续期。</summary>
     internal static bool TokenNeedsRenewal => TokenRemaining is not { } remaining || remaining < RenewalLeadTime;
+
+    internal static bool IsTokenWithinRefreshGrace(DateTimeOffset? expiresAt, DateTimeOffset nowUtc) =>
+        LauncherAccountSession.IsTokenWithinRefreshGrace(expiresAt, nowUtc);
+
+    internal static bool ShouldKeepSessionOnRestore(
+        LauncherRenewalOutcome outcome,
+        bool hasToken,
+        DateTimeOffset? expiresAt,
+        DateTimeOffset nowUtc) =>
+        LauncherAccountSession.ShouldKeepSessionOnRestore(outcome, hasToken, expiresAt, nowUtc);
+
+    internal static string DescribeMissingTokenLog(string? clearedReason) =>
+        LauncherAccountSession.DescribeMissingTokenLog(clearedReason);
 
     internal static async Task<LauncherAccount> SignInAsync(string language, string returnText, string returnLinkText, CancellationToken cancellation,
         Action<Uri> authorizationPageReady)
@@ -555,7 +569,7 @@ internal static class LauncherAccountClient
     /// 令牌续不上时回到未登录：内存里的令牌清掉，会话文件里**只清令牌**，昵称 / 头像 / 徽章
     /// 原样留着 —— 下一次登录成功会被新的整套资料覆盖，中间不让玩家失去"上次是谁"的线索。
     /// </summary>
-    internal static void ForgetToken(LauncherAccount profile, bool writeSession = true)
+    internal static void ForgetToken(LauncherAccount profile, bool writeSession = true, string? reason = null)
     {
         string? previous;
         lock (SessionLock)
@@ -565,9 +579,12 @@ internal static class LauncherAccountClient
         }
         // 会话文件里本来就没有令牌时不必重写：每次启动都摸一遍 DPAPI 文件没有意义。
         if (writeSession)
-            LauncherAccountSession.Save(null, profile, null);
-        LauncherLog.Write("account", previous is null
-            ? "账号会话里没有令牌（登录时站点没有签发），需要重新登录后才能带身份"
-            : "账号令牌已失效，已保留资料并回到未登录状态");
+            LauncherAccountSession.Save(null, profile, null, reason);
+        string message = reason is "rejected" or "expired"
+            ? "上次登录令牌已失效，已保留账号资料，请重新授权登录"
+            : previous is null
+                ? "账号会话里没有令牌，需要重新登录后才能带身份"
+                : "账号令牌已失效，已保留资料并回到未登录状态";
+        LauncherLog.Write("account", message);
     }
 }
