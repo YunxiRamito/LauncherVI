@@ -603,6 +603,15 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         block.Text = text;
         block.Foreground = new SolidColorBrush(LevelColor(text));
+        // 要求用户动手的那类行（目前只有「导出日志」后的提示）单独放大加粗，
+        // 混在一屏 [INFO ] 里也能一眼看到。
+        string notice = Text("consoleExportLog");
+        bool highlighted = notice.Length > 0 && text.Contains(notice, StringComparison.Ordinal);
+        block.FontSize = highlighted ? 14.5 : 12.5;
+        block.FontWeight = highlighted
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+        block.Margin = highlighted ? new Thickness(0, 6, 0, 6) : new Thickness(0);
     }
 
     /// <summary>
