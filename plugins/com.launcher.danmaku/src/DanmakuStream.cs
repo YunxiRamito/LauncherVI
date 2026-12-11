@@ -458,9 +458,9 @@ internal sealed class DanmakuStream : IDisposable
 
     /// <summary>
     /// 解析 ai-thinking 帧：<c>{ messageId, state: pending|done, activity: {...} }</c>。
-    /// <c>activity</c> 的字段与校验逐条对照站点 <c>assets/danmaku.js:476-488</c>（<c>readPublicActivity</c>）：
-    /// phase 必须是已知阶段，turnStartedAt ≥ 0，phaseStartedAt ≥ turnStartedAt 且差值不超过 125 秒；
-    /// rateLimited 只在 retry 阶段、cps 限 0–240、firstThinking 只在 thinking、toolName 只在 tool 阶段保留。
+    /// <c>activity</c> 对齐站点与 <c>dsh-go</c> 约定：支持 <c>waiting / skill / tool / thinking / writing / retry / compaction / approval / question / stopping</c>，
+    /// 读取瞬时速度 <c>tps</c>（tokens/秒，0–400，兼容旧 <c>cps</c> 0–240）与可选档位 <c>level</c>（0–4）；
+    /// 终态（<c>done / error / failed / cancelled / timeout / idle</c>）或 <c>phase == "idle"</c> 统一视为结束，防止卡在「思考中」。
     /// 缺字段或校验不过时 <see cref="DanmakuThinkingState.Activity"/> 为 null，阶段退回 thinking（对齐站点兼容规则）。
     /// </summary>
     private void RaiseThinking(string payload)
@@ -479,13 +479,20 @@ internal sealed class DanmakuStream : IDisposable
                 ? idValue.GetString() ?? string.Empty
                 : string.Empty;
             string state = root.TryGetProperty("state", out var stateValue) && stateValue.ValueKind == JsonValueKind.String
-                ? stateValue.GetString() ?? string.Empty
+                ? (stateValue.GetString() ?? string.Empty).Trim().ToLowerInvariant()
                 : string.Empty;
-            if (id.Length == 0 || state is not ("pending" or "done"))
+            if (id.Length == 0 || state is not ("pending" or "done" or "error" or "failed" or "cancelled" or "timeout" or "idle"))
                 return;
             DanmakuActivitySnapshot? activity = ReadActivity(root);
+            bool pending = state == "pending" && !string.Equals(activity?.Phase, "idle", StringComparison.Ordinal);
+            string fallbackPhase = activity?.Phase
+                ?? (root.TryGetProperty("phase", out var topPhase) && topPhase.ValueKind == JsonValueKind.String
+                    ? DanmakuActivity.Normalize(topPhase.GetString())
+                    : "thinking");
+            if (pending && fallbackPhase == "idle")
+                fallbackPhase = "thinking";
             // 无 activity 的兼容 pending 帧对齐站点 danmaku.js:506，默认走 thinking（思考中）而非 waiting。
-            parsed = new DanmakuThinkingState(id, state == "pending", activity?.Phase ?? "thinking", activity,
+            parsed = new DanmakuThinkingState(id, pending, fallbackPhase, pending ? activity : null,
                 Volatile.Read(ref _serverClockOffsetMs));
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
@@ -505,7 +512,7 @@ internal sealed class DanmakuStream : IDisposable
     }
 
     /// <summary>读出公开活动载荷；字段缺失或校验不过时返回 null（退回 thinking 与本地计时）。</summary>
-    private static DanmakuActivitySnapshot? ReadActivity(JsonElement root)
+    internal static DanmakuActivitySnapshot? ReadActivity(JsonElement root)
     {
         if (!root.TryGetProperty("activity", out JsonElement activity) || activity.ValueKind != JsonValueKind.Object)
             return null;
@@ -514,7 +521,7 @@ internal sealed class DanmakuStream : IDisposable
                        phaseValue.ValueKind == JsonValueKind.String
             ? (phaseValue.GetString() ?? string.Empty).Trim().ToLowerInvariant()
             : string.Empty;
-        if (phase is not ("waiting" or "thinking" or "writing" or "retry" or "tool" or "skill" or "compaction"))
+        if (!DanmakuActivity.IsKnownPhase(phase))
             return null;
 
         if (!activity.TryGetProperty("turnStartedAt", out JsonElement turnValue) ||
@@ -529,10 +536,18 @@ internal sealed class DanmakuStream : IDisposable
                            activity.TryGetProperty("rateLimited", out JsonElement limitedValue) &&
                            limitedValue.ValueKind == JsonValueKind.True;
 
-        double? cps = null;
-        if (activity.TryGetProperty("cps", out JsonElement cpsValue) && cpsValue.ValueKind == JsonValueKind.Number &&
-            cpsValue.TryGetDouble(out double speed) && speed >= 0 && speed <= 240)
-            cps = speed;
+        double? tps = TryReadBoundedDouble(activity, "tps", 0, 400)
+                      ?? TryReadBoundedDouble(activity, "instantSpeed", 0, 400);
+
+        double? cps = TryReadBoundedDouble(activity, "cps", 0, 240);
+
+        int? level = null;
+        if (activity.TryGetProperty("level", out JsonElement levelValue) &&
+            levelValue.ValueKind == JsonValueKind.Number &&
+            levelValue.TryGetInt32(out int parsedLevel) && parsedLevel is >= 0 and <= 4)
+        {
+            level = parsedLevel;
+        }
 
         bool firstThinking = phase == "thinking" &&
                              activity.TryGetProperty("firstThinking", out JsonElement firstValue) &&
@@ -543,12 +558,36 @@ internal sealed class DanmakuStream : IDisposable
             toolValue.ValueKind == JsonValueKind.String)
         {
             string raw = (toolValue.GetString() ?? string.Empty).Trim();
-            if (raw is "site-facts" or "web-search")
+            if (IsSafeToolIdentifier(raw))
                 toolName = raw;
         }
 
         return new DanmakuActivitySnapshot(phase, turnStartedAt, phaseStartedAt, rateLimited, cps, firstThinking,
-            toolName);
+            toolName, tps, level);
+    }
+
+    private static double? TryReadBoundedDouble(JsonElement obj, string name, double min, double max)
+    {
+        if (obj.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number &&
+            value.TryGetDouble(out double parsed) && double.IsFinite(parsed) && parsed >= min && parsed <= max)
+        {
+            return parsed;
+        }
+        return null;
+    }
+
+    private static bool IsSafeToolIdentifier(string raw)
+    {
+        if (raw.Length is 0 or > 32)
+            return false;
+        if (!char.IsAsciiLetterOrDigit(raw[0]))
+            return false;
+        foreach (char c in raw)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+                return false;
+        }
+        return true;
     }
     /// <summary>
     /// 处理一帧 <c>event: mute</c>。判据逐条对照站点前端 <c>setMute()</c>（<c>assets/danmaku.js:3335-3351</c>）：
@@ -1424,9 +1463,10 @@ internal static class DanmakuAnswerLinks
 internal sealed record DanmakuLikeCount(string MessageId, int Count);
 
 /// <summary>
-/// 一帧 <c>ai-thinking</c> 的公开活动载荷（字段与校验对齐站点 <c>assets/danmaku.js:476-488</c>）。
-/// 时间都是 epoch 毫秒；<see cref="RateLimited"/> 只在 <c>retry</c>、<see cref="FirstThinking"/> 只在
-/// <c>thinking</c>、<see cref="ToolName"/> 只在 <c>tool</c>（且只收 <c>site-facts</c> / <c>web-search</c>）时才有值。
+/// 一帧 <c>ai-thinking</c> 的公开活动载荷（字段与校验对齐站点及 <c>dsh-go</c> 瞬时思考速度协议）。
+/// 时间都是 epoch 毫秒；<see cref="Tps"/> 为瞬时 tokens/秒（0–400，主通道，兼容旧 <see cref="Cps"/> 0–240），
+/// <see cref="Level"/> 为可选服务端迟滞档位（0–4）；<see cref="RateLimited"/> 只在 <c>retry</c>、
+/// <see cref="FirstThinking"/> 只在 <c>thinking</c>、<see cref="ToolName"/> 只在 <c>tool</c> 时保留。
 /// </summary>
 internal sealed record DanmakuActivitySnapshot(
     string Phase,
@@ -1435,7 +1475,9 @@ internal sealed record DanmakuActivitySnapshot(
     bool RateLimited,
     double? Cps,
     bool FirstThinking,
-    string ToolName);
+    string ToolName,
+    double? Tps = null,
+    int? Level = null);
 
 /// <summary>
 /// 一条「哦鲸鲸正在想」的状态：pending=开始、done=结束，phase 是公开相位之一。

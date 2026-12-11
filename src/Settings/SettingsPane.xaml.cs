@@ -144,7 +144,10 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.ThemeSetActiveRequested += ThemeStoreSetActiveRequested;
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
+        WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
+        ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
+        ModsControl.ModsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();
         // Order mirrors the visual order in SettingsPane.xaml, grouped as
         // basics / game / look, and matches LauncherAppearanceSettings.SettingsRailPageOrder
         // so the Up/Down and Tab order never disagrees with what the user sees.

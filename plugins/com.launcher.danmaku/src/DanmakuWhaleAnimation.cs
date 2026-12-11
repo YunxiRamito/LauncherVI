@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -37,8 +38,40 @@ internal static class DanmakuWhaleAnimation
     /// <summary>帧数（APNG 60 帧 @20fps）。</summary>
     internal const int FrameTotal = 60;
 
-    /// <summary>逐帧间隔（50ms = 20fps，与站点 APNG 一致）。</summary>
+    /// <summary>原生帧率（20fps，与 MIT 60 帧 APNG 一致；1.0× 倍率下每帧 50ms）。</summary>
+    internal const double NativeFps = 20.0;
+
+    /// <summary>基准逐帧间隔（50ms = 20fps）。</summary>
     internal const double FrameIntervalMs = 50;
+
+    /// <summary>平滑驱动定时器的节拍（约 60Hz，实际步进按 Stopwatch 高精度 dt 累加，仅换帧时刷新 Image.Source）。</summary>
+    internal const double TickIntervalMs = 16;
+
+    /// <summary>速度追向目标的时间常数（秒），与 <c>dsh-go</c> <c>whale_tail.dart</c> 的 <c>_ease = 0.35</c> 一致。</summary>
+    internal const double RateEaseSeconds = 0.35;
+
+    internal const double MinRate = 0.25;
+    internal const double MaxRate = 3.0;
+
+    /// <summary>
+    /// 推进一拍鲸尾相位与平滑倍率（对齐 <c>dsh-go</c> <c>whale_tail.dart</c> 的指数阻尼与连续小数相位）：
+    /// <c>rate += (target - rate) * (1 - exp(-dt / 0.35))</c>，<c>phase = (phase + dt * 20 * rate) % frames</c>。
+    /// </summary>
+    internal static (double Rate, double Phase, int Frame) AdvanceStep(
+        double rate, double targetRate, double phase, double dtSeconds, int frameCount)
+    {
+        int count = Math.Max(1, frameCount);
+        double dt = double.IsFinite(dtSeconds) ? Math.Clamp(dtSeconds, 0.0, 0.1) : 0.0;
+        double clampedTarget = double.IsFinite(targetRate) ? Math.Clamp(targetRate, MinRate, MaxRate) : 0.5;
+        double currentRate = double.IsFinite(rate) ? Math.Clamp(rate, MinRate, MaxRate) : clampedTarget;
+        double alpha = dt > 0 ? 1.0 - Math.Exp(-dt / RateEaseSeconds) : 0.0;
+        double nextRate = currentRate + (clampedTarget - currentRate) * alpha;
+        double nextPhase = (phase + dt * NativeFps * nextRate) % count;
+        if (nextPhase < 0)
+            nextPhase += count;
+        int frame = Math.Clamp((int)Math.Floor(nextPhase), 0, count - 1);
+        return (nextRate, nextPhase, frame);
+    }
 
     /// <summary>最多缓存几套最近颜色。</summary>
     private const int ColorCacheSize = 3;
@@ -432,7 +465,8 @@ internal static class DanmakuWhaleAnimation
     }
 
     /// <summary>
-    /// 一枚鲸尾：能跑帧就用染好的 <see cref="Image"/> 逐帧翻；否则挂矢量 <see cref="Path"/>，不启动定时器。
+    /// 一枚鲸尾：能跑帧就用染好的 <see cref="Image"/> 按瞬时思考速度平滑推进帧相位（指数阻尼 τ=0.35s，
+    /// 对齐 <c>dsh-go</c> <c>whale_tail.dart</c>）；禁用动效或资产缺失时挂静态矢量 <see cref="Path"/>，不启动定时器。
     /// 尺寸按调用方给的宽高（站点比例 1.5rem 宽 / 5:4）。
     /// </summary>
     internal sealed class WhalePlayer
@@ -447,6 +481,11 @@ internal static class DanmakuWhaleAnimation
         private ImageSource[]? _frames;
         private Color _ink = Colors.White;
         private int _frame;
+        private double _phase;
+        private int _level = 1;
+        private double _rate = 0.5;
+        private double _targetRate = 0.5;
+        private long _lastTickTimestamp;
         private bool _running;
         private bool _animate = true;
         private bool _painted;
@@ -481,6 +520,19 @@ internal static class DanmakuWhaleAnimation
         /// <summary>当前实际用哪条渲染通道（帧 = 位图；矢量 = WHALE_PATH）。</summary>
         internal bool UsingFrames => _image.Visibility == Visibility.Visible;
 
+        internal int CurrentLevel => _level;
+        internal double CurrentRate => _rate;
+        internal double TargetRate => _targetRate;
+
+        /// <summary>按当前思考档位（0–4）与瞬时速度（<c>tps</c> / 兼容 <c>cps</c>）更新目标摆尾倍率。</summary>
+        internal void SetSpeed(int level, double? tps = null, double? cps = null)
+        {
+            _level = Math.Clamp(level, 0, 4);
+            _targetRate = Math.Clamp(DanmakuActivity.TargetTailRate(_level, tps, cps), MinRate, MaxRate);
+            if (!_running)
+                _rate = _targetRate;
+        }
+
         internal void SetMotionEnabled(bool enabled)
         {
             if (_animate == enabled)
@@ -488,7 +540,7 @@ internal static class DanmakuWhaleAnimation
             _animate = enabled;
             StopTimer();
             if (_running)
-                Paint(_frame);
+                Start();
         }
 
         /// <summary>
@@ -509,7 +561,7 @@ internal static class DanmakuWhaleAnimation
         /// <summary>现在能不能逐帧翻：用户没关动效 + 系统没开「减弱动态」。</summary>
         private bool Animated => _animate && MotionEnabled && SystemAnimationsEnabled;
 
-        /// <summary>显示并（在允许动效时）开始翻帧；不允许动效时切矢量鲸尾，一个定时器都不起。</summary>
+        /// <summary>显示并（在允许动效时）开始按瞬时速度平滑翻帧；不允许动效时切矢量鲸尾，一个定时器都不起。</summary>
         internal void Start()
         {
             _running = true;
@@ -527,7 +579,7 @@ internal static class DanmakuWhaleAnimation
             Paint(_frame);
             if (_frames is not { Length: > 1 })
             {
-                // 合成失败或只有一帧：停在静态画面上，不为它跑 20fps 的定时器。
+                // 合成失败或只有一帧：停在静态画面上，不为它跑定时器。
                 StopTimer();
                 return;
             }
@@ -537,8 +589,9 @@ internal static class DanmakuWhaleAnimation
                 return;
             try
             {
+                _lastTickTimestamp = Stopwatch.GetTimestamp();
                 var timer = queue.CreateTimer();
-                timer.Interval = TimeSpan.FromMilliseconds(FrameIntervalMs);
+                timer.Interval = TimeSpan.FromMilliseconds(TickIntervalMs);
                 timer.IsRepeating = true;
                 _tick = (_, _) =>
                 {
@@ -550,8 +603,22 @@ internal static class DanmakuWhaleAnimation
                     }
                     if (_frames is not { Length: > 0 } frames)
                         return;
-                    _frame = (_frame + 1) % frames.Length;
-                    _image.Source = frames[_frame];
+
+                    long nowTs = Stopwatch.GetTimestamp();
+                    double dt = _lastTickTimestamp > 0
+                        ? (nowTs - _lastTickTimestamp) / (double)Stopwatch.Frequency
+                        : TickIntervalMs / 1000.0;
+                    _lastTickTimestamp = nowTs;
+
+                    (double nextRate, double nextPhase, int nextFrame) =
+                        AdvanceStep(_rate, _targetRate, _phase, dt, frames.Length);
+                    _rate = nextRate;
+                    _phase = nextPhase;
+                    if (nextFrame != _frame)
+                    {
+                        _frame = nextFrame;
+                        _image.Source = frames[_frame];
+                    }
                 };
                 timer.Tick += _tick;
                 timer.Start();
@@ -571,7 +638,10 @@ internal static class DanmakuWhaleAnimation
         {
             _running = false;
             StopTimer();
+            _lastTickTimestamp = 0;
+            _phase = 0;
             _frame = 0;
+            _rate = _targetRate;
             if (_painted)
                 Paint(_frame);
         }

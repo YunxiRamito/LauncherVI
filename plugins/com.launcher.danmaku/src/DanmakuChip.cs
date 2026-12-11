@@ -394,17 +394,18 @@ internal static class DanmakuChip
                 _likeHeart.Foreground = brush;
         }
 
-        internal void SetThinking(bool pending, string text)
+        internal void SetThinking(bool pending, string text, int level = 1, double? tps = null, double? cps = null)
         {
             if (_thinking is null)
                 return;
             if (pending)
-                _thinking.Show(text);
+                _thinking.Show(text, level, tps, cps);
             else
                 _thinking.Hide();
         }
 
-        internal void RepaintThinking(string text) => _thinking?.Show(text);
+        internal void RepaintThinking(string text, int level = 1, double? tps = null, double? cps = null) =>
+            _thinking?.Show(text, level, tps, cps);
 
         internal string Describe()
         {
@@ -1407,11 +1408,12 @@ internal static class DanmakuChip
                 _row.CornerRadius = radius;
         }
 
-        internal void Show(string text)
+        internal void Show(string text, int level = 1, double? tps = null, double? cps = null)
         {
             if (text.Length > 0)
                 _label.Text = text;
             _collapseAt = 0;
+            _whale.SetSpeed(level, tps, cps);
 
             if (_row.Visibility == Visibility.Visible)
             {

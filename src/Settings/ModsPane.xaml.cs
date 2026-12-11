@@ -1,3 +1,4 @@
+using System.Globalization;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -8,15 +9,18 @@ using Windows.UI;
 namespace LauncherVI;
 
 /// <summary>
-/// 设置「游戏」分组下的「Mod」管理页：集中展示工坊已安装 Mod（精确台账卸载）
-/// 与各已部署端口/游戏目录下 <c>mods/</c> 文件夹中的本地文件。
+/// 设置「游戏」分组下的「Mod」管理页：按已部署仓库分组展示工坊与本地导入的 Mod
+///（支持分仓库启用/禁用 .dll ↔ .dll.disabled、打开配置目录、精确台账卸载与本地 .zip/.dll 导入），
+/// 以及各已部署端口/游戏目录下 <c>mods/</c> 文件夹中的本地文件。
 /// </summary>
 public sealed partial class ModsPane : UserControl
 {
     private readonly List<Button> _dynamicButtons = [];
+    private readonly List<Control> _dynamicToggles = [];
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
     private LauncherText? _text;
+    private string _language = "zh-CN";
 
     private Brush _cardBrush = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
     private Brush _lineBrush = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
@@ -31,6 +35,8 @@ public sealed partial class ModsPane : UserControl
     }
 
     internal event EventHandler? OpenWorkshopRequested;
+    internal event EventHandler? ModsChanged;
+    internal event Action<string?>? OpenRepositoryPickerRequested;
     internal event EventHandler<string>? SoundRequested;
     internal event Action<Button>? FocusButtonCreated;
     internal event Action<Button>? FocusButtonRemoved;
@@ -38,13 +44,16 @@ public sealed partial class ModsPane : UserControl
     internal void ApplyLocalization(LauncherText text)
     {
         _text = text;
+        _language = text.Language;
         HeadingText.Text = T("modsSection", "Mod");
-        SubtitleText.Text = T("modsSubtitle", "管理已安装的创意工坊 Mod 与游戏/端口目录中的 mods 文件夹。");
+        SubtitleText.Text = T("modsSubtitle", "管理已安装的创意工坊与本地导入 Mod（支持按仓库独立启用/禁用与自动迁移）。");
+        ImportLocalButtonText.Text = T("modsImportLocal", "导入本地 Mod");
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
         TargetFolderLabel.Text = T("modsTargetFolder", "目标 mods 文件夹");
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
-        WorkshopSectionTitle.Text = T("modsWorkshopTitle", "创意工坊已安装 Mod");
+        WorkshopSectionTitle.Text = T("modsWorkshopTitle", "已安装 Mod（按仓库分组）");
         LocalFilesSectionTitle.Text = T("modsLocalFilesTitle", "当前 mods 文件夹内容");
+        AutomationProperties.SetName(ImportLocalButton, ImportLocalButtonText.Text);
         AutomationProperties.SetName(OpenWorkshopButton, OpenWorkshopButtonText.Text);
         AutomationProperties.SetName(OpenFolderButton, OpenFolderButtonText.Text);
         AutomationProperties.SetName(RefreshButton, T("workshopRefresh", "刷新"));
@@ -76,11 +85,13 @@ public sealed partial class ModsPane : UserControl
     {
         var stops = new List<Control>
         {
+            ImportLocalButton,
             OpenWorkshopButton,
             RefreshButton,
             FolderComboBox,
             OpenFolderButton,
         };
+        stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         return stops.ToArray();
     }
@@ -162,21 +173,24 @@ public sealed partial class ModsPane : UserControl
             ? _folders[FolderComboBox.SelectedIndex]
             : _folders.FirstOrDefault();
 
-    private void ClearDynamicButtons()
+    private void ClearDynamicControls()
     {
         foreach (var btn in _dynamicButtons)
             FocusButtonRemoved?.Invoke(btn);
         _dynamicButtons.Clear();
+        _dynamicToggles.Clear();
     }
 
     private void RenderWorkshopMods()
     {
-        ClearDynamicButtons();
+        ClearDynamicControls();
         WorkshopModsHost.Children.Clear();
 
         var mods = LauncherWorkshopRegistry.Default()
             .Load()
             .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(r => string.IsNullOrWhiteSpace(r.TargetRepo) ? "~" : r.TargetRepo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.EffectiveDisplayName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (mods.Count == 0)
@@ -190,7 +204,7 @@ public sealed partial class ModsPane : UserControl
                 Padding = new Thickness(14, 12, 14, 12),
                 Child = new TextBlock
                 {
-                    Text = T("modsWorkshopEmpty", "尚未通过创意工坊安装任何 Mod，可点击上方「前往创意工坊」浏览获取。"),
+                    Text = T("modsWorkshopEmpty", "尚未安装任何已追踪 Mod，可点击上方「导入本地 Mod」或「前往创意工坊」获取。"),
                     FontSize = 12,
                     Foreground = _mutedBrush,
                     TextWrapping = TextWrapping.Wrap,
@@ -201,73 +215,188 @@ public sealed partial class ModsPane : UserControl
             return;
         }
 
-        foreach (var mod in mods)
+        var groups = mods.GroupBy(
+            r => string.IsNullOrWhiteSpace(r.TargetRepo) ? T("modsUngroupedRepo", "通用 / 未关联仓库") : r.TargetRepo,
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in groups)
         {
-            var card = new Border
+            var groupHeader = new TextBlock
             {
-                Background = _cardBrush,
-                BorderBrush = _lineBrush,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(14, 11, 14, 11),
-            };
-            var stack = new StackPanel { Spacing = 6 };
-            var head = new Grid { ColumnSpacing = 8 };
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var titleStack = new StackPanel { Spacing = 2 };
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = mod.Id,
-                FontSize = 13.5,
+                Text = string.Format(CultureInfo.CurrentCulture, T("modsRepoGroupHeader", "{0} · {1} 个 Mod"), group.Key, group.Count()),
+                FontSize = 12,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = _textBrush,
-            });
-            var meta = new List<string> { $"v{mod.Version}", $"{mod.Files.Count} files" };
-            if (!string.IsNullOrWhiteSpace(mod.TargetRepo))
-                meta.Add(mod.TargetRepo);
-            titleStack.Children.Add(new TextBlock
-            {
-                Text = string.Join(" · ", meta),
-                FontSize = 11.5,
                 Foreground = _mutedBrush,
-            });
-            head.Children.Add(titleStack);
-
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-            var openBtn = CreateActionButton(T("workshopOpenFolder", "打开目录"), $"ModOpen_{mod.Id}");
-            openBtn.Click += (_, _) =>
-            {
-                SoundRequested?.Invoke(this, "selected");
-                if (Directory.Exists(mod.InstalledPath))
-                    LauncherPaths.RevealInExplorer(mod.InstalledPath);
+                Margin = new Thickness(4, 4, 4, 0),
             };
-            var removeBtn = CreateActionButton(T("workshopUninstall", "卸载"), $"ModUninstall_{mod.Id}");
-            removeBtn.Click += (_, _) =>
-            {
-                SoundRequested?.Invoke(this, "selected");
-                var res = LauncherWorkshopStore.UninstallExtension("mod", mod.Id);
-                StatusText.Text = res.Message;
-                Refresh();
-            };
-            actions.Children.Add(openBtn);
-            actions.Children.Add(removeBtn);
-            Grid.SetColumn(actions, 1);
-            head.Children.Add(actions);
+            WorkshopModsHost.Children.Add(groupHeader);
 
-            stack.Children.Add(head);
-            stack.Children.Add(new TextBlock
+            foreach (var mod in group)
             {
-                Text = mod.InstalledPath,
-                FontSize = 11,
-                Foreground = _mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            card.Child = stack;
-            LauncherCornerStyle.Sweep(card);
-            WorkshopModsHost.Children.Add(card);
+                WorkshopModsHost.Children.Add(BuildModCard(mod));
+            }
         }
+    }
+
+    private Border BuildModCard(WorkshopInstalledRecord mod)
+    {
+        string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}");
+        bool isLocal = string.Equals(mod.SourceType, "local", StringComparison.OrdinalIgnoreCase);
+
+        var card = new Border
+        {
+            Background = _cardBrush,
+            BorderBrush = _lineBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 11, 14, 11),
+        };
+        var stack = new StackPanel { Spacing = 7 };
+
+        var head = new Grid { ColumnSpacing = 10 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var titleStack = new StackPanel { Spacing = 3 };
+        var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        nameRow.Children.Add(new TextBlock
+        {
+            Text = mod.EffectiveDisplayName,
+            FontSize = 13.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = mod.Enabled ? _textBrush : _mutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        nameRow.Children.Add(new Border
+        {
+            Background = _accentSoftBrush,
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = isLocal ? T("modsSourceLocal", "本地导入") : T("modsSourceWorkshop", "创意工坊"),
+                FontSize = 10.5,
+                Foreground = _accentBrush,
+            },
+        });
+        titleStack.Children.Add(nameRow);
+
+        var meta = new List<string>
+        {
+            isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}",
+            string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count),
+            mod.Enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用"),
+        };
+        if (!string.IsNullOrWhiteSpace(mod.TargetVersion))
+            meta.Add(mod.TargetVersion);
+        if (mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Any(p => string.Equals(p, f, StringComparison.OrdinalIgnoreCase))))
+            meta.Add(T("modsProxyTag", "代理模式"));
+
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = string.Join(" · ", meta),
+            FontSize = 11.5,
+            Foreground = _mutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        head.Children.Add(titleStack);
+
+        var toggle = new ToggleSwitch
+        {
+            IsOn = mod.Enabled,
+            MinWidth = 0,
+            OnContent = string.Empty,
+            OffContent = string.Empty,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetAutomationId(toggle, $"ModToggle_{safeKey}");
+        AutomationProperties.SetName(toggle, $"{mod.EffectiveDisplayName} ({mod.TargetRepo})");
+        bool syncingToggle = false;
+        toggle.Toggled += (_, _) =>
+        {
+            if (syncingToggle)
+                return;
+            bool desired = toggle.IsOn;
+            var res = LauncherWorkshopStore.SetModEnabled(mod, desired, language: _language);
+            StatusText.Text = res.Message;
+            if (!res.Ok)
+            {
+                syncingToggle = true;
+                toggle.IsOn = !desired;
+                syncingToggle = false;
+                SoundRequested?.Invoke(this, "back");
+                return;
+            }
+            SoundRequested?.Invoke(this, "toggle");
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+            Refresh();
+        };
+        _dynamicToggles.Add(toggle);
+        Grid.SetColumn(toggle, 1);
+        head.Children.Add(toggle);
+        stack.Children.Add(head);
+
+        // Action row (config folder, mod folder, per-repo uninstall)
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (!string.IsNullOrWhiteSpace(mod.ConfigPath) &&
+            LauncherWorkshopCatalogParser.TryResolveSafeConfigPath(mod.ConfigPath, mod.InstalledPath, out string resolvedConfigDir))
+        {
+            var cfgBtn = CreateActionButton(T("workshopOpenConfigFolder", "打开配置目录"), $"ModOpenConfig_{safeKey}");
+            cfgBtn.Click += (_, _) =>
+            {
+                SoundRequested?.Invoke(this, "selected");
+                try
+                {
+                    LauncherPaths.EnsureDir(resolvedConfigDir);
+                    LauncherPaths.RevealInExplorer(resolvedConfigDir);
+                }
+                catch (Exception ex)
+                {
+                    StatusText.Text = ex.Message;
+                }
+            };
+            actions.Children.Add(cfgBtn);
+        }
+
+        var openBtn = CreateActionButton(T("workshopOpenFolder", "打开目录"), $"ModOpen_{safeKey}");
+        openBtn.Click += (_, _) =>
+        {
+            SoundRequested?.Invoke(this, "selected");
+            string modsSub = Path.Combine(mod.InstalledPath, "mods");
+            string targetDir = Directory.Exists(modsSub) ? modsSub : mod.InstalledPath;
+            if (Directory.Exists(targetDir))
+                LauncherPaths.RevealInExplorer(targetDir);
+        };
+        actions.Children.Add(openBtn);
+
+        var removeBtn = CreateActionButton(T("workshopUninstall", "卸载"), $"ModUninstall_{safeKey}");
+        removeBtn.Click += (_, _) =>
+        {
+            SoundRequested?.Invoke(this, "selected");
+            var res = LauncherWorkshopStore.UninstallModRecord(mod, language: _language);
+            StatusText.Text = res.Message;
+            if (res.Ok)
+            {
+                ModsChanged?.Invoke(this, EventArgs.Empty);
+                Refresh();
+            }
+        };
+        actions.Children.Add(removeBtn);
+
+        stack.Children.Add(actions);
+        stack.Children.Add(new TextBlock
+        {
+            Text = mod.InstalledPath,
+            FontSize = 11,
+            Foreground = _mutedBrush,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        card.Child = stack;
+        LauncherCornerStyle.Sweep(card);
+        return card;
     }
 
     private void RenderLocalFiles()
@@ -312,6 +441,7 @@ public sealed partial class ModsPane : UserControl
             {
                 bool isDir = Directory.Exists(entry);
                 string name = Path.GetFileName(entry);
+                bool isDisabledFile = !isDir && name.EndsWith(LauncherWorkshopStore.DisabledSuffix, StringComparison.OrdinalIgnoreCase);
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                 row.Children.Add(new FontIcon
                 {
@@ -324,7 +454,7 @@ public sealed partial class ModsPane : UserControl
                 {
                     Text = name,
                     FontSize = 12,
-                    Foreground = _textBrush,
+                    Foreground = isDisabledFile ? _mutedBrush : _textBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 });
                 LocalFilesHost.Children.Add(row);
@@ -360,6 +490,72 @@ public sealed partial class ModsPane : UserControl
         _dynamicButtons.Add(btn);
         FocusButtonCreated?.Invoke(btn);
         return btn;
+    }
+
+    private async void ImportLocalButton_Click(object sender, RoutedEventArgs e)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        try
+        {
+            await ImportLocalModAsync().ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex.Message;
+        }
+    }
+
+    private async Task ImportLocalModAsync()
+    {
+        if (XamlRoot is null)
+            return;
+
+        IntPtr hwnd = App.MainWindowHandle();
+        string? filePath = LauncherPluginFileDialog.Show(
+            hwnd,
+            PluginPathKind.File,
+            T("modsImportDialogTitle", "选择本地 Mod 文件（.zip / .dll）"),
+            string.Empty,
+            ["*.zip;*.dll", "*.zip", "*.dll"]);
+        if (string.IsNullOrWhiteSpace(filePath))
+            return;
+
+        var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        string fileName = Path.GetFileName(filePath);
+
+        var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(
+            XamlRoot,
+            theme,
+            string.Format(CultureInfo.CurrentCulture, T("modsImportTargetTitle", "导入本地 Mod · {0}"), fileName),
+            T("modsImportTargetIntro", "选择要导入到的已部署仓库（导入后支持分仓库开关、卸载与仓库升级自动迁移）："),
+            deployedBuilds,
+            recommendedRepos: [],
+            existingRecords: [],
+            targetVersion: null,
+            installLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
+            backupNoticeText: null,
+            T,
+            s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
+
+        if (picker.GoToRepoPicker)
+        {
+            OpenRepositoryPickerRequested?.Invoke(null);
+            return;
+        }
+        if (!picker.Confirmed || picker.InstallTargets.Count == 0)
+            return;
+
+        var result = LauncherWorkshopStore.ImportLocalModToRepos(
+            filePath,
+            picker.InstallTargets,
+            language: _language);
+        StatusText.Text = result.Summary;
+        if (result.InstalledCount > 0)
+        {
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+            Refresh();
+        }
     }
 
     private void FolderComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)

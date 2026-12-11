@@ -42,6 +42,20 @@
                                        TextWrapping="Wrap" />
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="ImportLocalButton"
+                                    Click="ImportLocalButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="Transparent"
+                                    BorderBrush="{StaticResource ModsLineBrush}"
+                                    BorderThickness="1"
+                                    Foreground="{StaticResource ModsTextBrush}"
+                                    AutomationProperties.AutomationId="ModsImportLocalButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE8E5;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="ImportLocalButtonText" Text="导入本地 Mod" FontSize="12" />
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="OpenWorkshopButton"
                                     Click="OpenWorkshopButton_Click"
                                     MinHeight="32"

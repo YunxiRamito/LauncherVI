@@ -628,6 +628,16 @@ internal static class DanmakuLocale
 
     internal static string ActivityTurn(string? language) => Pick(language, "本轮", "本輪", "Turn", "全体");
     internal static string ActivityStep(string? language) => Pick(language, "本步", "本步", "Step", "ステップ");
+    internal static string ActivitySpeedTps(string? language, double tps)
+    {
+        string value = Math.Round(tps).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        return Pick(language, $"{value} tok/s", $"{value} tok/s", $"{value} tok/s", $"{value} tok/s");
+    }
+    internal static string ActivitySpeedCps(string? language, double cps)
+    {
+        string value = Math.Round(cps).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        return Pick(language, $"{value} 字/秒", $"{value} 字/秒", $"{value} ch/s", $"{value} 字/秒");
+    }
     internal static string ActivityPending(string? language, int count) => Pick(language,
         $"同时处理 {count} 条", $"同時處理 {count} 條", $"{count} pending", $"{count} 件を処理中");
     internal static string ActivityOpenHint(string? language) => Pick(language,

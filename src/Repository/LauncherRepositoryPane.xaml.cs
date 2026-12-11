@@ -637,7 +637,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 _cancellation.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
-            LauncherInstalledBuilds.Record(new InstalledBuild
+            var installedRecord = LauncherInstalledBuilds.Record(new InstalledBuild
             {
                 Repo = repository.Repo,
                 Version = version.Name,
@@ -648,6 +648,16 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o"),
             });
+            try
+            {
+                var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(installedRecord);
+                if (migrated.MigratedCount > 0)
+                    LauncherLog.Write("repository", $"仓库 {repository.Repo} ({version.Name}) 已自动迁移 {migrated.MigratedCount} 个已安装 Mod。");
+            }
+            catch (Exception migrateError)
+            {
+                LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
+            }
             installed = true;
             job.SetProgress(100, "完成", outcome.File);
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);

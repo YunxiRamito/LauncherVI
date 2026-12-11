@@ -1,5 +1,15 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using LauncherVI;
+using LauncherVI.Engine;
+
+string testRoot = Path.Combine(Path.GetTempPath(), $"launchervi-workshop-checks-{Guid.NewGuid():N}");
+Directory.CreateDirectory(testRoot);
+Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(testRoot, "data"));
 
 int passed = 0;
 int failed = 0;
@@ -25,79 +35,768 @@ void Assert(bool cond, string message)
         throw new InvalidOperationException(message);
 }
 
-Check("IsAllowedPackageUrl resolves relative R2 keys and blocks untrusted hosts", () =>
+static byte[] CreateZipBytes(params (string EntryName, byte[] Content)[] entries)
 {
-    Assert(LauncherWorkshopCatalogParser.IsAllowedPackageUrl("extensions/demo-1.0.0.zip", out var relUri), "relative key should pass");
-    Assert(relUri!.AbsoluteUri == "https://dl.ramirinko.top/extensions/demo-1.0.0.zip", $"unexpected url {relUri}");
-    Assert(LauncherWorkshopCatalogParser.IsAllowedPackageUrl("https://dl.ramirinko.top/extensions/a.zip", out _), "dl host should pass");
-    Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("https://evil.example.com/a.zip", out _), "untrusted host must fail");
-    Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("../escape.zip", out _), "traversal must fail");
-    Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("http://dl.ramirinko.top/a.zip", out _), "http must fail");
-});
-
-Check("ParseExtensionsJson parses items, relative URLs, localization, and themeDownloads", () =>
-{
-    const string json = """
+    using var ms = new MemoryStream();
+    using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
     {
-      "schemaVersion": 1,
-      "updatedAt": "2026-12-11T00:00:00Z",
-      "themeDownloads": { "vice-sunset": 42 },
-      "items": [
+        foreach (var (name, content) in entries)
         {
-          "id": "community.trainer",
-          "kind": "mod",
-          "version": "1.2.0",
-          "author": "Tester",
-          "title": { "zh-CN": "罪城修改器", "en": "Vice Trainer", "ja": "バイス・トレーナー" },
-          "description": { "zh-CN": "测试简介", "en": "Test desc" },
-          "targetRepos": ["TrustNo1/Darner"],
-          "package": { "url": "extensions/trainer-1.2.0.zip", "sizeBytes": 2048 },
-          "downloads": 19,
-          "featured": true
+            var e = archive.CreateEntry(name);
+            using var s = e.Open();
+            s.Write(content, 0, content.Length);
         }
-      ]
     }
-    """;
-    var (items, themeDownloads, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
-    Assert(items.Count == 1, $"expected 1 item, got {items.Count}");
-    var item = items[0];
-    Assert(item.LocalizedTitle("en") == "Vice Trainer", "en localization failed");
-    Assert(item.LocalizedTitle("ja") == "バイス・トレーナー", "ja localization failed");
-    Assert(item.LocalizedTitle("zh-CN") == "罪城修改器", "zh-CN localization failed");
-    Assert(item.PackageUrl == "https://dl.ramirinko.top/extensions/trainer-1.2.0.zip", "relative URL not resolved");
-    Assert(item.Downloads == 19, "downloads count mismatch");
-    Assert(themeDownloads["vice-sunset"] == 42, "themeDownloads mismatch");
-});
+    return ms.ToArray();
+}
 
-Check("MergeWithThemes combines extensions with R2 themes.json packs and attaches download counts", () =>
+static string Sha256Hex(byte[] data) =>
+    Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+try
 {
-    const string themesJson = """
+    Check("IsAllowedPackageUrl resolves relative R2 keys and blocks untrusted hosts", () =>
     {
-      "schemaVersion": 1,
-      "packs": [
+        Assert(LauncherWorkshopCatalogParser.IsAllowedPackageUrl("extensions/demo-1.0.0.zip", out var relUri), "relative key should pass");
+        Assert(relUri!.AbsoluteUri == "https://dl.ramirinko.top/extensions/demo-1.0.0.zip", $"unexpected url {relUri}");
+        Assert(LauncherWorkshopCatalogParser.IsAllowedPackageUrl("https://dl.ramirinko.top/extensions/a.zip", out _), "dl host should pass");
+        Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("https://evil.example.com/a.zip", out _), "untrusted host must fail");
+        Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("../escape.zip", out _), "traversal must fail");
+        Assert(!LauncherWorkshopCatalogParser.IsAllowedPackageUrl("http://dl.ramirinko.top/a.zip", out _), "http must fail");
+    });
+
+    Check("ParseExtensionsJson parses Mod v2 metadata (installLayout, proxyFiles, proxyMarker, configPath, backupNotice, dependencies, localized changelog)", () =>
+    {
+        const string json = """
         {
-          "id": "vice-sunset",
-          "displayName": "Vice Sunset",
-          "gameVariant": "vi",
-          "version": "1.0.0",
-          "sizeBytes": 1024,
-          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "url": "theme-packs/vice-sunset/1.0.0/vice-sunset.vitheme",
-          "description": { "zh-CN": "日落主题", "en": "Sunset theme" }
+          "schemaVersion": 1,
+          "updatedAt": "2026-12-11T00:00:00Z",
+          "themeDownloads": { "vice-sunset": 42 },
+          "items": [
+            {
+              "id": "community.worldsmith",
+              "kind": "mod",
+              "packageMode": "mod-package",
+              "version": "2026.12.10.3",
+              "author": "WorldSmith",
+              "title": { "zh-CN": "WorldSmith 修改器", "zh-TW": "WorldSmith 修改器", "en": "WorldSmith Trainer", "ja": "WorldSmith トレーナー" },
+              "description": { "zh-CN": "内置中文", "en": "Built-in CN" },
+              "changelog": { "zh-CN": "同步 v2026.12.10.3", "en": "Synced v2026.12.10.3" },
+              "targetRepos": ["gamingwithhomie/larp", "recklessfish/CNF-Larp"],
+              "installLayout": "auto-larp",
+              "proxyFiles": ["winmm.dll", "../evil.dll", "sub/bad.dll"],
+              "proxyMarker": "worldsmith by worldsmithh",
+              "configPath": "%LOCALAPPDATA%\\worldsmith",
+              "backupNotice": { "zh-CN": "请先备份存档", "en": "Back up saves first" },
+              "dependencies": ["community.core", "community.worldsmith", "community.core"],
+              "package": { "url": "workshop/mods/community.worldsmith/2026.12.10.3/worldsmith-2026.12.10.3.zip", "sizeBytes": 16610562 },
+              "downloads": 19,
+              "featured": true
+            }
+          ]
         }
-      ]
-    }
-    """;
-    var themeCatalog = LauncherThemeCatalog.Parse(themesJson, new Uri("https://dl.ramirinko.top/theme-packs/themes.json"));
-    var merged = LauncherWorkshopCatalogParser.MergeWithThemes(
-        [],
-        new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["vice-sunset"] = 77 },
-        themeCatalog);
-    Assert(merged.Count == 1, $"expected 1 merged theme, got {merged.Count}");
-    Assert(merged[0].Kind == "theme", "kind should be theme");
-    Assert(merged[0].Downloads == 77, "theme downloads should attach");
-    Assert(merged[0].ThemeEntry is not null, "ThemeEntry must be preserved");
-});
+        """;
+        var (items, themeDownloads, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+        Assert(items.Count == 1, $"expected 1 item, got {items.Count}");
+        var item = items[0];
+        Assert(item.PackageMode == "mod-package", "packageMode mismatch");
+        Assert(item.InstallLayout == "auto-larp", $"installLayout mismatch: {item.InstallLayout}");
+        Assert(item.EffectiveProxyFiles.Count == 1 && item.EffectiveProxyFiles[0] == "winmm.dll", "unsafe proxyFiles must be stripped");
+        Assert(item.ProxyMarker == "worldsmith by worldsmithh", "proxyMarker mismatch");
+        Assert(item.ConfigPath == "%LOCALAPPDATA%/worldsmith", $"configPath normalization failed: {item.ConfigPath}");
+        Assert(item.BackupNotice, "backupNotice should be true");
+        Assert(item.LocalizedBackupNotice("en", "fallback") == "Back up saves first", "localized backupNotice mismatch");
+        Assert(item.LocalizedChangelog("en") == "Synced v2026.12.10.3", "localized changelog mismatch");
+        Assert(item.EffectiveDependencies.Count == 1 && item.EffectiveDependencies[0] == "community.core", "self-dep and duplicates must be stripped");
+        Assert(themeDownloads["vice-sunset"] == 42, "themeDownloads mismatch");
+    });
+
+    Check("MergeWithThemes combines extensions with R2 themes.json packs and attaches download counts", () =>
+    {
+        const string themesJson = """
+        {
+          "schemaVersion": 1,
+          "packs": [
+            {
+              "id": "vice-sunset",
+              "displayName": "Vice Sunset",
+              "gameVariant": "vi",
+              "version": "1.0.0",
+              "sizeBytes": 1024,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "url": "theme-packs/vice-sunset/1.0.0/vice-sunset.vitheme",
+              "description": { "zh-CN": "日落主题", "en": "Sunset theme" }
+            }
+          ]
+        }
+        """;
+        var themeCatalog = LauncherThemeCatalog.Parse(themesJson, new Uri("https://dl.ramirinko.top/theme-packs/themes.json"));
+        var merged = LauncherWorkshopCatalogParser.MergeWithThemes(
+            [],
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["vice-sunset"] = 77 },
+            themeCatalog);
+        Assert(merged.Count == 1, $"expected 1 merged theme, got {merged.Count}");
+        Assert(merged[0].Kind == "theme", "kind should be theme");
+        Assert(merged[0].Downloads == 77, "theme downloads should attach");
+        Assert(merged[0].ThemeEntry is not null, "ThemeEntry must be preserved");
+    });
+
+    Check("Safe configPath resolution allows allowlisted tokens and rejects traversal/drive/UNC/bare roots", () =>
+    {
+        string fakeLocal = Path.Combine(testRoot, "localappdata");
+        string fakeRoaming = Path.Combine(testRoot, "roaming");
+        string fakeRepo = Path.Combine(testRoot, "repos", "larp");
+        Directory.CreateDirectory(fakeLocal);
+        Directory.CreateDirectory(fakeRoaming);
+        Directory.CreateDirectory(fakeRepo);
+
+        Assert(LauncherWorkshopCatalogParser.TryResolveSafeConfigPath("%LOCALAPPDATA%/worldsmith", fakeRepo, out string p1, fakeLocal, fakeRoaming),
+            "%LOCALAPPDATA%/worldsmith should resolve");
+        Assert(string.Equals(p1, Path.Combine(fakeLocal, "worldsmith"), StringComparison.OrdinalIgnoreCase), $"unexpected p1: {p1}");
+
+        Assert(LauncherWorkshopCatalogParser.TryResolveSafeConfigPath("%APPDATA%\\trainer\\cfg", fakeRepo, out string p2, fakeLocal, fakeRoaming),
+            "%APPDATA%\\trainer\\cfg should resolve");
+        Assert(string.Equals(p2, Path.Combine(fakeRoaming, "trainer", "cfg"), StringComparison.OrdinalIgnoreCase), $"unexpected p2: {p2}");
+
+        Assert(LauncherWorkshopCatalogParser.TryResolveSafeConfigPath("{repoDir}/config", fakeRepo, out string p3, fakeLocal, fakeRoaming),
+            "{repoDir}/config should resolve");
+        Assert(string.Equals(p3, Path.Combine(fakeRepo, "config"), StringComparison.OrdinalIgnoreCase), $"unexpected p3: {p3}");
+
+        Assert(LauncherWorkshopCatalogParser.TryResolveSafeConfigPath("{repoDir}", fakeRepo, out string p4, fakeLocal, fakeRoaming),
+            "{repoDir} should resolve");
+        Assert(string.Equals(p4, fakeRepo, StringComparison.OrdinalIgnoreCase), $"unexpected p4: {p4}");
+
+        // Reject unsafe tokens
+        string[] unsafeTokens =
+        [
+            "%LOCALAPPDATA%",
+            "%APPDATA%",
+            "%LOCALAPPDATA%/../Windows",
+            "%LOCALAPPDATA%/./worldsmith",
+            "C:\\Windows\\System32",
+            "\\\\server\\share\\mod",
+            "%SYSTEMROOT%/system32",
+            "{repoDir}/../../escape",
+            "%LOCALAPPDATA%/bad:name",
+        ];
+        foreach (string bad in unsafeTokens)
+        {
+            Assert(!LauncherWorkshopCatalogParser.TryResolveSafeConfigPath(bad, fakeRepo, out _, fakeLocal, fakeRoaming),
+                $"unsafe configPath must be rejected: {bad}");
+        }
+    });
+
+    Check("Multi-repo ledger v1 -> v2 compatibility, multi-repo independence, and v1 mods/ dedupe", () =>
+    {
+        string regPath = Path.Combine(testRoot, "v1-compat-installed.json");
+        string larpDir = Path.Combine(testRoot, "builds", "larp-v1");
+        string larpModsDir = Path.Combine(larpDir, "mods");
+        string vodkaDir = Path.Combine(testRoot, "builds", "vodka-v1");
+        Directory.CreateDirectory(larpModsDir);
+        Directory.CreateDirectory(vodkaDir);
+
+        // Write legacy v1 root-array JSON (missing enabled, sourceType, disabledFiles, fileHashes)
+        const string v1Json = """
+        [
+          {
+            "id": "community.worldsmith",
+            "kind": "mod",
+            "version": "1.0.0",
+            "sha256": "deadbeef",
+            "targetRepo": "gamingwithhomie/larp",
+            "installedPath": "__LARP_MODS__",
+            "files": ["worldsmith.dll"],
+            "installedAt": "2026-12-01T00:00:00Z"
+          }
+        ]
+        """;
+        File.WriteAllText(regPath, v1Json.Replace("__LARP_MODS__", larpModsDir.Replace("\\", "\\\\")));
+
+        var reg = new LauncherWorkshopRegistry(regPath);
+        var loaded = reg.Load();
+        Assert(loaded.Count == 1, "v1 array should load 1 record");
+        Assert(loaded[0].Enabled, "v1 record must default Enabled = true");
+        Assert(loaded[0].SourceType == "workshop", "v1 record must default SourceType = workshop");
+        Assert(loaded[0].InstallLayout == "mods-dir", "v1 record must default InstallLayout = mods-dir");
+
+        // Upsert second repo for the same Mod ID
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "community.worldsmith",
+            Kind = "mod",
+            Version = "2026.12.10.3",
+            TargetRepo = "skuza-oss/vodka",
+            InstalledPath = vodkaDir,
+            Files = ["mods/worldsmith.dll"],
+            Enabled = true,
+        });
+
+        var afterTwo = reg.FindAll("mod", "community.worldsmith");
+        Assert(afterTwo.Count == 2, $"expected 2 independent repo records, got {afterTwo.Count}");
+
+        // Verify saved file is v2 envelope
+        using var doc = JsonDocument.Parse(File.ReadAllText(regPath));
+        Assert(doc.RootElement.ValueKind == JsonValueKind.Object, "saved ledger should be v2 object");
+        Assert(doc.RootElement.GetProperty("schemaVersion").GetInt32() == 2, "schemaVersion must be 2");
+
+        // Upgrading v1 "<buildDir>/mods" record with "<buildDir>" must deduplicate instead of creating 3 records
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "community.worldsmith",
+            Kind = "mod",
+            Version = "2026.12.10.3",
+            TargetRepo = "gamingwithhomie/larp",
+            InstalledPath = larpDir,
+            Files = ["mods/worldsmith.dll"],
+            Enabled = true,
+        });
+        var afterDedupe = reg.FindAll("mod", "community.worldsmith");
+        Assert(afterDedupe.Count == 2, $"v1 mods/ path should dedupe with build root, got {afterDedupe.Count}");
+    });
+
+    Check("Multi-repo install downloads ONCE, respects native/proxy/DLL_Loader layouts, and supports partial uninstall", () =>
+    {
+        byte[] wsDllBytes = Encoding.ASCII.GetBytes("MZ-DUMMY-WORLDSMITH-MOD-worldsmith by worldsmithh-v2026");
+        byte[] winmmBytes = Encoding.ASCII.GetBytes("MZ-DUMMY-WINMM-PROXY-worldsmith by worldsmithh-v2026");
+        byte[] zipBytes = CreateZipBytes(
+            ("mods/worldsmith.dll", wsDllBytes),
+            ("proxy/winmm.dll", winmmBytes),
+            ("LICENSE", Encoding.UTF8.GetBytes("GPL-3.0")),
+            ("NOTICE.md", Encoding.UTF8.GetBytes("worldsmith by worldsmithh")),
+            ("README.txt", Encoding.UTF8.GetBytes("readme")));
+        string zipSha = Sha256Hex(zipBytes);
+
+        int downloadCalls = 0;
+        using var http = new HttpClient(new MockZipHandler(() => { downloadCalls++; return zipBytes; }));
+
+        string regPath = Path.Combine(testRoot, "multi-repo-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+
+        string larpDir = Path.Combine(testRoot, "multi", "larp");
+        string vodkaDir = Path.Combine(testRoot, "multi", "vodka");
+        string cnfProxyDir = Path.Combine(testRoot, "multi", "cnf-proxy");
+        string cnfLoaderDir = Path.Combine(testRoot, "multi", "cnf-dll-loader");
+        Directory.CreateDirectory(larpDir);
+        Directory.CreateDirectory(vodkaDir);
+        Directory.CreateDirectory(cnfProxyDir);
+        Directory.CreateDirectory(Path.Combine(cnfLoaderDir, "DLL_Loader"));
+
+        var wsItem = new WorkshopItem(
+            Id: "community.worldsmith",
+            Kind: "mod",
+            PackageMode: "mod-package",
+            Version: "2026.12.10.3",
+            MinLauncherVersion: "0.3.0",
+            Author: "WorldSmith",
+            Titles: new Dictionary<string, string> { ["zh-CN"] = "WorldSmith" },
+            Descriptions: new Dictionary<string, string>(),
+            Categories: ["trainer"],
+            TargetRepos: ["gamingwithhomie/larp", "skuza-oss/vodka", "recklessfish/CNF-Larp"],
+            Capabilities: [],
+            Tags: [],
+            SourceUrl: null,
+            PackageUrl: "https://dl.ramirinko.top/workshop/mods/community.worldsmith/2026.12.10.3/worldsmith-2026.12.10.3.zip",
+            PackageSha256: zipSha,
+            SizeBytes: zipBytes.Length,
+            Downloads: 0,
+            Featured: true,
+            PublishedAt: "2026-12-11",
+            Changelog: string.Empty,
+            InstallLayout: "auto-larp",
+            ProxyFiles: ["winmm.dll"],
+            ProxyMarker: "worldsmith by worldsmithh",
+            ConfigPath: "%LOCALAPPDATA%/worldsmith",
+            BackupNotice: true);
+
+        var targets = new[]
+        {
+            new ModTargetBuild("gamingwithhomie/larp", "20261211_4", "default", larpDir, "larp.exe"),
+            new ModTargetBuild("skuza-oss/vodka", "0.5.5", "default", vodkaDir, "vodka.exe"),
+            new ModTargetBuild("recklessfish/CNF-Larp", "v1", "default", cnfProxyDir, "larp.exe"),
+            new ModTargetBuild("recklessfish/CNF-Larp", "v2-loader", "default", cnfLoaderDir, "larp.exe"),
+        };
+
+        var batch = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            wsItem, targets, [], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+
+        Assert(batch.Ok && batch.InstalledCount == 4 && batch.FailedCount == 0, $"batch install failed: {batch.Summary}");
+        Assert(batch.ShowBackupNotice, "first install with backupNotice=true should trigger ShowBackupNotice");
+        Assert(downloadCalls == 1, $"expected 1 download across 4 repos, got {downloadCalls}");
+
+        // Verify exact layout per repo
+        Assert(File.Exists(Path.Combine(larpDir, "mods", "worldsmith.dll")), "larp must have mods/worldsmith.dll");
+        Assert(!File.Exists(Path.Combine(larpDir, "winmm.dll")), "larp must NOT have winmm.dll");
+        Assert(!File.Exists(Path.Combine(larpDir, "LICENSE")), "larp must NOT get root metadata files");
+
+        Assert(File.Exists(Path.Combine(vodkaDir, "mods", "worldsmith.dll")), "vodka must have mods/worldsmith.dll");
+        Assert(!File.Exists(Path.Combine(vodkaDir, "winmm.dll")), "vodka must NOT have winmm.dll");
+
+        Assert(File.Exists(Path.Combine(cnfProxyDir, "winmm.dll")), "CNF-Larp without DLL_Loader must get standalone winmm.dll");
+        Assert(!File.Exists(Path.Combine(cnfProxyDir, "mods", "worldsmith.dll")), "CNF-Larp proxy mode must NOT duplicate mods/worldsmith.dll");
+
+        Assert(File.Exists(Path.Combine(cnfLoaderDir, "DLL_Loader", "dlls", "worldsmith.dll")), "CNF-Larp with DLL_Loader must deploy to DLL_Loader/dlls/worldsmith.dll");
+        Assert(!File.Exists(Path.Combine(cnfLoaderDir, "winmm.dll")), "CNF-Larp with DLL_Loader must NOT deploy winmm.dll");
+
+        // Partial uninstall from vodka ONLY
+        var vodkaRec = reg.FindForTarget("mod", "community.worldsmith", "skuza-oss/vodka", vodkaDir);
+        Assert(vodkaRec is not null, "vodka record must exist");
+        var partial = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            wsItem, [], [vodkaRec!], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+
+        Assert(partial.Ok && partial.UninstalledCount == 1, $"partial uninstall failed: {partial.Summary}");
+        Assert(!File.Exists(Path.Combine(vodkaDir, "mods", "worldsmith.dll")), "vodka dll must be deleted");
+        Assert(File.Exists(Path.Combine(larpDir, "mods", "worldsmith.dll")), "larp dll must stay untouched");
+        Assert(reg.FindAll("mod", "community.worldsmith").Count == 3, "3 repo records must remain");
+    });
+
+    Check("Per-repo enable/disable renames .dll <-> .dll.disabled reversibly and preserves user configs", () =>
+    {
+        string regPath = Path.Combine(testRoot, "toggle-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+        string repoA = Path.Combine(testRoot, "toggle", "repoA");
+        string repoB = Path.Combine(testRoot, "toggle", "repoB");
+        Directory.CreateDirectory(Path.Combine(repoA, "mods"));
+        Directory.CreateDirectory(Path.Combine(repoB, "mods"));
+
+        string dllA = Path.Combine(repoA, "mods", "trainer.dll");
+        string cfgA = Path.Combine(repoA, "mods", "trainer.ini");
+        string dllB = Path.Combine(repoB, "mods", "trainer.dll");
+        File.WriteAllText(dllA, "dll-a");
+        File.WriteAllText(cfgA, "user-config=1");
+        File.WriteAllText(dllB, "dll-b");
+
+        var recA = new WorkshopInstalledRecord
+        {
+            Id = "community.trainer",
+            Kind = "mod",
+            Version = "1.0.0",
+            TargetRepo = "gamingwithhomie/larp",
+            InstalledPath = repoA,
+            Files = ["mods/trainer.dll"],
+            Enabled = true,
+        };
+        var recB = new WorkshopInstalledRecord
+        {
+            Id = "community.trainer",
+            Kind = "mod",
+            Version = "1.0.0",
+            TargetRepo = "skuza-oss/vodka",
+            InstalledPath = repoB,
+            Files = ["mods/trainer.dll"],
+            Enabled = true,
+        };
+        reg.Upsert(recA);
+        reg.Upsert(recB);
+
+        // Disable repo A only
+        var disRes = LauncherWorkshopStore.SetModEnabled(recA, enable: false, registry: reg, runningProcessChecker: _ => null);
+        Assert(disRes.Ok, $"disable failed: {disRes.Message}");
+        Assert(!File.Exists(dllA) && File.Exists(dllA + ".disabled"), "repoA dll must be renamed to .disabled");
+        Assert(File.Exists(cfgA), "user config file must be preserved");
+        Assert(File.Exists(dllB), "repoB dll must stay enabled");
+        var reloadedA = reg.FindForTarget("mod", "community.trainer", "gamingwithhomie/larp", repoA)!;
+        Assert(!reloadedA.Enabled && reloadedA.DisabledFiles.Contains("mods/trainer.dll.disabled"), "ledger must record disabled state");
+
+        // Re-enable repo A
+        var enRes = LauncherWorkshopStore.SetModEnabled(reloadedA, enable: true, registry: reg, runningProcessChecker: _ => null);
+        Assert(enRes.Ok, $"re-enable failed: {enRes.Message}");
+        Assert(File.Exists(dllA) && !File.Exists(dllA + ".disabled"), "repoA dll must be restored");
+        var reloadedA2 = reg.FindForTarget("mod", "community.trainer", "gamingwithhomie/larp", repoA)!;
+        Assert(reloadedA2.Enabled && reloadedA2.DisabledFiles.Count == 0, "ledger must reflect enabled state");
+
+        // Disable then uninstall -> .dll.disabled must be cleaned cleanly while user config stays!
+        Assert(LauncherWorkshopStore.SetModEnabled(reloadedA2, enable: false, registry: reg, runningProcessChecker: _ => null).Ok, "disable before uninstall failed");
+        var unRes = LauncherWorkshopStore.UninstallModRecord(reloadedA2, registry: reg, runningProcessChecker: _ => null);
+        Assert(unRes.Ok, $"uninstall while disabled failed: {unRes.Message}");
+        Assert(!File.Exists(dllA + ".disabled") && !File.Exists(dllA), "disabled dll must be removed on uninstall");
+        Assert(File.Exists(cfgA), "untracked user config must still be preserved on uninstall");
+    });
+
+    Check("Running process lock check blocks install, toggle, uninstall, and migration cleanly", () =>
+    {
+        string regPath = Path.Combine(testRoot, "lock-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+        string dir = Path.Combine(testRoot, "lock", "larp");
+        Directory.CreateDirectory(Path.Combine(dir, "mods"));
+        string dllPath = Path.Combine(dir, "mods", "demo.dll");
+        File.WriteAllText(dllPath, "binary");
+
+        var rec = new WorkshopInstalledRecord
+        {
+            Id = "community.demo",
+            Kind = "mod",
+            Version = "1.0.0",
+            TargetRepo = "gamingwithhomie/larp",
+            InstalledPath = dir,
+            Files = ["mods/demo.dll"],
+            Enabled = true,
+        };
+        reg.Upsert(rec);
+
+        Func<string, string?> lockedChecker = _ => "larp.exe";
+        var toggleRes = LauncherWorkshopStore.SetModEnabled(rec, enable: false, registry: reg, runningProcessChecker: lockedChecker);
+        Assert(!toggleRes.Ok && toggleRes.ProcessLocked, "toggle must abort when larp.exe is running");
+        Assert(File.Exists(dllPath), "locked toggle must not rename files");
+
+        var uninstallRes = LauncherWorkshopStore.UninstallModRecord(rec, registry: reg, runningProcessChecker: lockedChecker);
+        Assert(!uninstallRes.Ok && uninstallRes.ProcessLocked, "uninstall must abort when larp.exe is running");
+        Assert(File.Exists(dllPath), "locked uninstall must not delete files");
+
+        string newDir = Path.Combine(testRoot, "lock", "larp-v2");
+        Directory.CreateDirectory(newDir);
+        var mig = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(
+            new InstalledBuild { Repo = "gamingwithhomie/larp", Version = "v2", BuildId = "default", Directory = newDir, FileName = "larp.exe" },
+            registry: reg, runningProcessChecker: lockedChecker);
+        Assert(mig.MigratedCount == 0 && mig.Warnings.Count > 0, "migration must skip with warning when process is running");
+    });
+
+    Check("winmm.dll third-party proxy conflict protection blocks overwrite, disable, and delete", () =>
+    {
+        byte[] wsProxyBytes = Encoding.ASCII.GetBytes("MZ-WORLDSMITH-NEW-PROXY-worldsmith by worldsmithh");
+        byte[] wsOldProxyBytes = Encoding.ASCII.GetBytes("MZ-WORLDSMITH-OLD-PROXY-worldsmith by worldsmithh");
+        byte[] mfgUnlockerBytes = Encoding.ASCII.GetBytes("MZ-THIRD-PARTY-MFG-UNLOCKER-WINMM-DO-NOT-TOUCH");
+        byte[] zipBytes = CreateZipBytes(
+            ("mods/worldsmith.dll", Encoding.ASCII.GetBytes("MZ-WS-MOD")),
+            ("proxy/winmm.dll", wsProxyBytes));
+
+        using var http = new HttpClient(new MockZipHandler(() => zipBytes));
+        string regPath = Path.Combine(testRoot, "proxy-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+        string cnfDir = Path.Combine(testRoot, "proxy", "cnf");
+        Directory.CreateDirectory(cnfDir);
+        string winmmPath = Path.Combine(cnfDir, "winmm.dll");
+
+        var wsItem = new WorkshopItem(
+            Id: "community.worldsmith",
+            Kind: "mod",
+            PackageMode: "mod-package",
+            Version: "2026.12.10.3",
+            MinLauncherVersion: "0.3.0",
+            Author: "WorldSmith",
+            Titles: new Dictionary<string, string> { ["en"] = "WorldSmith" },
+            Descriptions: new Dictionary<string, string>(),
+            Categories: [],
+            TargetRepos: ["recklessfish/CNF-Larp"],
+            Capabilities: [],
+            Tags: [],
+            SourceUrl: null,
+            PackageUrl: "https://dl.ramirinko.top/workshop/mods/community.worldsmith/2026.12.10.3/worldsmith.zip",
+            PackageSha256: Sha256Hex(zipBytes),
+            SizeBytes: zipBytes.Length,
+            Downloads: 0,
+            Featured: false,
+            PublishedAt: string.Empty,
+            Changelog: string.Empty,
+            InstallLayout: "auto-larp",
+            ProxyFiles: ["winmm.dll"],
+            ProxyMarker: "worldsmith by worldsmithh");
+        var target = new ModTargetBuild("recklessfish/CNF-Larp", "v1", "default", cnfDir, "larp.exe");
+
+        // 1. Third-party MFG Unlocker winmm.dll present -> MUST block!
+        File.WriteAllBytes(winmmPath, mfgUnlockerBytes);
+        var blocked = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            wsItem, [target], [], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(!blocked.Ok && blocked.Details.Any(d => d.ProxyConflict), "third-party winmm.dll MUST trigger ProxyConflict");
+        Assert(File.ReadAllBytes(winmmPath).SequenceEqual(mfgUnlockerBytes), "third-party winmm.dll must remain byte-for-byte untouched");
+
+        // 2. Older WorldSmith-owned winmm.dll (contains marker) -> MUST allow upgrade!
+        File.WriteAllBytes(winmmPath, wsOldProxyBytes);
+        var allowed = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            wsItem, [target], [], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(allowed.Ok && allowed.InstalledCount == 1, $"owned winmm.dll upgrade failed: {allowed.Summary}");
+        Assert(File.ReadAllBytes(winmmPath).SequenceEqual(wsProxyBytes), "owned winmm.dll must be upgraded");
+
+        // 3. If user later replaces winmm.dll with third-party MFG Unlocker, toggle MUST block and uninstall MUST NOT delete it!
+        File.WriteAllBytes(winmmPath, mfgUnlockerBytes);
+        var installedRec = reg.FindForTarget("mod", "community.worldsmith", "recklessfish/CNF-Larp", cnfDir)!;
+        var toggleBlocked = LauncherWorkshopStore.SetModEnabled(installedRec, enable: false, registry: reg, runningProcessChecker: _ => null);
+        Assert(!toggleBlocked.Ok && toggleBlocked.ProxyConflict, "disabling third-party winmm.dll must abort with ProxyConflict");
+
+        var uninstallRes = LauncherWorkshopStore.UninstallModRecord(installedRec, registry: reg, runningProcessChecker: _ => null);
+        Assert(uninstallRes.Ok, "uninstall should succeed cleanly while skipping third-party proxy");
+        Assert(File.Exists(winmmPath) && File.ReadAllBytes(winmmPath).SequenceEqual(mfgUnlockerBytes),
+            "uninstall MUST NEVER delete third-party winmm.dll");
+    });
+
+    Check("Repo-upgrade auto-migration migrates Workshop + local mods preserving Enabled state and respecting proxy conflict", () =>
+    {
+        string regPath = Path.Combine(testRoot, "migrate-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+        string larpV1 = Path.Combine(testRoot, "mig", "larp-v1");
+        string larpV2 = Path.Combine(testRoot, "mig", "larp-v2");
+        string vodkaV1 = Path.Combine(testRoot, "mig", "vodka-v1");
+        Directory.CreateDirectory(Path.Combine(larpV1, "mods"));
+        Directory.CreateDirectory(larpV2);
+        Directory.CreateDirectory(Path.Combine(vodkaV1, "mods"));
+
+        // Workshop mod (enabled) + Local mod (disabled) in larp v1; another mod in vodka (must not be touched)
+        File.WriteAllText(Path.Combine(larpV1, "mods", "worldsmith.dll"), "ws-bin");
+        File.WriteAllText(Path.Combine(larpV1, "mods", "local-fx.dll.disabled"), "fx-bin");
+        File.WriteAllText(Path.Combine(vodkaV1, "mods", "worldsmith.dll"), "ws-vodka");
+
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "community.worldsmith",
+            Kind = "mod",
+            SourceType = "workshop",
+            DisplayName = "WorldSmith",
+            Version = "2026.12.10.3",
+            TargetRepo = "gamingwithhomie/larp",
+            TargetVersion = "v1",
+            InstalledPath = larpV1,
+            Files = ["mods/worldsmith.dll"],
+            Enabled = true,
+            InstallLayout = "auto-larp",
+            ConfigPath = "%LOCALAPPDATA%/worldsmith",
+        });
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "local.fx-12345678",
+            Kind = "mod",
+            SourceType = "local",
+            DisplayName = "Local FX",
+            Version = "local",
+            TargetRepo = "gamingwithhomie/larp",
+            TargetVersion = "v1",
+            InstalledPath = larpV1,
+            Files = ["mods/local-fx.dll"],
+            DisabledFiles = ["mods/local-fx.dll.disabled"],
+            Enabled = false,
+            InstallLayout = "mods-dir",
+        });
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "community.worldsmith",
+            Kind = "mod",
+            SourceType = "workshop",
+            Version = "2026.12.10.3",
+            TargetRepo = "skuza-oss/vodka",
+            TargetVersion = "v1",
+            InstalledPath = vodkaV1,
+            Files = ["mods/worldsmith.dll"],
+            Enabled = true,
+        });
+
+        var summary = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(
+            new InstalledBuild { Repo = "gamingwithhomie/larp", Version = "v2", BuildId = "default", Directory = larpV2, FileName = "larp.exe" },
+            registry: reg,
+            runningProcessChecker: _ => null);
+
+        Assert(summary.MigratedCount == 2 && summary.SkippedCount == 0, $"expected 2 migrated, got {summary.MigratedCount}/{summary.SkippedCount}");
+        Assert(File.Exists(Path.Combine(larpV2, "mods", "worldsmith.dll")), "enabled workshop mod must migrate as .dll");
+        Assert(File.Exists(Path.Combine(larpV2, "mods", "local-fx.dll.disabled")), "disabled local mod must migrate as .dll.disabled");
+        Assert(!File.Exists(Path.Combine(larpV2, "mods", "local-fx.dll")), "disabled local mod must remain disabled after migration");
+
+        var wsMigrated = reg.FindForTarget("mod", "community.worldsmith", "gamingwithhomie/larp", larpV2);
+        var localMigrated = reg.FindForTarget("mod", "local.fx-12345678", "gamingwithhomie/larp", larpV2);
+        Assert(wsMigrated is not null && wsMigrated.Enabled && wsMigrated.TargetVersion == "v2", "workshop ledger must point to v2");
+        Assert(localMigrated is not null && !localMigrated.Enabled && localMigrated.SourceType == "local", "local ledger must preserve disabled + local");
+        Assert(reg.FindForTarget("mod", "community.worldsmith", "skuza-oss/vodka", vodkaV1) is not null, "other repo must remain untouched");
+
+        // Proxy conflict during CNF-Larp upgrade must skip without overwriting third-party winmm.dll
+        string cnfV1 = Path.Combine(testRoot, "mig", "cnf-v1");
+        string cnfV2 = Path.Combine(testRoot, "mig", "cnf-v2");
+        Directory.CreateDirectory(cnfV1);
+        Directory.CreateDirectory(cnfV2);
+        byte[] ownedWinmm = Encoding.ASCII.GetBytes("MZ-worldsmith by worldsmithh");
+        byte[] foreignWinmm = Encoding.ASCII.GetBytes("MZ-FOREIGN-UNLOCKER");
+        File.WriteAllBytes(Path.Combine(cnfV1, "winmm.dll"), ownedWinmm);
+        File.WriteAllBytes(Path.Combine(cnfV2, "winmm.dll"), foreignWinmm);
+        reg.Upsert(new WorkshopInstalledRecord
+        {
+            Id = "community.worldsmith",
+            Kind = "mod",
+            TargetRepo = "recklessfish/CNF-Larp",
+            TargetVersion = "v1",
+            InstalledPath = cnfV1,
+            Files = ["winmm.dll"],
+            FileHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["winmm.dll"] = Sha256Hex(ownedWinmm) },
+            Enabled = true,
+            InstallLayout = "auto-larp",
+            ProxyFiles = ["winmm.dll"],
+            ProxyMarker = "worldsmith by worldsmithh",
+        });
+
+        var cnfMig = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(
+            new InstalledBuild { Repo = "recklessfish/CNF-Larp", Version = "v2", BuildId = "default", Directory = cnfV2, FileName = "larp.exe" },
+            registry: reg,
+            runningProcessChecker: _ => null);
+        Assert(cnfMig.MigratedCount == 0 && cnfMig.SkippedCount == 1 && cnfMig.Warnings.Count == 1, "proxy conflict during migration must skip cleanly");
+        Assert(File.ReadAllBytes(Path.Combine(cnfV2, "winmm.dll")).SequenceEqual(foreignWinmm), "foreign winmm.dll must stay untouched during migration");
+    });
+
+    Check("Local .dll and .zip import tracks records with SourceType=local across multiple repos", () =>
+    {
+        string regPath = Path.Combine(testRoot, "local-import-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+        string r1 = Path.Combine(testRoot, "local-imp", "larp");
+        string r2 = Path.Combine(testRoot, "local-imp", "minixs");
+        Directory.CreateDirectory(r1);
+        Directory.CreateDirectory(r2);
+
+        string localDll = Path.Combine(testRoot, "local-imp", "MyCustomTrainer.dll");
+        File.WriteAllBytes(localDll, Encoding.ASCII.GetBytes("MZ-CUSTOM-DLL"));
+
+        string localZip = Path.Combine(testRoot, "local-imp", "VisualPack.zip");
+        File.WriteAllBytes(localZip, CreateZipBytes(
+            ("mods/visual.dll", Encoding.ASCII.GetBytes("MZ-VISUAL")),
+            ("mods/visual.ini", Encoding.UTF8.GetBytes("bloom=1"))));
+
+        var targets = new[]
+        {
+            new ModTargetBuild("gamingwithhomie/larp", "v1", "default", r1, "larp.exe"),
+            new ModTargetBuild("Androtim/MiniXS", "v1", "default", r2, "MiniXS.exe"),
+        };
+
+        var dllRes = LauncherWorkshopStore.ImportLocalModToRepos(localDll, targets, registry: reg, runningProcessChecker: _ => null);
+        Assert(dllRes.Ok && dllRes.InstalledCount == 2, $"local dll import failed: {dllRes.Summary}");
+        Assert(File.Exists(Path.Combine(r1, "mods", "MyCustomTrainer.dll")), "r1 must have local dll");
+        Assert(File.Exists(Path.Combine(r2, "mods", "MyCustomTrainer.dll")), "r2 must have local dll");
+
+        var zipRes = LauncherWorkshopStore.ImportLocalModToRepos(localZip, [targets[0]], registry: reg, runningProcessChecker: _ => null);
+        Assert(zipRes.Ok && zipRes.InstalledCount == 1, $"local zip import failed: {zipRes.Summary}");
+        Assert(File.Exists(Path.Combine(r1, "mods", "visual.dll")), "r1 must have zip dll");
+        Assert(File.Exists(Path.Combine(r1, "mods", "visual.ini")), "r1 must have zip ini");
+
+        var allLocal = reg.Load().Where(r => r.SourceType == "local").ToList();
+        Assert(allLocal.Count == 3, $"expected 3 local records, got {allLocal.Count}");
+        Assert(allLocal.All(r => r.Enabled && r.Version == "local"), "all imported local records must be enabled");
+    });
+
+    Check("Dependency chain resolution orders dependencies topologically, deduplicates diamonds, and guards cycles", () =>
+    {
+        WorkshopItem MakeMod(string id, params string[] deps) => new(
+            Id: id, Kind: "mod", PackageMode: "mod-package", Version: "1.0.0", MinLauncherVersion: "0.3.0",
+            Author: "Dev", Titles: new Dictionary<string, string> { ["en"] = id },
+            Descriptions: new Dictionary<string, string>(), Categories: [], TargetRepos: [], Capabilities: [], Tags: [],
+            SourceUrl: null, PackageUrl: $"https://dl.ramirinko.top/mods/{id}.zip", PackageSha256: null,
+            SizeBytes: 100, Downloads: 0, Featured: false, PublishedAt: string.Empty, Changelog: string.Empty,
+            Dependencies: deps);
+
+        // Diamond + already-installed leaf: A -> B, C; B -> D, E; C -> D (E already installed)
+        var modD = MakeMod("mod.d");
+        var modE = MakeMod("mod.e");
+        var modB = MakeMod("mod.b", "mod.d", "mod.e");
+        var modC = MakeMod("mod.c", "mod.d");
+        var modA = MakeMod("mod.a", "mod.b", "mod.c", "mod.missing");
+        var catalog = new[] { modA, modB, modC, modD, modE };
+        var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "mod.e" };
+
+        var plan = LauncherWorkshopCatalogParser.ResolveDependencies(modA, catalog, installed);
+        Assert(!plan.CycleDetected, "diamond graph is not a cycle");
+        Assert(plan.UnresolvedDependencyIds.Count == 1 && plan.UnresolvedDependencyIds[0] == "mod.missing", "missing dep should be reported");
+        var orderIds = plan.OrderedInstallList.Select(i => i.Id).ToList();
+        Assert(orderIds.Count == 4, $"expected 4 items in order (D,B,C,A), got {string.Join(",", orderIds)}");
+        Assert(orderIds[0] == "mod.d" && orderIds[^1] == "mod.a", $"topological order invalid: {string.Join(",", orderIds)}");
+        Assert(!orderIds.Contains("mod.e"), "already-installed dependency must be skipped");
+
+        // Cycle: X -> Y -> Z -> X
+        var modX = MakeMod("mod.x", "mod.y");
+        var modY = MakeMod("mod.y", "mod.z");
+        var modZ = MakeMod("mod.z", "mod.x");
+        var cyclePlan = LauncherWorkshopCatalogParser.ResolveDependencies(modX, [modX, modY, modZ], new HashSet<string>());
+        Assert(cyclePlan.CycleDetected && cyclePlan.CycleIds.Contains("mod.x"), "cycle must be detected and broken safely");
+        Assert(cyclePlan.OrderedInstallList.Count == 3 && cyclePlan.OrderedInstallList[^1].Id == "mod.x",
+            $"cycle install list invalid: {string.Join(",", cyclePlan.OrderedInstallList.Select(i => i.Id))}");
+
+        // Plugin dependency: included with Kind == "plugin" when missing, skipped when already installed
+        var pluginDep = MakeMod("plugin.bridge") with { Kind = "plugin", PackageMode = "code-plugin" };
+        var modWithPluginDep = MakeMod("mod.needs.plugin", "plugin.bridge");
+        var missingPluginPlan = LauncherWorkshopCatalogParser.ResolveDependencies(
+            modWithPluginDep, [pluginDep, modWithPluginDep], new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        Assert(missingPluginPlan.MissingDependencies.Count == 1 && missingPluginPlan.MissingDependencies[0].Kind == "plugin",
+            "missing plugin dependency must preserve Kind=plugin");
+        var satisfiedPluginPlan = LauncherWorkshopCatalogParser.ResolveDependencies(
+            modWithPluginDep, [pluginDep, modWithPluginDep], new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "plugin.bridge" });
+        Assert(satisfiedPluginPlan.MissingDependencies.Count == 0, "installed plugin dependency must be skipped");
+    });
+
+    Check("appdata-mods install, layout-aware MatchesTargetBuild, and uninstall work across version directories", () =>
+    {
+        byte[] zipBytes = CreateZipBytes(("mods/shared-hud.dll", Encoding.ASCII.GetBytes("MZ-APPDATA-HUD")));
+        using var http = new HttpClient(new MockZipHandler(() => zipBytes));
+        string regPath = Path.Combine(testRoot, "appdata-mods-installed.json");
+        var reg = new LauncherWorkshopRegistry(regPath);
+
+        string larpV1Dir = Path.Combine(testRoot, "appdata-test", "larp-v1");
+        string larpV2Dir = Path.Combine(testRoot, "appdata-test", "larp-v2");
+        string vodkaDir = Path.Combine(testRoot, "appdata-test", "vodka-v1");
+        Directory.CreateDirectory(larpV1Dir);
+        Directory.CreateDirectory(larpV2Dir);
+        Directory.CreateDirectory(vodkaDir);
+
+        var appDataItem = new WorkshopItem(
+            Id: "community.appdata-hud",
+            Kind: "mod",
+            PackageMode: "mod-package",
+            Version: "1.0.0",
+            MinLauncherVersion: "0.3.0",
+            Author: "Dev",
+            Titles: new Dictionary<string, string> { ["en"] = "AppData HUD" },
+            Descriptions: new Dictionary<string, string>(),
+            Categories: [],
+            TargetRepos: ["gamingwithhomie/larp"],
+            Capabilities: [],
+            Tags: [],
+            SourceUrl: null,
+            PackageUrl: "https://dl.ramirinko.top/workshop/mods/community.appdata-hud/1.0.0/hud.zip",
+            PackageSha256: Sha256Hex(zipBytes),
+            SizeBytes: zipBytes.Length,
+            Downloads: 0,
+            Featured: false,
+            PublishedAt: string.Empty,
+            Changelog: string.Empty,
+            InstallLayout: "appdata-mods");
+
+        var larpBuildV1 = new ModTargetBuild("gamingwithhomie/larp", "v1", "default", larpV1Dir, "larp.exe");
+        var larpBuildV2 = new ModTargetBuild("gamingwithhomie/larp", "v2", "default", larpV2Dir, "larp.exe");
+        var vodkaBuild = new ModTargetBuild("skuza-oss/vodka", "v1", "default", vodkaDir, "vodka.exe");
+
+        var installRes = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            appDataItem, [larpBuildV1], [], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(installRes.Ok && installRes.InstalledCount == 1, $"appdata-mods install failed: {installRes.Summary}");
+
+        var rec = reg.FindAll("mod", "community.appdata-hud").Single();
+        string expectedAppDataDir = LauncherWorkshopStore.ResolveAppDataModsDir("gamingwithhomie/larp", "community.appdata-hud");
+        Assert(LauncherWorkshopRegistry.SameNormalizedPath(rec.InstalledPath, expectedAppDataDir),
+            $"expected InstalledPath {expectedAppDataDir}, got {rec.InstalledPath}");
+        Assert(File.Exists(Path.Combine(expectedAppDataDir, "shared-hud.dll")), "appdata-mods dll must exist");
+        Assert(LauncherWorkshopStore.MatchesTargetBuild(rec, larpBuildV1), "MatchesTargetBuild must match larp v1 build");
+        Assert(LauncherWorkshopStore.MatchesTargetBuild(rec, larpBuildV2), "MatchesTargetBuild must match larp v2 build (shared appdata-mods)");
+        Assert(!LauncherWorkshopStore.MatchesTargetBuild(rec, vodkaBuild), "MatchesTargetBuild must NOT match a different repo");
+
+        // Uninstall cleanly via SyncModAcrossReposAsync
+        var removeRes = LauncherWorkshopStore.SyncModAcrossReposAsync(
+            appDataItem, [], [rec], null, CancellationToken.None,
+            registry: reg, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(removeRes.Ok && removeRes.UninstalledCount == 1, $"appdata-mods uninstall failed: {removeRes.Summary}");
+        Assert(!File.Exists(Path.Combine(expectedAppDataDir, "shared-hud.dll")), "appdata-mods dll must be removed on uninstall");
+        Assert(reg.FindAll("mod", "community.appdata-hud").Count == 0, "appdata-mods ledger record must be removed");
+    });
+}
+finally
+{
+    try { if (Directory.Exists(testRoot)) Directory.Delete(testRoot, recursive: true); } catch { }
+}
 
 Console.WriteLine($"Summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
+
+sealed class MockZipHandler(Func<byte[]> payloadFactory) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        byte[] data = payloadFactory();
+        var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(data),
+        };
+        response.Content.Headers.ContentLength = data.Length;
+        return Task.FromResult(response);
+    }
+}

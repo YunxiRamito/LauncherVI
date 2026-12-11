@@ -24,18 +24,45 @@ internal sealed record WorkshopItem(
     string PublishedAt,
     string Changelog,
     LauncherThemeCatalogEntry? ThemeEntry = null,
-    string SubmittedBy = "")
+    string SubmittedBy = "",
+    string InstallLayout = LauncherWorkshopCatalogParser.LayoutModsDir,
+    IReadOnlyList<string>? ProxyFiles = null,
+    string ProxyMarker = "",
+    string ConfigPath = "",
+    bool BackupNotice = false,
+    IReadOnlyDictionary<string, string>? BackupNoticeTexts = null,
+    IReadOnlyList<string>? Dependencies = null,
+    IReadOnlyDictionary<string, string>? Changelogs = null)
 {
+    internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
+
+    internal IReadOnlyList<string> EffectiveDependencies => Dependencies ?? [];
+
     internal string DisplayAuthor =>
         !string.IsNullOrWhiteSpace(SubmittedBy) &&
         !string.Equals(SubmittedBy, Author, StringComparison.OrdinalIgnoreCase)
             ? $"{Author} (@{SubmittedBy})"
             : (string.IsNullOrWhiteSpace(Author) ? "Community" : Author);
+
     internal string LocalizedTitle(string language) =>
         PickLocalized(Titles, language, Id);
 
     internal string LocalizedDescription(string language) =>
         PickLocalized(Descriptions, language, string.Empty);
+
+    internal string LocalizedChangelog(string language) =>
+        Changelogs is { Count: > 0 }
+            ? PickLocalized(Changelogs, language, Changelog)
+            : Changelog;
+
+    internal string LocalizedBackupNotice(string language, string defaultFallback)
+    {
+        if (!BackupNotice)
+            return string.Empty;
+        if (BackupNoticeTexts is { Count: > 0 })
+            return PickLocalized(BackupNoticeTexts, language, defaultFallback);
+        return defaultFallback;
+    }
 
     internal static string PickLocalized(IReadOnlyDictionary<string, string> map, string language, string fallback)
     {
@@ -48,6 +75,9 @@ internal sealed record WorkshopItem(
             if (string.Equals(language, "zh-Hant", StringComparison.OrdinalIgnoreCase) &&
                 map.TryGetValue("zh-TW", out var tw) && !string.IsNullOrWhiteSpace(tw))
                 return tw;
+            if (string.Equals(language, "zh-TW", StringComparison.OrdinalIgnoreCase) &&
+                map.TryGetValue("zh-Hant", out var hant) && !string.IsNullOrWhiteSpace(hant))
+                return hant;
         }
         foreach (string key in new[] { "zh-CN", "en", "zh-TW", "zh-Hant", "ja" })
         {
@@ -62,6 +92,13 @@ internal sealed record WorkshopItem(
         return fallback;
     }
 }
+
+internal sealed record WorkshopDependencyPlan(
+    IReadOnlyList<WorkshopItem> OrderedInstallList,
+    IReadOnlyList<WorkshopItem> MissingDependencies,
+    IReadOnlyList<string> UnresolvedDependencyIds,
+    bool CycleDetected,
+    IReadOnlyList<string> CycleIds);
 
 internal sealed record WorkshopCatalogSnapshot(
     IReadOnlyList<WorkshopItem> Items,
@@ -82,10 +119,26 @@ internal static class LauncherWorkshopCatalogParser
     internal const string WebWorkshopSubmitUrl = "https://vi.ramirinko.top/workshop/#submit";
     internal const string WebWorkshopDocsUrl = "https://vi.ramirinko.top/workshop/docs/";
 
+    internal const string LayoutModsDir = "mods-dir";
+    internal const string LayoutAutoLarp = "auto-larp";
+    internal const string LayoutProxyRoot = "proxy-root";
+    internal const string LayoutAppDataMods = "appdata-mods";
+
+    private const int MaxProxyFiles = 8;
+    private const int MaxProxyMarkerLength = 128;
+
     private static readonly HashSet<string> s_allowedHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "dl.ramirinko.top",
         "api.ramirinko.top",
+    };
+
+    private static readonly HashSet<string> s_allowedLayouts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        LayoutModsDir,
+        LayoutAutoLarp,
+        LayoutProxyRoot,
+        LayoutAppDataMods,
     };
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
@@ -110,6 +163,263 @@ internal static class LauncherWorkshopCatalogParser
             return false;
         uri = parsed;
         return true;
+    }
+
+    internal static string NormalizeInstallLayout(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return LayoutModsDir;
+        string trimmed = raw.Trim().ToLowerInvariant();
+        return s_allowedLayouts.Contains(trimmed) ? trimmed : LayoutModsDir;
+    }
+
+    /// <summary>
+    /// Normalizes an optional <c>configPath</c> token to a safe allowlisted form:
+    /// <c>%LOCALAPPDATA%/&lt;rel&gt;</c>, <c>%APPDATA%/&lt;rel&gt;</c>, <c>{repoDir}</c>, or <c>{repoDir}/&lt;rel&gt;</c>.
+    /// Rejects drive paths, UNC paths, traversal segments (<c>.</c> / <c>..</c>), and invalid filename characters.
+    /// </summary>
+    internal static string NormalizeSafeConfigPathToken(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+        string normalized = raw.Trim().Replace('\\', '/');
+        if (normalized.Length > 260)
+            return string.Empty;
+
+        string prefix;
+        string rest;
+        bool requireSubpath;
+        if (normalized.StartsWith("%LOCALAPPDATA%", StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = "%LOCALAPPDATA%";
+            rest = normalized["%LOCALAPPDATA%".Length..];
+            requireSubpath = true;
+        }
+        else if (normalized.StartsWith("%APPDATA%", StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = "%APPDATA%";
+            rest = normalized["%APPDATA%".Length..];
+            requireSubpath = true;
+        }
+        else if (normalized.StartsWith("{repoDir}", StringComparison.OrdinalIgnoreCase))
+        {
+            prefix = "{repoDir}";
+            rest = normalized["{repoDir}".Length..];
+            requireSubpath = false;
+        }
+        else
+        {
+            return string.Empty;
+        }
+
+        if (rest.Length == 0)
+            return requireSubpath ? string.Empty : prefix;
+        if (!rest.StartsWith('/'))
+            return string.Empty;
+
+        string trimmedRest = rest.Trim('/');
+        if (trimmedRest.Length == 0)
+            return requireSubpath ? string.Empty : prefix;
+
+        string[] segments = trimmedRest.Split('/');
+        char[] invalidChars = Path.GetInvalidFileNameChars();
+        var cleanSegments = new List<string>(segments.Length);
+        foreach (string seg in segments)
+        {
+            if (string.IsNullOrWhiteSpace(seg) || seg == "." || seg == "..")
+                return string.Empty;
+            if (seg.Contains(':') || seg.IndexOfAny(invalidChars) >= 0)
+                return string.Empty;
+            string trimmedSeg = seg.Trim();
+            if (trimmedSeg.Length == 0 || trimmedSeg is "." or ".." || trimmedSeg.EndsWith('.'))
+                return string.Empty;
+            cleanSegments.Add(trimmedSeg);
+        }
+
+        return cleanSegments.Count == 0
+            ? (requireSubpath ? string.Empty : prefix)
+            : $"{prefix}/{string.Join('/', cleanSegments)}";
+    }
+
+    /// <summary>
+    /// Safely resolves an allowlisted <c>configPath</c> token to a full local path strictly inside
+    /// <c>%LOCALAPPDATA%</c>, <c>%APPDATA%</c>, or <paramref name="repoDir"/>, rejecting any traversal or reparse points.
+    /// </summary>
+    internal static bool TryResolveSafeConfigPath(
+        string? rawToken,
+        string? repoDir,
+        out string resolvedPath,
+        string? localAppDataOverride = null,
+        string? appDataOverride = null)
+    {
+        resolvedPath = string.Empty;
+        string token = NormalizeSafeConfigPathToken(rawToken);
+        if (token.Length == 0)
+            return false;
+
+        string baseRoot;
+        string rel;
+        if (token.StartsWith("%LOCALAPPDATA%/", StringComparison.Ordinal))
+        {
+            baseRoot = localAppDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            rel = token["%LOCALAPPDATA%/".Length..];
+        }
+        else if (token.StartsWith("%APPDATA%/", StringComparison.Ordinal))
+        {
+            baseRoot = appDataOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            rel = token["%APPDATA%/".Length..];
+        }
+        else if (string.Equals(token, "{repoDir}", StringComparison.Ordinal))
+        {
+            baseRoot = repoDir ?? string.Empty;
+            rel = string.Empty;
+        }
+        else if (token.StartsWith("{repoDir}/", StringComparison.Ordinal))
+        {
+            baseRoot = repoDir ?? string.Empty;
+            rel = token["{repoDir}/".Length..];
+        }
+        else
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(baseRoot) || !Path.IsPathFullyQualified(baseRoot))
+            return false;
+
+        string fullRoot;
+        string fullCandidate;
+        try
+        {
+            fullRoot = Path.GetFullPath(baseRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            fullCandidate = rel.Length == 0
+                ? fullRoot
+                : Path.GetFullPath(Path.Combine(fullRoot, rel.Replace('/', Path.DirectorySeparatorChar)))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        bool contained = string.Equals(fullCandidate, fullRoot, StringComparison.OrdinalIgnoreCase)
+            || fullCandidate.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        if (!contained)
+            return false;
+
+        if (HasReparseSegment(fullRoot, fullCandidate))
+            return false;
+
+        resolvedPath = fullCandidate;
+        return true;
+    }
+
+    private static bool HasReparseSegment(string fullRoot, string fullTarget)
+    {
+        try
+        {
+            var rootInfo = new DirectoryInfo(fullRoot);
+            if (rootInfo.Exists && rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                return true;
+
+            string current = fullRoot;
+            while (current.Length < fullTarget.Length)
+            {
+                int next = fullTarget.IndexOf(Path.DirectorySeparatorChar, current.Length + 1);
+                if (next < 0)
+                    next = fullTarget.Length;
+                current = fullTarget[..next];
+                if (Directory.Exists(current))
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        return true;
+                }
+                else if (File.Exists(current))
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Resolves prerequisite <c>dependencies</c> in topological order (dependencies first, root last)
+    /// while guarding against cycles and skipping already-installed dependency IDs.
+    /// </summary>
+    internal static WorkshopDependencyPlan ResolveDependencies(
+        WorkshopItem root,
+        IReadOnlyList<WorkshopItem> catalog,
+        IReadOnlySet<string> alreadyInstalledIds)
+    {
+        var byId = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in catalog)
+        {
+            if (string.IsNullOrWhiteSpace(item.Id))
+                continue;
+            // Prefer matching kind (mod -> mod), otherwise keep first entry.
+            if (!byId.TryGetValue(item.Id, out var existing) ||
+                (!string.Equals(existing.Kind, root.Kind, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(item.Kind, root.Kind, StringComparison.OrdinalIgnoreCase)))
+            {
+                byId[item.Id] = item;
+            }
+        }
+
+        var ordered = new List<WorkshopItem>();
+        var missing = new List<WorkshopItem>();
+        var unresolved = new List<string>();
+        var unresolvedSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cycleIds = new List<string>();
+        var cycleSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool cycleDetected = false;
+
+        void Visit(WorkshopItem current, bool isRoot)
+        {
+            visiting.Add(current.Id);
+            foreach (string depId in current.EffectiveDependencies)
+            {
+                if (string.IsNullOrWhiteSpace(depId))
+                    continue;
+                if (string.Equals(depId, current.Id, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (visiting.Contains(depId))
+                {
+                    cycleDetected = true;
+                    if (cycleSeen.Add(depId))
+                        cycleIds.Add(depId);
+                    continue;
+                }
+                if (alreadyInstalledIds.Contains(depId))
+                    continue;
+                if (visited.Contains(depId))
+                    continue;
+                if (!byId.TryGetValue(depId, out var depItem))
+                {
+                    if (unresolvedSeen.Add(depId))
+                        unresolved.Add(depId);
+                    continue;
+                }
+                Visit(depItem, isRoot: false);
+            }
+            visiting.Remove(current.Id);
+            if (visited.Add(current.Id))
+            {
+                ordered.Add(current);
+                if (!isRoot)
+                    missing.Add(current);
+            }
+        }
+
+        Visit(root, isRoot: true);
+        return new WorkshopDependencyPlan(ordered, missing, unresolved, cycleDetected, cycleIds);
     }
 
     internal static (IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt) ParseExtensionsJson(string json)
@@ -165,6 +475,18 @@ internal static class LauncherWorkshopCatalogParser
 
                 bool featured = item.TryGetProperty("featured", out var featEl) && featEl.ValueKind == JsonValueKind.True;
 
+                string installLayout = NormalizeInstallLayout(ReadString(item, "installLayout", LayoutModsDir));
+                var proxyFiles = ReadSafeFlatFileNames(item, "proxyFiles", MaxProxyFiles);
+                string rawProxyMarker = ReadString(item, "proxyMarker").Trim();
+                string proxyMarker = rawProxyMarker.Length > MaxProxyMarkerLength
+                    ? rawProxyMarker[..MaxProxyMarkerLength]
+                    : rawProxyMarker;
+                string configPath = NormalizeSafeConfigPathToken(ReadString(item, "configPath"));
+                var (backupNotice, backupNoticeTexts) = ReadBackupNotice(item, "backupNotice");
+                var dependencies = ReadDependencies(item, "dependencies", id);
+                var changelogs = ReadLocalizedMap(item, "changelog");
+                string defaultChangelog = WorkshopItem.PickLocalized(changelogs, "zh-CN", string.Empty);
+
                 list.Add(new WorkshopItem(
                     Id: id,
                     Kind: kind,
@@ -185,8 +507,16 @@ internal static class LauncherWorkshopCatalogParser
                     Downloads: Math.Max(0, downloads),
                     Featured: featured,
                     PublishedAt: ReadString(item, "publishedAt"),
-                    Changelog: ReadString(item, "changelog"),
-                    SubmittedBy: ReadString(item, "submittedBy")));
+                    Changelog: defaultChangelog,
+                    SubmittedBy: ReadString(item, "submittedBy"),
+                    InstallLayout: installLayout,
+                    ProxyFiles: proxyFiles,
+                    ProxyMarker: proxyMarker,
+                    ConfigPath: configPath,
+                    BackupNotice: backupNotice,
+                    BackupNoticeTexts: backupNoticeTexts,
+                    Dependencies: dependencies,
+                    Changelogs: changelogs));
             }
         }
 
@@ -288,6 +618,63 @@ internal static class LauncherWorkshopCatalogParser
             }
         }
         return map;
+    }
+
+    private static (bool Enabled, IReadOnlyDictionary<string, string> Texts) ReadBackupNotice(JsonElement obj, string prop)
+    {
+        var empty = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!obj.TryGetProperty(prop, out var el))
+            return (false, empty);
+        if (el.ValueKind == JsonValueKind.True)
+            return (true, empty);
+        if (el.ValueKind == JsonValueKind.False || el.ValueKind == JsonValueKind.Null)
+            return (false, empty);
+        var map = ReadLocalizedMap(obj, prop);
+        return (map.Count > 0, map);
+    }
+
+    private static IReadOnlyList<string> ReadSafeFlatFileNames(JsonElement obj, string prop, int maxCount)
+    {
+        if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Array)
+            return [];
+        char[] invalid = Path.GetInvalidFileNameChars();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (list.Count >= maxCount)
+                break;
+            if (item.ValueKind != JsonValueKind.String)
+                continue;
+            string name = (item.GetString() ?? string.Empty).Trim();
+            if (name.Length == 0 || name is "." or ".." ||
+                name.Contains('/') || name.Contains('\\') || name.Contains(':') ||
+                name.Contains("..", StringComparison.Ordinal) ||
+                name.IndexOfAny(invalid) >= 0)
+                continue;
+            if (seen.Add(name))
+                list.Add(name);
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<string> ReadDependencies(JsonElement obj, string prop, string selfId)
+    {
+        if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Array)
+            return [];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                continue;
+            string dep = (item.GetString() ?? string.Empty).Trim();
+            if (dep.Length == 0 || string.Equals(dep, selfId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (seen.Add(dep))
+                list.Add(dep);
+        }
+        return list;
     }
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement obj, string prop)

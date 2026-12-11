@@ -57,6 +57,7 @@ public sealed partial class WorkshopPane : UserControl
     }
 
     internal event EventHandler? PluginsChanged;
+    internal event EventHandler? ModsChanged;
     internal event EventHandler? ThemePackInstalled;
     internal event Action<string>? ThemeSetActiveRequested;
     internal event EventHandler? OpenPluginsRequested;
@@ -64,6 +65,14 @@ public sealed partial class WorkshopPane : UserControl
     internal event EventHandler<string>? SoundRequested;
     internal event Action<Button>? FocusButtonCreated;
     internal event Action<Button>? FocusButtonRemoved;
+
+    internal void RefreshLocalStateIfLoaded()
+    {
+        if (!_loadedOnce)
+            return;
+        ReloadLocalState();
+        RenderList();
+    }
 
     internal void AttachPluginHost(LauncherPluginHost host)
     {
@@ -493,25 +502,63 @@ public sealed partial class WorkshopPane : UserControl
                 TextWrapping = TextWrapping.Wrap,
             });
         }
-        if (!string.IsNullOrWhiteSpace(item.Changelog))
+        string changelog = item.LocalizedChangelog(_language);
+        if (!string.IsNullOrWhiteSpace(changelog))
         {
             root.Children.Add(new TextBlock
             {
-                Text = $"{T("workshopChangelogPrefix", "更新说明：")}{item.Changelog}",
+                Text = $"{T("workshopChangelogPrefix", "更新说明：")}{changelog}",
                 FontSize = 11.5,
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
         }
 
-        // Target repos hint (mods only)
-        if (string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase) && item.TargetRepos.Count > 0)
+        bool isMod = string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase);
+        WorkshopModInstallSummary? modSummary = isMod
+            ? LauncherWorkshopStore.InspectModInstalls(item, _installedRecords)
+            : null;
+
+        // Target repos & dependencies hints (mods only)
+        if (isMod && item.TargetRepos.Count > 0)
         {
             root.Children.Add(new TextBlock
             {
                 Text = $"{T("workshopTargetRepos", "适配仓库：")}{string.Join(" / ", item.TargetRepos)}",
                 FontSize = 11.5,
                 Foreground = _mutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (item.EffectiveDependencies.Count > 0)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = $"{T("workshopDependenciesPrefix", "前置依赖：")}{string.Join(" / ", item.EffectiveDependencies)}",
+                FontSize = 11.5,
+                Foreground = _mutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (modSummary is { InstalledRepoCount: > 0 })
+        {
+            var installedRepoNames = modSummary.ActiveRecords
+                .Select(r => string.IsNullOrWhiteSpace(r.TargetRepo) ? r.InstalledPath : r.TargetRepo)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            int disabledCount = modSummary.InstalledRepoCount - modSummary.EnabledRepoCount;
+            string installedSummary = disabledCount > 0
+                ? string.Format(CultureInfo.CurrentCulture,
+                    T("workshopModInstalledSummaryDisabled", "已安装到 {0} 个仓库（{1} 个已禁用）：{2}"),
+                    modSummary.InstalledRepoCount, disabledCount, string.Join(" / ", installedRepoNames))
+                : string.Format(CultureInfo.CurrentCulture,
+                    T("workshopModInstalledSummary", "已安装到 {0} 个仓库：{1}"),
+                    modSummary.InstalledRepoCount, string.Join(" / ", installedRepoNames));
+            root.Children.Add(new TextBlock
+            {
+                Text = installedSummary,
+                FontSize = 11.5,
+                Foreground = _accentBrush,
                 TextWrapping = TextWrapping.Wrap,
             });
         }
@@ -563,6 +610,52 @@ public sealed partial class WorkshopPane : UserControl
                 OpenPluginsRequested?.Invoke(this, EventArgs.Empty);
             };
             actions.Children.Add(manageBtn);
+        }
+        else if (isMod && !string.IsNullOrWhiteSpace(item.PackageUrl))
+        {
+            string primaryLabel;
+            if (modSummary is { HasUpdate: true })
+            {
+                primaryLabel = string.Format(CultureInfo.CurrentCulture,
+                    T("workshopModUpdateRepos", "更新 ({0} 仓)"), modSummary.OutdatedRepoCount);
+            }
+            else if (modSummary is { InstalledRepoCount: > 0 })
+            {
+                primaryLabel = string.Format(CultureInfo.CurrentCulture,
+                    T("workshopModManageRepos", "管理安装 (已装 {0} 仓)"), modSummary.InstalledRepoCount);
+            }
+            else
+            {
+                primaryLabel = T("workshopInstall", "安装");
+            }
+
+            var modBtn = CreateActionButton(primaryLabel, primary: true, enabled: !busy, $"WorkshopInstall_mod_{item.Id}");
+            modBtn.Click += (_, _) => _ = ManageModAsync(item);
+            actions.Children.Add(modBtn);
+
+            if (!string.IsNullOrWhiteSpace(item.ConfigPath))
+            {
+                string? sampleRepoDir = modSummary?.ActiveRecords.FirstOrDefault()?.InstalledPath;
+                if (LauncherWorkshopCatalogParser.TryResolveSafeConfigPath(item.ConfigPath, sampleRepoDir, out string resolvedConfigDir) &&
+                    (modSummary is { InstalledRepoCount: > 0 } || Directory.Exists(resolvedConfigDir)))
+                {
+                    var cfgBtn = CreateActionButton(T("workshopOpenConfigFolder", "打开配置目录"), primary: false, enabled: !busy, $"WorkshopOpenConfig_{item.Id}");
+                    cfgBtn.Click += (_, _) =>
+                    {
+                        SoundRequested?.Invoke(this, "selected");
+                        try
+                        {
+                            LauncherPaths.EnsureDir(resolvedConfigDir);
+                            LauncherPaths.RevealInExplorer(resolvedConfigDir);
+                        }
+                        catch (Exception ex)
+                        {
+                            LauncherLog.Write("workshop", $"Open config dir failed: {ex.Message}");
+                        }
+                    };
+                    actions.Children.Add(cfgBtn);
+                }
+            }
         }
         else if (state == WorkshopInstallState.RepoExtraOnly)
         {
@@ -671,6 +764,312 @@ public sealed partial class WorkshopPane : UserControl
         _dynamicButtons.Add(btn);
         FocusButtonCreated?.Invoke(btn);
         return btn;
+    }
+
+    private async Task ManageModAsync(WorkshopItem item)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        string key = ItemKey(item.Kind, item.Id);
+        var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
+        if (state.Busy)
+            return;
+
+        if (XamlRoot is null)
+            return;
+
+        ReloadLocalState();
+        var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
+        var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
+        var dialogTheme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+
+        string title = modSummary.InstalledRepoCount > 0
+            ? string.Format(CultureInfo.CurrentCulture, T("workshopModManageDialogTitle", "管理「{0}」安装"), item.LocalizedTitle(_language))
+            : string.Format(CultureInfo.CurrentCulture, T("workshopModInstallDialogTitle", "安装「{0}」"), item.LocalizedTitle(_language));
+        string intro = modSummary.InstalledRepoCount > 0
+            ? T("workshopModManageDialogIntro", "勾选新仓库以安装或更新，取消勾选已安装仓库以卸载。")
+            : T("workshopModInstallDialogIntro", "选择要安装此 Mod 的已部署仓库（安装包只下载一次并自动校验）：");
+
+        string? backupNotice = modSummary.InstalledRepoCount == 0 && item.BackupNotice
+            ? item.LocalizedBackupNotice(_language,
+                T("workshopBackupNoticeDefault", "提示：修改器或存档类 Mod 可能修改游戏进度，建议先在「存档」页备份存档。"))
+            : null;
+
+        var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(
+            XamlRoot,
+            dialogTheme,
+            title,
+            intro,
+            deployedBuilds,
+            item.TargetRepos,
+            modSummary.ActiveRecords,
+            item.Version,
+            item.InstallLayout,
+            backupNotice,
+            T,
+            s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
+
+        if (picker.GoToRepoPicker)
+        {
+            OpenRepositoryPickerRequested?.Invoke(item.TargetRepos.FirstOrDefault());
+            return;
+        }
+        if (!picker.Confirmed || (picker.InstallTargets.Count == 0 && picker.RemoveRecords.Count == 0))
+            return;
+
+        // Prerequisite dependency resolution across selected install targets (cycle-safe).
+        IReadOnlyList<WorkshopItem> dependenciesToInstall = [];
+        if (picker.InstallTargets.Count > 0 && item.EffectiveDependencies.Count > 0)
+        {
+            var installedIds = ComputeInstalledExtensionIdsForTargets(picker.InstallTargets);
+            var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, _items, installedIds);
+            if (depPlan.MissingDependencies.Count > 0 || depPlan.UnresolvedDependencyIds.Count > 0)
+            {
+                bool proceed = await WorkshopModDialogs.ShowDependencyConfirmDialogAsync(
+                    XamlRoot,
+                    dialogTheme,
+                    item,
+                    depPlan,
+                    _language,
+                    T,
+                    s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
+                if (!proceed)
+                    return;
+                dependenciesToInstall = depPlan.MissingDependencies;
+            }
+        }
+
+        state.Busy = true;
+        state.IsError = false;
+        state.Progress = 0;
+        state.ProgressBar = null;
+        Interlocked.Exchange(ref state.LastProgressUiTick, 0);
+        Interlocked.Exchange(ref state.ProgressDispatchPending, 0);
+        state.Message = T("workshopDownloading", "正在下载并校验安装包…");
+        _states[key] = state;
+        RenderList();
+
+        try
+        {
+            var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
+
+            // Install missing dependencies first in topological order, dispatching each by its Kind.
+            foreach (var dep in dependenciesToInstall)
+            {
+                if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(dep.PackageUrl, out _))
+                {
+                    state.IsError = true;
+                    state.Message = string.Format(CultureInfo.CurrentCulture,
+                        T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
+                        dep.LocalizedTitle(_language),
+                        T("workshopRepoExtra", "随仓库可选组件部署"));
+                    return;
+                }
+
+                if (string.Equals(dep.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
+                {
+                    var currentInstalled = ComputeInstalledExtensionIdsForTargets(picker.InstallTargets);
+                    if (currentInstalled.Contains(dep.Id))
+                        continue;
+
+                    state.Message = string.Format(CultureInfo.CurrentCulture,
+                        T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
+                    RenderList();
+
+                    var pluginDepRes = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+                        dep,
+                        requestedRepo: null,
+                        extProgress,
+                        _lifetime,
+                        language: _language).ConfigureAwait(true);
+
+                    if (!pluginDepRes.Ok)
+                    {
+                        state.IsError = true;
+                        state.Message = string.Format(CultureInfo.CurrentCulture,
+                            T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
+                            dep.LocalizedTitle(_language),
+                            pluginDepRes.Message);
+                        return;
+                    }
+
+                    _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, "plugin", CancellationToken.None);
+                    if (_pluginHost is not null)
+                    {
+                        _pluginHost.ScanForNew();
+                        PluginsChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                    ReloadLocalState();
+                    continue;
+                }
+
+                if (string.Equals(dep.Kind, "theme", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_installedThemeIds.Contains(dep.Id))
+                        continue;
+                    if (_themeStore is null || _themeClient is null || dep.ThemeEntry is null)
+                    {
+                        state.IsError = true;
+                        state.Message = string.Format(CultureInfo.CurrentCulture,
+                            T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
+                            dep.LocalizedTitle(_language),
+                            T("workshopThemeUnavailable", "主题包商店暂不可用。"));
+                        return;
+                    }
+
+                    state.Message = string.Format(CultureInfo.CurrentCulture,
+                        T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
+                    RenderList();
+
+                    string cacheDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "theme-packs"));
+                    var themeProgress = new InlineProgress<LauncherThemeDownloadProgress>(p =>
+                    {
+                        double ratio = p.Total > 0 ? Math.Clamp((double)p.Received / p.Total, 0.0, 0.95) : 0;
+                        ReportRowProgress(state, ratio);
+                    });
+                    string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, _lifetime).ConfigureAwait(true);
+                    try
+                    {
+                        await _themeStore.InstallArchiveAsync(downloaded, _lifetime).ConfigureAwait(true);
+                        _themeRecords?.Record(dep.ThemeEntry.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(downloaded)) File.Delete(downloaded); } catch { }
+                    }
+                    _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, "theme", CancellationToken.None);
+                    ReloadLocalState();
+                    ThemePackInstalled?.Invoke(this, EventArgs.Empty);
+                    continue;
+                }
+
+                var missingTargets = picker.InstallTargets
+                    .Where(target => !_installedRecords.Any(r =>
+                        string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                        LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
+                        LauncherWorkshopStore.IsRecordPresentOnDisk(r)))
+                    .ToList();
+
+                if (missingTargets.Count == 0)
+                    continue;
+
+                state.Message = string.Format(CultureInfo.CurrentCulture,
+                    T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
+                RenderList();
+
+                var depResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
+                    dep,
+                    missingTargets,
+                    removeRecords: [],
+                    extProgress,
+                    _lifetime,
+                    language: _language).ConfigureAwait(true);
+
+                if (depResult.InstalledCount > 0)
+                    _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, dep.Kind, CancellationToken.None);
+
+                ReloadLocalState();
+                if (!depResult.Ok)
+                {
+                    state.IsError = true;
+                    state.Message = string.Format(CultureInfo.CurrentCulture,
+                        T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), dep.LocalizedTitle(_language), depResult.Summary);
+                    ModsChanged?.Invoke(this, EventArgs.Empty);
+                    return;
+                }
+            }
+
+            state.Message = T("workshopDownloading", "正在下载并校验安装包…");
+            RenderList();
+
+            var batchResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
+                item,
+                picker.InstallTargets,
+                picker.RemoveRecords,
+                extProgress,
+                _lifetime,
+                language: _language).ConfigureAwait(true);
+
+            state.IsError = !batchResult.Ok;
+            string message = batchResult.Summary;
+            if (batchResult.ShowBackupNotice)
+            {
+                string tip = item.LocalizedBackupNotice(_language,
+                    T("workshopBackupNoticeDefault", "提示：修改器或存档类 Mod 可能修改游戏进度，建议先在「存档」页备份存档。"));
+                if (!string.IsNullOrWhiteSpace(tip))
+                    message = $"{message}\n{tip}";
+            }
+            state.Message = message;
+
+            if (batchResult.InstalledCount > 0)
+                _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, item.Kind, CancellationToken.None);
+
+            ReloadLocalState();
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (OperationCanceledException)
+        {
+            state.Message = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            state.IsError = true;
+            state.Message = ex.Message;
+        }
+        finally
+        {
+            state.Busy = false;
+            state.ProgressBar = null;
+            RenderList();
+        }
+    }
+
+    private HashSet<string> ComputeInstalledExtensionIdsForTargets(IReadOnlyList<ModTargetBuild> targets)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Built-in & loaded plugins
+        if (_pluginHost is not null)
+        {
+            foreach (var p in _pluginHost.Plugins)
+            {
+                if (!string.IsNullOrWhiteSpace(p.Manifest.Id))
+                    result.Add(p.Manifest.Id);
+            }
+        }
+
+        // Tracked user plugins
+        foreach (var r in _installedRecords)
+        {
+            if (string.Equals(r.Kind, "plugin", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(r.InstalledPath) &&
+                Directory.Exists(r.InstalledPath))
+            {
+                result.Add(r.Id);
+            }
+        }
+
+        // Installed themes
+        foreach (string themeId in _installedThemeIds)
+            result.Add(themeId);
+
+        if (targets.Count == 0)
+            return result;
+
+        // Mods installed across EVERY selected target build (layout-aware, including appdata-mods)
+        var activeMods = _installedRecords
+            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase) && LauncherWorkshopStore.IsRecordPresentOnDisk(r))
+            .ToList();
+
+        var candidateIds = activeMods.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (string id in candidateIds)
+        {
+            bool presentEverywhere = targets.All(target => activeMods.Any(r =>
+                string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase) &&
+                LauncherWorkshopStore.MatchesTargetBuild(r, target)));
+            if (presentEverywhere)
+                result.Add(id);
+        }
+        return result;
     }
 
     private async Task InstallItemAsync(WorkshopItem item)

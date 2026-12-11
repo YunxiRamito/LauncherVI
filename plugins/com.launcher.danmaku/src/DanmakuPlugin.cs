@@ -75,7 +75,7 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
                 () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _stream.ThinkingChanged += t =>
             {
-                _canvas?.SetThinking(t.MessageId, t.Pending, t.Phase);
+                _canvas?.SetThinking(t);
                 _overlay?.SetThinking(t);
             };
             _stream.LikeReceived += l =>
@@ -89,7 +89,12 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
                 _overlay?.RemoveMessage(id);
                 _overlay?.ClearThinking(id);
             };
-            _stream.AvailabilityChanged += active => _overlay?.ApplyAvailability(active);
+            _stream.AvailabilityChanged += active =>
+            {
+                if (!active)
+                    _canvas?.ClearAllThinking();
+                _overlay?.ApplyAvailability(active);
+            };
             _stream.ConnectionChanged += connected => _overlay?.ApplyStreamConnection(connected);
             _stream.Received += OnMessage;
 

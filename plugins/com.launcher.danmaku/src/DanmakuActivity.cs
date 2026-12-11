@@ -3,24 +3,41 @@ using System.Globalization;
 namespace LauncherV.Danmaku;
 
 /// <summary>
-/// 「哦鲸鲸」思考状态的公开文案与计时引擎，逐条对照站点 <c>assets/danmaku-activity.js</c>（528 行）移植：
-/// 阶段标题（四语）、<c>tool</c> / <c>skill</c> 固定副标题、限流退避提示、按
-/// <c>(messageId, floor(阶段已过时间 / 4000))</c> 稳定选句的 4 秒轮播副标题池，
-/// 覆盖常规 waiting / thinking / writing、夜间、长考（≥30s / ≥1m / ≥5m）、首次思考的周末 / 节日 / 稀有句，
-/// 以及长轮次提醒。计时侧给出「本轮 m:ss」「本步 m:ss」。
-///
-/// 与站点的差异（启动器侧）：
+/// 「哦鲸鲸」思考状态的公开文案、计时与瞬时速度档位引擎，严格对齐
+/// <c>ccch1mneyyy/dsh-go</c>（<c>app/lib/state/run_pulse.dart</c>、<c>app/lib/ui/chat/activity_copy.dart</c>、
+/// <c>app/lib/l10n/parts/activity_{zh,en}.arb</c>）以及站点同步 SSE 协议：
 /// <list type="bullet">
-/// <item>站点把 <c>messageId</c> 换成 <c>turnStartedAt/phaseStartedAt</c> 做种子；这里按要求把
-/// <c>messageId</c> 也折进种子，多问并发时同一条弹幕的文案仍互相独立；</item>
-/// <item>站点农历新年彩蛋依赖 <c>Intl.DateTimeFormat(calendar: 'chinese')</c>，启动器没有等价 API，未移植；</item>
-/// <item>工具调用次数 / 上次工具结果彩蛋依赖 <c>toolCount</c> / <c>lastTool</c>，公开 SSE 载荷里没有这两个字段，未移植。</item>
+/// <item>瞬时思考/输出速度：<c>SpeedGauge</c>（进入 3 档 ≥30 tok/s、4 档 ≥75 tok/s，退出滞回 0.8× 即 &lt;24 / &lt;60，
+///       每档至少停留 900ms），兼容服务端已算好的 <c>level</c> 及旧版 <c>cps</c>（&gt;0 / ≥8 / ≥24）；</item>
+/// <item>鲸尾目标倍率：<see cref="TargetTailRate"/> 将档位与瞬时 <c>tps</c> 平滑映射到 0.30×–2.80×；</item>
+/// <item>一句话文案：完整沿用 <c>dsh-go</c> 现有文案池（thinking 40 / 30s 9 / 1m 10 / 5m 10 / waiting 16 /
+///       writing 14 / night 11 / weekend 9 / 11 个公历节日 / 春节七天 2025–2035 / rare 12 / retry 3 /
+///       rate-limit 3 / compaction 5 / 长轮次提醒 10m·30m·整小时），四语同步（简 / 繁 / 英 / 日），
+///       不包含仅适用于 DSH Go 客户端的功能技巧池；相邻 4 秒窗口永不重复。</item>
 /// </list>
 /// </summary>
 internal static class DanmakuActivity
 {
-    /// <summary>轮播步长（站点 <c>SLOT_MS</c>）。</summary>
+    /// <summary>一句文案停留多久（<c>dsh-go</c> <c>phraseWindow = 4s</c>）。</summary>
     internal const long SlotMs = 4000;
+
+    /// <summary>长轮次提醒停留多久（<c>dsh-go</c> <c>reminderWindow = 8s</c>）。</summary>
+    internal const long ReminderWindowMs = 8000;
+
+    /// <summary>稀有彩蛋触发概率分母（<c>dsh-go</c> <c>rareOdds = 150</c>）。</summary>
+    internal const uint RareOdds = 150;
+
+    /// <summary><c>dsh-go</c> <c>SpeedGauge</c> 3 档进入阈值（tokens/秒）。</summary>
+    internal const double EnterLevel3Tps = 30.0;
+
+    /// <summary><c>dsh-go</c> <c>SpeedGauge</c> 4 档进入阈值（tokens/秒）。</summary>
+    internal const double EnterLevel4Tps = 75.0;
+
+    /// <summary><c>dsh-go</c> <c>SpeedGauge</c> 退出滞回比例（0.8× → 24 / 60 tok/s）。</summary>
+    internal const double SpeedExitRatio = 0.8;
+
+    /// <summary><c>dsh-go</c> <c>SpeedGauge</c> 单档最短停留时长（毫秒）。</summary>
+    internal const long SpeedMinDwellMs = 900;
 
     private const long MinuteMs = 60_000;
     private const long HourMs = 60 * MinuteMs;
@@ -28,12 +45,12 @@ internal static class DanmakuActivity
     /// <summary>参与轮播的阶段。</summary>
     private static readonly HashSet<string> RotatingPhases = ["waiting", "thinking", "writing", "retry", "compaction"];
 
-    /// <summary>有动势（思考 / 输出）的阶段。</summary>
+    /// <summary>有瞬时速度流的阶段（思考 / 输出）。</summary>
     private static readonly HashSet<string> FlowPhases = ["thinking", "writing"];
 
     private static readonly HashSet<string> StillPhases = ["approval", "question", "stopping"];
 
-    // 每行：简体中文、繁體中文、English、日本語（官方站点 danmaku-activity.js 的同一套文案）。
+    // 每行：简体中文、繁體中文、English、日本語。
     private static readonly string[][] Labels =
     [
         ["空闲", "空閒", "Idle", "待機"],
@@ -61,9 +78,10 @@ internal static class DanmakuActivity
     private const int LabelQuestion = 9;
     private const int LabelStopping = 10;
 
+    // 站点访客安全固定句：不暴露工具身份与命令细节。
     private static readonly string[][] FxTool =
     [
-        ["让我看看“工具”", "讓我看看“工具”", "Let me check the “tool”", "「ツール」を見てみます"],
+        ["让我看看“工具”", "讓我看看「工具」", "Let me check the “tool”", "「ツール」を見てみます"],
     ];
 
     private static readonly string[][] FxSkill =
@@ -71,228 +89,345 @@ internal static class DanmakuActivity
         ["每天都会提升自己", "每天都會提升自己", "I get a little better every day", "毎日少しずつ成長します"],
     ];
 
+    // 以下全部文案池取自 ccch1mneyyy/dsh-go (main) app/lib/ui/chat/activity_copy.dart + activity_{zh,en}.arb。
+
     private static readonly string[][] PoolWaiting =
     [
-        ["等第一句浮上来", "等第一句浮上來", "Waiting for the first line to surface", "最初の一文が浮かぶのを待っています"],
-        ["回复还没起笔", "回覆還沒起筆", "The reply has yet to begin", "まだ返信は始まっていません"],
-        ["等开场那几个字", "等開場那幾個字", "Waiting for the opening words", "書き出しの言葉を待っています"],
-        ["给回复留一拍", "給回覆留一拍", "Giving the reply a beat to start", "返信が始まるまで、ひと呼吸"],
-        ["第一行还在路上", "第一行還在路上", "The first line is still on its way", "最初の一行はまだ届いていません"],
-        ["等字落到屏幕上", "等字落到螢幕上", "Waiting for words to reach the screen", "画面に文字が現れるのを待っています"],
-        ["回声还没抵达", "回聲還沒抵達", "No echo yet", "こだまはまだ返ってきません"],
-        ["冒个泡，等开场", "冒個泡，等開場", "A small bubble before the reply", "返信を待ちながら、泡をひとつ"],
-        ["等水面泛起波纹", "等水面泛起波紋", "Waiting for the first ripple", "最初の波紋を待っています"],
-        ["等一句话靠岸", "等一句話靠岸", "Waiting for a sentence to come ashore", "一文が岸に着くのを待っています"],
-        ["等回复开头", "等回覆開頭", "Waiting for the reply to open", "返信の始まりを待っています"],
-        ["这一轮刚开始", "這一輪剛開始", "This turn is just getting started", "このやり取りは始まったばかりです"],
-        ["等候首字", "等候首字", "Waiting for the first character", "最初の一文字を待っています"],
-        ["先留出一行空白", "先留出一行空白", "Leaving a blank line for now", "ひとまず一行、空けておきます"],
-        ["等文字露个头", "等文字露個頭", "Waiting for a few words to peek out", "文字が顔を出すのを待っています"],
-        ["这会儿还没出字", "這會兒還沒出字", "Nothing has been written yet", "文字はまだ表示されていません"],
+        ["呼叫模型…", "呼叫模型…", "Calling the model…", "モデルを呼び出し中…"],
+        ["模型在路上了", "模型在路上了", "Model’s on its way", "モデルが向かってるよ"],
+        ["等它开口…", "等它開口…", "Waiting for a word…", "話し出すのを待ってるよ…"],
+        ["它在组织语言", "它在組織語言", "Finding the right words", "言葉を整えてるところ"],
+        ["叫醒模型中…", "叫醒模型中…", "Waking the model up…", "モデルを起こしてるよ…"],
+        ["等它伸懒腰", "等它伸懶腰", "Letting it stretch", "背伸びが終わるのを待機中"],
+        ["它打了个哈欠", "它打了個哈欠", "The model just yawned", "モデルがふわっとあくびした"],
+        ["模型：来了来了", "模型：來了來了", "Model: on my way", "モデル「今行くよ〜」"],
+        ["等它出字", "等它出字", "Waiting for the first words", "最初の文字を待ってるよ"],
+        ["还在排队", "還在排隊", "Still in the queue", "まだ順番待ち中"],
+        ["它在酝酿", "它在醞釀", "Something’s brewing", "いい答えを温めてるところ"],
+        ["模型在喝水", "模型在喝水", "Model’s taking a sip", "モデルがひと口お水を飲み中"],
+        ["等它热身", "等它熱身", "Letting it warm up", "ウォーミングアップ中"],
+        ["模型在冥想", "模型在冥想", "Model’s meditating", "モデルが瞑想中"],
+        ["等它眨个眼", "等它眨個眼", "Waiting for it to blink", "まばたき一回分だけ待ってね"],
+        ["它说稍等", "它說稍等", "It says, “one moment”", "ちょっと待ってってさ"],
     ];
 
     private static readonly string[][] PoolThinking =
     [
-        ["先把问题理顺", "先把問題理順", "Making sense of the question", "まずは質問を整理しています"],
-        ["想一个好懂的开头", "想一個好懂的開頭", "Looking for an easy way to start", "わかりやすい書き出しを考えています"],
-        ["在几种说法间挑一挑", "在幾種說法間挑一挑", "Weighing a few ways to say it", "いくつかの言い方を比べています"],
-        ["把重点和细节分开", "把重點和細節分開", "Separating the key point from the details", "要点と細部を分けています"],
-        ["试着从另一头想", "試著從另一頭想", "Looking at it from the other end", "反対側から考えてみています"],
-        ["给这个问题多想一步", "給這個問題多想一步", "Thinking one step further", "もう一歩先まで考えています"],
-        ["把线头接起来", "把線頭接起來", "Connecting the loose ends", "ばらばらの糸をつないでいます"],
-        ["先找个切入点", "先找個切入點", "Finding a way into the question", "質問への取っかかりを探しています"],
-        ["把零散的想法排排队", "把零散的想法排排隊", "Lining up a few scattered thoughts", "散らばった考えを並べています"],
-        ["留意容易说错的地方", "留意容易說錯的地方", "Watching for easy mistakes", "間違えやすいところに注意しています"],
-        ["琢磨该从哪一句讲起", "琢磨該從哪一句講起", "Considering the first sentence", "どの一文から始めるか考えています"],
-        ["想想怎么说得更清楚", "想想怎麼說得更清楚", "Looking for a clearer explanation", "もっとはっきり伝える方法を考えています"],
-        ["掂量哪些细节有用", "掂量哪些細節有用", "Considering which details would help", "どの細部が役立つか考えています"],
-        ["先把问题拆开看", "先把問題拆開看", "Taking the question one piece at a time", "質問を小さく分けて考えています"],
-        ["换个角度问一遍", "換個角度問一遍", "Rephrasing the question for a fresh look", "問いを別の言葉に置き換えています"],
-        ["想一个贴切的例子", "想一個貼切的例子", "Considering a useful example", "ぴったりの例を考えています"],
-        ["先把范围想明白", "先把範圍想明白", "Figuring out what the answer needs to cover", "どこまで答えるか考えています"],
-        ["琢磨先讲哪一部分", "琢磨先講哪一部分", "Deciding which part to tackle first", "どの話から始めるか考えています"],
-        ["别让旁枝抢了重点", "別讓旁枝搶了重點", "Keeping tangents out of the way", "話が本筋からそれないように考えています"],
-        ["让想法先沉一沉", "讓想法先沉一沉", "Giving the ideas a moment to settle", "考えが落ち着くまで、ひと呼吸"],
-        ["顺着话题往下想", "順著話題往下想", "Following the thread of the question", "話題の流れに沿って考えています"],
-        ["想一个简练的说法", "想一個簡練的說法", "Looking for a concise way to put it", "短く伝える言い方を考えています"],
-        ["给不确定的地方留余地", "給不確定的地方留餘地", "Leaving room for what is uncertain", "不確かなことは断言しないよう考えています"],
-        ["试试把几条线并起来", "試試把幾條線並起來", "Bringing a few strands together", "いくつかの筋道を一つにまとめています"],
-        ["想想怎样接上这一问", "想想怎樣接上這一問", "Working out how to respond to this question", "この問いにどう返すか考えています"],
-        ["找找没留意到的角度", "找找沒留意到的角度", "Looking for a perspective I may have missed", "見落とした視点がないか考えています"],
-        ["给复杂的事找个简单讲法", "給複雜的事找個簡單講法", "Finding a simple way to explain a tricky idea", "難しい話を簡単に説明する方法を考えています"],
-        ["想想哪一步容易卡住", "想想哪一步容易卡住", "Considering where an explanation might get tricky", "説明のつまずきやすいところを考えています"],
-        ["先给回复搭个框架", "先給回覆搭個框架", "Sketching an outline for the reply", "返信の骨組みを考えています"],
-        ["把前后顺序理清", "把前後順序理清", "Putting the ideas in a sensible order", "考えを伝える順番を整理しています"],
-        ["在脑海里打个草稿", "在腦海裡打個草稿", "Drafting the reply in my head", "頭の中で下書きしています"],
-        ["准备一条清晰的主线", "準備一條清晰的主線", "Finding a clear throughline", "話を通す一本の筋を探しています"],
-        ["把容易混淆的事分开", "把容易混淆的事分開", "Separating things that are easy to mix up", "混同しやすいことを分けています"],
-        ["想想怎样答得不绕弯", "想想怎樣答得不繞彎", "Trying for a direct answer", "遠回りせず答える方法を考えています"],
-        ["找找问题里的关节", "找找問題裡的關節", "Looking for the hinge of the question", "問いの急所を探しています"],
-        ["在细节里找方向", "在細節裡找方向", "Taking a cue from the details", "細部を手がかりに考えています"],
-        ["琢磨一句话能讲多清楚", "琢磨一句話能講多清楚", "Seeing what one sentence could explain", "一文でどこまで伝えられるか考えています"],
-        ["把题目放平了再看", "把題目放平了再看", "Taking a step back from the question", "問いから少し引いて見直しています"],
-        ["从要回答的那一条想起", "從要回答的那一條想起", "Starting with what was actually asked", "聞かれたことから考え始めています"],
-        ["想想要不要分成两段", "想想要不要分成兩段", "Considering whether to split the answer in two", "答えを二段に分けるか考えています"],
-        ["先想读到这里的人会疑惑什么", "先想讀到這裡的人會疑惑什麼", "Thinking about what a reader might ask next", "読む人が次に疑問に思うことを考えています"],
+        ["嗯…让我捋捋", "嗯…讓我捋捋", "Hmm… let me untangle this", "うーん…ちょっと整理させて"],
+        ["盘一下盘一下", "盤一下盤一下", "Let’s work through this", "よし、じっくり考えてみよう"],
+        ["大脑转起来了", "大腦轉起來了", "Brain gears turning", "頭がフル回転してきた"],
+        ["给我一秒", "給我一秒", "Give me a second", "ちょっと一秒だけ"],
+        ["脑子在冒烟", "腦子在冒煙", "Brain’s working overtime", "頭から煙が出そう"],
+        ["想呢想呢", "想呢想呢", "Thinking, thinking", "考えてるよ考えてるよ"],
+        ["别催别催", "別催別催", "One thought at a time", "せかさないでね"],
+        ["让我琢磨下", "讓我琢磨下", "Let me ponder that", "ちょっと考えさせて"],
+        ["理一理逻辑", "理一理邏輯", "Sorting out the logic", "ロジックを整理中"],
+        ["小脑瓜动一下", "小腦瓜動一下", "Putting my brain to work", "小さな頭を動かしてみよう"],
+        ["让我理理", "讓我理理", "Let me sort this out", "ちょっと頭を整理するね"],
+        ["翻翻脑子", "翻翻腦子", "Searching my memory", "記憶の引き出しを探り中"],
+        ["脑内风暴中", "腦內風暴中", "Brainstorming", "脳内ブレスト中"],
+        ["嗯…让我品品", "嗯…讓我品品", "Hmm… let that sink in", "うーん…じっくり味わってみる"],
+        ["稍等，在想", "稍等，在想", "One moment, thinking", "ちょっと待って、考え中"],
+        ["挠头…", "撓頭…", "Scratching my head…", "頭をかきかき…"],
+        ["让子弹飞一会儿", "讓子彈飛一會兒", "Let’s see how this lands", "もうちょっと様子を見よう"],
+        ["思路加载中", "思路載入中", "Thoughts loading", "アイデア読み込み中"],
+        ["琢磨中", "琢磨中", "Mulling it over", "あれこれ考え中"],
+        ["嗯…让我拆一下", "嗯…讓我拆一下", "Hmm… let me break it down", "うーん…分解してみよう"],
+        ["脑内跑火车", "腦內跑火車", "All aboard the thought train", "思考列車が出発進行"],
+        ["嗯…有点东西", "嗯…有點東西", "Hmm… there’s something here", "うーん…何か掴めそう"],
+        ["小跑一下思路", "小跑一下思路", "Taking this idea for a jog", "思考を軽くジョギング中"],
+        ["等下，有画面了", "等下，有畫面了", "Wait, I can picture it", "待って、イメージが見えてきた"],
+        ["思考泡泡", "思考泡泡", "Thought bubbles", "思考のあわあわ"],
+        ["脑电波传输中", "腦電波傳輸中", "Brainwaves incoming", "脳波を送信中"],
+        ["脑子在煮咖啡", "腦子在煮咖啡", "Brain’s brewing coffee", "頭の中でコーヒーを淹れ中"],
+        ["我打个腹稿", "我打個腹稿", "Drafting it in my head", "頭の中で下書き中"],
+        ["嗯，来了来了", "嗯，來了來了", "Ah, it’s coming to me", "おっ、きたきた"],
+        ["脑子冒泡泡", "腦子冒泡泡", "Ideas bubbling up", "アイデアがぽこぽこ浮かんできた"],
+        ["冲了，拿下它", "衝了，拿下它", "Rolling up my sleeves", "よし、片づけるぞ"],
+        ["闪个思路", "閃個思路", "A spark of an idea", "ひらめきがキラリ"],
+        ["先捋一下逻辑", "先捋一下邏輯", "Let’s sort the logic first", "まずは筋道を整理しよう"],
+        ["定位一下", "定位一下", "Pinpointing it", "ポイントを特定中"],
+        ["排查一下", "排查一下", "Looking into it", "ちょっと調べてみるね"],
+        ["loading 99%", "loading 99%", "loading 99%", "loading 99%"],
+        ["思考.gif", "思考.gif", "thinking.gif", "思考.gif"],
+        ["让我康康", "讓我康康", "Lemme take a look", "ちょっと見せてね"],
+        ["嗯…有点意思", "嗯…有點意思", "Hmm… interesting", "うーん…なかなか面白い"],
+        ["搓搓手想想", "搓搓手想想", "Warming up my brain", "手をこすって考え中"],
     ];
 
     private static readonly string[][] PoolNight =
     [
-        ["夜航一小段", "夜航一小段", "A short swim through the night", "夜の海を少し泳ぎます"],
-        ["悄悄想，不吵海面", "悄悄想，不吵海面", "Thinking without disturbing the water", "水面を騒がせず、そっと考えています"],
-        ["借一点月光理思路", "借一點月光理思路", "Borrowing a little moonlight to think", "月明かりを借りて考えています"],
-        ["夜深了，思绪还在游", "夜深了，思緒還在游", "Late night, and the thoughts are still swimming", "夜更けも考えごとは泳いでいます"],
-        ["把浪声调小", "把浪聲調小", "Turning down the sound of the waves", "波の音を少し小さく"],
-        ["夜里也留一盏灯", "夜裡也留一盞燈", "Keeping a light on after midnight", "真夜中も明かりをひとつ"],
-        ["夜色安静，问题慢慢想", "夜色安靜，問題慢慢想", "A quiet night for working through a question", "静かな夜に、問いをゆっくり考えています"],
-        ["鲸鲸开了盏夜灯", "鯨鯨開了盞夜燈", "The whale has a night-light on", "クジラは常夜灯をつけました"],
-        ["深夜这轮还在想", "深夜這輪還在想", "Still thinking on the late shift", "夜更けのこの問い、まだ考えています"],
-        ["星光下给思路转个弯", "星光下給思路轉個彎", "Taking a turn under the stars", "星明かりの下で、考えの向きを変えています"],
-        ["今晚的思路还醒着", "今晚的思路還醒著", "These thoughts are still awake tonight", "今夜の考えごとは、まだ起きています"],
+        ["修仙中…", "修仙中…", "Transcending bedtime…", "夜更かし修行中…"],
+        ["深夜冒泡", "深夜冒泡", "A little late-night hello", "深夜にひょっこり"],
+        ["你也是夜猫子呀", "你也是夜貓子呀", "You’re a night owl too?", "きみも夜型なんだね"],
+        ["月亮不睡我不睡", "月亮不睡我不睡", "If the moon’s up, I’m up", "お月様が起きてるうちは起きてるよ"],
+        ["夜里脑子慢，谅解", "夜裡腦子慢，諒解", "Late-night brain, go easy", "深夜モードで頭がゆっくりめ、許してね"],
+        ["熬夜冠军上线", "熬夜冠軍上線", "Night owl champion online", "夜更かしチャンピオン参上"],
+        ["困了，但能行", "困了，但能行", "Sleepy, but I’ve got this", "眠いけど、まだいける"],
+        ["过了零点照样肝", "過了零點照樣肝", "Still going past midnight", "0時を過ぎてもまだまだ現役"],
+        ["深夜档营业", "深夜檔營業", "Open for the night shift", "深夜シフト営業中"],
+        ["星星都睡了", "星星都睡了", "Even the stars are asleep", "お星様ももう寝ちゃったよ"],
+        ["凌晨还在死磕", "凌晨還在死磕", "Grinding into the small hours", "明け方まで粘り中"],
     ];
 
     private static readonly string[][] PoolThinking30s =
     [
-        ["想了半分钟，还在梳理", "想了半分鐘，還在梳理", "Half a minute in, still sorting things out", "30秒経過、まだ整理しています"],
-        ["这轮的思路还没收拢", "這一輪的思路還沒收攏", "The ideas are still coming together", "考えはまだまとまりきっていません"],
-        ["还在斟酌怎样说清楚", "還在斟酌怎樣說清楚", "Still considering how to say it clearly", "伝え方をまだ練っています"],
-        ["再理一理前后顺序", "再理一理前後順序", "Still working out what comes first", "話す順番をもう少し考えています"],
-        ["还在收拢零散的思路", "還在收攏零散的思路", "Gathering the remaining loose threads", "散らばった考えをまだまとめています"],
-        ["先顾好容易漏掉的地方", "先顧好容易漏掉的地方", "Giving easily missed points another look", "見落としやすい点をもう一度見ています"],
-        ["还在找一句合适的开场", "還在找一句合適的開場", "Still looking for the right opening line", "ふさわしい書き出しをまだ探しています"],
-        ["这题值得多绕半圈", "這題值得多繞半圈", "This question merits another look", "この問いをもう少し回り込んで見ています"],
-        ["还在分辨哪些话该先说", "還在分辨哪些話該先說", "Still deciding what to say first", "何から伝えるか、まだ考えています"],
-        ["思绪还在水下打转", "思緒還在水下打轉", "The thoughts are still circling underwater", "考えごとがまだ水の中を巡っています"],
+        ["嗯，让我细想想", "嗯，讓我細想想", "Let me think this through", "うーん、よく考えてみよう"],
+        ["30 秒了，稳住别慌", "30 秒了，穩住別慌", "30 seconds in, staying cool", "30秒経過、落ち着いていこう"],
+        ["别急，快出结果了", "別急，快出結果了", "Hang tight, nearly there", "焦らず待ってね、もう少し"],
+        ["让我再捋一捋", "讓我再捋一捋", "Let me take another pass", "もう一度整理してみるね"],
+        ["稳住，思路在线", "穩住，思路在線", "Locked in, still on track", "大丈夫、思考は途切れてないよ"],
+        ["有眉目了", "有眉目了", "Getting somewhere", "だんだん見えてきた"],
+        ["转圈圈…", "轉圈圈…", "Going in circles…", "ぐるぐる考え中…"],
+        ["马上马上", "馬上馬上", "Any moment now", "もうすぐもうすぐ"],
+        ["还在定位", "還在定位", "Still narrowing it down", "まだ絞り込み中"],
     ];
 
     private static readonly string[][] PoolThinking1m =
     [
-        ["过了一分钟，这轮还在想", "過了一分鐘，這一輪還在想", "A minute in, and still thinking", "1分経過、まだ考えています"],
-        ["这次多花点时间理头绪", "這次多花點時間理頭緒", "Taking longer to untangle this one", "この問いは整理に時間がかかっています"],
-        ["还没想好怎么把话讲直", "還沒想好怎麼把話講直", "Still looking for a direct explanation", "もっとまっすぐ伝える方法を探しています"],
-        ["几个角度还在比较", "幾個角度還在比較", "Still comparing a few perspectives", "いくつかの視点をまだ比べています"],
-        ["这一段思考已经过了一分钟", "這一段思考已經過了一分鐘", "This stretch of thinking has passed a minute", "この思考は開始から1分を過ぎました"],
-        ["主线还需要再理一遍", "主線還需要再理一遍", "The main thread still needs work", "話の筋をもう一度整理しています"],
-        ["还在拿捏解释的分寸", "還在拿捏解釋的分寸", "Still deciding how much to explain", "どこまで説明するか、まだ考えています"],
-        ["试着把容易混淆的地方想透", "試著把容易混淆的地方想透", "Working through the trickier distinctions", "混同しやすい点をもう少し考えています"],
-        ["这趟思考游得有点远", "這趟思考游得有點遠", "A longer swim for this train of thought", "今回の考えごとは少し遠泳です"],
-        ["还在找最有用的切入点", "還在找最有用的切入點", "Still looking for the best approach", "どこから手をつけるか、まだ考えています"],
+        ["1 分钟，还在想", "1 分鐘，還在想", "One minute, still thinking", "1分経過、まだ考え中"],
+        ["这题有点东西", "這題有點東西", "Now that’s a challenge", "この問い、なかなか手ごわい"],
+        ["让我再钻研下", "讓我再鑽研下", "Let me dig a little deeper", "もう少し掘り下げさせて"],
+        ["问题不简单", "問題不簡單", "There’s more to this", "一筋縄ではいかないね"],
+        ["越挖越深了", "越挖越深了", "Going down the rabbit hole", "どんどん深掘りしてる"],
+        ["脑细胞在燃烧", "腦細胞在燃燒", "Brain cells firing away", "脳細胞が燃えてる"],
+        ["快拨云见日了", "快撥雲見日了", "Almost cracked it", "そろそろ霧が晴れそう"],
+        ["这个有点绕…", "這個有點繞…", "This one’s a little twisty…", "ちょっとややこしいな…"],
+        ["烧脑中…", "燒腦中…", "Giving my brain a workout…", "フル回転で考え中…"],
+        ["别走，快了", "別走，快了", "Stay with me, almost there", "離れないでね、もうすぐ"],
     ];
 
     private static readonly string[][] PoolThinking5m =
     [
-        ["已思考五分钟，仍未结束", "已思考五分鐘，仍未結束", "Five minutes in, still thinking", "思考開始から5分、まだ続いています"],
-        ["这轮耗时较长，仍在思考", "這一輪耗時較長，仍在思考", "This is a long turn; thinking continues", "時間のかかる問いです。まだ考えています"],
-        ["还没从这段深水里浮上来", "還沒從這段深水裡浮上來", "Still in the deeper waters of this question", "まだ問いの深いところを泳いでいます"],
-        ["继续琢磨怎么讲得简明", "繼續琢磨怎麼講得簡明", "Still working on a concise explanation", "簡潔な伝え方を引き続き考えています"],
-        ["这回得多留些时间", "這回得多留些時間", "This one needs more time", "この問いにはもう少し時間が必要です"],
-        ["思路还没到能落笔的时候", "思路還沒到能落筆的時候", "The thoughts aren't ready to write yet", "まだ書き出せるほど考えがまとまっていません"],
-        ["这一趟还在深水区", "這一趟還在深水區", "This swim is still in deep water", "もう少し深場を泳いでいます"],
-        ["还有几个关键点在斟酌", "還有幾個關鍵點在斟酌", "Still weighing a few key points", "いくつかの要点をまだ見比べています"],
-        ["这题还在慢慢理", "這題還在慢慢理", "Still taking this question piece by piece", "この問いを少しずつ考え続けています"],
-        ["思考迟迟没收尾", "思考遲遲沒收尾", "Still working through a long train of thought", "考えがまだまとまりません"],
+        ["5 分钟，大工程", "5 分鐘，大工程", "Five minutes. Quite a project", "5分経過、なかなかの大仕事"],
+        ["这把我得认真", "這把我得認真", "Time to get serious", "ここは本気を出さないと"],
+        ["确实有点绕", "確實有點繞", "This is a bit tricky", "たしかにちょっと複雑だ"],
+        ["我在修仙", "我在修仙", "Reaching a higher plane", "悟りの境地に入りそう"],
+        ["快好了，真的", "快好了，真的", "Almost there, promise", "もうすぐできる、ほんとに"],
+        ["绕了地球一圈", "繞了地球一圈", "Took the scenic route", "思考が地球を一周してきた"],
+        ["在收尾了", "在收尾了", "Wrapping things up", "仕上げに入ってるよ"],
+        ["给我一首歌的时间", "給我一首歌的時間", "Give me one song’s worth", "もう一曲分だけ時間をちょうだい"],
+        ["憋大招中", "憋大招中", "Preparing the big move", "大技を溜め中"],
+        ["这个需求很简单（不是）", "這個需求很簡單（不是）", "Easy request. Or is it?", "簡単な依頼だよ（嘘）"],
     ];
 
     private static readonly string[][] PoolWriting =
     [
-        ["回复已经起笔", "回覆已經起筆", "The reply is taking shape", "返信を書き始めました"],
-        ["一字一句写下去", "一字一句寫下去", "Writing a sentence at a time", "一文ずつ書き進めています"],
-        ["把想法写成几句话", "把想法寫成幾句話", "Putting the ideas into words", "考えをいくつかの文にしています"],
-        ["这行字正在往前走", "這行字正在往前走", "This line is moving along", "この行を書き進めています"],
-        ["让句子接着句子", "讓句子接著句子", "Linking one sentence to the next", "文を一つずつつないでいます"],
-        ["回复还在往外冒字", "回覆還在往外冒字", "Words are still bubbling up", "返信の文字がぽこぽこ出ています"],
-        ["边写边理顺句子", "邊寫邊理順句子", "Smoothing out the sentences as I go", "書きながら文を整えています"],
-        ["把重点写进回复", "把重點寫進回覆", "Writing the main point into the reply", "要点を返信に書き込んでいます"],
-        ["接着把这一段写完", "接著把這一段寫完", "Working through this paragraph", "この段落を書き進めています"],
-        ["想法正落到屏幕上", "想法正落到螢幕上", "The ideas are making it onto the screen", "考えが画面の上で言葉になっています"],
-        ["回复正在逐行展开", "回覆正在逐行展開", "The reply is unfolding line by line", "返信が一行ずつ続いています"],
-        ["一边措辞，一边往下写", "一邊措辭，一邊往下寫", "Choosing words while writing on", "言葉を選びながら書き進めています"],
-        ["把这一句写清楚", "把這一句寫清楚", "Making this sentence clear", "この一文をわかりやすく書いています"],
-        ["沿着这一句继续写", "沿著這一句繼續寫", "Continuing from this sentence", "この一文から先を書き続けています"],
+        ["组织语言中", "組織語言中", "Finding the words", "言葉をまとめ中"],
+        ["码字中", "碼字中", "Typing away", "カタカタ入力中"],
+        ["下笔如有神", "下筆如有神", "Words flowing like magic", "筆がスラスラ進むよ"],
+        ["在写了在写了", "在寫了在寫了", "Writing, writing", "書いてるよ書いてるよ"],
+        ["字斟句酌", "字斟句酌", "Choosing each word", "一語一語ていねいに選んでる"],
+        ["一气呵成", "一氣呵成", "All in one flow", "一気に書き上げ中"],
+        ["整理成人话", "整理成人話", "Putting it in plain words", "わかりやすく言い換え中"],
+        ["把想法写下来", "把想法寫下來", "Putting ideas into words", "考えを文章にしてるよ"],
+        ["敲字中", "敲字中", "Tapping away", "トントン打ち込み中"],
+        ["马上写完", "馬上寫完", "Almost done writing", "もう少しで書き終わるよ"],
+        ["娓娓道来", "娓娓道來", "Let me tell you", "じっくり説明してるよ"],
+        ["奋笔疾书", "奮筆疾書", "Writing up a storm", "猛スピードで執筆中"],
+        ["笔下生风", "筆下生風", "Words flying onto the page", "スイスイ書き進め中"],
+        ["排个版", "排個版", "Tidying up the layout", "読みやすく整え中"],
     ];
 
     private static readonly string[][] PoolRetry =
     [
-        ["等下一次尝试", "等下一次嘗試", "Waiting for the next attempt", "次の試行を待っています"],
-        ["间隔一会儿再试", "間隔一會兒再試", "Pausing before trying again", "間をおいてから再試行します"],
-        ["重试前先等一等", "重試前先等一等", "Holding before the retry", "再試行までもう少し待っています"],
+        ["稍等，重试中", "稍等，重試中", "Hang tight, retrying", "ちょっと待って、再試行中"],
+        ["刚被拒了，退避一下", "剛被拒了，退避一下", "Turned away. Backing off", "弾かれたので少し待ってから再挑戦"],
+        ["再敲一次门", "再敲一次門", "Knocking once more", "もう一回ノックしてみるよ"],
     ];
 
     private static readonly string[][] PoolRateLimit =
     [
-        ["请求频率受限，等待重试", "請求頻率受限，等待重試", "Rate limited; waiting to retry", "頻度制限のため再試行待ち"],
-        ["触发限流，暂缓下一次请求", "觸發限流，暫緩下一次請求", "Pausing the next request after a rate limit", "頻度制限がかかり、次のリクエストを待っています"],
-        ["限流中，稍后再尝试", "限流中，稍後再嘗試", "Waiting out the rate limit", "頻度制限が解けるのを待っています"],
+        ["被限流了，缓缓再试", "被限流了，緩緩再試", "Rate limited. Taking a break", "レート制限中、ひと息おいて再試行"],
+        ["429 了，歇口气再来", "429 了，歇口氣再來", "429. A breather, then retry", "429だよ、少し休んでから再挑戦"],
+        ["排队的人有点多", "排隊的人有點多", "Quite a queue today", "ただいま行列が長めです"],
     ];
 
     private static readonly string[][] PoolCompaction =
     [
-        ["把上下文整理成短记", "把上下文整理成短記", "Condensing the context into notes", "文脈を短いメモにまとめています"],
-        ["给后面的对话腾点空间", "給後面的對話騰點空間", "Making room for the rest of the conversation", "この先の会話のために余白を作っています"],
-        ["把之前的内容收短一些", "把之前的內容收短一些", "Shortening the earlier context", "これまでの文脈を短くしています"],
-        ["正在整理上下文要点", "正在整理上下文要點", "Picking out the key points in context", "文脈の要点を整理しています"],
-        ["给这轮留一个简短的提要", "給這一輪留一個簡短的提要", "Making a brief summary for this turn", "今回のやり取りを短くまとめています"],
+        ["收拾一下上下文…", "收拾一下上下文…", "Tidying up the context…", "コンテキストを片づけ中…"],
+        ["整理背包中…", "整理背包中…", "Organizing my backpack…", "リュックの中を整理中…"],
+        ["腾地方中", "騰地方中", "Making some room", "スペースを空けてるよ"],
+        ["给记忆瘦个身", "給記憶瘦個身", "Trimming my memory", "記憶をスリム化中"],
+        ["打包旧对话", "打包舊對話", "Packing up old chats", "前の会話をまとめ中"],
     ];
 
     private static readonly string[][] PoolWeekend =
     [
-        ["周末好，先想想这一问", "週末好，先想想這一問", "Happy weekend. Let's think this through", "よい週末を。まずはこの問いを考えます"],
-        ["周末水面，冒个泡", "週末水面，冒個泡", "A weekend bubble from the water", "週末の水面に、泡ひとつ"],
-        ["周末的第一圈波纹", "週末的第一圈波紋", "The first ripple of a weekend thought", "週末の考えごと、最初の波紋"],
-        ["周末也留一点好奇心", "週末也留一點好奇心", "A little curiosity for the weekend", "週末にも、小さな好奇心を"],
-        ["周末，给这个问题留一席", "週末，給這個問題留一席", "Making space for this weekend question", "週末のひと席を、この問いに"],
-        ["一条周末问候从水面路过", "一條週末問候從水面路過", "A weekend hello drifting by", "水面を流れる週末のあいさつ"],
-        ["周末先挥挥鳍", "週末先揮揮鰭", "A fin wave for the weekend", "週末のごあいさつに、ひれをひと振り"],
-        ["周末的思路慢慢浮上来", "週末的思路慢慢浮上來", "Weekend thoughts float to the surface", "週末の考えがゆっくり浮かんできます"],
-        ["愿你周末有一点空闲", "願你週末有一點空閒", "Hope your weekend has a moment to spare", "週末に少しのんびりできますように"],
+        ["周末摸鱼中", "週末摸魚中", "A little weekend chill", "週末まったり中"],
+        ["周末也在！", "週末也在！", "Here on weekends too!", "週末もちゃんといるよ！"],
+        ["放假也陪你", "放假也陪你", "Here on days off too", "お休みの日も一緒だよ"],
+        ["周末不关机", "週末不關機", "No weekend shutdown", "週末も休まず稼働中"],
+        ["周末偷着卷", "週末偷著卷", "Sneaky weekend grind", "週末にこっそり頑張り中"],
+        ["周末也在卷？", "週末也在卷？", "Working on the weekend too?", "週末も頑張ってるの？"],
+        ["周末模式 ON", "週末模式 ON", "Weekend mode ON", "週末モード ON"],
+        ["周末在修 bug", "週末在修 bug", "Weekend bug fixing", "週末バグ退治中"],
+        ["周末限定皮肤", "週末限定皮膚", "Weekend-exclusive look", "週末限定スキンだよ"],
     ];
 
     private static readonly string[][] PoolRare =
     [
-        ["今天这串泡泡排成了省略号", "今天這串泡泡排成了省略號", "The bubbles have lined up into an ellipsis", "泡が並んで三点リーダーになりました"],
-        ["脑海里有一只逆泳的逗号", "腦海裡有一隻逆泳的逗號", "A comma is swimming upstream in my thoughts", "考えの中で読点が逆泳ぎしています"],
-        ["思路拐弯时记得打鳍", "思路拐彎時記得打鰭", "Remember to signal with a fin before turning", "考えが曲がるときは、ひれで合図"],
-        ["借问号当一次小鱼钩", "借問號當一次小魚鉤", "Borrowing a question mark as a fishhook", "疑問符を小さな釣り針に借ります"],
-        ["深海的标点都是防水的", "深海的標點都是防水的", "Punctuation is waterproof in the deep sea", "深海の句読点は、どれも防水です"],
-        ["这一拍送给路过的海星", "這一拍送給路過的海星", "This beat goes out to a passing starfish", "このひと呼吸は、通りすがりのヒトデへ"],
-        ["先替句号晾一晾尾巴", "先替句號晾一晾尾巴", "Letting the full stop dry its tail", "句点のしっぽを少し乾かしています"],
-        ["今天的括号像一双贝壳", "今天的括號像一雙貝殼", "Today's brackets look like a pair of shells", "今日の括弧は貝殻のようです"],
-        ["冒个泡，不算标点", "冒個泡，不算標點", "A bubble doesn't count as punctuation", "泡ひとつは、句読点に数えません"],
-        ["一枚顿号在浪尖冲浪", "一枚頓號在浪尖衝浪", "A little comma is surfing a wave", "小さな読点が波に乗っています"],
-        ["思路潜水，字还在岸上", "思路潛水，字還在岸上", "Thoughts dive while the words stay ashore", "考えは潜り、文字は岸で待っています"],
-        ["给这串泡泡留一个空格", "給這串泡泡留一個空格", "Leaving a little space between the bubbles", "泡の列に空白をひとつ残します"],
+        ["SSR！稀有彩蛋", "SSR！稀有彩蛋", "SSR! Rare Easter egg", "SSR！レア隠しメッセージ"],
+        ["UR 掉落", "UR 掉落", "UR drop", "UR ドロップ！"],
+        ["金色传说！", "金色傳說！", "Legendary drop!", "レジェンダリー演出！"],
+        ["出金了！", "出金了！", "Gold drop!", "金枠きたー！"],
+        ["彩蛋砸脸", "彩蛋砸臉", "An Easter egg found you", "隠しネタが降ってきた"],
+        ["天选时刻", "天選時刻", "The chosen moment", "選ばれし瞬間"],
+        ["你发现了隐藏款", "你發現了隱藏款", "You found the hidden edition", "シークレット枠を発見！"],
+        ["触发隐藏对话", "觸發隱藏對話", "Secret chat unlocked", "隠しセリフ解放"],
+        ["稀有度 MAX", "稀有度 MAX", "Rarity MAX", "レア度 MAX"],
+        ["欧皇降临", "歐皇降臨", "Luck is on your side", "豪運降臨！"],
+        ["暴击了", "暴擊了", "Critical hit", "クリティカルヒット！"],
+        ["这波在大气层", "這波在大氣層", "Next-level thinking", "発想が大気圏レベル"],
     ];
 
-    /// <summary>公历固定节日彩蛋（站点 <c>HOLIDAYS</c> 的 11 个键，农历新年依赖中文历法，未移植）。</summary>
-    private static readonly Dictionary<string, string[]> Holidays = new(StringComparer.Ordinal)
+    /// <summary>公历固定节日彩蛋（<c>dsh-go</c> <c>holidayPhrases</c> 全 11 个日期、每日期多句池）。</summary>
+    private static readonly Dictionary<string, string[][]> Holidays = new(StringComparer.Ordinal)
     {
-        ["01-01"] = ["新年好，今日从一问开始", "新年好，今日從一問開始", "Happy New Year. Starting with a question", "あけましておめでとうございます。まずはこの問いから"],
-        ["02-14"] = ["情人节，送你一颗小小的心", "情人節，送你一顆小小的心", "A little heart for Valentine's Day", "バレンタインに、小さなハートを"],
-        ["03-14"] = ["白色情人节，回赠一声问候", "白色情人節，回贈一聲問候", "A little hello in return for White Day", "ホワイトデーに、ささやかなお返しのごあいさつ"],
-        ["04-01"] = ["愚人节，这句问候是真的", "愚人節，這句問候是真的", "April Fools' Day. This hello is real", "エイプリルフールですが、このあいさつは本物です"],
-        ["05-01"] = ["劳动节，愿你有空歇一歇", "勞動節，願你有空歇一歇", "Happy May Day. Hope you get a breather", "メーデー、ひと息つけますように"],
-        ["06-01"] = ["儿童节，给好奇心放个假", "兒童節，給好奇心放個假", "A day off for curiosity on Children's Day", "国際子どもの日。好奇心にもお休みを"],
-        ["10-24"] = ["程序员节，给写代码的人留个气泡", "程式設計師節，給寫程式的人留個氣泡", "A bubble for everyone who codes today", "10月24日、コードを書く人に泡をひとつ"],
-        ["10-31"] = ["万圣夜，是气泡不是鬼影", "萬聖夜，是氣泡不是鬼影", "Happy Halloween. Just bubbles, no ghosts", "ハロウィーン。おばけではなく泡です"],
-        ["12-24"] = ["平安夜，送来一个安静的气泡", "平安夜，送來一個安靜的氣泡", "A quiet bubble for Christmas Eve", "クリスマスイブに、静かな泡をひとつ"],
-        ["12-25"] = ["圣诞快乐，愿今天暖一点", "聖誕快樂，願今天暖一點", "Merry Christmas. Hope your day feels warm", "メリークリスマス。暖かい一日になりますように"],
-        ["12-31"] = ["今年最后一天，留一句问候", "今年最後一天，留一句問候", "A hello on the last day of the year", "今年最後の日に、ごあいさつを"],
+        ["01-01"] =
+        [
+            ["新年快乐！", "新年快樂！", "Happy New Year!", "あけましておめでとう！"],
+            ["元旦快乐", "元旦快樂", "Happy New Year", "ハッピーニューイヤー"],
+            ["新的一年，新的 bug", "新的一年，新的 bug", "New year, new bugs", "新しい年、新しいバグ"],
+            ["新年第一行代码", "新年第一行程式碼", "First line of code this year", "今年最初の一行コード"],
+            ["开工大吉", "開工大吉", "Here’s to a great start", "今年もいいスタートを切ろう"],
+        ],
+        ["02-14"] =
+        [
+            ["情人节也在敲代码", "情人節也在敲程式碼", "Coding on Valentine’s Day too", "バレンタインもコード書き中"],
+            ["代码才是真爱", "程式碼才是真愛", "Code is true love", "コードこそ真実の愛"],
+            ["今天不约会？", "今天不約會？", "No date today?", "今日はデートじゃないの？"],
+            ["键盘就是玫瑰", "鍵盤就是玫瑰", "Keyboards are my roses", "キーボードが薔薇のかわり"],
+        ],
+        ["03-14"] =
+        [
+            ["π 节快乐", "π 節快樂", "Happy π Day", "円周率の日おめでとう"],
+            ["3.1415926…", "3.1415926…", "3.1415926…", "3.1415926…"],
+            ["今天的圆格外圆", "今天的圓格外圓", "Extra-round circles today", "今日の円はひときわ丸い"],
+        ],
+        ["04-01"] =
+        [
+            ["愚人节快乐", "愚人節快樂", "Happy April Fools’ Day", "エイプリルフールだよ"],
+            ["这个 bug 是假的吧", "這個 bug 是假的吧", "This bug’s a prank, right?", "このバグ、ドッキリだよね？"],
+            ["小心假报错", "小心假報錯", "Watch out for prank errors", "偽エラーに気をつけて"],
+            ["骗你的，没报错", "騙你的，沒報錯", "Just kidding, no errors", "うそだよ、エラーなし！"],
+        ],
+        ["05-01"] =
+        [
+            ["劳动节还在卷", "勞動節還在卷", "Still working on Labor Day", "メーデーも頑張り中"],
+            ["劳动最光荣", "勞動最光榮", "A little pride in the work", "働くって誇らしいね"],
+            ["打工人打工魂", "打工人打工魂", "Worker mode: all in", "仕事魂、全開！"],
+        ],
+        ["06-01"] =
+        [
+            ["儿童节快乐", "兒童節快樂", "Happy Children’s Day", "子どもの日おめでとう"],
+            ["谁还不是个宝宝", "誰還不是個寶寶", "We’re all kids at heart", "心はいつだって子どもだよ"],
+            ["今天代码要写得可爱", "今天程式碼要寫得可愛", "Cute code only today", "今日はかわいく書こう"],
+        ],
+        ["10-24"] =
+        [
+            ["1024 程序员节快乐", "1024 程式設計師節快樂", "Happy 1024 Programmers’ Day", "1024 プログラマーの日おめでとう"],
+            ["今天是程序员节", "今天是程式設計師節", "It’s Programmers’ Day", "今日はプログラマーの日"],
+            ["1024，节日快乐", "1024，節日快樂", "1024, happy coding day", "1024、ハッピーコーディング！"],
+            ["程序员节也在写代码", "程式設計師節也在寫程式碼", "Coding on our holiday too", "記念日もやっぱりコード書き"],
+        ],
+        ["10-31"] =
+        [
+            ["万圣节快乐", "萬聖節快樂", "Happy Halloween", "ハッピーハロウィーン"],
+            ["不给糖就捣蛋", "不給糖就搗蛋", "Trick or treat", "トリック・オア・トリート"],
+            ["代码也会吓人", "程式碼也會嚇人", "Code can be spooky too", "コードもたまにはホラーだよ"],
+        ],
+        ["12-24"] =
+        [
+            ["平安夜快乐", "平安夜快樂", "Happy Christmas Eve", "ハッピークリスマスイブ"],
+            ["平安夜还在肝", "平安夜還在肝", "Shipping on Christmas Eve", "イブの夜も稼働中"],
+            ["今晚写代码有礼物", "今晚寫程式碼有禮物", "Code tonight, gifts await", "今夜頑張ればプレゼントがあるかも"],
+        ],
+        ["12-25"] =
+        [
+            ["圣诞快乐", "聖誕快樂", "Merry Christmas", "メリークリスマス"],
+            ["圣诞也陪你", "聖誕也陪你", "Here with you for Christmas", "クリスマスも一緒だよ"],
+            ["圣诞限定彩蛋", "聖誕限定彩蛋", "A Christmas-only Easter egg", "クリスマス限定イースターエッグ"],
+            ["麋鹿送代码来了", "麋鹿送程式碼來了", "Reindeer delivering code", "トナカイがコードを運んできたよ"],
+        ],
+        ["12-31"] =
+        [
+            ["跨年夜", "跨年夜", "New Year’s Eve", "大晦日だよ"],
+            ["今年最后一把", "今年最後一把", "One last run this year", "今年ラストの一勝負"],
+            ["准备跨年", "準備跨年", "Ready for the new year", "年越しの準備はいい？"],
+            ["明年见！", "明年見！", "See you next year!", "また来年ね！"],
+        ],
     };
+
+    /// <summary>春节初一日期表（<c>dsh-go</c> <c>lunarNewYearDays</c> 2025–2035，覆盖初一至初七）。</summary>
+    private static readonly (int Year, int Month, int Day)[] LunarNewYearStarts =
+    [
+        (2025, 1, 29), (2026, 2, 17), (2027, 2, 6), (2028, 1, 26), (2029, 2, 13),
+        (2030, 2, 3), (2031, 1, 23), (2032, 2, 11), (2033, 1, 31), (2034, 2, 19),
+        (2035, 2, 8),
+    ];
+
+    private static readonly string[][] Zodiacs =
+    [
+        ["鼠", "鼠", "Rat", "子"],
+        ["牛", "牛", "Ox", "丑"],
+        ["虎", "虎", "Tiger", "寅"],
+        ["兔", "兔", "Rabbit", "卯"],
+        ["龙", "龍", "Dragon", "辰"],
+        ["蛇", "蛇", "Snake", "巳"],
+        ["马", "馬", "Horse", "午"],
+        ["羊", "羊", "Goat", "未"],
+        ["猴", "猴", "Monkey", "申"],
+        ["鸡", "雞", "Rooster", "酉"],
+        ["狗", "狗", "Dog", "戌"],
+        ["猪", "豬", "Pig", "亥"],
+    ];
+
+    private static readonly string[][] PoolLunarNewYearBase =
+    [
+        ["春节快乐！", "春節快樂！", "Happy Lunar New Year!", "春節おめでとう！"],
+        ["过年还在写代码", "過年還在寫程式碼", "Still coding over New Year", "お正月もコード書き中"],
+        ["红包拿来", "紅包拿來", "Red envelopes, please", "お年玉ちょうだい〜"],
+        ["新春快乐", "新春快樂", "Happy Spring Festival", "あけましておめでとう"],
+        ["过年好", "過年好", "New Year greetings", "よいお年を過ごしてね"],
+        ["代码也拜个年", "程式碼也拜個年", "The code says Happy New Year", "コードからも新年のご挨拶"],
+    ];
+
+    private static readonly string[] LunarZodiacTemplate =
+    [
+        "{animal}年大吉",
+        "{animal}年大吉",
+        "Good luck in the Year of the {animal}",
+        "{animal}年大吉！",
+    ];
 
     private static readonly string[][] ReminderLong10m =
     [
-        ["本轮已持续 10 分钟", "本輪已持續 10 分鐘", "This turn has been running for 10 minutes", "このやり取りは開始から10分が経過しました"],
+        ["10 分钟了，这活不小", "10 分鐘了，這活不小", "Ten minutes. Quite a task", "10分経過、なかなかの大仕事だね"],
     ];
 
     private static readonly string[][] ReminderLong30m =
     [
-        ["这轮已到半小时，仍未结束", "這一輪已到半小時，仍未結束", "Half an hour in, and the turn is still open", "開始から30分、まだ終了していません"],
+        ["半小时了，喝口水？", "半小時了，喝口水？", "Half an hour. Water break?", "30分経ったよ、ひと口お水どう？"],
     ];
 
     private static readonly string[][] ReminderLongHour =
     [
-        ["本轮已持续 {hours} 小时", "本輪已持續 {hours} 小時", "Still on this turn · {hours} h elapsed", "このやり取りは開始から{hours}時間が経過しました"],
+        [
+            "已经连续干了 {hours} 小时，歇会儿？",
+            "已經連續幹了 {hours} 小時，歇會兒？",
+            "{hours} hours straight. Take a break?",
+            "{hours}時間ぶっ通しだよ、ちょっと休む？",
+        ],
     ];
+
+    private static readonly string[][] NightMerged = [.. PoolThinking, .. PoolNight];
+
+    private static readonly long MinEpochMs =
+        new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+
+    private static readonly long MaxEpochMs =
+        new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
 
     /// <summary>把 epoch 毫秒夹进 2000–2100 再转北京时间：服务端时间戳坏掉也不会抛范围异常。</summary>
     private static DateTimeOffset Local8(long milliseconds)
@@ -300,12 +435,6 @@ internal static class DanmakuActivity
         long clamped = Math.Clamp(milliseconds, MinEpochMs, MaxEpochMs);
         return DateTimeOffset.FromUnixTimeMilliseconds(clamped).ToOffset(TimeSpan.FromHours(8));
     }
-
-    private static readonly long MinEpochMs =
-        new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
-
-    private static readonly long MaxEpochMs =
-        new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
 
     /// <summary>阶段键 → 标题行号。</summary>
     private static int LabelIndex(string phase) => phase switch
@@ -327,7 +456,7 @@ internal static class DanmakuActivity
     internal static string PhaseLabel(string? phase, string? language) =>
         At(Labels[LabelIndex(Normalize(phase))], DanmakuLocale.LanguageIndex(language));
 
-    /// <summary>该阶段有没有可用文案（否则只显示标题）。</summary>
+    /// <summary>该阶段是不是已知公开阶段。</summary>
     internal static bool IsKnownPhase(string? phase) =>
         phase is "waiting" or "thinking" or "writing" or "retry" or "compaction" or "tool" or "skill"
             or "approval" or "question" or "stopping" or "idle";
@@ -340,12 +469,103 @@ internal static class DanmakuActivity
     }
 
     /// <summary>
+    /// <c>dsh-go</c> <c>SpeedGauge.targetFor</c> 纯函数（tokens/秒 → 档位 1–4，带 0.8× 滞回）：
+    /// <c>tps &lt;= 0</c> → 1；<c>&gt; 0</c> → 2；进入 3 ≥30（退出 &lt;24）；进入 4 ≥75（退出 &lt;60）。
+    /// </summary>
+    internal static int SpeedGaugeTarget(double tps, int currentLevel)
+    {
+        if (!double.IsFinite(tps) || tps <= 0)
+            return 1;
+        int level = Math.Max(currentLevel, 2);
+        if (level < 3 && tps >= EnterLevel3Tps)
+            level = 3;
+        if (level < 4 && tps >= EnterLevel4Tps)
+            level = 4;
+        if (level == 4 && tps < EnterLevel4Tps * SpeedExitRatio)
+            level = 3;
+        if (level == 3 && tps < EnterLevel3Tps * SpeedExitRatio)
+            level = 2;
+        return level;
+    }
+
+    /// <summary>
+    /// 解析公开阶段与瞬时速度对应的动势档位 0–4：
+    /// 优先用服务端 <c>SpeedGauge</c> 给出的 <paramref name="serverLevel"/>；
+    /// 否则有 <paramref name="tps"/> 时按 <c>dsh-go</c> 阈值（&gt;0→2 / ≥30→3 / ≥75→4，支持滞回）；
+    /// 再退回兼容旧版 <paramref name="cps"/>（&gt;0→2 / ≥8→3 / ≥24→4）。
+    /// </summary>
+    internal static int ResolveLevel(
+        string phase,
+        double? tps,
+        double? cps,
+        bool rateLimited,
+        int? serverLevel = null,
+        int currentLevel = 1)
+    {
+        string key = Normalize(phase);
+        if (StillPhases.Contains(key) || (key == "retry" && rateLimited))
+            return 0;
+        if (!FlowPhases.Contains(key))
+            return 1;
+        if (serverLevel is >= 0 and <= 4)
+            return serverLevel.Value;
+        if (tps is { } tokPerSec && double.IsFinite(tokPerSec))
+            return SpeedGaugeTarget(tokPerSec, currentLevel);
+        if (cps is not { } charsPerSec || !double.IsFinite(charsPerSec) || charsPerSec <= 0)
+            return 1;
+        if (charsPerSec < 8)
+            return 2;
+        if (charsPerSec < 24)
+            return 3;
+        return 4;
+    }
+
+    /// <summary>
+    /// 档位与瞬时思考速度 → 60 帧 MIT 鲸尾的连续目标播放倍率（基准 20fps = 1.0×）：
+    /// <list type="bullet">
+    /// <item>0 档（确认/停止/限流）：0.30×（对齐 <c>dsh-go</c> <c>rateOf(0) = 0.3</c>）；</item>
+    /// <item>1 档（等首字/调工具/查技能，无流式速度）：0.50×（对齐 <c>dsh-go</c> <c>rateOf(1) = 0.5</c>）；</item>
+    /// <item>2 档（慢速吐字，0–30 tok/s）：0.85×–1.35× 平滑递增；</item>
+    /// <item>3 档（正常吐字，30–75 tok/s）：1.35×–2.00× 平滑递增；</item>
+    /// <item>4 档（高速吐字，≥75 tok/s）：2.00×–2.80× 平滑递增封顶。</item>
+    /// </list>
+    /// </summary>
+    internal static double TargetTailRate(int level, double? tps = null, double? cps = null)
+    {
+        int clamped = Math.Clamp(level, 0, 4);
+        bool hasTps = tps is { } t && double.IsFinite(t) && t > 0;
+        bool hasCps = cps is { } c && double.IsFinite(c) && c > 0;
+
+        return clamped switch
+        {
+            <= 0 => 0.30,
+            1 => 0.50,
+            2 => hasTps
+                ? 0.85 + 0.50 * Math.Clamp(tps!.Value / EnterLevel3Tps, 0.0, 1.0)
+                : hasCps
+                    ? 0.85 + 0.50 * Math.Clamp(cps!.Value / 8.0, 0.0, 1.0)
+                    : 1.00,
+            3 => hasTps
+                ? 1.35 + 0.65 * Math.Clamp((tps!.Value - EnterLevel3Tps) / (EnterLevel4Tps - EnterLevel3Tps), 0.0, 1.0)
+                : hasCps
+                    ? 1.35 + 0.65 * Math.Clamp((cps!.Value - 8.0) / 16.0, 0.0, 1.0)
+                    : 1.60,
+            _ => hasTps
+                ? 2.00 + 0.80 * Math.Clamp((tps!.Value - EnterLevel4Tps) / 75.0, 0.0, 1.0)
+                : hasCps
+                    ? 2.00 + 0.80 * Math.Clamp((cps!.Value - 24.0) / 36.0, 0.0, 1.0)
+                    : 2.35,
+        };
+    }
+
+    /// <summary>
     /// 描述一次公开活动状态。时间都是 epoch 毫秒；<paramref name="messageId"/> 参与轮播种子，
     /// 因此多问并发时每条弹幕的第一行文案各自独立。
     /// </summary>
     internal static DanmakuActivityReading Describe(
         string phase, long turnStartedAt, long phaseStartedAt, bool rateLimited, double? cps,
-        bool firstThinking, string? toolName, string messageId, long nowMs, string? language)
+        bool firstThinking, string? toolName, string messageId, long nowMs, string? language,
+        double? tps = null, int? serverLevel = null, int? resolvedLevel = null)
     {
         int lang = DanmakuLocale.LanguageIndex(language);
         string key = Normalize(phase);
@@ -360,10 +580,13 @@ internal static class DanmakuActivity
         long elapsed = active && turnAt > 0 ? Math.Max(0, clock - turnAt) : 0;
         long phaseElapsed = active && phaseAt > 0 ? Math.Max(0, clock - phaseAt) : 0;
         long slot = phaseElapsed / SlotMs;
+        int level = resolvedLevel is >= 0 and <= 4
+            ? resolvedLevel.Value
+            : ResolveLevel(key, tps, cps, rateLimited, serverLevel);
 
         var reading = new DanmakuActivityReading(
             At(Labels[labelIndex], lang), string.Empty, elapsed, phaseElapsed,
-            Level(key, cps, rateLimited), active);
+            level, active);
         _ = toolName; // 工具身份不进访客文案（站点同样只用固定句）。
 
         if (key is "tool" or "skill")
@@ -373,6 +596,7 @@ internal static class DanmakuActivity
             return reading;
 
         uint seed = Seed(messageId, turnAt, phaseAt);
+        bool isRare = firstThinking && IsRareTurn(messageId, turnAt);
 
         Plan PlanFor(long index)
         {
@@ -380,24 +604,28 @@ internal static class DanmakuActivity
             long? at = phaseAt > 0 && phaseAt <= clock ? phaseAt + age : null;
             if (index == 0)
             {
-                Plan? egg = FirstSlotEgg(key, firstThinking, at, lang, seed);
+                Plan? egg = FirstSlotEgg(key, firstThinking, isRare, at);
                 if (egg is { } hit)
                     return hit;
             }
-            if (at is { } moment && turnAt > 0)
-            {
-                Plan? reminder = LongTurn(moment - turnAt, lang);
-                if (reminder is { } note)
-                    return note;
-            }
+            // dsh-go: 抽中稀有彩蛋的这一整段首次思考都从稀有池轮换。
+            if (key == "thinking" && isRare)
+                return new Plan(PoolRare, "rare", null);
             return RotationPlan(key, age, at, rateLimited);
         }
 
-        Plan plan = PlanFor(slot);
+        Plan currentPlan = PlanFor(slot);
+        // dsh-go 优先级：首窗口彩蛋 > 长轮次提醒（10m/30m/整小时，持续 8s）> 常规轮换。
+        if (!(slot == 0 && currentPlan.IsEgg) && turnAt > 0)
+        {
+            long turnAge = Math.Max(0, clock - turnAt);
+            if (LongTurnReminder(turnAge, lang) is { } reminder)
+                return reading with { Text = reminder };
+        }
 
-        // 奇数步避开前后两个偶数码位已经显示过的文案（站点同样的去重规则）。
+        // 奇数步避开前后两个偶数码位实际显示的文案（对齐 dsh-go _rotateAt 去重规则）。
         var avoid = new List<string>();
-        if (plan.FixedText is null && slot % 2 == 1)
+        if (currentPlan.FixedText is null && slot % 2 == 1)
         {
             foreach (long neighbour in new[] { slot - 1, slot + 1 })
             {
@@ -408,7 +636,7 @@ internal static class DanmakuActivity
             }
         }
 
-        return reading with { Text = ChooseText(plan, slot, seed, lang, avoid) };
+        return reading with { Text = ChooseText(currentPlan, slot, seed, lang, avoid) };
     }
 
     /// <summary>计时文案：<c>m:ss</c>，满一小时写 <c>h:mm:ss</c>；未知写 <c>–:––</c>。</summary>
@@ -425,51 +653,71 @@ internal static class DanmakuActivity
             : string.Create(CultureInfo.InvariantCulture, $"{minutes}:{tail:00}");
     }
 
-    /// <summary>动势等级 0–4（站点 <c>animationLevel</c>；0 = 呼吸感、1 = 正常、2–4 = 逐级加速）。</summary>
-    private static int Level(string phase, double? cps, bool rateLimited)
-    {
-        if (StillPhases.Contains(phase) || (phase == "retry" && rateLimited))
-            return 0;
-        if (!FlowPhases.Contains(phase) || cps is not { } speed || speed <= 0)
-            return 1;
-        if (speed < 8)
-            return 2;
-        if (speed < 24)
-            return 3;
-        return 4;
-    }
+    private readonly record struct Plan(string[][] Pool, string Detail, string? FixedText, bool IsEgg = false);
 
-    private readonly record struct Plan(string[][] Pool, string Detail, string? FixedText);
-
-    private static Plan? FirstSlotEgg(string phase, bool firstThinking, long? at, int lang, uint seed)
+    private static Plan? FirstSlotEgg(string phase, bool firstThinking, bool isRare, long? at)
     {
         if (phase != "thinking" || !firstThinking || at is not { } moment)
             return null;
 
         DateTimeOffset local = Local8(moment);
-        string key = string.Create(CultureInfo.InvariantCulture, $"{local.Month:00}-{local.Day:00}");
-        if (Holidays.TryGetValue(key, out string[]? holiday))
-            return new Plan(PoolRare, "holiday", At(holiday, lang));
+        if (LunarNewYearPool(local) is { } lunarPool)
+            return new Plan(lunarPool, "lunar-new-year", null, IsEgg: true);
 
-        if (seed % 150 == 0)
-            return new Plan(PoolRare, "rare", At(PoolRare[Hash32(seed ^ 0xa511e9b3) % (uint)PoolRare.Length], lang));
+        string key = string.Create(CultureInfo.InvariantCulture, $"{local.Month:00}-{local.Day:00}");
+        if (Holidays.TryGetValue(key, out string[][]? holidayPool))
+            return new Plan(holidayPool, "holiday", null, IsEgg: true);
+
+        if (isRare)
+            return new Plan(PoolRare, "rare", null, IsEgg: true);
 
         if (local.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
-            return new Plan(PoolWeekend, "weekend", At(PoolWeekend[seed % (uint)PoolWeekend.Length], lang));
+            return new Plan(PoolWeekend, "weekend", null, IsEgg: true);
 
         return null;
     }
 
-    private static Plan? LongTurn(long turnAge, int lang)
+    private static string[][]? LunarNewYearPool(DateTimeOffset local)
     {
-        if (turnAge >= 10 * MinuteMs && turnAge < 10 * MinuteMs + SlotMs)
-            return new Plan(ReminderLong10m, "long-10m", At(ReminderLong10m[0], lang));
-        if (turnAge >= 30 * MinuteMs && turnAge < 30 * MinuteMs + SlotMs)
-            return new Plan(ReminderLong30m, "long-30m", At(ReminderLong30m[0], lang));
-        if (turnAge >= HourMs && turnAge % HourMs < SlotMs)
-            return new Plan(ReminderLongHour, "long-hour",
-                At(ReminderLongHour[0], lang).Replace("{hours}", (turnAge / HourMs).ToString(CultureInfo.InvariantCulture),
-                    StringComparison.Ordinal));
+        var day = new DateOnly(local.Year, local.Month, local.Day);
+        foreach ((int year, int month, int startDay) in LunarNewYearStarts)
+        {
+            var start = new DateOnly(year, month, startDay);
+            int offset = day.DayNumber - start.DayNumber;
+            if (offset is >= 0 and < 7)
+            {
+                int zodiacIndex = ((year - 4) % 12 + 12) % 12;
+                string[] animal = Zodiacs[zodiacIndex];
+                string[] zodiacRow =
+                [
+                    LunarZodiacTemplate[0].Replace("{animal}", animal[0], StringComparison.Ordinal),
+                    LunarZodiacTemplate[1].Replace("{animal}", animal[1], StringComparison.Ordinal),
+                    LunarZodiacTemplate[2].Replace("{animal}", animal[2], StringComparison.Ordinal),
+                    LunarZodiacTemplate[3].Replace("{animal}", animal[3], StringComparison.Ordinal),
+                ];
+                return [.. PoolLunarNewYearBase, zodiacRow];
+            }
+        }
+        return null;
+    }
+
+    /// <summary>长轮次提醒（10 分钟、半小时、之后每整小时，各显示 8 秒；对齐 <c>dsh-go</c> <c>longTurnReminder</c>）。</summary>
+    private static string? LongTurnReminder(long turnAgeMs, int lang)
+    {
+        if (turnAgeMs >= HourMs)
+        {
+            long hours = turnAgeMs / HourMs;
+            if (turnAgeMs - hours * HourMs < ReminderWindowMs)
+            {
+                return At(ReminderLongHour[0], lang).Replace("{hours}",
+                    hours.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            }
+            return null;
+        }
+        if (turnAgeMs >= 30 * MinuteMs && turnAgeMs < 30 * MinuteMs + ReminderWindowMs)
+            return At(ReminderLong30m[0], lang);
+        if (turnAgeMs >= 10 * MinuteMs && turnAgeMs < 10 * MinuteMs + ReminderWindowMs)
+            return At(ReminderLong10m[0], lang);
         return null;
     }
 
@@ -503,14 +751,14 @@ internal static class DanmakuActivity
         return new Plan(PoolThinking, "thinking", null);
     }
 
-    private static readonly string[][] NightMerged = [.. PoolThinking, .. PoolNight];
-
     private static string ChooseText(Plan plan, long slot, uint seed, int lang, IReadOnlyList<string> avoid)
     {
         if (plan.FixedText is { } fixedText)
             return fixedText;
         string[][] pool = plan.Pool.Length > 0 ? plan.Pool : PoolThinking;
-        uint start = Hash32(seed + (uint)(FoldClock(slot) * 0x9e3779b9u)) % (uint)pool.Length;
+        if (pool.Length <= 2)
+            return At(pool[(int)((MixSlot(seed, 0) + (ulong)Math.Max(0, slot)) % (ulong)pool.Length)], lang);
+        uint start = MixSlot(seed, (uint)(slot & 0xFFFFFFFF)) % (uint)pool.Length;
         for (int step = 0; step < pool.Length; step++)
         {
             string candidate = At(pool[(start + step) % pool.Length], lang);
@@ -520,8 +768,20 @@ internal static class DanmakuActivity
         return At(pool[start], lang);
     }
 
+    private static bool IsRareTurn(string messageId, long turnAt) =>
+        turnAt > 0 && MixSlot(FoldClock(messageId) ^ FoldClock(turnAt), 0x5EEDu) % RareOdds == 0;
+
     private static uint Seed(string messageId, long turnAt, long phaseAt) =>
-        Hash32(FoldClock(messageId) ^ (FoldClock(turnAt) + (uint)(FoldClock(phaseAt) * 0x9e3779b9u)));
+        MixSlot(FoldClock(messageId) ^ FoldClock(turnAt), FoldClock(phaseAt));
+
+    /// <summary>对齐 <c>dsh-go</c> <c>mixSlot(seed, slot)</c> 的确定性 32 位雪崩混合。</summary>
+    internal static uint MixSlot(uint seed, uint slot)
+    {
+        uint h = unchecked((seed * 0x9E3779B1u) ^ (slot * 0x85EBCA6Bu));
+        h = unchecked((h ^ (h >> 15)) * 0x2545F491u);
+        h = unchecked((h ^ (h >> 13)) * 0x9E3779B1u);
+        return h ^ (h >> 16);
+    }
 
     /// <summary>字符串 → 稳定的 32 位种子（不能用 string.GetHashCode：它每个进程都变）。</summary>
     private static uint FoldClock(string text)
@@ -540,19 +800,46 @@ internal static class DanmakuActivity
         ulong bits = (ulong)value;
         uint low = (uint)(bits & 0xFFFFFFFFu);
         uint high = (uint)((bits >> 32) & 0xFFFFFFFFu);
-        return low ^ (high * 0x27d4eb2du);
-    }
-
-    private static uint Hash32(uint value)
-    {
-        uint h = value;
-        h = (h ^ (h >> 16)) * 0x7feb352du;
-        h = (h ^ (h >> 15)) * 0x846ca68bu;
-        return h ^ (h >> 16);
+        return low ^ unchecked(high * 0x27d4eb2du);
     }
 
     private static string At(string[] row, int lang) =>
         row.Length == 0 ? string.Empty : row[Math.Clamp(lang, 0, row.Length - 1)];
+}
+
+/// <summary>
+/// <c>dsh-go</c> <c>SpeedGauge</c>（<c>run_pulse.dart</c>）的状态机实现：
+/// 瞬时 <c>tps</c> → 档位 0–4，带 0.8× 滞回（30/24、75/60）与 900ms 最小停留时间，
+/// 避免速度在线附近抖动时鲸尾反复换档。若服务端已给出 <c>level</c> 则直接跟随。
+/// </summary>
+internal sealed class DanmakuSpeedGauge
+{
+    private int _level = 1;
+    private long _changedAtMs = long.MinValue;
+
+    internal int Level => _level;
+
+    internal int Update(string phase, double? tps, double? cps, bool rateLimited, int? serverLevel, long nowMs)
+    {
+        int target = DanmakuActivity.ResolveLevel(phase, tps, cps, rateLimited, serverLevel, _level);
+        if (target == _level)
+            return _level;
+
+        // 服务端已做过迟滞，或切入/切出静止档位（0/1）时立即响应；仅在客户端用 tps 推算速度档位时套用 900ms 最小停留。
+        bool applyDwell = serverLevel is null && target >= 2 && _level >= 2;
+        if (applyDwell && _changedAtMs != long.MinValue && nowMs - _changedAtMs < DanmakuActivity.SpeedMinDwellMs)
+            return _level;
+
+        _level = target;
+        _changedAtMs = nowMs;
+        return _level;
+    }
+
+    internal void Reset()
+    {
+        _level = 1;
+        _changedAtMs = long.MinValue;
+    }
 }
 
 /// <summary>一次公开活动状态的显示结论。</summary>

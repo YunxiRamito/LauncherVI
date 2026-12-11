@@ -200,14 +200,16 @@ internal sealed class DanmakuOverlay : IDisposable
 
     /// <summary>
     /// 一条正在进行的公开思考：活动载荷、本地首次登记时刻（无 activity 帧的计时基准）、
-    /// 最近一帧到达时刻（125 秒兜底基准）、服务端相对本机的时钟偏移，以及是否来自服务端 activity 载荷。
+    /// 最近一帧到达时刻（125 秒兜底基准）、服务端相对本机的时钟偏移、是否来自服务端 activity 载荷，
+    /// 以及本条对话专用的 <see cref="DanmakuSpeedGauge"/>（按 dsh-go 迟滞规则驱动鲸尾速率）。
     /// </summary>
     private readonly record struct ThinkingSession(
         DanmakuActivitySnapshot Activity,
         long StartedAt,
         long ReceivedAt,
         long ClockOffsetMs,
-        bool HasServerActivity);
+        bool HasServerActivity,
+        DanmakuSpeedGauge Gauge);
 
     private TextBlock _thinkingLineCurrent => _thinkingLineOnA ? _thinkingLineA : _thinkingLineB;
 
@@ -1112,13 +1114,19 @@ internal sealed class DanmakuOverlay : IDisposable
             long startedAt = existed ? existing.StartedAt : nowMs;
             if (state.Activity is { } serverActivity)
             {
-                // 对齐站点 danmaku.js:623-624：同条弹幕不接受乱序或倒退的阶段帧。
+                // 拒绝乱序或倒退的阶段帧，同时允许同一条弹幕重新开启更新一轮（TurnStartedAt 更大）。
                 if (existed && existing.HasServerActivity &&
-                    (serverActivity.TurnStartedAt != existing.Activity.TurnStartedAt ||
-                     serverActivity.PhaseStartedAt < existing.Activity.PhaseStartedAt))
+                    (serverActivity.TurnStartedAt < existing.Activity.TurnStartedAt ||
+                     (serverActivity.TurnStartedAt == existing.Activity.TurnStartedAt &&
+                      serverActivity.PhaseStartedAt < existing.Activity.PhaseStartedAt)))
                 {
                     return;
                 }
+                bool newTurn = !existed || !existing.HasServerActivity ||
+                               serverActivity.TurnStartedAt > existing.Activity.TurnStartedAt;
+                DanmakuSpeedGauge gauge = newTurn ? new DanmakuSpeedGauge() : existing.Gauge;
+                if (newTurn)
+                    startedAt = nowMs;
                 DanmakuActivitySnapshot normalized = serverActivity.TurnStartedAt > 0
                     ? serverActivity
                     : serverActivity with
@@ -1126,13 +1134,15 @@ internal sealed class DanmakuOverlay : IDisposable
                         TurnStartedAt = startedAt,
                         PhaseStartedAt = serverActivity.PhaseStartedAt > 0 ? serverActivity.PhaseStartedAt : startedAt,
                     };
+                gauge.Update(normalized.Phase, normalized.Tps, normalized.Cps, normalized.RateLimited,
+                    normalized.Level, nowMs);
                 // 本机时钟慢于服务端时（哪怕慢 3 秒），phaseStartedAt 会落在本机"未来"，
                 // 结合流握手拿到的 Date 偏移与帧到达时刻对齐，避免首几秒一直卡在 0:00。
                 long clockOffset = serverActivity.TurnStartedAt > 0
                     ? Math.Max(state.ServerClockOffsetMs, normalized.PhaseStartedAt - nowMs)
                     : 0;
                 _thinking[state.MessageId] = new ThinkingSession(
-                    normalized, startedAt, nowMs, clockOffset, HasServerActivity: true);
+                    normalized, startedAt, nowMs, clockOffset, HasServerActivity: true, gauge);
             }
             else
             {
@@ -1143,11 +1153,13 @@ internal sealed class DanmakuOverlay : IDisposable
                 string fallbackPhase = !string.IsNullOrWhiteSpace(state.Phase) && state.Phase != "waiting"
                     ? state.Phase
                     : "thinking";
+                DanmakuSpeedGauge gauge = existed ? existing.Gauge : new DanmakuSpeedGauge();
+                gauge.Update(fallbackPhase, tps: null, cps: null, rateLimited: false, serverLevel: null, nowMs);
                 var fallback = new DanmakuActivitySnapshot(
                     fallbackPhase, startedAt, startedAt, RateLimited: false, Cps: null,
                     FirstThinking: fallbackPhase == "thinking", ToolName: string.Empty);
                 _thinking[state.MessageId] = new ThinkingSession(
-                    fallback, startedAt, nowMs, ClockOffsetMs: 0, HasServerActivity: false);
+                    fallback, startedAt, nowMs, ClockOffsetMs: 0, HasServerActivity: false, gauge);
             }
         }
         else if (!_thinking.Remove(state.MessageId))
@@ -1200,10 +1212,10 @@ internal sealed class DanmakuOverlay : IDisposable
     /// <summary>按当前活跃思考刷新整条浮动框（标题 / ×N / 副标题 / 计时 / 显隐）。</summary>
     private void RefreshThinking(long nowMs)
     {
-        // 125 秒兜底：服务端问题截止时间就在这附近，过期的一律当作结束，避免永久挂着。
+        // 125 秒无刷新 / 180 秒总轮次兜底：服务端问题截止时间就在这附近，过期的一律当作结束，避免永久挂着。
         foreach ((string id, ThinkingSession session) in _thinking.ToArray())
         {
-            if (nowMs - session.ReceivedAt > 125_000)
+            if (nowMs - session.ReceivedAt > 125_000 || nowMs - session.StartedAt > 180_000)
                 _thinking.Remove(id);
         }
 
@@ -1221,7 +1233,9 @@ internal sealed class DanmakuOverlay : IDisposable
             bool prefer = primaryId.Length == 0
                 || (primary.Activity.Phase == "waiting" && session.Activity.Phase != "waiting")
                 || ((primary.Activity.Phase == "waiting") == (session.Activity.Phase == "waiting")
-                    && session.Activity.PhaseStartedAt >= primary.Activity.PhaseStartedAt);
+                    && (session.Activity.PhaseStartedAt > primary.Activity.PhaseStartedAt
+                        || (session.Activity.PhaseStartedAt == primary.Activity.PhaseStartedAt
+                            && session.ReceivedAt >= primary.ReceivedAt)));
             if (prefer)
             {
                 primaryId = id;
@@ -1230,10 +1244,16 @@ internal sealed class DanmakuOverlay : IDisposable
         }
 
         long effectiveNowMs = nowMs + primary.ClockOffsetMs;
+        int resolvedLevel = primary.Gauge.Update(
+            primary.Activity.Phase, primary.Activity.Tps, primary.Activity.Cps,
+            primary.Activity.RateLimited, primary.Activity.Level, nowMs);
         DanmakuActivityReading reading = DanmakuActivity.Describe(
             primary.Activity.Phase, primary.Activity.TurnStartedAt, primary.Activity.PhaseStartedAt,
             primary.Activity.RateLimited, primary.Activity.Cps, primary.Activity.FirstThinking,
-            primary.Activity.ToolName, primaryId, effectiveNowMs, _context.Language);
+            primary.Activity.ToolName, primaryId, effectiveNowMs, _context.Language,
+            tps: primary.Activity.Tps, serverLevel: primary.Activity.Level, resolvedLevel: resolvedLevel);
+
+        _thinkingWhale.SetSpeed(reading.Level, primary.Activity.Tps, primary.Activity.Cps);
 
         _thinkingStage.Text = reading.Label;
         int count = _thinking.Count;
@@ -1247,15 +1267,23 @@ internal sealed class DanmakuOverlay : IDisposable
             PaintThinkingLine(reading.Text);
         }
 
-        long seconds = (_thinkingClockStep ? reading.PhaseElapsedMs : reading.TurnElapsedMs) / 1000;
-        if (seconds != _thinkingClockSecond || _thinkingClock.Text.Length == 0)
+        long shownElapsedMs = _thinkingClockStep ? reading.PhaseElapsedMs : reading.TurnElapsedMs;
+        string clockLabel = _thinkingClockStep
+            ? DanmakuLocale.ActivityStep(_context.Language)
+            : DanmakuLocale.ActivityTurn(_context.Language);
+        string clockText = $"{clockLabel} {DanmakuActivity.FormatElapsed(shownElapsedMs)}";
+        if (_thinkingClockStep && _dockWidth >= 300)
+        {
+            if (primary.Activity.Tps is { } tps && tps >= 1)
+                clockText = $"{clockText} · {DanmakuLocale.ActivitySpeedTps(_context.Language, tps)}";
+            else if (primary.Activity.Cps is { } cps && cps >= 1)
+                clockText = $"{clockText} · {DanmakuLocale.ActivitySpeedCps(_context.Language, cps)}";
+        }
+        long seconds = shownElapsedMs / 1000;
+        if (seconds != _thinkingClockSecond || !string.Equals(_thinkingClock.Text, clockText, StringComparison.Ordinal))
         {
             _thinkingClockSecond = seconds;
-            string label = _thinkingClockStep
-                ? DanmakuLocale.ActivityStep(_context.Language)
-                : DanmakuLocale.ActivityTurn(_context.Language);
-            _thinkingClock.Text = $"{label} {DanmakuActivity.FormatElapsed(_thinkingClockStep
-                ? reading.PhaseElapsedMs : reading.TurnElapsedMs)}";
+            _thinkingClock.Text = clockText;
         }
 
         ShowThinkingDock();
@@ -3185,7 +3213,15 @@ internal sealed class DanmakuOverlay : IDisposable
 
         if (reconnected)
         {
-            // 流刚重连回来：立刻重新对账禁言 / 身份 / 复核状态（若令牌已失效会触发宿主静默续期或同步退登）。
+            // 流刚重连回来：给断线前挂着的思考留 5 秒对账宽限（服务端重连会重放仍在跑的 pending；
+            // 若断线期间已结束且漏掉 done 帧，5 秒后自动收起，不会卡满两分钟）。
+            if (_thinking.Count > 0)
+            {
+                long graceReceivedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 120_000;
+                foreach ((string id, ThinkingSession session) in _thinking.ToArray())
+                    _thinking[id] = session with { ReceivedAt = Math.Min(session.ReceivedAt, graceReceivedAt) };
+            }
+            // 立刻重新对账禁言 / 身份 / 复核状态（若令牌已失效会触发宿主静默续期或同步退登）。
             if (_actions.IsSignedIn)
                 _ = _actions.RefreshStatusAsync(_cancel);
             SyncModerationStream();
@@ -3205,6 +3241,11 @@ internal sealed class DanmakuOverlay : IDisposable
         _streamAvailable = active;
         if (!active)
         {
+            if (_thinking.Count > 0)
+            {
+                _thinking.Clear();
+                HideThinkingDock();
+            }
             if (_lock != SendLock.Muted)
             {
                 _lock = SendLock.Closed;
