@@ -446,10 +446,10 @@ internal sealed class PluginLogger : IPluginLog
 
     public void Info(string message) => LauncherLog.Write("plugins", $"{_pluginId}：{message}");
 
-    public void Warn(string message) => LauncherLog.Write("plugins", $"{_pluginId}：警告 —— {message}");
+    public void Warn(string message) => LauncherLog.Warn("plugins", $"{_pluginId}：{message}");
 
     public void Error(string message, Exception? error = null) =>
-        LauncherLog.Write("plugins", $"{_pluginId}：错误 —— {message}{(error is null ? "" : $" :: {error}")}");
+        LauncherLog.Error("plugins", $"{_pluginId}：{message}{(error is null ? "" : $" :: {error}")}");
 }
 
 /// <summary>

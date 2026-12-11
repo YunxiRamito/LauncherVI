@@ -130,6 +130,7 @@ public sealed partial class LauncherConsolePane : UserControl
         PaneSubtitle.Text = Text("consoleSubtitle");
         ClearButton.Content = Text("consoleClear");
         CopyButton.Content = Text("consoleCopy");
+        ExportButton.Content = Text("consoleExport");
         CancelAllButton.Content = Text("moreCancelAll");
         FollowCheck.Content = Text("consoleFollow");
         LogModeCheck.Content = Text("consoleLogMode");
@@ -541,13 +542,48 @@ public sealed partial class LauncherConsolePane : UserControl
         CurrentBody.Children.Clear();
         _currentBlocks.Clear();
         foreach (string line in _previousLines)
-            PreviousBody.Children.Add(NewLine(line));
+        {
+            if (Shows(LevelOf(line)))
+                PreviousBody.Children.Add(NewLine(line));
+        }
         foreach (string line in _currentLines)
         {
+            if (!Shows(LevelOf(line)))
+                continue;
             var block = NewLine(line);
             CurrentBody.Children.Add(block);
             _currentBlocks.Add(block);
         }
+    }
+
+    /// <summary>级别过滤：勾了才显示。日志文件本身永远写全，这里只管这一页。</summary>
+    private bool Shows(LauncherLogLevel level) => level switch
+    {
+        LauncherLogLevel.Warn => WarnCheck.IsChecked != false,
+        LauncherLogLevel.Error => ErrorCheck.IsChecked != false,
+        _ => InfoCheck.IsChecked != false,
+    };
+
+    private void LevelCheck_Click(object sender, RoutedEventArgs args)
+    {
+        RebuildBlocks();
+        UpdateSectionHeaders();
+        if (FollowCheck.IsChecked == true)
+            ScrollToEnd();
+    }
+
+    /// <summary>一行的级别：新格式读行里的标记，旧行照旧按文本判据兜底。</summary>
+    private static LauncherLogLevel LevelOf(string line)
+    {
+        if (LauncherLog.TryParseLevel(line, out LauncherLogLevel level))
+            return level;
+        if (line.Contains("[crash:", StringComparison.Ordinal) ||
+            line.Contains("] 失败", StringComparison.Ordinal) ||
+            line.Contains("失败：", StringComparison.Ordinal))
+            return LauncherLogLevel.Error;
+        if (line.Contains("[warn", StringComparison.OrdinalIgnoreCase))
+            return LauncherLogLevel.Warn;
+        return LauncherLogLevel.Info;
     }
 
     private TextBlock NewLine(string text)
@@ -567,25 +603,30 @@ public sealed partial class LauncherConsolePane : UserControl
     {
         block.Text = text;
         block.Foreground = new SolidColorBrush(LevelColor(text));
+        // 要求用户动手的那类行（目前只有「导出日志」后的提示）单独放大加粗，
+        // 混在一屏 [INFO ] 里也能一眼看到。
+        string notice = Text("consoleExportLog");
+        bool highlighted = notice.Length > 0 && text.Contains(notice, StringComparison.Ordinal);
+        block.FontSize = highlighted ? 14.5 : 12.5;
+        block.FontWeight = highlighted
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+        block.Margin = highlighted ? new Thickness(0, 6, 0, 6) : new Thickness(0);
     }
 
     /// <summary>
-    /// 级别靠日志行里的标记判断。启动器日志格式是
-    /// <c>yyyy-MM-dd HH:mm:ss.fff [area] message</c>，区域名带 job/ 的是端口输出，
-    /// 崩溃行由 Notifications 侧写成 <c>[crash:…]</c>。
+    /// 行首颜色的唯一依据。
+    /// <para>
+    /// 新格式是 <c>yyyy-MM-dd HH:mm:ss.fff [LEVEL] [area] message</c>，级别从标记里读；
+    /// 没有标记的旧行（历史日志、端口输出）继续按文本判据兜底，观感不变。
+    /// </para>
     /// </summary>
-    private Color LevelColor(string line)
+    private Color LevelColor(string line) => LevelOf(line) switch
     {
-        if (line.Contains("[crash:", StringComparison.Ordinal) ||
-            line.Contains("] 失败", StringComparison.Ordinal) ||
-            line.Contains("失败：", StringComparison.Ordinal))
-            return _levelError;
-        if (line.Contains("[warn", StringComparison.OrdinalIgnoreCase))
-            return _levelWarn;
-        if (line.Contains("[debug", StringComparison.OrdinalIgnoreCase))
-            return _levelDebug;
-        return _levelInfo;
-    }
+        LauncherLogLevel.Error => _levelError,
+        LauncherLogLevel.Warn => _levelWarn,
+        _ => line.Contains("[debug", StringComparison.OrdinalIgnoreCase) ? _levelDebug : _levelInfo,
+    };
 
     private void UpdateSectionHeaders()
     {
@@ -686,6 +727,9 @@ public sealed partial class LauncherConsolePane : UserControl
                 if (line.Length == 0)
                     continue;
                 _currentLines.Add(line);
+                // 被过滤掉的行仍然留在缓存里（切回勾选就能看到），只是不建 TextBlock。
+                if (!Shows(LevelOf(line)))
+                    continue;
                 var block = NewLine(line);
                 CurrentBody.Children.Add(block);
                 _currentBlocks.Add(block);
@@ -771,24 +815,50 @@ public sealed partial class LauncherConsolePane : UserControl
 
     private void CopyButton_Click(object sender, RoutedEventArgs args)
     {
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(BuildTranscript());
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+    }
+
+    /// <summary>
+    /// 一键导出：把「上次 + 本次」两段完整抄成一个文件，再打开日志目录。
+    /// 导的是磁盘上的全量（不受 INFO/WARN/ERROR 勾选影响），因为目的就是发给别人排查。
+    /// </summary>
+    private void ExportButton_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            Directory.CreateDirectory(LauncherPaths.LogDir);
+            string exportPath = Path.Combine(LauncherPaths.LogDir, $"launcher-export-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+            File.WriteAllText(exportPath, BuildTranscript(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            LauncherPaths.OpenExternal(LauncherPaths.LogDir);
+            LauncherLog.Write("console", $"{Text("consoleExportLog")}（{exportPath}）");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            LauncherLog.Warn("console", $"导出日志失败：{error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    /// <summary>日志正文（两段会话全文），复制与导出共用。</summary>
+    private string BuildTranscript()
+    {
         var builder = new StringBuilder();
         if (_previousLines.Count > 0)
         {
-            builder.Append(PreviousHeader.Text).Append('\n');
+            builder.AppendLine(PreviousHeader.Text);
             foreach (string line in _previousLines)
-                builder.Append(line).Append('\n');
-            builder.Append('\n');
+                builder.AppendLine(line);
+            builder.AppendLine();
         }
         if (_currentLines.Count > 0)
         {
-            builder.Append(CurrentHeader.Text).Append('\n');
+            builder.AppendLine(CurrentHeader.Text);
             foreach (string line in _currentLines)
-                builder.Append(line).Append('\n');
+                builder.AppendLine(line);
         }
 
-        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(builder.ToString());
-        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        return builder.ToString();
     }
 
     /// <summary>日志模式开关：写回设置（要落盘，下次启动仍生效）。</summary>
