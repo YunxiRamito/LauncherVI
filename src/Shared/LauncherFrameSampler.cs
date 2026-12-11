@@ -676,6 +676,9 @@ internal sealed partial class FallbackFpsCollector
             low1Fps = Math.Round(lowSum / lowCount, 1);
         }
 
+        if (low1Fps > avgFps)
+            low1Fps = avgFps;
+
         return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count);
     }
 

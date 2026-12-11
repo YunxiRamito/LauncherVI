@@ -34,7 +34,16 @@ internal static class RepositoryOptionDialog
         if (result != ContentDialogResult.Primary)
             return false;
 
-        LauncherRuntime.Settings.SaveLaunchProfile(repo, editor.Collect());
+        var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in LauncherRuntime.Settings.LaunchProfileFor(repo))
+        {
+            if (entry.Key.StartsWith(RepositoryExtras.StateKeyPrefix, StringComparison.OrdinalIgnoreCase))
+                merged[entry.Key] = entry.Value;
+        }
+        foreach (var entry in editor.Collect())
+            merged[entry.Key] = entry.Value;
+
+        LauncherRuntime.Settings.SaveLaunchProfile(repo, merged);
         LauncherRuntime.Settings.SyncLaunchProfileToParams(repo);
         LauncherRuntime.Save();
         return true;

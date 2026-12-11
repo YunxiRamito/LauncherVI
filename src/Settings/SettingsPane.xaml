@@ -244,7 +244,7 @@
                                         <!-- Reading order follows the category menu: basics, game, deploy, look. Keep it in sync with LauncherAppearanceSettings.SettingsRailPageOrder. -->
                                         <Grid ColumnSpacing="8" RowSpacing="2">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                             <CheckBox x:Name="RailGeneralCheckBox" Grid.Row="0" Grid.Column="0" Tag="general" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
                                             <CheckBox x:Name="RailAccountCheckBox" Grid.Row="0" Grid.Column="1" Tag="account" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
                                             <CheckBox x:Name="RailPersonalizationCheckBox" Grid.Row="1" Grid.Column="0" Tag="personalization" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
@@ -254,8 +254,10 @@
                                             <CheckBox x:Name="RailLaunchParamsCheckBox" Grid.Row="3" Grid.Column="0" Tag="launchParams" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
                                             <CheckBox x:Name="RailSavesCheckBox" Grid.Row="3" Grid.Column="1" Tag="savesSection" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
                                             <CheckBox x:Name="RailPrecompileCheckBox" Grid.Row="4" Grid.Column="0" Tag="precompile" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
-                                            <CheckBox x:Name="RailUpdatesCheckBox" Grid.Row="4" Grid.Column="1" Tag="updates" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
-                                            <CheckBox x:Name="RailAboutCheckBox" Grid.Row="5" Grid.Column="0" Tag="about" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
+                                            <CheckBox x:Name="RailModsCheckBox" Grid.Row="4" Grid.Column="1" Tag="modsSection" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
+                                            <CheckBox x:Name="RailUpdatesCheckBox" Grid.Row="5" Grid.Column="0" Tag="updates" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
+                                            <CheckBox x:Name="RailWorkshopCheckBox" Grid.Row="5" Grid.Column="1" Tag="workshopSection" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
+                                            <CheckBox x:Name="RailAboutCheckBox" Grid.Row="6" Grid.Column="0" Tag="about" Checked="SettingsRailPage_Changed" Unchecked="SettingsRailPage_Changed" />
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -557,6 +559,8 @@
                                 </Border>
                             </StackPanel>
                         </ScrollViewer>
+                        <local:ModsPane x:Name="ModsControl" Grid.Row="1" Visibility="Collapsed" />
+                        <local:WorkshopPane x:Name="WorkshopControl" Grid.Row="1" Visibility="Collapsed" />
                         <local:PluginsPane x:Name="PluginsControl" Grid.Row="1" Visibility="Collapsed" />
                         <ScrollViewer x:Name="AboutScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
@@ -724,8 +728,15 @@
                                             <Button x:Name="ThemePackRemoveButton" Grid.Column="1" MinHeight="40" HorizontalAlignment="Stretch" IsEnabled="False" Click="ThemePackRemoveButton_Click"
                                                     AutomationProperties.AutomationId="ThemePackRemoveButton" />
                                         </Grid>
-                                        <local:ThemePackStorePane x:Name="ThemeStoreControl"
-                                                                  AutomationProperties.AutomationId="ThemePackStorePane" />
+                                        <Button x:Name="ThemePackOpenWorkshopButton"
+                                                MinHeight="38"
+                                                HorizontalAlignment="Stretch"
+                                                Background="{StaticResource AccentSoftBrush}"
+                                                Foreground="{StaticResource OnAccentSoftBrush}"
+                                                BorderThickness="0"
+                                                CornerRadius="6"
+                                                Click="ThemePackOpenWorkshopButton_Click"
+                                                AutomationProperties.AutomationId="ThemePackOpenWorkshopButton" />
                                         <TextBlock x:Name="ThemePackStatus" Visibility="Collapsed" Opacity="0" FontSize="12"
                                                    Foreground="{StaticResource AccentStrongBrush}" TextWrapping="Wrap" />
                                     </StackPanel>
@@ -926,6 +937,15 @@
                                     <FontIcon x:Name="PrecompileChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
                                 </Grid>
                             </Button>
+                            <Button x:Name="ModsButton" Tag="modsSection" Click="CategoryButton_Click" AutomationProperties.Name="Mod" AutomationProperties.AutomationId="SettingsModsButton" Style="{StaticResource CategoryButtonStyle}">
+                                <Grid ColumnSpacing="9">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Border x:Name="ModsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
+                                    <FontIcon x:Name="ModsIcon" Grid.Column="1" Glyph="&#xE90F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="ModsText" Grid.Column="2" Text="Mod" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <FontIcon x:Name="ModsChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
+                                </Grid>
+                            </Button>
                             <TextBlock x:Name="CategoryGroupDeploy" Style="{StaticResource CategoryGroupStyle}" />
                             <Button x:Name="UpdatesButton" Tag="updates" Click="CategoryButton_Click" AutomationProperties.Name="更新" AutomationProperties.AutomationId="SettingsUpdatesButton" Style="{StaticResource CategoryButtonStyle}">
                                 <Grid ColumnSpacing="9">
@@ -934,6 +954,15 @@
                                     <FontIcon x:Name="UpdatesIcon" Grid.Column="1" Glyph="&#xE895;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Center"/>
                                     <TextBlock x:Name="UpdatesText" Grid.Column="2" Text="更新" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     <FontIcon x:Name="UpdatesChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="WorkshopButton" Tag="workshopSection" Click="CategoryButton_Click" AutomationProperties.Name="创意工坊" AutomationProperties.AutomationId="SettingsWorkshopButton" Style="{StaticResource CategoryButtonStyle}">
+                                <Grid ColumnSpacing="9">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Border x:Name="WorkshopMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
+                                    <FontIcon x:Name="WorkshopIcon" Grid.Column="1" Glyph="&#xE719;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="WorkshopText" Grid.Column="2" Text="创意工坊" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <FontIcon x:Name="WorkshopChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
                                 </Grid>
                             </Button>
                             <Button x:Name="PluginsButton" Tag="pluginsSection" Click="CategoryButton_Click" AutomationProperties.Name="插件" AutomationProperties.AutomationId="SettingsPluginsButton" Style="{StaticResource CategoryButtonStyle}">

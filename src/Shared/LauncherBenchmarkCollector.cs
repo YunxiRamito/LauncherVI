@@ -700,7 +700,14 @@ internal static partial class LauncherBenchmarkCollector
                lower.Contains("virtual") ||
                lower.Contains("oray") ||
                lower.Contains("idd") ||
-               lower.Contains("remote");
+               lower.Contains("remote") ||
+               lower.Contains("ctyun") ||
+               lower.Contains("cvgdod") ||
+               lower.Contains("sunshine") ||
+               lower.Contains("apollo") ||
+               lower.Contains("citrix") ||
+               lower.Contains("vmware") ||
+               lower.Contains("qxl");
     }
 
     private static int GpuPriority(string name)

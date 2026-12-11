@@ -60,6 +60,7 @@ public partial class App : Application
             return;
         }
 
+        LauncherProtocol.EnsureCurrentUserRegistration();
         var window = new MainWindow();
         _window = window;
         string icon = System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "launcher-vi.ico");

@@ -359,7 +359,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _pendingFocus = null;
             return;
         }
-        var target = _repositories.FirstOrDefault(item => Same(item.Repo, pending.Repo));
+        var target = _repositories.FirstOrDefault(item => Same(item.Repo, pending.Repo))
+            ?? (!pending.Repo.Contains('/')
+                ? _repositories.FirstOrDefault(item =>
+                    item.Repo.EndsWith("/" + pending.Repo, StringComparison.OrdinalIgnoreCase))
+                : null);
         if (target is null)
             return;
 

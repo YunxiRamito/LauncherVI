@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\Theme\LauncherThemeCatalog.cs" Link="LauncherThemeCatalog.cs" />
+    <Compile Include="..\..\src\Workshop\LauncherWorkshopCatalog.cs" Link="LauncherWorkshopCatalog.cs" />
+  </ItemGroup>
+</Project>

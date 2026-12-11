@@ -27,9 +27,16 @@ public sealed partial class SettingsPane
     internal LauncherThemePack? SelectedThemePack =>
         _themePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
 
-    /// <summary>把主题 store 交给在线主题列表控件（下载后仍走 store 的全部校验）。</summary>
-    internal void InitializeThemeStore(LauncherThemePackStore? store, CancellationToken lifetime) =>
-        ThemeStoreControl.Initialize(store, lifetime);
+    /// <summary>把主题 store 交给创意工坊控件（在线主题包统一由创意工坊管理）。</summary>
+    internal void InitializeThemeStore(LauncherThemePackStore? store, CancellationToken lifetime)
+    {
+        WorkshopControl.InitializeThemeStore(store, lifetime);
+    }
+
+    private void ThemePackOpenWorkshopButton_Click(object sender, RoutedEventArgs args)
+    {
+        OpenWorkshopCategoryFiltered("theme");
+    }
 
     private void ThemeStoreSetActiveRequested(string id)
     {
@@ -44,6 +51,7 @@ public sealed partial class SettingsPane
     internal void SetThemePacks(IReadOnlyList<LauncherThemePack> themePacks)
     {
         _themePacks = themePacks ?? Array.Empty<LauncherThemePack>();
+        WorkshopControl.SetActiveThemeId(_appearance.ActiveThemePackId);
         UpdateThemePackControls();
     }
 
@@ -177,7 +185,7 @@ public sealed partial class SettingsPane
             }
             if (!ThemePackStatus.Visibility.Equals(Visibility.Visible))
                 ThemePackStatus.Visibility = Visibility.Visible;
-            ThemeStoreControl.SetInstalled(_themePacks, _appearance.ActiveThemePackId);
+            WorkshopControl.SetActiveThemeId(_appearance.ActiveThemePackId);
         }
         finally
         {

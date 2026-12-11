@@ -1,0 +1,142 @@
+<UserControl
+    x:Class="LauncherVI.ModsPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <SolidColorBrush x:Key="ModsCardBrush" Color="#18FFFFFF" />
+        <SolidColorBrush x:Key="ModsLineBrush" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="ModsTextBrush" Color="#F3F5FB" />
+        <SolidColorBrush x:Key="ModsMutedBrush" Color="#96A1BE" />
+        <SolidColorBrush x:Key="ModsAccentBrush" Color="#FF7A9E" />
+        <SolidColorBrush x:Key="ModsAccentSoftBrush" Color="#2F1D2C" />
+    </UserControl.Resources>
+    <ScrollViewer x:Name="ModsScrollViewer"
+                  IsTabStop="False"
+                  VerticalScrollBarVisibility="Visible"
+                  HorizontalScrollMode="Disabled"
+                  HorizontalScrollBarVisibility="Disabled"
+                  Padding="0,0,18,0">
+        <StackPanel Spacing="12" Padding="3,4,12,18">
+            <Border x:Name="HeaderCard"
+                    Background="{StaticResource ModsCardBrush}"
+                    BorderBrush="{StaticResource ModsLineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="18,14">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="HeadingText"
+                                       Text="Mod 管理"
+                                       FontSize="16"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource ModsTextBrush}" />
+                            <TextBlock x:Name="SubtitleText"
+                                       Text="管理已安装的创意工坊 Mod 与游戏/端口目录中的 mods 文件夹。"
+                                       FontSize="12"
+                                       Foreground="{StaticResource ModsMutedBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="OpenWorkshopButton"
+                                    Click="OpenWorkshopButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="{StaticResource ModsAccentSoftBrush}"
+                                    Foreground="{StaticResource ModsAccentBrush}"
+                                    BorderThickness="0"
+                                    AutomationProperties.AutomationId="ModsOpenWorkshopButton">
+                                <TextBlock x:Name="OpenWorkshopButtonText" Text="前往创意工坊" FontSize="12" />
+                            </Button>
+                            <Button x:Name="RefreshButton"
+                                    Click="RefreshButton_Click"
+                                    MinHeight="32"
+                                    Padding="10,5"
+                                    Background="Transparent"
+                                    BorderBrush="{StaticResource ModsLineBrush}"
+                                    BorderThickness="1"
+                                    Foreground="{StaticResource ModsTextBrush}"
+                                    AutomationProperties.AutomationId="ModsRefreshButton">
+                                <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="TargetFolderLabel"
+                                   Text="目标 mods 文件夹"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource ModsTextBrush}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="FolderComboBox"
+                                      HorizontalAlignment="Stretch"
+                                      SelectionChanged="FolderComboBox_SelectionChanged"
+                                      AutomationProperties.AutomationId="ModsFolderComboBox" />
+                            <Button x:Name="OpenFolderButton"
+                                    Grid.Column="1"
+                                    Click="OpenFolderButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="Transparent"
+                                    BorderBrush="{StaticResource ModsLineBrush}"
+                                    BorderThickness="1"
+                                    Foreground="{StaticResource ModsTextBrush}"
+                                    AutomationProperties.AutomationId="ModsOpenFolderButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="OpenFolderButtonText" Text="打开 mods 文件夹" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <TextBlock x:Name="FolderPathText"
+                                   FontSize="11.5"
+                                   Foreground="{StaticResource ModsMutedBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="WorkshopSectionTitle"
+                       Text="创意工坊已安装 Mod"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="{StaticResource ModsTextBrush}"
+                       Margin="4,4,4,0" />
+            <StackPanel x:Name="WorkshopModsHost"
+                        Spacing="8"
+                        AutomationProperties.AutomationId="ModsWorkshopList" />
+
+            <TextBlock x:Name="LocalFilesSectionTitle"
+                       Text="当前 mods 文件夹内容"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="{StaticResource ModsTextBrush}"
+                       Margin="4,6,4,0" />
+            <Border x:Name="LocalFilesCard"
+                    Background="{StaticResource ModsCardBrush}"
+                    BorderBrush="{StaticResource ModsLineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,12">
+                <StackPanel x:Name="LocalFilesHost"
+                            Spacing="6"
+                            AutomationProperties.AutomationId="ModsLocalFilesList" />
+            </Border>
+
+            <TextBlock x:Name="StatusText"
+                       FontSize="12"
+                       Foreground="{StaticResource ModsMutedBrush}"
+                       TextWrapping="Wrap"
+                       Margin="4,0,4,0" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

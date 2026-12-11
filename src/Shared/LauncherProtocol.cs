@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace LauncherVI;
 
@@ -28,17 +29,75 @@ internal sealed record LauncherProtocolRequest(
 internal static partial class LauncherProtocol
 {
     private const string Scheme = "ramirinkovi";
+    private const string SchemeDescription = "URL:Launcher VI Protocol";
     internal const string ReturnLink = Scheme + "://";
+
+    /// <summary>
+    /// Ensures <c>HKCU\Software\Classes\ramirinkovi</c> points to the currently running executable
+    /// so browser deep links always wake this installation instead of a stale/deleted path.
+    /// Skips when running under an isolated <c>LAUNCHER_VI_DATA</c> devtools session or Low IL.
+    /// </summary>
+    internal static void EnsureCurrentUserRegistration()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA")) ||
+            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_SKIP_PROTOCOL_REG")))
+            return;
+
+        string? executable = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(executable) || !File.Exists(executable))
+            return;
+
+        try
+        {
+            string resolvedExe = Path.GetFullPath(executable);
+            string expectedCommand = $"\"{resolvedExe}\" \"%1\"";
+            const string schemePath = @"Software\Classes\" + Scheme;
+
+            using var existing = Registry.CurrentUser.OpenSubKey(schemePath, writable: false);
+            if (existing is not null)
+            {
+                string? desc = existing.GetValue(string.Empty) as string;
+                if (!string.IsNullOrEmpty(desc) && !string.Equals(desc, SchemeDescription, StringComparison.Ordinal))
+                    return; // Owned by another application; never overwrite.
+
+                using var existingCmd = existing.OpenSubKey(@"shell\open\command", writable: false);
+                string? currentCmd = existingCmd?.GetValue(string.Empty) as string;
+                if (string.Equals(currentCmd, expectedCommand, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+
+            using var schemeKey = Registry.CurrentUser.CreateSubKey(schemePath, writable: true);
+            if (schemeKey is null)
+                return;
+            schemeKey.SetValue(string.Empty, SchemeDescription, RegistryValueKind.String);
+            schemeKey.SetValue("URL Protocol", string.Empty, RegistryValueKind.String);
+
+            using var iconKey = schemeKey.CreateSubKey("DefaultIcon", writable: true);
+            iconKey?.SetValue(string.Empty, $"\"{resolvedExe}\",0", RegistryValueKind.String);
+
+            using var cmdKey = schemeKey.CreateSubKey(@"shell\open\command", writable: true);
+            cmdKey?.SetValue(string.Empty, expectedCommand, RegistryValueKind.String);
+            Engine.LauncherLog.Write("protocol", $"Auto-registered {Scheme}:// -> {resolvedExe}");
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            Engine.LauncherLog.Write("protocol", $"Skipped {Scheme}:// auto-registration: {error.Message}");
+        }
+    }
 
     private static readonly Regex s_segmentPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", RegexOptions.Compiled);
     private static readonly Regex s_repoPattern = new(@"^[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,64}$", RegexOptions.Compiled);
     private static readonly Regex s_valuePattern = new(@"^[A-Za-z0-9._+\- ]{1,80}$", RegexOptions.Compiled);
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const int SwRestore = 9;
 
     internal static bool TryReturnToRunningWindow()
     {
         if (Environment.ProcessPath is not { } executable)
             return false;
 
+        string resolvedExecutable = Path.GetFullPath(executable);
         using var current = Process.GetCurrentProcess();
         nint window = 0;
         DateTime latest = DateTime.MinValue;
@@ -51,10 +110,16 @@ internal static partial class LauncherProtocol
                     if (candidate.Id == current.Id || candidate.SessionId != current.SessionId)
                         continue;
                     nint handle = candidate.MainWindowHandle;
-                    if (handle == 0 || !string.Equals(candidate.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                    if (handle == 0)
                         continue;
-                    var started = candidate.StartTime;
-                    if (started <= latest)
+
+                    string? candidatePath = TryGetProcessImagePath(candidate);
+                    if (string.IsNullOrEmpty(candidatePath) ||
+                        !string.Equals(Path.GetFullPath(candidatePath), resolvedExecutable, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    DateTime started = TryGetProcessStartTime(candidate);
+                    if (window != 0 && started <= latest)
                         continue;
 
                     latest = started;
@@ -70,11 +135,81 @@ internal static partial class LauncherProtocol
         if (window == 0 || !IsWindow(window))
             return false;
         if (IsIconic(window))
-            ShowWindowAsync(window, 9); // SW_RESTORE
+            ShowWindowAsync(window, SwRestore);
+        _ = BringWindowToTop(window);
         if (!SetForegroundWindow(window))
             FlashWindow(window, true);
         return true;
     }
+
+    private static string? TryGetProcessImagePath(Process candidate)
+    {
+        // QueryFullProcessImageNameW with PROCESS_QUERY_LIMITED_INFORMATION succeeds across
+        // Medium IL -> High IL for the same user, where Process.MainModule throws Access Denied.
+        nint processHandle = OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, candidate.Id);
+        if (processHandle != 0)
+        {
+            try
+            {
+                int capacity = 512;
+                while (capacity <= 32768)
+                {
+                    char[] buffer = new char[capacity];
+                    uint length = (uint)buffer.Length;
+                    if (QueryFullProcessImageNameW(processHandle, 0, buffer, ref length))
+                        return new string(buffer, 0, (int)length);
+
+                    const int ErrorInsufficientBuffer = 122;
+                    if (Marshal.GetLastWin32Error() != ErrorInsufficientBuffer)
+                        break;
+                    capacity *= 2;
+                }
+            }
+            finally
+            {
+                _ = CloseHandle(processHandle);
+            }
+        }
+
+        try
+        {
+            return candidate.MainModule?.FileName;
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTime TryGetProcessStartTime(Process candidate)
+    {
+        try
+        {
+            return candidate.StartTime;
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern nint OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        int processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryFullProcessImageNameW(
+        nint processHandle,
+        uint flags,
+        [Out] char[] exeName,
+        ref uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint handle);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -87,6 +222,10 @@ internal static partial class LauncherProtocol
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShowWindowAsync(nint window, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(nint window);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

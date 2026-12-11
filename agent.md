@@ -260,7 +260,7 @@ GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀�
 
 ## 10. 发版流程（推包）
 
-四个地方要同时更新：**R2（更新源）、GitHub、gtahub、官网更新日志（`vi.ramirinko.top/changelog/`）**。少一处就会出现“有的用户收得到更新、有的收不到，或官网与客户端版本日志不同步”。
+五个环节要同时完成：**R2（更新源）、GitHub、gtahub、官网更新日志（`vi.ramirinko.top/changelog/`）、社区 QQ 群批量更新公告**。少一处就会出现“有的用户收得到更新、有的收不到，官网与客户端版本日志不同步，或群友不知道已发新版”。
 
 ### 10.1 改版本号
 
@@ -311,6 +311,7 @@ pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.3.0 -Channel alpha -
 4. 校验公网可读 + 包长度
 
 发完确认 `manifest.json` 里的 `sha256` 与本地 zip 一致（脚本会打印，别跳过）。
+如需在 R2 验证通过后直接顺带批量推送官网全部社区 QQ 群公告，可加 `-NotifyGroups`（兼容别名 `-NotifyGroup8`；建议先加 `-NotifyDryRun` 预览群表与正文）；若按标准顺序等 GitHub / gtahub / 官网更新日志全部就绪后再群发公告，按第 10.7 节执行。
 
 ### 10.4 GitHub release
 
@@ -350,7 +351,35 @@ R2、GitHub Release 与 gtahub Release 发完后，**由 Agent 直接同步发�
 3. 若线上运行目录已存在覆盖文件，则优先通过控制台接口 `GET/PUT /api/admin/launcher/changelog`（带 `If-Match` 乐观锁）或 `POST /api/admin/launcher/changelog/import-github` 更新；否则直接用 `.preview/release-kit/` 打包 `api/_launcher-changelog-seed.js` 与 `index.html` 发布到 `vi`（main）与 `vix`（mirror），并同步推送至官网私密仓库 `YunxiRamito/LauncherVI-Web`；
 4. 线上读回 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vi.ramirinko.top/changelog/` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已生效。
 
-### 10.7 踩过的坑
+### 10.7 推送社区 QQ 群批量更新公告（发版收尾必做）
+
+R2、GitHub Release、gtahub Release 与官网更新日志全部读回确认后，使用工作区统一通知脚本实时拉取官网 `/api/content` 全部社区 QQ 群列表（主站不可达时自动回退镜像站），并与机器人已加入群列表求交集后节流批量推送更新公告：
+
+```powershell
+# 1) 先只读预览拉取到的官网群表、入群状态与公告正文（绝不发测试消息到群）
+node ..\tools\notify-qq-groups.cjs launcher-release `
+  --version 0.2.6.5 --label v0.2.6.5 `
+  --notes-file ..\.preview\release-notes-0.2.6.5.md `
+  --github-url "https://github.com/YunxiRamito/LauncherVI/releases/tag/v0.2.6.5" `
+  --gtahub-url "https://git.gtahub.st/KitamaruRamito/LauncherVI/releases/tag/v0.2.6.5" `
+  --dry-run
+
+# 2) 确认群表与文案无误后去掉 --dry-run 正式批量推送（默认群间间隔 1800ms）
+node ..\tools\notify-qq-groups.cjs launcher-release `
+  --version 0.2.6.5 --label v0.2.6.5 `
+  --notes-file ..\.preview\release-notes-0.2.6.5.md `
+  --github-url "https://github.com/YunxiRamito/LauncherVI/releases/tag/v0.2.6.5" `
+  --gtahub-url "https://git.gtahub.st/KitamaruRamito/LauncherVI/releases/tag/v0.2.6.5"
+```
+
+规则：
+- 完整安装包链接默认使用固定地址 `https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe`，**不要传带版本号的安装包 URL**。
+- 默认动态发送至官网公布的全部社区群，未加入的群自动记为 `skipped_not_joined` 不中断整批；如需限定范围或对个别失败群补发，可传 `--groups <id1,id2>` 或 `--exclude-groups <id>`。
+- 若需跳过独立命令，也可在 `tools\publish-update.ps1` 加 `-NotifyGroups`（兼容别名 `-NotifyGroup8`，配合 `-NotesFile`、`-NotifyGitHubUrl`、`-NotifyGroupIds`、`-NotifyDelayMs` 等参数；预览用 `-NotifyDryRun`）；脚本以 `--soft-fail` 调用，群通知偶发异常不会影响已完成的 R2 推包。
+- 若某版本因运行时变化不能热更新，传 `--hot-update no`（或在 `publish-update.ps1` 加 `-NoHotUpdate`）。
+- 凭据与连接配置全部由本机未入库配置文件 / 环境变量提供，禁止往脚本、发布说明或公告里写令牌、密码或私有主机信息。
+
+### 10.8 踩过的坑
 
 | 现象 | 原因 / 处理 |
 |---|---|
@@ -361,7 +390,7 @@ R2、GitHub Release 与 gtahub Release 发完后，**由 Agent 直接同步发�
 | `launcher-strings.json.gz` 冲突 | 二进制资源不手工合并，跑 `tools\Compress-Resources.ps1 -Root "."` 重新生成 |
 | `.preview\publish\setup` 里的安装包忽然没了 | 有脚本/清理把它当临时文件删了。出包后立刻发版，别隔太久 |
 
-### 10.8 发版后自检
+### 10.9 发版后自检
 
 1. R2：`manifest.json` 的 payload `version` / `sha256` / `sizeBytes` 与本地 zip 一致，固定安装包链接可读，旧包清理结果符合脚本输出
 2. 老版本启动器点「检查更新」能收到（清单版本大于本机 `FileVersion`），并能区分安装包与自更新 zip 的 runtime 指纹
@@ -369,7 +398,7 @@ R2、GitHub Release 与 gtahub Release 发完后，**由 Agent 直接同步发�
 4. GitHub 与 gtahub 的 release 均指向 `main` 对应提交，附件齐全且 SHA-256 与本地最终产物一致（exe / zip / manifest）
 5. GitHub release 正文包含标签与文件版本，更新说明、修复和累积内容与实际改动一致
 6. 官网 `vi.ramirinko.top/changelog/`、首页最新发版卡片及 `/rss.xml` 已同步发布对应版本更新日志
-7. 群里公告的下载链接用 `LauncherVI-Setup-latest.exe`，不要贴带版本号的那条
+7. 已通过 `..\tools\notify-qq-groups.cjs launcher-release`（或 `publish-update.ps1 -NotifyGroups`）动态拉取官网社区 QQ 群并批量发送更新公告，且下载链接使用 `LauncherVI-Setup-latest.exe` 固定地址，不是带版本号的那条
 ---
 
 ## 11. 仓库维护：端口 EXE 发布到 Cloudflare R2
@@ -547,3 +576,13 @@ P1-3 之前缓存按版本分：`<数据目录>\ports\<端口>\<版本>\home\cac
 新键（`settingsDataDir*` / `settingsOldCache*`）要合进 `launcher-strings.json` 四语表再
 `tools\Compress-Resources.ps1`；缺键时界面用 `SettingsPane.Storage.cs` 里 `StorageText(key, 兜底)`
 的中文默认值，不会露出裸键名。
+
+---
+
+## 14. 创意工坊编写文档同步铁律（插件 / Mod / 主题包）
+
+只要改动以下三个扩展系统中的任意一个，**必须同步更新官网编写文档 `../gta6-pc-port-dashboard/workshop-docs.html`**（路由 `/workshop/docs/`）以及四语词条（`assets/i18n-pages.js`）：
+
+1. **插件系统**：`LauncherVI.PluginApi` 契约版本（`PluginContract.Version`）、`plugin.json` 字段、`PluginCapabilities` 权限名、插件安装目录或加载规则。
+2. **Mod 系统**：工坊 Mod ZIP 结构、`workshop-installed.json` 台账与路径规则、`IModProvider` 注入契约。
+3. **主题包系统**：`.vitheme` 归档结构、`theme.json` 字段、`themes.json` 索引规范、音效 action id 或体积上限。

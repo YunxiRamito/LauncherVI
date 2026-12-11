@@ -436,9 +436,11 @@ internal sealed class LauncherSettings
     private static readonly IReadOnlyDictionary<string, string> EmptyLaunchProfile =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>这个仓库是否已经选过配置（首次启动前要弹窗让人选）。</summary>
+    /// <summary>这个仓库是否已经选过配置（首次启动前要弹窗让人选）；仅含 extra.* 结算状态不算已配置。</summary>
     internal bool HasLaunchProfile(string repo) =>
-        repo.Length > 0 && Ui.LaunchProfiles.TryGetValue(repo, out var profile) && profile.Count > 0;
+        repo.Length > 0
+        && Ui.LaunchProfiles.TryGetValue(repo, out var profile)
+        && profile.Keys.Any(key => !key.StartsWith("extra.", StringComparison.OrdinalIgnoreCase));
 
     internal void SaveLaunchProfile(string repo, IReadOnlyDictionary<string, string> values)
     {

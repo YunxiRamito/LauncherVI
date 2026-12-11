@@ -1,0 +1,122 @@
+<UserControl
+    x:Class="LauncherVI.WorkshopPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <SolidColorBrush x:Key="WorkshopCardBrush" Color="#18FFFFFF" />
+        <SolidColorBrush x:Key="WorkshopLineBrush" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="WorkshopTextBrush" Color="#F3F5FB" />
+        <SolidColorBrush x:Key="WorkshopMutedBrush" Color="#96A1BE" />
+        <SolidColorBrush x:Key="WorkshopAccentBrush" Color="#FF7A9E" />
+        <SolidColorBrush x:Key="WorkshopAccentSoftBrush" Color="#2F1D2C" />
+    </UserControl.Resources>
+    <ScrollViewer x:Name="WorkshopScrollViewer"
+                  IsTabStop="False"
+                  VerticalScrollBarVisibility="Visible"
+                  HorizontalScrollMode="Disabled"
+                  HorizontalScrollBarVisibility="Disabled"
+                  Padding="0,0,18,0">
+        <StackPanel Spacing="12" Padding="3,4,12,18">
+            <Border x:Name="HeaderCard"
+                    Background="{StaticResource WorkshopCardBrush}"
+                    BorderBrush="{StaticResource WorkshopLineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="18,14">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="HeadingText"
+                                       Text="创意工坊"
+                                       FontSize="16"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource WorkshopTextBrush}" />
+                            <TextBlock x:Name="SubtitleText"
+                                       Text="浏览并一键安装启动器插件、游戏 Mod 与主题包。"
+                                       FontSize="12"
+                                       Foreground="{StaticResource WorkshopMutedBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button x:Name="RefreshButton"
+                                    Click="RefreshButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="{StaticResource WorkshopAccentSoftBrush}"
+                                    Foreground="{StaticResource WorkshopAccentBrush}"
+                                    BorderThickness="0"
+                                    AutomationProperties.AutomationId="WorkshopRefreshButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="RefreshButtonText" Text="刷新" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SubmitWebButton"
+                                    Click="SubmitWebButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="Transparent"
+                                    BorderBrush="{StaticResource WorkshopLineBrush}"
+                                    BorderThickness="1"
+                                    Foreground="{StaticResource WorkshopTextBrush}"
+                                    AutomationProperties.AutomationId="WorkshopSubmitWebButton">
+                                <TextBlock x:Name="SubmitWebButtonText" Text="前往投稿" FontSize="12" />
+                            </Button>
+                            <Button x:Name="DocsWebButton"
+                                    Click="DocsWebButton_Click"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    Background="Transparent"
+                                    BorderBrush="{StaticResource WorkshopLineBrush}"
+                                    BorderThickness="1"
+                                    Foreground="{StaticResource WorkshopTextBrush}"
+                                    AutomationProperties.AutomationId="WorkshopDocsWebButton">
+                                <TextBlock x:Name="DocsWebButtonText" Text="编写文档" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SearchBox"
+                                 TextChanged="SearchBox_TextChanged"
+                                 PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
+                                 AutomationProperties.AutomationId="WorkshopSearchBox" />
+                        <CheckBox x:Name="InstalledOnlyCheckBox"
+                                  Grid.Column="1"
+                                  Content="仅看已安装"
+                                  Checked="InstalledOnlyCheckBox_Changed"
+                                  Unchecked="InstalledOnlyCheckBox_Changed"
+                                  VerticalAlignment="Center"
+                                  AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Button x:Name="FilterAllButton" Tag="all" Click="KindFilter_Click" MinHeight="28" Padding="12,4" BorderThickness="1" AutomationProperties.AutomationId="WorkshopFilterAll" />
+                        <Button x:Name="FilterPluginButton" Tag="plugin" Click="KindFilter_Click" MinHeight="28" Padding="12,4" BorderThickness="1" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
+                        <Button x:Name="FilterModButton" Tag="mod" Click="KindFilter_Click" MinHeight="28" Padding="12,4" BorderThickness="1" AutomationProperties.AutomationId="WorkshopFilterMod" />
+                        <Button x:Name="FilterThemeButton" Tag="theme" Click="KindFilter_Click" MinHeight="28" Padding="12,4" BorderThickness="1" AutomationProperties.AutomationId="WorkshopFilterTheme" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="StatusText"
+                       FontSize="12"
+                       Foreground="{StaticResource WorkshopMutedBrush}"
+                       TextWrapping="Wrap"
+                       Margin="4,0,4,0"
+                       AutomationProperties.AutomationId="WorkshopStatusText" />
+
+            <StackPanel x:Name="ItemsHost"
+                        Spacing="10"
+                        AutomationProperties.AutomationId="WorkshopItemsHost" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

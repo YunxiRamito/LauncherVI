@@ -20,7 +20,8 @@ internal sealed class LauncherThemeCatalogEntry
         string sha256,
         Uri url,
         string? previewImage,
-        IReadOnlyDictionary<string, string> description)
+        IReadOnlyDictionary<string, string> description,
+        string author = "Launcher VI")
     {
         Id = id;
         DisplayName = displayName;
@@ -31,6 +32,7 @@ internal sealed class LauncherThemeCatalogEntry
         Url = url;
         PreviewImage = previewImage;
         Description = description;
+        Author = string.IsNullOrWhiteSpace(author) ? "Launcher VI" : author;
     }
 
     internal string Id { get; }
@@ -40,6 +42,7 @@ internal sealed class LauncherThemeCatalogEntry
     internal long SizeBytes { get; }
     internal string Sha256 { get; }
     internal Uri Url { get; }
+    internal string Author { get; }
 
     /// <summary>Optional preview artwork; parsed for forward compatibility, not fetched by the launcher.</summary>
     internal string? PreviewImage { get; }
@@ -214,8 +217,12 @@ internal sealed class LauncherThemeCatalog
             previewImage = previewUrl.AbsoluteUri;
         }
 
+        string author = TryString(item, "author", out var rawAuthor) && IsDisplayText(rawAuthor, maxLength: 64)
+            ? rawAuthor
+            : "Launcher VI";
+
         return new LauncherThemeCatalogEntry(id, displayName, gameVariant, version, sizeBytes,
-            sha256.ToLowerInvariant(), url, previewImage, ReadDescription(item));
+            sha256.ToLowerInvariant(), url, previewImage, ReadDescription(item), author);
     }
 
     private static IReadOnlyDictionary<string, string> ReadDescription(JsonElement item)

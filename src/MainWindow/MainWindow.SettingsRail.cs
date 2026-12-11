@@ -24,7 +24,9 @@ public sealed partial class MainWindow
         ("launchParams", "\uE9E9", "settingsGroupGame"),
         ("savesSection", "\uE74E", "settingsGroupGame"),
         ("precompile", "\uE945", "settingsGroupGame"),
+        ("modsSection", "\uE90F", "settingsGroupGame"),
         ("updates", "\uE895", "settingsGroupLauncher"),
+        ("workshopSection", "\uE719", "settingsGroupLauncher"),
         ("about", "\uE946", "settingsGroupLauncher")
     ];
 

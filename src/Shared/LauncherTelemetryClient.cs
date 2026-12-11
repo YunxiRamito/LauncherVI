@@ -135,12 +135,14 @@ internal static class LauncherTelemetryClient
     {
         if (string.IsNullOrWhiteSpace(repositoryId))
             return Task.CompletedTask;
+        string trimmed = repositoryId.Trim();
         string payload = JsonSerializer.Serialize(new
         {
             machineHash = MachineHash,
-            repositoryId = repositoryId.Trim(),
+            repo = trimmed,
+            repositoryId = trimmed,
         });
-        return PostQuietlyAsync(RepoDeployEndpoint, payload, $"repo-deploy:{repositoryId.Trim()}", null, cancellation);
+        return PostQuietlyAsync(RepoDeployEndpoint, payload, $"repo-deploy:{trimmed}", null, cancellation);
     }
 
     internal static async Task<bool> ReportHardwareAsync(HardwareTelemetryPayload payload, string? accessToken, CancellationToken ct = default)

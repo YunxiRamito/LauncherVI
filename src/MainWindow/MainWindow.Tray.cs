@@ -210,7 +210,6 @@ public sealed partial class MainWindow
         AppWindow.Show(activateWindow: true);
         if (!AppWindow.IsVisible)
             AppWindow.Show();
-        Activate();
 
         // 隐藏期间系统可能把窗口挪到不可见区域，这里顺手拉回主屏可见处。
         if (AppWindow.Position.X < -32000 || AppWindow.Position.Y < -32000)
@@ -219,7 +218,36 @@ public sealed partial class MainWindow
             AppWindow.Move(new PointInt32(area.WorkArea.X + 80, area.WorkArea.Y + 80));
         }
 
+        Activate();
+        BringWindowToForeground();
+
         RestoreUiMemory();
+    }
+
+    private void BringWindowToForeground()
+    {
+        nint hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(AppWindow.Id);
+        if (hwnd == 0)
+            return;
+
+        if (TrayForegroundNative.IsIconic(hwnd))
+            _ = TrayForegroundNative.ShowWindow(hwnd, TrayForegroundNative.SwRestore);
+
+        _ = TrayForegroundNative.BringWindowToTop(hwnd);
+        _ = TrayForegroundNative.SetForegroundWindow(hwnd);
+
+        // If Windows foreground lock kept another app (e.g. the browser) in front,
+        // perform a momentary topmost bump without AttachThreadInput so the window rises cleanly.
+        if (TrayForegroundNative.GetForegroundWindow() != hwnd)
+        {
+            const uint flags = TrayForegroundNative.SwpNoMove
+                | TrayForegroundNative.SwpNoSize
+                | TrayForegroundNative.SwpShowWindow;
+            _ = TrayForegroundNative.SetWindowPos(hwnd, TrayForegroundNative.HwndTopMost, 0, 0, 0, 0, flags);
+            _ = TrayForegroundNative.SetWindowPos(hwnd, TrayForegroundNative.HwndNoTopMost, 0, 0, 0, 0, flags);
+            _ = TrayForegroundNative.SetForegroundWindow(hwnd);
+            Activate();
+        }
     }
 
     internal void ExitFromTray()
@@ -423,4 +451,44 @@ public sealed partial class MainWindow
 
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(nint process);
+
+    private static class TrayForegroundNative
+    {
+        internal const int SwRestore = 9;
+        internal static readonly nint HwndTopMost = -1;
+        internal static readonly nint HwndNoTopMost = -2;
+        internal const uint SwpNoSize = 0x0001;
+        internal const uint SwpNoMove = 0x0002;
+        internal const uint SwpShowWindow = 0x0040;
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool IsIconic(nint hwnd);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ShowWindow(nint hwnd, int command);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool BringWindowToTop(nint hwnd);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetForegroundWindow(nint hwnd);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        internal static extern nint GetForegroundWindow();
+
+        [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool SetWindowPos(
+            nint hwnd,
+            nint insertAfter,
+            int x,
+            int y,
+            int width,
+            int height,
+            uint flags);
+    }
 }

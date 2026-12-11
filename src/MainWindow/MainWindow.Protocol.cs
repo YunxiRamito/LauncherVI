@@ -1,14 +1,27 @@
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using LauncherVI.Engine;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
+    private const long ProtocolDedupeWindowMs = 1200;
+
+    private readonly SemaphoreSlim _protocolLock = new(1, 1);
     private LauncherProtocolRequest? _pendingProtocolRequest;
+    private ContentDialog? _activeProtocolDialog;
+    private CancellationTokenSource? _protocolRequestCts;
+    private string? _lastProtocolKey;
+    private long _lastProtocolTick;
+    private int _protocolGeneration;
 
     /// <summary>
     /// 协议激活的接收端：本进程持有主窗口，所以由它监听命名管道，把第二个进程
@@ -28,6 +41,7 @@ public sealed partial class MainWindow
             {
                 if (_closed)
                     return;
+                ShowFromTray();
                 HandleProtocolRequest(request);
                 Activate();
             }))
@@ -40,13 +54,28 @@ public sealed partial class MainWindow
 
     internal void HandleProtocolRequest(LauncherProtocolRequest request)
     {
+        if (_closed)
+            return;
+
+        string key = ProtocolRequestKey(request);
+        long now = Environment.TickCount64;
+        if (string.Equals(key, _lastProtocolKey, StringComparison.OrdinalIgnoreCase) &&
+            now - _lastProtocolTick < ProtocolDedupeWindowMs)
+        {
+            LauncherLog.Write("protocol", $"忽略重复协议激活：{request.Activation} target={request.Target ?? "(none)"}");
+            return;
+        }
+        _lastProtocolKey = key;
+        _lastProtocolTick = now;
+
+        LauncherLog.Write("protocol", $"收到协议激活：{request.Activation} target={request.Target ?? "(none)"}");
         _hasProtocolActivation = true;
         if (request.Activation == LauncherProtocolActivation.Open)
             return;
 
         if (Root.IsLoaded)
         {
-            _ = ExecuteProtocolRequestAsync(request);
+            StartProtocolRequest(request);
             return;
         }
 
@@ -60,34 +89,83 @@ public sealed partial class MainWindow
         Root.Loaded -= Root_LoadedForProtocol;
         var pending = _pendingProtocolRequest;
         _pendingProtocolRequest = null;
-        if (pending is not null)
-            _ = ExecuteProtocolRequestAsync(pending);
+        if (pending is not null && !_closed)
+            StartProtocolRequest(pending);
     }
 
-    private async Task ExecuteProtocolRequestAsync(LauncherProtocolRequest request)
+    private void StartProtocolRequest(LauncherProtocolRequest request)
     {
-        if (_closed)
-            return;
-
-        switch (request.Activation)
+        int generation = Interlocked.Increment(ref _protocolGeneration);
+        var requestCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var previousCts = Interlocked.Exchange(ref _protocolRequestCts, requestCts);
+        if (previousCts is not null)
         {
-            case LauncherProtocolActivation.Account:
-                OpenAccountSettings();
+            try
+            {
+                previousCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Previous request already finished and disposed its CTS.
+            }
+        }
+
+        TryHideActiveProtocolDialog();
+        _ = ExecuteProtocolRequestAsync(request, generation, requestCts);
+    }
+
+    private async Task ExecuteProtocolRequestAsync(
+        LauncherProtocolRequest request,
+        int generation,
+        CancellationTokenSource requestCts)
+    {
+        bool lockTaken = false;
+        try
+        {
+            var token = requestCts.Token;
+            await _protocolLock.WaitAsync(token);
+            lockTaken = true;
+
+            if (_closed || generation != _protocolGeneration || token.IsCancellationRequested)
                 return;
-            case LauncherProtocolActivation.Repo:
-                await HandleRepoProtocolAsync(request);
-                return;
-            case LauncherProtocolActivation.Theme:
-                await HandleThemeProtocolAsync(request);
-                return;
-            case LauncherProtocolActivation.Plugin:
-            case LauncherProtocolActivation.Mod:
-                await HandleExtensionProtocolAsync(request);
-                return;
+
+            switch (request.Activation)
+            {
+                case LauncherProtocolActivation.Account:
+                    OpenAccountSettings();
+                    return;
+                case LauncherProtocolActivation.Repo:
+                    await HandleRepoProtocolAsync(request, generation);
+                    return;
+                case LauncherProtocolActivation.Theme:
+                    OpenWorkshopProtocolTarget("theme", request.Target ?? string.Empty);
+                    return;
+                case LauncherProtocolActivation.Plugin:
+                    OpenWorkshopProtocolTarget("plugin", request.Target ?? string.Empty);
+                    return;
+                case LauncherProtocolActivation.Mod:
+                    OpenWorkshopProtocolTarget("mod", request.Target ?? string.Empty);
+                    return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closing or superseded by a newer protocol request.
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("protocol", $"处理协议激活失败 ({request.Activation} {request.Target ?? "(none)"}): {error}");
+        }
+        finally
+        {
+            if (lockTaken)
+                _protocolLock.Release();
+            Interlocked.CompareExchange(ref _protocolRequestCts, null, requestCts);
+            requestCts.Dispose();
         }
     }
 
-    private async Task HandleRepoProtocolAsync(LauncherProtocolRequest request)
+    private async Task HandleRepoProtocolAsync(LauncherProtocolRequest request, int generation)
     {
         string repoId = request.Target ?? string.Empty;
         var info = new StringBuilder();
@@ -97,165 +175,180 @@ public sealed partial class MainWindow
         if (!string.IsNullOrEmpty(request.Build))
             info.AppendLine($"指定构建：{request.Build}");
         info.AppendLine();
-        info.Append("将在设置中打开「仓库管理」页面，你可以直接选择并部署该社区仓库。");
+        info.Append("将在首页打开「仓库选择」面板并定位到该社区仓库，确认版本后即可部署。");
 
-        var dialog = CreateProtocolDialog($"部署社区仓库 · {repoId}", info.ToString(), "打开仓库管理", "取消");
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory);
-        }
+        var dialog = CreateProtocolDialog(
+            $"部署社区仓库 · {repoId}",
+            info.ToString(),
+            primaryText: "打开仓库选择",
+            closeText: "取消",
+            secondaryText: "仓库管理");
+        var choice = await ShowProtocolDialogAsync(dialog, generation);
+        if (choice == ContentDialogResult.Primary)
+            await OpenRepositoryPickerForAsync(repoId, request.Version);
+        else if (choice == ContentDialogResult.Secondary)
+            OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
     }
 
-    private async Task HandleThemeProtocolAsync(LauncherProtocolRequest request)
+    /// <summary>
+    /// 官网创意工坊的插件 / Mod / 主题链接不再弹出模态确认框，直接打开「设置 → 创意工坊」
+    /// 并定位高亮对应卡片，交由用户在工坊内直接安装、应用或跳转。
+    /// </summary>
+    private void OpenWorkshopProtocolTarget(string kind, string targetId)
     {
-        string themeId = request.Target ?? string.Empty;
-        WorkshopThemeSummary? theme = null;
+        if (_closed)
+            return;
+        OpenSettingsCategory(() => _ = FocusWorkshopItemSafeAsync(kind, targetId), initialCategory: "workshopSection");
+    }
+
+    private async Task FocusWorkshopItemSafeAsync(string kind, string id)
+    {
         try
         {
-            theme = await LauncherWorkshopImport.FetchThemeAsync(themeId, _lifetime.Token);
+            await PreferencesPane.FocusWorkshopItemAsync(kind, id);
         }
         catch (Exception error)
         {
-            LauncherLog.Write("protocol", $"Fetch theme {themeId} failed: {error.Message}");
-        }
-
-        if (_closed)
-            return;
-
-        var info = new StringBuilder();
-        if (theme is not null)
-        {
-            info.AppendLine($"主题名称：{theme.Name}");
-            info.AppendLine($"作者：{theme.Author}");
-            if (!string.IsNullOrWhiteSpace(theme.Description))
-                info.AppendLine($"\n{theme.Description}");
-        }
-        else
-        {
-            info.AppendLine($"主题 ID：{themeId}");
-        }
-        info.Append("\n将在设置中打开「外观与主题」页面，前往主题商店安装或切换。");
-
-        var dialog = CreateProtocolDialog($"导入主题包 · {theme?.Name ?? themeId}", info.ToString(), "前往外观与主题", "取消");
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            OpenSettingsCategory(PreferencesPane.SelectPersonalizationCategory);
+            LauncherLog.Write("protocol", $"定位创意工坊条目失败 ({kind}:{id}): {error.Message}");
         }
     }
 
-    private async Task HandleExtensionProtocolAsync(LauncherProtocolRequest request)
+    private ContentDialog? CreateProtocolDialog(
+        string title,
+        string body,
+        string? primaryText,
+        string closeText,
+        string? secondaryText = null)
     {
-        string extId = request.Target ?? string.Empty;
-        string kindLabel = request.Activation == LauncherProtocolActivation.Plugin ? "插件" : "Mod";
-        WorkshopExtensionSummary? ext;
-        try
-        {
-            ext = await LauncherWorkshopImport.FetchExtensionAsync(extId, _lifetime.Token);
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("protocol", $"Fetch extension {extId} failed: {error.Message}");
-            if (!_closed)
-                await CreateProtocolDialog($"无法获取{kindLabel}信息", $"读取官网创意工坊目录失败：{error.Message}", null, "关闭").ShowAsync();
-            return;
-        }
+        if (Root.XamlRoot is not { } xamlRoot)
+            return null;
 
-        if (_closed)
-            return;
-
-        if (ext is null)
-        {
-            await CreateProtocolDialog($"未找到{kindLabel}", $"官网创意工坊中不存在标识为「{extId}」的条目。", null, "关闭").ShowAsync();
-            return;
-        }
-
-        var body = new StringBuilder();
-        body.AppendLine($"名称：{ext.Title}");
-        body.AppendLine($"作者：{ext.Author} · 版本：v{ext.Version}");
-        body.AppendLine($"接入方式：{ext.PackageMode}");
-        if (ext.TargetRepos.Count > 0)
-            body.AppendLine($"适配仓库：{string.Join("、", ext.TargetRepos)}");
-        if (ext.Capabilities.Count > 0)
-            body.AppendLine($"所需权限：{string.Join("、", ext.Capabilities)}");
-        if (!string.IsNullOrEmpty(ext.PackageSha256))
-            body.AppendLine($"SHA-256：{ext.PackageSha256[..16]}…");
-        if (!string.IsNullOrWhiteSpace(ext.Description))
-            body.AppendLine($"\n{ext.Description}");
-
-        if (string.Equals(ext.PackageMode, "builtin", StringComparison.OrdinalIgnoreCase))
-        {
-            body.Append("\n该插件已随启动器内置，可直接前往插件管理页面启用。");
-            var builtinDialog = CreateProtocolDialog($"启用内置{kindLabel} · {ext.Title}", body.ToString(), "前往插件管理", "取消");
-            if (await builtinDialog.ShowAsync() == ContentDialogResult.Primary)
-                OpenSettingsCategory(PreferencesPane.SelectPluginsCategory);
-            return;
-        }
-
-        if (string.IsNullOrEmpty(ext.PackageUrl))
-        {
-            body.Append("\n该条目作为仓库可选组件分发，请前往仓库管理页面勾选部署。");
-            var repoDialog = CreateProtocolDialog($"导入{kindLabel} · {ext.Title}", body.ToString(), "前往仓库管理", "取消");
-            if (await repoDialog.ShowAsync() == ContentDialogResult.Primary)
-                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory);
-            return;
-        }
-
-        body.Append("\n确认后将从可信官方分发域下载并校验 SHA-256 后导入。");
-        var confirm = CreateProtocolDialog($"确认导入{kindLabel} · {ext.Title}", body.ToString(), "确认下载并导入", "取消");
-        if (await confirm.ShowAsync() != ContentDialogResult.Primary || _closed)
-            return;
-
-        var outcome = await LauncherWorkshopImport.DownloadAndInstallExtensionAsync(ext, request.Repo, _lifetime.Token);
-        if (_closed)
-            return;
-
-        string primaryLabel = outcome.Ok
-            ? (string.Equals(ext.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ? "前往插件管理" : "打开所在目录")
-            : string.Empty;
-        var resultDialog = CreateProtocolDialog(
-            outcome.Ok ? "导入完成" : "导入失败",
-            outcome.Message,
-            string.IsNullOrEmpty(primaryLabel) ? null : primaryLabel,
-            "关闭");
-        if (await resultDialog.ShowAsync() == ContentDialogResult.Primary && outcome.Ok)
-        {
-            if (string.Equals(ext.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
-                OpenSettingsCategory(PreferencesPane.SelectPluginsCategory);
-            else if (!string.IsNullOrEmpty(outcome.InstalledPath))
-                LauncherPaths.RevealInExplorer(outcome.InstalledPath);
-        }
-    }
-
-    private ContentDialog CreateProtocolDialog(string title, string body, string? primaryText, string closeText)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = Root.XamlRoot,
-            Title = title,
-            Content = new TextBlock
-            {
-                Text = body,
-                TextWrapping = TextWrapping.Wrap,
-                IsTextSelectionEnabled = true,
-            },
-            CloseButtonText = closeText,
-            DefaultButton = string.IsNullOrEmpty(primaryText) ? ContentDialogButton.Close : ContentDialogButton.Primary,
-        };
-        if (!string.IsNullOrEmpty(primaryText))
-            dialog.PrimaryButtonText = primaryText;
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        var dialog = LauncherDialog.Create(
+            xamlRoot,
+            theme,
+            title,
+            LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
+            primaryButtonText: string.IsNullOrEmpty(primaryText) ? null : primaryText,
+            secondaryButtonText: string.IsNullOrEmpty(secondaryText) ? null : secondaryText,
+            closeButtonText: closeText,
+            defaultButton: string.IsNullOrEmpty(primaryText) ? ContentDialogButton.Close : ContentDialogButton.Primary);
+        AttachDialogBackSound(dialog);
         return dialog;
     }
 
-    private void OpenAccountSettings(Control? returnFocus = null) =>
-        OpenSettingsCategory(PreferencesPane.SelectAccountCategory, returnFocus);
+    private async Task<ContentDialogResult> ShowProtocolDialogAsync(ContentDialog? dialog, int generation)
+    {
+        if (dialog is null || _closed || generation != _protocolGeneration || Root.XamlRoot is null)
+            return ContentDialogResult.None;
 
-    private void OpenSettingsCategory(Action selectCategory, Control? returnFocus = null)
+        TryHideActiveProtocolDialog();
+
+        if (HasOtherOpenContentDialog())
+        {
+            await Task.Delay(50);
+            if (_closed || generation != _protocolGeneration || HasOtherOpenContentDialog())
+            {
+                LauncherLog.Write("protocol", "已有其他应用内弹窗打开，本次协议弹窗暂不叠加显示。");
+                return ContentDialogResult.None;
+            }
+        }
+
+        var closedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnClosed(ContentDialog sender, ContentDialogClosedEventArgs args)
+        {
+            sender.Closed -= OnClosed;
+            closedTcs.TrySetResult();
+        }
+
+        dialog.Closed += OnClosed;
+        _activeProtocolDialog = dialog;
+        try
+        {
+            var result = await dialog.ShowAsync();
+            await Task.WhenAny(closedTcs.Task, Task.Delay(150));
+            return result;
+        }
+        catch (COMException ex) when (ex.HResult == unchecked((int)0x80000019))
+        {
+            LauncherLog.Write("protocol", $"协议弹窗未能打开（已有活动 ContentDialog）：{ex.Message}");
+            return ContentDialogResult.None;
+        }
+        catch (InvalidOperationException ex)
+        {
+            LauncherLog.Write("protocol", $"协议弹窗未能打开：{ex.Message}");
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            dialog.Closed -= OnClosed;
+            if (ReferenceEquals(_activeProtocolDialog, dialog))
+                _activeProtocolDialog = null;
+        }
+    }
+
+    private void TryHideActiveProtocolDialog()
+    {
+        var active = _activeProtocolDialog;
+        if (active is null)
+            return;
+        try
+        {
+            active.Hide();
+        }
+        catch (Exception error) when (error is InvalidOperationException or COMException)
+        {
+            LauncherLog.Write("protocol", $"关闭旧协议弹窗失败：{error.Message}");
+        }
+    }
+
+    private bool HasOtherOpenContentDialog()
+    {
+        if (_errorDialogOpen)
+            return true;
+        if (Root.XamlRoot is not { } xamlRoot)
+            return false;
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot))
+        {
+            if (popup.Child is ContentDialog)
+                return true;
+        }
+        return false;
+    }
+
+    private static string ProtocolRequestKey(LauncherProtocolRequest request) =>
+        $"{request.Activation}|{request.Target ?? string.Empty}|{request.Version ?? string.Empty}|{request.Build ?? string.Empty}|{request.Repo ?? string.Empty}";
+
+    private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
+    {
+        if (PreferencesPane.IsOpen)
+            await PreferencesPane.DismissAsync();
+        if (_closed || _launchLoadingScreenOpen)
+            return;
+
+        RepositoryPicker.FocusTargetButton.Focus(FocusState.Keyboard);
+        SuppressNextRepositoryPickerOpenSound();
+        if (!string.IsNullOrWhiteSpace(repoId))
+            RepositoryPickerPanel.ShowVersion(repoId, version ?? string.Empty);
+        else
+            RepositoryPickerPanel.Show(SelectedRepository);
+    }
+
+    private void OpenAccountSettings(Control? returnFocus = null) =>
+        OpenSettingsCategory(PreferencesPane.SelectAccountCategory, returnFocus, "account");
+
+    private void OpenSettingsCategory(Action selectCategory, Control? returnFocus = null, string? initialCategory = null)
     {
         if (_closed)
             return;
 
-        SetMainInteractive(false);
-        PreferencesPane.Open(returnFocus ?? SettingsButton, _reduceMotion, _text.Get);
+        RepositoryPickerPanel.Dismiss();
+        if (!PreferencesPane.IsOpenAndActive)
+        {
+            SetMainInteractive(false);
+            PreferencesPane.Open(returnFocus ?? SettingsButton, _reduceMotion, _text.Get, initialCategory);
+        }
         selectCategory();
     }
 }

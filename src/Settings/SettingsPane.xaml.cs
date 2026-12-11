@@ -22,21 +22,40 @@ public sealed partial class SettingsPane : UserControl
     {
         _pluginHost = host;
         PluginsControl.AttachHost(host);
+        WorkshopControl.AttachPluginHost(host);
         RebuildPluginWidgetsList();
     }
 
     /// <summary>把「插件」页的状态变化冒泡给主窗口。</summary>
     internal event EventHandler? PluginsChanged
     {
-        add => PluginsControl.PluginsChanged += value;
-        remove => PluginsControl.PluginsChanged -= value;
+        add
+        {
+            PluginsControl.PluginsChanged += value;
+            WorkshopControl.PluginsChanged += value;
+        }
+        remove
+        {
+            PluginsControl.PluginsChanged -= value;
+            WorkshopControl.PluginsChanged -= value;
+        }
     }
 
     /// <summary>「插件」页的音效请求，由主窗口统一播。</summary>
     internal event EventHandler<string>? PluginsSoundRequested
     {
-        add => PluginsControl.SoundRequested += value;
-        remove => PluginsControl.SoundRequested -= value;
+        add
+        {
+            PluginsControl.SoundRequested += value;
+            WorkshopControl.SoundRequested += value;
+            ModsControl.SoundRequested += value;
+        }
+        remove
+        {
+            PluginsControl.SoundRequested -= value;
+            WorkshopControl.SoundRequested -= value;
+            ModsControl.SoundRequested -= value;
+        }
     }
 
     private bool _highContrast;
@@ -108,8 +127,6 @@ public sealed partial class SettingsPane : UserControl
     public SettingsPane()
     {
         InitializeComponent();
-        ThemeStoreControl.PackInstalled += () => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
-        ThemeStoreControl.SetActiveRequested += ThemeStoreSetActiveRequested;
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
         // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
         RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
@@ -122,30 +139,40 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
+        WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
+        WorkshopControl.ThemePackInstalled += (_, _) => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
+        WorkshopControl.ThemeSetActiveRequested += ThemeStoreSetActiveRequested;
+        WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
+        WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
+        ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
         // Order mirrors the visual order in SettingsPane.xaml, grouped as
         // basics / game / look, and matches LauncherAppearanceSettings.SettingsRailPageOrder
         // so the Up/Down and Tab order never disagrees with what the user sees.
         // 「仓库」分类已移除（仓库选择由主页的仓库按钮负责）；「更新」保留，排在「关于」上方。
         _categories = [GeneralButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
-            GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, UpdatesButton,
-            PluginsButton, AboutButton];
+            GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, ModsButton, UpdatesButton,
+            WorkshopButton, PluginsButton, AboutButton];
         _categoryMarkers = [GeneralMarker, AccountMarker, PersonalizationMarker, WidgetsMarker, ConnectionMarker,
-            GameDirectoryMarker, LaunchParamsMarker, SavesMarker, RepositoryMarker, PrecompileMarker, UpdatesMarker,
-            PluginsMarker, AboutMarker];
+            GameDirectoryMarker, LaunchParamsMarker, SavesMarker, RepositoryMarker, PrecompileMarker, ModsMarker, UpdatesMarker,
+            WorkshopMarker, PluginsMarker, AboutMarker];
         _categoryIcons = [GeneralIcon, AccountIcon, PersonalizationIcon, WidgetsIcon, ConnectionIcon,
-            GameDirectoryIcon, LaunchParamsIcon, SavesIcon, RepositoryIcon, PrecompileIcon, UpdatesIcon,
-            PluginsIcon, AboutIcon];
+            GameDirectoryIcon, LaunchParamsIcon, SavesIcon, RepositoryIcon, PrecompileIcon, ModsIcon, UpdatesIcon,
+            WorkshopIcon, PluginsIcon, AboutIcon];
         _categoryTexts = [GeneralText, AccountText, PersonalizationText, WidgetsText, ConnectionText,
-            GameDirectoryText, LaunchParamsText, SavesText, RepositoryText, PrecompileText, UpdatesText,
-            PluginsText, AboutText];
+            GameDirectoryText, LaunchParamsText, SavesText, RepositoryText, PrecompileText, ModsText, UpdatesText,
+            WorkshopText, PluginsText, AboutText];
         _categoryChevrons = [GeneralChevron, AccountChevron, PersonalizationChevron, WidgetsChevron, ConnectionChevron,
-            GameDirectoryChevron, LaunchParamsChevron, SavesChevron, RepositoryChevron, PrecompileChevron, UpdatesChevron,
-            PluginsChevron, AboutChevron];
+            GameDirectoryChevron, LaunchParamsChevron, SavesChevron, RepositoryChevron, PrecompileChevron, ModsChevron, UpdatesChevron,
+            WorkshopChevron, PluginsChevron, AboutChevron];
         _markerInitialized = new bool[_categories.Length];
         foreach (var button in _categories)
             _focusFrost.Attach(button);
         PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
+        WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
+        WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
+        ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
+        ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
         _focusFrost.Attach(PluginsControl.OpenFolderButtonControl);
         _focusFrost.Attach(BackButton);
@@ -159,13 +186,14 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(ThemePackPreviewLoadingButton);
         _focusFrost.Attach(ThemePackInstallButton);
         _focusFrost.Attach(ThemePackRemoveButton);
+        _focusFrost.Attach(ThemePackOpenWorkshopButton);
         // 个性化页的控件与卡片顺序必须和 SettingsPane.xaml 一致：
         // 主题色 → 外观模式 → 窗口风格 → 动态效果 → 材质 → UI 音效 → 主题包。
         // Up/Down 与 Tab 都直接读这两个数组，任何一处顺序变化都要同步另一处。
         _appearanceFields = [ThemeColorComboBox, ThemeComboBox, WindowStyleComboBox, MotionEffectsComboBox, MaterialComboBox, ThemeKeySoundComboBox,
             ActiveThemePackComboBox, ThemeIntroToggle, ThemeColorOverrideToggle, ThemeLoadingToggle,
             ThemePackPreviewIntroButton, ThemePackPreviewLoadingButton, ThemePackInstallButton, ThemePackRemoveButton,
-            ThemeStatusBarScaleSlider];
+            ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
         _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
         // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 界面缩放。
@@ -173,7 +201,7 @@ public sealed partial class SettingsPane : UserControl
             RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
             RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox, RailWidgetsCheckBox,
             RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
-            RailPrecompileCheckBox, RailUpdatesCheckBox, RailAboutCheckBox];
+            RailPrecompileCheckBox, RailModsCheckBox, RailUpdatesCheckBox, RailWorkshopCheckBox, RailAboutCheckBox];
         _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
@@ -370,9 +398,12 @@ public sealed partial class SettingsPane : UserControl
         GameDirectoryControl.ApplyLocalization(text);
         LaunchParamsControl.ApplyLocalization(text);
         PrecompileControl.ApplyLocalization(text);
-        ThemeStoreControl.ApplyLocalization(text);
+        ModsControl.ApplyLocalization(text);
         UpdateControl.ApplyLocalization(text);
+        WorkshopControl.ApplyLocalization(text);
         PluginsControl.ApplyLocalization(text);
+        ThemePackOpenWorkshopButton.Content = text.Get("themePackOpenWorkshop");
+        AutomationProperties.SetName(ThemePackOpenWorkshopButton, ThemePackOpenWorkshopButton.Content?.ToString() ?? string.Empty);
         // 主题包状态栏的占位文案可能在本地化之前就写进 UI，这里补翻一次（否则会露出 key）。
         if (ThemePackStatus.Tag is string themeStatusKey && themeStatusKey.Length > 0)
             ThemePackStatus.Text = text.Get(themeStatusKey);
@@ -397,6 +428,9 @@ public sealed partial class SettingsPane : UserControl
         PluginsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
+        WorkshopControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
+            (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
+            (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
         RepositorySettingsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TitleBrush"], (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
@@ -404,7 +438,7 @@ public sealed partial class SettingsPane : UserControl
         RepositoryManageControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
-        ThemeStoreControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
+        ModsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
         ApplyRoundedSettings();
@@ -788,7 +822,9 @@ public sealed partial class SettingsPane : UserControl
         RailLaunchParamsCheckBox.Content = _text("launchParams");
         RailSavesCheckBox.Content = _text("savesSection");
         RailPrecompileCheckBox.Content = _text("precompile");
+        RailModsCheckBox.Content = _text("modsSection");
         RailUpdatesCheckBox.Content = _text("updates");
+        RailWorkshopCheckBox.Content = _text("workshopSection");
         RailAboutCheckBox.Content = _text("about");
         AutomationProperties.SetName(SettingsRailToggle, _text("settingsRailToggle"));
         foreach (var pageCheckBox in SettingsRailPageCheckBoxes())
@@ -895,7 +931,7 @@ public sealed partial class SettingsPane : UserControl
 
     private CheckBox[] SettingsRailPageCheckBoxes() => [RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox,
         RailWidgetsCheckBox, RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
-        RailPrecompileCheckBox, RailUpdatesCheckBox, RailAboutCheckBox];
+        RailPrecompileCheckBox, RailModsCheckBox, RailUpdatesCheckBox, RailWorkshopCheckBox, RailAboutCheckBox];
 
     private void SettingsRailToggle_Toggled(object sender, RoutedEventArgs args)
     {
@@ -1263,10 +1299,13 @@ public sealed partial class SettingsPane : UserControl
                     ? RepositoryManageControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PrecompileButton)
                     ? PrecompileControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, ModsButton)
+                    ? ModsControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, UpdatesButton) ? UpdateFocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GeneralButton) ? GeneralSettingsFocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, GameDirectoryButton) ? GameDirectoryControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, LaunchParamsButton) ? LaunchParamsControl.FocusStops().FirstOrDefault() ?? BackButton
+                : index == Array.IndexOf(_categories, WorkshopButton) ? WorkshopControl.FocusStops().FirstOrDefault() ?? BackButton
                 : index == Array.IndexOf(_categories, PluginsButton) ? PluginsControl.FocusStops().FirstOrDefault() ?? BackButton
                 : BackButton;
 
@@ -1543,7 +1582,9 @@ public sealed partial class SettingsPane : UserControl
         bool gameDirectory = Is(GameDirectoryButton);
         bool launchParams = Is(LaunchParamsButton);
         bool precompile = Is(PrecompileButton);
+        bool mods = Is(ModsButton);
         bool updates = Is(UpdatesButton);
+        bool workshop = Is(WorkshopButton);
         bool plugins = Is(PluginsButton);
 
         AccountScrollViewer.Visibility = account ? Visibility.Visible : Visibility.Collapsed;
@@ -1561,7 +1602,13 @@ public sealed partial class SettingsPane : UserControl
         GameDirectoryControl.Visibility = gameDirectory ? Visibility.Visible : Visibility.Collapsed;
         LaunchParamsControl.Visibility = launchParams ? Visibility.Visible : Visibility.Collapsed;
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
+        ModsControl.Visibility = mods ? Visibility.Visible : Visibility.Collapsed;
+        if (mods)
+            ModsControl.OnOpened();
         UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
+        WorkshopControl.Visibility = workshop ? Visibility.Visible : Visibility.Collapsed;
+        if (workshop)
+            WorkshopControl.OnOpened();
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1975,6 +2022,8 @@ public sealed partial class SettingsPane : UserControl
         bool updatesPage = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
         bool gameDirectoryPage = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
         bool launchParamsPage = _selectedIndex == Array.IndexOf(_categories, LaunchParamsButton);
+        bool modsPage = _selectedIndex == Array.IndexOf(_categories, ModsButton);
+        bool workshopPage = _selectedIndex == Array.IndexOf(_categories, WorkshopButton);
         bool pluginsPage = _selectedIndex == Array.IndexOf(_categories, PluginsButton);
         if (repositoryPage && RepositorySettingsControl.IsMenuOpen)
             return; // The native popup owns arrows, Tab and Escape while open.
@@ -1984,6 +2033,8 @@ public sealed partial class SettingsPane : UserControl
             : updatesPage ? UpdateFocusStops()
             : gameDirectoryPage ? GameDirectoryControl.FocusStops()
             : launchParamsPage ? LaunchParamsControl.FocusStops()
+            : modsPage ? ModsControl.FocusStops()
+            : workshopPage ? WorkshopControl.FocusStops()
             : pluginsPage ? PluginsControl.FocusStops() : Array.Empty<Control>();
         var previewField = FindSettingsFocusStop(focused, previewStops);
         if (openCombo is not null)
@@ -2205,6 +2256,10 @@ public sealed partial class SettingsPane : UserControl
             stops.AddRange(GameDirectoryControl.FocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
         else if (_selectedIndex == Array.IndexOf(_categories, LaunchParamsButton))
             stops.AddRange(LaunchParamsControl.FocusStops().Where(control => control.Visibility == Visibility.Visible && control.IsEnabled));
+        else if (_selectedIndex == Array.IndexOf(_categories, ModsButton))
+            stops.AddRange(ModsControl.FocusStops());
+        else if (_selectedIndex == Array.IndexOf(_categories, WorkshopButton))
+            stops.AddRange(WorkshopControl.FocusStops());
         else if (_selectedIndex == Array.IndexOf(_categories, PluginsButton))
             stops.AddRange(PluginsControl.FocusStops());
 

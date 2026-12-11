@@ -38,8 +38,8 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     internal static readonly string[] SettingsRailPageOrder =
     [
         "general", "account", "personalization", "widgets", "connection",
-        "gameDirectory", "launchParams", "savesSection", "precompile",
-        "updates", "about",
+        "gameDirectory", "launchParams", "savesSection", "precompile", "modsSection",
+        "updates", "workshopSection", "about",
     ];
     internal static LauncherAppearanceSettings Defaults { get; } = new(AppearanceTheme.Dark,
         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ? AppearanceWindowStyle.Windows11 : AppearanceWindowStyle.Windows10,

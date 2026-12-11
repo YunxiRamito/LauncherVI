@@ -1291,6 +1291,7 @@ public sealed partial class MainWindow
 
         var port = RegisterInstalledPort(adapter, repo, result.Build!);
         settings.ForgetShaderCompiled(repo);
+        ClearExtraStates(settings, repo);
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
         if (VersionFor(repo, port.Version) is { ShaderCache.Supported: false })
         {
@@ -1638,6 +1639,14 @@ public sealed partial class MainWindow
 
     // ---------------------------------------------------------------- 端口的可选组件（extras）
 
+    // 本次启动流程内用户选择「暂时跳过」或取消勾选（未勾选「不再提示」）的组件：
+    // 仅在同一次 deploy+launch 流程的多次 EnsureExtrasAsync 之间免于重复弹窗，
+    // 不写盘为 failed@ 退避，下一次启动仍会按提示文案重新询问。
+    private int _extrasTempSkipGeneration = -1;
+    private readonly HashSet<string> _extrasTempSkippedInLaunch = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string TempExtraSkipKey(string repo, string id) => $"{repo}\0{id}";
+
     /// <summary>
     /// 一条 extras 的结算状态键（存在这个仓库的配置档里）：<c>skip</c> / <c>done</c> /
     /// <c>failed@&lt;秒&gt;</c>。语义全在 <see cref="RepositoryExtras"/> 里，这里只负责读写，
@@ -1650,13 +1659,50 @@ public sealed partial class MainWindow
             ? state ?? string.Empty
             : string.Empty;
 
-    private static void MarkExtraState(LauncherSettings settings, string repo, string id, string state)
+    private static void MarkExtraState(LauncherSettings settings, string repo, string id, string state) =>
+        MarkExtraStates(settings, repo, [(id, state)]);
+
+    private static void MarkExtraStates(LauncherSettings settings, string repo,
+        IEnumerable<(string Id, string State)> updates)
     {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase)
+        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        bool changed = false;
+        foreach ((string id, string state) in updates)
         {
-            [ExtraStateKey(id)] = state,
-        };
+            values[ExtraStateKey(id)] = state;
+            changed = true;
+        }
+        if (!changed)
+            return;
         settings.SaveLaunchProfile(repo, values);
+        LauncherRuntime.Save();
+    }
+
+    /// <summary>清除某仓库的所有 <c>extra.*</c> 结算状态（保留用户启动配置），供重装/切版或清理旧版永久跳过标记使用。</summary>
+    private static void ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
+    {
+        var current = settings.LaunchProfileFor(repo);
+        if (current.Count == 0)
+            return;
+
+        HashSet<string>? targetKeys = onlyIds is null
+            ? null
+            : new HashSet<string>(onlyIds.Select(ExtraStateKey), StringComparer.OrdinalIgnoreCase);
+
+        var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool removed = false;
+        foreach (var entry in current)
+        {
+            bool isExtraKey = entry.Key.StartsWith(RepositoryExtras.StateKeyPrefix, StringComparison.OrdinalIgnoreCase);
+            bool shouldRemove = isExtraKey && (targetKeys is null || targetKeys.Contains(entry.Key));
+            if (shouldRemove)
+                removed = true;
+            else
+                kept[entry.Key] = entry.Value;
+        }
+        if (!removed)
+            return;
+        settings.SaveLaunchProfile(repo, kept);
         LauncherRuntime.Save();
     }
 
@@ -1685,21 +1731,23 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 端口的可选组件（<c>version.json</c> 的 <c>extras[]</c>）：部署完就装好，启动前再补一次。
+    /// 端口的可选组件（<c>version.json</c> 的 <c>extras[]</c>）：部署完与启动前汇总本仓库所有缺失组件，
+    /// 弹出一次批量勾选清单（<see cref="RepositoryExtrasDialog"/>，默认全选），避免多个组件逐一弹窗。
     /// <para>
-    /// 为什么不再弹窗问：以前每次启动发现缺文件就弹一次「要不要现在下载」，而端口自己的下载子命令
-    /// 自己联网、不认启动器的代理和镜像，网络差时永远下不完 —— 文件一直不在，于是每次启动都问一遍，
-    /// 用户看到的就是"点了下载，下次还问"。现在缺就自动装、装完记成已结算；
-    /// 只有用户明确点过「跳过」、或者契约声明该档位不用（<c>skipWhen</c>）才不装。
-    /// </para>
-    /// <para>
-    /// 装不上不拦启动：端口缺这些文件会退回自带的升采样，让用户连游戏都进不去更糟。
-    /// 但失败必须在日志和提示里说清楚，不能像以前那样悄悄留到下一次再问。
+    /// 结算策略：已装好记 <c>done</c>；不提供永久「不再提示」选项（防止玩家误点后无法再补装必选组件导致游戏反复报错）；
+    /// 点「暂时跳过」或本次取消勾选仅在当前启动流程内跳过，下次启动或重装仍会弹出清单供勾选；
+    /// 真实安装失败记 <c>failed@&lt;秒&gt;</c> 退避 30 分钟且不拦启动。
     /// </para>
     /// </summary>
     private async Task<bool> EnsureExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
         CancellationToken token)
     {
+        if (_extrasTempSkipGeneration != _launchFlowGeneration)
+        {
+            _extrasTempSkipGeneration = _launchFlowGeneration;
+            _extrasTempSkippedInLaunch.Clear();
+        }
+
         if (VersionFor(repo, installed.Version) is not { Extras.Count: > 0 } version)
             return true;
 
@@ -1708,6 +1756,11 @@ public sealed partial class MainWindow
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
         var contractEnvironment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
         string exe = Path.Combine(installed.PortDir, installed.Exe);
+
+        var detectedDone = new List<(string Id, string State)>();
+        var staleLegacySkips = new List<string>();
+        var pending = new List<PendingRepositoryExtra>();
+        var gpus = LauncherGpuInventory.Detect();
 
         foreach (RepositoryExtra extra in version.Extras)
         {
@@ -1719,7 +1772,7 @@ public sealed partial class MainWindow
                 && extra.SkipWhen.Any(skip => string.Equals(skip, current, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, LauncherGpuInventory.Detect(), out string gpuSkipReason))
+            if (RepositoryExtras.ShouldSkipForGpu(extra, resolved, gpus, out string gpuSkipReason))
             {
                 job.Log($"可选文件 {extra.Id}：{gpuSkipReason}", "debug");
                 continue;
@@ -1748,19 +1801,26 @@ public sealed partial class MainWindow
                 // 记 debug 级：每次启动都写一行 info 太吵，但排查"到底检没检查"需要它。
                 job.Log($"可选文件 {extra.Id}：已就绪（{target} 里有 {extra.Marker}）", "debug");
                 if (!RepositoryExtras.IsSettledState(state, target, extra.Marker))
-                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.DoneState);
+                    detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
                 continue;
             }
 
+            // 兼容旧版：旧版点过「不再提示」会留下 extra.<id>=skip 导致缺组件无法补装；
+            // 自动清掉该旧标记，重新放入本次勾选清单让用户决定是否补全。
             if (RepositoryExtras.IsSkipState(state))
             {
-                job.Log($"可选文件 {extra.Id}：之前选了跳过，不再自动安装" +
-                        $"（要装就把设置里的 {ExtraStateKey(extra.Id)} 删掉）");
-                continue;
+                staleLegacySkips.Add(extra.Id);
+                job.Log($"可选文件 {extra.Id}：已清除旧版跳过标记，重新加入本次组件勾选清单", "info");
             }
 
             if (!isSeedExtra && RepositoryExtras.IsSettledState(state, target, extra.Marker))
                 continue;
+
+            if (_extrasTempSkippedInLaunch.Contains(TempExtraSkipKey(repo, extra.Id)))
+            {
+                job.Log($"可选文件 {extra.Id}：本次启动已暂时跳过，不再重复提示", "debug");
+                continue;
+            }
 
             if (RepositoryExtras.InFailureBackoff(state))
             {
@@ -1768,43 +1828,111 @@ public sealed partial class MainWindow
                 continue;
             }
 
-            string caption = Localized(extra.Downloading, _text.Get("extraDownloading"));
-            StartStage(caption);
-            SetGameLaunchLoadingStatus(caption, null);
+            string extraTitle = Localized(extra.Titles, extra.Id);
+            string extraBody = Localized(extra.Bodies, string.Empty);
+            long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
+            pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
+        }
+
+        if (staleLegacySkips.Count > 0)
+            ClearExtraStates(settings, repo, staleLegacySkips);
+        if (detectedDone.Count > 0)
+            MarkExtraStates(settings, repo, detectedDone);
+
+        if (pending.Count == 0)
+            return true;
+
+        if (_closed)
+            return false;
+
+        IReadOnlyList<PendingRepositoryExtra> toInstall = pending;
+        if (Root.XamlRoot is not null)
+        {
+            // 主题加载页（WebView2 全屏层）会盖住 XAML ContentDialog：弹窗前先收起，弹完再恢复。
+            bool suspendLoadingScreen = _launchLoadingScreenOpen;
+            StopStage();
+            if (suspendLoadingScreen)
+                await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
+
+            if (_closed)
+                return false;
+            token.ThrowIfCancellationRequested();
+
             if (Root.XamlRoot is { } xamlRoot)
             {
-                var theme = LauncherDialogTheme.FromPalette(_palette,
-                    _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-                string extraTitle = Localized(extra.Titles,
-                    string.Format(CultureInfo.CurrentCulture, _text.Get("extraDownloadTitle"), extra.Id));
-                string baseBody = Localized(extra.Bodies, _text.Get("extraDownloadChoice"));
-                long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
-                string body = extraBytes > 0
-                    ? $"{baseBody}\n\n{string.Format(CultureInfo.CurrentCulture, _text.Get("extraDownloadSizeFormat"), LauncherPaths.FormatBytes(extraBytes))}"
-                    : baseBody;
-                var dialog = LauncherDialog.Create(xamlRoot, theme,
-                    extraTitle,
-                    LauncherDialog.Text(body, theme),
-                    primaryButtonText: _text.Get("extraDownloadNow"),
-                    secondaryButtonText: _text.Get("extraDownloadSkipForever"),
-                    closeButtonText: _text.Get("extraDownloadSkip"),
-                    defaultButton: ContentDialogButton.Close);
-                using var dismiss = token.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
-                var choice = await dialog.ShowAsync();
+                RepositoryExtrasSelection selection;
+                try
+                {
+                    var theme = LauncherDialogTheme.FromPalette(_palette,
+                        _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                    selection = await RepositoryExtrasDialog.ShowAsync(
+                        xamlRoot, pending, _text, theme, DispatcherQueue, token).ConfigureAwait(true);
+                }
+                catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+                                                  or InvalidOperationException)
+                {
+                    if (_closed)
+                        return false;
+                    token.ThrowIfCancellationRequested();
+                    LauncherLog.Write("extras", $"可选组件弹窗未能打开：{error.Message}");
+                    job.Log($"可选组件弹窗未能打开（{error.Message}），本次暂时跳过安装", "warn");
+                    foreach (PendingRepositoryExtra item in pending)
+                        _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
+                    if (suspendLoadingScreen)
+                        await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
+                    return true;
+                }
+
+                if (_closed)
+                    return false;
                 token.ThrowIfCancellationRequested();
-                if (choice == ContentDialogResult.Secondary)
+
+                if (suspendLoadingScreen)
+                    await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
+
+                if (selection.Action == RepositoryExtrasDialogAction.SkipAllTemporary)
                 {
-                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.SkipState);
-                    job.Log($"可选文件 {extra.Id}：用户选择不再自动安装", "info");
-                    continue;
+                    foreach (PendingRepositoryExtra item in pending)
+                    {
+                        _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
+                        job.Log($"可选文件 {item.Extra.Id}：用户选择暂时跳过，本次继续启动", "info");
+                    }
+                    return true;
                 }
-                if (choice != ContentDialogResult.Primary)
+
+                if (selection.Unselected.Count > 0)
                 {
-                    MarkExtraState(settings, repo, extra.Id, RepositoryExtras.FailureState());
-                    job.Log($"可选文件 {extra.Id}：用户选择暂时跳过，本次继续启动", "info");
-                    continue;
+                    foreach (PendingRepositoryExtra item in selection.Unselected)
+                    {
+                        _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
+                        job.Log($"可选文件 {item.Extra.Id}：用户取消勾选，本次跳过安装", "info");
+                    }
                 }
+
+                toInstall = selection.Selected;
             }
+            else if (suspendLoadingScreen)
+            {
+                await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
+            }
+        }
+
+        if (toInstall.Count == 0)
+            return true;
+
+        for (int index = 0; index < toInstall.Count; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            PendingRepositoryExtra item = toInstall[index];
+            RepositoryExtra extra = item.Extra;
+            string target = item.Target;
+            bool isSeedExtra = item.IsSeedExtra;
+
+            string baseCaption = Localized(extra.Downloading, _text.Get("extraDownloading"));
+            string batchPrefix = toInstall.Count > 1 ? $"({index + 1}/{toInstall.Count}) " : string.Empty;
+            string caption = batchPrefix + baseCaption;
+            StartStage(caption);
+            SetGameLaunchLoadingStatus(caption, null);
 
             job.Log($"可选文件 {extra.Id}：{target} 里还没有 {extra.Marker}，开始安装 —— {DescribeExtra(extra)}");
 
@@ -1822,7 +1950,7 @@ public sealed partial class MainWindow
                         return;
                     try
                     {
-                        SetGameLaunchLoadingStatus(text, percent);
+                        SetGameLaunchLoadingStatus(batchPrefix + text, percent);
                     }
                     catch (Exception error) when (error is InvalidOperationException
                                                       or System.Runtime.InteropServices.COMException)
@@ -1841,7 +1969,10 @@ public sealed partial class MainWindow
             }
 
             if (token.IsCancellationRequested)
-                return false;
+            {
+                StopStage();
+                token.ThrowIfCancellationRequested();
+            }
 
             // 失败要留痕：状态记成 failed@<时间>（30 分钟内不再重试），日志和提示都给一句话，
             // 而不是像以前那样把"缺文件"原样留给下一次启动再问一遍。

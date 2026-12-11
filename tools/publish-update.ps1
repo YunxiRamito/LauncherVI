@@ -4,6 +4,7 @@
 # CLOUDFLARE_API_TOKEN 覆盖。用法：
 #   pwsh -NoProfile -File tools\publish-update.ps1 -Version <四段 FileVersion>
 #   加上 -Proxy http://127.0.0.1:7890 走代理（本机直连 R2 只有 180 KB/s 左右）
+#   可选加上 -NotifyGroups（兼容别名 -NotifyGroup8，或 -NotifyDryRun 预览）在 R2 验证通过后调用本地通知钩子批量发送发版公告
 param(
     [string]$Version = '',
     [string]$Channel = 'alpha',
@@ -12,14 +13,33 @@ param(
     [string]$Bucket = 'launcher-assets',
     [string]$Origin = 'https://dl.ramirinko.top',
     [string]$Proxy = '',
-    [int]$Attempts = 6
+    [int]$Attempts = 6,
+    [Alias('NotifyGroup8')]
+    [switch]$NotifyGroups,
+    [switch]$NotifyDryRun,
+    [string]$ReleaseLabel = '',
+    [string]$NotifySummary = '',
+    [string[]]$NotifyNotes = @(),
+    [string]$NotifyGitHubUrl = '',
+    [string]$NotifyGtahubUrl = '',
+    [string]$NotifyGroupIds = '',
+    [int]$NotifyDelayMs = -1,
+    [string]$NotifyScript = '',
+    [switch]$NoHotUpdate
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$projectXml = [xml](Get-Content -Raw -LiteralPath (Join-Path $root 'LauncherVI.csproj'))
+$projFileVer = [string]($projectXml.SelectSingleNode('/Project/PropertyGroup/FileVersion').'#text')
 if (-not $Version) {
-    $project = [xml](Get-Content -Raw -LiteralPath (Join-Path $root 'LauncherVI.csproj'))
-    $Version = [string]($project.SelectSingleNode('/Project/PropertyGroup/FileVersion').'#text')
+    $Version = $projFileVer
+}
+$resolvedLabel = if ($ReleaseLabel) {
+    $ReleaseLabel.Trim()
+} else {
+    $projVer = [string]($projectXml.SelectSingleNode('/Project/PropertyGroup/Version').'#text')
+    if ($projVer -and $Version -ceq $projFileVer) { $projVer.Trim() } else { $Version }
 }
 if ($Version -cnotmatch '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}\z') {
     throw '更新包版本必须是四段 FileVersion。'
@@ -174,4 +194,59 @@ elseif ($packageRemote.Ok) {
 
 if (-not ($manifestRemote.Ok -and $mirrorRemote.Ok)) { throw '清单没有全部可读，发布未完成。' }
 Write-Host ''
-Write-Host "完成：channel=$Channel version=$Version"
+Write-Host "完成：channel=$Channel version=$Version label=$resolvedLabel"
+
+# ── 可选：发布后批量推送社区群更新公告（动态拉取官网群号、零硬编码密钥；失败仅警告，不回滚已完成的 R2 推包） ──
+$parentToolsDir = Join-Path (Split-Path $root -Parent) 'tools'
+$resolvedNotifyScript = if ($NotifyScript) {
+    $NotifyScript
+} elseif ($env:LAUNCHER_NOTIFY_SCRIPT) {
+    $env:LAUNCHER_NOTIFY_SCRIPT
+} elseif (Test-Path -LiteralPath (Join-Path $parentToolsDir 'notify-qq-groups.cjs')) {
+    Join-Path $parentToolsDir 'notify-qq-groups.cjs'
+} else {
+    Join-Path $parentToolsDir 'notify-qq-group8.cjs'
+}
+
+$fixedSetupUrl = "$Origin/launcher/setup/LauncherVI-Setup-latest.exe"
+
+if ($NotifyGroups -or $NotifyDryRun) {
+    Write-Host ''
+    Write-Host '==> 社区群批量发版通知'
+    if (-not (Test-Path -LiteralPath $resolvedNotifyScript)) {
+        Write-Warning "未找到通知脚本：$resolvedNotifyScript（R2 推包已完成，可稍后手动发公告）"
+    } else {
+        $notifyArgs = @(
+            $resolvedNotifyScript,
+            'launcher-release',
+            '--version', $Version,
+            '--label', $resolvedLabel,
+            '--channel', $Channel,
+            '--download-url', $fixedSetupUrl,
+            '--soft-fail'
+        )
+        if ($hasNotes -and $resolvedNotes) {
+            $notifyArgs += @('--notes-file', $resolvedNotes)
+        }
+        if ($NotifySummary) { $notifyArgs += @('--summary', $NotifySummary) }
+        foreach ($note in $NotifyNotes) {
+            if ($note) { $notifyArgs += @('--note', $note) }
+        }
+        if ($NotifyGitHubUrl) { $notifyArgs += @('--github-url', $NotifyGitHubUrl) }
+        if ($NotifyGtahubUrl) { $notifyArgs += @('--gtahub-url', $NotifyGtahubUrl) }
+        if ($NotifyGroupIds) { $notifyArgs += @('--groups', $NotifyGroupIds) }
+        if ($NotifyDelayMs -ge 0) { $notifyArgs += @('--delay-ms', [string]$NotifyDelayMs) }
+        if ($NoHotUpdate) { $notifyArgs += @('--hot-update', 'no') }
+        if ($NotifyDryRun) { $notifyArgs += '--dry-run' }
+        try {
+            & $node @notifyArgs
+        } catch {
+            Write-Warning ("社区群批量通知执行异常（R2 推包已完成，请稍后手动补发）：{0}" -f $_.Exception.Message)
+        }
+    }
+} elseif (Test-Path -LiteralPath $resolvedNotifyScript) {
+    $notesHint = if ($hasNotes -and $resolvedNotes) { " --notes-file `"$resolvedNotes`"" } else { '' }
+    Write-Host ''
+    Write-Host '提示：完成 GitHub / gtahub / 官网更新日志后，可执行社区群批量发版通知（默认动态拉取官网全部群，先加 --dry-run 预览）：'
+    Write-Host ("    node `"{0}`" launcher-release --version {1} --label {2}{3} --dry-run" -f $resolvedNotifyScript, $Version, $resolvedLabel, $notesHint)
+}

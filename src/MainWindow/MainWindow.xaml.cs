@@ -106,6 +106,7 @@ public sealed partial class MainWindow : Window
             if (!_closed && !_launchLoadingScreenOpen)
                 OpenRepositoryPicker();
         };
+        PreferencesPane.WorkshopRepositoryPickerRequested += repo => _ = OpenRepositoryPickerForAsync(repo);
         Root.PreviewKeyDown += SettingsPane_GlobalPreviewKeyDown;
         Root.PreviewKeyDown += RepositoryPanel_GlobalPreviewKeyDown;
         PreferencesPane.Opened += (_, _) => ApplySettingsRail(reconcileDismissFocus: false);

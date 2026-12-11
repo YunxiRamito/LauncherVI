@@ -2,8 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace LauncherVI;
 
@@ -46,6 +49,7 @@ internal static class LauncherSingleInstance
             var mutex = new Mutex(initiallyOwned: true, PipeName + ".owner", out bool createdNew);
             if (createdNew)
             {
+                AllowMediumIntegrityAccess(mutex.SafeWaitHandle);
                 s_owner = mutex;
                 return true;
             }
@@ -62,6 +66,7 @@ internal static class LauncherSingleInstance
             }
             if (acquired)
             {
+                AllowMediumIntegrityAccess(mutex.SafeWaitHandle);
                 s_owner = mutex;
                 return true;
             }
@@ -99,42 +104,80 @@ internal static class LauncherSingleInstance
         if (payload.Length >= MaxPayloadBytes)
             return false;
         long deadline = Environment.TickCount64 + Math.Max(RetryIntervalMilliseconds, budgetMilliseconds);
+        string? lastError = null;
         while (true)
         {
-            if (TrySendOnce(payload))
+            if (TrySendOnce(payload, out lastError))
                 return true;
             // 对端可能仍在启动：管道服务端要等主窗口构造完才会创建。
             if (Environment.TickCount64 >= deadline)
+            {
+                if (!string.IsNullOrEmpty(lastError))
+                    Engine.LauncherLog.Write("protocol", $"激活投递最后一次错误：{lastError}");
                 return false;
+            }
             Thread.Sleep(RetryIntervalMilliseconds);
         }
     }
 
-    private static bool TrySendOnce(byte[] payload)
+    private static bool TrySendOnce(byte[] payload, out string? errorMessage)
     {
+        errorMessage = null;
+        bool acknowledged = false;
         try
         {
-            using var pipe = new NamedPipeClientStream(".", s_pipeName, PipeDirection.InOut, PipeOptions.None);
+            using var pipe = new NamedPipeClientStream(".", s_pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             pipe.Connect(ConnectTimeoutMilliseconds);
-            pipe.Write(payload, 0, payload.Length);
-            pipe.Flush();
+
+            // Grant foreground rights to the already-running primary instance while this
+            // browser-spawned helper process still holds Windows foreground permission.
+            _ = AllowSetForegroundWindow(AsfwAny);
+
+            using var ioTimeoutCts = new CancellationTokenSource(ConnectTimeoutMilliseconds * 4);
+            pipe.WriteAsync(payload.AsMemory(), ioTimeoutCts.Token).AsTask().GetAwaiter().GetResult();
+            pipe.FlushAsync(ioTimeoutCts.Token).GetAwaiter().GetResult();
 
             // 等服务端确认：只前置窗口而没打开设置页时，用户会以为协议链接没生效。
-            pipe.ReadTimeout = ConnectTimeoutMilliseconds * 4;
+            // Windows/.NET 8 下 NamedPipeClientStream.CanTimeout 为 false，设置 ReadTimeout 会直接抛
+            // InvalidOperationException，因此必须通过 PipeOptions.Asynchronous + CancellationToken 控时。
             byte[] ack = new byte[3];
             int read = 0;
             while (read < ack.Length)
             {
-                int count = pipe.Read(ack, read, ack.Length - read);
+                int count = pipe.ReadAsync(ack.AsMemory(read, ack.Length - read), ioTimeoutCts.Token)
+                    .AsTask()
+                    .GetAwaiter()
+                    .GetResult();
                 if (count <= 0)
+                {
+                    errorMessage = "EOF waiting for ACK";
                     return false;
+                }
                 read += count;
             }
-            return ack[0] == (byte)'O' && ack[1] == (byte)'K';
+
+            if (ack[0] == (byte)'O' && ack[1] == (byte)'K' && ack[2] == (byte)'\n')
+            {
+                acknowledged = true;
+                return true;
+            }
+
+            errorMessage = $"Unexpected ACK: {Encoding.ASCII.GetString(ack)}";
+            return false;
+        }
+        catch when (acknowledged)
+        {
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            errorMessage = "TimeoutException: Timed out waiting for ACK";
+            return false;
         }
         catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException
                                           or Win32Exception or InvalidOperationException or ObjectDisposedException)
         {
+            errorMessage = $"{error.GetType().Name}: {error.Message}";
             return false;
         }
     }
@@ -154,9 +197,7 @@ internal static class LauncherSingleInstance
         {
             try
             {
-                await using var pipe = new NamedPipeServerStream(s_pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+                await using var pipe = CreateServerPipe(s_pipeName);
                 await pipe.WaitForConnectionAsync(cancellation).ConfigureAwait(false);
                 string? payload = await ReadPayloadAsync(pipe, cancellation).ConfigureAwait(false);
                 bool accepted = TryParsePayload(payload, out var request) && handler(request);
@@ -236,4 +277,173 @@ internal static class LauncherSingleInstance
             sb.Append('?').Append(string.Join('&', query));
         return sb.ToString();
     }
+
+    private const uint DaclSecurityInformation = 0x00000004;
+    private const uint LabelSecurityInformation = 0x00000010;
+    private const uint ProtectedDaclSecurityInformation = 0x80000000;
+    private const int SeKernelObject = 6;
+    private const uint SddlRevision1 = 1;
+    private const uint PipeAccessDuplex = 0x00000003;
+    private const uint FileFlagOverlapped = 0x40000000;
+    private const uint FileFlagFirstPipeInstance = 0x00080000;
+    private const uint PipeRejectRemoteClients = 0x00000008;
+    private const uint AsfwAny = 0xFFFFFFFF;
+
+    /// <summary>
+    /// Creates the single-instance named pipe with an explicit current-user-only DACL and a
+    /// Medium Mandatory Integrity Label (<c>S:(ML;;NW;;;ME)</c>) atomically at creation time,
+    /// so a Medium-IL browser clicking <c>ramirinkovi://</c> can always wake an elevated (High-IL)
+    /// launcher of the same user while blocking remote and other-user clients.
+    /// </summary>
+    private static NamedPipeServerStream CreateServerPipe(string pipeName)
+    {
+        IntPtr sd = IntPtr.Zero;
+        try
+        {
+            string? userSid = WindowsIdentity.GetCurrent().User?.Value;
+            if (!string.IsNullOrEmpty(userSid))
+            {
+                string sddl = $"D:P(A;;GA;;;{userSid})S:(ML;;NW;;;ME)";
+                if (ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, SddlRevision1, out sd, out _))
+                {
+                    var sa = new SecurityAttributes
+                    {
+                        Length = Marshal.SizeOf<SecurityAttributes>(),
+                        SecurityDescriptor = sd,
+                        InheritHandle = 0,
+                    };
+                    var rawHandle = CreateNamedPipeW(
+                        @"\\.\pipe\" + pipeName,
+                        PipeAccessDuplex | FileFlagOverlapped | FileFlagFirstPipeInstance,
+                        PipeRejectRemoteClients,
+                        1,
+                        4096,
+                        4096,
+                        0,
+                        ref sa);
+                    if (!rawHandle.IsInvalid)
+                        return new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, rawHandle);
+                    rawHandle.Dispose();
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to managed stream below.
+        }
+        finally
+        {
+            if (sd != IntPtr.Zero)
+                LocalFree(sd);
+        }
+
+        var fallback = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
+        AllowMediumIntegrityAccess(fallback.SafePipeHandle);
+        return fallback;
+    }
+
+    /// <summary>
+    /// Lowers the Mandatory Integrity Label (SACL) to Medium (ME) and separately updates the DACL
+    /// to current-user-only when permitted (never combining both flags in one call, because handles
+    /// without WRITE_DAC reject a combined call even when LABEL_SECURITY_INFORMATION succeeds).
+    /// </summary>
+    private static void AllowMediumIntegrityAccess(SafeHandle handle)
+    {
+        if (handle.IsInvalid)
+            return;
+        IntPtr sd = IntPtr.Zero;
+        try
+        {
+            string? userSid = WindowsIdentity.GetCurrent().User?.Value;
+            string sddl = string.IsNullOrEmpty(userSid)
+                ? "S:(ML;;NW;;;ME)"
+                : $"D:P(A;;GA;;;{userSid})S:(ML;;NW;;;ME)";
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, SddlRevision1, out sd, out _))
+                return;
+
+            if (GetSecurityDescriptorSacl(sd, out bool saclPresent, out IntPtr sacl, out _) && saclPresent)
+            {
+                _ = SetSecurityInfo(handle.DangerousGetHandle(), SeKernelObject, LabelSecurityInformation,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);
+            }
+            if (!string.IsNullOrEmpty(userSid) &&
+                GetSecurityDescriptorDacl(sd, out bool daclPresent, out IntPtr dacl, out _) && daclPresent)
+            {
+                _ = SetSecurityInfo(handle.DangerousGetHandle(), SeKernelObject,
+                    DaclSecurityInformation | ProtectedDaclSecurityInformation,
+                    IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
+            }
+        }
+        catch
+        {
+            // Never fail pipe/mutex startup if security descriptor adjustment is unavailable.
+        }
+        finally
+        {
+            if (sd != IntPtr.Zero)
+                LocalFree(sd);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public IntPtr SecurityDescriptor;
+        public int InheritHandle;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafePipeHandle CreateNamedPipeW(
+        string lpName,
+        uint dwOpenMode,
+        uint dwPipeMode,
+        uint nMaxInstances,
+        uint nOutBufferSize,
+        uint nInBufferSize,
+        uint nDefaultTimeOut,
+        ref SecurityAttributes lpSecurityAttributes);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(
+        string stringSecurityDescriptor,
+        uint stringSDRevision,
+        out IntPtr securityDescriptor,
+        out uint securityDescriptorSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorDacl(
+        IntPtr pSecurityDescriptor,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclPresent,
+        out IntPtr pDacl,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbDaclDefaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorSacl(
+        IntPtr pSecurityDescriptor,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbSaclPresent,
+        out IntPtr pSacl,
+        [MarshalAs(UnmanagedType.Bool)] out bool lpbSaclDefaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(
+        IntPtr handle,
+        int objectType,
+        uint securityInfo,
+        IntPtr psidOwner,
+        IntPtr psidGroup,
+        IntPtr pDacl,
+        IntPtr pSacl);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
 }
