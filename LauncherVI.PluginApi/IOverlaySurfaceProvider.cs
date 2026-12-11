@@ -52,6 +52,13 @@ public interface IOverlayContext
     double Height { get; }
 
     /// <summary>
+    /// Right-aligned control-panel anchor in overlay DIPs (left/right edges match the
+    /// repository picker / launch column, top edge is the top of ControlPanel). Empty
+    /// (<c>Width &lt;= 0</c>) when the host has not measured it yet.
+    /// </summary>
+    Windows.Foundation.Rect AnchorRect => default;
+
+    /// <summary>
     /// Live window state (foreground / minimised), shared by every plugin in this window.
     /// This is the same state the launcher uses for its own pause logic, not a guess based
     /// on <c>Visibility</c> — <c>Visibility</c> also goes false while the window is being
@@ -92,6 +99,9 @@ public sealed class OverlayGeometryChangedEventArgs : EventArgs
 
     /// <summary>DIP-to-physical-pixel ratio of the window, for plugins that need sharp text.</summary>
     public double RasterScale { get; init; }
+
+    /// <summary>Right-aligned control-panel anchor in overlay DIPs, or empty when unavailable.</summary>
+    public Windows.Foundation.Rect AnchorRect { get; init; }
 }
 
 /// <summary>

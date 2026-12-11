@@ -291,9 +291,6 @@
                                       ItemsPanel="{StaticResource LauncherRankBadgePanelTemplate}" />
                     </Grid>
                     <Grid x:Name="GreetingProfileRow" Margin="0,15,0,0">
-                        <Grid.ChildrenTransitions>
-                            <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
-                        </Grid.ChildrenTransitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />

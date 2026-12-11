@@ -50,6 +50,8 @@ public sealed partial class MainWindow
 
         // Fade in the replacement content without retaining the old account details or moving the online count.
         _greetingProfileTransition?.Stop();
+        GreetingAvatar.Opacity = 1;
+        GreetingUidText.Opacity = 1;
         var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
         foreach (var target in new FrameworkElement[] { GreetingAvatar, GreetingUidText })
         {
@@ -63,6 +65,14 @@ public sealed partial class MainWindow
             Storyboard.SetTargetProperty(fade, "Opacity");
             storyboard.Children.Add(fade);
         }
+        storyboard.Completed += (_, _) =>
+        {
+            if (ReferenceEquals(_greetingProfileTransition, storyboard))
+                _greetingProfileTransition = null;
+            GreetingAvatar.Opacity = 1;
+            GreetingUidText.Opacity = 1;
+            storyboard.Stop();
+        };
         _greetingProfileTransition = storyboard;
         storyboard.Begin();
     }
@@ -114,13 +124,10 @@ public sealed partial class MainWindow
         var description = formatted is null ? _text.Get(loading ? "greetingOnlineLoading" : "greetingOnlineUnavailable")
             : string.Format(CultureInfo.CurrentCulture, _text.Get("greetingOnlineDescription"), formatted);
         var brush = (Brush)Root.Resources[online.HasValue ? "GreetingOnlineBrush" : "MutedBrush"];
-        bool changed = GreetingPresenceText.Text != label || !ReferenceEquals(GreetingPresenceDot.Fill, brush);
         GreetingPresenceText.Text = label;
         GreetingPresenceDot.Fill = brush;
         AutomationProperties.SetName(GreetingPresenceText, description);
         ToolTipService.SetToolTip(GreetingPresenceRow, description);
-        if (changed && GreetingPresenceRow.IsLoaded && !_reduceMotion)
-            AnimateEntrance(GreetingPresenceRow, TimeSpan.Zero);
     }
 
     private sealed record LauncherTraffic(int? Online);

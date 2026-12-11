@@ -237,6 +237,7 @@ internal sealed class PluginOverlayContext : IOverlayContext
     private readonly Func<string, string> _text;
     private double _width;
     private double _height;
+    private Windows.Foundation.Rect _anchorRect;
 
     internal PluginOverlayContext(Func<string, Brush> brush, Func<string, string> text, string language,
         ILauncherInfo launcher, IPluginSettings settings, IPluginLog log, string dataDirectory,
@@ -277,6 +278,8 @@ internal sealed class PluginOverlayContext : IOverlayContext
 
     public double Height => _height;
 
+    public Windows.Foundation.Rect AnchorRect => _anchorRect;
+
     public IHostWindowState Window { get; }
 
     public event EventHandler<OverlayGeometryChangedEventArgs>? GeometryChanged;
@@ -285,18 +288,25 @@ internal sealed class PluginOverlayContext : IOverlayContext
     /// 记录新的可用区域并通知插件。半像素以内的变化不通知：窗口拖动会连着来几十次
     /// SizeChanged，每次都让插件清屏重排的话，画面会一直抖。
     /// </summary>
-    internal void UpdateGeometry(double width, double height, double rasterScale)
+    internal void UpdateGeometry(double width, double height, double rasterScale, Windows.Foundation.Rect anchorRect = default)
     {
-        if (Math.Abs(_width - width) < 0.5 && Math.Abs(_height - height) < 0.5)
+        bool sizeChanged = Math.Abs(_width - width) >= 0.5 || Math.Abs(_height - height) >= 0.5;
+        bool anchorChanged = Math.Abs(_anchorRect.X - anchorRect.X) >= 0.5
+            || Math.Abs(_anchorRect.Y - anchorRect.Y) >= 0.5
+            || Math.Abs(_anchorRect.Width - anchorRect.Width) >= 0.5
+            || Math.Abs(_anchorRect.Height - anchorRect.Height) >= 0.5;
+        if (!sizeChanged && !anchorChanged)
             return;
 
         _width = width;
         _height = height;
+        _anchorRect = anchorRect;
         GeometryChanged?.Invoke(this, new OverlayGeometryChangedEventArgs
         {
             Width = width,
             Height = height,
             RasterScale = rasterScale,
+            AnchorRect = anchorRect,
         });
     }
 
