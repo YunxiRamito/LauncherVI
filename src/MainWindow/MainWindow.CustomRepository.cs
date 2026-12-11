@@ -531,8 +531,15 @@ public sealed partial class MainWindow
             return;
         string target = Path.Combine(package, "game-dir.txt");
         string gameDir = LauncherRuntime.Settings.GameDir;
-        if (File.Exists(target) || gameDir.Length == 0 || !Directory.Exists(gameDir))
+        if (gameDir.Length == 0 || !Directory.Exists(gameDir) || !File.Exists(Path.Combine(gameDir, "game_scarlett_master.exe")))
             return;
+        if (File.Exists(target))
+        {
+            // 文件在但指向的目录没有游戏（比如换过游戏目录），按当前配置纠正，否则脚本会一直找不到游戏。
+            string current = File.ReadLines(target).FirstOrDefault()?.Trim() ?? string.Empty;
+            if (current.Length > 0 && File.Exists(Path.Combine(current, "game_scarlett_master.exe")))
+                return;
+        }
         try
         {
             File.WriteAllText(target, gameDir + Environment.NewLine, new System.Text.UTF8Encoding(false));
