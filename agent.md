@@ -168,20 +168,26 @@ pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
 
 ## 7. 提交前自检
 
-```
-dotnet restore LauncherVI.csproj --runtime win-x64
-dotnet build LauncherVI.csproj -c Debug            # 0 error；记录并区分环境警告
-dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
-dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
+遵循「最小范围测试」原则，按本批改动范围运行对应校验，并用锁定 SDK `8.0.425` 构建：
+
+```powershell
+$env:DOTNET_ROOT = "<pinned-dotnet-8.0.425-root>"
+$env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+
 pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
+dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 --no-restore   # 0 error；记录并区分环境警告
+
+# 按改动模块挑选对应单测（更新引擎/存档测试须传项目盘独立临时目录，UpdateChecks 不加 -p:Platform=x64）
+dotnet run --project Updates/test/UpdateChecks.csproj -c Release -- "<项目盘临时目录>"
+dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Release
+dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Release
+dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Release
+dotnet run --project tests/engine-operations/EngineOperationsChecks.csproj -c Release -- "<项目盘临时目录>" --downloads-and-saves
 ```
 
 构建被正在运行的启动器锁住时，不要为了验证去杀掉用户正在看的预览窗口。使用项目盘临时输出目录，避免污染 `bin`：
 
 ```powershell
-$env:DOTNET_ROOT = "G:\DeepSeek DSH\.tools\dotnet"
-$env:NUGET_PACKAGES = "G:\DeepSeek DSH\.nuget-packages"
-$env:PATH = "$env:DOTNET_ROOT;$env:PATH"
 dotnet build LauncherVI.csproj -c Debug --no-restore `
   -p:OutDir=".tmp\buildout\" -p:IntermediateOutputPath=".tmp\obj-main\"
 ```
@@ -231,12 +237,12 @@ X.Y.Z-rc.N     →  X.Y.Z.N     （历史标签，仍可比）
 `LauncherVI-[四段].zip`，更新助手会按这个正则校验）：
 
 ```powershell
-pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.3.0
-pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.3.0 -Channel alpha -Proxy http://127.0.0.1:7890
-pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.3.0 -Label 0.2.3 -ChangelogFile <说明.md>
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.3.2.0
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.3.2.0 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.3.2.0 -Label 0.3.2 -Title "Launcher VI 0.3.2" -Stable -ChangelogFile <说明.md>
 ```
 
-GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀）。
+GitHub / gtahub 的 release 标签用**发布标签**：`v0.3.2`（不带后缀，且正式版不要标 Pre-release，确保 GitHub `releases/latest/download/manifest.json` 指向最新版本）。
 ---
 
 ## 9. 运行时依赖：绝不允许更改运行时（铁律）
@@ -246,8 +252,8 @@ GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀�
 因此（铁律）：
 
 - **禁止更换或升级运行时**：不仅不能升大版本（保持 `net8.0-windows10.0.22621.0`），**连 .NET 8 补丁号也不允许变动**。当前线上基准指纹为：
-  `net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55`（对应 `.NET 8.0.31` / SDK `G:\DeepSeek DSH\.tools\dotnet\sdk\8.0.425`）。
-- **构建/出包必须钉死使用 `G:\DeepSeek DSH\.tools\dotnet`（SDK `8.0.425`）**：禁止顺手切到机器上其他更新的 SDK（如 `G:\PROJ_REPO\toolchain\dotnet\sdk\8.0.427` 会隐式把自包含运行时升成 `8.0.33`，导致 `net=` 指纹变化、老用户无法热更新）。测试工程也不许写 `net9.0`（`Updates/test/UpdateChecks.csproj` 已对齐回 8.0）。
+  `net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55`（对应 `.NET 8.0.31` / 锁定 SDK `8.0.425`）。
+- **构建/出包必须钉死使用 SDK `8.0.425`**：通过 `DOTNET_ROOT` / `LAUNCHER_DOTNET` 固定到本机 `8.0.425` 工具链目录，禁止顺手切到机器上其他更新的 SDK（例如 `8.0.427` 会隐式把自包含运行时升成 `8.0.33`，导致 `net=` 指纹变化、老用户无法热更新）。测试工程也不许写 `net9.0`（`Updates/test/UpdateChecks.csproj` 已对齐回 8.0）。
 - **发版前必核 `runtime` 指纹**：跑完 `tools\build-installer.ps1` 后，必须核对输出的 `运行时指纹` 与上一版线上 `manifest.json` 的 `runtime` 完全一致；不一致立刻停发并排查 SDK/包版本，绝不允许带漂移指纹推送到 R2 / GitHub / gtahub。
 - **Windows App SDK 版本按需不动**：`Microsoft.WindowsAppSDK` 现在钉在 `1.8.260710003`，
   它要求的运行库下限是 `8000.921.1539.0` —— 这是官方 `aka.ms/.../latest` 真正能装到的版本。
@@ -260,163 +266,188 @@ GitHub / gtahub 的 release 标签用**发布标签**：`v0.2.3`（不带后缀�
 
 ## 10. 发版流程（推包）
 
-五个环节要同时完成：**R2（更新源）、GitHub、gtahub、官网更新日志（`vi.ramirinko.top/changelog/`）、社区 QQ 群批量更新公告**。少一处就会出现“有的用户收得到更新、有的收不到，官网与客户端版本日志不同步，或群友不知道已发新版”。
+六个环节要同步完成：**R2（主更新源）、GitHub Release（同时作为第 4 路更新源）、gtahub Release、VI / VIX 双站更新镜像、官网四语更新日志（`vi.ramirinko.top/changelog/`）、社区 QQ 群批量更新公告**。少一处就会出现“四源测速选到旧版本、部分用户收不到更新、官网与客户端版本日志不同步，或群友不知道已发新版”。
 
-### 10.1 改版本号
+> **脱敏与零密钥原则**：所有 API Token、签名私钥、SSH 私钥、账号 ID 与私有主机地址一律仅存于本机未入库配置文件或环境变量，禁止写入仓库源码、文档、发布说明或提交记录。
 
-按第 8 节：标签 `0.2.2-alpha.1` ⇔ 四段 `0.2.2.1`。三个文件一起改：
+### 10.1 改版本号与变更记录
+
+按第 8 节：正式版标签 `0.3.2` ⇔ 四段 `0.3.2.0`（同版本热修递增第四段，如 `0.3.1.1`）。三处同步更新：
 
 ```
 LauncherVI.csproj                           Version / AssemblyVersion / FileVersion / InformationalVersion
 bootstrap/Prereq/LauncherVI.Prereq.csproj   Version
+CHANGELOG.md                                顶部新增本次版本条目
 ```
 
-发版前先确认工作树只包含本轮已审阅的代码、资源和文档，远端 `origin/main` 已 fetch 并与本地提交关系明确。不要把 `.preview/`、`.tmp/`、`tools/secrets/`、运行日志或用户数据提交进仓库。
+发版前先确认工作树只包含本轮已审阅的代码、资源和文档，远端 `origin/main` 已 fetch 并与本地提交关系明确；若改过 `launcher-strings.json`，务必先跑 `tools\Compress-Resources.ps1 -Root "."`。不要把 `.preview/`、`.tmp/`、`tools/secrets/`、运行日志、运维脚本或用户数据提交进仓库。
 
-### 10.2 出包
+### 10.2 出包与指纹验收
 
 ```powershell
 # 必须先杀进程，否则 bin 被锁（MSB3027）
 Get-Process LauncherVI -ErrorAction SilentlyContinue | Stop-Process -Force
 
-# build-installer 里调用的是 `dotnet`，不设 DOTNET_ROOT/PATH 会找不到 SDK
-$env:DOTNET_ROOT="G:\DeepSeek DSH\.tools\dotnet"
-$env:NUGET_PACKAGES="G:\DeepSeek DSH\.nuget-packages"
-$env:PATH="$env:DOTNET_ROOT;$env:PATH"
+# 固定使用 SDK 8.0.425（防运行时指纹漂移）
+$env:DOTNET_ROOT = "<pinned-dotnet-8.0.425-root>"
+$env:LAUNCHER_DOTNET = "$env:DOTNET_ROOT\dotnet.exe"
+$env:PATH = "$env:DOTNET_ROOT;$env:PATH"
+& $env:LAUNCHER_DOTNET --version   # 必须输出 8.0.425
 
-pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.2.3.0
+pwsh -NoProfile -File tools\build-installer.ps1 -Version 0.3.2.0
 ```
 
-产物（`.preview\publish\` 下）：
+产物（工作区 `.preview\publish\` 下）：
 
 ```
-setup\LauncherVI-Setup-0.2.2.1.exe
-feed\LauncherVI-0.2.2.1.zip          更新包，根目录必须是 LauncherVI.exe
-feed\manifest.json                   已签名清单
+setup\LauncherVI-Setup-0.3.2.0.exe
+feed\LauncherVI-0.3.2.0.zip          自更新包（仅含启动器自有文件，根目录必须是 LauncherVI.exe）
+feed\manifest.json                   RSA-PSS 签名清单
+feed\manifest-mirror.json            兼容 <=0.3.1.1 老客户端的同内容签名清单
 ```
 
-当前 `build-installer.ps1` 生成自包含安装包，安装包带 .NET/Windows App SDK 运行时。自更新 zip 按 `LauncherPayload.ps1` 分类，只带启动器自有文件，运行时留在安装目录。不要根据旧版 release 的体积或“全量更新包”描述手工改包内容，先以脚本的闸门和 zip 条目检查为准。
+出包后立即解码 `feed\manifest.json` 里的 `payload` 核验三项：
+1. `version` 与 `LauncherVI.dll` 的 `FileVersion` 均为四段目标版本（如 `0.3.2.0`）；
+2. `runtime` 与线上基准完全一致（`net=8.0.3126.42015;winui=3.1.8.2503;sdk=10.0.22621.55`）；
+3. `sizeBytes` / `sha256` 与本地 `LauncherVI-0.3.2.0.zip` 一致。
 
-### 10.3 发到 R2（更新源）
+当前 `build-installer.ps1` 生成自包含安装包（带 .NET / Windows App SDK 运行时），自更新 zip 按 `LauncherPayload.ps1` 分类只带启动器自有文件。不要手工增删 zip 内文件，以脚本闸门为准。
+
+### 10.3 发到 Cloudflare R2（主更新源 `dl.ramirinko.top`）
+
+标准入口（从 `tools\secrets\cloudflare-r2.token` 或环境变量 `CLOUDFLARE_API_TOKEN` 读凭据）：
 
 ```powershell
-pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.2.3.0 -Channel alpha -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\publish-update.ps1 -Version 0.3.2.0 -Channel alpha -NotesFile ..\.preview\release-notes-0.3.2.0.md -Proxy http://127.0.0.1:7890
 ```
 
-它会：
+必须上传并核验以下 **6 个对象**（先传载荷再传清单，确保客户端不会在载荷未就绪时拉到新清单）：
 
-1. 传 `launcher/packages/LauncherVI-0.2.2.1.zip` + 两个清单
-2. 传 `launcher/setup/LauncherVI-Setup-0.2.2.1.exe`，**并且**写一份固定链接 `LauncherVI-Setup-latest.exe`
-3. **清掉旧版本**：`packages/` 只留当前 zip，`setup/` 只留当前 exe 与 latest
-4. 校验公网可读 + 包长度
+1. `launcher/packages/LauncherVI-<四段版本>.zip`（`Content-Type: application/zip`）
+2. `launcher/setup/LauncherVI-Setup-<四段版本>.exe`（`Content-Type: application/octet-stream`）
+3. `launcher/setup/LauncherVI-Setup-latest.exe`（固定下载直链，与带版本号 exe 同字节）
+4. `launcher/notes/<四段版本>.md`（`Content-Type: text/markdown; charset=utf-8`）
+5. `launcher/manifest.json`（`Content-Type: application/json`）
+6. `launcher/manifest-mirror.json`（**必须同步保留并更新**，供 `<=0.3.1.1` 老客户端兼容）
 
-发完确认 `manifest.json` 里的 `sha256` 与本地 zip 一致（脚本会打印，别跳过）。
-如需在 R2 验证通过后直接顺带批量推送官网全部社区 QQ 群公告，可加 `-NotifyGroups`（兼容别名 `-NotifyGroup8`；建议先加 `-NotifyDryRun` 预览群表与正文）；若按标准顺序等 GitHub / gtahub / 官网更新日志全部就绪后再群发公告，按第 10.7 节执行。
+随后清理 R2 中旧版本的 `packages/` 与 `setup/`（仅留当前版本与 `LauncherVI-Setup-latest.exe`），并对上述 6 个公网地址逐一 `HEAD` 校验可达与字节长度。
 
-### 10.4 GitHub release
+> **代理兜底**：若 `wrangler` 在代理环境下出现长时间卡死，可直接改用 Cloudflare R2 REST API（`curl.exe -X PUT --upload-file ... --proxy http://127.0.0.1:7890` + `Authorization: Bearer <token>`），逐一核对响应 `result.etag` 与本地 `Get-FileHash -Algorithm MD5` 一致即可，稳定性与速度均显著优于 `wrangler`。
 
-**标签用发布标签，附件名用四段版本** —— 更新助手的包名正则是四段，附件名不能带 `-alpha`：
+### 10.4 GitHub Release（同时作为第 4 路受信任更新源）
+
+**标签用发布标签，附件名用四段版本，且正式版绝不加 `--prerelease`** —— 自 `0.3.2` 起启动器把 `https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json` 纳入四源测速，而 GitHub 的 `/releases/latest/` 只指向最新的**非草稿、非预发布** Release，且同目录下扁平解析 `LauncherVI-<四段版本>.zip`：
 
 ```powershell
-gh release create "v0.2.2-alpha.1" `
-  --title "Launcher VI 0.2.2-alpha.1" `
-  --notes-file .preview\release-notes-0.2.2.1.md `
-  --prerelease --target main `
-  .preview\publish\setup\LauncherVI-Setup-0.2.2.1.exe `
-  .preview\publish\feed\LauncherVI-0.2.2.1.zip `
-  .preview\publish\feed\manifest.json
+gh release create "v0.3.2" `
+  --title "Launcher VI 0.3.2" `
+  --notes-file ..\.preview\release-notes-0.3.2.0.md `
+  --target main `
+  ..\.preview\publish\setup\LauncherVI-Setup-0.3.2.0.exe `
+  ..\.preview\publish\feed\LauncherVI-0.3.2.0.zip `
+  ..\.preview\publish\feed\manifest.json
 ```
 
-GitHub 最新的 `v0.2.1-alpha.5` release 已核对，实际约定是：目标为 `main`，标记为 Pre-release，标签使用 `v0.2.1-alpha.5`，附件使用四段文件版本 `LauncherVI-0.2.1.5.zip`、`LauncherVI-Setup-0.2.1.5.exe` 和 `manifest.json`。附件中不放带 `-alpha` 的文件名。发布说明开头同时写发布标签和清单/文件版本，并分为“新增”“修复”“更新说明”“累积内容”等小节。新版本照此结构生成说明，不能把 GitHub 标签直接当作 `-Version` 参数。
+发布说明保持结构清晰（新功能 / 修复 / 界面改动），避免把 GitHub 标签（`0.3.2`）直接当作 `build-installer.ps1` 的 `-Version` 参数（必须是四段 `0.3.2.0`）。
 
-### 10.5 gtahub
+### 10.5 gtahub Release
 
-先 mirror（把 main 与 tag 推过去），再建 release：
+先 `mirror`（把 `main` 与 tag 同步到 gtahub），再建正式 Release（使用 `-Stable` 开关）：
 
 ```powershell
 pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action verify -Proxy http://127.0.0.1:7890
 pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action mirror -Proxy http://127.0.0.1:7890
-pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.2.2.1 -Label 0.2.2-alpha.1 `
-     -Prerelease -ChangelogFile .preview\release-notes-0.2.2.1.md -Proxy http://127.0.0.1:7890
+pwsh -NoProfile -File tools\sync-gtahub.ps1 -Action release -Version 0.3.2.0 -Label 0.3.2 `
+     -Title "Launcher VI 0.3.2" -Stable -ChangelogFile ..\.preview\release-notes-0.3.2.0.md -Proxy http://127.0.0.1:7890
 ```
 
-`-Version` 管包名，`-Label` 管 tag 与标题。Forgejo 端若已有同名 release，默认不重建，需明确加 `-Update` 才更新文案或预发布标记。`-Action verify` 是只读前置检查。mirror 前先 `git fetch --tags`，再确认远端 main 和 tag 的提交关系。
+`-Version` 管包名，`-Label` 管 tag 与标题。Forgejo 端若已有同名 release，默认不重建，需明确加 `-Update` 才更新文案或发布标记。`-Action verify` 是只读前置检查。
 
-### 10.6 官网更新日志同步（`vi.ramirinko.top/changelog/`，由 Agent 自动完成）
+### 10.6 同步 VI & VIX 双站更新镜像（`vi.ramirinko.top` / `vix.ramirinko.top`）
 
-R2、GitHub Release 与 gtahub Release 发完后，**由 Agent 直接同步发布官网新版本更新日志**（无需用户手动去后台填写），让首页最新发版卡片、`/changelog/` 页面和 `/rss.xml` 保持一致：
+启动器四源更新会将主站 `https://vi.ramirinko.top/api/launcher/update/manifest.json` 与镜像站 `https://vix.ramirinko.top/api/launcher/update/manifest.json` 作为国内低延迟镜像源。每次发版须同步更新双站的 4 份文件（使用工作区私有 `.preview/` 同步脚本，不提交进本公共仓库，不重启站点服务）：
+
+- 公开接口契约（均须响应 `Cache-Control: no-transform` 且**零 `Content-Encoding`**，避免触发客户端防压缩校验）：
+  - `GET/HEAD /api/launcher/update/manifest.json`
+  - `GET/HEAD /api/launcher/update/latest`
+  - `GET/HEAD /api/launcher/update/packages/LauncherVI-<四段版本>.zip`
+  - `GET/HEAD /api/launcher/update/setup/LauncherVI-Setup-latest.exe`
+  - `GET/HEAD /api/launcher/update/notes/<四段版本>.md`
+- **原子切换顺序**：先上传 `.zip` / `LauncherVI-Setup-latest.exe` / `<ver>.md` / `manifest.json` 到暂存目录 → 远端逐一校验 SHA-256 → 先原子 `mv` 载荷文件 → **最后原子 `mv` `manifest.json`** → 清理旧版 zip → 公网 `Accept-Encoding: identity` 回读 `manifest.json`、`/latest` 及 zip `Content-Length`。
+
+### 10.7 官网四语更新日志同步（`vi.ramirinko.top/changelog/`，由 Agent 自动完成）
+
+上述 4 路发版源就绪后，同步发布官网更新日志，让首页最新发版卡片、`/changelog/` 页面和 `/rss.xml` 保持一致：
 
 1. 在网站源码目录 `gta6-pc-port-dashboard/` 更新 `api/_launcher-changelog-seed.js`（及 `api/launcher-changelog.json`），在 `releases` 顶部新增本版本的四语（`zh-CN` / `zh-TW` / `en` / `ja`）更新日志条目，并同步更新 `index.html` 的默认版本占位；
 2. 运行 `node --check api/_launcher-changelog-seed.js && node --test test/launcher-changelog.test.js` 验证格式与 RSS 输出；
-3. 若线上运行目录已存在覆盖文件，则优先通过控制台接口 `GET/PUT /api/admin/launcher/changelog`（带 `If-Match` 乐观锁）或 `POST /api/admin/launcher/changelog/import-github` 更新；否则直接用 `.preview/release-kit/` 打包 `api/_launcher-changelog-seed.js` 与 `index.html` 发布到 `vi`（main）与 `vix`（mirror），并同步推送至官网私密仓库 `YunxiRamito/LauncherVI-Web`；
-4. 线上读回 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vi.ramirinko.top/changelog/` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已生效。
+3. 使用 `.preview/release-kit/` **仅打包 `api/_launcher-changelog-seed.js` 与 `index.html`**（`prepare.py` 出于运行态保护不打包 `.json` 文件，线上运行时直接由 seed JS 生效），依次 `preflight` → `stage` → `activate main` → 核验主站 → `activate mirror` → `cleanup`（若线上运行目录已有后台手改覆盖文件，则优先通过控制台带 `If-Match` 接口更新）；
+4. 同步记录至 `gta6-pc-port-dashboard/change.md`，并线上读回主备两站 `https://vi.ramirinko.top/api/launcher/changelog`、`https://vix.ramirinko.top/api/launcher/changelog` 与 `https://vi.ramirinko.top/rss.xml` 确认新版本已生效。
 
-### 10.7 推送社区 QQ 群批量更新公告（发版收尾必做）
+### 10.8 推送社区 QQ 群批量更新公告（发版收尾必做）
 
-R2、GitHub Release、gtahub Release 与官网更新日志全部读回确认后，使用工作区统一通知脚本实时拉取官网 `/api/content` 全部社区 QQ 群列表（主站不可达时自动回退镜像站），并与机器人已加入群列表求交集后节流批量推送更新公告：
+R2、GitHub Release、gtahub Release、VI / VIX 更新镜像与官网更新日志全部读回确认后，使用工作区统一通知脚本实时拉取官网 `/api/content` 全部社区 QQ 群列表（主站不可达时自动回退镜像站），并与机器人已加入群列表求交集后节流批量推送更新公告：
 
 ```powershell
 # 1) 先只读预览拉取到的官网群表、入群状态与公告正文（绝不发测试消息到群）
 node ..\tools\notify-qq-groups.cjs launcher-release `
-  --version 0.2.6.5 --label v0.2.6.5 `
-  --notes-file ..\.preview\release-notes-0.2.6.5.md `
-  --github-url "https://github.com/YunxiRamito/LauncherVI/releases/tag/v0.2.6.5" `
-  --gtahub-url "https://git.gtahub.st/KitamaruRamito/LauncherVI/releases/tag/v0.2.6.5" `
+  --version 0.3.2.0 --label 0.3.2 `
+  --download-url "https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe" `
+  --github-url "https://github.com/YunxiRamito/LauncherVI/releases/tag/v0.3.2" `
+  --gtahub-url "https://git.gtahub.st/KitamaruRamito/LauncherVI/releases/tag/v0.3.2" `
+  --summary "<一句话摘要>" --note "<要点1>" --note "<要点2>" `
   --dry-run
 
 # 2) 确认群表与文案无误后去掉 --dry-run 正式批量推送（默认群间间隔 1800ms）
-node ..\tools\notify-qq-groups.cjs launcher-release `
-  --version 0.2.6.5 --label v0.2.6.5 `
-  --notes-file ..\.preview\release-notes-0.2.6.5.md `
-  --github-url "https://github.com/YunxiRamito/LauncherVI/releases/tag/v0.2.6.5" `
-  --gtahub-url "https://git.gtahub.st/KitamaruRamito/LauncherVI/releases/tag/v0.2.6.5"
 ```
 
 规则：
 - 完整安装包链接默认使用固定地址 `https://dl.ramirinko.top/launcher/setup/LauncherVI-Setup-latest.exe`，**不要传带版本号的安装包 URL**。
 - 默认动态发送至官网公布的全部社区群，未加入的群自动记为 `skipped_not_joined` 不中断整批；如需限定范围或对个别失败群补发，可传 `--groups <id1,id2>` 或 `--exclude-groups <id>`。
-- 若需跳过独立命令，也可在 `tools\publish-update.ps1` 加 `-NotifyGroups`（兼容别名 `-NotifyGroup8`，配合 `-NotesFile`、`-NotifyGitHubUrl`、`-NotifyGroupIds`、`-NotifyDelayMs` 等参数；预览用 `-NotifyDryRun`）；脚本以 `--soft-fail` 调用，群通知偶发异常不会影响已完成的 R2 推包。
+- 若需跳过独立命令，也可在 `tools\publish-update.ps1` 加 `-NotifyGroups`（预览用 `-NotifyDryRun`）；脚本以 `--soft-fail` 调用，群通知偶发异常不会影响已完成的 R2 推包。
 - 若某版本因运行时变化不能热更新，传 `--hot-update no`（或在 `publish-update.ps1` 加 `-NoHotUpdate`）。
 - 凭据与连接配置全部由本机未入库配置文件 / 环境变量提供，禁止往脚本、发布说明或公告里写令牌、密码或私有主机信息。
 
-### 10.8 踩过的坑
+### 10.9 踩过的坑
 
 | 现象 | 原因 / 处理 |
 |---|---|
 | `MSB3027 文件被 LauncherVI(N) 锁定` | 启动器还开着，先杀进程再构建 |
-| `sdk-not-found` / `NETSDK1045` | 没设 `DOTNET_ROOT` 与 `PATH`，脚本里调的是裸 `dotnet` |
+| `sdk-not-found` / `NETSDK1045` 或 `runtime` 指纹漂移 | 没钉死 SDK `8.0.425`，务必设 `DOTNET_ROOT`、`LAUNCHER_DOTNET` 与 `PATH` 并核验 `dotnet --version` |
+| `wrangler` 传 R2 卡死数分钟 | 代理下 `wrangler` 偶发挂起；改用 `curl.exe -X PUT --upload-file --proxy` 调 R2 REST API 并逐一比对 ETag 与本地 MD5 |
+| GitHub 更新源仍返回旧版本 | 误给 `gh release create` 加了 `--prerelease` 导致 `/releases/latest/download/manifest.json` 未切换，或漏传 `manifest.json` / `LauncherVI-<四段版本>.zip` |
+| `prepare.py` 报 `disallowed file type: api/launcher-changelog.json` | 官网 overlay 只打包 `api/_launcher-changelog-seed.js` 与 `index.html`，不要把 `.json` 放进 `files.json` |
+| `UpdateChecks` / `EngineOperationsChecks` 启动报错 | 两者需传入项目盘独立临时目录参数；`UpdateChecks` 不传 `-p:Platform=x64` |
 | gtahub 返回 **HTTP 503 Maintenance** | 站点维护，不是我们的问题；过一会儿重试，GitHub 那边不受影响 |
-| drift：R2 与 GitHub 附件字节不同 | 重新 build 会让 zip 字节变化。以本次最终构建产物为准，重新上传所有渠道，并用 SHA-256 校验；不要让 GitHub release、R2 和 gtahub 指向不同构建 |
+| drift：多源附件字节不同 | 重新 build 会让 zip 字节变化。以本次最终构建产物为准，同步上传 R2 / GitHub / gtahub / VI / VIX 并用 SHA-256 校验 |
 | `launcher-strings.json.gz` 冲突 | 二进制资源不手工合并，跑 `tools\Compress-Resources.ps1 -Root "."` 重新生成 |
 | `.preview\publish\setup` 里的安装包忽然没了 | 有脚本/清理把它当临时文件删了。出包后立刻发版，别隔太久 |
 
-### 10.9 发版后自检
+### 10.10 发版后自检
 
-1. R2：`manifest.json` 的 payload `version` / `sha256` / `sizeBytes` 与本地 zip 一致，固定安装包链接可读，旧包清理结果符合脚本输出
-2. 老版本启动器点「检查更新」能收到（清单版本大于本机 `FileVersion`），并能区分安装包与自更新 zip 的 runtime 指纹
-3. 安装后版本角标显示发布标签（`0.2.5`），文件属性和清单使用四段版本 `0.2.5.0`
-4. GitHub 与 gtahub 的 release 均指向 `main` 对应提交，附件齐全且 SHA-256 与本地最终产物一致（exe / zip / manifest）
-5. GitHub release 正文包含标签与文件版本，更新说明、修复和累积内容与实际改动一致
-6. 官网 `vi.ramirinko.top/changelog/`、首页最新发版卡片及 `/rss.xml` 已同步发布对应版本更新日志
-7. 已通过 `..\tools\notify-qq-groups.cjs launcher-release`（或 `publish-update.ps1 -NotifyGroups`）动态拉取官网社区 QQ 群并批量发送更新公告，且下载链接使用 `LauncherVI-Setup-latest.exe` 固定地址，不是带版本号的那条
+1. **R2**：`manifest.json` / `manifest-mirror.json` 的 payload `version` / `runtime` / `sha256` / `sizeBytes` 与本地 zip 一致，固定安装包链接与 `notes/<ver>.md` 可读，旧包已清理
+2. **GitHub & gtahub**：均指向 `main` 对应提交且为正式 Release（非 Pre-release），附件齐全且 SHA-256 与本地最终产物一致；验证 `https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json` 返回新版本
+3. **VI & VIX 更新镜像**：双站 `/api/launcher/update/manifest.json`、`/latest`、`/packages/LauncherVI-<ver>.zip`、`/setup/LauncherVI-Setup-latest.exe`、`/notes/<ver>.md` 均返回 `200` 且无 `Content-Encoding`
+4. **客户端升级验证**：老版本启动器点「检查更新」能收到新版本并校验 `runtime` 指纹；安装后标题栏显示发布标签（`0.3.2`），文件属性与清单为四段版本（`0.3.2.0`）
+5. **官网更新日志**：主备两站 `/api/launcher/changelog`、`/changelog/`、首页最新发版卡片及 `/rss.xml` 均已回读确认新版本
+6. **社区 QQ 群公告**：已通过 `..\tools\notify-qq-groups.cjs launcher-release` 批量推送至官网全部社区群，下载链接使用 `LauncherVI-Setup-latest.exe` 固定地址
+
 ---
 
 ## 11. 仓库维护：端口 EXE 发布到 Cloudflare R2
 
-这一节管的是**端口仓库**（`TrustNo1/Darner`、`ReTerryDavis/ReVIctory` 这些）的制品发布，
+这一节管的是**端口仓库**（`TrustNo1/Darner`、`ReTerryDavis/ReVIctory`、`skuza-oss/vodka` 这些）的制品发布，
 和启动器自己的发版（第 10 节）是两条线。凭据不写进仓库文件：Cloudflare API token 从
-环境变量 `CLOUDFLARE_API_TOKEN` 取（本机在 `token.txt`），SSH 用
-`.server-access/port-tracker-vps-ed25519`。
+环境变量 `CLOUDFLARE_API_TOKEN`（或本机未入库凭据文件）取，SSH 复用本机既有配置。
 
 ### 11.1 数据在哪
 
 | 东西 | 位置 |
 |---|---|
-| 线上索引 | `/srv/launcher-api/repos.json` |
-| 母版副本 | `/root/GTAVI WEB/launcher_repo/repos.json` |
+| 线上索引与母版副本 | 见工作区私密维护文档（两份必须同时更新并回读） |
 | 制品 | Cloudflare R2 桶 `launcher-assets`，公开域 `https://dl.ramirinko.top/<objectKey>` |
 | 对象键 | `<RepoDir>/<版本>/<文件名>` |
-| 站点 | `/opt/port-tracker/current`（`port-tracker.service`），`current` 是 `releases/` 里的软链；**目录改动按 mtime 自动重读，不用重启** |
+| 站点重载 | 目录改动按 mtime 自动重读，不用重启服务 |
 | 仓库里的 `data/launcher-catalog` | **旧快照，不能当线上真源** |
 
 两份 `repos.json` 必须同时改，改完回读。
@@ -482,23 +513,25 @@ curl.exe -sS -r 0-65535 -o NUL "https://console.vi.ramirinko.top/api/launcher/do
 ### 12.1 固定位置（一个副本 + 多个小数据目录）
 
 ```
-%LOCALAPPDATA%\LauncherVI-devtools\app          唯一一份 payload，用脚本刷新
+%LOCALAPPDATA%\LauncherVI-devtools\app          唯一一份自包含 payload，用脚本或自包含 Debug 发布刷新
 %LOCALAPPDATA%\LauncherVI-devtools\data-<名字>   每次测试一个，几百 KB
 ```
 
 ```powershell
-# 构建后刷新那一份（增量，只补变化的文件）
+# 构建后刷新那一份（或直接自包含 Debug 发布到 app 目录，确保同目录含 hostfxr.dll / WindowsAppRuntime）
 pwsh -NoProfile -File tools\Update-DevCopy.ps1
 
-# 跑一次验证：换数据目录即可，不要再复制 payload
+# 跑一次验证：换数据目录即可，不要再复制 payload（无头/自动截图验收可加 LAUNCHER_VI_PROBE=1 并设 telemetry.consentState="declined"）
 $env:LAUNCHER_VI_DATA         = "$env:LOCALAPPDATA\LauncherVI-devtools\data-test1"
 $env:LAUNCHER_APPEARANCE_DIR  = "$env:LOCALAPPDATA\LauncherVI-devtools\data-test1"
 Start-Process "$env:LOCALAPPDATA\LauncherVI-devtools\app\LauncherVI.exe"
 ```
 
+> WinUI 3 界面自动化截图请使用 `PrintWindow(hWnd, hdc, 2)`（`PW_RENDERFULLCONTENT`），并通过 UI Automation 按进程 ID 匹配主窗口（宽度 > 500），避免误抓隐藏托盘窗口或触发 `CopyFromScreen` 句柄错误。
+
 ### 12.2 为什么副本必须在 C 盘
 
-`G:\DeepSeek DSH` 带 Low 完整性标签：从那里启动的进程是 Low IL，写不了
+如果项目所在工作盘带有 Low 完整性标签，从那里直接启动的进程会是 Low IL，写不了
 `%LOCALAPPDATA%`，会误报「安装位置受限 / 日志无法写入」。所以副本放 C 盘，
 但**只需要一份**。
 
