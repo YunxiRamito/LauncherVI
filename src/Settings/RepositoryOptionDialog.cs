@@ -7,8 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 namespace LauncherVI;
 
 /// <summary>
-/// 仓库启动配置的编辑弹窗：首次启动前弹一次，之后从侧栏「启动参数」随时打开。
-/// 两处共用同一份代码，保证选项、默认值和保存行为完全一致。
+/// 仓库启动配置的编辑弹窗：从侧栏「启动参数」手动打开（点击「启动游戏」时不再自动弹窗）。
 /// </summary>
 internal static class RepositoryOptionDialog
 {

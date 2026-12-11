@@ -990,23 +990,9 @@ public sealed partial class MainWindow
                 }
             }
 
-            // 首次启动前让用户按 version.json 的选项选一次画质/配置（一个仓库只问一次），
-            // 之后随时可以在侧栏「启动参数」里改。
-            if (!settings.HasLaunchProfile(repo)
-                && VersionFor(repo, installed.Version) is { Settings.Count: > 0 } profileVersion)
-            {
-                await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-                if (!await ShowLaunchProfileDialogAsync(repo, profileVersion).ConfigureAwait(true))
-                {
-                    job.Finish(LauncherJobState.Cancelled);
-                    SetLaunchHint(null);
-                    UpdateLaunchAvailability();
-                    return;
-                }
-                await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
-            }
-
-            // 首次配置弹窗可能刚选了需要额外组件的档位，这里再幂等兜底一次。
+            // 仓库启动配置不再在点击「启动游戏」时自动弹窗：默认直接按仓库默认配置启动，
+            // 需要自定义选项的用户可从侧栏「启动参数」手动打开配置弹窗。
+            // 可选组件幂等兜底。
             if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
@@ -1623,19 +1609,6 @@ public sealed partial class MainWindow
     /// <summary>展开契约用的路径上下文：安装目录、游戏目录、缓存、数据目录、仓库 slug 与设置参数。</summary>
     private static VersionContractContext BuildContractContext(InstalledPort installed, RepositoryVersion? version = null) =>
         LauncherLaunch.BuildContractContext(installed, LauncherRuntime.Settings, version);
-
-    /// <summary>
-    /// 首次启动前的配置弹窗：按 version.json 的 <c>settings[]</c> 渲染选项，
-    /// 确认后存成这个仓库自己的配置档；取消就这次不启动。
-    /// </summary>
-    private async Task<bool> ShowLaunchProfileDialogAsync(string repo, RepositoryVersion version)
-    {
-        if (_closed || Root.XamlRoot is not { } xamlRoot)
-            return true;
-        var optionsTheme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        return await RepositoryOptionDialog.ShowAsync(xamlRoot, repo, version, _text, optionsTheme).ConfigureAwait(true);
-    }
 
     // ---------------------------------------------------------------- 端口的可选组件（extras）
 
