@@ -287,7 +287,6 @@ public sealed partial class MainWindow
         // 开场动画 / 游戏加载页会盖满整屏，而且它是"一次性播完就收"的东西；
         // 浮层这时候露出来只会碍眼（用户实测：开场时弹幕按钮叠在画面上）。
         bool hiddenByHost = _hostWindowState.IsMinimized || _overlayPanelsOpen || ThemePlayback.HasLauncherRun;
-        bool anyHitTest = false;
 
         foreach (var mount in _overlayMounts)
         {
@@ -297,12 +296,13 @@ public sealed partial class MainWindow
                 mount.AppliedVisible = visible;
                 mount.Element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             }
-            anyHitTest |= visible && mount.WantsHitTest;
+
+            // 命中测试逐层设置：容器本身没有背景（空白处仍然穿透），
+            // 这样「只有一个浮层要点击」不会把整块铺满窗口的容器变成吞点击的罩子。
+            mount.Element.IsHitTestVisible = visible && mount.WantsHitTest;
         }
 
-        // 整块容器默认不吃鼠标；只有真的挂着「要点击」的浮层时才打开，
-        // 否则一个铺满窗口的 Canvas 会把主页的按钮全挡掉。
-        PluginOverlayHost.IsHitTestVisible = anyHitTest;
+        PluginOverlayHost.IsHitTestVisible = true;
     }
 
     /// <summary>从主页键盘焦点向上进入可见浮层的首个可操作控件（如弹幕输入框或「弹」按钮）。</summary>

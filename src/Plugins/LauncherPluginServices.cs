@@ -461,6 +461,7 @@ internal sealed class PluginSettingsStore : IPluginSettings
 {
     private readonly string _pluginId;
     private readonly Dictionary<string, string> _values = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
     private bool _loaded;
 
     internal PluginSettingsStore(string pluginId)
@@ -470,10 +471,20 @@ internal sealed class PluginSettingsStore : IPluginSettings
 
     private string PrimaryFilePath()
     {
-        string safeId = string.Concat(_pluginId.Select(c =>
-            c is '/' or '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|' ? '_' : c));
-        if (string.IsNullOrWhiteSpace(safeId))
+        // 可逆转义，而不是"非法字符换成 '_'"：那种映射是多对一的，com/a 和 com_a
+        // 会落到同一份 settings.json 上互相覆盖。超长 id 补哈希后缀，保证文件名够短。
+        string safeId = Uri.EscapeDataString(_pluginId ?? string.Empty);
+        if (safeId.Length == 0)
+        {
             safeId = "plugin";
+        }
+        else if (safeId.Length > 96)
+        {
+            string hash = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(_pluginId!)))[..12];
+            safeId = safeId[..96] + "-" + hash;
+        }
         return Path.Combine(LauncherPaths.DataDir, "plugin-settings", $"{safeId}.json");
     }
 
@@ -523,32 +534,58 @@ internal sealed class PluginSettingsStore : IPluginSettings
 
     private void EnsureLoaded()
     {
-        if (_loaded)
-            return;
-        _loaded = true;
+        lock (_gate)
+        {
+            if (_loaded)
+                return;
+            _loaded = true;
+            try
+            {
+                string primary = PrimaryFilePath();
+                string? path = File.Exists(primary) ? primary : LegacyFilePath();
+                if (path is null || !File.Exists(path))
+                    return;
+                using var stream = File.OpenRead(path);
+                var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(stream, PluginJson.Options);
+                if (stored is null)
+                    return;
+                foreach (var pair in stored)
+                    _values[pair.Key] = pair.Value;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                LauncherLog.Write("plugins", $"{_pluginId}：设置读取失败 —— {error.Message}");
+                // 损坏的文件不能被当成"空设置"：下一次 Save 会用空字典把它覆盖掉。
+                // 先挪成 .corrupt-<时间> 留证据，再从干净状态继续。
+                ParkCorruptFile();
+            }
+        }
+    }
+
+    /// <summary>Renames an unreadable settings file aside so a later save cannot silently destroy it.</summary>
+    private void ParkCorruptFile()
+    {
         try
         {
-            string primary = PrimaryFilePath();
-            string? path = File.Exists(primary) ? primary : LegacyFilePath();
-            if (path is null || !File.Exists(path))
+            string path = PrimaryFilePath();
+            if (!File.Exists(path))
                 return;
-            using var stream = File.OpenRead(path);
-            var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(stream, PluginJson.Options);
-            if (stored is null)
-                return;
-            foreach (var pair in stored)
-                _values[pair.Key] = pair.Value;
+            File.Move(path, $"{path}.corrupt-{DateTime.Now:yyyyMMddHHmmss}", overwrite: false);
+            LauncherLog.Write("plugins", $"{_pluginId}：设置文件已损坏，已备份为 .corrupt-*");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            LauncherLog.Write("plugins", $"{_pluginId}：设置读取失败 —— {error.Message}");
+            LauncherLog.Write("plugins", $"{_pluginId}：损坏设置备份失败 —— {error.Message}");
         }
     }
 
     public string Get(string key, string defaultValue = "")
     {
-        EnsureLoaded();
-        return _values.TryGetValue(key, out var value) ? value : defaultValue;
+        lock (_gate)
+        {
+            EnsureLoaded();
+            return _values.TryGetValue(key, out var value) ? value : defaultValue;
+        }
     }
 
     public double GetNumber(string key, double defaultValue = 0) =>
@@ -564,14 +601,20 @@ internal sealed class PluginSettingsStore : IPluginSettings
     /// </summary>
     internal IReadOnlyDictionary<string, string> Snapshot()
     {
-        EnsureLoaded();
-        return new Dictionary<string, string>(_values, StringComparer.OrdinalIgnoreCase);
+        lock (_gate)
+        {
+            EnsureLoaded();
+            return new Dictionary<string, string>(_values, StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     public void Set(string key, string value)
     {
-        EnsureLoaded();
-        _values[key] = value;
+        lock (_gate)
+        {
+            EnsureLoaded();
+            _values[key] = value;
+        }
     }
 
     public void SetNumber(string key, double value) =>
@@ -580,6 +623,14 @@ internal sealed class PluginSettingsStore : IPluginSettings
     public void SetFlag(string key, bool value) => Set(key, value ? "true" : "false");
 
     public void Save()
+    {
+        // 序列化与落盘必须在同一把锁里：两个线程同时 Save 各写一个临时文件再互相覆盖，
+        // 后写的那份可能丢键。
+        lock (_gate)
+            SaveLocked();
+    }
+
+    private void SaveLocked()
     {
         string? temporary = null;
         try

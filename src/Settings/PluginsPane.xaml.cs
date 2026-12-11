@@ -70,19 +70,35 @@ public sealed partial class PluginsPane : UserControl
     /// <summary>Real brushes from the settings shell; the XAML starts transparent.</summary>
     internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush soft)
     {
+        // 颜色没变就不重建列表：ApplyPalette 会随每次外壳重绘被调用（主题包、DPI、
+        // 插件改画刷……），每次 Children.Clear() 重建会把正在输入的表单值、焦点和滚动位置一起丢掉。
+        bool changed = SetPaletteColor("PluginCardBrush", card)
+                       | SetPaletteColor("PluginLineBrush", line)
+                       | SetPaletteColor("PluginTextBrush", text)
+                       | SetPaletteColor("PluginMutedBrush", muted)
+                       | SetPaletteColor("PluginAccentBrush", accent)
+                       | SetPaletteColor("PluginAccentSoftBrush", soft);
+
         _cardBrush = card;
         _lineBrush = line;
         _textBrush = text;
         _mutedBrush = muted;
         _accentBrush = accent;
         _softBrush = soft;
-        ((SolidColorBrush)Resources["PluginCardBrush"]).Color = ((SolidColorBrush)card).Color;
-        ((SolidColorBrush)Resources["PluginLineBrush"]).Color = ((SolidColorBrush)line).Color;
-        ((SolidColorBrush)Resources["PluginTextBrush"]).Color = ((SolidColorBrush)text).Color;
-        ((SolidColorBrush)Resources["PluginMutedBrush"]).Color = ((SolidColorBrush)muted).Color;
-        ((SolidColorBrush)Resources["PluginAccentBrush"]).Color = ((SolidColorBrush)accent).Color;
-        ((SolidColorBrush)Resources["PluginAccentSoftBrush"]).Color = ((SolidColorBrush)soft).Color;
-        Refresh();
+
+        if (changed)
+            Refresh();
+    }
+
+    /// <summary>Updates one resource brush colour; returns true when it actually changed.</summary>
+    private bool SetPaletteColor(string key, Brush brush)
+    {
+        if (brush is not SolidColorBrush source || Resources[key] is not SolidColorBrush target)
+            return false;
+        if (target.Color == source.Color)
+            return false;
+        target.Color = source.Color;
+        return true;
     }
 
     /// <summary>Set by the main window once the plugin host exists.</summary>
