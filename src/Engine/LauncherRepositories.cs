@@ -83,6 +83,12 @@ internal sealed class RepositoryVersion
     /// <summary>版本级 entryPoint 契约（多构建时每个 build 也会带一份）。</summary>
     internal RepositoryBuildAsset? Executable { get; init; }
 
+    /// <summary>
+    /// 可选的专项启动配置档声明（<c>version.json</c> / <c>repos.json</c> 里的 <c>launchProfile</c> 原始 JSON：
+    /// 字符串 ID、<c>"none"</c> 或内联配置/增量覆盖对象）；缺失为 null，回落到内置 <c>launch-profiles.json</c> 匹配。
+    /// </summary>
+    internal string? LaunchProfileJson { get; init; }
+
     internal IReadOnlyList<RepositoryBuild> Builds { get; init; } = [];
 
     /// <summary>Old catalogs carry a single <c>executable</c> instead of <c>builds</c>.</summary>
@@ -285,6 +291,9 @@ internal sealed class RepositoryRecord
     internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyList<RepositoryVersion> Versions { get; init; } = [];
 
+    /// <summary>仓库级可选专项启动配置档声明（原始 JSON，版本级优先）。</summary>
+    internal string? LaunchProfileJson { get; init; }
+
     internal string Title(string locale) => Pick(Titles, locale) ?? Repo;
     internal string Description(string locale) => Pick(Descriptions, locale) ?? string.Empty;
 
@@ -371,6 +380,7 @@ internal sealed class RepositoryCatalog
                         Executable = versionObject["executable"] is JsonObject versionExecutable
                             ? BuildAsset(versionExecutable)
                             : null,
+                        LaunchProfileJson = RawJsonOrNull(versionObject["launchProfile"]),
                     });
                 }
             }
@@ -406,6 +416,7 @@ internal sealed class RepositoryCatalog
                 Titles = LocaleMap(item["title"]),
                 Descriptions = LocaleMap(item["description"]),
                 Versions = versions,
+                LaunchProfileJson = RawJsonOrNull(item["launchProfile"]),
             });
         }
         return new RepositoryCatalog { Repositories = repositories };
@@ -734,6 +745,9 @@ internal sealed class RepositoryCatalog
     private static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue(out string? text)
         ? text ?? string.Empty
         : string.Empty;
+
+    private static string? RawJsonOrNull(JsonNode? node) =>
+        node is null ? null : node.ToJsonString();
 
     private static long Number(JsonNode? node)
     {

@@ -4,17 +4,33 @@
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentFillBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneOnAccentBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSoftHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSoftPressedBrush" Color="Transparent" />
+
         <Style x:Key="PaneCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="14,12" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
             <Setter Property="Background" Value="{StaticResource PaneCardBrush}" />
             <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style x:Key="PaneSubCardStyle" TargetType="Border">
+            <Setter Property="Padding" Value="11,9" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="CornerRadius" Value="6" />
         </Style>
         <Style x:Key="PaneLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="14" />
@@ -27,6 +43,232 @@
             <Setter Property="TextWrapping" Value="Wrap" />
             <Setter Property="Foreground" Value="{StaticResource PaneMutedBrush}" />
         </Style>
+        <Style x:Key="PanePrimaryButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Background" Value="{StaticResource PaneAccentFillBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneOnAccentBrush}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Background="{TemplateBinding Background}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PaneSecondaryButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Chrome"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Foreground="{TemplateBinding Foreground}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Chrome" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSoftHoverBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Chrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Chrome" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSoftPressedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="Chrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Chrome" Storyboard.TargetProperty="Opacity" To="0.45" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PaneSubPagePillStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PillChrome"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Foreground="{TemplateBinding Foreground}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <DoubleAnimation Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="Opacity" To="0.84" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PillChrome" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PaneKeyChipButtonStyle" TargetType="Button">
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="MinWidth" Value="68" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource PaneAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource PaneAccentSoftBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ChipChrome"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter Foreground="{TemplateBinding Foreground}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ChipChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <Storyboard>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ChipChrome" Storyboard.TargetProperty="BorderBrush">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneAccentBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <DoubleAnimation Storyboard.TargetName="ChipChrome" Storyboard.TargetProperty="Opacity" To="0.82" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ChipChrome" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
     <ScrollViewer x:Name="Scroller" AutomationProperties.AutomationId="LaunchParamsScrollViewer"
                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Enabled"
@@ -34,111 +276,241 @@
         <StackPanel x:Name="PaneBody" Spacing="10" Margin="2,2,2,8">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
-            <!-- 每个仓库一份配置：选项来自 version.json 的 settings[]；没选仓库时整块禁用。 -->
-            <Border x:Name="RepositoryOptionsCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="9">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="RepositoryOptionsTitle" Style="{StaticResource PaneLabelStyle}"
-                                   AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="RepositoryOptionsHint" Style="{StaticResource PaneHintStyle}" />
-                    </StackPanel>
-                    <TextBlock x:Name="RepositoryOptionsStatus" Style="{StaticResource PaneHintStyle}"
-                               AutomationProperties.AutomationId="RepositoryOptionsStatus" />
-                    <Button x:Name="RepositoryOptionsButton" MinHeight="34" Padding="12,6"
-                            Click="RepositoryOptions_Click"
-                            AutomationProperties.AutomationId="RepositoryOptionsButton" />
-                </StackPanel>
-            </Border>
+            <!-- 专项端口配置模式（匹配 launch-profiles.json 时显示；未匹配仓库保持隐藏，走下方经典模式）。 -->
+            <StackPanel x:Name="PortProfileHost" Spacing="10" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="PortProfileHost">
+                <!-- 端口配置页顶卡：配置档标题、徽章、仓库信息、磁盘同步与打开目录按钮 -->
+                <Border x:Name="ProfileHeaderCard" Style="{StaticResource PaneCardStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid x:Name="ProfileHeaderGrid" ColumnSpacing="10" RowSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="ProfileHeaderCol0" Width="*" />
+                                <ColumnDefinition x:Name="ProfileHeaderCol1" Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
 
-            <Border x:Name="PictureCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="10">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="PictureTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="PictureHint" Style="{StaticResource PaneHintStyle}" />
+                            <Grid Grid.Row="0" Grid.Column="0" ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border x:Name="ProfileIconBadge" Width="38" Height="38" CornerRadius="8"
+                                        Background="{StaticResource PaneAccentSoftBrush}"
+                                        BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                              FontSize="17" Foreground="{StaticResource PaneOnAccentSoftBrush}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+
+                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center" MinWidth="0">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock x:Name="ProfileTitleText" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaneTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                   AutomationProperties.HeadingLevel="Level2"
+                                                   AutomationProperties.AutomationId="PortProfileTitle" />
+                                        <Border x:Name="ProfileBadgePill" Background="{StaticResource PaneAccentSoftBrush}"
+                                                BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                                CornerRadius="5" Padding="6,1" VerticalAlignment="Center"
+                                                Visibility="Collapsed">
+                                            <TextBlock x:Name="ProfileBadgeText" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="ProfileRepoMetaText" Style="{StaticResource PaneHintStyle}"
+                                               AutomationProperties.AutomationId="PortProfileRepoMeta" />
+                                </StackPanel>
+                            </Grid>
+
+                            <StackPanel x:Name="ProfileHeaderActions" Grid.Row="0" Grid.Column="1"
+                                        Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                                        HorizontalAlignment="Right">
+                                <Button x:Name="ProfileReloadButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                        Click="ProfileReload_Click"
+                                        AutomationProperties.AutomationId="PortProfileReloadButton">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="11.5" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ProfileReloadText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ProfileOpenDirButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                        Click="ProfileOpenDir_Click"
+                                        AutomationProperties.AutomationId="PortProfileOpenDirButton">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="11.5" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ProfileOpenDirText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock x:Name="ProfileDescriptionText" Style="{StaticResource PaneHintStyle}"
+                                   Visibility="Collapsed" />
+
+                        <TextBlock x:Name="ProfileSyncStatusText" Style="{StaticResource PaneHintStyle}"
+                                   Foreground="{StaticResource PaneAccentBrush}"
+                                   Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Polite"
+                                   AutomationProperties.AutomationId="PortProfileSyncStatus" />
                     </StackPanel>
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="OverrideGameSettingsTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
-                            <TextBlock x:Name="OverrideGameSettingsHint" Style="{StaticResource PaneHintStyle}" />
+                </Border>
+
+                <!-- JSON 驱动的子页分段导航栏（随宽度自适应换行排布，零横向溢出） -->
+                <Border x:Name="SubPageNavCard" Style="{StaticResource PaneCardStyle}" Padding="10,9">
+                    <StackPanel x:Name="SubPageNavRows" Spacing="6"
+                                AutomationProperties.AutomationId="PortProfileSubPageNav" />
+                </Border>
+
+                <!-- 当前激活子页动态渲染容器 -->
+                <StackPanel x:Name="SubPageContentHost" Spacing="10"
+                            AutomationProperties.AutomationId="PortProfileSubPageContent" />
+            </StackPanel>
+
+            <!-- 经典模式上半部：未匹配任何专项配置档时原样显示，行为 100% 不变。 -->
+            <StackPanel x:Name="ClassicHeaderHost" Spacing="10">
+                <!-- 每个仓库一份配置：选项来自 version.json 的 settings[]；没选仓库时整块禁用。 -->
+                <Border x:Name="RepositoryOptionsCard" Style="{StaticResource PaneCardStyle}">
+                    <StackPanel Spacing="9">
+                        <StackPanel Spacing="3">
+                            <TextBlock x:Name="RepositoryOptionsTitle" Style="{StaticResource PaneLabelStyle}"
+                                       AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="RepositoryOptionsHint" Style="{StaticResource PaneHintStyle}" />
                         </StackPanel>
-                        <ToggleSwitch x:Name="OverrideGameSettingsToggle" Grid.Column="1" MinWidth="0"
-                                      OnContent="" OffContent="" VerticalAlignment="Center"
-                                      Toggled="OverrideGameSettings_Toggled"
-                                      AutomationProperties.AutomationId="LaunchParamsOverrideGameSettings" />
-                    </Grid>
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="PerRepoTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
-                            <TextBlock x:Name="PerRepoHint" Style="{StaticResource PaneHintStyle}" />
+                        <TextBlock x:Name="RepositoryOptionsStatus" Style="{StaticResource PaneHintStyle}"
+                                   AutomationProperties.AutomationId="RepositoryOptionsStatus" />
+                        <Button x:Name="RepositoryOptionsButton" MinHeight="34" Padding="12,6"
+                                Click="RepositoryOptions_Click"
+                                AutomationProperties.AutomationId="RepositoryOptionsButton" />
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="PictureCard" Style="{StaticResource PaneCardStyle}">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="3">
+                            <TextBlock x:Name="PictureTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="PictureHint" Style="{StaticResource PaneHintStyle}" />
                         </StackPanel>
-                        <ToggleSwitch x:Name="PerRepoToggle" Grid.Column="1" MinWidth="0"
-                                      OnContent="" OffContent="" VerticalAlignment="Center"
-                                      Toggled="PerRepo_Toggled"
-                                      AutomationProperties.AutomationId="LaunchParamsPerRepo" />
-                    </Grid>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="ResLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="ResSelector" HorizontalAlignment="Stretch" SelectionChanged="Res_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsResolution" />
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="OverrideGameSettingsTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
+                                <TextBlock x:Name="OverrideGameSettingsHint" Style="{StaticResource PaneHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="OverrideGameSettingsToggle" Grid.Column="1" MinWidth="0"
+                                          OnContent="" OffContent="" VerticalAlignment="Center"
+                                          Toggled="OverrideGameSettings_Toggled"
+                                          AutomationProperties.AutomationId="LaunchParamsOverrideGameSettings" />
+                        </Grid>
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="PerRepoTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
+                                <TextBlock x:Name="PerRepoHint" Style="{StaticResource PaneHintStyle}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="PerRepoToggle" Grid.Column="1" MinWidth="0"
+                                          OnContent="" OffContent="" VerticalAlignment="Center"
+                                          Toggled="PerRepo_Toggled"
+                                          AutomationProperties.AutomationId="LaunchParamsPerRepo" />
+                        </Grid>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="ResLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="ResSelector" HorizontalAlignment="Stretch" SelectionChanged="Res_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsResolution" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="DlssLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="DlssSelector" HorizontalAlignment="Stretch" SelectionChanged="Dlss_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsDlss" />
+                            <TextBlock x:Name="DlssHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="RayTracingLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="RayTracingSelector" HorizontalAlignment="Stretch" SelectionChanged="RayTracing_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsRayTracing" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="TextureQualityLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="TextureQualitySelector" HorizontalAlignment="Stretch" SelectionChanged="TextureQuality_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsTextureQuality" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="VSyncLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="VSyncSelector" HorizontalAlignment="Stretch" SelectionChanged="VSync_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsVSync" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="FramegenLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="FramegenSelector" HorizontalAlignment="Stretch" SelectionChanged="Framegen_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsFramegen" />
+                            <TextBlock x:Name="FgTypeHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="FramegenMultiplierLabel" Style="{StaticResource PaneHintStyle}" />
+                            <ComboBox x:Name="FramegenMultiplierSelector" HorizontalAlignment="Stretch"
+                                      SelectionChanged="FramegenMultiplier_Changed"
+                                      AutomationProperties.AutomationId="LaunchParamsFramegenMultiplier" />
+                            <TextBlock x:Name="FramegenMultiplierHint" Style="{StaticResource PaneHintStyle}" />
+                        </StackPanel>
+                        <StackPanel Spacing="4">
+                            <TextBlock x:Name="FpsLabel" Style="{StaticResource PaneHintStyle}" />
+                            <NumberBox x:Name="FpsBox" Minimum="0" Maximum="100000" SpinButtonPlacementMode="Compact"
+                                       ValueChanged="Fps_Changed" AutomationProperties.AutomationId="LaunchParamsFps" />
+                        </StackPanel>
+                        <StackPanel Spacing="3">
+                            <TextBlock x:Name="SeriesSTitle" Style="{StaticResource PaneLabelStyle}" />
+                            <TextBlock x:Name="SeriesSHint" Style="{StaticResource PaneHintStyle}" />
+                            <ToggleSwitch x:Name="SeriesSToggle" Toggled="SeriesS_Toggled"
+                                          AutomationProperties.AutomationId="LaunchParamsSeriesS" />
+                            <TextBlock x:Name="SeriesSRetryHint" Style="{StaticResource PaneHintStyle}" Margin="0,6,0,0" />
+                            <ToggleSwitch x:Name="SeriesSRetryToggle" Toggled="SeriesSRetry_Toggled"
+                                          AutomationProperties.AutomationId="LaunchParamsSeriesSRetry" />
+                        </StackPanel>
                     </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="DlssLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="DlssSelector" HorizontalAlignment="Stretch" SelectionChanged="Dlss_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsDlss" />
-                        <TextBlock x:Name="DlssHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
+                </Border>
+            </StackPanel>
+
+            <!-- 专项模式下用于折叠/展开进阶自定义开关与附加参数的轻量入口栏 -->
+            <Button x:Name="ProfileExtrasToggleButton" Style="{StaticResource PaneSubPagePillStyle}"
+                    Background="{StaticResource PaneCardBrush}" BorderBrush="{StaticResource PaneLineBrush}"
+                    Padding="14,10" Visibility="Collapsed" Click="ProfileExtrasToggle_Click"
+                    AutomationProperties.AutomationId="LaunchParamsCustomExtrasToggle">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE756;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                              FontSize="13" Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="ProfileExtrasToggleTitle" Style="{StaticResource PaneLabelStyle}" FontSize="13" />
+                        <TextBlock x:Name="ProfileExtrasToggleHint" Style="{StaticResource PaneHintStyle}" />
                     </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="RayTracingLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="RayTracingSelector" HorizontalAlignment="Stretch" SelectionChanged="RayTracing_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsRayTracing" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="TextureQualityLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="TextureQualitySelector" HorizontalAlignment="Stretch" SelectionChanged="TextureQuality_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsTextureQuality" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="VSyncLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="VSyncSelector" HorizontalAlignment="Stretch" SelectionChanged="VSync_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsVSync" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="FramegenLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="FramegenSelector" HorizontalAlignment="Stretch" SelectionChanged="Framegen_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsFramegen" />
-                        <TextBlock x:Name="FgTypeHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="FramegenMultiplierLabel" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="FramegenMultiplierSelector" HorizontalAlignment="Stretch"
-                                  SelectionChanged="FramegenMultiplier_Changed"
-                                  AutomationProperties.AutomationId="LaunchParamsFramegenMultiplier" />
-                        <TextBlock x:Name="FramegenMultiplierHint" Style="{StaticResource PaneHintStyle}" />
-                    </StackPanel>
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="FpsLabel" Style="{StaticResource PaneHintStyle}" />
-                        <NumberBox x:Name="FpsBox" Minimum="0" Maximum="100000" SpinButtonPlacementMode="Compact"
-                                   ValueChanged="Fps_Changed" AutomationProperties.AutomationId="LaunchParamsFps" />
-                    </StackPanel>
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="SeriesSTitle" Style="{StaticResource PaneLabelStyle}" />
-                        <TextBlock x:Name="SeriesSHint" Style="{StaticResource PaneHintStyle}" />
-                        <ToggleSwitch x:Name="SeriesSToggle" Toggled="SeriesS_Toggled"
-                                      AutomationProperties.AutomationId="LaunchParamsSeriesS" />
-                        <TextBlock x:Name="SeriesSRetryHint" Style="{StaticResource PaneHintStyle}" Margin="0,6,0,0" />
-                        <ToggleSwitch x:Name="SeriesSRetryToggle" Toggled="SeriesSRetry_Toggled"
-                                      AutomationProperties.AutomationId="LaunchParamsSeriesSRetry" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
+                    <Border x:Name="ProfileExtrasCountBadge" Grid.Column="2"
+                            Background="{StaticResource PaneAccentSoftBrush}"
+                            CornerRadius="5" Padding="6,2" VerticalAlignment="Center" Visibility="Collapsed">
+                        <TextBlock x:Name="ProfileExtrasCountText" FontSize="11" FontWeight="SemiBold"
+                                   Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+                    </Border>
+                    <FontIcon x:Name="ProfileExtrasChevron" Grid.Column="3" Glyph="&#xE70D;"
+                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11"
+                              Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                </Grid>
+            </Button>
 
             <Border x:Name="ExtraSetsCard" Style="{StaticResource PaneCardStyle}">
                 <StackPanel Spacing="9">

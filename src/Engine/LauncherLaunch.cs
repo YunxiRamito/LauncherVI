@@ -109,32 +109,87 @@ internal static class LauncherLaunch
         };
     }
 
-    /// <summary>按版本契约生成完整的 <see cref="LaunchPlan"/>，同时把当前仓库生效的「启动参数」合并进去。</summary>
+    /// <summary>按版本契约生成完整的 <see cref="LaunchPlan"/>，同时把当前仓库生效的「启动参数」或专项配置档合并进去。</summary>
     internal static LaunchPlan? BuildContractLaunchPlan(RepositoryVersion version, LauncherSettings settings,
-        InstalledPort installed, LauncherAdapter? adapter, out string error)
+        InstalledPort installed, LauncherAdapter? adapter, out string error, bool applySidecars = true)
     {
         var activeParams = settings.EffectiveParamsFor(installed.Repo);
+        var record = LauncherRuntime.RepositoryCatalog?.Find(installed.Repo);
+        var portProfile = LauncherPortProfiles.ResolveForRepo(installed.Repo, version, record, installed.PortDir);
         var context = BuildContractContext(installed, settings, version);
         bool isLeonida = IsLeonidaContract(version, installed);
-        bool applyPresets = activeParams.OverrideGameSettings;
+        bool applyPresets = portProfile is null && activeParams.OverrideGameSettings;
+        var enabledSets = EnabledSets(activeParams.ExtraSets);
         var extras = new LauncherVersionContract.ContractLaunchExtras
         {
             ApplyPresetSettings = applyPresets,
             Framegen = applyPresets ? activeParams.Framegen : 0,
             SupportsSet = adapter?.Launch?.SupportsSet ?? !isLeonida,
             GuiOnly = adapter?.Launch?.GuiOnly ?? false,
-            Sets = EnabledSets(activeParams.ExtraSets)
+            Sets = enabledSets
                 .Select(entry => new KeyValuePair<string, string>(entry.Name, entry.Value))
                 .ToList(),
             Args = activeParams.ExtraArgs,
             Env = applyPresets && isLeonida ? BuildLeonidaParamEnv(activeParams) : null,
-            Note = applyPresets && isLeonida
-                ? "画面参数已通过 LEONIDA_* 环境变量传入（该运行时不使用 --res / --dlss / --set 命令行开关）"
-                : !applyPresets
-                    ? "未注入画面与 S/X 模式预设环境变量，由游戏内菜单自由设置（可在「启动参数」中开启覆盖）"
-                    : null,
+            Note = portProfile is not null
+                ? null
+                : applyPresets && isLeonida
+                    ? "画面参数已通过 LEONIDA_* 环境变量传入（该运行时不使用 --res / --dlss / --set 命令行开关）"
+                    : !applyPresets
+                        ? "未注入画面与 S/X 模式预设环境变量，由游戏内菜单自由设置（可在「启动参数」中开启覆盖）"
+                        : null,
         };
-        return LauncherVersionContract.BuildLaunchPlan(version, context, out error, extras);
+        LaunchPlan? plan = LauncherVersionContract.BuildLaunchPlan(version, context, out error, extras);
+        if (plan is null || portProfile is null)
+            return plan;
+
+        var protectedEnv = !extras.SupportsSet && enabledSets.Count > 0
+            ? new HashSet<string>(enabledSets.Select(e => e.Name), StringComparer.OrdinalIgnoreCase)
+            : null;
+        return LauncherPortProfiles.ApplyToLaunchPlan(
+            portProfile,
+            plan,
+            settings.PortProfileValuesFor(installed.Repo),
+            installed.PortDir,
+            LauncherPaths.DataDir,
+            settings.GameDir,
+            CurrentThemeContext(),
+            applySidecars,
+            protectedEnv);
+    }
+
+    private static PortThemeContext CurrentThemeContext()
+    {
+        try
+        {
+            var appearance = LauncherAppearanceFile.Load();
+            bool dark = appearance.Theme switch
+            {
+                AppearanceTheme.Light => false,
+                AppearanceTheme.Dark => true,
+                _ => ReadSystemUsesDarkTheme(),
+            };
+            return new PortThemeContext(dark, appearance.LauncherAccentId ?? string.Empty, string.Empty);
+        }
+        catch
+        {
+            return new PortThemeContext(true, string.Empty, string.Empty);
+        }
+    }
+
+    private static bool ReadSystemUsesDarkTheme()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("AppsUseLightTheme") is int appsLight)
+                return appsLight == 0;
+        }
+        catch
+        {
+        }
+        return true;
     }
 
     /// <summary>将画面参数与附加参数打包为本地自定义仓库可消费的透传结构。</summary>
@@ -542,7 +597,7 @@ internal static class LauncherLaunch
     }
 
     internal static LaunchPlan? BuildLaunch(LauncherAdapter adapter, LauncherSettings settings, InstalledPort installed,
-        string gameExe, string cacheDir)
+        string gameExe, string cacheDir, bool applySidecars = true)
     {
         var launch = adapter.Launch ?? throw new InvalidOperationException("该仓库没有启动配置");
         var context = BuildContext(adapter, settings, installed, gameExe, cacheDir);
@@ -626,7 +681,7 @@ internal static class LauncherLaunch
         }
 
         string exe = ResolvePortExe(adapter, installed);
-        return new LaunchPlan
+        var plan = new LaunchPlan
         {
             Exe = exe,
             Args = args,
@@ -635,6 +690,27 @@ internal static class LauncherLaunch
             Notes = notes,
             Workdir = exe.Length > 0 ? Path.GetDirectoryName(exe) ?? installed.PortDir : installed.PortDir,
         };
+
+        var portProfile = LauncherPortProfiles.ResolveForRepo(
+            installed.Repo,
+            record: LauncherRuntime.RepositoryCatalog?.Find(installed.Repo),
+            portDir: installed.PortDir);
+        if (portProfile is null)
+            return plan;
+
+        var protectedEnv = !launch.SupportsSet && sets.Count > 0
+            ? new HashSet<string>(sets.Select(e => e.Name), StringComparer.OrdinalIgnoreCase)
+            : null;
+        return LauncherPortProfiles.ApplyToLaunchPlan(
+            portProfile,
+            plan,
+            settings.PortProfileValuesFor(installed.Repo),
+            installed.PortDir,
+            LauncherPaths.DataDir,
+            settings.GameDir,
+            CurrentThemeContext(),
+            applySidecars,
+            protectedEnv);
     }
 
     /// <summary>上一次因为"游戏路径占位符展开为空"落过的那句日志（同一条只写一次，预览刷新不会刷屏）。</summary>

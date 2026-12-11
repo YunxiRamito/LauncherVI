@@ -49,12 +49,14 @@ public sealed partial class SettingsPane : UserControl
             PluginsControl.SoundRequested += value;
             WorkshopControl.SoundRequested += value;
             ModsControl.SoundRequested += value;
+            LaunchParamsControl.SoundRequested += value;
         }
         remove
         {
             PluginsControl.SoundRequested -= value;
             WorkshopControl.SoundRequested -= value;
             ModsControl.SoundRequested -= value;
+            LaunchParamsControl.SoundRequested -= value;
         }
     }
 
@@ -432,6 +434,8 @@ public sealed partial class SettingsPane : UserControl
         LaunchParamsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
+        LaunchParamsControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["AccentBrush"],
+            (Brush)ContentArea.Resources["DetailOnAccent"], (Brush)Resources["OnAccentSoftBrush"]);
         PrecompileControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
@@ -1140,6 +1144,7 @@ public sealed partial class SettingsPane : UserControl
                      AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
+        LaunchParamsControl.ApplyCornerRadius(control);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
         _focusFrost.SyncAllCornerRadii();
 
@@ -1955,6 +1960,10 @@ public sealed partial class SettingsPane : UserControl
 
         var focused = FocusManager.GetFocusedElement(root);
         var key = args.Key;
+        if (_selectedIndex == Array.IndexOf(_categories, LaunchParamsButton) &&
+            LaunchParamsControl.IsCapturingKeybind &&
+            LaunchParamsControl.TryHandleCaptureKeyDown(args))
+            return;
         // 「仓库」页是两级列表：ListView 自己处理 ↑↓ / Enter，「本页」处理 → 进入、← / Esc 返回。
         // 先问它一句，别让分类导航把方向键抢走（否则列表里按一下↓就跳到下一个分类）。
         if (_selectedIndex == Array.IndexOf(_categories, RepositoryButton) &&
@@ -1964,7 +1973,8 @@ public sealed partial class SettingsPane : UserControl
         var openCombo = _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
             .Append(PortIntervalComboBox)
             .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox)
-            .Append(ConnectionSettingsControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
+            .Append(ConnectionSettingsControl.OpenComboBox)
+            .Append(LaunchParamsControl.OpenComboBox).FirstOrDefault(combo => combo?.IsDropDownOpen == true);
         bool repositoryMenuOpen = _selectedIndex >= 0 &&
             _selectedIndex == Array.IndexOf(_categories, SavesButton) &&
             RepositorySettingsControl.IsMenuOpen;
@@ -2087,6 +2097,7 @@ public sealed partial class SettingsPane : UserControl
                 var sameRow = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
+                    : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)
                     : aboutPage ? FindAboutHorizontalStop(previewField, direction)
                     : null;
                 if (target >= 0 && target < previewStops.Length && ReferenceEquals(previewStops[target], sameRow))
@@ -2103,6 +2114,7 @@ public sealed partial class SettingsPane : UserControl
                 var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
+                    : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)
                     : aboutPage ? FindAboutHorizontalStop(previewField, direction)
                     : null;
                 if (next is not null || direction < 0)

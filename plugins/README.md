@@ -1,4 +1,4 @@
-# LauncherV 插件开发指南
+# LauncherVI 插件开发指南
 
 插件让用户在不改动启动器源码的前提下，往主页画布添加自己的小组件、扩展启动器功能。
 把插件文件夹丢进 `plugins/` 就生效，删掉文件夹就消失。
@@ -90,6 +90,11 @@ bin/Debug/net8.0-windows10.0.22621.0/win-x64/plugins/
 | `entryAssembly` | | 代码插件的 DLL 文件名；留空 = 声明式插件 |
 | `entryType` | | 实现 `ILauncherPlugin` 的完整类型名；留空则自动找 |
 | `widgets` | | 声明式小组件数组 |
+
+### 声明式组件接入画布与渲染契约
+
+- 纯 JSON 声明式插件在 `plugin.json` 中声明的 `widgets[]` 会在加载时由宿主 `AllWidgets()` 自动展开为 `WidgetDescriptor`（含标题 / 多语标题 / 图标 / 尺寸 / `Body`），与代码插件一样直接进入主页画布与组件列表；
+- `UiNode` 渲染唯一真相位于契约库 `LauncherVI.PluginApi` 的 `UiNodeRenderer`（旧宿主副本 `PluginUiRenderer.cs` 已移除），保证声明式与代码组件的渲染行为和节点深度上限一致。
 
 ### UI 节点类型
 
@@ -254,7 +259,7 @@ dotnet build MyPlugin.csproj -c Release -o ../     # 注意是 ../，输出到�
 
 ### 插件设置
 
-每个插件有自己的 `IPluginSettings`，自动存到该插件目录的 `settings.json`：
+每个插件有自己的 `IPluginSettings`，由宿主按插件 ID 隔离保存到 `%LOCALAPPDATA%\LauncherVI\plugin-settings\<转义后id>.json`（使用可逆 `Uri.EscapeDataString` 转义并在超长 ID 时附加哈希后缀，防止不同 ID 撞名覆盖；读写加锁防并发丢键，文件损坏时自动改名为 `.corrupt-<时间戳>` 保留现场，不会静默覆写为空字典；旧位置插件目录下的 `settings.json` 仍兼容回退读取）：
 
 ```csharp
 context.Settings.SetNumber("maxItems", 5);
@@ -542,6 +547,7 @@ if (host.HasCapability(PluginCapabilities.ModsLaunch))
 - 插件构造、`Initialize`、`Render`、命令执行全部包了异常保护：**抛错只会禁用该插件并记日志，启动器继续运行**。
 - 同一插件连续失败 3 次后不再重复记日志，避免刷屏。
 - 启动器不联网安装插件，也不执行插件目录里的脚本 —— 插件就是它自己的 DLL/JSON。
+- 浮层命中测试按浮层逐个设置（`Element.IsHitTestVisible` 随各自 `WantsHitTest` 生效），容器无背景，空白区域保持鼠标穿透，单个可点击浮层不会遮挡主页按钮；启动会话由宿主幂等收口，进程早退或强停后会确保触发 `OnGameExited`。
 
 排查问题时看启动器日志：
 

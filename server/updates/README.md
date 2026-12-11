@@ -1,4 +1,8 @@
-# Launcher VI 双节点更新服务
+# Launcher VI 双节点更新服务（已由四源发布流程替代）
+
+> **状态说明（Superseded）**：本文档描述的早期独立 Node.js 双节点更新服务（`/api/launcher/updates/stable/latest`、`0.1.0`/`0.1.2-alpha`）**已不再作为当前生产发版主链路**。现行生产更新由 **4 个受信任 HTTPS 更新源并发测速**（Cloudflare R2 `dl.ramirinko.top`、官网主站 `vi.ramirinko.top`、官网镜像 `vix.ramirinko.top`、GitHub Releases `releases/latest/download/manifest.json`）共同提供，请以 [`Updates/README.md`](../../Updates/README.md) 与 [`agent.md` 第 10 节](../../agent.md#10-发版流程推包) 为准。本目录脚本与测试仅作历史归档与参考保留。
+
+---
 
 独立、只读的 Node.js 服务。香港和大陆各运行相同代码，分别通过已批准的 HTTPS 反代转发到回环端口（默认 127.0.0.1:8790）。仅公开 GET/HEAD /api/launcher/updates/stable/latest 和 /api/launcher/updates/stable/packages/LauncherVI-<version>.zip；不提供上传、执行、更新指令或管理 API。服务使用 UPDATE_DATA_DIR=<dedicated-feed-root>/current 和 UPDATE_MANIFEST_PUBLIC_KEY_FILE=<trusted-SPKI-public-PEM>；不读签名私钥，也不访问账号或网站数据。反代应关闭重定向、路径改写、压缩和缓存，并限制同来源并发。只使用仍受支持的 Node.js 版本。
 

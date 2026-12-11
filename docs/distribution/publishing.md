@@ -15,7 +15,10 @@ LAUNCHER_R2_ACCOUNT_ID  对象存储账号（用 --storage r2 时必需）
 
 在 `data/launcher-catalog/<仓库目录名>/<版本>/` 放 `version.json` 与 `builds.json`（结构见 [catalog-schema.md](catalog-schema.md)）。最省事的做法是复制上一个版本再改。
 
-要改：`version`、`builtAt`、`source.commit`、`executable.*`（`assetId` / `fileName` / `sizeBytes` / `sha256` / `storagePath` / `configFile`）。
+要改：`version`、`builtAt`、`source.commit`、`executable.*`（`assetId` / `fileName` / `sizeBytes` / `sha256` / `storagePath` / `configFile`），以及按需补充 `label`、`publishedAt` 与可选 `launchProfile`。
+
+- 若新版本或仓库需要指定/调整端口专项启动配置档，可在 `version.json` 或发布 `spec.json` 中设置 `launchProfile`（以及仓库级 `repoLaunchProfile`）：支持内置配置档 ID（如 `"vodka"`、`"larp-d"`）、显式停用（`"none"` / `false`）、内联对象（完整配置或 `extends` 补丁）；在 `spec.json` 中显式设为 `null` 可清除从旧版本继承的 `launchProfile`。
+- 从 `version.json` 重建整份 `repos.json` 时，`launcher-catalog.cjs` 会透传并校验版本级 `launchProfile` 及仓库级 `repo.json` / `repoLaunchProfile`，不会再丢弃该字段。
 
 ## 二、剥离符号（必做）
 
@@ -63,7 +66,8 @@ node scripts/publishing/launcher-publish.cjs spec.json --storage r2 --file .\dar
 1. 校验本地文件的 `sizeBytes` / `sha256` 与 spec 一致；
 2. （r2）PUT 到对象存储，比对返回的 etag；
 3. （r2）HEAD 公开地址，`200` 且 `Content-Length` 等于登记值才算上线；
-4. 备份索引 → 把新版本 unshift 到 `versions[0]` → 同步母版副本 → 回读校验。
+4. 备份索引 → 把新版本 unshift 到 `versions[0]` → 同步母版副本 → 回读校验；
+5. 若对外目录托管在对象存储（如 R2 桶中的 `repos` 对象），须在更新本地 `repos.json` 并通过校验后**重新上传 `repos` 对象**（必要时同步更新 `downloads.json`），客户端才能拉到新版本与最新的 `launchProfile`。
 
 失败会删掉刚上传的对象并从备份恢复索引。
 

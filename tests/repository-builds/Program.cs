@@ -2251,6 +2251,445 @@ Check(LauncherNvidiaProfile.ResolveTargetMiB([new GpuAdapter("Nvidia", "RTX 5080
 Check(LauncherNvidiaProfile.ResolveTargetMiB([new GpuAdapter("AMD", "RX 7900 XTX", "RDNA 3", "RX 7900 XTX") { DedicatedMemoryMiB = 24576 }]) == 0,
     "AMD-only system returns 0 target MiB");
 
+// ---- 专项端口启动配置档：INI 无损往返、controls.ini、JSON 匹配/覆盖与启动合成 ----
+string portProfileTestRoot = Path.Combine(Path.GetTempPath(), "launcher-port-profile-checks-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(portProfileTestRoot);
+try
+{
+    // 1. PortIniDocument：BOM 容错读取、无 BOM 原子写回、保留注释/行内注释/未知节、default 省略。
+    string settingsIniPath = Path.Combine(portProfileTestRoot, "7952987A", "settings.ini");
+    Directory.CreateDirectory(Path.GetDirectoryName(settingsIniPath)!);
+    byte[] bomBytes = [0xEF, 0xBB, 0xBF];
+    string seedIni =
+        "; Header comment\n"
+        + "[picture]\n"
+        + "upscaler = dlss ; keep inline\n"
+        + "fps_cap = 120\n"
+        + "\n"
+        + "[untested]\n"
+        + "# keep hash comment\n"
+        + "shadow_res = 2048\n"
+        + "\n"
+        + "[custom_unknown]\n"
+        + "hex_accent = #ff8800\n";
+    File.WriteAllBytes(settingsIniPath, [.. bomBytes, .. Encoding.UTF8.GetBytes(seedIni)]);
+
+    PortIniDocument iniDoc = PortIniDocument.Load(settingsIniPath);
+    Check(iniDoc.Get("picture", "upscaler") == "dlss", "INI parses BOM file and strips inline comment from value");
+    Check(iniDoc.Get("custom_unknown", "hex_accent") == "#ff8800", "INI preserves #RRGGBB values without treating # as comment");
+    Check(iniDoc.Set("picture", "upscaler", "fsr"), "INI updates existing key");
+    Check(iniDoc.Set("picture", "sharpness", "0.5"), "INI inserts new key inside existing section");
+    Check(iniDoc.SetOrElide("picture", "fps_cap", "default", "default", elideDefault: true), "INI elides default key");
+    Check(iniDoc.Set("new_sec", "flag", "on"), "INI appends new section cleanly");
+    Check(iniDoc.TrySaveAtomic(settingsIniPath, out string iniSaveErr), "INI saves atomically (" + iniSaveErr + ")");
+
+    byte[] savedBytes = File.ReadAllBytes(settingsIniPath);
+    Check(!(savedBytes.Length >= 3 && savedBytes[0] == 0xEF && savedBytes[1] == 0xBB && savedBytes[2] == 0xBF),
+        "INI saves UTF-8 without BOM");
+    string savedText = Encoding.UTF8.GetString(savedBytes);
+    Check(savedText.Contains("; Header comment", StringComparison.Ordinal)
+          && savedText.Contains("upscaler = fsr ; keep inline", StringComparison.Ordinal)
+          && savedText.Contains("# keep hash comment", StringComparison.Ordinal)
+          && savedText.Contains("[custom_unknown]", StringComparison.Ordinal)
+          && savedText.Contains("hex_accent = #ff8800", StringComparison.Ordinal)
+          && !savedText.Contains("fps_cap", StringComparison.Ordinal),
+        "INI roundtrip preserves comments, inline comments, unknown sections, and elides default keys");
+
+    PortIniDocument reloadedIni = PortIniDocument.Load(settingsIniPath);
+    Check(reloadedIni.Get("picture", "upscaler") == "fsr"
+          && reloadedIni.Get("picture", "sharpness") == "0.5"
+          && reloadedIni.Get("picture", "fps_cap") is null
+          && reloadedIni.Get("untested", "shadow_res") == "2048"
+          && reloadedIni.Get("new_sec", "flag") == "on",
+        "reloaded INI matches every edited/elided value");
+
+    // 2. ControlsIniDocument：键鼠设置 + 键位映射 + VirtualKey/鼠标标识 + writeNoneWhenEmpty (= none)。
+    string controlsIniPath = Path.Combine(portProfileTestRoot, "7952987A", "controls.ini");
+    File.WriteAllText(controlsIniPath, "# user controls\nSensitivity = 0.135\nMoveUp = W\nSprint = Shift\n", new UTF8Encoding(false));
+    ControlsIniDocument ctrlDoc = LauncherControlsIni.LoadFile(controlsIniPath, keysSection: "", writeNoneKeys: ["Sprint"]);
+    Check(ctrlDoc.GetSetting("Sensitivity") == "0.135" && ctrlDoc.GetBinding("MoveUp") == "W",
+        "controls.ini loads settings and bindings");
+    Check(ctrlDoc.SetSetting("Sensitivity", "0.25") && ctrlDoc.SetBinding("RT", "Mouse1") && ctrlDoc.SetBinding("X", "Space"),
+        "controls.ini updates settings and key bindings");
+    Check(ctrlDoc.ClearBinding("Sprint") && ctrlDoc.ClearBinding("MoveUp"),
+        "controls.ini clears bindings (writeNoneWhenEmpty vs remove)");
+    Check(ctrlDoc.TrySaveAtomic(out string ctrlErr), "controls.ini saves atomically (" + ctrlErr + ")");
+    string ctrlRaw = File.ReadAllText(controlsIniPath);
+    Check(ctrlRaw.Contains("# user controls", StringComparison.Ordinal)
+          && ctrlRaw.Contains("Sprint = none", StringComparison.Ordinal)
+          && !ctrlRaw.Contains("MoveUp =", StringComparison.Ordinal),
+        "controls.ini preserves comments, writes '= none' for writeNoneWhenEmpty actions, and removes standard cleared keys");
+    ControlsIniDocument ctrlReload = LauncherControlsIni.LoadFile(controlsIniPath, keysSection: "", writeNoneKeys: ["Sprint"]);
+    Check(ctrlReload.GetSetting("Sensitivity") == "0.25"
+          && ctrlReload.GetBinding("RT") == "Mouse1"
+          && ctrlReload.GetBinding("X") == "Space"
+          && ctrlReload.GetBinding("Sprint") == string.Empty,
+        "controls.ini roundtrips cleanly and normalizes 'none' to empty string");
+    Check(LauncherControlsIni.TokenFromVirtualKey(0x57) == "W"
+          && LauncherControlsIni.TokenFromVirtualKey(0x20) == "Space"
+          && LauncherControlsIni.TokenFromVirtualKey(0x1B) == "Esc"
+          && LauncherControlsIni.TokenFromVirtualKey(0x64) == "Num4"
+          && LauncherControlsIni.TokenFromVirtualKey(0x70) == "F1"
+          && LauncherControlsIni.TokenFromVirtualKey(0xBD) == "0xBD"
+          && LauncherControlsIni.TokenFromMouseButton("left") == "Mouse1"
+          && LauncherControlsIni.TokenFromMouseButton("x2") == "Mouse5"
+          && LauncherControlsIni.TokenFromMouseButton("wheel_up") == "WheelUp"
+          && LauncherControlsIni.DisplayToken("Mouse1", "zh-CN") == "鼠标左键"
+          && LauncherControlsIni.DisplayToken("Mouse1", "zh-Hant") == "滑鼠左鍵"
+          && LauncherControlsIni.DisplayToken("Mouse1", "en") == "LMB"
+          && LauncherControlsIni.DisplayToken("Mouse1", "ja") == "左クリック"
+          && LauncherControlsIni.DisplayToken("Q, Mouse5", "zh-CN") == "Q, 侧键 5",
+        "controls.ini VirtualKey / mouse token (bindings.rs parity) & 4-lang display formatting works");
+
+    // 3. PortLaunchProfile JSON 解析、匹配、version.json launchProfile 覆盖/继承与 ApplyToLaunchPlan。
+    const string SyntheticProfilesJson = """
+    {
+      "schemaVersion": 1,
+      "profiles": [
+        {
+          "id": "demo-vodka",
+          "matchRepos": ["skuza-oss/vodka"],
+          "matchPatterns": ["(^|/)vodka-fork$"],
+          "title": { "zh-CN": "VODKA 专项", "zh-Hant": "VODKA 專項", "en": "VODKA Profile", "ja": "VODKA 専用" },
+          "storage": {
+            "dataLayout": "direct",
+            "titleId": "7952987A",
+            "settingsIni": { "relativePath": "{titleId}\\settings.ini", "elideDefault": true },
+            "controlsIni": { "relativePath": "{titleId}\\controls.ini", "keysSection": "keys" },
+            "themeSync": { "envVar": "LARP_OVERLAY_THEME", "enabledByOption": "sync_theme", "map": { "dark": "dark-slate", "light": "light-paper" } },
+            "sidecars": [
+              { "id": "mfg-ui", "relativePath": "RTX40MFG-UI.ini", "baseDir": "installDir", "section": "Settings", "delimiter": "=", "enabledByOption": "mfg_unlocker" }
+            ]
+          },
+          "pages": [
+            {
+              "id": "launch",
+              "title": { "zh-CN": "启动", "en": "Launch" },
+              "firstLaunch": true,
+              "sections": [
+                {
+                  "id": "core",
+                  "title": { "zh-CN": "核心", "en": "Core" },
+                  "options": [
+                    { "key": "console", "kind": "select", "default": "series-x", "target": "cli", "cliFlag": "--console", "emitWhen": "nonDefault", "firstLaunch": true },
+                    { "key": "stream_budget", "kind": "number", "default": "", "nullable": true, "target": "cli", "cliFlag": "--stream-budget", "emitWhen": "nonEmpty" },
+                    { "key": "dlss_int8", "kind": "toggle", "default": "false", "target": "env", "targetKey": "LARP_DLSS_INT8", "emitWhen": "truthy", "envTrueValue": "1" },
+                    { "key": "mfg_unlocker", "kind": "toggle", "default": "false", "target": "env", "targetKey": "LARP_MFG_UNLOCKER", "emitWhen": "truthy", "envTrueValue": "1" },
+                    { "key": "mfg_multiplier", "kind": "select", "default": "2", "target": "sidecar-ini", "sidecarId": "mfg-ui", "section": "Settings", "targetKey": "Multiplier", "emitWhen": "always", "dependsOn": { "key": "mfg_unlocker", "truthy": true } },
+                    { "key": "sync_theme", "kind": "toggle", "default": "true", "target": "theme-sync", "targetKey": "LARP_OVERLAY_THEME", "emitWhen": "truthy" },
+                    { "key": "upscaler", "kind": "select", "default": "default", "target": "ini", "section": "picture", "targetKey": "upscaler", "firstLaunch": true }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+    """;
+
+    var parsedProfiles = LauncherPortProfiles.ParseCatalog(SyntheticProfilesJson);
+    Check(parsedProfiles.Count == 1, "synthetic profile catalog parses");
+    var exactMatched = LauncherPortProfiles.ResolveForRepo("SKUZA-OSS/VODKA", parsedProfiles);
+    Check(exactMatched is { Id: "demo-vodka" }, "exact matchRepos resolves case-insensitively");
+    Check(exactMatched!.Title("zh-Hant") == "VODKA 專項" && exactMatched.Title("ja") == "VODKA 専用",
+        "4-language profile title resolves");
+    Check(LauncherPortProfiles.ResolveForRepo("someone/vodka-fork", parsedProfiles) is { Id: "demo-vodka" },
+        "regex matchPatterns resolves");
+    Check(LauncherPortProfiles.ResolveForRepo("unmatched/plain-port", parsedProfiles) is null,
+        "unmatched repo returns null (classic UI unchanged)");
+
+    // repos.json / version.json launchProfile 支持：字符串 ID、"none" 禁用与 extends 覆盖。
+    var lpCatalog = RepositoryCatalog.Parse("""
+    {
+      "repos": [
+        {
+          "repo": "custom/using-vodka",
+          "launchProfile": "demo-vodka",
+          "versions": [
+            {
+              "name": "v1",
+              "builds": [{ "id": "u", "executable": { "assetId": "a", "fileName": "a.exe", "sizeBytes": 10 } }]
+            },
+            {
+              "name": "v2",
+              "launchProfile": "none",
+              "builds": [{ "id": "u", "executable": { "assetId": "b", "fileName": "b.exe", "sizeBytes": 10 } }]
+            },
+            {
+              "name": "v3",
+              "launchProfile": { "extends": "demo-vodka", "removeOptions": ["dlss_int8"], "overrideOptions": { "console": { "default": "series-s" } } },
+              "builds": [{ "id": "u", "executable": { "assetId": "c", "fileName": "c.exe", "sizeBytes": 10 } }]
+            }
+          ]
+        }
+      ]
+    }
+    """);
+    var lpRepo = lpCatalog.Find("custom/using-vodka")!;
+    Check(LauncherPortProfiles.ResolveForRepo(lpRepo.Repo, parsedProfiles, lpRepo.Versions[0], lpRepo) is { Id: "demo-vodka" },
+        "repo-level launchProfile string ID selects built-in profile");
+    Check(LauncherPortProfiles.ResolveForRepo(lpRepo.Repo, parsedProfiles, lpRepo.Versions[1], lpRepo) is null,
+        "version-level launchProfile='none' disables dedicated profile");
+    var extendedProfile = LauncherPortProfiles.ResolveForRepo(lpRepo.Repo, parsedProfiles, lpRepo.Versions[2], lpRepo);
+    Check(extendedProfile is not null
+          && extendedProfile.FindOption("dlss_int8") is null
+          && extendedProfile.FindOption("console")?.DefaultValue == "series-s",
+        "version-level launchProfile extends removes and overrides options cleanly");
+
+    // ApplyToLaunchPlan：CLI / ENV / ThemeSync / Sidecar INI + 保护用户 ExtraSets + preview 模式不写盘。
+    string fakeInstallDir = Path.Combine(portProfileTestRoot, "port-vodka");
+    Directory.CreateDirectory(fakeInstallDir);
+    var basePlan = new LaunchPlan
+    {
+        Exe = Path.Combine(fakeInstallDir, "larp.exe"),
+        Args = ["run", @"D:\Games\GTA6\game.exe", "--execute", "--stream-budget", "1500"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal) { ["LARP_DATA_DIR"] = portProfileTestRoot },
+        Workdir = fakeInstallDir,
+    };
+    var storedProfileValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["console"] = "series-s",
+        ["stream_budget"] = "2400",
+        ["dlss_int8"] = "true",
+        ["mfg_unlocker"] = "true",
+        ["mfg_multiplier"] = "4",
+        ["sync_theme"] = "true",
+    };
+
+    var previewPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        exactMatched, basePlan, storedProfileValues, fakeInstallDir, portProfileTestRoot, @"D:\Games\GTA6",
+        new PortThemeContext(IsDark: false, AccentId: "", AccentHex: ""),
+        applySidecars: false,
+        protectedEnvKeys: new HashSet<string>(["LARP_DLSS_INT8"], StringComparer.OrdinalIgnoreCase));
+
+    Check(previewPlan.Args.Contains("--console") && previewPlan.Args.Contains("series-s"),
+        "profile CLI option appends --console series-s");
+    Check(previewPlan.Args.Count(a => a == "--stream-budget") == 1 && previewPlan.Args.Contains("2400"),
+        "profile CLI option replaces existing --stream-budget without duplication");
+    Check(!previewPlan.Env.ContainsKey("LARP_DLSS_INT8"),
+        "protected user ExtraSets env key is never overwritten by profile");
+    Check(previewPlan.Env.TryGetValue("LARP_MFG_UNLOCKER", out string? mfgEnv) && mfgEnv == "1",
+        "profile toggle env option emits LARP_MFG_UNLOCKER=1");
+    Check(previewPlan.Env.TryGetValue("LARP_OVERLAY_THEME", out string? themeEnv) && themeEnv == "light-paper",
+        "theme-sync maps light theme into LARP_OVERLAY_THEME");
+    Check(!File.Exists(Path.Combine(fakeInstallDir, "RTX40MFG-UI.ini")),
+        "preview mode (applySidecars=false) does not write sidecar INI to disk");
+
+    var launchAppliedPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        exactMatched, basePlan, storedProfileValues, fakeInstallDir, portProfileTestRoot, @"D:\Games\GTA6",
+        new PortThemeContext(IsDark: true, AccentId: "", AccentHex: ""),
+        applySidecars: true);
+    string sidecarPath = Path.Combine(fakeInstallDir, "RTX40MFG-UI.ini");
+    Check(launchAppliedPlan.Env["LARP_OVERLAY_THEME"] == "dark-slate"
+          && File.Exists(sidecarPath)
+          && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
+        "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
+
+    // 4. 真实内嵌 launch-profiles.json.gz：6 份专项配置档完整校验、7 个未适配仓库返回 null、四语齐全与精确启动行为。
+    var builtIn = LauncherPortProfiles.BuiltInProfiles;
+    Check(builtIn.Count == 6, $"embedded launch-profiles.json loads all 6 audited profiles (got {builtIn.Count})");
+    Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
+          && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
+          && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
+          && LauncherPortProfiles.ResolveForRepo("ProjectLeonida/mandy") is { Id: "mandy" }
+          && LauncherPortProfiles.ResolveForRepo("Zelbrad/VIda") is { Id: "vida" }
+          && LauncherPortProfiles.ResolveForRepo("gamingwithhomie/larp") is { Id: "larp-upstream" }
+          && LauncherPortProfiles.ResolveForRepo("larpcity/larp") is { Id: "larp-upstream" },
+        "all 6 dedicated profiles match their exact repos");
+
+    string[] untouchedRepos =
+    [
+        "iceboerg00/larp-amd", "DelusionalWizard/DelusionFix", "recklessfish/CNF-Larp",
+        "Androtim/MiniXS", "kodachromez/nerr-kodachrome", "TrustNo1/Darner", "cgz12345/larp-nomesh-patch",
+    ];
+    Check(untouchedRepos.All(repo => LauncherPortProfiles.ResolveForRepo(repo) is null),
+        "all 7 non-launcher repos resolve to null (classic UI unchanged)");
+
+    // 四语完整检查：每个配置档的标题、页、节、选项、选项值均含 zh-CN / zh-Hant / en / ja。
+    bool allFourLangsPresent = true;
+    foreach (PortLaunchProfile p in builtIn)
+    {
+        foreach (string lang in new[] { "zh-CN", "zh-Hant", "en", "ja" })
+        {
+            if (!p.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+            foreach (PortProfilePage pg in p.Pages)
+            {
+                if (!pg.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+                foreach (PortProfileSection sec in pg.Sections)
+                {
+                    if (!sec.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+                    foreach (PortProfileOption opt in sec.Options)
+                    {
+                        if (!opt.Labels.ContainsKey(lang)) allFourLangsPresent = false;
+                        foreach (PortProfileChoice ch in opt.Choices)
+                        {
+                            if (!ch.Labels.ContainsKey(lang)) allFourLangsPresent = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Check(allFourLangsPresent, "every embedded profile/page/section/option/choice carries all 4 languages (zh-CN/zh-Hant/en/ja)");
+
+    // VODKA 实测：28 [picture] + 81 [untested] + resolution + bindings.ini (11+35) + MFG/INT8/XeSS/LARP_OWNED/-- -skipToIIS。
+    var vodkaProfile = LauncherPortProfiles.FindById("vodka")!;
+    int vodkaPicIni = vodkaProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "picture");
+    int vodkaUntIni = vodkaProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "untested");
+    int vodkaKbActions = vodkaProfile.KeybindSchema!.Groups.Sum(g => g.Actions.Count);
+    Check(vodkaPicIni == 28 && vodkaProfile.FindOption("resolution")?.TargetKey == "LARP_RESOLUTION"
+          && vodkaUntIni == 81 && vodkaProfile.KeybindSchema.Settings.Count == 11 && vodkaKbActions == 35
+          && vodkaProfile.FirstLaunchOptions().Count >= 5,
+        $"VODKA parity verified (picIni={vodkaPicIni}, untIni={vodkaUntIni}, kb={vodkaProfile.KeybindSchema.Settings.Count}+{vodkaKbActions})");
+
+    string vodkaInstall = Path.Combine(portProfileTestRoot, "vodka-real-install");
+    string vodkaData = Path.Combine(portProfileTestRoot, "vodka-real-data");
+    Directory.CreateDirectory(Path.Combine(vodkaInstall, "streamline"));
+    Directory.CreateDirectory(Path.Combine(vodkaInstall, "mfg"));
+    Directory.CreateDirectory(Path.Combine(vodkaData, "7952987A"));
+    File.WriteAllBytes(Path.Combine(vodkaInstall, "streamline", "sl.interposer.dll"), [0]);
+    File.WriteAllBytes(Path.Combine(vodkaInstall, "mfg", "MFGUnlocker.dll"), [0]);
+    File.WriteAllText(Path.Combine(vodkaData, "bindings.ini"), "MoveUp = W\n", new UTF8Encoding(false));
+
+    var vodkaBasePlan = new LaunchPlan
+    {
+        Exe = Path.Combine(vodkaInstall, "vodka.exe"),
+        Args = ["run", @"D:\Games\GTA6\game.exe", "--execute"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal) { ["LARP_DATA_DIR"] = vodkaData },
+        Workdir = vodkaInstall,
+    };
+    var vodkaValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["allowTearing"] = "false",
+        ["dsTriggers"] = "false",
+        ["dsHaptics"] = "true",
+        ["asyncCompute"] = "false",
+        ["ultimateEdition"] = "true",
+        ["viceCityPack"] = "true",
+        ["skipIntro"] = "true",
+        ["useMfgUnlocker"] = "true",
+    };
+    var vodkaPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodkaProfile, vodkaBasePlan, vodkaValues, vodkaInstall, vodkaData, @"D:\Games\GTA6",
+        new PortThemeContext(IsDark: true, AccentId: "", AccentHex: ""), applySidecars: true);
+    Check(vodkaPlan.Args.Contains("--console") && vodkaPlan.Args.Contains("series-s")
+          && vodkaPlan.Args.IndexOf("--") > 0 && vodkaPlan.Args[^1] == "-skipToIIS",
+        "VODKA emits --console series-s before '-- -skipToIIS' passthrough");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_NO_TEARING") == "1"
+          && vodkaPlan.Env.GetValueOrDefault("LARP_DS_TRIGGERS") == "0"
+          && !vodkaPlan.Env.ContainsKey("LARP_DS_HAPTICS")
+          && vodkaPlan.Env.GetValueOrDefault("LARP_ASYNC_COMPUTE") == "0"
+          && vodkaPlan.Env.GetValueOrDefault("LARP_OWNED") == "9PN4LLBR8RCH,9PLVSSH8849X"
+          && vodkaPlan.Env.GetValueOrDefault("LARP_OVERLAY_THEME") == "ember"
+          && vodkaPlan.Env.GetValueOrDefault("LARP_MNK_BINDINGS") == Path.Combine(vodkaData, "bindings.ini")
+          && vodkaPlan.Env.GetValueOrDefault("LARP_MFG_UNLOCKER") == Path.Combine(vodkaInstall, "mfg", "MFGUnlocker.dll")
+          && PortIniDocument.Load(Path.Combine(vodkaInstall, "RTX40MFG-UI.ini")).Get("Overlay", "FirstLaunchMenuShown") == "1",
+        "VODKA inverted env vars, LARP_OWNED join, LARP_OVERLAY_THEME, LARP_MNK_BINDINGS, MFG-Unlocker & RTX40MFG-UI.ini sidecar all match spec");
+
+    // VODKA DLSS INT8 与 MFG-Unlocker 互斥防崩；XeSS FG 切换至 LARP_XESS_FG。
+    var vodkaInt8Values = new Dictionary<string, string>(vodkaValues, StringComparer.OrdinalIgnoreCase)
+    {
+        ["dlssInt8"] = "auto-precision",
+    };
+    var vodkaInt8Plan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodkaProfile, vodkaBasePlan, vodkaInt8Values, vodkaInstall, vodkaData, @"D:\Games\GTA6",
+        applySidecars: false);
+    Check(vodkaInt8Plan.Env.GetValueOrDefault("LARP_DLSS_INT8") == "auto-precision"
+          && vodkaInt8Plan.Env.GetValueOrDefault("LARP_DLSS_INT8_DIR") == Path.Combine(vodkaInstall, "dlss-int8")
+          && !vodkaInt8Plan.Env.ContainsKey("LARP_MFG_UNLOCKER"),
+        "VODKA DLSS INT8 emits LARP_DLSS_INT8 + DIR and suppresses LARP_MFG_UNLOCKER to avoid crash");
+
+    File.WriteAllText(Path.Combine(vodkaData, "7952987A", "settings.ini"),
+        "[picture]\nframe_generator = xess\nframe_generation = 3x\n", new UTF8Encoding(false));
+    var vodkaXessPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodkaProfile, vodkaBasePlan, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["useMfgUnlocker"] = "true" },
+        vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(vodkaXessPlan.Env.GetValueOrDefault("LARP_XESS_FG") == "3"
+          && !vodkaXessPlan.Env.ContainsKey("LARP_MFG_UNLOCKER"),
+        "VODKA XeSS frame generation emits LARP_XESS_FG=3 and suppresses MFG-Unlocker");
+
+    // Larp-D 实测：3 节 settings.ini (35+5+80=120)、Low-VRAM 联动、mnkEnabled=false -> LARP_CONTROLS=pad 且不传 LARP_MNK_BINDINGS。
+    var larpDProfile = LauncherPortProfiles.FindById("larp-d")!;
+    Check(larpDProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "picture") == 35
+          && larpDProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "hdr") == 5
+          && larpDProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "untested") == 80,
+        "Larp-D has exact 35 [picture] + 5 [hdr] + 80 [untested] INI keys");
+    var larpDPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        larpDProfile, vodkaBasePlan,
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["mnkEnabled"] = "false",
+            ["lowVramEnabled"] = "true",
+            ["lowVramKeptMib"] = "512",
+        },
+        vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(larpDPlan.Env.GetValueOrDefault("LARP_CONTROLS") == "pad"
+          && !larpDPlan.Env.ContainsKey("LARP_MNK_BINDINGS")
+          && larpDPlan.Env.GetValueOrDefault("LARP_KEPT_CAP_MB") == "512"
+          && larpDPlan.Env.GetValueOrDefault("LARP_TEX_BLOCK_MB") == "32"
+          && larpDPlan.Env.GetValueOrDefault("LARP_LOW_VRAM") == "1"
+          && !larpDPlan.Env.ContainsKey("LARP_MFG_UNLOCKER")
+          && !larpDPlan.Env.ContainsKey("LARP_OVERLAY_THEME"),
+        "Larp-D Low-VRAM group, pad mode, and zero VODKA-only env leakage verified");
+
+    // VIda 严格仅覆盖检查：保留 version.json 约 95 项底层 VICTORY_* 变量不动。
+    var vidaProfile = LauncherPortProfiles.FindById("vida")!;
+    var vidaBasePlan = new LaunchPlan
+    {
+        Exe = @"C:\port\vida\victory.exe",
+        Args = ["run", @"D:\Games\GTA6\game.exe", "--execute"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["VICTORY_POOL_BLOCK_MB"] = "32",
+            ["VICTORY_THIN_THREADS"] = "12",
+            ["VICTORY_SHADER_OPT"] = "255",
+            ["VICTORY_FSR_4K"] = "quality",
+        },
+        Workdir = @"C:\port\vida",
+    };
+    var vidaDefaultPlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vidaProfile, vidaBasePlan, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+        @"C:\port\vida", vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(vidaDefaultPlan.Env.Count == 4 && vidaDefaultPlan.Env["VICTORY_POOL_BLOCK_MB"] == "32"
+          && vidaDefaultPlan.Env["VICTORY_THIN_THREADS"] == "12" && vidaDefaultPlan.Env["VICTORY_FSR_4K"] == "quality",
+        "VIda default values preserve all version.json low-level VICTORY_* env vars untouched");
+    var vidaOverridePlan = LauncherPortProfiles.ApplyToLaunchPlan(
+        vidaProfile, vidaBasePlan, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["dlssFg"] = "3" },
+        @"C:\port\vida", vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(vidaOverridePlan.Env["VICTORY_POOL_BLOCK_MB"] == "32"
+          && vidaOverridePlan.Env["VICTORY_DLSS_FG_MULT"] == "3"
+          && vidaOverridePlan.Env["VICTORY_DLSS_FRAMEGEN"] == "1"
+          && vidaOverridePlan.Env["VICTORY_FSR_FRAMEGEN"] == "0",
+        "VIda overlay-only override emits DLSS FG vars while preserving version.json env vars");
+
+    // ReVIctory overlay.txt 旁路同步（仅当文件存在时同步，不凭空创建）。
+    var revictoryProfile = LauncherPortProfiles.FindById("revictory")!;
+    string rvDataDir = Path.Combine(portProfileTestRoot, "revictory-data");
+    Directory.CreateDirectory(rvDataDir);
+    string rvOverlayPath = Path.Combine(rvDataDir, "overlay.txt");
+    _ = LauncherPortProfiles.ApplyToLaunchPlan(
+        revictoryProfile, vidaBasePlan, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["fsr"] = "balanced" },
+        @"C:\port\rv", rvDataDir, @"D:\Games\GTA6", applySidecars: true);
+    Check(!File.Exists(rvOverlayPath), "ReVIctory overlay.txt (onlyIfExists=true) is not created when absent");
+    File.WriteAllText(rvOverlayPath, "# existing overlay\nfsr_profile=off\nfsr_version=3\n", new UTF8Encoding(false));
+    _ = LauncherPortProfiles.ApplyToLaunchPlan(
+        revictoryProfile, vidaBasePlan, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["fsr"] = "balanced", ["cap"] = "16.667" },
+        @"C:\port\rv", rvDataDir, @"D:\Games\GTA6", applySidecars: true);
+    var rvOverlayReloaded = PortIniDocument.Load(rvOverlayPath, "=");
+    Check(rvOverlayReloaded.Get("", "fsr_profile") == "balanced"
+          && rvOverlayReloaded.Get("", "fsr_version") == "4"
+          && rvOverlayReloaded.Get("", "frame_interval_ms") == "16.667"
+          && File.ReadAllText(rvOverlayPath).Contains("# existing overlay", StringComparison.Ordinal),
+        "ReVIctory overlay.txt sync updates existing file losslessly");
+}
+finally
+{
+    try { if (Directory.Exists(portProfileTestRoot)) Directory.Delete(portProfileTestRoot, recursive: true); }
+    catch (IOException) { }
+    catch (UnauthorizedAccessException) { }
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

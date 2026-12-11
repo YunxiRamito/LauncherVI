@@ -232,6 +232,46 @@ function compareHead(where, head, sizeBytes) {
   }
 }
 
+// 规范化 spec.launchProfile / spec.repoLaunchProfile：
+// 支持配置档 id 字符串、"none"、false、内联对象（含 extends 或 id+pages），以及 null（显式清除）。
+function normalizeLaunchProfile(value, where) {
+  if (value === null) return null;
+  if (value === false) return false;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(`${where} 不能为空字符串（清除请填 null，禁用请填 "none" 或 false）`);
+    return trimmed;
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const hasExtends = typeof value.extends === 'string' && value.extends.trim().length > 0;
+    const hasInlineId = typeof value.id === 'string' && value.id.trim().length > 0 && Array.isArray(value.pages);
+    if (!hasExtends && !hasInlineId) {
+      throw new Error(`${where} 内联对象必须包含非空 extends，或包含非空 id 与 pages 数组`);
+    }
+    if (value.pages !== undefined && !Array.isArray(value.pages)) {
+      throw new Error(`${where}.pages 必须是数组`);
+    }
+    if (value.removeOptions !== undefined && (!Array.isArray(value.removeOptions) || value.removeOptions.some((item) => typeof item !== 'string'))) {
+      throw new Error(`${where}.removeOptions 必须是字符串数组`);
+    }
+    if (value.overrideOptions !== undefined && (!value.overrideOptions || typeof value.overrideOptions !== 'object' || Array.isArray(value.overrideOptions))) {
+      throw new Error(`${where}.overrideOptions 必须是对象`);
+    }
+    if (value.extraPages !== undefined && !Array.isArray(value.extraPages)) {
+      throw new Error(`${where}.extraPages 必须是数组`);
+    }
+    return JSON.parse(JSON.stringify(value));
+  }
+  throw new Error(`${where} 必须是配置档 id 字符串、"none"、false、内联对象或 null`);
+}
+
+function applyLaunchProfileOverride(target, rawValue, where) {
+  if (rawValue === undefined) return;
+  const normalized = normalizeLaunchProfile(rawValue, where);
+  if (normalized === null) delete target.launchProfile;
+  else target.launchProfile = normalized;
+}
+
 // 索引里的每个可下载条目：builds[].executable 加版本级 executable，按 assetId 去重。
 function executablesOf(version) {
   const list = [];
@@ -300,6 +340,10 @@ async function publish(options) {
   if (version.builds.length === 0) version.builds = [{ id: 'universal', executable }];
   version.executable = version.builds[0].executable;
   version.configFile = configFile;
+  applyLaunchProfileOverride(version, spec.launchProfile, 'spec.launchProfile');
+  if (spec.repoLaunchProfile !== undefined) {
+    normalizeLaunchProfile(spec.repoLaunchProfile, 'spec.repoLaunchProfile');
+  }
 
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
   const backupPath = `${catalogPath}.bak-${stamp}-${spec.version}`;
@@ -373,6 +417,7 @@ async function publish(options) {
       versionJson.builtAt = spec.builtAt;
       if (spec.source) versionJson.source = Object.assign({}, versionJson.source || {}, spec.source);
       versionJson.executable = executable;
+      applyLaunchProfileOverride(versionJson, spec.launchProfile, 'spec.launchProfile');
       fs.writeFileSync(path.join(targetDir, 'version.json'), JSON.stringify(versionJson, null, 2) + '\n');
     }
     const buildsJson = path.join(templateDir, 'builds.json');
@@ -387,6 +432,7 @@ async function publish(options) {
     const licenseFile = path.join(templateDir, 'LICENSE.txt');
     if (fs.existsSync(licenseFile)) fs.copyFileSync(licenseFile, path.join(targetDir, 'LICENSE.txt'));
 
+    applyLaunchProfileOverride(entry, spec.repoLaunchProfile, 'spec.repoLaunchProfile');
     entry.versions.unshift(version);
 
     fs.copyFileSync(catalogPath, backupPath);
@@ -509,4 +555,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { main, publish, checkCatalog, parseArgs, objectKeyFor, executablesOf, STORAGE_MODES };
+module.exports = { main, publish, checkCatalog, parseArgs, objectKeyFor, executablesOf, normalizeLaunchProfile, STORAGE_MODES };

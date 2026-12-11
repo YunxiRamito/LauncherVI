@@ -222,6 +222,13 @@ internal sealed class UiSettings
     public Dictionary<string, Dictionary<string, string>> LaunchProfiles { get; set; } =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 已经弹出过「首次启动专项配置」引导的仓库集合（仓库版本更新时保留，卸载后清除）。
+    /// 新增字段默认空集：升级启动器后，已部署专项仓库但从未弹过引导的用户会在下次启动前自动弹出一次。
+    /// </summary>
+    public HashSet<string> PortProfilePromptedRepos { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public double Scale { get; set; } = 1;
 }
 
@@ -341,6 +348,12 @@ internal sealed class LauncherSettings
     public LaunchParamsSettings Params { get; set; } = new();
     /// <summary>可选按仓库独立保存的画面/附加参数；开启独立配置后才会写入，关闭则回落全局 Params。</summary>
     public Dictionary<string, LaunchParamsSettings> RepoParams { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// 每个匹配专项配置档的仓库所保存的非 INI 选项值（<c>env</c> / <c>cli</c> / <c>sidecar-ini</c> / <c>theme-sync</c>）。
+    /// 与 <see cref="Params"/> / <see cref="RepoParams"/> 互不干扰，未匹配专项配置档的仓库完全不读写此表。
+    /// </summary>
+    public Dictionary<string, Dictionary<string, string>> PortProfileValues { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
     public PrecompileSettings Precompile { get; set; } = new();
     public BuildSettings Build { get; set; } = new();
     public CloudSettings Cloud { get; set; } = new();
@@ -468,6 +481,79 @@ internal sealed class LauncherSettings
     {
         if (repo.Length > 0)
             Ui.LaunchProfiles.Remove(repo);
+    }
+
+    internal IReadOnlyDictionary<string, string> PortProfileValuesFor(string? repo)
+    {
+        string key = Clean(repo);
+        return key.Length > 0 && PortProfileValues.TryGetValue(key, out var map) && map is not null
+            ? map
+            : EmptyLaunchProfile;
+    }
+
+    internal string? GetPortProfileValue(string? repo, string optionKey)
+    {
+        string repoKey = Clean(repo);
+        string key = Clean(optionKey);
+        if (repoKey.Length == 0 || key.Length == 0)
+            return null;
+        return PortProfileValues.TryGetValue(repoKey, out var map) && map is not null
+               && map.TryGetValue(key, out string? value)
+            ? value
+            : null;
+    }
+
+    internal void SetPortProfileValue(string? repo, string optionKey, string? value)
+    {
+        string repoKey = Clean(repo);
+        string key = Clean(optionKey);
+        if (repoKey.Length == 0 || key.Length == 0)
+            return;
+
+        if (value is null)
+        {
+            if (PortProfileValues.TryGetValue(repoKey, out var existing) && existing is not null)
+            {
+                existing.Remove(key);
+                if (existing.Count == 0)
+                    PortProfileValues.Remove(repoKey);
+            }
+            return;
+        }
+
+        if (!PortProfileValues.TryGetValue(repoKey, out var map) || map is null)
+        {
+            map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            PortProfileValues[repoKey] = map;
+        }
+        map[key] = value.Trim();
+    }
+
+    internal void ClearPortProfileValues(string? repo)
+    {
+        string repoKey = Clean(repo);
+        if (repoKey.Length > 0)
+            PortProfileValues.Remove(repoKey);
+    }
+
+    internal bool HasPortProfilePrompted(string? repo)
+    {
+        string repoKey = Clean(repo);
+        return repoKey.Length > 0 && Ui.PortProfilePromptedRepos.Contains(repoKey);
+    }
+
+    internal void MarkPortProfilePrompted(string? repo)
+    {
+        string repoKey = Clean(repo);
+        if (repoKey.Length > 0)
+            Ui.PortProfilePromptedRepos.Add(repoKey);
+    }
+
+    internal void ClearPortProfilePrompted(string? repo)
+    {
+        string repoKey = Clean(repo);
+        if (repoKey.Length > 0)
+            Ui.PortProfilePromptedRepos.Remove(repoKey);
     }
 
     internal static bool SupportsRepoParamsOverride(string? repo) =>
@@ -770,6 +856,7 @@ internal sealed class LauncherSettings
     {
         Installed.Remove(repo);
         SeenVersions.Remove(repo);
+        ClearPortProfilePrompted(repo);
     }
 
     /// <summary>Clamp every value that came from disk or a remote document.</summary>
@@ -794,6 +881,24 @@ internal sealed class LauncherSettings
             cleanedRepoParams[key] = entry.Value;
         }
         RepoParams = cleanedRepoParams;
+
+        var cleanedPortProfileValues = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in (PortProfileValues ?? []).Take(64))
+        {
+            string repoKey = Clean(entry.Key);
+            if (repoKey.Length == 0 || entry.Value is null || entry.Value.Count == 0)
+                continue;
+            var cleanedValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in entry.Value.Take(256))
+            {
+                string optKey = Clean(item.Key);
+                if (optKey.Length > 0 && item.Value is not null)
+                    cleanedValues[optKey] = item.Value.Trim();
+            }
+            if (cleanedValues.Count > 0)
+                cleanedPortProfileValues[repoKey] = cleanedValues;
+        }
+        PortProfileValues = cleanedPortProfileValues;
 
         Precompile ??= new PrecompileSettings();
         Precompile.CacheMode = Precompile.CacheMode is "shared" or "perPort" ? Precompile.CacheMode : "perPort";
@@ -889,6 +994,14 @@ internal sealed class LauncherSettings
             if (cleaned.Count > 0)
                 Ui.LaunchProfiles[repoKey] = cleaned;
         }
+        var cleanedPrompted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string repoKey in (Ui.PortProfilePromptedRepos ?? []).Take(128))
+        {
+            string trimmed = Clean(repoKey);
+            if (trimmed.Length > 0)
+                cleanedPrompted.Add(trimmed);
+        }
+        Ui.PortProfilePromptedRepos = cleanedPrompted;
         // 旧的 themeMode / themeAccent（壁纸取色）已随壁纸功能删除；旧文件里的键会被忽略。
         Ui.Scale = double.IsFinite(Ui.Scale) ? Math.Clamp(Ui.Scale, 0.8, 1.25) : 1;
 

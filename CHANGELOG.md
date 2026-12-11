@@ -1,16 +1,23 @@
 # 变更记录
 
-## 未发布
+## 0.3.3 · 2026-12-12
 
-- **修复声明式插件（纯 JSON）的组件从未进入画布**：上一版放行了 `IsLoadable` 的声明式分支，但 `AllWidgets()` 只遍历 `CodeWidgets`，`DeclarativeWidgets` 仅在设置页被统计一次——插件"加载成功（1 个组件）"，画布上却什么都不出现。现在 `AllWidgets()` 会把声明式组件展开成 `WidgetDescriptor`（标题 / 图标 / 尺寸 / Body），画布与设置页拿到的是同一份。
-- **修复启动会话悬挂**：`BeginPluginLaunch` 现在先给上一次未收口的会话补一个结束（脚本秒退、强停后立刻重来都不会让插件永远停在 running）；自定义仓库"两秒内秒退"分支在弹窗前补发 `NotifyExited`。
-- 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` 73/73、`AdapterContractChecks` 55/55、`RepositoryBuildChecks` 304/304；实机替换本地构建后声明式插件日志 `已加载声明式插件（1 个组件）`，进程稳定（验证后已还原安装版）。
+- 版本：`0.3.3`，文件版本：`0.3.3.0`（正式 Release）。
 
-- **插件层 P2 清理**（审计报告里的剩余项）：
-  - **设置文件按 id 隔离**：文件名从"非法字符换成 `_`"（多对一，`com/a` 与 `com_a` 会互相覆盖）改成 `Uri.EscapeDataString` 可逆转义，超长 id 补哈希后缀；读写加锁（两个线程同时 `Save` 时不再互相覆盖丢键）；设置文件损坏时先改名成 `.corrupt-<时间>` 保留证据，不再用空字典把它覆盖掉。
-  - **插件设置页不再丢输入**：`ApplyPalette` 只在画刷颜色真的变化时才重建列表——它随每次外壳重绘被调用（主题包、DPI、插件改画刷），原来每次 `Children.Clear()` 会把正在输入的表单值、焦点和滚动位置一起清掉。
-  - **浮层命中测试逐层设置**：不再"只要有一个浮层要点击，整块铺满窗口的容器就变成吞点击的罩子"；容器本身没有背景，空白处保持穿透，每个浮层按自己的 `WantsHitTest` 决定是否接收鼠标。
-  - 删掉 `src/Plugins/PluginUiRenderer.cs`：全仓零引用的死代码，真正生效的是契约里的 `UiNodeRenderer`，留着只会让两份渲染语义继续漂移。
+- **6 端口数据驱动专项启动配置档引擎**（`launch-profiles.json`、`LauncherPortProfiles.cs`、`LauncherPortIniStore.cs`、`LauncherControlsIni.cs`、`LaunchParamsPane.PortProfile.cs`、`LaunchParamsPane.Keybinds.cs`）：
+  - 内置 6 套经二进制实测核对的四语专项配置档，覆盖 **VODKA**（完整对齐图形 / 81 项引擎高级参数 / 启动与主题联动 / 侧载配置 / 键位控制）、**Larp-D**（含 HDR 与光线重建）、**ReVIctory**（含 `overlay.txt` / `bindings.txt`）、**Mandy**（`LEONIDA_*`）、**VIda**（仅覆盖式 `VICTORY_*` 叠加，保留底层调优变量）与 **Larp 上游**（含 `controls.ini`）；
+  - 专项「启动参数」页支持分段导航、81 项高级引擎参数实时搜索与「仅看已修改」筛选、4 位小数灵敏度精度，以及交互式实时按键捕获面板；
+  - 支持在线目录 `repos.json` / `version.json` 的 `launchProfile` 声明（内置 ID / `"none"` / `false` / `extends` 增量补丁 / 完整内联对象），未命中配置档的仓库（如 Darner 等）保持经典启动参数界面与启动行为 100% 不变。
+- **首次启动专项配置弹窗**（`PortProfileFirstLaunchDialog.cs`、`MainWindow.Launch.cs`、`LauncherSettings.cs`）：
+  - 命中专项配置档的端口在首次启动前弹出快捷配置窗，提供「保存并启动」「前往完整专项设置」与「暂不设置，直接启动」三种操作；
+  - 端口后续版本更新保持静默不重复打扰，仅在卸载该端口后重置首次提醒；未匹配配置档的仓库不弹窗。
+- **启动前弹窗期间保持游戏加载动画连续不断流**（`MainWindow.Launch.cs`、`MainWindow.Themes.cs`、`MainWindow.Larp.cs`）：
+  - 下载可选组件弹窗（`RepositoryExtrasDialog`）、首次启动专项配置弹窗（`PortProfileFirstLaunchDialog`）与 NVIDIA 着色器缓存提示弹窗现在直接浮层覆盖在当前加载动画之上，不再撕裂、中断或重启加载舞台，并同步保护 ESC 返回与 60 秒超时守卫。
+- **插件层收尾修复合并（PR #81，感谢 @EMUMUI）**（`LauncherPluginHost.cs`、`LauncherPluginServices.cs`、`MainWindow.CustomRepository.cs`、`MainWindow.Overlay.cs`、`MainWindow.PluginSession.cs`、`PluginsPane.xaml.cs`）：
+  - **声明式插件组件正式进入画布**：`AllWidgets()` 展开 `DeclarativeWidgets` 为 `WidgetDescriptor`（标题 / 图标 / 尺寸 / Body），画布与设置页共用同一份组件目录；
+  - **启动会话幂等收口**：`BeginPluginLaunch` 先补齐未结束的旧会话，自定义仓库秒退分支在弹窗前补发 `NotifyExited`，消除插件会话永久停留在 running 的问题；
+  - **设置隔离与稳定性清理**：`PluginSettingsStore` 改用可逆 `Uri.EscapeDataString`（超长 ID 补 SHA-256 后缀）加锁落盘并将损坏文件备份为 `.corrupt-*`；`PluginsPane.ApplyPalette` 仅在画刷颜色实际变化时重建列表避免丢失表单输入；浮层命中测试改为逐 mount 独立控制；移除零引用的死代码 `src/Plugins/PluginUiRenderer.cs`。
+- **同步补齐全部新增界面的简体中文、繁體中文、English、日本語四语文案与配套发布/维护文档**。
 
 ## 0.3.2 · 2026-12-12
 

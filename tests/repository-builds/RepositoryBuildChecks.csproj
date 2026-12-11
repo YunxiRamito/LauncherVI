@@ -32,5 +32,10 @@
     <Compile Include="../../src/Engine/LauncherTitleDumps.cs" Link="LauncherTitleDumps.cs" />
     <!-- NVIDIA 驱动着色器堆配置：双协议（nvprofile / nv-profile）探测与 0x887A0005 判定。 -->
     <Compile Include="../../src/Engine/LauncherNvidiaProfile.cs" Link="LauncherNvidiaProfile.cs" />
+    <!-- 专项端口配置档引擎：JSON Schema 解析、无损 INI / controls.ini 原子读写与启动合成。 -->
+    <Compile Include="../../src/Engine/LauncherPortIniStore.cs" Link="LauncherPortIniStore.cs" />
+    <Compile Include="../../src/Engine/LauncherControlsIni.cs" Link="LauncherControlsIni.cs" />
+    <Compile Include="../../src/Engine/LauncherPortProfiles.cs" Link="LauncherPortProfiles.cs" />
+    <EmbeddedResource Include="../../Resources/compiled/launch-profiles.json.gz" LogicalName="LauncherVI.PortProfiles" />
   </ItemGroup>
 </Project>

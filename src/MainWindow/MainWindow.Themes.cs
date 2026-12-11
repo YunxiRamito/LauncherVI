@@ -21,6 +21,8 @@ public sealed partial class MainWindow
     private bool _returningFromLaunchLoading;
     private Task? _returningFromLaunchLoadingTask;
     private bool _inlineLaunchLoading;
+    private int _preLaunchDialogDepth;
+    private bool _restoreThemePlaybackTabStop;
     private bool _hasProtocolActivation;
     private bool _themeStoreUnavailable;
     private bool _themeImportPending;
@@ -90,6 +92,8 @@ public sealed partial class MainWindow
         };
         ThemePlayback.ReturnRequested += (_, _) =>
         {
+            if (_preLaunchDialogDepth > 0 || HasOtherOpenContentDialog())
+                return;
             PlayThemeSound("back");
             _ = ReturnFromLaunchLoadingAsync();
         };
@@ -398,6 +402,13 @@ public sealed partial class MainWindow
         if ((!_inlineLaunchLoading && !_launchLoadingScreenOpen) || args.Handled
             || args.Key is not (VirtualKey.Escape or VirtualKey.Back))
             return;
+        // 启动前弹窗（可选组件 / 首次端口配置 / NVIDIA 提示）打开期间，保持游戏载入动画运行，
+        // 同时吞掉宿主侧的 Esc/Back，避免落到后注册的 ThemePlayback.Playback_PreviewKeyDown 误关加载页。
+        if (_preLaunchDialogDepth > 0 || HasOtherOpenContentDialog())
+        {
+            args.Handled = true;
+            return;
+        }
         args.Handled = true;
         if (!args.KeyStatus.WasKeyDown)
         {
@@ -405,6 +416,46 @@ public sealed partial class MainWindow
             CancelPendingLaunch();
             _ = ReturnFromLaunchLoadingAsync();
         }
+    }
+
+    /// <summary>
+    /// 进入启动前模态弹窗作用域：保持游戏载入动画与内联加载态在后台持续运行，不收起也不重建 ThemePlayback；
+    /// 仅在弹窗打开期间阻止加载层抢占焦点或被 Esc/Back 误关闭。
+    /// </summary>
+    private IDisposable EnterPreLaunchDialogScope()
+    {
+        if (_preLaunchDialogDepth == 0 && _launchLoadingScreenOpen)
+        {
+            _restoreThemePlaybackTabStop = ThemePlayback.IsTabStop;
+            ThemePlayback.IsTabStop = false;
+        }
+        _preLaunchDialogDepth++;
+        return new PreLaunchDialogScope(this);
+    }
+
+    private void ExitPreLaunchDialogScope()
+    {
+        if (_preLaunchDialogDepth <= 0)
+            return;
+        _preLaunchDialogDepth--;
+        if (_preLaunchDialogDepth == 0)
+        {
+            bool restore = _restoreThemePlaybackTabStop;
+            _restoreThemePlaybackTabStop = false;
+            if (_launchLoadingScreenOpen && restore)
+            {
+                ThemePlayback.IsTabStop = true;
+                if (!_closed)
+                    ThemePlayback.Focus(FocusState.Programmatic);
+            }
+        }
+    }
+
+    private sealed class PreLaunchDialogScope(MainWindow owner) : IDisposable
+    {
+        private MainWindow? _owner = owner;
+
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.ExitPreLaunchDialogScope();
     }
 
     private void InitializeThemeSounds()

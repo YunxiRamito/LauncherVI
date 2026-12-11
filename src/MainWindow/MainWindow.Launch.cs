@@ -856,6 +856,9 @@ public sealed partial class MainWindow
             return;
         if (_launchInFlight)
         {
+            // 启动前弹窗正在等用户操作：不能当成卡死强制复位。
+            if (_preLaunchDialogDepth > 0)
+                return;
             // 上一次流程可能卡在收尾（隐藏加载动画失败等）没放开旗标：超时直接复位，
             // 否则按钮看着能点、点下去永远没反应。
             if (_launchFlowStartedAt is { } started && (DateTime.UtcNow - started).TotalSeconds > 60)
@@ -916,6 +919,7 @@ public sealed partial class MainWindow
 
         var job = LauncherRuntime.Jobs.Start("launch", repo, repo);
         _launchJob = job;
+        bool openFullProfileSettingsAfterExit = false;
         try
         {
             // 契约来自目录接口：已安装的端口不会再走安装分支，这里单独补齐一次。
@@ -990,8 +994,27 @@ public sealed partial class MainWindow
                 }
             }
 
-            // 仓库启动配置不再在点击「启动游戏」时自动弹窗：默认直接按仓库默认配置启动，
-            // 需要自定义选项的用户可从侧栏「启动参数」手动打开配置弹窗。
+            // 若该移植仓库拥有专属 JSON 配置档且从未弹出过首次引导，在真正启动前弹出快速配置框；
+            // 更新端口版本不清空已提示记录，仅卸载后重新部署才会再次引导；未匹配配置档的仓库永不弹窗。
+            RepositoryVersion? contractVersion = VersionFor(repo, installed.Version);
+            RepositoryRecord? repoRecord = _repositoryCatalog?.Find(repo);
+            PortLaunchProfile? portProfile = LauncherPortProfiles.ResolveForRepo(
+                repo, contractVersion, repoRecord, installed.PortDir);
+
+            if (portProfile is not null && !settings.HasPortProfilePrompted(repo))
+            {
+                PortProfileFirstLaunchAction firstLaunchAction =
+                    await PromptPortProfileFirstLaunchAsync(job, repo, portProfile, installed.PortDir, token)
+                        .ConfigureAwait(true);
+                if (firstLaunchAction == PortProfileFirstLaunchAction.OpenFullSettings)
+                {
+                    openFullProfileSettingsAfterExit = true;
+                    job.Finish(LauncherJobState.Cancelled);
+                    SetLaunchHint(null);
+                    return;
+                }
+            }
+
             // 可选组件幂等兜底。
             if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
             {
@@ -1020,7 +1043,7 @@ public sealed partial class MainWindow
             // 启动契约：version.json 的 launch 优先，缺失字段再回落适配器；设置页的启动参数同步合并进去。
             LaunchPlan? plan = null;
             string contractError = string.Empty;
-            if (VersionFor(repo, installed.Version) is { } contractVersion)
+            if (contractVersion is not null)
                 plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out contractError);
 
             plan ??= adapter is not null
@@ -1054,7 +1077,7 @@ public sealed partial class MainWindow
             if (larpOutput is not null || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
                 await PrepareLarpShaderHeapAsync(plan, larpGpu, token, repo, job, interactive: true).ConfigureAwait(true);
 
-            if (activeParams.OverrideGameSettings)
+            if (portProfile is null && activeParams.OverrideGameSettings)
             {
                 var menuSynced = LauncherLaunch.SyncRuntimeMenuSettings(plan, activeParams, LauncherPaths.DataDir);
                 if (menuSynced.Count > 0)
@@ -1191,7 +1214,102 @@ public sealed partial class MainWindow
                 await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
                 UpdateLaunchAvailability();
                 UpdateForceStopButton();
+                if (openFullProfileSettingsAfterExit && !_closed)
+                    OpenLaunchParamsSettingsForRepo(repo);
             }
+        }
+    }
+
+    /// <summary>
+    /// 首次启动专属配置档引导弹窗：保持游戏载入动画与状态在后台持续运行，
+    /// 仅当用户选择「前往完整专项设置」时收起载入态并跳转到「设置 → 启动参数」。
+    /// </summary>
+    private async Task<PortProfileFirstLaunchAction> PromptPortProfileFirstLaunchAsync(
+        LauncherJob job, string repo, PortLaunchProfile profile, string? installDir, CancellationToken token)
+    {
+        if (_closed || Root.XamlRoot is not { } xamlRoot)
+            return PortProfileFirstLaunchAction.SkipAndLaunch;
+
+        UpdateStageCaption(TextOrFallback("portProfileFirstLaunchWaitingStatus", "等待确认首次启动配置"));
+
+        PortProfileFirstLaunchResult result;
+        using (EnterPreLaunchDialogScope())
+        {
+            try
+            {
+                var theme = LauncherDialogTheme.FromPalette(_palette,
+                    _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+                result = await PortProfileFirstLaunchDialog.ShowAsync(
+                    xamlRoot,
+                    repo,
+                    profile,
+                    LauncherRuntime.Settings,
+                    _text,
+                    theme,
+                    DispatcherQueue,
+                    token,
+                    AttachDialogBackSound,
+                    installDir).ConfigureAwait(true);
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+                                              or InvalidOperationException)
+            {
+                if (_closed)
+                    return PortProfileFirstLaunchAction.SkipAndLaunch;
+                token.ThrowIfCancellationRequested();
+                LauncherLog.Write("launch", $"首次专项配置弹窗未能打开（{profile.Id}）：{error.Message}");
+                job.Log($"首次专项配置弹窗未能打开（{error.Message}），本次按默认配置直接启动", "warn");
+                return PortProfileFirstLaunchAction.SkipAndLaunch;
+            }
+        }
+
+        if (_closed)
+            return PortProfileFirstLaunchAction.SkipAndLaunch;
+        token.ThrowIfCancellationRequested();
+
+        if (result.SaveWarning is { Length: > 0 } warning)
+            job.Log($"专项配置写入警告（{profile.Id}）：{warning}", "warn");
+
+        switch (result.Action)
+        {
+            case PortProfileFirstLaunchAction.SaveAndLaunch:
+                job.Log($"首次专项配置（{profile.Id}）：已保存 {result.SavedCount} 项改动并继续启动");
+                break;
+            case PortProfileFirstLaunchAction.OpenFullSettings:
+                job.Log($"首次专项配置（{profile.Id}）：用户选择前往完整专项设置，暂缓本次启动");
+                break;
+            default:
+                job.Log($"首次专项配置（{profile.Id}）：用户选择暂不设置，直接启动");
+                break;
+        }
+        return result.Action;
+    }
+
+    /// <summary>收起主页浮层并直接打开「设置 → 启动参数」到指定仓库的专项配置页。</summary>
+    private void OpenLaunchParamsSettingsForRepo(string repo)
+    {
+        if (_closed)
+            return;
+
+        var settings = LauncherRuntime.Settings;
+        if (!string.Equals(settings.Ui.SelectedRepo, repo, StringComparison.OrdinalIgnoreCase))
+        {
+            settings.Ui.SelectedRepo = repo;
+            LauncherRuntime.Save();
+        }
+        RepositoryPickerPanel.Dismiss();
+        SetMainInteractive(false);
+        SetSettingsRailVisible(false, animate: false);
+        try
+        {
+            PreferencesPane.Open(LaunchButton, _reduceMotion, _text.Get, "launchParams");
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            LauncherLog.Write("ui", $"打开专项启动参数设置页失败：{error.Message}");
+            RefreshMainInteractive();
+            ApplySettingsRail(reconcileDismissFocus: false);
         }
     }
 
@@ -1801,21 +1919,15 @@ public sealed partial class MainWindow
             return false;
 
         IReadOnlyList<PendingRepositoryExtra> toInstall = pending;
-        if (Root.XamlRoot is not null)
+        if (Root.XamlRoot is { } xamlRoot)
         {
-            // 主题加载页（WebView2 全屏层）会盖住 XAML ContentDialog：弹窗前先收起，弹完再恢复。
-            bool suspendLoadingScreen = _launchLoadingScreenOpen;
-            StopStage();
-            if (suspendLoadingScreen)
-                await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
+            // 保持游戏载入动画与内联加载态在后台持续运行，不收起也不重建 ThemePlayback：
+            // WinUI 3 WebView2 走 DirectComposition 合成，PopupRoot 里的 ContentDialog 自然浮在加载层上方。
+            UpdateStageCaption(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
 
-            if (_closed)
-                return false;
-            token.ThrowIfCancellationRequested();
-
-            if (Root.XamlRoot is { } xamlRoot)
+            RepositoryExtrasSelection selection;
+            using (EnterPreLaunchDialogScope())
             {
-                RepositoryExtrasSelection selection;
                 try
                 {
                     var theme = LauncherDialogTheme.FromPalette(_palette,
@@ -1833,43 +1945,34 @@ public sealed partial class MainWindow
                     job.Log($"可选组件弹窗未能打开（{error.Message}），本次暂时跳过安装", "warn");
                     foreach (PendingRepositoryExtra item in pending)
                         _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
-                    if (suspendLoadingScreen)
-                        await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
                     return true;
                 }
-
-                if (_closed)
-                    return false;
-                token.ThrowIfCancellationRequested();
-
-                if (suspendLoadingScreen)
-                    await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
-
-                if (selection.Action == RepositoryExtrasDialogAction.SkipAllTemporary)
-                {
-                    foreach (PendingRepositoryExtra item in pending)
-                    {
-                        _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
-                        job.Log($"可选文件 {item.Extra.Id}：用户选择暂时跳过，本次继续启动", "info");
-                    }
-                    return true;
-                }
-
-                if (selection.Unselected.Count > 0)
-                {
-                    foreach (PendingRepositoryExtra item in selection.Unselected)
-                    {
-                        _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
-                        job.Log($"可选文件 {item.Extra.Id}：用户取消勾选，本次跳过安装", "info");
-                    }
-                }
-
-                toInstall = selection.Selected;
             }
-            else if (suspendLoadingScreen)
+
+            if (_closed)
+                return false;
+            token.ThrowIfCancellationRequested();
+
+            if (selection.Action == RepositoryExtrasDialogAction.SkipAllTemporary)
             {
-                await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
+                foreach (PendingRepositoryExtra item in pending)
+                {
+                    _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
+                    job.Log($"可选文件 {item.Extra.Id}：用户选择暂时跳过，本次继续启动", "info");
+                }
+                return true;
             }
+
+            if (selection.Unselected.Count > 0)
+            {
+                foreach (PendingRepositoryExtra item in selection.Unselected)
+                {
+                    _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, item.Extra.Id));
+                    job.Log($"可选文件 {item.Extra.Id}：用户取消勾选，本次跳过安装", "info");
+                }
+            }
+
+            toInstall = selection.Selected;
         }
 
         if (toInstall.Count == 0)
@@ -1952,6 +2055,14 @@ public sealed partial class MainWindow
                 return value;
         }
         return fallback;
+    }
+
+    private string TextOrFallback(string key, string fallback)
+    {
+        string value = _text.Get(key);
+        return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal)
+            ? fallback
+            : value;
     }
 
     /// <summary>失败收尾：先收回加载动画，再弹应用内错误框（复制 / 关闭），最后回到默认按钮状态。</summary>

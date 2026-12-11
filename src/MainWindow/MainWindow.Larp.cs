@@ -91,20 +91,46 @@ public sealed partial class MainWindow
         AttachDialogBackSound(dialog);
 
         ContentDialogResult result;
+        bool dialogOpen = true;
+        void HideIfOpen()
+        {
+            if (!dialogOpen)
+                return;
+            try
+            {
+                dialog.Hide();
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException)
+            {
+                // Window or dialog may already be tearing down.
+            }
+        }
+
+        using var dismiss = token.Register(() =>
+        {
+            if (DispatcherQueue.HasThreadAccess)
+                HideIfOpen();
+            else
+                DispatcherQueue.TryEnqueue(HideIfOpen);
+        });
+        using var dialogScope = EnterPreLaunchDialogScope();
         _errorDialogOpen = true;
         try
         {
             result = await dialog.ShowAsync();
         }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
+                                          or System.Runtime.InteropServices.COMException)
         {
             LauncherLog.Write("ui", $"NVIDIA 着色器缓存提醒弹窗失败：{error.Message}");
             return;
         }
         finally
         {
+            dialogOpen = false;
             _errorDialogOpen = false;
         }
+        token.ThrowIfCancellationRequested();
 
         if (result == ContentDialogResult.Primary)
         {

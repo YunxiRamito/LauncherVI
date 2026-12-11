@@ -151,18 +151,23 @@ DeferFocus(SearchToggle, FocusState.Programmatic);   // LauncherRepositoryPicker
 
 ---
 
-## 6. 文案本地化
+## 6. 文案本地化与端口专项配置档
 
 四条语言表都要加：`launcher-strings.json` 的 `zh-CN` / `en` / `ja` / `zh-Hant`，
 键名风格跟随现有前缀（`settingsXxx` / `appearanceXxx` / `repositoryXxx` / `consoleXxx`）。
 
-改完**必须重压内嵌资源**，否则界面显示的是原始键名：
+**端口专项启动配置档（`launch-profiles.json`）**：
+- 内置 6 套数据驱动配置档（`vodka`、`larp-d`、`revictory`、`mandy`、`vida`、`larp-upstream`），编译时以逻辑名 `LauncherVI.PortProfiles` 内嵌自 `Resources/compiled/launch-profiles.json.gz`；
+- 增删选项、选择项或页面文案时必须同批维护 `zh-CN` / `zh-Hant` / `en` / `ja` 四语字段（避免 `label == description` 重复或裸 ASCII 键名），且所有 INI 键、CLI 开关与环境变量均须与端口二进制实测一致，禁止跨端口泄漏不支持的标志；
+- 未命中配置档或显式声明 `launchProfile: "none"` / `false` 的仓库必须保持 `ResolveForRepo(...) == null`，确保经典启动参数界面与启动行为 100% 不变。
+
+改动 `launcher-strings.json` 或 `launch-profiles.json` 后**必须重压内嵌资源**，否则界面仍读取旧的压缩资源：
 
 ```powershell
 pwsh -NoProfile -File tools/Compress-Resources.ps1 -Root "."
 ```
 
-`Resources/compiled/*.gz` 是内嵌资源，是要提交的（不是构建产物）。
+`Resources/compiled/*.gz`（含 `launcher-strings.json.gz` 与 `launch-profiles.json.gz`）是内嵌资源，是要提交的（不是构建产物）。
 
 ---
 
@@ -280,7 +285,7 @@ bootstrap/Prereq/LauncherVI.Prereq.csproj   Version
 CHANGELOG.md                                顶部新增本次版本条目
 ```
 
-发版前先确认工作树只包含本轮已审阅的代码、资源和文档，远端 `origin/main` 已 fetch 并与本地提交关系明确；若改过 `launcher-strings.json`，务必先跑 `tools\Compress-Resources.ps1 -Root "."`。不要把 `.preview/`、`.tmp/`、`tools/secrets/`、运行日志、运维脚本或用户数据提交进仓库。
+发版前先确认工作树只包含本轮已审阅的代码、资源和文档，远端 `origin/main` 已 fetch 并与本地提交关系明确；若改过 `launcher-strings.json` 或 `launch-profiles.json`，务必先跑 `tools\Compress-Resources.ps1 -Root "."`。不要把 `.preview/`、`.tmp/`、`tools/secrets/`、运行日志、运维脚本或用户数据提交进仓库。
 
 ### 10.2 出包与指纹验收
 
@@ -481,6 +486,7 @@ curl.exe -X PUT --upload-file <exe> `
   `known-pipelines.bin`，预热永远空转
 - 可选组件 `extras[].source` 让启动器代下（走它自己的代理 / 断点续传 / SHA-256），
   `command` 保留做兜底；`sizeBytes` 要填真实值，它是上限核对
+- **可选 `launchProfile` 专项配置档契约**：仓库对象与版本对象均可声明可选字段 `launchProfile`，取值为内置配置档 ID 字符串（如 `"vodka"`、`"larp-d"`、`"revictory"`、`"mandy"`、`"vida"`、`"larp-upstream"`）、显式停用（`"none"` / `false`）或内联配置档 / `extends` 补丁对象；解析优先级为 `version.launchProfile` → `repo.launchProfile` → 安装目录本地 `launch-profile.json` / `version.json` → 内置 `launch-profiles.json` 自动匹配。未命中或停用时回落经典启动参数界面。详情见 `docs/distribution/catalog-schema.md`。
 
 ### 11.4 发布后必验
 

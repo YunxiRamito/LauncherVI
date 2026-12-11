@@ -1,16 +1,20 @@
 using System.Globalization;
 using LauncherVI.Engine;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Windows.UI;
 
 namespace LauncherVI;
 
 /// <summary>
-/// Launch parameters: the picture-quality switches the launcher appends to the
-/// game argv, plus free-form <c>--set</c> pairs and extra arguments.
+/// Launch parameters: renders either a JSON-driven dedicated port profile UI (with dynamic sub-pages,
+/// searchable advanced engine parameters, and interactive controls.ini keybind editor) for matched ports,
+/// or the untouched classic UI for repositories without a dedicated profile.
 /// </summary>
 public sealed partial class LaunchParamsPane : UserControl
 {
@@ -28,16 +32,53 @@ public sealed partial class LaunchParamsPane : UserControl
 
     private Func<string, string> _loc = key => key;
     private bool _loading = true;
+    private bool _rounded = true;
     private LauncherText? _text;
     private RepositoryCatalog? _optionCatalog;
 
+    /// <summary>界面音效请求，由设置面板统一转交主窗口播放。</summary>
+    internal event EventHandler<string>? SoundRequested;
+
     private static LaunchParamsSettings CurrentParams =>
         LauncherRuntime.Settings.EffectiveParamsFor(LauncherRuntime.Settings.Ui.SelectedRepo);
+
+    private string CurrentLocale => _text?.Language ?? "zh-CN";
+
+    private string TextOr(string key, string fallback)
+    {
+        string value = _loc(key);
+        return string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
+    }
 
     public LaunchParamsPane()
     {
         InitializeComponent();
         Loaded += (_, _) => Refresh();
+        Unloaded += (_, _) => CancelKeybindCapture(playSound: false);
+        SizeChanged += (_, _) => UpdatePortProfileResponsiveLayout();
+        PreviewKeyDown += LaunchParamsPane_PreviewKeyDown;
+    }
+
+    private void LaunchParamsPane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (IsCapturingKeybind)
+            TryHandleCaptureKeyDown(args);
+    }
+
+    internal ComboBox? OpenComboBox
+    {
+        get
+        {
+            if (_activeProfile is not null)
+                return _profileComboBoxes.FirstOrDefault(combo => combo.IsDropDownOpen);
+
+            ComboBox[] classic =
+            [
+                ResSelector, DlssSelector, RayTracingSelector, TextureQualitySelector,
+                VSyncSelector, FramegenSelector, FramegenMultiplierSelector,
+            ];
+            return classic.FirstOrDefault(combo => combo.IsDropDownOpen);
+        }
     }
 
     internal void ApplyLocalization(LauncherText text)
@@ -77,6 +118,7 @@ public sealed partial class LaunchParamsPane : UserControl
         AutomationProperties.SetName(VSyncSelector, _loc("launchParamsVSync"));
         AutomationProperties.SetName(FramegenMultiplierSelector, _loc("launchParamsFramegenMultiplier"));
         ApplySeriesSRetryLocalization();
+        ApplyPortProfileLocalization();
         FillSelectors();
         Refresh();
     }
@@ -110,16 +152,89 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
-        ((SolidColorBrush)Resources["PaneCardBrush"]).Color = ((SolidColorBrush)surface).Color;
-        ((SolidColorBrush)Resources["PaneLineBrush"]).Color = ((SolidColorBrush)line).Color;
-        ((SolidColorBrush)Resources["PaneTextBrush"]).Color = ((SolidColorBrush)text).Color;
-        ((SolidColorBrush)Resources["PaneMutedBrush"]).Color = ((SolidColorBrush)muted).Color;
-        ((SolidColorBrush)Resources["PaneAccentBrush"]).Color = ((SolidColorBrush)accent).Color;
-        ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color = ((SolidColorBrush)accentSoft).Color;
+        Color cardColor = ((SolidColorBrush)surface).Color;
+        Color lineColor = ((SolidColorBrush)line).Color;
+        Color textColor = ((SolidColorBrush)text).Color;
+        Color mutedColor = ((SolidColorBrush)muted).Color;
+        Color accentColor = ((SolidColorBrush)accent).Color;
+        Color accentSoftColor = ((SolidColorBrush)accentSoft).Color;
+        bool isDark = RelativeLuminance(cardColor) < 0.35;
+
+        SetPaneBrush("PaneCardBrush", cardColor);
+        SetPaneBrush("PaneSurfaceBrush", LauncherPalette.Mix(cardColor, isDark ? Colors.Black : Colors.White, isDark ? 0.22 : 0.45));
+        SetPaneBrush("PaneLineBrush", lineColor);
+        SetPaneBrush("PaneTextBrush", textColor);
+        SetPaneBrush("PaneMutedBrush", mutedColor);
+        SetPaneBrush("PaneAccentBrush", accentColor);
+        SetPaneBrush("PaneAccentSoftBrush", accentSoftColor);
+        SetPaneBrush("PaneAccentFillBrush", accentColor);
+        SetPaneBrush("PaneAccentHoverBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.White : Colors.Black, 0.10));
+        SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(accentColor, isDark ? Colors.Black : Colors.White, 0.16));
+        SetPaneBrush("PaneOnAccentBrush", BestOnColor(accentColor));
+        SetPaneBrush("PaneOnAccentSoftBrush", accentColor);
+        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.18 : 0.14));
+        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(accentSoftColor, accentColor, isDark ? 0.30 : 0.24));
+        RefreshPortProfileThemeVisuals();
+    }
+
+    /// <summary>补充设置外壳按 WCAG >=4.5:1 算好的表层 / 实心强调 / 淡强调前景色。</summary>
+    internal void ApplyExtendedPalette(Brush surface, Brush accentFill, Brush onAccent, Brush onAccentSoft)
+    {
+        Color surfaceColor = ((SolidColorBrush)surface).Color;
+        Color fillColor = ((SolidColorBrush)accentFill).Color;
+        Color onAccentColor = ((SolidColorBrush)onAccent).Color;
+        Color onSoftColor = ((SolidColorBrush)onAccentSoft).Color;
+        Color softColor = ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color;
+        bool isDark = RelativeLuminance(surfaceColor) < 0.35;
+
+        SetPaneBrush("PaneSurfaceBrush", surfaceColor);
+        SetPaneBrush("PaneAccentFillBrush", fillColor);
+        SetPaneBrush("PaneAccentHoverBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.12));
+        SetPaneBrush("PaneAccentPressedBrush", LauncherPalette.Mix(fillColor, surfaceColor, 0.22));
+        SetPaneBrush("PaneOnAccentBrush", onAccentColor);
+        SetPaneBrush("PaneOnAccentSoftBrush", onSoftColor);
+        SetPaneBrush("PaneSoftHoverBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.18 : 0.14));
+        SetPaneBrush("PaneSoftPressedBrush", LauncherPalette.Mix(softColor, fillColor, isDark ? 0.30 : 0.24));
+        RefreshPortProfileThemeVisuals();
+    }
+
+    private void SetPaneBrush(string key, Color color)
+    {
+        if (Resources[key] is SolidColorBrush brush)
+            brush.Color = color;
+    }
+
+    internal void ApplyCornerRadius(CornerRadius radius)
+    {
+        _rounded = radius.TopLeft > 0;
+        var card = new CornerRadius(_rounded ? 8 : 0);
+        var pill = new CornerRadius(_rounded ? 5 : 0);
+        var navPill = new CornerRadius(_rounded ? 7 : 0);
+
+        ProfileHeaderCard.CornerRadius = card;
+        ProfileIconBadge.CornerRadius = card;
+        ProfileBadgePill.CornerRadius = pill;
+        SubPageNavCard.CornerRadius = card;
+        ProfileReloadButton.CornerRadius = radius;
+        ProfileOpenDirButton.CornerRadius = radius;
+        ProfileExtrasToggleButton.CornerRadius = navPill;
+        ProfileExtrasCountBadge.CornerRadius = pill;
+
+        RepositoryOptionsCard.CornerRadius = card;
+        PictureCard.CornerRadius = card;
+        ExtraSetsCard.CornerRadius = card;
+        ExtraArgsCard.CornerRadius = card;
+        PreviewCard.CornerRadius = card;
+
+        ApplyPortProfileCornerRadius();
+        LauncherCornerStyle.Sweep(PaneBody, _rounded);
     }
 
     internal Control[] FocusStops()
     {
+        if (_activeProfile is not null)
+            return PortProfileFocusStops();
+
         Control[] stops = [RepositoryOptionsButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector,
             RayTracingSelector, TextureQualitySelector, VSyncSelector,
             FramegenSelector, FramegenMultiplierSelector, FpsBox,
@@ -128,12 +243,23 @@ public sealed partial class LaunchParamsPane : UserControl
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
+    internal Control? FindHorizontalStop(Control focused, int direction)
+    {
+        if (_activeProfile is not null)
+            return FindPortProfileHorizontalStop(focused, direction);
+        return null;
+    }
+
     internal void Refresh()
     {
         UpdateRepositoryOptionsState();
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
         var parameters = CurrentParams;
+
+        PortLaunchProfile? matchedProfile = ResolveCurrentProfile();
+        RefreshPortProfileMode(matchedProfile, repo);
+
         _loading = true;
         OverrideGameSettingsToggle.IsOn = parameters.OverrideGameSettings;
         PerRepoToggle.IsEnabled = LauncherSettings.SupportsRepoParamsOverride(repo);
@@ -151,6 +277,7 @@ public sealed partial class LaunchParamsPane : UserControl
         ExtraArgsBox.Text = string.Join(Environment.NewLine, parameters.ExtraArgs);
         _loading = false;
         RebuildSets();
+        UpdateProfileExtrasBadge();
         SyncSeriesSRetry();
         UpdateAdvisoryHints();
         UpdatePreview();
@@ -251,6 +378,7 @@ public sealed partial class LaunchParamsPane : UserControl
                 CurrentParams.ExtraSets.Remove(entry);
                 SaveParams();
                 RebuildSets();
+                UpdateProfileExtrasBadge();
             };
             AutomationProperties.SetName(toggle, entry.Name);
             AutomationProperties.SetName(remove, _loc("close"));
@@ -261,7 +389,7 @@ public sealed partial class LaunchParamsPane : UserControl
             row.Children.Add(name);
             row.Children.Add(value);
             row.Children.Add(remove);
-            LauncherCornerStyle.Sweep(row);
+            LauncherCornerStyle.Sweep(row, _rounded);
             SetsList.Children.Add(row);
         }
     }
@@ -412,6 +540,7 @@ public sealed partial class LaunchParamsPane : UserControl
             .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
         CurrentParams.ExtraArgs = lines;
+        UpdateProfileExtrasBadge();
         SaveParams();
     }
 
@@ -442,6 +571,7 @@ public sealed partial class LaunchParamsPane : UserControl
         NewSetValue.Text = string.Empty;
         PreviewStatus.Text = string.Empty;
         RebuildSets();
+        UpdateProfileExtrasBadge();
         UpdatePreview();
     }
 
@@ -458,7 +588,7 @@ public sealed partial class LaunchParamsPane : UserControl
             _optionCatalog ??= await new RepositoryDownloader(LauncherHttpAccess.Client)
                 .FetchCatalogAsync(CancellationToken.None).ConfigureAwait(true);
             LauncherRuntime.RepositoryCatalog = _optionCatalog;
-            UpdatePreview();
+            Refresh();
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or TaskCanceledException or UnauthorizedAccessException)
@@ -471,7 +601,7 @@ public sealed partial class LaunchParamsPane : UserControl
         }
     }
 
-    private void UpdatePreview()
+    internal void UpdatePreview()
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
@@ -523,9 +653,9 @@ public sealed partial class LaunchParamsPane : UserControl
             string cacheDir = LauncherPrecompile.PortCacheDir(settings, repo);
             LaunchPlan? plan = null;
             if (contractVersion is not null)
-                plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out _);
+                plan = LauncherLaunch.BuildContractLaunchPlan(contractVersion, settings, installed, adapter, out _, applySidecars: false);
             plan ??= adapter is not null
-                ? LauncherLaunch.BuildLaunch(adapter, settings, installed, LauncherRuntime.GameExePath(), cacheDir)
+                ? LauncherLaunch.BuildLaunch(adapter, settings, installed, LauncherRuntime.GameExePath(), cacheDir, applySidecars: false)
                 : null;
             if (plan is null)
             {
@@ -547,6 +677,25 @@ public sealed partial class LaunchParamsPane : UserControl
 
     private static string Quote(string value) =>
         value.Length > 0 && !value.Any(char.IsWhiteSpace) ? value : $"\"{value}\"";
+
+    private static double RelativeLuminance(Color color)
+    {
+        static double Channel(byte value)
+        {
+            double s = value / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+    }
+
+    private static Color BestOnColor(Color background)
+    {
+        double bgLum = RelativeLuminance(background);
+        double whiteContrast = 1.05 / (bgLum + 0.05);
+        Color ink = Color.FromArgb(255, 0x21, 0x0F, 0x1B);
+        double inkContrast = (bgLum + 0.05) / (RelativeLuminance(ink) + 0.05);
+        return whiteContrast >= inkContrast ? Colors.White : ink;
+    }
 
     internal void AnimateEntrance(bool reduceMotion)
     {
@@ -583,6 +732,7 @@ public sealed partial class LaunchParamsPane : UserControl
         _entranceStoryboard = storyboard;
         storyboard.Begin();
     }
+
     // ---------------------------------------------------------------- 本仓库配置
 
     /// <summary>没选仓库时整块禁用；选了就显示仓库与版本，编辑入口打开同一个配置弹窗。</summary>
@@ -608,12 +758,12 @@ public sealed partial class LaunchParamsPane : UserControl
             return;
 
         var optionsTheme = LauncherDialogTheme.FromBrushes(
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneCardBrush"],
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneLineBrush"],
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneTextBrush"],
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneTextBrush"],
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneMutedBrush"],
-            (Microsoft.UI.Xaml.Media.Brush)Resources["PaneAccentBrush"],
+            (Brush)Resources["PaneCardBrush"],
+            (Brush)Resources["PaneLineBrush"],
+            (Brush)Resources["PaneTextBrush"],
+            (Brush)Resources["PaneTextBrush"],
+            (Brush)Resources["PaneMutedBrush"],
+            (Brush)Resources["PaneAccentBrush"],
             LauncherDialogTheme.RoundedFromResources());
         if (repo == LauncherLocalRepository.Id)
         {

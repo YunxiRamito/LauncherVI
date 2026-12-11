@@ -1,0 +1,1742 @@
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace LauncherVI.Engine;
+
+internal readonly record struct PortThemeContext(bool IsDark, string AccentId, string AccentHex);
+
+internal sealed class PortProfileChoice
+{
+    internal string Value { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+
+    internal string Label(string locale) => LauncherPortProfiles.Localize(Labels, locale, Value);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+}
+
+internal sealed class PortOptionCondition
+{
+    internal string Key { get; init; } = string.Empty;
+    internal string? EqualsValue { get; init; }
+    internal string? NotEqualsValue { get; init; }
+    internal bool? Truthy { get; init; }
+}
+
+internal sealed class PortProfileOption
+{
+    internal string Key { get; init; } = string.Empty;
+    internal string Kind { get; init; } = "select";
+    internal IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Placeholders { get; init; } = new Dictionary<string, string>();
+    internal string DefaultValue { get; init; } = string.Empty;
+    internal IReadOnlyList<PortProfileChoice> Choices { get; init; } = [];
+    internal double? Min { get; init; }
+    internal double? Max { get; init; }
+    internal double? Step { get; init; }
+    internal string Unit { get; init; } = string.Empty;
+    internal bool Nullable { get; init; }
+    internal bool Advanced { get; init; }
+    internal bool AtLaunch { get; init; }
+    internal bool FirstLaunch { get; init; }
+    internal string PathMode { get; init; } = string.Empty;
+    internal string Target { get; init; } = "ini";
+    internal string Section { get; init; } = string.Empty;
+    internal string TargetKey { get; init; } = string.Empty;
+    internal string SidecarId { get; init; } = string.Empty;
+    internal string CliFlag { get; init; } = string.Empty;
+    internal IReadOnlyList<string> CliArgs { get; init; } = [];
+    internal string CliValueTemplate { get; init; } = "{value}";
+    internal bool CliSeparateValue { get; init; } = true;
+    internal string EmitWhen { get; init; } = "nonDefault";
+    internal string EnvTrueValue { get; init; } = "1";
+    internal string EnvFalseValue { get; init; } = "0";
+    internal string EnvJoinSeparator { get; init; } = string.Empty;
+    internal string EnvJoinToken { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> CompanionEnv { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+    internal IReadOnlyDictionary<string, string> ValueMap { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    internal string SpecialRule { get; init; } = string.Empty;
+    internal PortOptionCondition? DependsOn { get; init; }
+
+    internal bool IsIniBacked => Target is "ini" or "controls-ini";
+
+    internal string Label(string locale) => LauncherPortProfiles.Localize(Labels, locale, Key);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+    internal string Placeholder(string locale) => LauncherPortProfiles.Localize(Placeholders, locale);
+}
+
+internal sealed class PortProfileSection
+{
+    internal string Id { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+    internal bool Collapsible { get; init; }
+    internal bool DefaultExpanded { get; init; } = true;
+    internal IReadOnlyList<PortProfileOption> Options { get; init; } = [];
+
+    internal string Title(string locale) => LauncherPortProfiles.Localize(Titles, locale, Id);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+}
+
+internal sealed class PortProfilePage
+{
+    internal string Id { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+    internal string IconGlyph { get; init; } = "\uE713";
+    internal bool Searchable { get; init; }
+    internal bool FirstLaunch { get; init; }
+    internal IReadOnlyList<PortProfileSection> Sections { get; init; } = [];
+
+    internal string Title(string locale) => LauncherPortProfiles.Localize(Titles, locale, Id);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+}
+
+internal sealed class PortIniStorageSpec
+{
+    internal string RelativePath { get; init; } = string.Empty;
+    internal string BaseDir { get; init; } = string.Empty;
+    internal IReadOnlyList<string> FallbackPaths { get; init; } = [];
+    internal string DefaultKeyword { get; init; } = "default";
+    internal bool ElideDefault { get; init; } = true;
+    internal bool Sectionless { get; init; }
+    internal string Delimiter { get; init; } = " = ";
+    internal string KeysSection { get; init; } = string.Empty;
+    internal string EnvVar { get; init; } = string.Empty;
+    internal string EnabledByOption { get; init; } = string.Empty;
+    internal string UnboundToken { get; init; } = "none";
+    internal IReadOnlyList<string> Sections { get; init; } = [];
+}
+
+internal sealed class PortThemeSyncSpec
+{
+    internal string EnvVar { get; init; } = string.Empty;
+    internal string EnabledByOption { get; init; } = string.Empty;
+    internal string DefaultValue { get; init; } = string.Empty;
+    internal bool AppendAccent { get; init; }
+    internal IReadOnlyDictionary<string, string> Map { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
+
+internal sealed class PortProfileSidecar
+{
+    internal string Id { get; init; } = string.Empty;
+    internal string RelativePath { get; init; } = string.Empty;
+    internal string BaseDir { get; init; } = "installDir";
+    internal string Section { get; init; } = string.Empty;
+    internal string Delimiter { get; init; } = "=";
+    internal string EnabledByOption { get; init; } = string.Empty;
+    internal string RequireFile { get; init; } = string.Empty;
+    internal bool OnlyIfExists { get; init; }
+    internal IReadOnlyDictionary<string, string> StaticEntries { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    internal IReadOnlyDictionary<string, string> SyncFromOptions { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
+
+internal sealed class PortProfileStorage
+{
+    internal string DataLayout { get; init; } = "direct";
+    internal string TitleId { get; init; } = LauncherPortIniStore.DefaultTitleId;
+    internal PortIniStorageSpec? SettingsIni { get; init; }
+    internal PortIniStorageSpec? ControlsIni { get; init; }
+    internal PortThemeSyncSpec? ThemeSync { get; init; }
+    internal IReadOnlyList<PortProfileSidecar> Sidecars { get; init; } = [];
+}
+
+internal sealed class PortKeybindAction
+{
+    internal string Key { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+    internal string DefaultBinding { get; init; } = string.Empty;
+    internal string DefaultSecondary { get; init; } = string.Empty;
+    internal string Section { get; init; } = string.Empty;
+    internal bool WriteNoneWhenEmpty { get; init; }
+
+    internal string Label(string locale) => LauncherPortProfiles.Localize(Labels, locale, Key);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+}
+
+internal sealed class PortKeybindGroup
+{
+    internal string Id { get; init; } = string.Empty;
+    internal IReadOnlyDictionary<string, string> Labels { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyList<PortKeybindAction> Actions { get; init; } = [];
+
+    internal string Label(string locale) => LauncherPortProfiles.Localize(Labels, locale, Id);
+}
+
+internal sealed class PortKeybindSchema
+{
+    internal bool DualSlot { get; init; }
+    internal IReadOnlyList<PortProfileOption> Settings { get; init; } = [];
+    internal IReadOnlyList<PortKeybindGroup> Groups { get; init; } = [];
+}
+
+internal sealed class PortLaunchProfile
+{
+    internal string Id { get; init; } = string.Empty;
+    internal IReadOnlyList<string> MatchRepos { get; init; } = [];
+    internal IReadOnlyList<string> MatchPatterns { get; init; } = [];
+    internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
+    internal IReadOnlyDictionary<string, string> Badges { get; init; } = new Dictionary<string, string>();
+    internal PortProfileStorage Storage { get; init; } = new();
+    internal PortKeybindSchema? KeybindSchema { get; init; }
+    internal IReadOnlyList<PortProfilePage> Pages { get; init; } = [];
+
+    internal string Title(string locale) => LauncherPortProfiles.Localize(Titles, locale, Id);
+    internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
+    internal string Badge(string locale) => LauncherPortProfiles.Localize(Badges, locale);
+
+    internal IEnumerable<PortProfileOption> AllOptions()
+    {
+        foreach (PortProfilePage page in Pages)
+            foreach (PortProfileSection section in page.Sections)
+                foreach (PortProfileOption option in section.Options)
+                    yield return option;
+    }
+
+    internal PortProfileOption? FindOption(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        string trimmed = key.Trim();
+        foreach (PortProfileOption option in AllOptions())
+        {
+            if (string.Equals(option.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+                return option;
+        }
+        if (KeybindSchema is not null)
+        {
+            foreach (PortProfileOption setting in KeybindSchema.Settings)
+            {
+                if (string.Equals(setting.Key, trimmed, StringComparison.OrdinalIgnoreCase))
+                    return setting;
+            }
+        }
+        return null;
+    }
+
+    internal IReadOnlyList<PortProfileOption> FirstLaunchOptions()
+    {
+        var flagged = new List<PortProfileOption>();
+        foreach (PortProfileOption option in AllOptions())
+        {
+            if (option.FirstLaunch && !string.Equals(option.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+                flagged.Add(option);
+        }
+        if (flagged.Count > 0)
+            return flagged;
+
+        foreach (PortProfilePage page in Pages.Where(p => p.FirstLaunch))
+        {
+            foreach (PortProfileSection section in page.Sections)
+            {
+                foreach (PortProfileOption option in section.Options)
+                {
+                    if (!option.Advanced && !string.Equals(option.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+                        flagged.Add(option);
+                    if (flagged.Count >= 8)
+                        return flagged;
+                }
+            }
+        }
+        return flagged;
+    }
+
+    internal PortProfileSidecar? FindSidecar(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+        string trimmed = id.Trim();
+        return Storage.Sidecars.FirstOrDefault(s => string.Equals(s.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+/// <summary>
+/// 数据驱动的端口专项启动配置档引擎。
+/// 负责读取内嵌 <c>launch-profiles.json.gz</c>、按仓库或 <c>repos.json</c>/<c>version.json</c>
+/// 的 <c>launchProfile</c> 声明解析配置档、计算有效值与修改数，并将非 INI 选项以「仅覆盖」方式合成到 <see cref="LaunchPlan"/>。
+/// 未命中任何配置档的仓库一律返回 <c>null</c>，确保经典界面与启动行为 100% 不变。
+/// </summary>
+internal static class LauncherPortProfiles
+{
+    internal const string ResourceName = "LauncherVI.PortProfiles";
+
+    private static readonly object Gate = new();
+    private static IReadOnlyList<PortLaunchProfile>? _builtIn;
+
+    internal static IReadOnlyList<PortLaunchProfile> BuiltInProfiles
+    {
+        get
+        {
+            lock (Gate)
+                return _builtIn ??= LoadEmbeddedProfiles();
+        }
+    }
+
+    internal static PortLaunchProfile? FindById(string? id) => FindById(id, BuiltInProfiles);
+
+    internal static PortLaunchProfile? FindById(string? id, IReadOnlyList<PortLaunchProfile> catalog)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+        string trimmed = id.Trim();
+        return catalog.FirstOrDefault(p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// 为指定仓库解析专项配置档。
+    /// 优先级：1) <c>version.LaunchProfileJson</c> → 2) <c>record.LaunchProfileJson</c> →
+    /// 3) 安装目录内本地 <c>launch-profile.json</c> / <c>version.json</c> → 4) 内置 <c>launch-profiles.json</c> 匹配。
+    /// 显式声明 <c>"none"</c> / <c>false</c> 或均未命中时返回 <c>null</c>。
+    /// </summary>
+    internal static PortLaunchProfile? ResolveForRepo(string? repo, RepositoryVersion? version = null,
+        RepositoryRecord? record = null, string? portDir = null) =>
+        ResolveForRepo(repo, BuiltInProfiles, version, record, portDir);
+
+    internal static PortLaunchProfile? ResolveForRepo(string? repo, IReadOnlyList<PortLaunchProfile> catalog,
+        RepositoryVersion? version = null, RepositoryRecord? record = null, string? portDir = null)
+    {
+        string? overrideJson = version?.LaunchProfileJson ?? record?.LaunchProfileJson ?? ReadDiskOverrideJson(portDir);
+        if (!string.IsNullOrWhiteSpace(overrideJson))
+        {
+            if (TryResolveOverride(overrideJson, catalog, out PortLaunchProfile? overridden))
+                return overridden;
+        }
+
+        string trimmedRepo = (repo ?? string.Empty).Trim();
+        if (trimmedRepo.Length == 0 || string.Equals(trimmedRepo, "local", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        foreach (PortLaunchProfile profile in catalog)
+        {
+            foreach (string candidate in profile.MatchRepos)
+            {
+                if (string.Equals(candidate, trimmedRepo, StringComparison.OrdinalIgnoreCase))
+                    return profile;
+            }
+        }
+
+        foreach (PortLaunchProfile profile in catalog)
+        {
+            foreach (string pattern in profile.MatchPatterns)
+            {
+                if (string.IsNullOrWhiteSpace(pattern))
+                    continue;
+                try
+                {
+                    if (Regex.IsMatch(trimmedRepo, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                            TimeSpan.FromMilliseconds(100)))
+                    {
+                        return profile;
+                    }
+                }
+                catch (Exception error) when (error is ArgumentException or RegexMatchTimeoutException)
+                {
+                }
+            }
+        }
+
+        return null;
+    }
+
+    internal static string Localize(IReadOnlyDictionary<string, string>? map, string locale, string fallback = "")
+    {
+        if (map is null || map.Count == 0)
+            return fallback;
+
+        string normalized = NormalizeLocale(locale);
+        string[] chain = normalized switch
+        {
+            "zh-Hant" => ["zh-Hant", "zh-TW", "zh-CN", "en", "ja"],
+            "en" => ["en", "zh-CN", "zh-Hant", "ja"],
+            "ja" => ["ja", "en", "zh-CN", "zh-Hant"],
+            _ => ["zh-CN", "en", "zh-Hant", "ja"],
+        };
+
+        foreach (string key in chain)
+        {
+            if (map.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value))
+                return value;
+        }
+        return fallback;
+    }
+
+    internal static string ResolveEffectiveValue(PortLaunchProfile profile, PortProfileOption option,
+        IReadOnlyDictionary<string, string>? storedValues, PortIniDocument? settingsIni = null,
+        ControlsIniDocument? controlsIni = null)
+    {
+        string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+        string? raw = option.Target.ToLowerInvariant() switch
+        {
+            "ini" => settingsIni?.Get(option.Section, targetKey),
+            "controls-ini" => controlsIni?.GetSetting(targetKey, option.Section),
+            _ => storedValues is not null && storedValues.TryGetValue(option.Key, out string? stored) ? stored : null,
+        };
+
+        if (raw is null)
+            return option.DefaultValue;
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0 && !option.Nullable)
+            return option.DefaultValue;
+        return trimmed;
+    }
+
+    internal static bool IsModified(PortLaunchProfile profile, PortProfileOption option,
+        IReadOnlyDictionary<string, string>? storedValues, PortIniDocument? settingsIni = null,
+        ControlsIniDocument? controlsIni = null)
+    {
+        if (string.Equals(option.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string current = ResolveEffectiveValue(profile, option, storedValues, settingsIni, controlsIni);
+        return !EqualsDefault(current, option.DefaultValue, option.Kind);
+    }
+
+    internal static int CountModified(PortLaunchProfile profile, PortProfilePage page,
+        IReadOnlyDictionary<string, string>? storedValues, PortIniDocument? settingsIni = null,
+        ControlsIniDocument? controlsIni = null)
+    {
+        int count = 0;
+        foreach (PortProfileSection section in page.Sections)
+        {
+            foreach (PortProfileOption option in section.Options)
+            {
+                if (IsModified(profile, option, storedValues, settingsIni, controlsIni))
+                    count += 1;
+            }
+        }
+        return count;
+    }
+
+    internal static bool EvaluateCondition(PortOptionCondition? condition, Func<string, string> valueLookup)
+    {
+        if (condition is null || condition.Key.Length == 0)
+            return true;
+
+        string actual = (valueLookup(condition.Key) ?? string.Empty).Trim();
+        if (condition.Truthy is bool wantTruthy && IsTruthy(actual) != wantTruthy)
+            return false;
+        if (condition.EqualsValue is not null
+            && !string.Equals(actual, condition.EqualsValue, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (condition.NotEqualsValue is not null
+            && string.Equals(actual, condition.NotEqualsValue, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 把专项配置档里的 <c>env</c> / <c>cli</c> / <c>theme-sync</c> / <c>sidecar-ini</c> 以覆盖模式合并到启动计划：
+    /// 绝不删除 <paramref name="plan"/> 里来自 <c>version.json</c> 的底层调优环境变量（如 VIda 的 ~95 项 VICTORY_*）。
+    /// <paramref name="protectedEnvKeys"/> 里的键（例如用户显式填写的 ExtraSets）不会被配置档覆盖。
+    /// </summary>
+    internal static LaunchPlan ApplyToLaunchPlan(PortLaunchProfile profile, LaunchPlan plan,
+        IReadOnlyDictionary<string, string> storedValues, string installDir, string dataDir, string gameDir,
+        PortThemeContext? theme = null, bool applySidecars = true,
+        IReadOnlySet<string>? protectedEnvKeys = null)
+    {
+        var args = new List<string>(plan.Args);
+        var passthroughArgs = new List<string>();
+        var env = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
+        var notes = new List<string>(plan.Notes);
+        var joinedEnv = new Dictionary<string, (string Separator, List<string> Tokens)>(StringComparer.Ordinal);
+
+        PortIniDocument? settingsIni = profile.Storage.SettingsIni is not null
+            ? LauncherPortIniStore.LoadSettings(profile, dataDir, installDir)
+            : null;
+
+        string ValueOf(string key)
+        {
+            PortProfileOption? opt = profile.FindOption(key);
+            if (opt is null)
+                return storedValues.TryGetValue(key, out string? raw) ? raw : string.Empty;
+            return ResolveEffectiveValue(profile, opt, storedValues, settingsIni);
+        }
+
+        int envApplied = 0;
+        int cliApplied = 0;
+        bool skipMfgSidecar = false;
+
+        foreach (PortProfileOption option in profile.AllOptions())
+        {
+            string target = option.Target.ToLowerInvariant();
+            if (target is "ini" or "controls-ini" or "sidecar-ini" or "none")
+                continue;
+            if (!EvaluateCondition(option.DependsOn, ValueOf))
+                continue;
+
+            string effective = ResolveEffectiveValue(profile, option, storedValues, settingsIni);
+
+            if (string.Equals(option.SpecialRule, "vodka-mfg", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ApplyVodkaMfgRule(profile, option, effective, ValueOf, settingsIni, installDir, env, protectedEnvKeys,
+                        out bool suppressSidecar))
+                {
+                    envApplied += 1;
+                }
+                if (suppressSidecar)
+                    skipMfgSidecar = true;
+                continue;
+            }
+
+            if (!ShouldEmit(option, effective))
+                continue;
+
+            if (target == "theme-sync")
+            {
+                string envVar = option.TargetKey.Length > 0
+                    ? option.TargetKey
+                    : profile.Storage.ThemeSync?.EnvVar ?? string.Empty;
+                if (envVar.Length == 0 || (protectedEnvKeys is not null && protectedEnvKeys.Contains(envVar)))
+                    continue;
+                string resolvedTheme = ResolveThemeSyncValue(profile.Storage.ThemeSync, option, effective, theme);
+                if (resolvedTheme.Length > 0)
+                {
+                    env[envVar] = resolvedTheme;
+                    envApplied += 1;
+                }
+                continue;
+            }
+
+            if (target == "env")
+            {
+                string envKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+                if (envKey.Length == 0 || (protectedEnvKeys is not null && protectedEnvKeys.Contains(envKey)))
+                    continue;
+
+                if (option.EnvJoinToken.Length > 0)
+                {
+                    string sep = option.EnvJoinSeparator.Length > 0 ? option.EnvJoinSeparator : ",";
+                    if (!joinedEnv.TryGetValue(envKey, out var bucket))
+                    {
+                        bucket = (sep, []);
+                        joinedEnv[envKey] = bucket;
+                    }
+                    if (!bucket.Tokens.Contains(option.EnvJoinToken, StringComparer.OrdinalIgnoreCase))
+                        bucket.Tokens.Add(option.EnvJoinToken);
+                    ApplyCompanionEnv(option, effective, installDir, dataDir, gameDir, env, protectedEnvKeys, ref envApplied);
+                    continue;
+                }
+
+                string emitted = MapEmittedValue(option, effective, installDir, dataDir, gameDir);
+                if (emitted.Length > 0)
+                {
+                    env[envKey] = emitted;
+                    envApplied += 1;
+                    ApplyCompanionEnv(option, effective, installDir, dataDir, gameDir, env, protectedEnvKeys, ref envApplied);
+                }
+                continue;
+            }
+
+            if (target == "cli")
+            {
+                if (ApplyCliOption(args, passthroughArgs, option, effective, installDir, dataDir, gameDir))
+                {
+                    cliApplied += 1;
+                    ApplyCompanionEnv(option, effective, installDir, dataDir, gameDir, env, protectedEnvKeys, ref envApplied);
+                }
+            }
+        }
+
+        // 合并逗号拼接类环境变量（如 VODKA LARP_OWNED=9PN4LLBR8RCH,9PLVSSH8849X）。
+        foreach ((string envKey, var bucket) in joinedEnv)
+        {
+            if (bucket.Tokens.Count > 0 && (protectedEnvKeys is null || !protectedEnvKeys.Contains(envKey)))
+            {
+                env[envKey] = string.Join(bucket.Separator, bucket.Tokens);
+                envApplied += 1;
+            }
+        }
+
+        // 追加 `--` 透传参数（如 `-- -skipToIIS`），保证放在所有常规 CLI 选项之后且不重复 `--`。
+        if (passthroughArgs.Count > 0)
+        {
+            int sepIdx = args.IndexOf("--");
+            if (sepIdx < 0)
+            {
+                args.Add("--");
+                foreach (string token in passthroughArgs)
+                    args.Add(token);
+            }
+            else
+            {
+                foreach (string token in passthroughArgs)
+                {
+                    if (!args.Skip(sepIdx + 1).Contains(token, StringComparer.Ordinal))
+                        args.Add(token);
+                }
+            }
+        }
+
+        // 键位文件路径环境变量（如 VODKA / Larp-D 的 LARP_MNK_BINDINGS={dataDir}\bindings.ini）。
+        if (profile.Storage.ControlsIni is { EnvVar.Length: > 0 } ctrlSpec
+            && (ctrlSpec.EnabledByOption.Length == 0 || IsTruthy(ValueOf(ctrlSpec.EnabledByOption)))
+            && (protectedEnvKeys is null || !protectedEnvKeys.Contains(ctrlSpec.EnvVar)))
+        {
+            string controlsPath = LauncherPortIniStore.ResolveControlsIniPath(profile, dataDir, installDir);
+            if (controlsPath.Length > 0 && File.Exists(controlsPath))
+            {
+                env[ctrlSpec.EnvVar] = controlsPath;
+                envApplied += 1;
+            }
+        }
+
+        // 若 storage.themeSync 配置了不挂选项的默认同步（EnabledByOption 为空），按主题上下文补齐。
+        if (profile.Storage.ThemeSync is { EnvVar.Length: > 0, EnabledByOption.Length: 0 } autoTheme
+            && !env.ContainsKey(autoTheme.EnvVar)
+            && (protectedEnvKeys is null || !protectedEnvKeys.Contains(autoTheme.EnvVar)))
+        {
+            string resolved = ResolveThemeSyncValue(autoTheme, null, "auto", theme);
+            if (resolved.Length > 0)
+            {
+                env[autoTheme.EnvVar] = resolved;
+                envApplied += 1;
+            }
+        }
+
+        IReadOnlyList<string> sidecarNotes = applySidecars
+            ? SyncSidecarsInternal(profile, storedValues, settingsIni, installDir, dataDir, gameDir, skipMfgSidecar)
+            : [];
+
+        if (envApplied > 0 || cliApplied > 0 || sidecarNotes.Count > 0)
+        {
+            var parts = new List<string>(3);
+            if (cliApplied > 0) parts.Add($"{cliApplied} CLI");
+            if (envApplied > 0) parts.Add($"{envApplied} ENV");
+            if (sidecarNotes.Count > 0) parts.Add($"Sidecar: {string.Join(", ", sidecarNotes)}");
+            notes.Add($"配置档 {profile.Id}：{string.Join(" · ", parts)}");
+        }
+
+        return new LaunchPlan
+        {
+            Exe = plan.Exe,
+            Args = args,
+            Env = env,
+            Context = plan.Context,
+            Notes = notes,
+            Workdir = plan.Workdir,
+        };
+    }
+
+    internal static IReadOnlyList<string> SyncSidecars(PortLaunchProfile profile,
+        IReadOnlyDictionary<string, string> storedValues, string installDir, string dataDir, string gameDir)
+    {
+        PortIniDocument? settingsIni = profile.Storage.SettingsIni is not null
+            ? LauncherPortIniStore.LoadSettings(profile, dataDir, installDir)
+            : null;
+        return SyncSidecarsInternal(profile, storedValues, settingsIni, installDir, dataDir, gameDir, skipMfgSidecar: false);
+    }
+
+    private static bool ApplyVodkaMfgRule(PortLaunchProfile profile, PortProfileOption option, string effective,
+        Func<string, string> valueOf, PortIniDocument? settingsIni, string installDir,
+        Dictionary<string, string> env, IReadOnlySet<string>? protectedEnvKeys, out bool suppressMfgSidecar)
+    {
+        suppressMfgSidecar = false;
+
+        string frameGenerator = (settingsIni?.Get("picture", "frame_generator") ?? string.Empty).Trim();
+        string frameGeneration = (settingsIni?.Get("picture", "frame_generation") ?? string.Empty).Trim();
+        if (string.Equals(frameGenerator, "xess", StringComparison.OrdinalIgnoreCase))
+        {
+            suppressMfgSidecar = true;
+            string xessMult = frameGeneration.ToLowerInvariant() switch
+            {
+                "2x" => "2",
+                "3x" => "3",
+                "4x" => "4",
+                _ => string.Empty,
+            };
+            if (xessMult.Length > 0 && (protectedEnvKeys is null || !protectedEnvKeys.Contains("LARP_XESS_FG")))
+            {
+                env["LARP_XESS_FG"] = xessMult;
+                return true;
+            }
+            return false;
+        }
+
+        // 与 DLSS INT8（dlssg_sm86）互斥：开启 INT8 时由 INT8 包负责帧生成，不可同时加载 MFG-Unlocker。
+        string dlssInt8 = valueOf("dlssInt8");
+        if (dlssInt8.Length > 0 && !string.Equals(dlssInt8, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            suppressMfgSidecar = true;
+            return false;
+        }
+
+        if (!IsTruthy(effective))
+        {
+            suppressMfgSidecar = true;
+            return false;
+        }
+
+        string customDll = valueOf("mfgUnlocker");
+        string resolvedDll = customDll.Length > 0
+            ? customDll
+            : Path.Combine(installDir, "mfg", "MFGUnlocker.dll");
+
+        bool hasInterposer = installDir.Length > 0
+                             && File.Exists(Path.Combine(installDir, "streamline", "sl.interposer.dll"));
+        bool hasDll = resolvedDll.Length > 0 && File.Exists(resolvedDll);
+        if (customDll.Length == 0 && !hasDll && !hasInterposer)
+        {
+            suppressMfgSidecar = true;
+            return false;
+        }
+
+        string envKey = option.TargetKey.Length > 0 ? option.TargetKey : "LARP_MFG_UNLOCKER";
+        if (protectedEnvKeys is null || !protectedEnvKeys.Contains(envKey))
+        {
+            env[envKey] = resolvedDll;
+            return true;
+        }
+        return false;
+    }
+
+    private static IReadOnlyList<string> SyncSidecarsInternal(PortLaunchProfile profile,
+        IReadOnlyDictionary<string, string> storedValues, PortIniDocument? settingsIni,
+        string installDir, string dataDir, string gameDir, bool skipMfgSidecar)
+    {
+        if (profile.Storage.Sidecars.Count == 0)
+            return [];
+
+        string ValueOf(string key)
+        {
+            PortProfileOption? opt = profile.FindOption(key);
+            if (opt is null)
+                return storedValues.TryGetValue(key, out string? raw) ? raw : string.Empty;
+            return ResolveEffectiveValue(profile, opt, storedValues, settingsIni);
+        }
+
+        var synced = new List<string>();
+        foreach (PortProfileSidecar sidecar in profile.Storage.Sidecars)
+        {
+            if (skipMfgSidecar && string.Equals(sidecar.Id, "rtx40mfg-ui", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (sidecar.EnabledByOption.Length > 0 && !IsTruthy(ValueOf(sidecar.EnabledByOption)))
+                continue;
+            if (sidecar.RequireFile.Length > 0)
+            {
+                string reqPath = Path.IsPathFullyQualified(sidecar.RequireFile)
+                    ? sidecar.RequireFile
+                    : Path.Combine(installDir, sidecar.RequireFile);
+                if (!File.Exists(reqPath))
+                    continue;
+            }
+
+            string path = LauncherPortIniStore.ResolveSidecarPath(sidecar, installDir, dataDir, gameDir);
+            if (path.Length == 0)
+                continue;
+            if (sidecar.OnlyIfExists && !File.Exists(path))
+                continue;
+
+            var sidecarOptions = profile.AllOptions()
+                .Where(o => string.Equals(o.Target, "sidecar-ini", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(o.SidecarId, sidecar.Id, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (sidecarOptions.Count == 0 && sidecar.StaticEntries.Count == 0 && sidecar.SyncFromOptions.Count == 0)
+                continue;
+
+            string delimiter = sidecar.Delimiter.Length > 0 ? sidecar.Delimiter : "=";
+            PortIniDocument doc = PortIniDocument.Load(path, delimiter);
+            bool dirty = false;
+
+            foreach ((string staticKey, string staticVal) in sidecar.StaticEntries)
+            {
+                string expanded = ExpandPathTokens(staticVal, installDir, dataDir, gameDir);
+                if (doc.Set(sidecar.Section, staticKey, expanded))
+                    dirty = true;
+            }
+
+            foreach ((string targetKey, string sourceOptionKey) in sidecar.SyncFromOptions)
+            {
+                PortProfileOption? sourceOption = profile.FindOption(sourceOptionKey);
+                if (sourceOption is null)
+                    continue;
+                string effective = ResolveEffectiveValue(profile, sourceOption, storedValues, settingsIni);
+                string mapped = MapEmittedValue(sourceOption, effective, installDir, dataDir, gameDir);
+                if (mapped.Length > 0 && doc.Set(sidecar.Section, targetKey, mapped))
+                    dirty = true;
+            }
+
+            foreach (PortProfileOption option in sidecarOptions)
+            {
+                if (!EvaluateCondition(option.DependsOn, ValueOf))
+                    continue;
+
+                string effective = ResolveEffectiveValue(profile, option, storedValues, settingsIni);
+                string section = option.Section.Length > 0 ? option.Section : sidecar.Section;
+                string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+
+                if (ShouldEmit(option, effective))
+                {
+                    string mapped = MapEmittedValue(option, effective, installDir, dataDir, gameDir);
+                    if (doc.Set(section, targetKey, mapped))
+                        dirty = true;
+                }
+                else if (option.Nullable && doc.Remove(section, targetKey))
+                {
+                    dirty = true;
+                }
+            }
+
+            if (dirty || !File.Exists(path))
+            {
+                if (doc.TrySaveAtomic(path, out _))
+                    synced.Add(Path.GetFileName(path));
+            }
+        }
+
+        return synced;
+    }
+
+    private static void ApplyCompanionEnv(PortProfileOption option, string effective, string installDir,
+        string dataDir, string gameDir, Dictionary<string, string> env, IReadOnlySet<string>? protectedEnvKeys,
+        ref int envApplied)
+    {
+        if (option.CompanionEnv.Count == 0)
+            return;
+
+        foreach ((string key, string rawTemplate) in option.CompanionEnv)
+        {
+            if (key.Length == 0 || (protectedEnvKeys is not null && protectedEnvKeys.Contains(key)))
+                continue;
+            string value = ExpandPathTokens(
+                rawTemplate.Replace("{value}", effective, StringComparison.OrdinalIgnoreCase),
+                installDir, dataDir, gameDir);
+            if (value.Length > 0)
+            {
+                env[key] = value;
+                envApplied += 1;
+            }
+        }
+    }
+
+    internal static IReadOnlyList<PortLaunchProfile> ParseCatalog(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return [];
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
+        }
+        catch (JsonException error)
+        {
+            LauncherLog.Write("port-profiles", $"解析 launch-profiles.json 失败：{error.Message}");
+            return [];
+        }
+
+        JsonArray? array = root switch
+        {
+            JsonArray list => list,
+            JsonObject obj when obj["profiles"] is JsonArray profiles => profiles,
+            _ => null,
+        };
+        if (array is null)
+            return [];
+
+        var result = new List<PortLaunchProfile>();
+        foreach (JsonNode? node in array)
+        {
+            PortLaunchProfile? parsed = ParseProfile(node as JsonObject);
+            if (parsed is not null)
+                result.Add(parsed);
+        }
+        return result;
+    }
+
+    private static IReadOnlyList<PortLaunchProfile> LoadEmbeddedProfiles()
+    {
+        try
+        {
+            using Stream? stream = typeof(LauncherPortProfiles).Assembly.GetManifestResourceStream(ResourceName);
+            if (stream is null)
+                return [];
+
+            Stream readerStream = stream;
+            GZipStream? gz = null;
+            if (stream.CanSeek)
+            {
+                long origin = stream.Position;
+                Span<byte> magic = stackalloc byte[2];
+                int read = stream.Read(magic);
+                stream.Position = origin;
+                if (read == 2 && magic[0] == 0x1F && magic[1] == 0x8B)
+                {
+                    gz = new GZipStream(stream, CompressionMode.Decompress);
+                    readerStream = gz;
+                }
+            }
+
+            try
+            {
+                using var reader = new StreamReader(readerStream);
+                return ParseCatalog(reader.ReadToEnd());
+            }
+            finally
+            {
+                gz?.Dispose();
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("port-profiles", $"读取内嵌专项配置档失败：{error.Message}");
+            return [];
+        }
+    }
+
+    private static string? ReadDiskOverrideJson(string? portDir)
+    {
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+            return null;
+
+        try
+        {
+            string standalone = Path.Combine(portDir, "launch-profile.json");
+            if (File.Exists(standalone))
+                return File.ReadAllText(standalone);
+
+            string versionFile = Path.Combine(portDir, "version.json");
+            if (File.Exists(versionFile))
+            {
+                JsonNode? root = JsonNode.Parse(File.ReadAllText(versionFile),
+                    documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
+                if (root is JsonObject obj && obj["launchProfile"] is { } declared)
+                    return declared.ToJsonString();
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+        return null;
+    }
+
+    private static bool TryResolveOverride(string rawJson, IReadOnlyList<PortLaunchProfile> catalog,
+        out PortLaunchProfile? profile)
+    {
+        profile = null;
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(rawJson, documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (node is null)
+            return false;
+
+        if (node is JsonValue val)
+        {
+            if (val.TryGetValue(out bool flag) && !flag)
+            {
+                profile = null;
+                return true;
+            }
+            if (val.TryGetValue(out string? id))
+            {
+                string trimmed = (id ?? string.Empty).Trim();
+                if (trimmed.Length == 0 || string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    profile = null;
+                    return true;
+                }
+                profile = FindById(trimmed, catalog);
+                return profile is not null;
+            }
+            return false;
+        }
+
+        if (node is not JsonObject obj)
+            return false;
+
+        string extendsId = Text(obj["extends"]);
+        if (extendsId.Length > 0)
+        {
+            PortLaunchProfile? baseProfile = FindById(extendsId, catalog);
+            if (baseProfile is null)
+                return false;
+            profile = MergeOverride(baseProfile, obj);
+            return true;
+        }
+
+        profile = ParseProfile(obj);
+        return profile is not null;
+    }
+
+    private static PortLaunchProfile MergeOverride(PortLaunchProfile baseProfile, JsonObject patch)
+    {
+        var removeSet = new HashSet<string>(Strings(patch["removeOptions"]), StringComparer.OrdinalIgnoreCase);
+        var optionOverrides = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+        if (patch["overrideOptions"] is JsonObject overrideMap)
+        {
+            foreach ((string key, JsonNode? value) in overrideMap)
+            {
+                if (key.Length > 0 && value is JsonObject ov)
+                    optionOverrides[key] = ov;
+            }
+        }
+
+        var pages = new List<PortProfilePage>();
+        foreach (PortProfilePage page in baseProfile.Pages)
+        {
+            var sections = new List<PortProfileSection>();
+            foreach (PortProfileSection section in page.Sections)
+            {
+                var options = new List<PortProfileOption>();
+                foreach (PortProfileOption opt in section.Options)
+                {
+                    if (removeSet.Contains(opt.Key))
+                        continue;
+                    if (optionOverrides.TryGetValue(opt.Key, out JsonObject? ov))
+                        options.Add(MergeOption(opt, ov));
+                    else
+                        options.Add(opt);
+                }
+                if (options.Count > 0)
+                {
+                    sections.Add(new PortProfileSection
+                    {
+                        Id = section.Id,
+                        Titles = section.Titles,
+                        Descriptions = section.Descriptions,
+                        Collapsible = section.Collapsible,
+                        DefaultExpanded = section.DefaultExpanded,
+                        Options = options,
+                    });
+                }
+            }
+            if (sections.Count > 0)
+            {
+                pages.Add(new PortProfilePage
+                {
+                    Id = page.Id,
+                    Titles = page.Titles,
+                    Descriptions = page.Descriptions,
+                    IconGlyph = page.IconGlyph,
+                    Searchable = page.Searchable,
+                    FirstLaunch = page.FirstLaunch,
+                    Sections = sections,
+                });
+            }
+        }
+
+        if (patch["extraPages"] is JsonArray extraPages)
+        {
+            foreach (JsonNode? pageNode in extraPages)
+            {
+                PortProfilePage? extra = ParsePage(pageNode as JsonObject);
+                if (extra is not null)
+                    pages.Add(extra);
+            }
+        }
+
+        PortProfileStorage storage = patch["storage"] is JsonObject storagePatch
+            ? ParseStorage(storagePatch, baseProfile.Storage)
+            : baseProfile.Storage;
+
+        return new PortLaunchProfile
+        {
+            Id = Text(patch["id"]) is { Length: > 0 } id ? id : baseProfile.Id,
+            MatchRepos = patch["matchRepos"] is JsonArray ? Strings(patch["matchRepos"]) : baseProfile.MatchRepos,
+            MatchPatterns = patch["matchPatterns"] is JsonArray ? Strings(patch["matchPatterns"]) : baseProfile.MatchPatterns,
+            Titles = patch["title"] is not null ? LocaleMap(patch["title"]) : baseProfile.Titles,
+            Descriptions = patch["description"] is not null ? LocaleMap(patch["description"]) : baseProfile.Descriptions,
+            Badges = patch["badge"] is not null ? LocaleMap(patch["badge"]) : baseProfile.Badges,
+            Storage = storage,
+            KeybindSchema = patch["keybindSchema"] is JsonObject kb ? ParseKeybindSchema(kb) : baseProfile.KeybindSchema,
+            Pages = pages,
+        };
+    }
+
+    private static PortProfileOption MergeOption(PortProfileOption baseOpt, JsonObject ov) => new()
+    {
+        Key = baseOpt.Key,
+        Kind = Text(ov["kind"]) is { Length: > 0 } kind ? kind : baseOpt.Kind,
+        Labels = ov["label"] is not null ? LocaleMap(ov["label"]) : baseOpt.Labels,
+        Descriptions = ov["description"] is not null ? LocaleMap(ov["description"]) : baseOpt.Descriptions,
+        Placeholders = ov["placeholder"] is not null ? LocaleMap(ov["placeholder"]) : baseOpt.Placeholders,
+        DefaultValue = ov["default"] is not null ? ScalarText(ov["default"]) : baseOpt.DefaultValue,
+        Choices = ov["choices"] is JsonArray ? ParseChoices(ov["choices"]) : baseOpt.Choices,
+        Min = OptionalNumber(ov["min"]) ?? baseOpt.Min,
+        Max = OptionalNumber(ov["max"]) ?? baseOpt.Max,
+        Step = OptionalNumber(ov["step"]) ?? baseOpt.Step,
+        Unit = ov["unit"] is not null ? Text(ov["unit"]) : baseOpt.Unit,
+        Nullable = OptionalBool(ov["nullable"]) ?? baseOpt.Nullable,
+        Advanced = OptionalBool(ov["advanced"]) ?? baseOpt.Advanced,
+        AtLaunch = OptionalBool(ov["atLaunch"]) ?? baseOpt.AtLaunch,
+        FirstLaunch = OptionalBool(ov["firstLaunch"]) ?? baseOpt.FirstLaunch,
+        PathMode = ov["pathMode"] is not null ? Text(ov["pathMode"]) : baseOpt.PathMode,
+        Target = Text(ov["target"]) is { Length: > 0 } target ? target : baseOpt.Target,
+        Section = ov["section"] is not null ? Text(ov["section"]) : baseOpt.Section,
+        TargetKey = Text(ov["targetKey"]) is { Length: > 0 } tk ? tk : baseOpt.TargetKey,
+        SidecarId = ov["sidecarId"] is not null ? Text(ov["sidecarId"]) : baseOpt.SidecarId,
+        CliFlag = ov["cliFlag"] is not null ? Text(ov["cliFlag"]) : baseOpt.CliFlag,
+        CliArgs = ov["cliArgs"] is JsonArray ? Strings(ov["cliArgs"]) : baseOpt.CliArgs,
+        CliValueTemplate = ov["cliValueTemplate"] is not null ? Text(ov["cliValueTemplate"]) : baseOpt.CliValueTemplate,
+        CliSeparateValue = OptionalBool(ov["cliSeparateValue"]) ?? baseOpt.CliSeparateValue,
+        EmitWhen = Text(ov["emitWhen"]) is { Length: > 0 } ew ? ew : baseOpt.EmitWhen,
+        EnvTrueValue = ov["envTrueValue"] is not null ? ScalarText(ov["envTrueValue"]) : baseOpt.EnvTrueValue,
+        EnvFalseValue = ov["envFalseValue"] is not null ? ScalarText(ov["envFalseValue"]) : baseOpt.EnvFalseValue,
+        EnvJoinSeparator = ov["envJoinSeparator"] is not null ? Text(ov["envJoinSeparator"]) : baseOpt.EnvJoinSeparator,
+        EnvJoinToken = ov["envJoinToken"] is not null ? Text(ov["envJoinToken"]) : baseOpt.EnvJoinToken,
+        CompanionEnv = ov["companionEnv"] is JsonObject ce ? StringMapOrdinal(ce) : baseOpt.CompanionEnv,
+        ValueMap = ov["valueMap"] is JsonObject vm ? StringMapCI(vm) : baseOpt.ValueMap,
+        SpecialRule = ov["specialRule"] is not null ? Text(ov["specialRule"]) : baseOpt.SpecialRule,
+        DependsOn = ov["dependsOn"] is JsonObject dep ? ParseCondition(dep) : baseOpt.DependsOn,
+    };
+
+    private static bool ShouldEmit(PortProfileOption option, string effective)
+    {
+        string rule = (option.EmitWhen ?? "nonDefault").Trim();
+        if (rule.StartsWith("equals:", StringComparison.OrdinalIgnoreCase))
+        {
+            string expected = rule["equals:".Length..].Trim();
+            return string.Equals(effective, expected, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return rule.ToLowerInvariant() switch
+        {
+            "always" => true,
+            "truthy" => IsTruthy(effective),
+            "falsy" => !IsTruthy(effective),
+            "nonempty" => effective.Length > 0,
+            _ => !EqualsDefault(effective, option.DefaultValue, option.Kind) && effective.Length > 0,
+        };
+    }
+
+    private static string MapEmittedValue(PortProfileOption option, string effective, string installDir,
+        string dataDir, string gameDir)
+    {
+        string mapped;
+        if (option.ValueMap.Count > 0 && option.ValueMap.TryGetValue(effective, out string? custom))
+            mapped = custom;
+        else if (string.Equals(option.Kind, "toggle", StringComparison.OrdinalIgnoreCase))
+            mapped = IsTruthy(effective) ? option.EnvTrueValue : option.EnvFalseValue;
+        else
+            mapped = effective;
+
+        return ExpandPathTokens(mapped, installDir, dataDir, gameDir);
+    }
+
+    private static bool ApplyCliOption(List<string> args, List<string> passthroughArgs, PortProfileOption option,
+        string effective, string installDir, string dataDir, string gameDir)
+    {
+        // 多 token 开关（如 ["--", "-skipToIIS"]）。
+        if (option.CliArgs.Count > 0)
+        {
+            if (option.CliArgs[0] == "--")
+            {
+                for (int i = 1; i < option.CliArgs.Count; i++)
+                {
+                    string tok = ExpandPathTokens(
+                        option.CliArgs[i].Replace("{value}", effective, StringComparison.OrdinalIgnoreCase),
+                        installDir, dataDir, gameDir);
+                    if (tok.Length > 0 && !passthroughArgs.Contains(tok, StringComparer.Ordinal))
+                        passthroughArgs.Add(tok);
+                }
+                return passthroughArgs.Count > 0;
+            }
+
+            foreach (string raw in option.CliArgs)
+            {
+                string tok = ExpandPathTokens(
+                    raw.Replace("{value}", effective, StringComparison.OrdinalIgnoreCase),
+                    installDir, dataDir, gameDir);
+                if (tok.Length > 0)
+                    args.Add(tok);
+            }
+            return true;
+        }
+
+        string flag = option.CliFlag.Trim();
+        if (string.Equals(option.Kind, "toggle", StringComparison.OrdinalIgnoreCase))
+        {
+            if (flag.Length == 0)
+                return false;
+            if (!args.Contains(flag, StringComparer.Ordinal))
+                args.Add(flag);
+            return true;
+        }
+
+        string mapped = MapEmittedValue(option, effective, installDir, dataDir, gameDir);
+        string template = option.CliValueTemplate.Length > 0 ? option.CliValueTemplate : "{value}";
+        string value = ExpandPathTokens(
+            template.Replace("{value}", mapped, StringComparison.OrdinalIgnoreCase),
+            installDir, dataDir, gameDir);
+        if (value.Length == 0)
+            return false;
+
+        if (flag.Length == 0)
+        {
+            args.Add(value);
+            return true;
+        }
+
+        int sepLimit = args.IndexOf("--");
+        int searchLimit = sepLimit >= 0 ? sepLimit : args.Count;
+        for (int i = 0; i < searchLimit; i++)
+        {
+            if (string.Equals(args[i], flag, StringComparison.Ordinal))
+            {
+                if (option.CliSeparateValue)
+                {
+                    if (i + 1 < searchLimit)
+                        args[i + 1] = value;
+                    else
+                        args.Insert(searchLimit, value);
+                }
+                else
+                {
+                    args[i] = $"{flag}={value}";
+                    if (i + 1 < searchLimit && !args[i + 1].StartsWith('-'))
+                        args.RemoveAt(i + 1);
+                }
+                return true;
+            }
+            if (args[i].StartsWith(flag + "=", StringComparison.Ordinal))
+            {
+                if (option.CliSeparateValue)
+                {
+                    args[i] = flag;
+                    args.Insert(i + 1, value);
+                }
+                else
+                {
+                    args[i] = $"{flag}={value}";
+                }
+                return true;
+            }
+        }
+
+        if (option.CliSeparateValue)
+        {
+            args.Insert(searchLimit, flag);
+            args.Insert(searchLimit + 1, value);
+        }
+        else
+        {
+            args.Insert(searchLimit, $"{flag}={value}");
+        }
+        return true;
+    }
+
+    private static string ResolveThemeSyncValue(PortThemeSyncSpec? spec, PortProfileOption? option, string effective,
+        PortThemeContext? theme)
+    {
+        if (string.Equals(effective, "off", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(effective, "none", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.Empty;
+        }
+
+        if (option is not null
+            && !string.Equals(option.Kind, "toggle", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(effective, "auto", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(effective, "follow", StringComparison.OrdinalIgnoreCase))
+        {
+            if (option.ValueMap.TryGetValue(effective, out string? mapped))
+                return mapped;
+            if (spec is not null && spec.Map.TryGetValue(effective, out string? specMapped))
+                return specMapped;
+            return effective;
+        }
+
+        string preset = string.Empty;
+        if (spec is not null)
+        {
+            if (theme is { } ctx)
+            {
+                if (ctx.AccentId.Length > 0 && spec.Map.TryGetValue(ctx.AccentId, out string? byAccent) && byAccent.Length > 0)
+                    preset = byAccent;
+                if (preset.Length == 0)
+                {
+                    string modeKey = ctx.IsDark ? "dark" : "light";
+                    if (spec.Map.TryGetValue(modeKey, out string? byMode) && byMode.Length > 0)
+                        preset = byMode;
+                }
+            }
+            if (preset.Length == 0 && spec.Map.TryGetValue("default", out string? fallback) && fallback.Length > 0)
+                preset = fallback;
+            if (preset.Length == 0 && spec.DefaultValue.Length > 0)
+                preset = spec.DefaultValue;
+        }
+
+        if (preset.Length == 0)
+            preset = theme is { IsDark: false } ? "paper" : "ember";
+
+        if (spec is { AppendAccent: true } && theme is { AccentHex.Length: > 0 } t && !preset.Contains(";accent=", StringComparison.OrdinalIgnoreCase))
+            preset = $"{preset};accent={t.AccentHex}";
+
+        return preset;
+    }
+
+    private static string ExpandPathTokens(string text, string installDir, string dataDir, string gameDir)
+    {
+        if (text.Length == 0 || !text.Contains('{', StringComparison.Ordinal))
+            return text;
+        return text
+            .Replace("{installDir}", installDir, StringComparison.OrdinalIgnoreCase)
+            .Replace("{dataDir}", dataDir, StringComparison.OrdinalIgnoreCase)
+            .Replace("{gameDir}", gameDir, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool EqualsDefault(string actual, string defaultValue, string kind)
+    {
+        string a = actual.Trim();
+        string d = defaultValue.Trim();
+        if (string.Equals(a, d, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(kind, "toggle", StringComparison.OrdinalIgnoreCase))
+            return IsTruthy(a) == IsTruthy(d);
+        if (string.Equals(kind, "number", StringComparison.OrdinalIgnoreCase)
+            && double.TryParse(a, NumberStyles.Float, CultureInfo.InvariantCulture, out double na)
+            && double.TryParse(d, NumberStyles.Float, CultureInfo.InvariantCulture, out double nd))
+        {
+            return Math.Abs(na - nd) < 1e-9;
+        }
+        return false;
+    }
+
+    internal static bool IsTruthy(string? value) =>
+        (value ?? string.Empty).Trim() is "1" or "true" or "True" or "TRUE" or "yes" or "Yes" or "on" or "On";
+
+    private static string NormalizeLocale(string? locale)
+    {
+        string raw = (locale ?? string.Empty).Trim();
+        if (raw.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("zh-TW", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("zh-HK", StringComparison.OrdinalIgnoreCase))
+        {
+            return "zh-Hant";
+        }
+        if (raw.StartsWith("en", StringComparison.OrdinalIgnoreCase))
+            return "en";
+        if (raw.StartsWith("ja", StringComparison.OrdinalIgnoreCase))
+            return "ja";
+        return "zh-CN";
+    }
+
+    // ────────────────────────────────────────────── JSON 解析 ──
+
+    private static PortLaunchProfile? ParseProfile(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+        string id = Text(obj["id"]);
+        if (id.Length == 0)
+            return null;
+
+        var pages = new List<PortProfilePage>();
+        if (obj["pages"] is JsonArray pageNodes)
+        {
+            foreach (JsonNode? p in pageNodes)
+            {
+                PortProfilePage? parsed = ParsePage(p as JsonObject);
+                if (parsed is not null)
+                    pages.Add(parsed);
+            }
+        }
+
+        return new PortLaunchProfile
+        {
+            Id = id,
+            MatchRepos = Strings(obj["matchRepos"]),
+            MatchPatterns = Strings(obj["matchPatterns"]),
+            Titles = LocaleMap(obj["title"]),
+            Descriptions = LocaleMap(obj["description"]),
+            Badges = LocaleMap(obj["badge"]),
+            Storage = ParseStorage(obj["storage"] as JsonObject, null),
+            KeybindSchema = ParseKeybindSchema(obj["keybindSchema"] as JsonObject),
+            Pages = pages,
+        };
+    }
+
+    private static PortProfileStorage ParseStorage(JsonObject? obj, PortProfileStorage? fallback)
+    {
+        if (obj is null)
+            return fallback ?? new PortProfileStorage();
+
+        var sidecars = new List<PortProfileSidecar>();
+        if (obj["sidecars"] is JsonArray sidecarNodes)
+        {
+            foreach (JsonObject sc in sidecarNodes.OfType<JsonObject>())
+            {
+                string id = Text(sc["id"]);
+                string rel = Text(sc["relativePath"]);
+                if (id.Length == 0 || rel.Length == 0)
+                    continue;
+                sidecars.Add(new PortProfileSidecar
+                {
+                    Id = id,
+                    RelativePath = rel,
+                    BaseDir = Text(sc["baseDir"]) is { Length: > 0 } bd ? bd : "installDir",
+                    Section = Text(sc["section"]),
+                    Delimiter = sc["delimiter"] is not null ? Text(sc["delimiter"]) : "=",
+                    EnabledByOption = Text(sc["enabledByOption"]),
+                    RequireFile = Text(sc["requireFile"]),
+                    OnlyIfExists = OptionalBool(sc["onlyIfExists"]) ?? false,
+                    StaticEntries = StringMapCI(sc["staticEntries"]),
+                    SyncFromOptions = StringMapCI(sc["syncFromOptions"]),
+                });
+            }
+        }
+        else if (fallback is not null)
+        {
+            sidecars.AddRange(fallback.Sidecars);
+        }
+
+        return new PortProfileStorage
+        {
+            DataLayout = Text(obj["dataLayout"]) is { Length: > 0 } layout
+                ? layout
+                : fallback?.DataLayout ?? "direct",
+            TitleId = Text(obj["titleId"]) is { Length: > 0 } tid
+                ? tid
+                : fallback?.TitleId ?? LauncherPortIniStore.DefaultTitleId,
+            SettingsIni = obj["settingsIni"] is JsonObject si ? ParseIniSpec(si) : fallback?.SettingsIni,
+            ControlsIni = obj["controlsIni"] is JsonObject ci ? ParseIniSpec(ci) : fallback?.ControlsIni,
+            ThemeSync = obj["themeSync"] is JsonObject ts ? ParseThemeSync(ts) : fallback?.ThemeSync,
+            Sidecars = sidecars,
+        };
+    }
+
+    private static PortIniStorageSpec ParseIniSpec(JsonObject obj) => new()
+    {
+        RelativePath = Text(obj["relativePath"]),
+        BaseDir = Text(obj["baseDir"]),
+        FallbackPaths = Strings(obj["fallbackPaths"]),
+        DefaultKeyword = Text(obj["defaultKeyword"]) is { Length: > 0 } kw ? kw : "default",
+        ElideDefault = OptionalBool(obj["elideDefault"]) ?? true,
+        Sectionless = OptionalBool(obj["sectionless"]) ?? false,
+        Delimiter = obj["delimiter"] is not null ? Text(obj["delimiter"]) : " = ",
+        KeysSection = obj["keysSection"] is not null ? Text(obj["keysSection"]) : string.Empty,
+        EnvVar = Text(obj["envVar"]),
+        EnabledByOption = Text(obj["enabledByOption"]),
+        UnboundToken = obj["unboundToken"] is not null ? Text(obj["unboundToken"]) : "none",
+        Sections = Strings(obj["sections"]),
+    };
+
+    private static PortThemeSyncSpec ParseThemeSync(JsonObject obj) => new()
+    {
+        EnvVar = Text(obj["envVar"]),
+        EnabledByOption = Text(obj["enabledByOption"]),
+        DefaultValue = Text(obj["defaultValue"]),
+        AppendAccent = OptionalBool(obj["appendAccent"]) ?? false,
+        Map = StringMapCI(obj["map"]),
+    };
+
+    private static PortKeybindSchema? ParseKeybindSchema(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+
+        var settings = new List<PortProfileOption>();
+        if (obj["settings"] is JsonArray settingNodes)
+        {
+            foreach (JsonObject item in settingNodes.OfType<JsonObject>())
+            {
+                PortProfileOption? parsed = ParseOption(item, defaultTarget: "controls-ini");
+                if (parsed is not null)
+                    settings.Add(parsed);
+            }
+        }
+
+        var groups = new List<PortKeybindGroup>();
+        if (obj["groups"] is JsonArray groupNodes)
+        {
+            foreach (JsonObject g in groupNodes.OfType<JsonObject>())
+            {
+                string id = Text(g["id"]);
+                var actions = new List<PortKeybindAction>();
+                if (g["actions"] is JsonArray actionNodes)
+                {
+                    foreach (JsonObject a in actionNodes.OfType<JsonObject>())
+                    {
+                        string key = Text(a["key"]);
+                        if (key.Length == 0)
+                            continue;
+                        actions.Add(new PortKeybindAction
+                        {
+                            Key = key,
+                            Labels = LocaleMap(a["label"]),
+                            Descriptions = LocaleMap(a["description"]),
+                            DefaultBinding = ScalarText(a["default"]),
+                            DefaultSecondary = ScalarText(a["defaultSecondary"]),
+                            Section = Text(a["section"]),
+                            WriteNoneWhenEmpty = OptionalBool(a["writeNoneWhenEmpty"]) ?? false,
+                        });
+                    }
+                }
+                if (actions.Count > 0)
+                {
+                    groups.Add(new PortKeybindGroup
+                    {
+                        Id = id.Length > 0 ? id : $"group-{groups.Count + 1}",
+                        Labels = LocaleMap(g["label"]),
+                        Actions = actions,
+                    });
+                }
+            }
+        }
+
+        return new PortKeybindSchema
+        {
+            DualSlot = OptionalBool(obj["dualSlot"]) ?? false,
+            Settings = settings,
+            Groups = groups,
+        };
+    }
+
+    private static PortProfilePage? ParsePage(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+        string id = Text(obj["id"]);
+        if (id.Length == 0)
+            return null;
+
+        var sections = new List<PortProfileSection>();
+        if (obj["sections"] is JsonArray sectionNodes)
+        {
+            foreach (JsonObject s in sectionNodes.OfType<JsonObject>())
+            {
+                PortProfileSection? parsed = ParseSection(s);
+                if (parsed is not null)
+                    sections.Add(parsed);
+            }
+        }
+
+        return new PortProfilePage
+        {
+            Id = id,
+            Titles = LocaleMap(obj["title"]),
+            Descriptions = LocaleMap(obj["description"]),
+            IconGlyph = Text(obj["iconGlyph"]) is { Length: > 0 } glyph ? glyph : "\uE713",
+            Searchable = OptionalBool(obj["searchable"]) ?? false,
+            FirstLaunch = OptionalBool(obj["firstLaunch"]) ?? false,
+            Sections = sections,
+        };
+    }
+
+    private static PortProfileSection? ParseSection(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+
+        var options = new List<PortProfileOption>();
+        if (obj["options"] is JsonArray optionNodes)
+        {
+            foreach (JsonObject o in optionNodes.OfType<JsonObject>())
+            {
+                PortProfileOption? parsed = ParseOption(o);
+                if (parsed is not null)
+                    options.Add(parsed);
+            }
+        }
+
+        if (options.Count == 0)
+            return null;
+
+        return new PortProfileSection
+        {
+            Id = Text(obj["id"]),
+            Titles = LocaleMap(obj["title"]),
+            Descriptions = LocaleMap(obj["description"]),
+            Collapsible = OptionalBool(obj["collapsible"]) ?? false,
+            DefaultExpanded = OptionalBool(obj["defaultExpanded"]) ?? true,
+            Options = options,
+        };
+    }
+
+    private static PortProfileOption? ParseOption(JsonObject? obj, string defaultTarget = "ini")
+    {
+        if (obj is null)
+            return null;
+        string key = Text(obj["key"]);
+        if (key.Length == 0)
+            return null;
+
+        string target = Text(obj["target"]) is { Length: > 0 } t ? t : defaultTarget;
+        string targetKey = Text(obj["targetKey"]) is { Length: > 0 } tk ? tk : key;
+        string kind = Text(obj["kind"]) is { Length: > 0 } k ? k : "select";
+
+        return new PortProfileOption
+        {
+            Key = key,
+            Kind = kind,
+            Labels = LocaleMap(obj["label"]),
+            Descriptions = LocaleMap(obj["description"]),
+            Placeholders = LocaleMap(obj["placeholder"]),
+            DefaultValue = ScalarText(obj["default"]),
+            Choices = ParseChoices(obj["choices"]),
+            Min = OptionalNumber(obj["min"]),
+            Max = OptionalNumber(obj["max"]),
+            Step = OptionalNumber(obj["step"]),
+            Unit = Text(obj["unit"]),
+            Nullable = OptionalBool(obj["nullable"]) ?? false,
+            Advanced = OptionalBool(obj["advanced"]) ?? false,
+            AtLaunch = OptionalBool(obj["atLaunch"]) ?? false,
+            FirstLaunch = OptionalBool(obj["firstLaunch"]) ?? false,
+            PathMode = Text(obj["pathMode"]),
+            Target = target,
+            Section = Text(obj["section"]),
+            TargetKey = targetKey,
+            SidecarId = Text(obj["sidecarId"]),
+            CliFlag = Text(obj["cliFlag"]),
+            CliArgs = Strings(obj["cliArgs"]),
+            CliValueTemplate = Text(obj["cliValueTemplate"]) is { Length: > 0 } tmpl ? tmpl : "{value}",
+            CliSeparateValue = OptionalBool(obj["cliSeparateValue"]) ?? true,
+            EmitWhen = Text(obj["emitWhen"]) is { Length: > 0 } ew ? ew : "nonDefault",
+            EnvTrueValue = obj["envTrueValue"] is not null ? ScalarText(obj["envTrueValue"]) : "1",
+            EnvFalseValue = obj["envFalseValue"] is not null ? ScalarText(obj["envFalseValue"]) : "0",
+            EnvJoinSeparator = Text(obj["envJoinSeparator"]),
+            EnvJoinToken = Text(obj["envJoinToken"]),
+            CompanionEnv = StringMapOrdinal(obj["companionEnv"]),
+            ValueMap = StringMapCI(obj["valueMap"]),
+            SpecialRule = Text(obj["specialRule"]),
+            DependsOn = ParseCondition(obj["dependsOn"] as JsonObject),
+        };
+    }
+
+    private static IReadOnlyList<PortProfileChoice> ParseChoices(JsonNode? node)
+    {
+        if (node is not JsonArray array)
+            return [];
+
+        var list = new List<PortProfileChoice>(array.Count);
+        foreach (JsonNode? item in array)
+        {
+            if (item is JsonValue scalar)
+            {
+                string value = ScalarText(scalar);
+                if (value.Length > 0)
+                    list.Add(new PortProfileChoice { Value = value });
+                continue;
+            }
+            if (item is not JsonObject obj)
+                continue;
+            string v = ScalarText(obj["value"]);
+            list.Add(new PortProfileChoice
+            {
+                Value = v,
+                Labels = LocaleMap(obj["label"]),
+                Descriptions = LocaleMap(obj["description"]),
+            });
+        }
+        return list;
+    }
+
+    private static PortOptionCondition? ParseCondition(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+        string key = Text(obj["key"]);
+        if (key.Length == 0)
+            return null;
+        return new PortOptionCondition
+        {
+            Key = key,
+            EqualsValue = obj["equals"] is not null ? ScalarText(obj["equals"]) : null,
+            NotEqualsValue = obj["notEquals"] is not null ? ScalarText(obj["notEquals"]) : null,
+            Truthy = OptionalBool(obj["truthy"]),
+        };
+    }
+
+    private static IReadOnlyDictionary<string, string> LocaleMap(JsonNode? node)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (node is JsonObject obj)
+        {
+            foreach ((string key, JsonNode? value) in obj)
+            {
+                string text = Text(value);
+                if (key.Length > 0 && text.Length > 0)
+                    map[key] = text;
+            }
+        }
+        else if (node is JsonValue val)
+        {
+            string text = Text(val);
+            if (text.Length > 0)
+                map["zh-CN"] = text;
+        }
+        return map;
+    }
+
+    private static IReadOnlyDictionary<string, string> StringMapCI(JsonNode? node)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (node is JsonObject obj)
+        {
+            foreach ((string key, JsonNode? value) in obj)
+            {
+                string text = ScalarText(value);
+                if (key.Length > 0)
+                    map[key] = text;
+            }
+        }
+        return map;
+    }
+
+    private static IReadOnlyDictionary<string, string> StringMapOrdinal(JsonNode? node)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (node is JsonObject obj)
+        {
+            foreach ((string key, JsonNode? value) in obj)
+            {
+                string text = ScalarText(value);
+                if (key.Length > 0)
+                    map[key] = text;
+            }
+        }
+        return map;
+    }
+
+    private static IReadOnlyList<string> Strings(JsonNode? node) =>
+        node is JsonArray array
+            ? array.Select(ScalarText).Where(v => v.Length > 0).ToArray()
+            : [];
+
+    private static string Text(JsonNode? node) =>
+        node is JsonValue val && val.TryGetValue(out string? text) ? text ?? string.Empty : string.Empty;
+
+    private static string ScalarText(JsonNode? node)
+    {
+        if (node is not JsonValue val)
+            return string.Empty;
+        if (val.TryGetValue(out string? s))
+            return s ?? string.Empty;
+        if (val.TryGetValue(out bool b))
+            return b ? "true" : "false";
+        if (val.TryGetValue(out long l))
+            return l.ToString(CultureInfo.InvariantCulture);
+        if (val.TryGetValue(out double d) && double.IsFinite(d))
+            return d.ToString("0.######", CultureInfo.InvariantCulture);
+        return string.Empty;
+    }
+
+    private static double? OptionalNumber(JsonNode? node) =>
+        node is JsonValue val && val.TryGetValue(out double n) && double.IsFinite(n) ? n : null;
+
+    private static bool? OptionalBool(JsonNode? node)
+    {
+        if (node is not JsonValue val)
+            return null;
+        if (val.TryGetValue(out bool flag))
+            return flag;
+        return null;
+    }
+}

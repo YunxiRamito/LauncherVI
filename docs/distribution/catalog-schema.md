@@ -12,31 +12,36 @@
   "icon": "https://example.com/assets/repo-icons/name.png",
   "title":        { "zh-CN": "…", "zh-TW": "…", "en": "…", "ja": "…" },
   "description":  { "zh-CN": "…", "zh-TW": "…", "en": "…", "ja": "…" },
+  "launchProfile": "vodka",
   "versions": [ /* 版本对象，新的在前 */ ]
 }
 ```
 
-`category` 只允许 `Nvidia` / `AMD` / `Intel`；四语标题与简介不可用简体自动生成其它语言。
+`category` 只允许 `Nvidia` / `AMD` / `Intel`；四语标题与简介不可用简体自动生成其它语言。`launchProfile` 为可选字段（见下文「`launchProfile`：端口专项启动配置档」）。
 
 ## 版本对象
 
 ```json
 {
   "name": "20261202_3",
+  "label": "v0.5.5",
   "builtAt": "2026-12-03T00:00:00Z",
+  "publishedAt": "2026-12-03T00:00:00Z",
   "builds": [ /* 构建对象 */ ],
   "executable": { /* 等于 builds[0].executable，供旧读者使用 */ },
   "settings": [ /* 可调设置 */ ],
   "launch": { /* 启动契约 */ },
   "shaderCache": { /* 预编译契约 */ },
-  "extras": [ /* 首次启动可补的可选文件 */ ]
+  "extras": [ /* 首次启动可补的可选文件 */ ],
+  "launchProfile": "vodka"
 }
 ```
 
-### 版本名
+### 版本名、`label` 与 `publishedAt`
 
-`<上游日期>_<当天第几次构建>`，例如 `20261202_3`。目录名、`assetId`、`storagePath` 都用同一个名字。
-同一上游版本重新构建就递增次数；客户端会把它显示成「2026-12-02 第3次构建」。
+- `name`：机器键，格式 `<上游日期>_<当天第几次构建>`，例如 `20261202_3`。目录名、`assetId`、`storagePath` 与已装识别都用同一个键；同一上游版本重新构建就递增次数。
+- `label`（可选）：面向玩家展示的版本号（如 `v0.5.5`、`v1.3.1-rc.4`）；客户端与官网优先显示 `label`，缺失时回退按 `name` 格式化。
+- `publishedAt`（可选，ISO 8601 UTC）：线上目录发布时间的唯一真相（上游 Release 的发布时间，自编构建可与 `builtAt` 相同），用于渲染构建发布时间标签，避免克隆旧版本时沿用过时时间。
 
 ### 构建对象
 
@@ -149,3 +154,23 @@
 ```
 
 端口不打这些也能用——客户端的解析器已经认常见形态（`N shaders in the cache`、`file x of y`、`N of M pipelines`、`x %`）。写了 `progress` 就自动套用，不必改客户端。
+
+## `launchProfile`：端口专项启动配置档（可选）
+
+仓库对象和版本对象均可附带可选字段 `launchProfile`，用于为特定端口指定或定制 Launcher VI 的数据驱动专项设置页、按键编辑器与首次启动弹窗：
+
+| 取值形态 | 示例 | 语义 |
+|---|---|---|
+| 内置配置档 ID 字符串 | `"vodka"` / `"larp-d"` / `"revictory"` / `"mandy"` / `"vida"` / `"larp-upstream"` | 绑定到内置 `launch-profiles.json` 中对应 ID 的专项配置档 |
+| 显式停用 | `"none"` 或 `false` | 强制关闭专项配置档，回退到传统 `settings[]` 经典启动参数界面 |
+| 增量补丁对象（`extends`） | `{ "extends": "vodka", "removeOptions": [...], "overrideOptions": { ... }, "extraPages": [...] }` | 基于某个内置配置档增删或覆盖选项、存储路径与附加页面，无需升级客户端 |
+| 完整内联对象 | `{ "id": "custom-port", "storage": { ... }, "pages": [ ... ] }` | 直接在目录里声明完整专项配置档（四语文案与存储契约同内置格式） |
+
+### 解析优先级（`LauncherPortProfiles.ResolveForRepo`）
+
+1. **版本级** `version.launchProfile`
+2. **仓库级** `repo.launchProfile`
+3. **本地覆盖**：端口安装目录下的 `launch-profile.json`，或其 `version.json` 中的 `launchProfile`
+4. **内置自动匹配**：启动器内嵌 `launch-profiles.json` 的 `matchRepos` / `matchPatterns`
+
+命中 `"none"` / `false` 或上述四级均未命中时返回 `null`，客户端保持经典启动参数界面与原始启动计划 100% 不变；生效时以「仅覆盖」方式合并专项环境变量与参数，不会删除 `version.json` 中原有的底层默认环境变量。

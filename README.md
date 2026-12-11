@@ -30,7 +30,8 @@ Launcher VI 是一款基于 WinUI 3 的 Windows 桌面客户端，将社区构�
 - **浏览构建来源**：查看仓库资料、构建变体、硬件说明和发布信息。
 - **部署兼容构建**：选择构建、下载已发布的制品、验证文件并登记本地部署。
 - **个性化启动器**：使用与账号关联的主题色、窗口尺寸和外观设置，并管理主题包、键盘音效和启动动画。
-- **管理连接与更新**：配置连接来源、代理、账号授权、通知和签名更新。
+- **管理连接与更新**：配置连接来源、代理、账号授权、通知和四源并发测速签名更新。
+- **端口专项启动配置档**：内置 6 套数据驱动端口专项配置档（VODKA、Larp-D、ReVIctory、Mandy、VIda、Larp 上游），提供图形/引擎参数搜索、交互式实时按键录入与首次启动快捷配置弹窗，未匹配仓库保持经典启动参数界面不变。
 - **管理本地数据**：在客户端设置游戏路径、存档、缓存和部署目录。
 
 ## 界面截图
@@ -80,14 +81,17 @@ dotnet run --project .\tests\precompile-progress\PrecompileProgressChecks.csproj
 ## 目录结构
 
 - <code>src/MainWindow/</code>：主页、账号区、通知、设置入口、主题和更新。
+- <code>src/Settings/</code>：通用、外观、启动参数（含端口专项配置档面板、按键录入与首次启动弹窗）、预编译、插件、创意工坊、更新与关于页。
 - <code>src/Repository/</code>：构建目录、仓库选择器、部署操作、存档和本地部署管理。
-- <code>src/Engine/</code>：目录解析、构建选择、下载、归档处理、适配器和部署逻辑。
+- <code>src/Engine/</code>：目录解析、构建选择、下载、归档处理、端口专项配置档引擎（<code>LauncherPortProfiles</code> / <code>LauncherPortIniStore</code> / <code>LauncherControlsIni</code>）、适配器和部署逻辑。
+- <code>src/Plugins/</code>：插件托管、契约服务与声明式/代码组件加载。
 - <code>src/Connection/</code>：连接来源、代理设置和路由。
 - <code>src/Theme/</code>：主题包、播放、键盘音效和主题资源。
 - <code>src/Shared/</code>：账号客户端、协议激活、窗口尺寸和共享服务。
-- <code>server/</code>：配套控制台、公开介绍页和只读更新服务。
-- <code>Updates/</code>：签名更新清单验证和更新助手。
-- <code>tests/</code>：客户端契约和仓库部署流程的定向检查。
+- <code>launch-profiles.json</code>：内置端口专项启动配置档定义（经 <code>tools/Compress-Resources.ps1</code> 压缩为 <code>Resources/compiled/launch-profiles.json.gz</code> 内嵌）。
+- <code>server/</code>：配套控制台、公开介绍页和历史只读更新服务。
+- <code>Updates/</code>：四源测速与签名更新清单验证、更新助手。
+- <code>tests/</code>：客户端契约、插件清单、更新引擎和仓库部署流程的定向检查。
 
 ## 能力边界
 
