@@ -54,7 +54,7 @@ internal static class LauncherPipelineWarmup
     /// <summary>管线预热中途取消或失败后留在缓存目录的未完成标记；存在时不可把半截 warm-done.txt 当已完成。</summary>
     internal const string PipelineIncompleteMarker = ".launcher-pipelines-incomplete";
 
-    /// <summary>是否为 larp 家族仓库（gamingwithhomie/larp、larpcity/larp、iceboerg00/larp-amd 等）。</summary>
+    /// <summary>是否为 larp 家族仓库（larp、larp-amd、Larp-D、CNF-Larp、DelusionFix、VODKA、MiniXS、Larp-nerr 等）。</summary>
     internal static bool IsLarpRepo(string? repo)
     {
         if (string.IsNullOrWhiteSpace(repo))
@@ -65,7 +65,12 @@ internal static class LauncherPipelineWarmup
         return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase);
+            || name.EndsWith("-larp", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>索引指纹：大小 + 最后写入时间（UTC ticks）。</summary>

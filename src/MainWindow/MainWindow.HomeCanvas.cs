@@ -27,24 +27,23 @@ public sealed partial class MainWindow
     private const double CanvasStageWidth = 1280;
     private const double CanvasStageHeight = 720;
 
-    private bool _pluginRepaintQueued;
+    private int _pluginRepaintQueued;
 
     /// <summary>
     /// Repaints once for any number of plugin brush changes, always on a later dispatcher turn.
     /// </summary>
     private void QueuePluginRepaint()
     {
-        if (_pluginRepaintQueued || _closed)
+        if (_closed || Interlocked.Exchange(ref _pluginRepaintQueued, 1) != 0)
             return;
-        _pluginRepaintQueued = true;
         if (!DispatcherQueue.TryEnqueue(() =>
             {
-                _pluginRepaintQueued = false;
+                Volatile.Write(ref _pluginRepaintQueued, 0);
                 if (!_closed)
                     ApplyAppearance();
             }))
         {
-            _pluginRepaintQueued = false;
+            Volatile.Write(ref _pluginRepaintQueued, 0);
         }
     }
 

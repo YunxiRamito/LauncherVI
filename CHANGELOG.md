@@ -1,12 +1,15 @@
 # 变更记录
 
-## 未发布
+## 0.3.1.1 · 2026-12-11
 
-- **插件改画刷不再依赖调用线程**：`IThemeService.OverrideBrush` 现在可以从任意线程调用。此前插件在后台线程改画刷时，宿主会在该线程上同步执行 `ApplyAppearance()`，抛出 `COMException 0x8001010E`（RPC_E_WRONG_THREAD）——插件以为改成功了，界面却永远不更新，日志被错误刷屏。
-  - 重绘改为排到 dispatcher 的下一轮，并把同一轮的多次请求合并成一次；
-  - 主题通知期间收到的重绘请求记为待办，通知结束后补一次，避免"插件在 `Theme.Changed` 里改画刷就丢失"；
-  - 写入相同颜色直接跳过，避免插件每帧重设整套调色板时白白触发重绘。
-  - 验证：后台线程每 120ms 改写 18 个画刷的压力插件，在 0.3.1 上每轮都抛 `RPC_E_WRONG_THREAD`（堆栈 `ApplyAppearance ← PluginThemeService.OverrideBrush ← Tick`）；应用本修复后连续 210+ 轮无异常、界面持续更新。`RepositoryBuildChecks` 303/303、`AdapterContractChecks` 55/55、`PluginManifestChecks` 69/69，Debug 构建 0 警告 0 错误。
+- 版本：`0.3.1.1`，文件版本：`0.3.1.1`（正式 Release 热修复）。
+
+- **插件跨线程改画刷安全修复（PR #79，感谢 @EMUMUI）**（`MainWindow.HomeCanvas.cs`、`LauncherPluginHost.cs`）：
+  - `IThemeService.OverrideBrush` 现在可从任意后台线程安全调用，重绘统一通过 `DispatcherQueue.TryEnqueue` 合并排队到 UI 线程（并用原子标志防并发竞态），不再抛出 `COMException 0x8001010E`（`RPC_E_WRONG_THREAD`）或重入 `ApplyAppearance()` 导致栈溢出；
+  - 主题通知期间收到的重绘请求记为 `_pendingRepaint` 并在通知结束后补刷一次，相同颜色与持有者写入直接跳过，避免逐帧重设调色板时的无效重绘。
+- **补齐 VODKA / Larp 衍生仓库的管线索引与存档直挂识别**（`LauncherPipelineWarmup.cs`、`LauncherSaves.cs`）：
+  - 将 `skuza-oss/vodka`、`recklessfish/CNF-Larp`、`Decbuan/Larp-D`、`Androtim/MiniXS`、`kodachromez/nerr-kodachrome` 纳入 `IsLarpRepo()` 识别，读取 `<cacheDir>/pipelines/created-pipelines.bin` 与 `blobs*` / `warm-manifest-v1.bin`，消除启动日志与诊断报告中误报「没有 `known-pipelines.bin` / `0 pipelines known`」的问题；
+  - 同步将 `vodka` / `minixs` / `nerr` 纳入 `LauncherSaves.PortHints`（`UsesDirectDataDir`），与在线契约 `LARP_DATA_DIR={dataDir}` 的直挂存档路径保持一致。
 
 ## 0.3.1 · 2026-12-11
 

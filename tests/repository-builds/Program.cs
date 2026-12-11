@@ -1950,9 +1950,24 @@ try
     Check(!LauncherPipelineWarmup.HasPipelineIncompleteMarker(darnerReusable),
         "ClearIncomplete removes pipeline incomplete marker after clean finish");
 
-    // DelusionFix 纳入 larp 家族识别
-    Check(LauncherPipelineWarmup.IsLarpRepo("DelusionalWizard/DelusionFix"),
-        "DelusionalWizard/DelusionFix is recognized as part of the larp family");
+    // DelusionFix / VODKA / CNF-Larp / Larp-D / MiniXS / Larp-nerr 纳入 larp 家族识别
+    Check(LauncherPipelineWarmup.IsLarpRepo("DelusionalWizard/DelusionFix")
+        && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
+        && LauncherPipelineWarmup.IsLarpRepo("recklessfish/CNF-Larp")
+        && LauncherPipelineWarmup.IsLarpRepo("Decbuan/Larp-D")
+        && LauncherPipelineWarmup.IsLarpRepo("Androtim/MiniXS")
+        && LauncherPipelineWarmup.IsLarpRepo("kodachromez/nerr-kodachrome")
+        && !LauncherPipelineWarmup.IsLarpRepo("ReTerryDavis/ReVIctory")
+        && !LauncherPipelineWarmup.IsLarpRepo("ProjectLeonida/mandy"),
+        "larp family repo detection covers DelusionFix, VODKA, CNF-Larp, Larp-D, MiniXS, and Larp-nerr without matching Darner/ReVIctory/mandy");
+
+    string vodkaCache = Path.Combine(recoveryRoot, "vodka-cache");
+    string vodkaPipelines = Path.Combine(vodkaCache, "pipelines");
+    Directory.CreateDirectory(vodkaPipelines);
+    File.WriteAllBytes(Path.Combine(vodkaPipelines, LauncherPipelineWarmup.LarpCreatedPipelinesFile), [1, 2, 3, 4, 5, 6, 7, 8]);
+    var vodkaIndex = LauncherPipelineWarmup.IndexStamp.Read(vodkaCache, LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka"));
+    Check(vodkaIndex.Exists && vodkaIndex.Size == 8,
+        "VODKA pipeline index reads <cacheDir>/pipelines/created-pipelines.bin instead of reporting missing known-pipelines.bin");
 
     // 需求 2 & 3：requireBeforeLaunch 解析与退出码人话翻译
     string reqJson = """

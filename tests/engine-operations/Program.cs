@@ -171,11 +171,15 @@ try
         && LauncherSaves.UsesDirectDataDir("iceboerg00/larp-amd")
         && LauncherSaves.UsesDirectDataDir("DelusionalWizard/DelusionFix")
         && LauncherSaves.UsesDirectDataDir("recklessfish/CNF-Larp")
+        && LauncherSaves.UsesDirectDataDir("Decbuan/Larp-D")
+        && LauncherSaves.UsesDirectDataDir("skuza-oss/vodka")
+        && LauncherSaves.UsesDirectDataDir("Androtim/MiniXS")
+        && LauncherSaves.UsesDirectDataDir("kodachromez/nerr-kodachrome")
         && LauncherSaves.UsesDirectDataDir("ProjectLeonida/mandy")
         && !LauncherSaves.UsesDirectDataDir("TrustNo1/Darner")
         && !LauncherSaves.UsesDirectDataDir("ReTerryDavis/ReVIctory")
         && !LauncherSaves.UsesDirectDataDir("eikkapine/jaxe"),
-        "UsesDirectDataDir matches larp-family and mandy repositories without matching *_HOME or data-subpath ports");
+        "UsesDirectDataDir matches larp-family (including VODKA, MiniXS, Larp-nerr) and mandy repositories without matching *_HOME or data-subpath ports");
 
     if (focused)
     {

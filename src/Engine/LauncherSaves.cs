@@ -108,7 +108,7 @@ internal static class LauncherSaves
 
     private static readonly (Regex Pattern, string Home)[] PortHints =
     [
-        (new Regex("(larp|delusion)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
+        (new Regex(@"(larp|delusion|vodka|minixs|\bnerr\b|nerr-)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
         (new Regex("(mandy|leonida)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
         (new Regex("jaxe", RegexOptions.IgnoreCase | RegexOptions.Compiled), "jaxe"),
         (new Regex("foxhound", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
