@@ -417,6 +417,7 @@ public sealed partial class MainWindow
                     if (tail.Count > 0)
                         detail += "\n\n" + string.Join("\n", tail);
                     process.Dispose();
+                    EndPluginSession(early, 0);
                     await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
                     return;
                 }

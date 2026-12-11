@@ -932,6 +932,24 @@ internal sealed class LauncherPluginHost
                 continue;
             foreach (var descriptor in plugin.CodeWidgets)
                 yield return (plugin, descriptor);
+
+            // A declarative plugin has no entry type and therefore no instance: its widgets exist
+            // only as manifest data. Leaving them out of this list (they used to be counted in the
+            // settings page but never rendered) means such a plugin loads "successfully" and then
+            // contributes nothing to the canvas.
+            foreach (DeclarativeWidget widget in plugin.DeclarativeWidgets)
+            {
+                yield return (plugin, new WidgetDescriptor
+                {
+                    Id = widget.Id,
+                    Title = widget.Title,
+                    Titles = widget.Titles,
+                    Glyph = widget.Glyph,
+                    PreferredWidth = widget.Width,
+                    PreferredHeight = widget.Height,
+                    Body = widget.Body,
+                });
+            }
         }
     }
 
