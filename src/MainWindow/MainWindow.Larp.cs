@@ -66,12 +66,14 @@ public sealed partial class MainWindow
         try
         {
             LauncherLog.Write("launch", $"larp: restarting {repo} once with a lower streaming budget and frame generation off");
+            BeginPluginLaunch(recovery, repo, string.Empty, note => LauncherLog.Write("plugins", note));
             var process = LauncherExe.StartTracked(recovery.Exe, recovery.Args, recovery.Workdir, recovery.Env,
                 line =>
                 {
                     output.Observe(line);
                     LauncherLog.Write("larp", line);
                 }, LauncherRuntime.Settings.Ui.LogMode);
+            MarkPluginSessionStarted(process);
             _gameProcess = _watchedGameProcess = process;
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("launchLarpRecovery"));

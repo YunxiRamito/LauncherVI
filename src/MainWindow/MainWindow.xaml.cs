@@ -153,6 +153,8 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            // 关窗时游戏可能还在跑（或启动流程被杀在中间）：给插件一个明确的结束。
+            EndPluginSessionIfOpen();
             // 先掐掉生命周期令牌：之后任何依赖它的等待都会走取消分支，
             // 而不是在 _lifetime 已经 Dispose 之后还继续等下去。
             _lifetime.Cancel();

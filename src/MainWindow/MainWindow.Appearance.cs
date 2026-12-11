@@ -241,7 +241,8 @@ public sealed partial class MainWindow
     /// </summary>
     private void SetBrush(ResourceDictionary resources, string key, Color color)
     {
-        if (_pluginHost?.BrushOverrideFor(key) is { } overridden)
+        // 高对比度下插件配色会把对比度压回「普通」：系统无障碍设置优先于插件主题。
+        if (!_highContrast && _pluginHost?.BrushOverrideFor(key) is { } overridden)
             color = overridden;
         if (resources[key] is SolidColorBrush brush && brush.Color != color)
             brush.Color = color;

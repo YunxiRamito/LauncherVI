@@ -156,6 +156,18 @@ public sealed class PluginManifest
             reason = $"需要契约 v{ContractVersion}，当前启动器为 v{PluginContract.Version}";
             return false;
         }
+        // 声明式插件：没有入口程序集、也没有入口类型，靠清单里的 widgets 直接渲染。
+        // 两者同时为空才算声明式；只写一半是清单写错了，仍然拒绝。
+        if (string.IsNullOrWhiteSpace(EntryAssembly) && string.IsNullOrWhiteSpace(EntryType))
+        {
+            if (Widgets is null || Widgets.Count == 0)
+            {
+                reason = "声明式插件没有任何 widgets";
+                return false;
+            }
+            reason = string.Empty;
+            return true;
+        }
         if (string.IsNullOrWhiteSpace(EntryAssembly))
         {
             reason = "清单缺少入口程序集";

@@ -11,11 +11,23 @@ namespace LauncherVI.Plugins;
 /// This lives in the contract (not in the launcher) so that a surface plugin — which is
 /// the thing actually drawing widgets — can render the contributions other plugins make
 /// without duplicating the node semantics.
+///
+/// The tree comes from a manifest, so it is untrusted input: a self-referencing or absurdly deep
+/// tree must degrade into a placeholder instead of overflowing the stack.
 /// </summary>
 public sealed class UiNodeRenderer
 {
+    /// <summary>Depth a declarative tree may reach before it is replaced by a placeholder.</summary>
+    private const int MaxDepth = 32;
+
+    /// <summary>Total elements one render may create; guards against "many siblings" blow-ups.</summary>
+    private const int MaxNodes = 512;
+
     private readonly Func<string, Brush> _brush;
     private readonly Action<string>? _command;
+
+    private int _depth;
+    private int _nodes;
 
     /// <param name="brush">Maps a tone name (<c>text</c>, <c>muted</c>, <c>accent</c>, <c>danger</c>, <c>line</c>, <c>soft</c>) to a brush.</param>
     /// <param name="command">Invoked for button nodes carrying a command id.</param>
@@ -27,27 +39,53 @@ public sealed class UiNodeRenderer
 
     public UIElement? Render(UiNode? node)
     {
+        // Limits are per render, not per renderer: a renderer instance is reused across frames.
+        _depth = 0;
+        _nodes = 0;
+        return RenderNode(node);
+    }
+
+    private UIElement? RenderNode(UiNode? node)
+    {
         if (node is null)
             return null;
+        if (++_nodes > MaxNodes || _depth >= MaxDepth)
+            return Placeholder("…");
 
-        string kind = (node.Kind ?? string.Empty).Trim().ToLowerInvariant();
-        return kind switch
+        _depth++;
+        try
         {
-            UiNodeKindName.Stack => RenderStack(node),
-            UiNodeKindName.Text => RenderText(node),
-            UiNodeKindName.Icon => RenderIcon(node),
-            UiNodeKindName.Progress => RenderProgress(node),
-            UiNodeKindName.Button => RenderButton(node),
-            UiNodeKindName.Divider => new Border
+            string kind = (node.Kind ?? string.Empty).Trim().ToLowerInvariant();
+            return kind switch
             {
-                Height = 1,
-                Background = _brush("line"),
-                VerticalAlignment = VerticalAlignment.Center,
-            },
-            UiNodeKindName.Spacer => new Border { Height = node.Value > 0 ? node.Value : 8 },
-            _ => new TextBlock { Text = $"[{kind}]", FontSize = 10, Foreground = _brush("muted") },
-        };
+                UiNodeKindName.Stack => RenderStack(node),
+                UiNodeKindName.Text => RenderText(node),
+                UiNodeKindName.Icon => RenderIcon(node),
+                UiNodeKindName.Progress => RenderProgress(node),
+                UiNodeKindName.Button => RenderButton(node),
+                UiNodeKindName.Divider => new Border
+                {
+                    Height = 1,
+                    Background = _brush("line"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+                UiNodeKindName.Spacer => new Border { Height = node.Value > 0 ? node.Value : 8 },
+                _ => Placeholder($"[{kind}]"),
+            };
+        }
+        finally
+        {
+            _depth--;
+        }
     }
+
+    private UIElement Placeholder(string text) => new TextBlock
+    {
+        Text = text,
+        FontSize = 10,
+        Foreground = _brush("muted"),
+        TextWrapping = TextWrapping.NoWrap,
+    };
 
     private UIElement RenderStack(UiNode node)
     {
@@ -59,9 +97,9 @@ public sealed class UiNodeRenderer
             VerticalAlignment = VerticalAlignment.Center,
         };
 
-        foreach (var child in node.Children)
+        foreach (var child in node.Children ?? [])
         {
-            if (Render(child) is { } element)
+            if (RenderNode(child) is { } element)
                 panel.Children.Add(element);
         }
         return panel;
@@ -90,7 +128,7 @@ public sealed class UiNodeRenderer
 
     private UIElement RenderIcon(UiNode node) => new FontIcon
     {
-        Glyph = node.Glyph.Length > 0 ? node.Glyph : "\uE8A5",
+        Glyph = node.Glyph is { Length: > 0 } glyph ? glyph : "\uE8A5",
         FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
         FontSize = node.FontSize > 0 ? node.FontSize : 14,
         Foreground = _brush(ToneToKey(node.Tone)),

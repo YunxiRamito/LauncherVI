@@ -128,6 +128,11 @@ internal sealed class PluginThemeService : IThemeService
 
     public bool ActivateThemePack(string themePackId)
     {
+        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        {
+            _owner.LogFor(_manifest.Id).Warn($"切换主题包被拒绝：{reason}");
+            return false;
+        }
         if (string.IsNullOrWhiteSpace(themePackId))
             return false;
         bool switched = _bridge.ActivateThemePack(themePackId);
@@ -266,20 +271,35 @@ internal sealed class PluginStorageService : IStorageService
 {
     private readonly string _pluginId;
     private readonly Func<string> _folder;
-    private readonly bool _allowWrite;
+    private readonly Func<bool> _allowWrite;
 
-    internal PluginStorageService(string pluginId, Func<string> folder, bool allowWrite)
+    /// <param name="folder">Resolves the plugin's folder; empty once the plugin is no longer loaded.</param>
+    /// <param name="allowWrite">
+    /// Read on every call: the player can switch storage off while the plugin runs, and a value
+    /// captured at construction would keep letting it write until the next restart.
+    /// </param>
+    internal PluginStorageService(string pluginId, Func<string> folder, Func<bool> allowWrite)
     {
         _pluginId = pluginId;
         _folder = folder;
         _allowWrite = allowWrite;
     }
 
-    public string Directory => Path.Combine(_folder(), "data");
+    /// <summary>The plugin's data folder, or empty when it is no longer loaded.</summary>
+    public string Directory
+    {
+        get
+        {
+            string folder = _folder();
+            return string.IsNullOrEmpty(folder) ? string.Empty : Path.Combine(folder, "data");
+        }
+    }
 
     public string Resolve(string relativePath)
     {
         string root = Directory;
+        if (root.Length == 0)
+            return string.Empty;
         if (string.IsNullOrWhiteSpace(relativePath))
             return root;
 
@@ -317,7 +337,7 @@ internal sealed class PluginStorageService : IStorageService
 
     public bool TryWriteText(string relativePath, string text)
     {
-        if (!_allowWrite)
+        if (!_allowWrite())
         {
             LauncherLog.Write("plugins", $"{_pluginId}：没有 storage.write 能力，拒绝写 {relativePath}");
             return false;
@@ -343,7 +363,7 @@ internal sealed class PluginStorageService : IStorageService
 
     public bool TryDelete(string relativePath)
     {
-        if (!_allowWrite)
+        if (!_allowWrite())
         {
             LauncherLog.Write("plugins", $"{_pluginId}：没有 storage.write 能力，拒绝删除 {relativePath}");
             return false;
