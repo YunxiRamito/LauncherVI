@@ -69,20 +69,16 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetAutomationId(gamePath, "CustomRepositoryGamePath");
         var gameHint = LauncherDialog.Text(_text.Get("customRepositoryGamePathHint"), theme);
+        var gameDirLink = new HyperlinkButton
+        {
+            Content = _text.Get("customRepositoryGamePathOpen"),
+            Padding = new Thickness(0),
+        };
+        AutomationProperties.SetAutomationId(gameDirLink, "CustomRepositoryOpenGameDirectory");
         var file = new TextBox { Header = _text.Get("customRepositoryExecutable"), Text = path, IsReadOnly = true };
         AutomationProperties.SetAutomationId(file, "CustomRepositoryExecutable");
         var browse = new Button { Content = _text.Get("customRepositoryChoose") };
         AutomationProperties.SetAutomationId(browse, "CustomRepositoryBrowse");
-        var chooseDirectory = new Button { Content = _text.Get("customRepositoryChooseDirectory") };
-        AutomationProperties.SetAutomationId(chooseDirectory, "CustomRepositoryChooseDirectory");
-        var candidates = new ComboBox
-        {
-            Header = _text.Get("customRepositoryExecutable"),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Visibility = Visibility.Collapsed,
-        };
-        AutomationProperties.SetAutomationId(candidates, "CustomRepositoryDirectoryExecutables");
-        var pickers = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { browse, chooseDirectory } };
         var argumentEditor = RepositoryOptionDialog.CreateLocalArgumentsEditor(_text, theme,
             ui.CustomRepositoryArguments, out var arguments,
             ui.CustomRepositoryPassLaunchParams, out var passLaunchParams);
@@ -135,7 +131,7 @@ public sealed partial class MainWindow
         var localControls = new StackPanel
         {
             Spacing = 8,
-            Children = { gamePath, gameHint, file, pickers, candidates, argumentEditor, environmentBox },
+            Children = { gamePath, gameHint, gameDirLink, file, browse, argumentEditor, environmentBox },
         };
         var info = LauncherDialog.Text(string.Empty, theme);
         var content = new StackPanel { Spacing = 12, Children = { modes, info, address, localControls, status } };
@@ -172,8 +168,7 @@ public sealed partial class MainWindow
         void SetBusy(bool value)
         {
             busy = value;
-            modes.IsEnabled = address.IsEnabled = browse.IsEnabled = chooseDirectory.IsEnabled = !value;
-            candidates.IsEnabled = !value;
+            modes.IsEnabled = address.IsEnabled = browse.IsEnabled = !value;
             detect.IsEnabled = !value && IsCustomExecutable(path);
             detectScript.IsEnabled = !value;
             dialog.IsSecondaryButtonEnabled = !value;
@@ -189,16 +184,6 @@ public sealed partial class MainWindow
             status.IsOpen = false;
             Refresh();
         };
-        string[] executables = [];
-        candidates.SelectionChanged += (_, _) =>
-        {
-            if (candidates.SelectedIndex < 0 || candidates.SelectedIndex >= executables.Length)
-                return;
-            path = file.Text = executables[candidates.SelectedIndex];
-            status.IsOpen = false;
-            Refresh();
-        };
-
         detectScript.Click += async (_, _) =>
         {
             if (busy)
@@ -225,7 +210,7 @@ public sealed partial class MainWindow
             Refresh();
         };
 
-        async Task PickLocalAsync(bool directory)
+        async Task PickLocalAsync()
         {
             if (busy)
                 return;
@@ -234,41 +219,21 @@ public sealed partial class MainWindow
             try
             {
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-                if (directory)
+                var picker = new FileOpenPicker { FileTypeFilter = { ".exe" } };
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+                if (await picker.PickSingleFileAsync() is not { } selected)
+                    return;
+                if (LauncherExe.IsXboxTitle(selected.Path))
                 {
-                    var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder, FileTypeFilter = { "*" } };
-                    WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-                    if (await picker.PickSingleFolderAsync() is not { } folder)
-                        return;
-                    executables = await Task.Run(() => Directory.EnumerateFiles(folder.Path, "*.exe")
-                        .Where(item => IsCustomExecutable(item) && !LauncherExe.IsXboxTitle(item))
-                        .OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray());
-                    candidates.ItemsSource = executables.Select(item => Path.GetFileName(item)).ToArray();
-                    candidates.SelectedIndex = -1;
-                    path = file.Text = string.Empty;
-                    candidates.Visibility = executables.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-                    if (executables.Length == 0)
-                        ShowStatus("customRepositoryDirectoryEmpty");
+                    ShowStatus("launchXboxTitleAsPort");
+                    return;
                 }
-                else
+                if (!IsCustomExecutable(selected.Path))
                 {
-                    var picker = new FileOpenPicker { FileTypeFilter = { ".exe" } };
-                    WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-                    if (await picker.PickSingleFileAsync() is not { } selected)
-                        return;
-                    if (LauncherExe.IsXboxTitle(selected.Path))
-                    {
-                        ShowStatus("launchXboxTitleAsPort");
-                        return;
-                    }
-                    if (!IsCustomExecutable(selected.Path))
-                    {
-                        ShowStatus("customRepositoryMissing");
-                        return;
-                    }
-                    candidates.Visibility = Visibility.Collapsed;
-                    path = file.Text = selected.Path;
+                    ShowStatus("customRepositoryMissing");
+                    return;
                 }
+                path = file.Text = selected.Path;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                                  or System.Runtime.InteropServices.COMException)
@@ -280,8 +245,12 @@ public sealed partial class MainWindow
                 SetBusy(false);
             }
         }
-        browse.Click += async (_, _) => await PickLocalAsync(directory: false);
-        chooseDirectory.Click += async (_, _) => await PickLocalAsync(directory: true);
+        browse.Click += async (_, _) => await PickLocalAsync();
+        gameDirLink.Click += (_, _) =>
+        {
+            dialog.Hide();
+            OpenSettingsCategory(PreferencesPane.SelectGameDirectoryCategory);
+        };
         dialog.Closing += (_, args) => args.Cancel = busy;
         dialog.PrimaryButtonClick += async (_, args) =>
         {
