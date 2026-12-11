@@ -431,6 +431,7 @@ public sealed partial class MainWindow
             {
                 // 脚本/解释器仓库（powershell -File launch.ps1 之类）缺配置时会秒退，端口日志一条都不会留；
                 // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
+                EnsureScriptPackageGameDir(localPlan);
                 var tail = new Queue<string>();
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
@@ -509,6 +510,39 @@ public sealed partial class MainWindow
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern int GetOEMCP();
+
+    /// <summary>
+    /// larp 包里的 bin/launch.ps1 只认包目录的 game-dir.txt（configure.cmd 生成）。
+    /// 启动器本来就知道游戏目录，缺这个文件就替用户写一份，省得脚本直接 throw。
+    /// </summary>
+    private static void EnsureScriptPackageGameDir(LaunchPlan plan)
+    {
+        string? script = plan.Args.FirstOrDefault(arg =>
+            arg.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
+            || arg.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+            || arg.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+        if (script is null || !Path.IsPathFullyQualified(script))
+            return;
+        string? bin = Path.GetDirectoryName(script);
+        if (bin is null || !string.Equals(Path.GetFileName(bin), "bin", StringComparison.OrdinalIgnoreCase))
+            return;
+        string? package = Path.GetDirectoryName(bin);
+        if (package is null || !LauncherLarpLaunch.IsPackage(Path.Combine(bin, "larp.exe")))
+            return;
+        string target = Path.Combine(package, "game-dir.txt");
+        string gameDir = LauncherRuntime.Settings.GameDir;
+        if (File.Exists(target) || gameDir.Length == 0 || !Directory.Exists(gameDir))
+            return;
+        try
+        {
+            File.WriteAllText(target, gameDir + Environment.NewLine, new System.Text.UTF8Encoding(false));
+            LauncherLog.Write("repo", $"已补写 game-dir.txt：{target} → {gameDir}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("repo", $"补写 game-dir.txt 失败：{ex.Message}");
+        }
+    }
 
     // 两秒内退出就返回退出码，还在跑返回 null。
     private static async Task<int?> ExitCodeSoonAsync(Process process, TimeSpan timeout)
