@@ -429,8 +429,26 @@ public sealed partial class MainWindow
             Process? process;
             if (output is null)
             {
-                process = Process.Start(LauncherLocalRepository.StartInfo(path, ui.CustomRepositoryArguments,
-                    settings.GameDir, gameExe, ui.CustomRepositoryEnvironment, passThrough));
+                // 脚本/解释器仓库（powershell -File launch.ps1 之类）缺配置时会秒退，端口日志一条都不会留；
+                // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
+                var tail = new Queue<string>();
+                process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
+                    line =>
+                    {
+                        LauncherLog.Write("repo", line);
+                        if (tail.Count == 12)
+                            tail.Dequeue();
+                        tail.Enqueue(line);
+                    }, settings.Ui.LogMode, IsConsoleHost(localPlan.Exe) ? ConsoleOutputEncoding() : null);
+                if (process is not null && await ExitCodeSoonAsync(process, TimeSpan.FromSeconds(2)) is { } early && early != 0)
+                {
+                    string detail = $"{localPlan.Exe}\n0x{early:X8}";
+                    if (tail.Count > 0)
+                        detail += "\n\n" + string.Join("\n", tail);
+                    process.Dispose();
+                    await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
+                    return;
+                }
             }
             else
             {
@@ -462,6 +480,48 @@ public sealed partial class MainWindow
             _launchInFlight = false;
             _launchFlowStartedAt = null;
             UpdateForceStopButton();
+        }
+    }
+
+    // powershell/cmd 按控制台代码页（中文机器 936）写错误，按 UTF-8 解会变乱码；其他端口（Rust 系）是 UTF-8，保持默认。
+    private static bool IsConsoleHost(string path) =>
+        Path.GetFileNameWithoutExtension(path) is var name &&
+        (name.Equals("powershell", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("pwsh", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("cmd", StringComparison.OrdinalIgnoreCase));
+
+    private static System.Text.Encoding? ConsoleOutputEncoding()
+    {
+        try
+        {
+            int codePage = GetOEMCP();
+            if (codePage is <= 0 or 65001)
+                return null;
+            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+            return System.Text.Encoding.GetEncoding(codePage);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException
+            or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern int GetOEMCP();
+
+    // 两秒内退出就返回退出码，还在跑返回 null。
+    private static async Task<int?> ExitCodeSoonAsync(Process process, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            await process.WaitForExitAsync(cts.Token);
+            return process.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
         }
     }
 }
