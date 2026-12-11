@@ -1,5 +1,13 @@
 # 变更记录
 
+## 未发布
+
+- **插件改画刷不再依赖调用线程**：`IThemeService.OverrideBrush` 现在可以从任意线程调用。此前插件在后台线程改画刷时，宿主会在该线程上同步执行 `ApplyAppearance()`，抛出 `COMException 0x8001010E`（RPC_E_WRONG_THREAD）——插件以为改成功了，界面却永远不更新，日志被错误刷屏。
+  - 重绘改为排到 dispatcher 的下一轮，并把同一轮的多次请求合并成一次；
+  - 主题通知期间收到的重绘请求记为待办，通知结束后补一次，避免"插件在 `Theme.Changed` 里改画刷就丢失"；
+  - 写入相同颜色直接跳过，避免插件每帧重设整套调色板时白白触发重绘。
+  - 验证：后台线程每 120ms 改写 18 个画刷的压力插件，在 0.3.1 上每轮都抛 `RPC_E_WRONG_THREAD`（堆栈 `ApplyAppearance ← PluginThemeService.OverrideBrush ← Tick`）；应用本修复后连续 210+ 轮无异常、界面持续更新。`RepositoryBuildChecks` 303/303、`AdapterContractChecks` 55/55、`PluginManifestChecks` 69/69，Debug 构建 0 警告 0 错误。
+
 ## 0.3.1 · 2026-12-11
 
 - 版本：`0.3.1`，文件版本：`0.3.1.0`（正式 Release）。

@@ -27,6 +27,27 @@ public sealed partial class MainWindow
     private const double CanvasStageWidth = 1280;
     private const double CanvasStageHeight = 720;
 
+    private bool _pluginRepaintQueued;
+
+    /// <summary>
+    /// Repaints once for any number of plugin brush changes, always on a later dispatcher turn.
+    /// </summary>
+    private void QueuePluginRepaint()
+    {
+        if (_pluginRepaintQueued || _closed)
+            return;
+        _pluginRepaintQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+            {
+                _pluginRepaintQueued = false;
+                if (!_closed)
+                    ApplyAppearance();
+            }))
+        {
+            _pluginRepaintQueued = false;
+        }
+    }
+
     /// <summary>The plugin host, exposed so the settings 插件 page can manage it.</summary>
     internal LauncherPluginHost? PluginHostForSettings => _pluginHost;
 
@@ -58,7 +79,11 @@ public sealed partial class MainWindow
 
         // A theme plugin that restyles a brush asks for a repaint; ApplyAppearance rewrites
         // every palette brush, so the override reaches the shell without a restart.
-        _pluginHost.ThemeOverridesChanged = ApplyAppearance;
+        // Queued instead of called inline: a plugin may restyle a brush from any thread
+        // (ApplyAppearance on a worker thread throws RPC_E_WRONG_THREAD), and a plugin that
+        // restyles from inside a theme notification would otherwise re-enter ApplyAppearance
+        // while the window is still laying out.
+        _pluginHost.ThemeOverridesChanged = QueuePluginRepaint;
         _pluginHost.WidgetRefreshRequested += (_, _) =>
         {
             DispatcherQueue.TryEnqueue(RefreshPluginSurfaceWidgets);
