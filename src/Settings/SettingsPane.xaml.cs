@@ -141,6 +141,7 @@ public sealed partial class SettingsPane : UserControl
     public SettingsPane()
     {
         InitializeComponent();
+        HomeBlur.Unloaded += (_, _) => ReleaseHomeBlur();
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
         // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
         RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
@@ -335,12 +336,14 @@ public sealed partial class SettingsPane : UserControl
     private readonly SolidColorBrush _navigationSpeedTint = new();
 
     /// <summary>
-    /// 「完整」把设置面板三层面板还原成毛玻璃；「极速」换成等效的半透明实色压暗。
-    /// 高对比度下毛玻璃本来就该退化成纯色，按完整档处理即可。
+    /// 完整档在压暗层后虚化主页，极速和高对比度只保留压暗层。
     /// </summary>
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
     {
-        bool full = effects == AppearanceMotionEffects.Full || highContrast;
+        if (effects != AppearanceMotionEffects.Full || highContrast)
+            ReleaseHomeBlur();
+        else if (_isOpen && !_isClosing && _homeBlurBrush is null)
+            EnsureHomeBlur();
         // 遮罩层固定实色：它是覆盖整窗的最大一层，还要做透明度动画；挂亚克力时
         // 合成层会随动画/摘挂重建，导致主界面闪一下或留下没刷新的方块。
         // 面板两层（左侧抽屉 / 二级页底板）始终保留亚克力，不管动效设置。
@@ -487,6 +490,8 @@ public sealed partial class SettingsPane : UserControl
             ? palette.Background
             : LauncherPalette.Mix(palette.Background, palette.Surface, palette.IsDark ? 0.30 : 0.72);
         BackdropAcrylic.TintColor = backdropTint;
+        if (_homeBlurBase is not null)
+            _homeBlurBase.Color = backdropTint;
         BackdropAcrylic.TintOpacity = highContrast ? 1 : palette.IsDark ? 0.48 : 0.50;
         BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : palette.IsDark ? 0.62 : 0.82;
         BackdropAcrylic.FallbackColor = highContrast
@@ -2413,10 +2418,18 @@ public sealed partial class SettingsPane : UserControl
     }
     private void Animate(bool opening, int generation)
     {
-        _activeStoryboard?.Stop(); _activeStoryboard = null;
+        // Stop 会还原基础值，反向开合前先记录当前进度。
+        double progress = Math.Clamp(Backdrop.Opacity, 0, 1);
+        _activeStoryboard?.Stop();
+        _activeStoryboard = null;
+        Backdrop.Opacity = progress;
         LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
         double closedDrawerOffset = -(PaneWidth + (DetailPane.Visibility == Visibility.Visible ? DetailWidth : 0));
-        if (_reduceMotion)
+        if (opening) EnsureHomeBlur();
+        double target = opening ? 1 : 0;
+        double durationMs = (opening ? 250 : 240) * Math.Abs(target - progress);
+        DrawerTranslation.X = closedDrawerOffset * (1 - progress);
+        if (_reduceMotion || durationMs < 1)
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;
@@ -2426,26 +2439,21 @@ public sealed partial class SettingsPane : UserControl
             CompleteAnimation(opening, generation);
             return;
         }
-        int durationMs = opening ? 250 : 240;
         var storyboard = new Storyboard();
-        // 方案A：左栏（PaneSurface）与二级详情页（DetailHost + DetailPaneClip）放在同一个 DrawerHost 内整体平移，
-        // 收起或直达打开时两者同步进退，裁剪区与左栏边缘永远严丝合缝，不再各自按不同宽度脱节位移。
-        AddSpline(DrawerTranslation, nameof(TranslateTransform.X), DrawerTranslation.X, opening ? 0 : closedDrawerOffset, durationMs);
-        // 遮罩收尾和抽屉退场用同一个时长：遮罩先归零、抽屉还压在主界面上那段，
-        // 合成基线一直在动，DWM 会多采一次；两端对齐就只剩一个退场动作。
-        // 不从 Backdrop.Opacity 取起始值：Storyboard.Stop() 会把动画属性回退到基础值，读到的可能是 0。
-        AddSpline(Backdrop, nameof(UIElement.Opacity), opening ? 0 : 1, opening ? 1 : 0, opening ? 190 : durationMs);
+        // 位移和压暗共享时长、曲线；合成器从压暗进度派生模糊强度与裁剪边界。
+        AddSpline(DrawerTranslation, nameof(TranslateTransform.X), DrawerTranslation.X, opening ? 0 : closedDrawerOffset);
+        AddSpline(Backdrop, nameof(UIElement.Opacity), progress, target);
         storyboard.Completed += (_, _) => CompleteAnimation(opening, generation);
         _activeStoryboard = storyboard;
         storyboard.Begin();
 
-        void AddSpline(DependencyObject target, string property, double from, double to, int ms)
+        void AddSpline(DependencyObject target, string property, double from, double to)
         {
             var anim = new DoubleAnimationUsingKeyFrames { };
             anim.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero), Value = from });
             anim.KeyFrames.Add(new SplineDoubleKeyFrame
             {
-                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)),
+                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(durationMs)),
                 Value = to,
                 KeySpline = new KeySpline
                 {
@@ -2461,6 +2469,8 @@ public sealed partial class SettingsPane : UserControl
     private void CompleteAnimation(bool opening, int generation)
     {
         if (generation != _animationGeneration) return;
+        _activeStoryboard?.Stop();
+        _activeStoryboard = null;
         if (opening)
         {
             DrawerTranslation.X = 0;
