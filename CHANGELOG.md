@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **tone 词表与画笔键收进契约**：`UiNode` 的 tone（text/muted/accent/danger/line/soft）以前是隐式的——渲染器接受任意字符串，宿主用自己的表映射，其中 `danger` 指向 `RepositoryNewBadgeBrush`，一个在契约画笔表与宿主可覆盖集合里都不存在的键。现在契约里新增 `UiNodeTones`（词表 + `PaletteKey` 映射）并把 `ThemeBrushKeys` 抽成不含 WinUI 的独立文件（补上 `Danger`），宿主只负责把契约键解析成画刷（唯一的宿主特例：`DangerBrush` 复用角标红色）。测试里 11 条用例把每个 tone 钉到契约键上。
 - **迁移状态机**（设计审查里风险最高的一组）：
   - **设置迁移落盘**：`LauncherSettings.Load` 里的 v1/v2/v3 迁移以前只改内存、不写回，于是「只迁一次」实际是「每次启动重跑」——v3 清 `Compiled` 标记时只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。现在迁移后立即 `Save`，并记一条日志；
   - **数据目录迁移失败不改指针**：`CopyDataTree` 现在返回成功/失败计数，只要有文件没复制成功就中止迁移、保留原 `data-root.txt` 并给出 `DataDirWarning`（以前是无条件写指针，半份数据 + 新指针 = 用户以为设置丢了）；锚点本身改成原子写；

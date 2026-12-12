@@ -79,19 +79,3 @@ public interface ISurfaceContext
     /// </summary>
     void SetShellInteractive(bool enabled);
 }
-
-/// <summary>Palette keys a surface may resolve through <see cref="ISurfaceContext.Brush"/>.</summary>
-public static class ThemeBrushKeys
-{
-    public const string Surface = "SurfaceBrush";
-    public const string Line = "LineBrush";
-    public const string Text = "TextBrush";
-    public const string Muted = "MutedBrush";
-    public const string Accent = "AccentBrush";
-    public const string Soft = "BadgeBrush";
-    public const string SoftText = "BadgeLabelBrush";
-    public const string Greeting = "GreetingAccentBrush";
-
-    public static readonly string[] All =
-        [Surface, Line, Text, Muted, Accent, Soft, SoftText, Greeting];
-}

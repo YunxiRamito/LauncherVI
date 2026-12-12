@@ -66,7 +66,7 @@ public sealed class UiNodeRenderer
                 UiNodeKindName.Divider => new Border
                 {
                     Height = 1,
-                    Background = _brush("line"),
+                    Background = _brush(ThemeBrushKeys.Line),
                     VerticalAlignment = VerticalAlignment.Center,
                 },
                 UiNodeKindName.Spacer => new Border { Height = node.Value > 0 ? node.Value : 8 },
@@ -111,7 +111,7 @@ public sealed class UiNodeRenderer
         {
             Text = node.Text ?? string.Empty,
             FontSize = node.FontSize > 0 ? node.FontSize : 12,
-            Foreground = _brush(ToneToKey(node.Tone)),
+            Foreground = _brush(UiNodeTones.PaletteKey(node.Tone)),
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 3,
@@ -131,7 +131,7 @@ public sealed class UiNodeRenderer
         Glyph = node.Glyph is { Length: > 0 } glyph ? glyph : "\uE8A5",
         FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
         FontSize = node.FontSize > 0 ? node.FontSize : 14,
-        Foreground = _brush(ToneToKey(node.Tone)),
+        Foreground = _brush(UiNodeTones.PaletteKey(node.Tone)),
         VerticalAlignment = VerticalAlignment.Center,
     };
 
@@ -154,8 +154,8 @@ public sealed class UiNodeRenderer
             Padding = new Thickness(9, 3, 9, 3),
             CornerRadius = new CornerRadius(5),
             BorderThickness = new Thickness(0),
-            Background = _brush("soft"),
-            Foreground = _brush("accent"),
+            Background = _brush(ThemeBrushKeys.Soft),
+            Foreground = _brush(ThemeBrushKeys.Accent),
         };
         string command = node.Command ?? string.Empty;
         if (command.Length > 0 && _command is not null)
@@ -165,11 +165,4 @@ public sealed class UiNodeRenderer
         return button;
     }
 
-    private static string ToneToKey(string? tone) => (tone ?? string.Empty).ToLowerInvariant() switch
-    {
-        "muted" => "muted",
-        "accent" => "accent",
-        "danger" => "danger",
-        _ => "text",
-    };
 }

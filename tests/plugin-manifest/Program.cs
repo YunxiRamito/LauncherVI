@@ -42,6 +42,7 @@ internal static class Program
         DanmakuManifestSettingsAreRenderable();
         ModsRoundTrip();
         CapabilitiesAreClassified();
+        TonesMapToPaletteKeys();
         DeclarativePluginIsLoadable();
 
         Console.WriteLine();
@@ -196,6 +197,24 @@ internal static class Program
     }
 
     /// <summary>能力声明是"没写就等于拒绝"的判据，认错一个就会放行一个越权插件。</summary>
+    /// <summary>
+    /// tone 词表与画笔键在契约里只有一份：渲染器用它决定颜色，宿主只负责把契约键解析成画刷。
+    /// 在这之前 tone 是隐式的、danger 指向了一个两边表里都没有的键。
+    /// </summary>
+    private static void TonesMapToPaletteKeys()
+    {
+        Check("tone 词表 6 项", UiNodeTones.All.Length == 6, UiNodeTones.All.Length.ToString());
+        foreach (string tone in UiNodeTones.All)
+        {
+            string key = UiNodeTones.PaletteKey(tone);
+            Check($"tone {tone} 映射到契约画笔键", ThemeBrushKeys.All.Contains(key), key);
+        }
+        Check("未知 tone 回落到文本色", UiNodeTones.PaletteKey("bogus") == ThemeBrushKeys.Text);
+        Check("空 tone 回落到文本色", UiNodeTones.PaletteKey(null) == ThemeBrushKeys.Text);
+        Check("Danger 在画笔键表里", ThemeBrushKeys.All.Contains(ThemeBrushKeys.Danger));
+        Check("画笔键表 9 项", ThemeBrushKeys.All.Length == 9, ThemeBrushKeys.All.Length.ToString());
+    }
+
     private static void CapabilitiesAreClassified()
     {
         var manifest = new PluginManifest

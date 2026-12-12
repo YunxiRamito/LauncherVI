@@ -16,6 +16,9 @@
     <!-- Mod 描述与能力常量同样不含 WinUI 类型：清单现在引用它们，下面的检查会一起跑。 -->
     <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
     <Compile Include="../../LauncherVI.PluginApi/Capabilities.cs" Link="Capabilities.cs" />
+    <!-- 画笔键与 tone 词表：纯常量，渲染器与宿主都从这两份读。 -->
+    <Compile Include="../../LauncherVI.PluginApi/ThemeBrushKeys.cs" Link="ThemeBrushKeys.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/UiNodeTones.cs" Link="UiNodeTones.cs" />
     <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
   </ItemGroup>
 </Project>

@@ -929,14 +929,15 @@ internal sealed class LauncherWidgetsSurface : Grid
         _ => _brush(ThemeBrushKeys.Text),
     };
 
-    private Brush ResolveUiToneBrush(string tone) => (tone ?? string.Empty).ToLowerInvariant() switch
+    /// <summary>
+    /// Receives a <see cref="ThemeBrushKeys"/> name — the contract already turned the node's tone
+    /// into one — and resolves it to a brush. Only genuinely host-specific keys are remapped here.
+    /// </summary>
+    private Brush ResolveUiToneBrush(string paletteKey) => paletteKey switch
     {
-        "muted" => _brush(ThemeBrushKeys.Muted),
-        "accent" => _brush(ThemeBrushKeys.Greeting),
-        "danger" => _brush("RepositoryNewBadgeBrush"),
-        "line" => _brush(ThemeBrushKeys.Line),
-        "soft" => _brush(ThemeBrushKeys.Soft),
-        _ => _brush(ThemeBrushKeys.Text),
+        // 危险色复用了外壳的角标红色：主题包里没有单独定义这个拾取色。
+        ThemeBrushKeys.Danger => _brush("RepositoryNewBadgeBrush"),
+        _ => _brush(paletteKey),
     };
 
     private sealed class PluginCardEntry
