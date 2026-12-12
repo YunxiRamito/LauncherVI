@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.UI;
 using Microsoft.UI.Xaml.Media;
+using LauncherVI.Engine;
 using Windows.UI.ViewManagement;
 using Color = Windows.UI.Color;
 
@@ -111,8 +112,10 @@ internal static class LauncherAppearanceFile
         var defaults = LauncherAppearanceSettings.Defaults;
         try
         {
-            var path = FilePath();
-            MigrateLegacyFileIfNeeded(path);
+            // 步 1：读优先新位置（DataDir），缺失回退旧位置；写入仍在旧位置，迁移器上线后改。
+            var path = LauncherSettingsPaths.ForRead("appearance.json",
+                Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"), FilePath);
+            MigrateLegacyFileIfNeeded(FilePath());
             using var file = File.OpenRead(path);
             if (file.Length > 4096 || JsonSerializer.Deserialize<StoredAppearance>(file, Json) is not { } stored)
                 return defaults;

@@ -2927,6 +2927,30 @@ Check(LauncherPortRegistry.HeadlessCandidates.Length == 5, "无窗口入口表 5
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "victory.exe"), "无窗口入口表保留 victory.exe");
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"), "无窗口入口表保留 XSEmu.exe");
 
+// ---- 设置收根（步 1）：读新位置、回退旧位置 ------------------------------------------
+// 外观与连接设置要搬到 DataDir 下。步 1 只改读：新位置存在就用新的，否则回退旧的；
+// 写入位置不动，所以这一步不碰任何用户数据。
+{
+    Directory.CreateDirectory(root);
+    string legacyAppearance = Path.Combine(root, "legacy-appearance.json");
+    File.WriteAllText(legacyAppearance, "{}");
+
+    Check(LauncherSettingsPaths.ForRead("appearance.json", "C:/override", () => legacyAppearance) == legacyAppearance,
+        "环境变量覆盖时不做新位置回退（隔离运行不能被搬到真实目录）");
+
+    Check(LauncherSettingsPaths.ForRead("appearance.json", null, () => legacyAppearance) == legacyAppearance,
+        "新位置缺失时回退旧位置");
+
+    string currentAppearance = LauncherSettingsPaths.Current("appearance.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(currentAppearance)!);
+    File.WriteAllText(currentAppearance, "{}");
+    Check(LauncherSettingsPaths.ForRead("appearance.json", null, () => legacyAppearance) == currentAppearance,
+        "新位置存在时优先读新位置");
+
+    Check(LauncherSettingsPaths.Current("connection.json") == Path.Combine(LauncherPaths.DataDir, "connection.json"),
+        "统一位置就在数据目录下");
+}
+
 // ---- 启动参数「三源合并」的优先级策略 ---------------------------------------------
 Check(LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: true),
     "没有配置档且玩家开启覆盖时，才叠加契约预设");

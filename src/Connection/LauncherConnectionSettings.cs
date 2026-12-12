@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using LauncherVI.Engine;
 using System.Text.Json.Serialization;
 
 namespace LauncherVI;
@@ -133,7 +134,10 @@ internal static class LauncherConnectionFile
     {
         try
         {
-            using var file = File.OpenRead(FilePath());
+            // 步 1：读优先新位置（DataDir），缺失回退旧位置；写入仍在旧位置。
+            string readPath = LauncherSettingsPaths.ForRead("connection.json",
+                Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR"), FilePath);
+            using var file = File.OpenRead(readPath);
             if (file.Length > 4096)
                 return LauncherConnectionSettings.Defaults;
             return JsonSerializer.Deserialize<LauncherConnectionSettings>(file, Json)?.Normalize() ?? LauncherConnectionSettings.Defaults;
