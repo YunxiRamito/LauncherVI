@@ -130,7 +130,8 @@
         </Style>
     </UserControl.Resources>
     <Grid x:Name="OverlayRoot" Background="Transparent" Opacity="0">
-        <!-- Layer 0: Full-height clickable frosted blur over the live home shell -->
+        <!-- Blur only the exposed home view. The tint above it handles taps. -->
+        <Border x:Name="HomeBlur" IsHitTestVisible="False" />
         <Grid x:Name="Backdrop" Canvas.ZIndex="0" Tapped="Backdrop_Tapped" AutomationProperties.AutomationId="SettingsBackdrop">
             <Grid.Background><AcrylicBrush x:Name="BackdropAcrylic" TintColor="#FF120E16" TintOpacity="0.46" TintLuminosityOpacity="0.60" FallbackColor="#CC120E16" /></Grid.Background>
         </Grid>
