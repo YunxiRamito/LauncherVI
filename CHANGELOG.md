@@ -1,6 +1,12 @@
 # 变更记录
 
-## 未发布
+## 0.3.3.7 · 2026-12-12
+
+- 版本：`0.3.3.7`，文件版本：`0.3.3.7`。
+- **合入 PR #89（感谢 @EMUMUI）**：兼容层 P0——插件契约版本双向边界、启动参数三源优先级、端口 registry 收敛、迁移状态机加固与能力判定统一入口（详见下方条目）。
+- **合入 PR #88（感谢 @naixue2233）**：设置抽屉背后的主页实时高斯模糊（新增 Win2D 依赖）。
+- **CI**：构建命令加 `-r win-x64`，满足 Win2D 对平台的要求。
+- **发版载荷**：`Microsoft.Graphics.Canvas.dll` / `Microsoft.Graphics.Canvas.Interop.dll`（Win2D）归入启动器自有文件，随热更新 zip 下发，避免老用户热更新后缺库。
 
 - **端口画像收敛到一份 registry**：同一个端口的"家族判定 / 主进程名 / 存档 home / 无窗口入口"以前分散在四份手写清单里（`LauncherSaves.PortHints`、`LauncherPipelineWarmup.IsLarpRepo`、`LauncherWorkshopStore` 的进程名表、`LauncherHeadless.Known`）——新增端口要同时命中四张表才算完整支持，漏一张就是某个功能静默失效。现在表住在 `LauncherPortRegistry`，四处只做查询；19 条快照用例锁住每张表的项数、关键条目与匹配语义，防止搬家漏项。
 - **设置收根迁移方案**（`docs/settings-consolidation-plan.md`）：外观 / 连接 / 托盘偏好目前钉在 `%LOCALAPPDATA%\Ramirinko`，"迁移数据目录"带不走它们。方案分三步（先统一读路径 → 迁移器 + 状态文件 + 旧档留名 → 收尾清理），核心规则：版本号驱动、逐份验证、新位置优先、旧文件改名留档、失败不写状态并下次重试，附 8 条测试矩阵。

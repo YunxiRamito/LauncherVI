@@ -47,7 +47,7 @@ jobs:
 
       - name: Build LauncherVI (0 warnings / 0 errors)
         shell: pwsh
-        run: dotnet build LauncherVI.csproj -c Debug -warnaserror
+        run: dotnet build LauncherVI.csproj -c Debug -r win-x64 -warnaserror
 
       - name: Run C# contract, parameter pass-through, and engine checks
         shell: pwsh
