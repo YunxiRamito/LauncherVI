@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using LauncherVI.Engine;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -65,6 +67,33 @@ internal readonly record struct LauncherDialogTheme(
 /// </summary>
 internal static class LauncherDialog
 {
+    private static readonly SemaphoreSlim _dialogGate = new(1, 1);
+
+    /// <summary>
+    /// 串行展示应用内 <see cref="ContentDialog"/>：WinUI 3 同一时间只允许打开一个弹窗，
+    /// 并发调用会抛出 <see cref="COMException"/> (0x80000019)。这里通过信号量串行排队，
+    /// 并在遇到未受控弹窗或窗口已关闭时捕获 <see cref="COMException"/> 安全返回。
+    /// </summary>
+    internal static async Task<ContentDialogResult> ShowSerializedAsync(ContentDialog dialog, string logCategory = "ui")
+    {
+        await _dialogGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (dialog.XamlRoot is null)
+                return ContentDialogResult.None;
+            return await dialog.ShowAsync();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write(logCategory, $"弹窗展示被跳过或失败（{error.GetType().Name}）：{error.Message}");
+            return ContentDialogResult.None;
+        }
+        finally
+        {
+            _dialogGate.Release();
+        }
+    }
+
     internal static ContentDialog Create(XamlRoot root, LauncherDialogTheme theme, string title, object content,
         string? primaryButtonText = null, string? secondaryButtonText = null, string? closeButtonText = null,
         ContentDialogButton defaultButton = ContentDialogButton.Primary)

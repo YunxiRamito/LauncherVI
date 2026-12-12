@@ -45,13 +45,14 @@ public sealed partial class MainWindow
         _errorDialogOpen = true;
         try
         {
-            var result = await dialog.ShowAsync();
+            var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
             if (result == ContentDialogResult.Primary)
                 CopyToClipboard($"{title}\n{detail}");
             else if (result == ContentDialogResult.Secondary && !string.IsNullOrWhiteSpace(diagnosticReport))
                 CopyToClipboard(diagnosticReport!);
         }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or InvalidOperationException or UnauthorizedAccessException)
         {
             // 已经有一个对话框在开（或剪贴板被占用）时不要让失败收尾再失败一次。
             LauncherLog.Write("ui", $"错误弹窗失败：{error.Message}");
@@ -191,14 +192,15 @@ public sealed partial class MainWindow
             : null;
         try
         {
-            var result = await dialog.ShowAsync();
+            var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
             if (result == ContentDialogResult.Primary)
                 LauncherPaths.RevealInExplorer(LauncherPaths.LogDir);
             else if (result == ContentDialogResult.Secondary)
                 CopyToClipboard(diagnosticReport);
         }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
-                                          or System.ComponentModel.Win32Exception)
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or InvalidOperationException or UnauthorizedAccessException
+            or System.ComponentModel.Win32Exception)
         {
             LauncherLog.Write("ui", $"崩溃弹窗失败：{error.Message}");
         }

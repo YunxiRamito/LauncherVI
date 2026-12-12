@@ -412,7 +412,14 @@ public sealed partial class MainWindow
 
             void Report(double percent)
             {
+                if (_closed || !installing)
+                    return;
                 int whole = (int)Math.Clamp(percent, 0, 100);
+                if (!DispatcherQueue.HasThreadAccess)
+                {
+                    DispatcherQueue.TryEnqueue(() => Report(whole));
+                    return;
+                }
                 string caption = string.Format(CultureInfo.CurrentCulture,
                     _text.Get("updateDialogDownloadingFormat"), whole);
                 progressBar.IsIndeterminate = false;
@@ -503,9 +510,10 @@ public sealed partial class MainWindow
         ContentDialogResult result;
         try
         {
-            result = await dialog.ShowAsync();
+            result = await LauncherDialog.ShowSerializedAsync(dialog, "update");
         }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or InvalidOperationException or UnauthorizedAccessException)
         {
             LauncherLog.Write("update", $"更新弹窗失败：{error.Message}");
             return;
