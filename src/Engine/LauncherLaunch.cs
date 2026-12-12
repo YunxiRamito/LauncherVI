@@ -118,7 +118,10 @@ internal static class LauncherLaunch
         var portProfile = LauncherPortProfiles.ResolveForRepo(installed.Repo, version, record, installed.PortDir);
         var context = BuildContractContext(installed, settings, version);
         bool isLeonida = IsLeonidaContract(version, installed);
-        bool applyPresets = portProfile is null && activeParams.OverrideGameSettings;
+        // 优先级只有一份说明：src/Engine/LauncherLaunchMerge.cs。
+        // 有配置档时不再叠加契约预设，否则同一个设置会被推两次，谁最后写谁也不看策略。
+        bool applyPresets = LauncherLaunchMerge.AppliesContractPresets(
+            portProfile is not null, activeParams.OverrideGameSettings);
         var enabledSets = EnabledSets(activeParams.ExtraSets);
         var extras = new LauncherVersionContract.ContractLaunchExtras
         {
@@ -143,9 +146,9 @@ internal static class LauncherLaunch
         if (plan is null || portProfile is null)
             return plan;
 
-        var protectedEnv = !extras.SupportsSet && enabledSets.Count > 0
-            ? new HashSet<string>(enabledSets.Select(e => e.Name), StringComparer.OrdinalIgnoreCase)
-            : null;
+        // 反向保护：契约预设替玩家显式开的 --set 发出去的环境变量，配置档不许覆盖。
+        var protectedEnv = LauncherLaunchMerge.ProtectedEnvKeysFor(
+            extras.SupportsSet, enabledSets.Select(e => e.Name));
         return LauncherPortProfiles.ApplyToLaunchPlan(
             portProfile,
             plan,

@@ -2860,6 +2860,85 @@ finally
     catch (UnauthorizedAccessException) { }
 }
 
+// ---- 启动参数「三源合并」的优先级策略 ---------------------------------------------
+Check(LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: true),
+    "没有配置档且玩家开启覆盖时，才叠加契约预设");
+Check(!LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: true, overrideGameSettings: true),
+    "有配置档时不叠加契约预设（避免同一设置被推两次）");
+Check(!LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: false),
+    "玩家关掉覆盖时不叠加契约预设");
+Check(LauncherLaunchMerge.ProtectedEnvKeysFor(supportsSet: true, ["FOO", "BAR"]) is null,
+    "端口接受 --set 时不需要环境变量保护");
+var protectedKeys = LauncherLaunchMerge.ProtectedEnvKeysFor(supportsSet: false, ["foo", "BAR"]);
+Check(protectedKeys is not null && protectedKeys.Contains("Foo") && protectedKeys.Contains("bar"),
+    "不支持 --set 时按大小写不敏感保护 --set 键");
+Check(LauncherLaunchMerge.ProtectedEnvKeysFor(supportsSet: false, []) is null,
+    "没有 --set 时不产生空保护集");
+Check(LauncherLaunchMerge.DescribePrecedence().StartsWith("端口配置档"),
+    "优先级说明可读（端口配置档在最前）");
+
+// ---- 启动参数「三源合并」的优先级 -------------------------------------------------
+// version.json 的契约 / adapters.json / launch-profiles.json 三方会给同一环境变量赋值。
+// 现在的行为是：配置档（玩家在设置页选的值）覆盖契约，但契约里「玩家显式启用的 --set」
+// 通过 protectedEnvKeys 反过来被保护。这条优先级之前只写在代码里，没有测试盯着；
+// 这里用内置真实配置档（vodka）把它冻结下来，改合成顺序的改动必须让这几条跟着动。
+{
+    PortLaunchProfile? vodka = LauncherPortProfiles.BuiltInProfiles
+        .FirstOrDefault(profile => string.Equals(profile.Id, "vodka", StringComparison.OrdinalIgnoreCase));
+    Check(vodka is not null, "内置配置档包含 vodka");
+
+    if (vodka is not null)
+    {
+        string mergeRoot = Path.Combine(Path.GetTempPath(), "launcher-merge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(mergeRoot);
+        try
+        {
+            LaunchPlan BasePlan() => new()
+            {
+                Exe = "darner.exe",
+                Workdir = mergeRoot,
+                Args = ["--res", "1920x1080"],
+                Env = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["LARP_VSYNC"] = "contract-value",
+                },
+                Notes = [],
+            };
+
+            var playerValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["vsync"] = "true",
+            };
+
+            LaunchPlan merged = LauncherPortProfiles.ApplyToLaunchPlan(vodka, BasePlan(), playerValues,
+                mergeRoot, mergeRoot, mergeRoot, theme: null, applySidecars: false);
+            bool overridden = merged.Env.TryGetValue("LARP_VSYNC", out string? mergedValue)
+                              && mergedValue != "contract-value";
+            Check(overridden, "配置档 env 覆盖契约 env");
+            if (!overridden)
+                Console.Error.WriteLine($"  契约值仍是 {merged.Env.GetValueOrDefault("LARP_VSYNC") ?? "(缺失)"}");
+
+            LaunchPlan guarded = LauncherPortProfiles.ApplyToLaunchPlan(vodka, BasePlan(), playerValues,
+                mergeRoot, mergeRoot, mergeRoot, theme: null, applySidecars: false,
+                protectedEnvKeys: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "LARP_VSYNC" });
+            bool protectedValue = guarded.Env.TryGetValue("LARP_VSYNC", out string? guardedValue)
+                                  && guardedValue == "contract-value";
+            Check(protectedValue, "protectedEnvKeys 保护契约值不被配置档覆盖");
+            if (!protectedValue)
+                Console.Error.WriteLine($"  受保护键被改成 {guarded.Env.GetValueOrDefault("LARP_VSYNC") ?? "(缺失)"}");
+
+            Check(merged.Args.Count >= 2 && merged.Args[0] == "--res",
+                "配置档合成后保留契约 argv 前缀");
+            Check(merged.Exe == "darner.exe" && merged.Workdir == mergeRoot,
+                "配置档合成不改 exe 与工作目录");
+        }
+        finally
+        {
+            try { Directory.Delete(mergeRoot, recursive: true); } catch { }
+        }
+    }
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {

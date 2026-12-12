@@ -1,5 +1,14 @@
 # 变更记录
 
+## 未发布
+
+- **启动参数的三源合并优先级写下来了，并用真实配置档冻结**：`version.json`（契约）/ `adapters.json`（适配器）/ `launch-profiles.json`（端口配置档）三方会给同一个环境变量或参数赋值，此前的胜负由「配置档在不在」这种存在性判断隐式决定，且只写在控制流里。现在新增 `LauncherLaunchMerge`：
+  - 优先级顺序作为数据（`PrecedenceOrder` + `DescribePrecedence()`）：**端口配置档（玩家选择） > 契约预设（启动参数页） > 契约默认值**；
+  - 两个隐式表达式提取成命名函数并写清语义：`AppliesContractPresets`（有配置档时不再叠加契约预设，避免同一设置被推两次）、`ProtectedEnvKeysFor`（契约替玩家显式开的 `--set` 发出的环境变量，配置档不许覆盖）；
+  - 行为**不变**，只是把策略从控制流里搬到一处可读、可测、可文档化的地方。
+- **测试**：用内置真实的 `vodka` 配置档冻结了四条合并行为（配置档 env 覆盖契约 env、`protectedEnvKeys` 反向保护、argv 前缀保留、exe/工作目录不变），再加 7 条策略语义用例（三态组合、大小写不敏感的键集合、空集合不产生保护）。`RepositoryBuildChecks` 从 388 → **400**。
+- 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` 73/73、`AdapterContractChecks` 55/55、`RepositoryBuildChecks` 400/400。
+
 ## 0.3.3.6 · 2026-12-12
 
 - 版本：`0.3.3.6`，文件版本：`0.3.3.6`。
