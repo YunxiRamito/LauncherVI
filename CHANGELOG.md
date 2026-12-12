@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- **迁移状态机**（设计审查里风险最高的一组）：
+  - **设置迁移落盘**：`LauncherSettings.Load` 里的 v1/v2/v3 迁移以前只改内存、不写回，于是「只迁一次」实际是「每次启动重跑」——v3 清 `Compiled` 标记时只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。现在迁移后立即 `Save`，并记一条日志；
+  - **数据目录迁移失败不改指针**：`CopyDataTree` 现在返回成功/失败计数，只要有文件没复制成功就中止迁移、保留原 `data-root.txt` 并给出 `DataDirWarning`（以前是无条件写指针，半份数据 + 新指针 = 用户以为设置丢了）；锚点本身改成原子写；
+  - **中断的目录替换自动恢复**：`ReplaceDirectory` 是「旧目录改名 `.rollback-<guid>` → 暂存目录改名进来 → 删备份」，中间断电留下的备份既不会被存档槽匹配到、也没有清扫。新增 `LauncherPaths.RecoverInterruptedReplacements`（目标缺失就移回、目标存在就清备份），在 `LauncherSaves.ListSlots` 首次访问每个存档根时跑一次。
+  - 验证：`EngineOperationsChecks` 新增 5 条恢复用例（84 项全过）。
 - **能力判定收敛成一个入口**：同一个问题（"这个插件能不能做 X"）以前有四个答案——facade 的 switch、宿主的 `CanThemeOverride`/`CanLoadMods`/`CanUseStorage`、存储服务的 `allowWrite` lambda、以及 `RestoreBrushOverrides` 里的一处内联判断。现在统一走 `PluginCapabilityPolicy.Decide`，规则明写为：免费能力（`theme.read` / `window.notify`）恒真 → 未知能力拒绝 → 未声明拒绝 → 需要玩家开关的由开关决定。契约侧补上 `PluginCapabilities.IsFree` / `PlayerSwitchFor` 两个语义函数（测试可链接），宿主侧只做组合。
   - 行为修正：`HasCapability("window.notify")` / `HasCapability("theme.read")` 现在恒为 true，与契约注释的 "Always granted" 一致（此前未声明就返回 false，等于文档与实现相反）。
   - 验证：`PluginManifestChecks` 83 → **90**（新增 7 条能力语义用例）。

@@ -20,6 +20,40 @@ Directory.CreateDirectory(root);
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(root, "launcher-data"));
 int passed = 0;
 
+// ---- 中断的目录替换恢复 ---------------------------------------------------------
+// ReplaceDirectory 是「旧目录改名 .rollback-<guid> → 暂存目录改名进来 → 删备份」。
+// 中间断电会留下 <name>.rollback-<guid>，而存档槽的匹配规则只认 <name>：
+// 槽位从列表里凭空消失，且没有任何启动期清扫。
+void TestInterruptedReplacementRecovery()
+{
+    string savesRoot = Path.Combine(root, "saves-recover");
+    Directory.CreateDirectory(savesRoot);
+
+    // 目标缺失：备份就是唯一的一份数据，必须移回去。
+    string slotA = Path.Combine(savesRoot, "slot-a");
+    string backupA = slotA + ".rollback-0123456789abcdef";
+    Directory.CreateDirectory(backupA);
+    File.WriteAllText(Path.Combine(backupA, "save.dat"), "x");
+    int recovered = LauncherPaths.RecoverInterruptedReplacements(savesRoot);
+    Check(Directory.Exists(slotA) && !Directory.Exists(backupA), "中断的目录替换被恢复成原目录");
+    Check(File.Exists(Path.Combine(slotA, "save.dat")), "恢复后的目录带着原数据");
+    Check(recovered == 1, "恢复计数为 1");
+
+    // 目标已存在：备份是替换完成后的旧副本，清掉即可。
+    string slotB = Path.Combine(savesRoot, "slot-b");
+    string backupB = slotB + ".rollback-fedcba9876543210";
+    Directory.CreateDirectory(slotB);
+    Directory.CreateDirectory(backupB);
+    LauncherPaths.RecoverInterruptedReplacements(savesRoot);
+    Check(Directory.Exists(slotB) && !Directory.Exists(backupB), "目标已存在时多余备份被清理");
+
+    // 不匹配的目录名不能被误动。
+    string unrelated = Path.Combine(savesRoot, "notes.rollback");
+    Directory.CreateDirectory(unrelated);
+    LauncherPaths.RecoverInterruptedReplacements(savesRoot);
+    Check(Directory.Exists(unrelated), "不符合 .rollback-<guid> 形态的目录不动");
+}
+
 void TestShaderCleanup()
 {
     string cache = Path.Combine(root, "shader-cache");
@@ -595,7 +629,9 @@ try
           == RepositoryExtras.ExtraReadiness.Ready,
         "extra readiness reports Ready once marker exists");
 
-    Console.WriteLine($"PASS: {passed} engine operation checks");
+    TestInterruptedReplacementRecovery();
+
+Console.WriteLine($"PASS: {passed} engine operation checks");
 }
 finally
 {

@@ -264,11 +264,27 @@ internal static class LauncherSaves
     }
 
     /// <summary>Slots inside one saves directory, newest first.</summary>
+    private static readonly HashSet<string> RecoveredSavesRoots = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Once per process per root: repair slots left behind by an interrupted save-container
+    /// replacement. Without this they stay invisible (the slot patterns match <c>&lt;id&gt;</c>,
+    /// not <c>&lt;id&gt;.rollback-…</c>) and the player just sees the slot vanish.
+    /// </summary>
+    private static void EnsureReplacementsRecovered(string savesDir)
+    {
+        if (string.IsNullOrWhiteSpace(savesDir) || !RecoveredSavesRoots.Add(savesDir))
+            return;
+        LauncherPaths.RecoverInterruptedReplacements(savesDir);
+    }
+
     internal static List<SaveSlot> ListSlots(string savesDir)
     {
         var slots = new List<SaveSlot>();
         if (string.IsNullOrWhiteSpace(savesDir) || !Directory.Exists(savesDir))
             return slots;
+
+        EnsureReplacementsRecovered(savesDir);
 
         foreach (string providerDir in SafeDirectories(savesDir))
         {

@@ -239,11 +239,23 @@ internal static class LauncherPaths
         EnsureWritable(root);
 
         int copied = 0;
+        int failed = 0;
         if (copyExisting)
-            copied = CopyDataTree(current, root);
+            (copied, failed) = CopyDataTree(current, root);
+
+        if (failed > 0)
+        {
+            // 半份数据 + 新指针是最坏的组合：启动器读新目录、用户看到空设置。
+            // 保留原指针，让下一次启动仍然读旧目录（旧目录本来就不删）。
+            DataDirWarning = $"{failed} 个文件复制失败，数据目录未改动";
+            LauncherLog.Write("paths",
+                $"数据目录迁移中止：{failed} 个文件无法复制（{current} → {root}），原指针保留，重启后仍用 {current}");
+            return -1;
+        }
 
         Directory.CreateDirectory(DefaultDataDir);
-        File.WriteAllText(DataRootAnchorFile, root);
+        // 原子写：断电时宁可没有指针（回落到默认目录），也不要半个路径字符串。
+        WriteAllTextAtomic(DataRootAnchorFile, root);
         DataDir = root;
         _configuredDataDir = root;
         _origin = DataDirOrigin.AnchorFile;
@@ -331,11 +343,12 @@ internal static class LauncherPaths
             or PathTooLongException or System.Security.SecurityException;
 
     /// <summary>整棵树复制；被占用的单个文件跳过并计数，不让整次迁移失败。</summary>
-    private static int CopyDataTree(string source, string destination)
+    private static (int Copied, int Failed) CopyDataTree(string source, string destination)
     {
         int copied = 0;
+        int failed = 0;
         if (!Directory.Exists(source))
-            return copied;
+            return (copied, failed);
 
         string[] sources;
         try
@@ -367,10 +380,12 @@ internal static class LauncherPaths
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                // 正在写的日志、被占用的缓存：跳过，用户重启后仍可用旧目录里的那份。
+                // 正在写的日志、被占用的缓存：记一笔。调用方据此决定要不要改指针——
+                // 复制不完整却指向新目录，用户会以为设置没了。
+                failed += 1;
             }
         }
-        return copied;
+        return (copied, failed);
     }
 
     internal static void EnsureDataOutsideInstallation(string dataDirectory)
@@ -630,6 +645,59 @@ internal static class LauncherPaths
 
         if (hadDestination)
             DeleteTree(backup);
+    }
+
+    /// <summary>
+    /// Cleans up after an interrupted <see cref="ReplaceDirectory"/>.
+    ///
+    /// The replace is "rename old aside → rename staged in → delete backup". A crash between
+    /// those steps leaves <c>&lt;name&gt;.rollback-&lt;guid&gt;</c> behind, and the save-slot
+    /// patterns do not match that suffix — the slot simply disappears from the list until
+    /// somebody cleans it by hand. Called once per root: target missing → put the backup back,
+    /// target present → drop the stale backup.
+    /// </summary>
+    internal static int RecoverInterruptedReplacements(string root)
+    {
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
+            return 0;
+
+        int recovered = 0;
+        string[] leftovers;
+        try
+        {
+            leftovers = Directory.GetDirectories(root, "*.rollback-*");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
+        foreach (string dir in leftovers)
+        {
+            string name = Path.GetFileName(dir);
+            int marker = name.LastIndexOf(".rollback-", StringComparison.OrdinalIgnoreCase);
+            if (marker <= 0)
+                continue;
+            string target = Path.Combine(Path.GetDirectoryName(dir) ?? root, name[..marker]);
+            try
+            {
+                if (!Directory.Exists(target))
+                {
+                    Directory.Move(dir, target);
+                    recovered += 1;
+                    LauncherLog.Write("paths", $"恢复中断的目录替换：{name} → {Path.GetFileName(target)}");
+                }
+                else
+                {
+                    DeleteTree(dir);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LauncherLog.Write("paths", $"清理中断的目录替换失败：{name} —— {error.Message}");
+            }
+        }
+        return recovered;
     }
 
     internal static void CopyTree(string source, string destination)

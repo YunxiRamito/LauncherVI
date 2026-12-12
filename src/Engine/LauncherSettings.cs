@@ -1118,7 +1118,17 @@ internal static class LauncherSettingsStore
                 var parsed = JsonSerializer.Deserialize<LauncherSettings>(text, Json);
                 if (parsed is not null)
                 {
+                    // Normalize 里挂着 v1/v2/v3 的迁移。以前它只改内存、不落盘，
+                    // 于是「只迁一次」实际是「每次启动都重跑」——v3 那次会清 Compiled 标记，
+                    // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
+                    int defaultsVersionBefore = parsed.Precompile.DefaultsVersion;
                     var settings = parsed.Normalize();
+                    if (settings.Precompile.DefaultsVersion != defaultsVersionBefore
+                        && LauncherSettingsStore.Save(settings))
+                    {
+                        LauncherLog.Write("settings",
+                            $"设置迁移已落盘（预编译默认值版本 {defaultsVersionBefore} → {settings.Precompile.DefaultsVersion}）");
+                    }
                     // 旧布局按版本分的缓存留在 <数据目录>\ports\<端口>\<版本>\home\cache 里白占地方。
                     // 这里只在日志里报一句"发现可清理的 N 份 / X"（后台线程量大小），绝不自动删：
                     // 清理入口是设置 → 通用 → 旧版缓存，用户点了才动磁盘。
