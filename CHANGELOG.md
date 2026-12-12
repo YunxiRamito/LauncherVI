@@ -1,5 +1,12 @@
 # 变更记录
 
+## 未发布
+
+- **插件设置页的键盘/读屏可达性补齐**：动态生成的设置控件（开关 / 数字框 / 下拉 / 文本框）现在会登记进焦点链，外壳的焦点霜化与方向键顺序能看到它们；「⋯」菜单里的操作按钮补了 `AutomationId`（`PluginMenu_<插件id>_openFolder|toggle|reload`）与明确的 `Name`，不再靠按钮文字猜。
+- **开场动画结束后重算浮层可见性**：浮层可见性依赖 `ThemePlayback.HasLauncherRun` 这个瞬态值，而没有任何事件通知它变化——开场动画期间只要发生一次无关重算，浮层就被收起且本会话不再恢复（弹幕整场消失）。现在开场动画的 `finally` 里补一次 `ApplyOverlayVisibility()`。
+- **插件文档补「信任模型」一节**：写明插件与启动器同进程、能力开关与文件围栏都是防误操作而非安全沙箱，并给出「只装信任来源的插件」的结论与真隔离需要的方案（独立进程 + IPC / AppContainer）。
+- 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` 73/73、`AdapterContractChecks`、`RepositoryBuildChecks` 388/388。
+
 ## 0.3.3.5 · 2026-12-12
 
 - 版本：`0.3.3.5`，文件版本：`0.3.3.5`（正式 Release 紧急热修）。

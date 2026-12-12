@@ -459,22 +459,25 @@ public sealed partial class PluginsPane : UserControl
             Margin = new Thickness(0, 2, 0, 2),
         });
 
-        panel.Children.Add(BuildMenuAction(_text("pluginsOpenFolder"), () => OpenPluginFolder(plugin)));
+        panel.Children.Add(BuildMenuAction(_text("pluginsOpenFolder"),
+            $"PluginMenu_{plugin.Manifest.Id}_openFolder", () => OpenPluginFolder(plugin)));
 
         bool enabled = plugin.Enabled;
         panel.Children.Add(BuildMenuAction(
             enabled ? _text("pluginsDisableAction") : _text("pluginsEnableAction"),
+            $"PluginMenu_{plugin.Manifest.Id}_toggle",
             () => TogglePlugin(plugin, !enabled)));
 
         // 没有实现 IPluginSettingsObserver 的插件（以及在磁盘上手改过清单的插件）
         // 靠这一项拿到新值，同样不需要重启启动器。
-        panel.Children.Add(BuildMenuAction(_text("pluginsReload"), () => ReloadPlugin(plugin)));
+        panel.Children.Add(BuildMenuAction(_text("pluginsReload"),
+            $"PluginMenu_{plugin.Manifest.Id}_reload", () => ReloadPlugin(plugin)));
 
         LauncherCornerStyle.Sweep(panel);
         return panel;
     }
 
-    private Button BuildMenuAction(string label, Action action)
+    private Button BuildMenuAction(string label, string automationId, Action action)
     {
         var button = new Button
         {
@@ -488,6 +491,8 @@ public sealed partial class PluginsPane : UserControl
             Background = _softBrush,
             Foreground = _accentBrush,
         };
+        AutomationProperties.SetName(button, label);
+        AutomationProperties.SetAutomationId(button, automationId);
         button.Click += (_, _) =>
         {
             SoundRequested?.Invoke(this, "selected");
@@ -556,7 +561,11 @@ public sealed partial class PluginsPane : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
 
-        stack.Children.Add(BuildSettingControl(plugin, field, current, status, language));
+        // 动态控件同样要进焦点链：外框的焦点霜化与方向键顺序只认 RegisterFocusStop 过的控件。
+        var control = BuildSettingControl(plugin, field, current, status, language);
+        if (control is Control focusable)
+            RegisterFocusStop(focusable);
+        stack.Children.Add(control);
 
         string hint = field.HintFor(language);
         if (hint.Length > 0)
