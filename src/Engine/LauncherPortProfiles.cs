@@ -188,6 +188,14 @@ internal sealed class PortLaunchProfile
     internal PortKeybindSchema? KeybindSchema { get; init; }
     internal IReadOnlyList<PortProfilePage> Pages { get; init; } = [];
 
+    /// <summary>
+    /// Optional sidecar start/stop rule. It used to be a hard-coded "vodka-mfg" branch in this
+    /// file (62 lines of port-specific strings: env keys, DLL paths, the exclusive option, the
+    /// XeSS multiplier table). The logic stays here, but every port-specific string now comes
+    /// from this data — a second port with the same shape changes JSON, not C#.
+    /// </summary>
+    internal PortSidecarRule? SidecarRule { get; init; }
+
     internal string Title(string locale) => LauncherPortProfiles.Localize(Titles, locale, Id);
     internal string Description(string locale) => LauncherPortProfiles.Localize(Descriptions, locale);
     internal string Badge(string locale) => LauncherPortProfiles.Localize(Badges, locale);
@@ -255,6 +263,27 @@ internal sealed class PortLaunchProfile
         string trimmed = id.Trim();
         return Storage.Sidecars.FirstOrDefault(s => string.Equals(s.Id, trimmed, StringComparison.OrdinalIgnoreCase));
     }
+}
+
+/// <summary>
+/// Sidecar 启停规则的数据形态（目前只有 <c>kind: "mfg"</c> 一种实现）。
+///
+/// 目的：把「依赖哪些文件、被哪个选项排斥、映射哪个环境变量」从 C# 字符串里搬出来。
+/// </summary>
+internal sealed class PortSidecarRule
+{
+    internal string Kind { get; init; } = string.Empty;
+    internal string DllOption { get; init; } = string.Empty;
+    internal string DefaultDll { get; init; } = string.Empty;
+    internal string Interposer { get; init; } = string.Empty;
+    internal string ExclusiveOption { get; init; } = string.Empty;
+    internal string EnvKey { get; init; } = string.Empty;
+    internal string XessEnvKey { get; init; } = string.Empty;
+    internal string XessSection { get; init; } = "picture";
+    internal string XessGeneratorKey { get; init; } = "frame_generator";
+    internal string XessGenerationKey { get; init; } = "frame_generation";
+    internal IReadOnlyDictionary<string, string> XessMultipliers { get; init; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -477,16 +506,23 @@ internal static class LauncherPortProfiles
 
             string effective = ResolveEffectiveValue(profile, option, storedValues, settingsIni);
 
-            if (string.Equals(option.SpecialRule, "vodka-mfg", StringComparison.OrdinalIgnoreCase))
+            if (option.SpecialRule.Length > 0)
             {
-                if (ApplyVodkaMfgRule(profile, option, effective, ValueOf, settingsIni, installDir, env, protectedEnvKeys,
-                        out bool suppressSidecar))
+                // 规则本身住在 profile 数据里（sidecarRule），这里只按 kind 找实现。
+                // 第二个端口要同类行为时改 JSON，不用在这个文件里写第二份逻辑。
+                PortSidecarRule? sidecarRule = profile.SidecarRule;
+                if (sidecarRule is not null
+                    && string.Equals(sidecarRule.Kind, option.SpecialRule, StringComparison.OrdinalIgnoreCase))
                 {
-                    envApplied += 1;
+                    if (ApplySidecarRule(sidecarRule, effective, ValueOf, settingsIni, installDir, env,
+                            protectedEnvKeys, out bool suppressSidecar))
+                    {
+                        envApplied += 1;
+                    }
+                    if (suppressSidecar)
+                        skipMfgSidecar = true;
+                    continue;
                 }
-                if (suppressSidecar)
-                    skipMfgSidecar = true;
-                continue;
             }
 
             if (!ShouldEmit(option, effective))
@@ -637,61 +673,70 @@ internal static class LauncherPortProfiles
         return SyncSidecarsInternal(profile, storedValues, settingsIni, installDir, dataDir, gameDir, skipMfgSidecar: false);
     }
 
-    private static bool ApplyVodkaMfgRule(PortLaunchProfile profile, PortProfileOption option, string effective,
+    /// <summary>
+    /// Applies a data-described sidecar rule. Every port-specific string (env keys, DLL paths,
+    /// the exclusive option, the XeSS multiplier table) comes from <paramref name="rule"/>.
+    ///
+    /// Returns true when an env var was written. <paramref name="suppressSidecar"/> is true when
+    /// the sidecar must not be installed for this launch — either because a competing option is
+    /// on, the player turned it off, or the files it needs are missing.
+    /// </summary>
+    private static bool ApplySidecarRule(PortSidecarRule rule, string effective,
         Func<string, string> valueOf, PortIniDocument? settingsIni, string installDir,
-        Dictionary<string, string> env, IReadOnlySet<string>? protectedEnvKeys, out bool suppressMfgSidecar)
+        Dictionary<string, string> env, IReadOnlySet<string>? protectedEnvKeys, out bool suppressSidecar)
     {
-        suppressMfgSidecar = false;
+        suppressSidecar = false;
 
-        string frameGenerator = (settingsIni?.Get("picture", "frame_generator") ?? string.Empty).Trim();
-        string frameGeneration = (settingsIni?.Get("picture", "frame_generation") ?? string.Empty).Trim();
-        if (string.Equals(frameGenerator, "xess", StringComparison.OrdinalIgnoreCase))
+        string generator = (settingsIni?.Get(rule.XessSection, rule.XessGeneratorKey) ?? string.Empty).Trim();
+        string generation = (settingsIni?.Get(rule.XessSection, rule.XessGenerationKey) ?? string.Empty).Trim();
+        if (string.Equals(generator, "xess", StringComparison.OrdinalIgnoreCase))
         {
-            suppressMfgSidecar = true;
-            string xessMult = frameGeneration.ToLowerInvariant() switch
+            suppressSidecar = true;
+            if (rule.XessEnvKey.Length > 0
+                && rule.XessMultipliers.TryGetValue(generation.ToLowerInvariant(), out string? multiplier)
+                && (protectedEnvKeys is null || !protectedEnvKeys.Contains(rule.XessEnvKey)))
             {
-                "2x" => "2",
-                "3x" => "3",
-                "4x" => "4",
-                _ => string.Empty,
-            };
-            if (xessMult.Length > 0 && (protectedEnvKeys is null || !protectedEnvKeys.Contains("LARP_XESS_FG")))
-            {
-                env["LARP_XESS_FG"] = xessMult;
+                env[rule.XessEnvKey] = multiplier;
                 return true;
             }
             return false;
         }
 
-        // 与 DLSS INT8（dlssg_sm86）互斥：开启 INT8 时由 INT8 包负责帧生成，不可同时加载 MFG-Unlocker。
-        string dlssInt8 = valueOf("dlssInt8");
-        if (dlssInt8.Length > 0 && !string.Equals(dlssInt8, "off", StringComparison.OrdinalIgnoreCase))
+        // 与互斥选项（如 DLSS INT8）不能同时启用：开着就由那一项负责帧生成。
+        if (rule.ExclusiveOption.Length > 0)
         {
-            suppressMfgSidecar = true;
-            return false;
+            string exclusive = valueOf(rule.ExclusiveOption);
+            if (exclusive.Length > 0 && !string.Equals(exclusive, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                suppressSidecar = true;
+                return false;
+            }
         }
 
         if (!IsTruthy(effective))
         {
-            suppressMfgSidecar = true;
+            suppressSidecar = true;
             return false;
         }
 
-        string customDll = valueOf("mfgUnlocker");
+        string customDll = rule.DllOption.Length > 0 ? valueOf(rule.DllOption) : string.Empty;
         string resolvedDll = customDll.Length > 0
             ? customDll
-            : Path.Combine(installDir, "mfg", "MFGUnlocker.dll");
+            : (rule.DefaultDll.Length > 0 && installDir.Length > 0
+                // 数据里是正斜杠（JSON 里好读），进环境变量前规范化成本机分隔符。
+                ? Path.GetFullPath(Path.Combine(installDir, rule.DefaultDll))
+                : string.Empty);
 
-        bool hasInterposer = installDir.Length > 0
-                             && File.Exists(Path.Combine(installDir, "streamline", "sl.interposer.dll"));
+        bool hasInterposer = rule.Interposer.Length > 0 && installDir.Length > 0
+                             && File.Exists(Path.Combine(installDir, rule.Interposer));
         bool hasDll = resolvedDll.Length > 0 && File.Exists(resolvedDll);
         if (customDll.Length == 0 && !hasDll && !hasInterposer)
         {
-            suppressMfgSidecar = true;
+            suppressSidecar = true;
             return false;
         }
 
-        string envKey = option.TargetKey.Length > 0 ? option.TargetKey : "LARP_MFG_UNLOCKER";
+        string envKey = rule.EnvKey.Length > 0 ? rule.EnvKey : "LARP_MFG_UNLOCKER";
         if (protectedEnvKeys is null || !protectedEnvKeys.Contains(envKey))
         {
             env[envKey] = resolvedDll;
@@ -1360,6 +1405,42 @@ internal static class LauncherPortProfiles
             Storage = ParseStorage(obj["storage"] as JsonObject, null),
             KeybindSchema = ParseKeybindSchema(obj["keybindSchema"] as JsonObject),
             Pages = pages,
+            SidecarRule = ParseSidecarRule(obj["sidecarRule"] as JsonObject),
+        };
+    }
+
+    private static PortSidecarRule? ParseSidecarRule(JsonObject? obj)
+    {
+        if (obj is null)
+            return null;
+        string kind = Text(obj["kind"]);
+        if (kind.Length == 0)
+            return null;
+
+        var multipliers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (obj["xessMultipliers"] is JsonObject nodes)
+        {
+            foreach ((string key, JsonNode? value) in nodes)
+            {
+                string mapped = Text(value);
+                if (key.Length > 0 && mapped.Length > 0)
+                    multipliers[key] = mapped;
+            }
+        }
+
+        return new PortSidecarRule
+        {
+            Kind = kind,
+            DllOption = Text(obj["dllOption"]),
+            DefaultDll = Text(obj["defaultDll"]),
+            Interposer = Text(obj["interposer"]),
+            ExclusiveOption = Text(obj["exclusiveOption"]),
+            EnvKey = Text(obj["envKey"]),
+            XessEnvKey = Text(obj["xessEnvKey"]),
+            XessSection = Text(obj["xessSection"]) is { Length: > 0 } section ? section : "picture",
+            XessGeneratorKey = Text(obj["xessGeneratorKey"]) is { Length: > 0 } gen ? gen : "frame_generator",
+            XessGenerationKey = Text(obj["xessGenerationKey"]) is { Length: > 0 } g2 ? g2 : "frame_generation",
+            XessMultipliers = multipliers,
         };
     }
 

@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- **`vodka-mfg` 那 62 行端口专用补丁改成数据描述**：`ApplyVodkaMfgRule` 里硬编码了 6 类端口专有事实（`LARP_XESS_FG` / `LARP_MFG_UNLOCKER` 两个环境变量、`mfg/MFGUnlocker.dll` 与 `streamline/sl.interposer.dll` 两条路径、`dlssInt8` 这个互斥选项、`2x/3x/4x` 的 XeSS 倍率表、以及 `RTX40MFG-UI.ini` 这个 sidecar 名）。现在这些都住在 `launch-profiles.json` 的 `sidecarRule` 里，C# 只留一个按 `kind` 找实现的通用求值器——第二个端口要同类行为时改 JSON，不用在这个文件里写第二份 62 行。
+  - 顺带修掉一个数据/代码不一致：默认 DLL 路径来自 JSON（正斜杠），进环境变量前现在会 `Path.GetFullPath` 规范化成本机分隔符，`LARP_MFG_UNLOCKER` 不再出现 `...\mfg/MFGUnlocker.dll` 这种混合分隔符。
+  - 测试：VODKA 那条 9 个条件的 `&&` 断言拆成逐条（失败时能直接看出是哪一项），另加 2 条规则解析断言。`RepositoryBuildChecks` 421 → **431**。
+
 - **修正 LEONIDA 的 `balanced` 渲染比例**：无端口配置档的 leonida 家族端口走 C# 里的画面映射，`balanced` 档曾写成 `0.6`，而 mandy 配置档里是 DLSS 官方的 `0.58`——同一台机器两条路径给不同的值。映射表（分辨率 / 渲染比例 / 帧率上限 / 撕裂 / 光追）整体搬进 `LauncherLaunchMerge` 的纯函数，`BuildLeonidaParamEnv` 只做取值与拼装；配 21 条用例把每个档位钉住，改一边另一边会先红。
 
 - **插件契约的版本边界改成双向**：`IsLoadable` 以前只拒绝「契约版本太高」，从不拒绝「太低」——插件用了 v6 才有的成员、宿主又太旧时，会被放行然后在 `Initialize` 里抛 `MissingMethodException`，只剩一条"加载失败"日志。现在清单可以声明 `minimumContractVersion`，宿主低于它就直接拒绝并给出明确原因；同时拒绝「`contractVersion` 低于 `minimumContractVersion`」的自相矛盾清单。

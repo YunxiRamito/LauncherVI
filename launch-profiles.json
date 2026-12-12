@@ -1096,6 +1096,20 @@
           }
         ]
       },
+      "sidecarRule": {
+        "kind": "mfg",
+        "dllOption": "mfgUnlocker",
+        "defaultDll": "mfg/MFGUnlocker.dll",
+        "interposer": "streamline/sl.interposer.dll",
+        "exclusiveOption": "dlssInt8",
+        "envKey": "LARP_MFG_UNLOCKER",
+        "xessEnvKey": "LARP_XESS_FG",
+        "xessMultipliers": {
+          "2x": "2",
+          "3x": "3",
+          "4x": "4"
+        }
+      },
       "pages": [
         {
           "id": "graphics",
@@ -4457,7 +4471,7 @@
                   "emitWhen": "always",
                   "envTrueValue": "1",
                   "envFalseValue": "0",
-                  "specialRule": "vodka-mfg"
+                  "specialRule": "mfg"
                 },
                 {
                   "key": "mfgUnlocker",

@@ -2552,6 +2552,10 @@ try
     File.WriteAllBytes(Path.Combine(vodkaInstall, "mfg", "MFGUnlocker.dll"), [0]);
     File.WriteAllText(Path.Combine(vodkaData, "bindings.ini"), "MoveUp = W\n", new UTF8Encoding(false));
 
+    Check(vodkaProfile.SidecarRule is not null && vodkaProfile.SidecarRule.Kind == "mfg",
+        $"VODKA profile 带 sidecarRule（kind={vodkaProfile.SidecarRule?.Kind ?? "(null)"}）");
+    Check(vodkaProfile.FindOption("useMfgUnlocker")?.SpecialRule == "mfg",
+        $"useMfgUnlocker 的 specialRule 指向规则 kind（实际={vodkaProfile.FindOption("useMfgUnlocker")?.SpecialRule ?? "(null)"}）");
     var vodkaBasePlan = new LaunchPlan
     {
         Exe = Path.Combine(vodkaInstall, "vodka.exe"),
@@ -2576,16 +2580,19 @@ try
     Check(vodkaPlan.Args.Contains("--console") && vodkaPlan.Args.Contains("series-s")
           && vodkaPlan.Args.IndexOf("--") > 0 && vodkaPlan.Args[^1] == "-skipToIIS",
         "VODKA emits --console series-s before '-- -skipToIIS' passthrough");
-    Check(vodkaPlan.Env.GetValueOrDefault("LARP_NO_TEARING") == "1"
-          && vodkaPlan.Env.GetValueOrDefault("LARP_DS_TRIGGERS") == "0"
-          && !vodkaPlan.Env.ContainsKey("LARP_DS_HAPTICS")
-          && vodkaPlan.Env.GetValueOrDefault("LARP_ASYNC_COMPUTE") == "0"
-          && vodkaPlan.Env.GetValueOrDefault("LARP_OWNED") == "9PN4LLBR8RCH,9PLVSSH8849X"
-          && vodkaPlan.Env.GetValueOrDefault("LARP_OVERLAY_THEME") == "ember"
-          && vodkaPlan.Env.GetValueOrDefault("LARP_MNK_BINDINGS") == Path.Combine(vodkaData, "bindings.ini")
-          && vodkaPlan.Env.GetValueOrDefault("LARP_MFG_UNLOCKER") == Path.Combine(vodkaInstall, "mfg", "MFGUnlocker.dll")
-          && PortIniDocument.Load(Path.Combine(vodkaInstall, "RTX40MFG-UI.ini")).Get("Overlay", "FirstLaunchMenuShown") == "1",
-        "VODKA inverted env vars, LARP_OWNED join, LARP_OVERLAY_THEME, LARP_MNK_BINDINGS, MFG-Unlocker & RTX40MFG-UI.ini sidecar all match spec");
+    // 拆成逐条断言：这条以前是一个大 &&，失败时只知道「VODKA 那组全不对」，定位成本高。
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_NO_TEARING") == "1", "VODKA allowTearing=false -> LARP_NO_TEARING=1");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_DS_TRIGGERS") == "0", "VODKA dsTriggers=false -> LARP_DS_TRIGGERS=0");
+    Check(!vodkaPlan.Env.ContainsKey("LARP_DS_HAPTICS"), "VODKA dsHaptics=true 走默认值不注入");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_ASYNC_COMPUTE") == "0", "VODKA asyncCompute=false -> LARP_ASYNC_COMPUTE=0");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_OWNED") == "9PN4LLBR8RCH,9PLVSSH8849X", "VODKA LARP_OWNED 逗号拼接");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_OVERLAY_THEME") == "ember", "VODKA theme-sync 映射到 ember");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_MNK_BINDINGS") == Path.Combine(vodkaData, "bindings.ini"),
+        "VODKA MNK bindings 指向绑定的 ini");
+    Check(vodkaPlan.Env.GetValueOrDefault("LARP_MFG_UNLOCKER") == Path.Combine(vodkaInstall, "mfg", "MFGUnlocker.dll"),
+        $"VODKA MFG-Unlocker 指向内置 DLL（实际={vodkaPlan.Env.GetValueOrDefault("LARP_MFG_UNLOCKER") ?? "(缺失)"}）");
+    Check(PortIniDocument.Load(Path.Combine(vodkaInstall, "RTX40MFG-UI.ini")).Get("Overlay", "FirstLaunchMenuShown") == "1",
+        "VODKA RTX40MFG-UI.ini sidecar 已安装（FirstLaunchMenuShown=1）");
 
     // VODKA DLSS INT8 与 MFG-Unlocker 互斥防崩；XeSS FG 切换至 LARP_XESS_FG。
     var vodkaInt8Values = new Dictionary<string, string>(vodkaValues, StringComparer.OrdinalIgnoreCase)
