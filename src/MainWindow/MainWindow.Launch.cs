@@ -854,6 +854,11 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
+        if (_clearingShaders)
+        {
+            SetLaunchHint(_text.Get("precompileClearing"));
+            return;
+        }
         if (_launchInFlight)
         {
             // 启动前弹窗正在等用户操作：不能当成卡死强制复位。

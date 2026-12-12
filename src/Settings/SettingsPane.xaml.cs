@@ -127,6 +127,17 @@ public sealed partial class SettingsPane : UserControl
     public string AccountNickname => _nickname ?? string.Empty;
     public string AccountInitials => string.IsNullOrWhiteSpace(_nickname) ? string.Empty : _nickname.Trim()[..1];
 
+    internal void BindShaderCleanup(Func<Task<string>> cleanup)
+    {
+        GameDirectoryControl.ClearShadersAsync = PrecompileControl.ClearShadersAsync = cleanup;
+    }
+
+    internal void SetShaderCleanupBusy(bool busy)
+    {
+        GameDirectoryControl.SetCleanupBusy(busy);
+        PrecompileControl.SetCleanupBusy(busy);
+    }
+
     public SettingsPane()
     {
         InitializeComponent();

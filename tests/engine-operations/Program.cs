@@ -20,6 +20,57 @@ Directory.CreateDirectory(root);
 Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", Path.Combine(root, "launcher-data"));
 int passed = 0;
 
+void TestShaderCleanup()
+{
+    string cache = Path.Combine(root, "shader-cache");
+    string Put(string relative)
+    {
+        string file = Path.Combine(cache, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, [1, 2, 3]);
+        return file;
+    }
+
+    Check(LauncherShaderCleanup.Clear(cache, false).Files == 0 && !Directory.Exists(cache),
+        "absent shader cache is a no-op");
+    string shader = Put("shaders/gpu/abc.bin");
+    string library = Put("pipelines/host-pipelines.bin");
+    string done = Put("pipelines/warm-done.txt");
+    string index = Put("pipelines/known-pipelines.bin");
+    string save = Put("saves/slot1");
+    string unrelated = Put("notes.txt");
+    string other = Put("per-version/another/1/shaders/keep");
+    string blob = Put("blobs-gpu/abc.blob");
+    string source = Put("shaders/gpu/source.hlsl");
+    string note = Put("blobs-gpu/notes.txt");
+    string manifest = Put("warm-manifest-v1.bin");
+    string drawn = Put("drawn-pipelines.txt");
+    bool Rejected(string path, params string[] protect)
+    {
+        try { LauncherShaderCleanup.Clear(path, false, protect); }
+        catch (InvalidOperationException) { return true; }
+        return false;
+    }
+    Check(Rejected(cache, Path.GetDirectoryName(save)!) && File.Exists(shader), "reject protected folders before cleanup");
+    Check(Rejected(Path.Combine(cache, "shaders", "..")) && File.Exists(shader), "reject parent traversal before cleanup");
+    var normal = LauncherShaderCleanup.Clear(cache, false);
+    Check(normal is { Files: 3, Bytes: 9, Failed: 0 } && !File.Exists(shader) && !File.Exists(library) && !File.Exists(done),
+        "clear translated shaders and generated pipelines");
+    Check(new[] { index, save, unrelated, other, blob, manifest, drawn }.All(File.Exists),
+        "preserve pipeline inputs, other caches and unrelated files");
+    Check(LauncherShaderCleanup.Clear(cache, false).Files == 0, "repeat shader cleanup is harmless");
+    Check(LauncherShaderCleanup.Clear(cache, true).Files == 2 && !File.Exists(blob) && !File.Exists(manifest) && File.Exists(drawn),
+        "clear Larp blobs and manifest but retain input lists");
+    Check(File.Exists(note) && File.Exists(source), "keep notes and shader source inside cache directories");
+    if (OperatingSystem.IsWindows())
+    {
+        string locked = Put("shaders/locked.bin");
+        using var handle = File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+        Check(LauncherShaderCleanup.Clear(cache, false).Failed > 0 && File.Exists(locked),
+            "report locked cache files instead of claiming success");
+    }
+}
+
 void Check(bool condition, string name)
 {
     if (!condition)
@@ -30,6 +81,7 @@ void Check(bool condition, string name)
 
 try
 {
+    TestShaderCleanup();
     string download = Path.Combine(root, "optional.zip");
     await ServeDownloadAsync(async url =>
     {

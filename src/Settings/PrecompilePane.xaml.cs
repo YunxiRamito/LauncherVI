@@ -17,6 +17,29 @@ namespace LauncherVI;
 public sealed partial class PrecompilePane : UserControl
 {
     private Storyboard? _entranceStoryboard;
+    internal Func<Task<string>>? ClearShadersAsync { get; set; }
+    internal bool CleaningShaders { get; private set; }
+
+    internal void SetCleanupBusy(bool busy)
+    {
+        CleaningShaders = busy;
+        ClearShadersButton.IsEnabled = !busy && _job is null;
+        if (busy)
+            RunButton.IsEnabled = false;
+        else
+            UpdateSupport();
+    }
+
+    private async void ClearShaders_Click(object sender, RoutedEventArgs args)
+    {
+        if (ClearShadersAsync is null || CleaningShaders || _job is not null)
+            return;
+        CleanupStatus.Visibility = Visibility.Visible;
+        CleanupStatus.Text = _loc("precompileClearing");
+        CleanupStatus.Text = await ClearShadersAsync();
+        if (CleanupStatus.Text.Length == 0)
+            CleanupStatus.Visibility = Visibility.Collapsed;
+    }
 
     private static readonly (string Key, string Value)[] Modes = LauncherOptionSets.PrecompileModes;
 
@@ -57,6 +80,7 @@ public sealed partial class PrecompilePane : UserControl
         RunTitle.Text = _loc("precompileRunTitle");
         RunHint.Text = _loc("precompileRunHint");
         RunButton.Content = _loc("precompileRun");
+        ClearShadersButton.Content = _loc("precompileClearCache");
         ArgsTitle.Text = _loc("precompileArgsTitle");
         ArgsHint.Text = _loc("precompileArgsHint");
         NvidiaProfileTitle.Text = _loc("nvidiaProfileTitle");
@@ -89,7 +113,7 @@ public sealed partial class PrecompilePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
+        Control[] stops = [OnLaunchToggle, ModeSelector, JobsBox, ClearShadersButton, RunButton, NvidiaProfileApplyButton, NvidiaProfileRecheckButton, ArgsBox];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -270,7 +294,7 @@ public sealed partial class PrecompilePane : UserControl
         }
 
         SupportStatus.Text = string.Format(CultureInfo.CurrentCulture, _loc("precompileSupported"), displayName);
-        RunButton.IsEnabled = _job is null;
+        RunButton.IsEnabled = _job is null && !CleaningShaders;
     }
 
     private void OnLaunch_Toggled(object sender, RoutedEventArgs args)
@@ -310,7 +334,7 @@ public sealed partial class PrecompilePane : UserControl
 
     private async void Run_Click(object sender, RoutedEventArgs args)
     {
-        if (_job is not null)
+        if (_job is not null || CleaningShaders)
             return;
 
         var settings = LauncherRuntime.Settings;
@@ -350,6 +374,8 @@ public sealed partial class PrecompilePane : UserControl
 
         _cancellation = new CancellationTokenSource();
         _job = LauncherRuntime.Jobs.Start("precompile", repo);
+        ClearShadersButton.IsEnabled = false;
+        CleanupStatus.Visibility = Visibility.Collapsed;
         RunButton.IsEnabled = false;
         RunProgress.Visibility = Visibility.Visible;
         RunProgress.Value = 0;
@@ -408,6 +434,7 @@ public sealed partial class PrecompilePane : UserControl
                 // 这里按真实结果收尾，避免任务状态与界面提示不一致。
                 job.Finish(completed ? LauncherJobState.Done : LauncherJobState.Failed);
                 _job = null;
+                ClearShadersButton.IsEnabled = !CleaningShaders;
                 _cancellation?.Dispose();
                 _cancellation = null;
                 RunProgress.Visibility = Visibility.Collapsed;

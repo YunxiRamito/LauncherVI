@@ -91,8 +91,8 @@
                     <ToggleSwitch x:Name="VersionIsolationToggle" Toggled="VersionIsolation_Toggled"
                                   AutomationProperties.AutomationId="GameDirectoryVersionIsolationToggle" />
                     <TextBlock x:Name="CacheSizeValue" Style="{StaticResource PaneHintStyle}" FontFamily="Consolas" />
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Button x:Name="ClearCacheButton" MinHeight="34" Padding="12,6" Click="ClearCache_Click"
+                    <StackPanel Spacing="4">
+                        <Button HorizontalAlignment="Left" x:Name="ClearCacheButton" MinHeight="34" Padding="12,6" Click="ClearCache_Click"
                                 AutomationProperties.AutomationId="GameDirectoryClearCacheButton" />
                         <TextBlock x:Name="CacheStatus" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center"
                                    AutomationProperties.LiveSetting="Polite" />
