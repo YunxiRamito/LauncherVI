@@ -2860,6 +2860,40 @@ finally
     catch (UnauthorizedAccessException) { }
 }
 
+// ---- LEONIDA 画面参数映射（无配置档的 leonida 家族端口走这条） -----------------------
+// 这份映射与 mandy 配置档的 renderScale/upscale 档位是同一件事的两份实现，已经漂移过一次
+// （这里曾把 balanced 写成 0.6，配置档是 DLSS 官方的 0.58）。现在映射表搬到
+// LauncherLaunchMerge 的纯函数里，每个档位都钉住；谁改了一边，这里先红。
+Check(LauncherLaunchMerge.LeonidaOutput("1440") == "2560x1440", "1440 档映射到 2560x1440");
+Check(LauncherLaunchMerge.LeonidaOutput("1080to1440") == "2560x1440", "1080to1440 档映射到 2560x1440");
+Check(LauncherLaunchMerge.LeonidaOutput("4k") == "3840x2160", "4k 档映射到 3840x2160");
+Check(LauncherLaunchMerge.LeonidaOutput("1920x1080") == "1920x1080", "显式分辨率原样透传");
+Check(LauncherLaunchMerge.LeonidaOutput("weird") == string.Empty, "未知档位不生成 LEONIDA_OUTPUT");
+
+Check(LauncherLaunchMerge.LeonidaRenderScale("quality", "1440") == "0.6667", "quality 渲染比例 0.6667");
+Check(LauncherLaunchMerge.LeonidaRenderScale("balanced", "1440") == "0.58",
+    "balanced 渲染比例 0.58（与 mandy 配置档一致，曾漂移成 0.6）");
+Check(LauncherLaunchMerge.LeonidaRenderScale("performance", "1440") == "0.5", "performance 渲染比例 0.5");
+Check(LauncherLaunchMerge.LeonidaRenderScale("ultraperformance", "1440") == "0.3333",
+    "ultraperformance 渲染比例 0.3333");
+Check(LauncherLaunchMerge.LeonidaRenderScale("dlaa", "1440") == "1", "DLAA 渲染比例 1");
+Check(LauncherLaunchMerge.LeonidaRenderScale("off", "1080to1440") == "0.75",
+    "1080to1440 + 关闭超分时渲染比例 0.75");
+Check(LauncherLaunchMerge.LeonidaRenderScale("off", "1440") == string.Empty, "普通档位关闭超分时不设渲染比例");
+Check(LauncherLaunchMerge.LeonidaRenderScale("auto", "1440") == string.Empty, "未知超分档位不设渲染比例");
+
+Check(LauncherLaunchMerge.LeonidaFpsCap(1000) == "0" && LauncherLaunchMerge.LeonidaFpsCap(0) == "0",
+    "fps 0/1000 表示不封顶");
+Check(LauncherLaunchMerge.LeonidaFpsCap(120) == "120", "fps 上限传递");
+
+Check(LauncherLaunchMerge.LeonidaTearing("off") == "1", "VSync=off 映射到允许撕裂");
+Check(LauncherLaunchMerge.LeonidaTearing("on") == "0", "VSync=on 映射到禁止撕裂");
+Check(LauncherLaunchMerge.LeonidaTearing("adaptive") is null, "其它 VSync 值不设置撕裂开关");
+
+Check(LauncherLaunchMerge.LeonidaRayTracingEnabled("high"), "光追非关闭时打开硬件光追");
+Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled("off"), "光追关闭时不打开");
+Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值时不打开");
+
 // ---- 启动参数「三源合并」的优先级策略 ---------------------------------------------
 Check(LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: true),
     "没有配置档且玩家开启覆盖时，才叠加契约预设");

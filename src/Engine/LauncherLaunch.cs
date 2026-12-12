@@ -231,44 +231,17 @@ internal static class LauncherLaunch
     {
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         string res = (parameters.Res ?? string.Empty).Trim().ToLowerInvariant();
-        string output = res switch
-        {
-            "720" => "1280x720",
-            "1080" => "1920x1080",
-            "1440" or "1080to1440" => "2560x1440",
-            "4k" => "3840x2160",
-            _ when res.Contains('x', StringComparison.Ordinal) => res,
-            _ => string.Empty,
-        };
+        string output = LauncherLaunchMerge.LeonidaOutput(res);
         if (output.Length > 0)
             env["LEONIDA_OUTPUT"] = output;
 
         string dlss = (parameters.Dlss ?? string.Empty).Trim().ToLowerInvariant();
-        switch (dlss)
+        string renderScale = LauncherLaunchMerge.LeonidaRenderScale(dlss, res);
+        if (renderScale.Length > 0)
         {
-            case "dlaa":
+            if (!string.Equals(dlss, "off", StringComparison.OrdinalIgnoreCase))
                 env["LEONIDA_UPSCALE"] = "dlss";
-                env["LEONIDA_RENDER_SCALE"] = "1";
-                break;
-            case "quality":
-                env["LEONIDA_UPSCALE"] = "dlss";
-                env["LEONIDA_RENDER_SCALE"] = "0.6667";
-                break;
-            case "balanced":
-                env["LEONIDA_UPSCALE"] = "dlss";
-                env["LEONIDA_RENDER_SCALE"] = "0.6";
-                break;
-            case "performance":
-                env["LEONIDA_UPSCALE"] = "dlss";
-                env["LEONIDA_RENDER_SCALE"] = "0.5";
-                break;
-            case "ultraperformance":
-                env["LEONIDA_UPSCALE"] = "dlss";
-                env["LEONIDA_RENDER_SCALE"] = "0.3333";
-                break;
-            case "off" when res == "1080to1440":
-                env["LEONIDA_RENDER_SCALE"] = "0.75";
-                break;
+            env["LEONIDA_RENDER_SCALE"] = renderScale;
         }
 
         if (parameters.Framegen > 0)
@@ -280,20 +253,13 @@ internal static class LauncherLaunch
                 env["LEONIDA_FRAME_GEN"] = Math.Clamp(parameters.Framegen, 2, 6).ToString(CultureInfo.InvariantCulture);
         }
 
-        env["LEONIDA_FPS_CAP"] = parameters.Fps is <= 0 or >= 1000
-            ? "0"
-            : parameters.Fps.ToString(CultureInfo.InvariantCulture);
+        env["LEONIDA_FPS_CAP"] = LauncherLaunchMerge.LeonidaFpsCap(parameters.Fps);
 
-        if (!string.Equals(parameters.RayTracing, "off", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(parameters.RayTracing))
-        {
+        if (LauncherLaunchMerge.LeonidaRayTracingEnabled(parameters.RayTracing))
             env["LEONIDA_HW_RT"] = "1";
-        }
 
-        if (string.Equals(parameters.VSync, "off", StringComparison.OrdinalIgnoreCase))
-            env["LEONIDA_TEARING"] = "1";
-        else if (string.Equals(parameters.VSync, "on", StringComparison.OrdinalIgnoreCase))
-            env["LEONIDA_TEARING"] = "0";
+        if (LauncherLaunchMerge.LeonidaTearing(parameters.VSync) is { } tearing)
+            env["LEONIDA_TEARING"] = tearing;
 
         return env;
     }

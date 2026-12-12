@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- **修正 LEONIDA 的 `balanced` 渲染比例**：无端口配置档的 leonida 家族端口走 C# 里的画面映射，`balanced` 档曾写成 `0.6`，而 mandy 配置档里是 DLSS 官方的 `0.58`——同一台机器两条路径给不同的值。映射表（分辨率 / 渲染比例 / 帧率上限 / 撕裂 / 光追）整体搬进 `LauncherLaunchMerge` 的纯函数，`BuildLeonidaParamEnv` 只做取值与拼装；配 21 条用例把每个档位钉住，改一边另一边会先红。
+
 - **插件契约的版本边界改成双向**：`IsLoadable` 以前只拒绝「契约版本太高」，从不拒绝「太低」——插件用了 v6 才有的成员、宿主又太旧时，会被放行然后在 `Initialize` 里抛 `MissingMethodException`，只剩一条"加载失败"日志。现在清单可以声明 `minimumContractVersion`，宿主低于它就直接拒绝并给出明确原因；同时拒绝「`contractVersion` 低于 `minimumContractVersion`」的自相矛盾清单。
 - **`contractVersion` 的缺省值从「宿主当前版本」改成 0（= 未声明）**：旧缺省值让版本门禁形同虚设——忘记写这个字段的清单永远通过检查，且每次升版本都会静默"变成"新版本，宿主从此失去"这是哪个版本编译的"这条归因信息。现在 0 表示未声明，照常加载但记一条 Warn。
 - **契约版本历史变成数据**：`PluginContract.History` 记录每个版本新增了什么，`tests/plugin-manifest` 断言「历史递增 + 终点与 `Version` 一致 + 每条有说明」——只 bump `Version` 不写历史会直接构建失败。

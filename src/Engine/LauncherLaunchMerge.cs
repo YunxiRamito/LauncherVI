@@ -71,4 +71,66 @@ internal static class LauncherLaunchMerge
 
     /// <summary>Human-readable precedence, for logs and documentation.</summary>
     internal static string DescribePrecedence() => string.Join(" > ", PrecedenceOrder);
+
+    // ---- LEONIDA 画面参数映射 ------------------------------------------------------
+    //
+    // 没有端口配置档的 leonida 家族端口走这一套（有配置档的走 launch-profiles.json 的
+    // renderScale/upscale 选项）。这两份是同一件事的两份实现，已经漂移过一次：
+    // balanced 这里曾写成 0.6，而配置档里是 DLSS 官方的 0.58。把它们放在一个纯文件里，
+    // 测试能直接钉住每个档位，将来数据化时也只删这一处。
+
+    /// <summary>DLSS 档位 → LEONIDA_RENDER_SCALE。返回空串表示不设置该变量。</summary>
+    internal static string LeonidaRenderScale(string dlss, string res)
+    {
+        string mode = (dlss ?? string.Empty).Trim().ToLowerInvariant();
+        return mode switch
+        {
+            "dlaa" => "1",
+            "quality" => "0.6667",
+            "balanced" => "0.58",
+            "performance" => "0.5",
+            "ultraperformance" => "0.3333",
+            // 关掉超分但选了 1080to1440 档：端口自己按 0.75 渲染再放大。
+            "off" when string.Equals(res, "1080to1440", StringComparison.OrdinalIgnoreCase) => "0.75",
+            _ => string.Empty,
+        };
+    }
+
+    /// <summary>分辨率档位 → LEONIDA_OUTPUT；显式「宽x高」原样透传，未知档位返回空串。</summary>
+    internal static string LeonidaOutput(string res)
+    {
+        string value = (res ?? string.Empty).Trim().ToLowerInvariant();
+        return value switch
+        {
+            "720" => "1280x720",
+            "1080" => "1920x1080",
+            "1440" or "1080to1440" => "2560x1440",
+            "4k" => "3840x2160",
+            _ when value.Contains('x', StringComparison.Ordinal) => value,
+            _ => string.Empty,
+        };
+    }
+
+    /// <summary>帧率上限：0 或 ≥1000 表示不封顶。</summary>
+    internal static string LeonidaFpsCap(int fps) =>
+        fps is <= 0 or >= 1000 ? "0" : fps.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>VSync → LEONIDA_TEARING；adapter/adaptive 等未知值返回 null（不设置）。</summary>
+    internal static string? LeonidaTearing(string? vsync)
+    {
+        string mode = (vsync ?? string.Empty).Trim().ToLowerInvariant();
+        return mode switch
+        {
+            "off" => "1",
+            "on" => "0",
+            _ => null,
+        };
+    }
+
+    /// <summary>光追档位非 off/空 → 打开硬件光追。</summary>
+    internal static bool LeonidaRayTracingEnabled(string? rayTracing)
+    {
+        string mode = (rayTracing ?? string.Empty).Trim();
+        return mode.Length > 0 && !string.Equals(mode, "off", StringComparison.OrdinalIgnoreCase);
+    }
 }
