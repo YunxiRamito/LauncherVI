@@ -94,7 +94,8 @@ bin/Debug/net8.0-windows10.0.22621.0/win-x64/plugins/
 ### 声明式组件接入画布与渲染契约
 
 - 纯 JSON 声明式插件在 `plugin.json` 中声明的 `widgets[]` 会在加载时由宿主 `AllWidgets()` 自动展开为 `WidgetDescriptor`（含标题 / 多语标题 / 图标 / 尺寸 / `Body`），与代码插件一样直接进入主页画布与组件列表；
-- `UiNode` 渲染唯一真相位于契约库 `LauncherVI.PluginApi` 的 `UiNodeRenderer`（旧宿主副本 `PluginUiRenderer.cs` 已移除），保证声明式与代码组件的渲染行为和节点深度上限一致。
+- `UiNode` 渲染唯一真相位于契约库 `LauncherVI.PluginApi` 的 `UiNodeRenderer`（旧宿主副本 `PluginUiRenderer.cs` 已移除），保证声明式与代码组件的渲染行为和节点深度上限一致；
+- **没有画布插件时也会显示**：宿主的分页托管逻辑在没有任何 `ISurfaceProvider` 提供界面时，会自动接管主页并挂上内置的响应式组件面板（PortWatch 可玩性榜单 / 本机 FPS 估算 / **插件贡献的组件**）。所以声明式插件写一张卡片，玩家即便没装画布插件也能直接在主界面看到它；装了画布插件时，这些组件改由那个插件摆放。
 
 ### UI 节点类型
 
