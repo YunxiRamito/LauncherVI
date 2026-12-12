@@ -247,6 +247,17 @@ internal static class Program
         Check("contractVersion 缺省为 0（不再默认成宿主版本）", new PluginManifest().ContractVersion == 0);
         Check("未声明版本但声明了最低版本，仍按最低版本放行",
             Plumbing(0, PluginContract.Version).IsLoadable(out string minOnlyReason), minOnlyReason);
+        // 能力判定单点化之后，「免费能力」与「绑定玩家开关」这两个语义必须可从契约读到：
+        // 宿主侧 PluginCapabilityPolicy 只做组合，不再自己维护第二张表。
+        Check("theme.read 是免费能力", PluginCapabilities.IsFree(PluginCapabilities.ThemeRead));
+        Check("window.notify 是免费能力", PluginCapabilities.IsFree(PluginCapabilities.WindowNotify));
+        Check("theme.override 不是免费能力", !PluginCapabilities.IsFree(PluginCapabilities.ThemeOverride));
+        Check("mods.launch 绑定玩家开关", PluginCapabilities.PlayerSwitchFor(PluginCapabilities.ModsLaunch) is not null);
+        Check("storage.write 绑定玩家开关", PluginCapabilities.PlayerSwitchFor(PluginCapabilities.StorageWrite) is not null);
+        Check("theme.read 没有玩家开关", PluginCapabilities.PlayerSwitchFor(PluginCapabilities.ThemeRead) is null);
+        Check("net: 能力没有玩家开关",
+            PluginCapabilities.PlayerSwitchFor(PluginCapabilities.NetworkPrefix + "https://example.com") is null);
+
     }
 
     /// <summary>

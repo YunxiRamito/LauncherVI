@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- **能力判定收敛成一个入口**：同一个问题（"这个插件能不能做 X"）以前有四个答案——facade 的 switch、宿主的 `CanThemeOverride`/`CanLoadMods`/`CanUseStorage`、存储服务的 `allowWrite` lambda、以及 `RestoreBrushOverrides` 里的一处内联判断。现在统一走 `PluginCapabilityPolicy.Decide`，规则明写为：免费能力（`theme.read` / `window.notify`）恒真 → 未知能力拒绝 → 未声明拒绝 → 需要玩家开关的由开关决定。契约侧补上 `PluginCapabilities.IsFree` / `PlayerSwitchFor` 两个语义函数（测试可链接），宿主侧只做组合。
+  - 行为修正：`HasCapability("window.notify")` / `HasCapability("theme.read")` 现在恒为 true，与契约注释的 "Always granted" 一致（此前未声明就返回 false，等于文档与实现相反）。
+  - 验证：`PluginManifestChecks` 83 → **90**（新增 7 条能力语义用例）。
 - **`vodka-mfg` 那 62 行端口专用补丁改成数据描述**：`ApplyVodkaMfgRule` 里硬编码了 6 类端口专有事实（`LARP_XESS_FG` / `LARP_MFG_UNLOCKER` 两个环境变量、`mfg/MFGUnlocker.dll` 与 `streamline/sl.interposer.dll` 两条路径、`dlssInt8` 这个互斥选项、`2x/3x/4x` 的 XeSS 倍率表、以及 `RTX40MFG-UI.ini` 这个 sidecar 名）。现在这些都住在 `launch-profiles.json` 的 `sidecarRule` 里，C# 只留一个按 `kind` 找实现的通用求值器——第二个端口要同类行为时改 JSON，不用在这个文件里写第二份 62 行。
   - 顺带修掉一个数据/代码不一致：默认 DLL 路径来自 JSON（正斜杠），进环境变量前现在会 `Path.GetFullPath` 规范化成本机分隔符，`LARP_MFG_UNLOCKER` 不再出现 `...\mfg/MFGUnlocker.dll` 这种混合分隔符。
   - 测试：VODKA 那条 9 个条件的 `&&` 断言拆成逐条（失败时能直接看出是哪一项），另加 2 条规则解析断言。`RepositoryBuildChecks` 421 → **431**。

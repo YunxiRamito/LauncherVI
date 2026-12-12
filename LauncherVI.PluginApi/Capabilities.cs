@@ -36,4 +36,26 @@ public static class PluginCapabilities
     public static bool IsKnown(string capability) =>
         capability is ThemeRead or ThemeOverride or ModsLaunch or StorageWrite or WindowNotify
         || capability.StartsWith(NetworkPrefix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Capabilities granted without declaring them: reading the palette and showing a notice
+    /// cannot change how the launcher behaves, so requiring a declaration would only create
+    /// plugins that silently do nothing. The host still runs them through the same policy so
+    /// there is one place that answers "may this plugin do X".
+    /// </summary>
+    public static bool IsFree(string capability) =>
+        capability is ThemeRead or WindowNotify;
+
+    /// <summary>
+    /// The settings switch a capability depends on, or <c>null</c> when it has none.
+    /// The returned names are diagnostic labels, not persisted keys — the persisted
+    /// preferences live in the host.
+    /// </summary>
+    public static string? PlayerSwitchFor(string capability) => capability switch
+    {
+        ThemeOverride => "允许插件改主题",
+        ModsLaunch => "允许插件挂载 Mod",
+        StorageWrite => "允许插件写自己的数据目录",
+        _ => null,
+    };
 }

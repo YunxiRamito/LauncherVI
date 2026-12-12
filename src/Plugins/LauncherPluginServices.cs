@@ -361,7 +361,7 @@ internal sealed class PluginHostFacade : IPluginHost
 
     public IStorageService Storage =>
         _storage ??= new PluginStorageService(Manifest.Id, () => _owner.FolderFor(Manifest.Id),
-            () => Manifest.HasCapability(PluginCapabilities.StorageWrite) && _owner.AllowStorage);
+            () => PluginCapabilityPolicy.Decide(Manifest, PluginCapabilities.StorageWrite, _owner.CurrentGrants));
 
     public ISystemService System => _system ??= new PluginSystemService(_services.ReadLoad);
 
@@ -383,18 +383,8 @@ internal sealed class PluginHostFacade : IPluginHost
 
     public void CopyToClipboard(string text) => Bridge.CopyText(text ?? string.Empty);
 
-    public bool HasCapability(string capability)
-    {
-        if (!Manifest.HasCapability(capability))
-            return false;
-        return capability switch
-        {
-            PluginCapabilities.ThemeOverride => _owner.AllowThemeOverrides,
-            PluginCapabilities.ModsLaunch => _owner.AllowMods,
-            PluginCapabilities.StorageWrite => _owner.AllowStorage,
-            _ => true,
-        };
-    }
+    public bool HasCapability(string capability) =>
+        PluginCapabilityPolicy.Decide(Manifest, capability, _owner.CurrentGrants);
 
     internal event EventHandler<string>? RefreshRequested;
 

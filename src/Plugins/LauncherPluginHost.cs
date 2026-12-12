@@ -975,53 +975,17 @@ internal sealed class LauncherPluginHost
             string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Folder
         ?? string.Empty;
 
-    internal bool CanThemeOverride(PluginManifest manifest, out string reason)
-    {
-        if (!manifest.HasCapability(PluginCapabilities.ThemeOverride))
-        {
-            reason = $"清单没有声明 {PluginCapabilities.ThemeOverride}";
-            return false;
-        }
-        if (!AllowThemeOverrides)
-        {
-            reason = "玩家在设置里关掉了「允许插件改主题」";
-            return false;
-        }
-        reason = string.Empty;
-        return true;
-    }
+    /// <summary>The switches this host currently presents to <see cref="PluginCapabilityPolicy"/>.</summary>
+    internal CapabilityGrants CurrentGrants => new(AllowThemeOverrides, AllowMods, AllowStorage);
 
-    internal bool CanLoadMods(PluginManifest manifest, out string reason)
-    {
-        if (!manifest.HasCapability(PluginCapabilities.ModsLaunch))
-        {
-            reason = $"清单没有声明 {PluginCapabilities.ModsLaunch}";
-            return false;
-        }
-        if (!AllowMods)
-        {
-            reason = "玩家在设置里关掉了「允许插件挂载 Mod」";
-            return false;
-        }
-        reason = string.Empty;
-        return true;
-    }
+    internal bool CanThemeOverride(PluginManifest manifest, out string reason) =>
+        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.ThemeOverride, CurrentGrants, out reason);
 
-    internal bool CanUseStorage(PluginManifest manifest, out string reason)
-    {
-        if (!manifest.HasCapability(PluginCapabilities.StorageWrite))
-        {
-            reason = $"清单没有声明 {PluginCapabilities.StorageWrite}";
-            return false;
-        }
-        if (!AllowStorage)
-        {
-            reason = "玩家在设置里关掉了「允许插件写自己的数据目录」";
-            return false;
-        }
-        reason = string.Empty;
-        return true;
-    }
+    internal bool CanLoadMods(PluginManifest manifest, out string reason) =>
+        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.ModsLaunch, CurrentGrants, out reason);
+
+    internal bool CanUseStorage(PluginManifest manifest, out string reason) =>
+        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.StorageWrite, CurrentGrants, out reason);
 
     // ---- theme overrides --------------------------------------------------------
 
