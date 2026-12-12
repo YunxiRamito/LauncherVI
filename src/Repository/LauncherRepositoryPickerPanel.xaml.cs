@@ -721,7 +721,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             .FirstOrDefault(version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
         bool installed = installedVersion is not null;
         string status = installed
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), installedVersion!.DisplayName)
+            ? string.Format(CultureInfo.CurrentCulture,
+                _text.Get(installedVersion!.Retired ? "repositoryRowRetired" : "repositoryRowInstalled"),
+                installedVersion.DisplayName)
             : HasDeployableBuild(repository)
                 ? _text.Get("repositoryRowAvailableNoStars")
                 : _text.Get("repositoryRowUnavailable");
@@ -755,10 +757,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private LauncherRepositoryPickerItem CreateVersionItem(RepositoryVersion version)
     {
         bool installed = LauncherInstalledBuilds.IsVersionInstalled(_versionRepo, version.Name);
-        bool deployable = version.Builds.Any(build => build.Asset.IsUsable);
+        bool deployable = !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
         string builds = string.Join(" · ", version.Builds.Select(build => build.Label(_text.Language)));
         string status = installed
-            ? string.Format(CultureInfo.CurrentCulture, _text.Get("repositoryRowInstalled"), version.DisplayName)
+            ? string.Format(CultureInfo.CurrentCulture,
+                _text.Get(version.Retired ? "repositoryRowRetired" : "repositoryRowInstalled"), version.DisplayName)
             : deployable
                 ? _text.Get("repositoryRowAvailableNoStars")
                 : _text.Get("repositoryRowUnavailable");
@@ -829,7 +832,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         repository.Versions.Any(version => LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name));
 
     private static bool HasDeployableBuild(RepositoryRecord repository) =>
-        repository.Versions.Any(version => version.Builds.Any(build => build.Asset.IsUsable));
+        repository.Versions.Any(version => !version.Retired && version.Builds.Any(build => build.Asset.IsUsable));
 
     /// <summary>排序键：版本名 <c>20261203_1</c> 拆成 (日期, 序号)，拆不出来就退回构建时间。</summary>
     private static (DateTime Date, int Ordinal) VersionOrder(RepositoryVersion version) =>

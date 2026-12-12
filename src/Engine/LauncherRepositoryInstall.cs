@@ -43,8 +43,10 @@ internal static class LauncherRepositoryInstall
                 return exact;
         }
         IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
-            repository.Versions, LauncherGpuInventory.Detect());
-        IReadOnlyList<RepositoryVersion> candidates = compatible.Count > 0 ? compatible : repository.Versions;
+            repository.Versions.Where(version => !version.Retired).ToList(), LauncherGpuInventory.Detect());
+        IReadOnlyList<RepositoryVersion> candidates = compatible.Count > 0
+            ? compatible
+            : repository.Versions.Where(version => !version.Retired).ToList();
         return candidates
             .OrderByDescending(version => LauncherVersionNames.TryParse(version.Name, out var stamp)
                 ? (stamp.Date, stamp.Ordinal)

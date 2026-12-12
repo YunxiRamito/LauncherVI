@@ -68,6 +68,12 @@ internal sealed class RepositoryVersion
 
     internal string DisplayName => Label.Length > 0 ? Label : Name;
 
+    /// <summary>
+    /// 线上目录已经没有这个版本（被保留策略裁掉 / 仓库下架 / 目录不可用），契约来自本机快照
+    /// （见 <see cref="LauncherRepositoryContractCache"/>）。只能用来启动已装的构建：不提供下载，也不参与更新判定。
+    /// </summary>
+    internal bool Retired { get; set; }
+
     internal string BuiltAt { get; init; } = string.Empty;
     /// <summary>version.json 声明的可调设置（分辨率、超分、缓存目录…）。</summary>
     internal IReadOnlyList<RepositorySetting> Settings { get; init; } = [];
@@ -295,6 +301,19 @@ internal sealed class RepositoryRecord
     internal string? LaunchProfileJson { get; init; }
 
     internal string Title(string locale) => Pick(Titles, locale) ?? Repo;
+
+    /// <summary>同一个仓库换一份版本列表（其余字段原样带上）。</summary>
+    internal RepositoryRecord WithVersions(IReadOnlyList<RepositoryVersion> versions) => new()
+    {
+        Repo = Repo,
+        Category = Category,
+        Categories = Categories,
+        Icon = Icon,
+        Titles = Titles,
+        Descriptions = Descriptions,
+        Versions = versions,
+        LaunchProfileJson = LaunchProfileJson,
+    };
     internal string Description(string locale) => Pick(Descriptions, locale) ?? string.Empty;
 
     private static string? Pick(IReadOnlyDictionary<string, string> map, string locale)
@@ -1080,11 +1099,30 @@ internal sealed class RepositoryDownloader
 
     internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation)
     {
-        using var response = await _client.GetAsync(_catalogUrl, cancellation).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
-        string body = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-        return RepositoryCatalog.Parse(body);
+        string body;
+        RepositoryCatalog live;
+        try
+        {
+            using var response = await _client.GetAsync(_catalogUrl, cancellation).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
+            body = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
+            live = RepositoryCatalog.Parse(body);
+        }
+        catch (Exception error) when (!cancellation.IsCancellationRequested
+                                      && (error is HttpRequestException or IOException or InvalidDataException
+                                          or TaskCanceledException))
+        {
+            // 目录 404 / 服务器不可用 / 断网：已装版本用本地契约快照照常启动，仓库列表里也还看得到。
+            var offline = LauncherRepositoryContractCache.LoadOffline();
+            if (offline is null)
+                throw;
+            LauncherLog.Write("repository", $"仓库目录拉取失败（{error.Message}），改用本地启动契约快照：{offline.Repositories.Count} 个仓库");
+            return offline;
+        }
+
+        // 线上还在的版本以线上契约为准并刷新快照；线上已经没有、本机还装着的版本用快照补回。
+        return LauncherRepositoryContractCache.Apply(body, live);
     }
 
     /// <summary>

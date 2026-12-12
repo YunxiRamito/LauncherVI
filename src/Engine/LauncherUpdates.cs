@@ -330,6 +330,8 @@ internal static class LauncherUpdates
                 .Where(version => version.Builds.Any(build => build.Asset.IsUsable));
         if (!IsTestVersion(current.Version))
             candidates = candidates.Where(version => !IsTestVersion(version));
+        // 本地快照补回的「已下架」版本只能用来启动，不能当更新目标。
+        candidates = candidates.Where(version => !version.Retired);
 
         var latest = candidates.OrderBy(version => version, LauncherVersionOrder.NewestFirst).FirstOrDefault();
         if (latest is null || LauncherRepositoryInstall.Same(latest.Name, current.Version.Name))

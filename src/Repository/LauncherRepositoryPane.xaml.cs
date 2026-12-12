@@ -474,7 +474,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             bool installed = LauncherInstalledBuilds.IsVersionInstalled(repository.Repo, version.Name);
             var item = new ComboBoxItem
             {
-                Content = $"{version.DisplayName} · {(installed ? Get("repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
+                Content = $"{version.DisplayName} · {(installed ? Get(version.Retired ? "repositoryVersionRetired" : "repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
                 Tag = version,
                 FontSize = 11,
                 Foreground = installed ? _installedBrush : _availableBrush,
@@ -549,7 +549,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 {
                     // 「构建时间 · 描述」：时间取版本级的 builtAt（UTC），换成本地时区显示。
                     // 构建级没有独立时间戳，所以同一版本下多个构建会显示同一个时间，这是数据本身如此。
-                    Content = $"{BuiltAtText(version.BuiltAt)} · {build.Label(TitleLocale)} · {VendorsOf(build)} · {(installed ? Get("repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
+                    Content = $"{BuiltAtText(version.BuiltAt)} · {build.Label(TitleLocale)} · {VendorsOf(build)} · {(installed ? Get(version.Retired ? "repositoryVersionRetired" : "repositoryVersionInstalled") : Get("repositoryVersionAvailable"))}",
                     Tag = build,
                     FontSize = 11,
                     Foreground = installed ? _installedBrush : _availableBrush,
@@ -1399,6 +1399,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         "repositoryApiEmpty" => "本站仓库目录为空。",
         "repositoryApiErrorFormat" => "仓库目录读取失败：{0}",
         "repositoryVersionInstalled" => "已部署",
+        "repositoryVersionRetired" => "已部署（已下架）",
         "repositoryVersionAvailable" => "可部署",
         "repositoryVersionLabel" => "版本",
         "repositoryBuildLabel" => "构建",

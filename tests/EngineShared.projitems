@@ -3,6 +3,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherRepositories.cs" Link="LauncherRepositories.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherRepositoryContractCache.cs" Link="LauncherRepositoryContractCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherContractPlans.cs" Link="LauncherContractPlans.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherLaunchMerge.cs" Link="LauncherLaunchMerge.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />

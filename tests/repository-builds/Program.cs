@@ -3093,6 +3093,98 @@ Check(LauncherLaunchMerge.DescribePrecedence().StartsWith("端口配置档"),
     }
 }
 
+// ---- 启动契约本地快照：目录裁掉 / 仓库下架 / 目录不可用时，已装版本仍能启动且仍在列表里 ----
+{
+    const string Sha = "59ec4f75bcd2c1dd2988b60b935fb902dc4fbc608e2739e91c335b403ef76f9b";
+    static string VersionNode(string name, string arg) => $$"""
+        {
+          "name": "{{name}}",
+          "builds": [ { "id": "universal", "executable": { "assetId": "{{name}}-exe", "fileName": "x.exe",
+            "sizeBytes": 10, "sha256": "{{Sha}}", "entryPoint": "x.exe" } } ],
+          "launch": { "workingDirectory": "{installDir}", "executable": "{installDir}/x.exe", "arguments": ["{{arg}}"] }
+        }
+        """;
+    static string RepoJson(string repo, params string[] versions) => $$"""
+        { "repo": "{{repo}}", "gpuVendor": "Nvidia", "title": { "zh-CN": "测试仓库" },
+          "versions": [ {{string.Join(",", versions)}} ] }
+        """;
+    static string CatalogOf(params string[] repos) => "[" + string.Join(",", repos) + "]";
+    static bool IsBoth(string repo, string version) =>
+        repo == "owner/keep" && (version == "v1" || version == "v2");
+
+    string liveAll = CatalogOf(RepoJson("owner/keep", VersionNode("v1", "--old"), VersionNode("v2", "--new")));
+    var entries = LauncherRepositoryContractCache.Refresh([], liveAll, IsBoth);
+    Check(entries.Count == 2, "快照只保存本机已装的版本（两个都装了）");
+    var onlyV2 = LauncherRepositoryContractCache.Refresh([], liveAll, (repo, version) => repo == "owner/keep" && version == "v2");
+    Check(onlyV2.Count == 1 && onlyV2[0].Version == "v2", "未安装的版本不进快照");
+
+    // 线上裁掉 v1：v1 从快照补回、标已下架；v2 仍以线上为准。
+    string liveTrimmed = CatalogOf(RepoJson("owner/keep", VersionNode("v2", "--newer")));
+    var trimmed = RepositoryCatalog.Parse(liveTrimmed);
+    var refreshedTrimmed = LauncherRepositoryContractCache.Refresh(entries, liveTrimmed, IsBoth);
+    var mergedTrimmed = LauncherRepositoryContractCache.Merge(trimmed, refreshedTrimmed, IsBoth);
+    var keepRepo = mergedTrimmed.Find("owner/keep");
+    var restoredV1 = keepRepo?.Versions.FirstOrDefault(version => version.Name == "v1");
+    var liveV2 = keepRepo?.Versions.FirstOrDefault(version => version.Name == "v2");
+    Check(restoredV1 is { Retired: true } && restoredV1.Launch.Arguments.SequenceEqual(["--old"]),
+        "被目录裁掉的已装版本从快照补回，契约原样保留并标已下架");
+    Check(liveV2 is { Retired: false } && liveV2.Launch.Arguments.SequenceEqual(["--newer"]),
+        "仓库还在线上的版本使用线上最新契约，不标已下架");
+    Check(refreshedTrimmed.Single(entry => entry.Version == "v2").Item.ToJsonString().Contains("--newer", StringComparison.Ordinal)
+          && refreshedTrimmed.Single(entry => entry.Version == "v1").Item.ToJsonString().Contains("--old", StringComparison.Ordinal),
+        "线上有改动就刷新快照，线上没有的版本保留旧快照");
+
+    // 整个仓库被删：仓库仍在列表里，标题等仓库信息来自快照。
+    var otherLive = RepositoryCatalog.Parse(CatalogOf(RepoJson("owner/other", VersionNode("o1", "--o"))));
+    var wholeGone = LauncherRepositoryContractCache.Merge(otherLive, entries, IsBoth);
+    var goneRepo = wholeGone.Find("owner/keep");
+    Check(wholeGone.Repositories.Count == 2 && goneRepo is not null
+          && goneRepo.Versions.Count == 2 && goneRepo.Versions.All(version => version.Retired)
+          && goneRepo.Title("zh-CN") == "测试仓库",
+        "整个仓库从目录消失后，已装版本仍在仓库列表里（标题与契约都在）");
+    Check(wholeGone.Find("owner/other") is { Versions.Count: 1 } other && !other.Versions[0].Retired,
+        "补回下架仓库不影响线上其它仓库");
+
+    // 本机已卸载：不再补回。
+    var uninstalled = LauncherRepositoryContractCache.Merge(otherLive, entries, (_, _) => false);
+    Check(uninstalled.Repositories.Count == 1 && uninstalled.Find("owner/keep") is null,
+        "本机已卸载的版本不会被快照补回");
+
+    // 端到端：真实已装记录 + 成功拉取落盘快照 + 目录不可用时 FetchCatalogAsync 改用快照。
+    string cacheRoot = Path.Combine(Path.GetTempPath(), "launchervi-contract-cache-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(cacheRoot);
+    try
+    {
+        File.WriteAllBytes(Path.Combine(cacheRoot, "x.exe"), new byte[10]);
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = "owner/keep", Version = "v1", BuildId = "universal",
+            Directory = cacheRoot, FileName = "x.exe", SizeBytes = 10, Sha256 = Sha,
+        });
+        var firstFetch = LauncherRepositoryContractCache.Apply(liveAll, RepositoryCatalog.Parse(liveAll));
+        Check(firstFetch.Find("owner/keep")?.Versions.All(version => !version.Retired) == true
+              && File.Exists(LauncherRepositoryContractCache.StoreFile),
+            "成功拉取目录后为已装版本落盘契约快照");
+
+        var dead = new RepositoryDownloader(new HttpClient { Timeout = TimeSpan.FromSeconds(3) },
+            "http://127.0.0.1:9", "http://127.0.0.1:9/catalog");
+        var offline = await dead.FetchCatalogAsync(CancellationToken.None);
+        var offlineV1 = offline.Find("owner/keep")?.Versions.SingleOrDefault();
+        Check(offlineV1 is { Name: "v1", Retired: true } && offlineV1.Launch.Arguments.SequenceEqual(["--old"]),
+            "目录不可用时已装版本用本地快照照常有契约、照常在列表里");
+
+        LauncherInstalledBuilds.Forget("owner/keep", "v1", "universal");
+        bool offlineThrew = false;
+        try { await dead.FetchCatalogAsync(CancellationToken.None); }
+        catch (HttpRequestException) { offlineThrew = true; }
+        Check(offlineThrew, "没有任何已装快照可用时，目录不可用照常报错");
+    }
+    finally
+    {
+        try { Directory.Delete(cacheRoot, recursive: true); } catch { }
+    }
+}
+
 Console.WriteLine($"PASS: {passed} repository build checks");
 if (failures > 0)
 {
