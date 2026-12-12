@@ -13,6 +13,10 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- 与主工程共用同一份 .NET 8.0.31 运行时。 -->
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="8.0.31" />
+  </ItemGroup>
   <ItemGroup><ProjectReference Include="../LauncherVI.Updates.csproj" /></ItemGroup>
   <Target Name="GetLauncherHelperPayload" DependsOnTargets="Build;ComputeFilesToPublish" Returns="@(_HelperPayload)">
     <!-- Use the SDK's resolved file set, not a glob over a possibly stale bin/publish directory. -->
