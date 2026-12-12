@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- **端口画像收敛到一份 registry**：同一个端口的"家族判定 / 主进程名 / 存档 home / 无窗口入口"以前分散在四份手写清单里（`LauncherSaves.PortHints`、`LauncherPipelineWarmup.IsLarpRepo`、`LauncherWorkshopStore` 的进程名表、`LauncherHeadless.Known`）——新增端口要同时命中四张表才算完整支持，漏一张就是某个功能静默失效。现在表住在 `LauncherPortRegistry`，四处只做查询；19 条快照用例锁住每张表的项数、关键条目与匹配语义，防止搬家漏项。
+- **设置收根迁移方案**（`docs/settings-consolidation-plan.md`）：外观 / 连接 / 托盘偏好目前钉在 `%LOCALAPPDATA%\Ramirinko`，"迁移数据目录"带不走它们。方案分三步（先统一读路径 → 迁移器 + 状态文件 + 旧档留名 → 收尾清理），核心规则：版本号驱动、逐份验证、新位置优先、旧文件改名留档、失败不写状态并下次重试，附 8 条测试矩阵。
 - **tone 词表与画笔键收进契约**：`UiNode` 的 tone（text/muted/accent/danger/line/soft）以前是隐式的——渲染器接受任意字符串，宿主用自己的表映射，其中 `danger` 指向 `RepositoryNewBadgeBrush`，一个在契约画笔表与宿主可覆盖集合里都不存在的键。现在契约里新增 `UiNodeTones`（词表 + `PaletteKey` 映射）并把 `ThemeBrushKeys` 抽成不含 WinUI 的独立文件（补上 `Danger`），宿主只负责把契约键解析成画刷（唯一的宿主特例：`DangerBrush` 复用角标红色）。测试里 11 条用例把每个 tone 钉到契约键上。
 - **迁移状态机**（设计审查里风险最高的一组）：
   - **设置迁移落盘**：`LauncherSettings.Load` 里的 v1/v2/v3 迁移以前只改内存、不写回，于是「只迁一次」实际是「每次启动重跑」——v3 清 `Compiled` 标记时只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。现在迁移后立即 `Save`，并记一条日志；

@@ -58,24 +58,9 @@ internal static class LauncherHeadless
         "node_modules", ".git", "target", "obj", "bin64", "debug", "pdb",
     };
 
+    // 无窗口入口表只有一份：LauncherPortRegistry.HeadlessCandidates。
     private static readonly (Regex Test, string Relative, string[] Args, string Note)[] Known =
-    [
-        (new Regex("scarlettport", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            "runtime/ScarlettPort-Runtime.exe", ["run", "{gameExe}", "--execute"],
-            "ScarlettPort.exe 只是窗口，runtime/ScarlettPort-Runtime.exe 才能无界面运行"),
-        (new Regex("leonida", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            "leonida/leonida.exe", ["run", "{gameExe}", "--execute"],
-            "leonida.exe run <exe> --execute"),
-        (new Regex("xsemu", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            "XSEmu.exe", ["run", "{gameExe}", "--execute"],
-            "XSEmu 自带命令行运行器"),
-        (new Regex("percyscarlett", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            "PercyScarlett-runtime/victory.exe", ["play", "{gameExe}"],
-            "PercyScarlett 的运行时是 victory 同源 CLI"),
-        (new Regex("victory|cool[_-]?fox|victory-nvidia", RegexOptions.IgnoreCase | RegexOptions.Compiled),
-            "victory.exe", ["play", "{gameExe}"],
-            "victory play <exe>"),
-    ];
+        LauncherPortRegistry.HeadlessCandidates;
 
     /// <summary>Run <c>&lt;exe&gt; --help</c> and collect both streams. Never throws.</summary>
     internal static async Task<HelpProbe> ProbeHelpAsync(string exe, CancellationToken cancellation = default,

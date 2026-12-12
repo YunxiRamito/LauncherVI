@@ -104,27 +104,8 @@ internal static class LauncherSaves
     private static readonly Regex ProviderPattern = new(@"^\d{6,}$", RegexOptions.Compiled);
     private static readonly Regex TitlePattern = new(@"^[0-9A-Fa-f]{6,16}$", RegexOptions.Compiled);
 
-    private static readonly string[] KnownHomes = ["darner", "KLBF Lab", "victory", "ScarlettPort", "leonida", "ztrx", "larp", "jaxe", "foxhound"];
-
-    private static readonly (Regex Pattern, string Home)[] PortHints =
-    [
-        (new Regex(@"(larp|delusion|vodka|minixs|\bnerr\b|nerr-)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "larp"),
-        (new Regex("(mandy|leonida)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "leonida"),
-        (new Regex("jaxe", RegexOptions.IgnoreCase | RegexOptions.Compiled), "jaxe"),
-        (new Regex("foxhound", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
-        (new Regex("darner", RegexOptions.IgnoreCase | RegexOptions.Compiled), "darner"),
-        (new Regex("klbf", RegexOptions.IgnoreCase | RegexOptions.Compiled), "KLBF Lab"),
-        (new Regex("scarlett", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ScarlettPort"),
-        (new Regex("ztrx", RegexOptions.IgnoreCase | RegexOptions.Compiled), "ztrx"),
-        (new Regex("(victory|victoria|vice-?tay|yuk1|lnx|vi$|^vi)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "victory"),
-    ];
-
-    /// <summary>
-    /// 在线仓库契约里显式设置 <c>*_DATA_DIR={dataDir}</c> 的端口（larp 全系与 ProjectLeonida/mandy）
-    /// 会把存档直接写在 <c>&lt;dataDir&gt;/&lt;titleId&gt;/saves</c>，中间不套 <c>data/</c>。
-    /// </summary>
-    internal static bool UsesDirectDataDir(string? repo) =>
-        HomeHintFor(repo) is "larp" or "leonida";
+    /// <summary>显式声明数据根的端口把存档写在 <c>&lt;dataDir&gt;/&lt;titleId&gt;/saves</c>。</summary>
+    internal static bool UsesDirectDataDir(string? repo) => LauncherPortRegistry.UsesDirectDataDir(repo);
 
     /// <summary>解析目录连接点 / 符号链接后的规范路径，避免如 victory → darner 的联接被当成两份重复存档。</summary>
     internal static string CanonicalPath(string path)
@@ -382,7 +363,7 @@ internal static class LauncherSaves
         var bases = new List<string> { LauncherPaths.DataDir };
         if (!string.IsNullOrWhiteSpace(settings?.GameDir))
             bases.Add(settings.GameDir);
-        foreach (string home in KnownHomes)
+        foreach (string home in LauncherPortRegistry.KnownSaveHomes)
         {
             bases.Add(Path.Combine(SavedGamesDir, home));
             bases.Add(Path.Combine(LocalAppDataDir, home));
@@ -433,18 +414,7 @@ internal static class LauncherSaves
         return roots.Count > 0 ? roots[0].SavesDir : string.Empty;
     }
 
-    internal static string HomeHintFor(string? repo)
-    {
-        string name = repo ?? string.Empty;
-        if (name.Length == 0)
-            return string.Empty;
-        foreach (var (pattern, home) in PortHints)
-        {
-            if (pattern.IsMatch(name))
-                return home;
-        }
-        return string.Empty;
-    }
+    internal static string HomeHintFor(string? repo) => LauncherPortRegistry.SaveHomeFor(repo);
 
     /// <summary>The saves directory a given repo should use.</summary>
     internal static string ResolveSavesDirFor(LauncherSettings? settings, string? repo)

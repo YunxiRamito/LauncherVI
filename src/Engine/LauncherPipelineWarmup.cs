@@ -55,23 +55,7 @@ internal static class LauncherPipelineWarmup
     internal const string PipelineIncompleteMarker = ".launcher-pipelines-incomplete";
 
     /// <summary>是否为 larp 家族仓库（larp、larp-amd、Larp-D、CNF-Larp、DelusionFix、VODKA、MiniXS、Larp-nerr 等）。</summary>
-    internal static bool IsLarpRepo(string? repo)
-    {
-        if (string.IsNullOrWhiteSpace(repo))
-            return false;
-        string trimmed = repo.Trim();
-        int slash = trimmed.LastIndexOf('/');
-        string name = slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
-        return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith("-larp", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsLarpRepo(string? repo) => LauncherPortRegistry.IsLarpFamily(repo);
 
     /// <summary>索引指纹：大小 + 最后写入时间（UTC ticks）。</summary>
     internal readonly record struct IndexStamp(long Size, long WriteTicks)

@@ -2901,6 +2901,32 @@ Check(LauncherLaunchMerge.LeonidaRayTracingEnabled("high"), "光追非关闭时�
 Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled("off"), "光追关闭时不打开");
 Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值时不打开");
 
+// ---- 端口 registry：四张表合并后不能丢项 -------------------------------------------
+// 这四张表以前分散在四个文件里，新增端口要同时命中才算「完整支持」。
+// 合并时最容易出的事故是漏项——而且不会报错，只是某个功能静默失效。
+Check(LauncherPortRegistry.KnownProcessNames.Length == 12, "端口进程名表 12 项");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("foxhound"), "进程名表保留 foxhound");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("game_scarlett_master"), "进程名表保留 game_scarlett_master");
+Check(LauncherPortRegistry.KnownSaveHomes.Length == 9, "存档 home 表 9 项");
+Check(LauncherPortRegistry.KnownSaveHomes.Contains("KLBF Lab"), "存档 home 表保留带空格的 KLBF Lab");
+
+Check(LauncherPortRegistry.IsLarpFamily("gamingwithhomie/larp"), "larp 家族：gamingwithhomie/larp");
+Check(LauncherPortRegistry.IsLarpFamily("skuza-oss/vodka"), "larp 家族：vodka");
+Check(LauncherPortRegistry.IsLarpFamily("Decbuan/Larp-D"), "larp 家族：Larp-D");
+Check(LauncherPortRegistry.IsLarpFamily("recklessfish/CNF-Larp"), "larp 家族：CNF-Larp");
+Check(!LauncherPortRegistry.IsLarpFamily("Zelbrad/VIda"), "非 larp 家族：VIda");
+
+Check(LauncherPortRegistry.SaveHomeFor("gamingwithhomie/larp") == "larp", "larp 仓库落在 larp home");
+Check(LauncherPortRegistry.SaveHomeFor("Decbuan/Larp-D") == "larp", "Larp-D 落在 larp home");
+Check(LauncherPortRegistry.SaveHomeFor("some/mandy") == "leonida", "mandy 落在 leonida home");
+Check(LauncherPortRegistry.SaveHomeFor("unknown/repo") == string.Empty, "未知仓库没有 home 提示");
+Check(LauncherPortRegistry.UsesDirectDataDir("gamingwithhomie/larp"), "larp 直接用 <dataDir>/<titleId>");
+Check(!LauncherPortRegistry.UsesDirectDataDir("Zelbrad/VIda"), "victory 家族不套用直接布局");
+
+Check(LauncherPortRegistry.HeadlessCandidates.Length == 5, "无窗口入口表 5 项");
+Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "victory.exe"), "无窗口入口表保留 victory.exe");
+Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"), "无窗口入口表保留 XSEmu.exe");
+
 // ---- 启动参数「三源合并」的优先级策略 ---------------------------------------------
 Check(LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: true),
     "没有配置档且玩家开启覆盖时，才叠加契约预设");

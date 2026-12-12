@@ -459,21 +459,9 @@ internal static class LauncherWorkshopStore
         "recklessfish/CNF-Larp",
     };
 
-    private static readonly HashSet<string> s_knownPortProcessNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "larp",
-        "vodka",
-        "minixs",
-        "darner",
-        "victory",
-        "revictory",
-        "leonida",
-        "vida",
-        "mandy",
-        "jaxe",
-        "foxhound",
-        "game_scarlett_master",
-    };
+    // 端口主进程名只有一份：LauncherPortRegistry。
+    private static readonly HashSet<string> s_knownPortProcessNames =
+        new(LauncherPortRegistry.KnownProcessNames, StringComparer.OrdinalIgnoreCase);
 
     internal static IReadOnlyList<ModTargetBuild> LoadDeployedBuilds()
     {
