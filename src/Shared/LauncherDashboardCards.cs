@@ -100,36 +100,9 @@ internal static class LauncherDashboardCardsPreferences
         string dataDir = LauncherPaths.DataDir;
         if (string.IsNullOrWhiteSpace(dataDir) || !Path.IsPathFullyQualified(dataDir))
             throw new IOException("The launcher data directory is unavailable.");
-        var path = Path.Combine(dataDir, "dashboard-cards.json");
-        MigrateLegacyPreferences(path);
-        return path;
-    }
-
-    /// <summary>One-time copy from the previous %LocalAppData%\Ramirinko location.</summary>
-    private static void MigrateLegacyPreferences(string destination)
-    {
-        try
-        {
-            if (File.Exists(destination))
-                return;
-
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrWhiteSpace(local) || !Path.IsPathFullyQualified(local))
-                return;
-
-            string legacy = Path.Combine(local, "Ramirinko", "LauncherVI", "dashboard-cards.json");
-            if (!File.Exists(legacy) ||
-                string.Equals(Path.GetFullPath(legacy), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
-                return;
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(legacy, destination, overwrite: false);
-        }
-        catch (Exception error) when (IsPathError(error))
-        {
-            // A failed migration only means defaults on first run; it must never
-            // block saving the user's new choice.
-        }
+        // 旧位置的 dashboard-cards.json 由 SettingsLayoutMigrator 统一搬（带状态文件与留档），
+        // 这里不再各写一份「copy if absent」。
+        return Path.Combine(dataDir, "dashboard-cards.json");
     }
 
     private static bool IsPathError(Exception error) => error is IOException or UnauthorizedAccessException

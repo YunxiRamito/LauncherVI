@@ -2927,6 +2927,93 @@ Check(LauncherPortRegistry.HeadlessCandidates.Length == 5, "无窗口入口表 5
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "victory.exe"), "无窗口入口表保留 victory.exe");
 Check(LauncherPortRegistry.HeadlessCandidates.Any(c => c.Relative == "XSEmu.exe"), "无窗口入口表保留 XSEmu.exe");
 
+// ---- 设置收根（步 1）：读新位置、回退旧位置 ------------------------------------------
+// 外观与连接设置要搬到 DataDir 下。步 1 只改读：新位置存在就用新的，否则回退旧的；
+// 写入位置不动，所以这一步不碰任何用户数据。
+{
+    Directory.CreateDirectory(root);
+    string legacyAppearance = Path.Combine(root, "legacy-appearance.json");
+    File.WriteAllText(legacyAppearance, "{}");
+
+    Check(LauncherSettingsPaths.ForRead("appearance.json", "C:/override", () => legacyAppearance) == legacyAppearance,
+        "环境变量覆盖时不做新位置回退（隔离运行不能被搬到真实目录）");
+
+    Check(LauncherSettingsPaths.ForRead("appearance.json", null, () => legacyAppearance) == legacyAppearance,
+        "新位置缺失时回退旧位置");
+
+    string currentAppearance = LauncherSettingsPaths.Current("appearance.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(currentAppearance)!);
+    File.WriteAllText(currentAppearance, "{}");
+    Check(LauncherSettingsPaths.ForRead("appearance.json", null, () => legacyAppearance) == currentAppearance,
+        "新位置存在时优先读新位置");
+
+    Check(LauncherSettingsPaths.Current("connection.json") == Path.Combine(LauncherPaths.DataDir, "connection.json"),
+        "统一位置就在数据目录下");
+}
+
+// ---- 设置收根（步 2）：迁移器的状态机与留档 ------------------------------------------
+// 这段搬的是用户文件，所以每一条「失败时怎么办」都要有断言。
+{
+    string migRoot = Path.Combine(root, "mig");
+    string migData = Path.Combine(migRoot, "data");
+    string migLegacy = Path.Combine(migRoot, "legacy");
+    Directory.CreateDirectory(migData);
+    Directory.CreateDirectory(migLegacy);
+
+    // 全新用户：没有旧文件，直接写状态、不搬东西。
+    var first = SettingsLayoutMigrator.EnsureCurrentLayout(migData, migLegacy);
+    Check(first.Moved.Count == 0 && first.KeptStale.Count == 0, "全新用户不搬任何文件");
+    Check(File.Exists(Path.Combine(migData, "migration-state.json")), "全新用户写入迁移状态");
+    var again = SettingsLayoutMigrator.EnsureCurrentLayout(migData, migLegacy);
+    Check(again.Moved.Count == 0, "状态已是目标版本时是 no-op");
+
+    // 旧存在、新不存在：搬到新位置，旧文件改名留档。
+    string migData2 = Path.Combine(migRoot, "data2");
+    string migLegacy2 = Path.Combine(migRoot, "legacy2");
+    Directory.CreateDirectory(migData2);
+    Directory.CreateDirectory(migLegacy2);
+    File.WriteAllText(Path.Combine(migLegacy2, "appearance.json"), "{\"theme\":1}");
+    var moved = SettingsLayoutMigrator.EnsureCurrentLayout(migData2, migLegacy2);
+    Check(moved.Moved.Contains("appearance.json"), "旧文件被搬到新位置");
+    Check(File.Exists(Path.Combine(migData2, "appearance.json")), "新位置有文件");
+    Check(!File.Exists(Path.Combine(migLegacy2, "appearance.json")), "旧位置的原文件已改名");
+    Check(Directory.GetFiles(migLegacy2, "appearance.json.stale-*").Length == 1, "旧文件留档为 .stale-*");
+
+    // 两边都在：新位置权威，旧文件改名留档，不覆盖。
+    string migData3 = Path.Combine(migRoot, "data3");
+    string migLegacy3 = Path.Combine(migRoot, "legacy3");
+    Directory.CreateDirectory(migData3);
+    Directory.CreateDirectory(migLegacy3);
+    File.WriteAllText(Path.Combine(migData3, "connection.json"), "{\"keep\":true}");
+    File.WriteAllText(Path.Combine(migLegacy3, "connection.json"), "{\"keep\":false}");
+    var both = SettingsLayoutMigrator.EnsureCurrentLayout(migData3, migLegacy3);
+    Check(both.KeptStale.Contains("connection.json"), "两边都存在时记为 keptStale");
+    Check(File.ReadAllText(Path.Combine(migData3, "connection.json")).Contains("true"), "新位置内容未被旧文件覆盖");
+    Check(Directory.GetFiles(migLegacy3, "connection.json.stale-*").Length == 1, "旧文件同样留档");
+
+    // 旧文件损坏：这一份不搬、其它照常、状态仍然写。
+    string migData4 = Path.Combine(migRoot, "data4");
+    string migLegacy4 = Path.Combine(migRoot, "legacy4");
+    Directory.CreateDirectory(migData4);
+    Directory.CreateDirectory(migLegacy4);
+    File.WriteAllText(Path.Combine(migLegacy4, "appearance.json"), "{ not json");
+    File.WriteAllText(Path.Combine(migLegacy4, "dashboard-cards.json"), "{\"ok\":1}");
+    var broken = SettingsLayoutMigrator.EnsureCurrentLayout(migData4, migLegacy4);
+    Check(broken.KeptStale.Contains("appearance.json"), "损坏的旧文件不搬");
+    Check(broken.Moved.Contains("dashboard-cards.json"), "同批其它文件照常搬");
+    Check(File.Exists(Path.Combine(migData4, "migration-state.json")), "损坏文件不阻止状态写入");
+
+    // 状态文件损坏：视为未迁移，重跑（幂等）。
+    string migData5 = Path.Combine(migRoot, "data5");
+    string migLegacy5 = Path.Combine(migRoot, "legacy5");
+    Directory.CreateDirectory(migData5);
+    Directory.CreateDirectory(migLegacy5);
+    File.WriteAllText(Path.Combine(migData5, "migration-state.json"), "{ broken");
+    File.WriteAllText(Path.Combine(migLegacy5, "appearance.json"), "{\"theme\":2}");
+    var recovered = SettingsLayoutMigrator.EnsureCurrentLayout(migData5, migLegacy5);
+    Check(recovered.Moved.Contains("appearance.json"), "状态文件损坏时重跑迁移");
+}
+
 // ---- 启动参数「三源合并」的优先级策略 ---------------------------------------------
 Check(LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: true),
     "没有配置档且玩家开启覆盖时，才叠加契约预设");

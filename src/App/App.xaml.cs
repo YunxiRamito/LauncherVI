@@ -172,6 +172,9 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         Engine.LauncherRuntime.Start();
+        // 设置收根 · 步 2：把旧位置的 UI 设置（外观 / 连接 / 卡片 / 托盘）搬进数据目录。
+        // 幂等：状态文件读到 settingsLayout=2 就直接返回；失败不写状态，下次启动重试。
+        Engine.SettingsLayoutMigrator.EnsureCurrentLayout();
         bool isProtocol = LauncherProtocol.TryGetRequest(args.Arguments, Environment.GetCommandLineArgs(), out var protocolRequest);
         // 互斥体在每次启动时都要争取，不能只在带协议参数时争：窗口宿主必须是「持有互斥体
         // 的那个进程」，否则普通启动的实例不持有它，后到的 ramirinkovi://account 会误判
