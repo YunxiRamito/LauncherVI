@@ -686,6 +686,12 @@ internal sealed class LauncherPluginHost
             LauncherLog.Write("plugins", $"{name}：{reason}，已跳过");
             return;
         }
+        // 0 = 未声明：老清单照常加载，但没有版本信息就没法在将来做归因。
+        if (manifest.ContractVersion == 0)
+        {
+            LauncherLog.Write("plugins",
+                $"{name}：清单未声明 contractVersion，按「未声明」处理；建议写清编译时的契约版本");
+        }
         if (RetiredPluginIds.Contains(manifest.Id))
         {
             LauncherLog.Write("plugins", $"{name}：已退役插件 {manifest.Id}，已拦截不加载");

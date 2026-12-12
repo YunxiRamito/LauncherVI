@@ -46,6 +46,22 @@ public static class PluginContract
     /// </summary>
     public const int Version = 6;
 
+    /// <summary>
+    /// One entry per contract version, oldest first.
+    ///
+    /// This is the single source of truth for "what changed when": the manifest test asserts the
+    /// last entry matches <see cref="Version"/> and that versions increase strictly, so bumping
+    /// one without the other fails the build instead of being noticed months later.
+    /// Versions before 3 predate this record and are intentionally not guessed at.
+    /// </summary>
+    public static readonly (int Version, string Added)[] History =
+    [
+        (3, "ILauncherInfo 快照：组件上下文拿到启动器状态（此前版本没有记录在代码里）"),
+        (4, "主题 / 窗口 / 存储 / 系统 / 事件 / Mod / 能力服务挂到 IPluginHost"),
+        (5, "IPluginHost.Badges 与 IRankBadgeService.Create 三参重载（默认实现回落两参）"),
+        (6, "IPluginHost.ShowNotice / CopyToClipboard / Files / Bus，以及主题包安装与卸载"),
+    ];
+
     /// <summary>File name every plugin entry assembly uses, so discovery is unambiguous.</summary>
     public const string ManifestFileName = "plugin.json";
 
@@ -78,8 +94,27 @@ public sealed class PluginManifest
     /// <summary>Fully qualified type implementing <see cref="ILauncherPlugin"/>.</summary>
     public string EntryType { get; set; } = string.Empty;
 
-    /// <summary>Contract version the plugin was compiled against.</summary>
-    public int ContractVersion { get; set; } = PluginContract.Version;
+    /// <summary>
+    /// Contract version the plugin was compiled against.
+    ///
+    /// <para><b>0 means "not declared"</b>, not "current". It used to default to
+    /// <see cref="PluginContract.Version"/>, which made the gate useless: a manifest that simply
+    /// forgot the field silently claimed to be as new as the host, and after a version bump the
+    /// same manifest would silently claim the new version too. The host accepts 0 (old plugins
+    /// keep loading) but logs a warning, because it then has no idea which contract the plugin
+    /// was built for.</para>
+    /// </summary>
+    public int ContractVersion { get; set; }
+
+    /// <summary>
+    /// Oldest contract version this plugin can run against.
+    ///
+    /// <para>Use it when the plugin calls members added in a specific version: declaring
+    /// <c>minimumContractVersion: 6</c> makes an older launcher refuse the plugin with a clear
+    /// message instead of letting it throw <c>MissingMethodException</c> inside
+    /// <c>Initialize</c>.</para>
+    /// </summary>
+    public int MinimumContractVersion { get; set; }
 
     /// <summary>
     /// Whether a plugin that has never been switched on starts enabled.
@@ -154,6 +189,18 @@ public sealed class PluginManifest
         if (ContractVersion > PluginContract.Version)
         {
             reason = $"需要契约 v{ContractVersion}，当前启动器为 v{PluginContract.Version}";
+            return false;
+        }
+        // 下界：插件用到 vN 才有的成员时，旧宿主必须明确拒绝，
+        // 而不是放行之后在 Initialize 里抛 MissingMethodException。
+        if (MinimumContractVersion > PluginContract.Version)
+        {
+            reason = $"声明最低契约 v{MinimumContractVersion}，当前启动器为 v{PluginContract.Version}";
+            return false;
+        }
+        if (ContractVersion != 0 && ContractVersion < MinimumContractVersion)
+        {
+            reason = $"清单自相矛盾：contractVersion v{ContractVersion} 低于 minimumContractVersion v{MinimumContractVersion}";
             return false;
         }
         // 声明式插件：没有入口程序集、也没有入口类型，靠清单里的 widgets 直接渲染。

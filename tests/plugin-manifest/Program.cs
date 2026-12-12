@@ -215,6 +215,38 @@ internal static class Program
             string.Join(",", unknown));
         Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
         Check("契约版本为 6", PluginContract.Version == 6, PluginContract.Version.ToString());
+
+        // 版本历史是单一真相：只 bump Version 不写 History 的改动必须在这里失败。
+        Check("契约版本历史非空", PluginContract.History.Length > 0);
+        Check("契约版本历史递增",
+            PluginContract.History.Zip(PluginContract.History.Skip(1))
+                .All(pair => pair.First.Version < pair.Second.Version));
+        Check("契约版本历史终点与 Version 一致",
+            PluginContract.History[^1].Version == PluginContract.Version,
+            $"history={PluginContract.History[^1].Version} version={PluginContract.Version}");
+        Check("契约版本历史每条都有说明",
+            PluginContract.History.All(entry => !string.IsNullOrWhiteSpace(entry.Added)));
+
+        // 双向版本边界：太低 / 太高 / 自相矛盾都必须被拒。
+        // 每个用例都带上入口信息，确保被拒的原因是版本而不是"清单缺入口"。
+        PluginManifest Plumbing(int contractVersion, int minimumContractVersion) => new()
+        {
+            Id = "x",
+            Name = "x",
+            EntryAssembly = "x.dll",
+            EntryType = "X.Plugin",
+            ContractVersion = contractVersion,
+            MinimumContractVersion = minimumContractVersion,
+        };
+
+        Check("契约版本过高被拒", !Plumbing(PluginContract.Version + 1, 0).IsLoadable(out _));
+        Check("最低契约高于宿主被拒", !Plumbing(0, PluginContract.Version + 1).IsLoadable(out _));
+        Check("清单自相矛盾被拒", !Plumbing(3, 5).IsLoadable(out _));
+        Check("未声明 contractVersion 仍可加载",
+            Plumbing(0, 0).IsLoadable(out string undeclaredReason), undeclaredReason);
+        Check("contractVersion 缺省为 0（不再默认成宿主版本）", new PluginManifest().ContractVersion == 0);
+        Check("未声明版本但声明了最低版本，仍按最低版本放行",
+            Plumbing(0, PluginContract.Version).IsLoadable(out string minOnlyReason), minOnlyReason);
     }
 
     /// <summary>

@@ -86,7 +86,8 @@ bin/Debug/net8.0-windows10.0.22621.0/win-x64/plugins/
 | `name` | ✅ | 显示名 |
 | `version` | | 语义化版本 |
 | `author` / `description` | | 显示用 |
-| `contractVersion` | | 编译时对应的契约版本；高于启动器的会被拒绝加载 |
+| `contractVersion` | ✅ | 编译时对应的契约版本。**不写 = 0 = 未声明**：启动器仍会加载，但会记一条 Warn——它从此不知道这是哪个版本编译的，将来做破坏性变更时无法归因。高于启动器的会被拒绝加载 |
+| `minimumContractVersion` | | 插件用到的**最低**契约版本（可选）。写 `6` 表示"我调了 v6 才有的成员"，旧启动器会明确拒绝而不是让插件在 `Initialize` 里抛 `MissingMethodException` |
 | `entryAssembly` | | 代码插件的 DLL 文件名；留空 = 声明式插件 |
 | `entryType` | | 实现 `ILauncherPlugin` 的完整类型名；留空则自动找 |
 | `widgets` | | 声明式小组件数组 |

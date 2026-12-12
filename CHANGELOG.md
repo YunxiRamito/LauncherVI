@@ -1,5 +1,13 @@
 # 变更记录
 
+## 未发布
+
+- **插件契约的版本边界改成双向**：`IsLoadable` 以前只拒绝「契约版本太高」，从不拒绝「太低」——插件用了 v6 才有的成员、宿主又太旧时，会被放行然后在 `Initialize` 里抛 `MissingMethodException`，只剩一条"加载失败"日志。现在清单可以声明 `minimumContractVersion`，宿主低于它就直接拒绝并给出明确原因；同时拒绝「`contractVersion` 低于 `minimumContractVersion`」的自相矛盾清单。
+- **`contractVersion` 的缺省值从「宿主当前版本」改成 0（= 未声明）**：旧缺省值让版本门禁形同虚设——忘记写这个字段的清单永远通过检查，且每次升版本都会静默"变成"新版本，宿主从此失去"这是哪个版本编译的"这条归因信息。现在 0 表示未声明，照常加载但记一条 Warn。
+- **契约版本历史变成数据**：`PluginContract.History` 记录每个版本新增了什么，`tests/plugin-manifest` 断言「历史递增 + 终点与 `Version` 一致 + 每条有说明」——只 bump `Version` 不写历史会直接构建失败。
+- 附带：`docs/design-review-compat-2026-12-12.md`（兼容层设计审查：插件契约 / 端口契约 / 存档设置迁移三路，36 条问题与优先级）。
+- 验证：`LauncherVI.csproj` Debug 0 警告 0 错误；`PluginManifestChecks` **83/83**（新增 7 条版本边界与历史一致性用例）、`AdapterContractChecks` 55/55、`RepositoryBuildChecks` 388/388。
+
 ## 0.3.3.6 · 2026-12-12
 
 - 版本：`0.3.3.6`，文件版本：`0.3.3.6`。
