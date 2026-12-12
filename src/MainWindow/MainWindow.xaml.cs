@@ -525,7 +525,12 @@ public sealed partial class MainWindow : Window
         if (fadeFrom < 1)
             element.Opacity = fadeFrom;
 
-        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
+        // HoldEnd：入场动画被打断时（被下一次 AnimateEntrance 顶掉、窗口被遮挡、
+        // 弹窗/最小化把动画时钟挂起）不会走 Completed。旧配置是 Stop，属性会退回
+        // 上面写好的本地值 fadeFrom，元素就被永久钉在半透明上——登录后刷新账号、
+        // 昵称/称号重绘时留下的那块残留就是它。改成 HoldEnd，即使被截断也是停在
+        // 不透明的结束帧，Completed 再负责把本地值也归位。
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
         if (fadeFrom < 1)
         {
             var opacity = new DoubleAnimation { From = fadeFrom, To = 1, BeginTime = delay, Duration = TimeSpan.FromMilliseconds(160), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
