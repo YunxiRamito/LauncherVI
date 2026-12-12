@@ -1,0 +1,782 @@
+using System.Globalization;
+using LauncherVI.Engine;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+
+namespace LauncherVI;
+
+/// <summary>
+/// 右栏画面参数浮层的专项配置档适配（参考设置一级页面子页面系统）：
+/// - 命中专项配置档时自动覆盖右栏经典画面参数，并自适应放宽抽屉宽度；
+/// - 顶部采用与设置页一致的分段子页面导航（图标 + 标题 + 已修改计数徽章，宽栏横排、多页自动折行）；
+/// - 内容按分区采用圆角边框卡片分组，每项带修改圆点与单项恢复默认按钮；
+/// - 对可搜索的高级引擎页提供紧凑关键词筛选与「仅看已修改」切换；
+/// - 与设置页共享同一套存储（settings.ini / controls.ini / sidecar-ini / PortProfileValues）。
+/// </summary>
+public sealed partial class LaunchParamsFlyoutPane
+{
+    private sealed class FlyoutOptionEntry
+    {
+        internal required PortProfileOption Option { get; init; }
+        internal required FrameworkElement InputControl { get; init; }
+        internal Ellipse? ModifiedDot { get; init; }
+        internal Button? ResetButton { get; init; }
+        internal required Action<string> SyncControl { get; init; }
+    }
+
+    private PortLaunchProfile? _activeFlyoutProfile;
+    private string _activeFlyoutRepo = string.Empty;
+    private string _activeFlyoutPageId = string.Empty;
+    private string _flyoutSearchQuery = string.Empty;
+    private bool _flyoutModifiedOnly;
+    private PortIniDocument? _flyoutSettingsIni;
+    private ControlsIniDocument? _flyoutControlsIni;
+    private bool _flyoutProfileLoading;
+    private readonly List<FlyoutOptionEntry> _flyoutBindings = [];
+    private readonly List<Control> _flyoutFocusStops = [];
+
+    private string FlyoutLocale() =>
+        string.IsNullOrWhiteSpace(LauncherRuntime.Settings.Ui.Language)
+            ? "zh-CN"
+            : LauncherRuntime.Settings.Ui.Language;
+
+    private PortLaunchProfile? ResolveFlyoutProfile(string repo)
+    {
+        if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
+            return null;
+
+        var settings = LauncherRuntime.Settings;
+        var installed = LauncherRuntime.InstalledFor(repo);
+        var record = LauncherRuntime.RepositoryCatalog?.Find(repo);
+        string versionName = settings.Ui.SelectedVersion;
+        if (versionName.Length == 0)
+            versionName = installed?.Version ?? string.Empty;
+        var version = versionName.Length > 0
+            ? record?.Versions.FirstOrDefault(item => string.Equals(item.Name, versionName, StringComparison.OrdinalIgnoreCase))
+            : record?.Versions.FirstOrDefault();
+
+        return LauncherPortProfiles.ResolveForRepo(repo, version, record, installed?.PortDir);
+    }
+
+    private string? FlyoutInstallDir(string repo) => LauncherRuntime.InstalledFor(repo)?.PortDir;
+
+    /// <summary>
+    /// 若当前仓库命中专项配置档则返回 true 并渲染专项子页系统；否则恢复经典画面参数并返回 false。
+    /// </summary>
+    private bool RefreshPortProfileMode(string repo)
+    {
+        PortLaunchProfile? profile = ResolveFlyoutProfile(repo);
+        if (profile is null)
+        {
+            _activeFlyoutProfile = null;
+            _activeFlyoutRepo = repo;
+            _activeFlyoutPageId = string.Empty;
+            _flyoutSearchQuery = string.Empty;
+            _flyoutModifiedOnly = false;
+            _flyoutSettingsIni = null;
+            _flyoutControlsIni = null;
+            _flyoutBindings.Clear();
+            _flyoutFocusStops.Clear();
+            PortProfileRoot.Children.Clear();
+            PortProfileRoot.Visibility = Visibility.Collapsed;
+            ClassicParamsRoot.Visibility = Visibility.Visible;
+            return false;
+        }
+
+        bool changed = _activeFlyoutProfile is null
+            || !string.Equals(_activeFlyoutProfile.Id, profile.Id, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_activeFlyoutRepo, repo, StringComparison.OrdinalIgnoreCase);
+        if (changed)
+        {
+            _flyoutSearchQuery = string.Empty;
+            _flyoutModifiedOnly = false;
+        }
+
+        _activeFlyoutProfile = profile;
+        _activeFlyoutRepo = repo;
+        string? installDir = FlyoutInstallDir(repo);
+        _flyoutSettingsIni = LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
+        _flyoutControlsIni = LauncherControlsIni.Load(profile, installDir: installDir);
+
+        ClassicParamsRoot.Visibility = Visibility.Collapsed;
+        PortProfileRoot.Visibility = Visibility.Visible;
+
+        string locale = FlyoutLocale();
+        PaneHeading.Text = profile.Title(locale);
+        ApplyHint.Text = Text("paramsFlyoutApplyHint");
+
+        var flyoutPages = GetFlyoutPages(profile);
+        if (changed || !flyoutPages.Any(p => string.Equals(p.Id, _activeFlyoutPageId, StringComparison.OrdinalIgnoreCase)))
+            _activeFlyoutPageId = flyoutPages.Count > 0 ? flyoutPages[0].Id : string.Empty;
+
+        RebuildFlyoutProfileUi(profile, flyoutPages, locale);
+        return true;
+    }
+
+    private void RefreshPortProfilePalette()
+    {
+        if (_activeFlyoutProfile is null)
+            return;
+        RebuildFlyoutProfileUi(_activeFlyoutProfile, GetFlyoutPages(_activeFlyoutProfile), FlyoutLocale());
+    }
+
+    private static List<PortProfilePage> GetFlyoutPages(PortLaunchProfile profile)
+    {
+        // 参考设置一级页面的子页面系统：保留除纯键位大表之外的所有专项子页（含画面/常规/性能/高级等）。
+        var pages = profile.Pages
+            .Where(page => !string.Equals(page.Id, "keybinds", StringComparison.OrdinalIgnoreCase)
+                && page.Sections.Any(section => section.Options.Any(opt => !string.Equals(opt.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))))
+            .ToList();
+        if (pages.Count == 0 && profile.Pages.Count > 0)
+            pages.Add(profile.Pages[0]);
+        return pages;
+    }
+
+    private int CountModifiedInPage(PortLaunchProfile profile, PortProfilePage page, IReadOnlyDictionary<string, string> stored)
+    {
+        int count = 0;
+        foreach (PortProfileSection section in page.Sections)
+        {
+            foreach (PortProfileOption opt in section.Options)
+            {
+                if (string.Equals(opt.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string value = LauncherPortProfiles.ResolveEffectiveValue(profile, opt, stored, _flyoutSettingsIni, _flyoutControlsIni);
+                if (IsFlyoutOptionModified(opt, value))
+                    count++;
+            }
+        }
+        return count;
+    }
+
+    private static bool IsFlyoutOptionModified(PortProfileOption option, string effectiveValue)
+    {
+        string def = option.Nullable ? string.Empty : option.DefaultValue;
+        return !string.Equals(effectiveValue.Trim(), def.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ResolveFlyoutPageGlyph(PortProfilePage page) =>
+        page.Id.ToLowerInvariant() switch
+        {
+            "graphics" or "display" or "video" => "\uE7F4",
+            "performance" or "fps" => "\uE945",
+            "audio" or "sound" => "\uE767",
+            "advanced" or "engine" => "\uE90F",
+            "launch" or "general" or "basic" => "\uE713",
+            _ => "\uE713",
+        };
+
+    private void RebuildFlyoutProfileUi(PortLaunchProfile profile, IReadOnlyList<PortProfilePage> pages, string locale)
+    {
+        _flyoutProfileLoading = true;
+        _flyoutBindings.Clear();
+        _flyoutFocusStops.Clear();
+        PortProfileRoot.Children.Clear();
+
+        try
+        {
+            Brush textBrush = (Brush)Resources["FpTextBrush"];
+            Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
+            Brush accentBrush = (Brush)Resources["FpAccentBrush"];
+            Brush accentSoftBrush = (Brush)Resources["FpAccentSoftBrush"];
+            Brush lineBrush = (Brush)Resources["FpLineBrush"];
+            var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeFlyoutRepo);
+
+            // 1) 顶栏专项配置徽章卡
+            string badgeText = profile.Badge(locale);
+            string descText = profile.Description(locale);
+            if (badgeText.Length > 0 || descText.Length > 0)
+            {
+                var headerBox = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = lineBrush,
+                    Background = accentSoftBrush,
+                    Padding = new Thickness(12, 9, 12, 9),
+                };
+                var headerStack = new StackPanel { Spacing = 3 };
+                if (badgeText.Length > 0)
+                {
+                    headerStack.Children.Add(new TextBlock
+                    {
+                        Text = badgeText,
+                        FontSize = 12,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = accentBrush,
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
+                if (descText.Length > 0)
+                {
+                    headerStack.Children.Add(new TextBlock
+                    {
+                        Text = descText,
+                        FontSize = 11,
+                        Foreground = mutedBrush,
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
+                headerBox.Child = headerStack;
+                PortProfileRoot.Children.Add(headerBox);
+            }
+
+            // 2) 子页面系统分段导航（参考设置一级页面的自适应分段栏，带图标 + 标题 + 修改数徽章）
+            if (pages.Count > 1)
+            {
+                int colsPerRow = pages.Count <= 3 ? pages.Count : (pages.Count == 4 ? 2 : 3);
+                var navBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = lineBrush,
+                    Padding = new Thickness(4),
+                };
+                var navRows = new StackPanel { Spacing = 4 };
+                for (int offset = 0; offset < pages.Count; offset += colsPerRow)
+                {
+                    int rowCount = Math.Min(colsPerRow, pages.Count - offset);
+                    var rowGrid = new Grid { ColumnSpacing = 4 };
+                    for (int c = 0; c < rowCount; c++)
+                        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    for (int c = 0; c < rowCount; c++)
+                    {
+                        PortProfilePage page = pages[offset + c];
+                        bool selected = string.Equals(page.Id, _activeFlyoutPageId, StringComparison.OrdinalIgnoreCase);
+                        int modCount = CountModifiedInPage(profile, page, stored);
+
+                        var contentPanel = new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 5,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        };
+                        contentPanel.Children.Add(new FontIcon
+                        {
+                            Glyph = ResolveFlyoutPageGlyph(page),
+                            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                            FontSize = 12,
+                            Foreground = selected ? accentBrush : mutedBrush,
+                        });
+                        contentPanel.Children.Add(new TextBlock
+                        {
+                            Text = page.Title(locale),
+                            FontSize = 12,
+                            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                            Foreground = selected ? accentBrush : textBrush,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                        });
+                        if (modCount > 0)
+                        {
+                            contentPanel.Children.Add(new Border
+                            {
+                                CornerRadius = new CornerRadius(8),
+                                Padding = new Thickness(5, 0, 5, 0),
+                                Background = accentBrush,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                Child = new TextBlock
+                                {
+                                    Text = modCount.ToString(CultureInfo.InvariantCulture),
+                                    FontSize = 10,
+                                    FontWeight = FontWeights.SemiBold,
+                                    Foreground = (Brush)Resources["FpControlOnAccent"],
+                                },
+                            });
+                        }
+
+                        var tabBtn = new Button
+                        {
+                            Content = contentPanel,
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            MinHeight = 32,
+                            Padding = new Thickness(8, 4, 8, 4),
+                            CornerRadius = new CornerRadius(6),
+                            BorderThickness = new Thickness(selected ? 1 : 0),
+                            BorderBrush = selected ? accentBrush : new SolidColorBrush(Colors.Transparent),
+                            Background = selected ? accentSoftBrush : new SolidColorBrush(Colors.Transparent),
+                        };
+                        AutomationProperties.SetName(tabBtn, page.Title(locale));
+                        string targetPageId = page.Id;
+                        tabBtn.Click += (_, _) =>
+                        {
+                            if (string.Equals(_activeFlyoutPageId, targetPageId, StringComparison.OrdinalIgnoreCase))
+                                return;
+                            SoundRequested?.Invoke(this, "selected");
+                            _activeFlyoutPageId = targetPageId;
+                            _flyoutSearchQuery = string.Empty;
+                            _flyoutModifiedOnly = false;
+                            RebuildFlyoutProfileUi(profile, pages, FlyoutLocale());
+                        };
+                        Grid.SetColumn(tabBtn, c);
+                        rowGrid.Children.Add(tabBtn);
+                        _flyoutFocusStops.Add(tabBtn);
+                    }
+                    navRows.Children.Add(rowGrid);
+                }
+                navBorder.Child = navRows;
+                PortProfileRoot.Children.Add(navBorder);
+            }
+
+            PortProfilePage? activePage = pages.FirstOrDefault(p =>
+                string.Equals(p.Id, _activeFlyoutPageId, StringComparison.OrdinalIgnoreCase)) ?? pages.FirstOrDefault();
+
+            if (activePage is not null)
+            {
+                // 3) 可搜索高级页提供紧凑搜索框 + 「仅看已修改」按钮
+                if (activePage.Searchable)
+                {
+                    var searchRow = new Grid { ColumnSpacing = 8 };
+                    searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var searchBox = new TextBox
+                    {
+                        Text = _flyoutSearchQuery,
+                        PlaceholderText = "筛选参数名称或键名…",
+                        FontSize = 12,
+                    };
+                    searchBox.TextChanged += (_, _) =>
+                    {
+                        if (_flyoutProfileLoading)
+                            return;
+                        _flyoutSearchQuery = searchBox.Text.Trim();
+                        RebuildFlyoutProfileUi(profile, pages, FlyoutLocale());
+                    };
+                    Grid.SetColumn(searchBox, 0);
+                    searchRow.Children.Add(searchBox);
+
+                    var modFilterBtn = new Button
+                    {
+                        Content = _flyoutModifiedOnly ? "仅已改 ✓" : "仅已改",
+                        FontSize = 11.5,
+                        Padding = new Thickness(9, 5, 9, 5),
+                        CornerRadius = new CornerRadius(5),
+                        BorderThickness = new Thickness(1),
+                        BorderBrush = _flyoutModifiedOnly ? accentBrush : lineBrush,
+                        Background = _flyoutModifiedOnly ? accentSoftBrush : new SolidColorBrush(Colors.Transparent),
+                        Foreground = _flyoutModifiedOnly ? accentBrush : textBrush,
+                    };
+                    modFilterBtn.Click += (_, _) =>
+                    {
+                        SoundRequested?.Invoke(this, "toggle");
+                        _flyoutModifiedOnly = !_flyoutModifiedOnly;
+                        RebuildFlyoutProfileUi(profile, pages, FlyoutLocale());
+                    };
+                    Grid.SetColumn(modFilterBtn, 1);
+                    searchRow.Children.Add(modFilterBtn);
+                    PortProfileRoot.Children.Add(searchRow);
+                }
+
+                // 4) 按分区渲染卡片式分组（与设置页一致的层级与清晰视觉分割）
+                int renderedCards = 0;
+                foreach (PortProfileSection section in activePage.Sections)
+                {
+                    var options = section.Options
+                        .Where(o => !string.Equals(o.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+                        .Where(o =>
+                        {
+                            if (!activePage.Searchable)
+                                return true;
+                            if (_flyoutModifiedOnly)
+                            {
+                                string cur = LauncherPortProfiles.ResolveEffectiveValue(profile, o, stored, _flyoutSettingsIni, _flyoutControlsIni);
+                                if (!IsFlyoutOptionModified(o, cur))
+                                    return false;
+                            }
+                            if (_flyoutSearchQuery.Length == 0)
+                                return true;
+                            return o.Key.Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase)
+                                || o.Label(locale).Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase)
+                                || o.Description(locale).Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase);
+                        })
+                        .ToList();
+                    if (options.Count == 0)
+                        continue;
+
+                    var card = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        BorderThickness = new Thickness(1),
+                        BorderBrush = lineBrush,
+                        Padding = new Thickness(14, 12, 14, 12),
+                    };
+                    var cardStack = new StackPanel { Spacing = 11 };
+
+                    string sectionTitle = section.Title(locale);
+                    string sectionDesc = section.Description(locale);
+                    if (sectionTitle.Length > 0 || sectionDesc.Length > 0)
+                    {
+                        var titleStack = new StackPanel { Spacing = 2 };
+                        if (sectionTitle.Length > 0)
+                        {
+                            titleStack.Children.Add(new TextBlock
+                            {
+                                Text = sectionTitle,
+                                FontSize = 12.5,
+                                FontWeight = FontWeights.SemiBold,
+                                Foreground = accentBrush,
+                                TextWrapping = TextWrapping.Wrap,
+                            });
+                        }
+                        if (sectionDesc.Length > 0)
+                        {
+                            titleStack.Children.Add(new TextBlock
+                            {
+                                Text = sectionDesc,
+                                FontSize = 11,
+                                Foreground = mutedBrush,
+                                TextWrapping = TextWrapping.Wrap,
+                            });
+                        }
+                        cardStack.Children.Add(titleStack);
+                    }
+
+                    for (int idx = 0; idx < options.Count; idx++)
+                    {
+                        if (idx > 0 || sectionTitle.Length > 0)
+                        {
+                            cardStack.Children.Add(new Border
+                            {
+                                Height = 1,
+                                Background = lineBrush,
+                                Opacity = 0.55,
+                            });
+                        }
+                        PortProfileOption option = options[idx];
+                        string currentValue = LauncherPortProfiles.ResolveEffectiveValue(
+                            profile, option, stored, _flyoutSettingsIni, _flyoutControlsIni);
+                        cardStack.Children.Add(BuildFlyoutOptionRow(profile, option, currentValue, locale));
+                    }
+
+                    card.Child = cardStack;
+                    PortProfileRoot.Children.Add(card);
+                    renderedCards++;
+                }
+
+                if (renderedCards == 0 && activePage.Searchable)
+                {
+                    PortProfileRoot.Children.Add(new TextBlock
+                    {
+                        Text = "没有匹配的参数项。",
+                        FontSize = 12,
+                        Foreground = mutedBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        Margin = new Thickness(0, 12, 0, 12),
+                    });
+                }
+            }
+
+            if (profile.Pages.Count > pages.Count)
+            {
+                PortProfileRoot.Children.Add(new TextBlock
+                {
+                    Text = "键位映射可在「设置 → 启动参数」中完整配置。",
+                    FontSize = 11,
+                    Foreground = mutedBrush,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 2, 2, 0),
+                });
+            }
+
+            RefreshFlyoutDependsOn(profile);
+        }
+        finally
+        {
+            _flyoutProfileLoading = false;
+        }
+    }
+
+    private FrameworkElement BuildFlyoutOptionRow(PortLaunchProfile profile, PortProfileOption option, string currentValue, string locale)
+    {
+        Style labelStyle = (Style)Resources["FpLabelStyle"];
+        Style hintStyle = (Style)Resources["FpHintStyle"];
+        Style comboStyle = (Style)Resources["FpComboStyle"];
+        Brush accentBrush = (Brush)Resources["FpAccentBrush"];
+        Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
+
+        string label = option.Label(locale);
+        string desc = option.Description(locale);
+        string kind = option.Kind.ToLowerInvariant();
+        bool modified = IsFlyoutOptionModified(option, currentValue);
+
+        var modifiedDot = new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = accentBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = modified ? Visibility.Visible : Visibility.Collapsed,
+        };
+        var resetBtn = new Button
+        {
+            Content = new FontIcon
+            {
+                Glyph = "\uE777",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 11,
+                Foreground = mutedBrush,
+            },
+            Padding = new Thickness(4),
+            MinWidth = 0,
+            MinHeight = 0,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Visibility = modified ? Visibility.Visible : Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(resetBtn, "恢复默认");
+        AutomationProperties.SetName(resetBtn, $"{label} 恢复默认");
+
+        var titleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        titleRow.Children.Add(new TextBlock { Text = label, Style = labelStyle });
+        titleRow.Children.Add(modifiedDot);
+        titleRow.Children.Add(resetBtn);
+
+        if (kind == "toggle")
+        {
+            var grid = new Grid { ColumnSpacing = 12 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var textStack = new StackPanel { Spacing = 3 };
+            textStack.Children.Add(titleRow);
+            if (desc.Length > 0)
+                textStack.Children.Add(new TextBlock { Text = desc, Style = hintStyle });
+            grid.Children.Add(textStack);
+
+            var toggle = new ToggleSwitch
+            {
+                MinWidth = 0,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsOn = IsFlyoutTruthy(currentValue),
+            };
+            AutomationProperties.SetName(toggle, label);
+            toggle.GotFocus += FocusStop_GotFocus;
+            Grid.SetColumn(toggle, 1);
+            grid.Children.Add(toggle);
+
+            var entry = new FlyoutOptionEntry
+            {
+                Option = option,
+                InputControl = toggle,
+                ModifiedDot = modifiedDot,
+                ResetButton = resetBtn,
+                SyncControl = val => toggle.IsOn = IsFlyoutTruthy(val),
+            };
+            toggle.Toggled += (_, _) =>
+            {
+                if (_flyoutProfileLoading)
+                    return;
+                SoundRequested?.Invoke(this, "toggle");
+                CommitFlyoutOptionValue(profile, entry, FormatFlyoutToggleValue(option, toggle.IsOn));
+            };
+            resetBtn.Click += (_, _) => ResetFlyoutOption(profile, entry);
+            _flyoutBindings.Add(entry);
+            _flyoutFocusStops.Add(toggle);
+            return grid;
+        }
+
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(titleRow);
+
+        if (kind == "select" && option.Choices.Count > 0)
+        {
+            var combo = new ComboBox { Style = comboStyle };
+            AutomationProperties.SetName(combo, label);
+            combo.GotFocus += FocusStop_GotFocus;
+            int selectedIndex = 0;
+            for (int i = 0; i < option.Choices.Count; i++)
+            {
+                PortProfileChoice choice = option.Choices[i];
+                combo.Items.Add(new ComboBoxItem { Content = choice.Label(locale), Tag = choice.Value });
+                if (string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase))
+                    selectedIndex = i;
+            }
+            combo.SelectedIndex = selectedIndex;
+            stack.Children.Add(combo);
+            if (desc.Length > 0)
+                stack.Children.Add(new TextBlock { Text = desc, Style = hintStyle });
+
+            var entry = new FlyoutOptionEntry
+            {
+                Option = option,
+                InputControl = combo,
+                ModifiedDot = modifiedDot,
+                ResetButton = resetBtn,
+                SyncControl = val => SelectByValue(combo, val),
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (_flyoutProfileLoading)
+                    return;
+                string selected = (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? option.DefaultValue;
+                CommitFlyoutOptionValue(profile, entry, selected);
+            };
+            resetBtn.Click += (_, _) => ResetFlyoutOption(profile, entry);
+            _flyoutBindings.Add(entry);
+            _flyoutFocusStops.Add(combo);
+            return stack;
+        }
+
+        var box = new TextBox
+        {
+            Text = currentValue,
+            PlaceholderText = option.Placeholder(locale),
+            FontSize = 12.5,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetName(box, label);
+        box.GotFocus += FocusStop_GotFocus;
+        stack.Children.Add(box);
+        if (desc.Length > 0)
+            stack.Children.Add(new TextBlock { Text = desc, Style = hintStyle });
+
+        var textEntry = new FlyoutOptionEntry
+        {
+            Option = option,
+            InputControl = box,
+            ModifiedDot = modifiedDot,
+            ResetButton = resetBtn,
+            SyncControl = val => box.Text = val,
+        };
+        box.LostFocus += (_, _) =>
+        {
+            if (_flyoutProfileLoading)
+                return;
+            CommitFlyoutOptionValue(profile, textEntry, box.Text.Trim());
+        };
+        resetBtn.Click += (_, _) => ResetFlyoutOption(profile, textEntry);
+        _flyoutBindings.Add(textEntry);
+        _flyoutFocusStops.Add(box);
+        return stack;
+    }
+
+    private void ResetFlyoutOption(PortLaunchProfile profile, FlyoutOptionEntry entry)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        string def = entry.Option.Nullable ? string.Empty : entry.Option.DefaultValue;
+        _flyoutProfileLoading = true;
+        try
+        {
+            entry.SyncControl(def);
+        }
+        finally
+        {
+            _flyoutProfileLoading = false;
+        }
+        CommitFlyoutOptionValue(profile, entry, def);
+    }
+
+    private static bool IsFlyoutTruthy(string value) =>
+        value.Trim().ToLowerInvariant() is "1" or "true" or "yes" or "on";
+
+    private static string FormatFlyoutToggleValue(PortProfileOption option, bool isOn)
+    {
+        if (option.Target is "ini" or "controls-ini")
+        {
+            string def = option.DefaultValue.Trim();
+            if (def is "0" or "1")
+                return isOn ? "1" : "0";
+            if (def.Equals("on", StringComparison.OrdinalIgnoreCase) || def.Equals("off", StringComparison.OrdinalIgnoreCase))
+                return isOn ? "on" : "off";
+            return isOn ? "true" : "false";
+        }
+        return isOn ? "true" : "false";
+    }
+
+    private void CommitFlyoutOptionValue(PortLaunchProfile profile, FlyoutOptionEntry entry, string newValue)
+    {
+        PortProfileOption option = entry.Option;
+        string target = option.Target.ToLowerInvariant();
+        string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+        string? installDir = FlyoutInstallDir(_activeFlyoutRepo);
+
+        if (target == "ini")
+        {
+            _flyoutSettingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
+            bool elideDefault = profile.Storage.SettingsIni?.ElideDefault ?? true;
+            string defaultKeyword = option.DefaultValue.Length > 0
+                ? option.DefaultValue
+                : (profile.Storage.SettingsIni?.DefaultKeyword ?? "default");
+            _flyoutSettingsIni.SetOrElide(option.Section, targetKey, newValue, defaultKeyword, elideDefault);
+            LauncherPortIniStore.SaveSettings(profile, _flyoutSettingsIni, out _, installDir: installDir);
+        }
+        else if (target == "controls-ini")
+        {
+            _flyoutControlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
+            bool elideDefault = profile.Storage.ControlsIni?.ElideDefault ?? false;
+            _flyoutControlsIni.SetSetting(targetKey, newValue, option.Section, option.DefaultValue, elideDefault);
+            LauncherControlsIni.Save(profile, _flyoutControlsIni, out _, installDir: installDir);
+        }
+        else
+        {
+            var settings = LauncherRuntime.Settings;
+            bool isDefault = string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
+                || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
+            settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
+            LauncherRuntime.Save();
+
+            if (target == "sidecar-ini")
+            {
+                var installed = LauncherRuntime.InstalledFor(_activeFlyoutRepo);
+                if (installed is not null)
+                {
+                    LauncherPortProfiles.SyncSidecars(profile, settings.PortProfileValuesFor(_activeFlyoutRepo),
+                        installed.PortDir, LauncherPaths.DataDir, settings.GameDir);
+                }
+            }
+        }
+
+        bool modified = IsFlyoutOptionModified(option, newValue);
+        if (entry.ModifiedDot is not null)
+            entry.ModifiedDot.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+        if (entry.ResetButton is not null)
+            entry.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+
+        RefreshFlyoutDependsOn(profile);
+        ParamsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RefreshFlyoutDependsOn(PortLaunchProfile profile)
+    {
+        var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeFlyoutRepo);
+        string Lookup(string key)
+        {
+            PortProfileOption? opt = profile.FindOption(key);
+            if (opt is null)
+                return stored.TryGetValue(key, out string? raw) ? raw : string.Empty;
+            return LauncherPortProfiles.ResolveEffectiveValue(profile, opt, stored, _flyoutSettingsIni, _flyoutControlsIni);
+        }
+
+        foreach (FlyoutOptionEntry entry in _flyoutBindings)
+        {
+            if (entry.Option.DependsOn is null)
+                continue;
+            bool enabled = LauncherPortProfiles.EvaluateCondition(entry.Option.DependsOn, Lookup);
+            if (entry.InputControl is Control ctrl)
+                ctrl.IsEnabled = enabled;
+        }
+    }
+
+    private Control[] BuildProfileFocusStops()
+    {
+        var stops = new List<Control> { CloseButton };
+        stops.AddRange(_flyoutFocusStops);
+        stops.Add(ApplyButton);
+        return [.. stops];
+    }
+}

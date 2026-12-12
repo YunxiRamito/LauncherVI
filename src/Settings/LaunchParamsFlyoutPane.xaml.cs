@@ -21,7 +21,10 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class LaunchParamsFlyoutPane : UserControl
 {
-    private const double PaneWidthValue = 360;
+    private const double MinPaneWidth = 340;
+    private const double DefaultClassicWidth = 420;
+    private const double DefaultProfileWidth = 520;
+    private double _paneWidth = DefaultClassicWidth;
 
     // 选项集统一来自 LauncherOptionSets：与 Normalize 白名单、adapters.json 契约同源。
     private static readonly (string Key, string Value)[] Resolutions = LauncherOptionSets.Resolutions;
@@ -55,7 +58,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     public LaunchParamsFlyoutPane()
     {
         InitializeComponent();
-        PaneTranslation.X = PaneWidthValue;
+        SizeChanged += (_, _) => UpdateAdaptivePaneWidth();
+        UpdateAdaptivePaneWidth();
+        PaneTranslation.X = _paneWidth;
         _focusStops = [CloseButton, OverrideGameSettingsToggle, PerRepoToggle, ResSelector, DlssSelector, RayTracingSelector,
             TextureQualitySelector, VSyncSelector, FgTypeSelector, FramegenSelector, FpsSlider,
             SeriesSToggle, ApplyButton];
@@ -181,6 +186,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
         _highContrast = highContrast;
         ApplySurfaceEffects();
+        RefreshPortProfilePalette();
     }
 
     /// <summary>
@@ -255,7 +261,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         RestoreBackdropBrush();
         OverlayRoot.Opacity = 1;
         Backdrop.Opacity = 0;
-        PaneTranslation.X = PaneWidthValue;
+        PaneTranslation.X = _paneWidth;
         Animate(opening: true, _animationGeneration);
         DeferFocus(CloseButton);
     }
@@ -289,7 +295,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         {
             OverlayRoot.Opacity = 1;
             Backdrop.Opacity = opening ? 1 : 0;
-            PaneTranslation.X = opening ? 0 : PaneWidthValue;
+            PaneTranslation.X = opening ? 0 : _paneWidth;
             CompleteAnimation(opening, generation);
             return;
         }
@@ -301,7 +307,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         var slide = new DoubleAnimation
         {
             From = PaneTranslation.X,
-            To = opening ? 0 : PaneWidthValue,
+            To = opening ? 0 : _paneWidth,
             Duration = duration,
             EasingFunction = easing,
         };
@@ -339,7 +345,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
         // 收尾：实色遮罩归零。不摘画刷：AcrylicBrush 摘掉再挂回来，重开瞬间要重新生成合成层，正是那一下闪的来处。
         // 参数面板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
-        PaneTranslation.X = PaneWidthValue;
+        PaneTranslation.X = _paneWidth;
         Backdrop.Opacity = 0;
         OverlayRoot.Opacity = 1;
         LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
@@ -408,6 +414,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
+        if (RefreshPortProfileMode(repo))
+        {
+            UpdateAdaptivePaneWidth();
+            return;
+        }
+        UpdateAdaptivePaneWidth();
+        PaneHeading.Text = Text("paramsFlyoutHeading");
+        ApplyHint.Text = Text("paramsFlyoutApplyHint");
         var p = settings.EffectiveParamsFor(repo);
         _loading = true;
         try
@@ -635,13 +649,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     private void MoveFocusStop(int delta)
     {
+        Control[] stops = _activeFlyoutProfile is not null ? BuildProfileFocusStops() : _focusStops;
         object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
-        int index = Array.IndexOf(_focusStops, focused as Control);
-        int start = index < 0 ? (delta > 0 ? -1 : _focusStops.Length) : index;
-        for (int step = 0; step < _focusStops.Length; step++)
+        int index = Array.IndexOf(stops, focused as Control);
+        int start = index < 0 ? (delta > 0 ? -1 : stops.Length) : index;
+        for (int step = 0; step < stops.Length; step++)
         {
-            index = (start + delta * (step + 1) + _focusStops.Length * 2) % _focusStops.Length;
-            Control candidate = _focusStops[index];
+            index = (start + delta * (step + 1) + stops.Length * 2) % stops.Length;
+            Control candidate = stops[index];
             if (candidate.Visibility == Visibility.Visible && candidate.IsEnabled && candidate.IsTabStop)
             {
                 DeferFocus(candidate);
@@ -654,6 +669,32 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         if (sender is Control control && !_reduceMotion)
             control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = true });
+    }
+
+    private void UpdateAdaptivePaneWidth()
+    {
+        double hostWidth = ActualWidth;
+        bool isProfile = _activeFlyoutProfile is not null;
+        double target;
+        if (hostWidth <= 0)
+        {
+            target = isProfile ? DefaultProfileWidth : DefaultClassicWidth;
+        }
+        else
+        {
+            double maxAllowed = Math.Max(MinPaneWidth, hostWidth - 56);
+            double preferred = isProfile
+                ? Math.Clamp(hostWidth * 0.45, 440, 580)
+                : Math.Clamp(hostWidth * 0.35, 390, 460);
+            target = Math.Min(preferred, maxAllowed);
+        }
+
+        if (Math.Abs(_paneWidth - target) < 1)
+            return;
+        _paneWidth = Math.Round(target);
+        PaneSurface.Width = _paneWidth;
+        if (!_isOpen && !_isClosing)
+            PaneTranslation.X = _paneWidth;
     }
 
     private void DeferFocus(Control? control, FocusState state = FocusState.Programmatic, int attempts = 2)

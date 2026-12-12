@@ -67,11 +67,11 @@
             </Grid.Background>
         </Grid>
 
-        <Border x:Name="PaneSurface" Width="360" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+        <Border x:Name="PaneSurface" Width="440" HorizontalAlignment="Right" VerticalAlignment="Stretch"
                 BorderThickness="1,0,0,0" BorderBrush="{StaticResource FpLineBrush}"
                 CornerRadius="10,0,0,10"
                 RenderTransformOrigin="1,0.5">
-            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="360" /></Border.RenderTransform>
+            <Border.RenderTransform><TranslateTransform x:Name="PaneTranslation" X="440" /></Border.RenderTransform>
             <Border.Background>
                 <AcrylicBrush x:Name="PaneAcrylic" TintColor="#FFFDF8FA" TintOpacity="0.92" TintLuminosityOpacity="0.96" FallbackColor="#FFFDF8FA" />
             </Border.Background>
@@ -107,7 +107,12 @@
 
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollMode="Auto" IsTabStop="False">
-                    <StackPanel Spacing="14" Padding="0,0,4,4">
+                    <StackPanel Spacing="14" Padding="0,0,4,10">
+                        <!-- 命中专项配置档（如 VODKA / Larp-D / ReVIctory / Mandy / VIda / Larp）时覆盖右栏画面参数 -->
+                        <StackPanel x:Name="PortProfileRoot" Spacing="12" Visibility="Collapsed" />
+
+                        <!-- 经典画面参数（未命中专项配置档时显示，保持原有行为 100% 不变） -->
+                        <StackPanel x:Name="ClassicParamsRoot" Spacing="14">
 
                         <!-- 由启动器覆盖游戏内设置（默认关闭，不注入环境变量锁死游戏内菜单） -->
                         <Grid ColumnSpacing="10">
@@ -235,6 +240,7 @@
                                           Toggled="SeriesS_Toggled"
                                           AutomationProperties.AutomationId="ParamsSeriesS" />
                         </Grid>
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
 
