@@ -94,7 +94,8 @@ bin/Debug/net8.0-windows10.0.22621.0/win-x64/plugins/
 ### 声明式组件接入画布与渲染契约
 
 - 纯 JSON 声明式插件在 `plugin.json` 中声明的 `widgets[]` 会在加载时由宿主 `AllWidgets()` 自动展开为 `WidgetDescriptor`（含标题 / 多语标题 / 图标 / 尺寸 / `Body`），与代码插件一样直接进入主页画布与组件列表；
-- `UiNode` 渲染唯一真相位于契约库 `LauncherVI.PluginApi` 的 `UiNodeRenderer`（旧宿主副本 `PluginUiRenderer.cs` 已移除），保证声明式与代码组件的渲染行为和节点深度上限一致。
+- `UiNode` 渲染唯一真相位于契约库 `LauncherVI.PluginApi` 的 `UiNodeRenderer`（旧宿主副本 `PluginUiRenderer.cs` 已移除），保证声明式与代码组件的渲染行为和节点深度上限一致；
+- **没有画布插件时也会显示**：宿主的分页托管逻辑在没有任何 `ISurfaceProvider` 提供界面时，会自动接管主页并挂上内置的响应式组件面板（PortWatch 可玩性榜单 / 本机 FPS 估算 / **插件贡献的组件**）。所以声明式插件写一张卡片，玩家即便没装画布插件也能直接在主界面看到它；装了画布插件时，这些组件改由那个插件摆放。
 
 ### UI 节点类型
 
@@ -548,6 +549,20 @@ if (host.HasCapability(PluginCapabilities.ModsLaunch))
 - 同一插件连续失败 3 次后不再重复记日志，避免刷屏。
 - 启动器不联网安装插件，也不执行插件目录里的脚本 —— 插件就是它自己的 DLL/JSON。
 - 浮层命中测试按浮层逐个设置（`Element.IsHitTestVisible` 随各自 `WantsHitTest` 生效），容器无背景，空白区域保持鼠标穿透，单个可点击浮层不会遮挡主页按钮；启动会话由宿主幂等收口，进程早退或强停后会确保触发 `OnGameExited`。
+
+### 信任模型（务必先读这一节）
+
+插件与启动器**同进程、同一用户身份**运行。这意味着：
+
+- 清单里的 `capabilities` 和设置里的「允许插件…」开关是**防误操作**（别把玩家主题改坏、别写错目录），
+  **不是安全沙箱**。插件代码可以直接 `System.IO` 读写任意路径、可以直接碰宿主里的一切；
+- 「Mod 只能写游戏目录」「`Storage` 只能写自己的 data 目录」这类文件围栏，约束的是**正常用法**，
+  挡不住有意为之的插件；
+- 插件加载器拒绝从插件目录加载 WinUI / Windows SDK 副本，是为了**类型身份一致**（一个进程只能有一份
+  WinUI），同样也不是安全边界。
+
+所以：**只装你信任来源的插件**。真想给不信任的代码划隔离，得走独立进程 + IPC 或 AppContainer，
+当前契约不提供——这是设计取舍，不是遗漏。
 
 排查问题时看启动器日志：
 

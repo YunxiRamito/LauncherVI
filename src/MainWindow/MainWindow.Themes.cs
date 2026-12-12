@@ -967,6 +967,10 @@ public sealed partial class MainWindow
                 SetMainInteractive(true);
                 LaunchButton.Focus(FocusState.Programmatic);
             }
+
+            // 浮层可见性看的是 ThemePlayback.HasLauncherRun 这个瞬态值；开场动画结束时
+            // 没有任何事件通知它，之前只能等下一次无关重算，弹幕会整场消失。这里补一次。
+            ApplyOverlayVisibility();
         }
     }
 }
