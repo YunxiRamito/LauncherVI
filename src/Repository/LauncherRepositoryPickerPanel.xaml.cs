@@ -56,7 +56,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private Brush _newBadgeBrush = new SolidColorBrush(Microsoft.UI.Colors.Gray);
     private AppearanceMotionEffects _motionEffects = AppearanceMotionEffects.Full;
     private bool _highContrast;
-    private SolidColorBrush? _scrimSpeedTint;
 
     /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
     private const double ScrimTargetOpacity = 1.0;
@@ -177,12 +176,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 ? backdropBase
                 : LauncherPalette.Mix(elevatedColor, backdropBase, 0.30);
 
-        BackdropAcrylic.TintColor = backdropTint;
-        BackdropAcrylic.TintOpacity = highContrast ? 1 : isDark ? 0.44 : 0.48;
-        BackdropAcrylic.TintLuminosityOpacity = highContrast ? 1 : isDark ? 0.58 : 0.80;
-        BackdropAcrylic.FallbackColor = highContrast
-            ? backdropBase
-            : LauncherPalette.WithAlpha(LauncherPalette.Mix(backdropTint, elevatedColor, 0.18), isDark ? (byte)204 : (byte)216);
+        // 只有遮罩做透明度动画，不让它在每一帧重新采样主页。
+        byte scrimAlpha = highContrast ? (byte)204 : (byte)Math.Round((isDark ? 0.44 : 0.48) * 255);
+        ScrimTint.Color = LauncherPalette.WithAlpha(backdropTint, scrimAlpha);
 
         SheetAcrylic.TintColor = elevatedColor;
         SheetAcrylic.TintOpacity = highContrast ? 1 : isDark ? 0.90 : 0.92;
@@ -216,19 +212,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ApplySurfaceEffects()
     {
-        // 整窗遮罩在完整档用毛玻璃：实色 tint 会把桌面糊成一片白（「打开面板后背景没模糊了」）。
-        _scrimSpeedTint ??= new SolidColorBrush();
-        var scrimColor = _highContrast
-            ? LauncherPalette.WithAlpha(BackdropAcrylic.TintColor, 204)
-            : LauncherPalette.SpeedTint(BackdropAcrylic);
-        if (_scrimSpeedTint.Color != scrimColor)
-            _scrimSpeedTint.Color = scrimColor;
-        Brush scrimWanted = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
-            ? BackdropAcrylic
-            : _scrimSpeedTint;
-        if (!ReferenceEquals(Scrim.Background, scrimWanted))
-            Scrim.Background = scrimWanted;
-
         if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
         {
             if (!ReferenceEquals(Sheet.Background, SheetAcrylic))
@@ -237,13 +220,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
         if (!ReferenceEquals(Sheet.Background, _seatBrush))
             Sheet.Background = _seatBrush;
-    }
-
-    /// <summary>收起后摘掉了实色遮罩的画刷，重新打开要装回去（颜色由等效实色算好，不重算）。</summary>
-    private void RestoreScrimBrush()
-    {
-        if (Scrim.Background is null)
-            ApplySurfaceEffects();
     }
 
     /// <summary>跟随启动器的圆角 / 直角设置：面板、搜索框、下拉、行与状态标签一起换。</summary>
@@ -287,29 +263,20 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // 已经打开时只重载数据，不重放整套打开动画，否则连点按钮会闪。
         bool alreadyOpen = Visibility == Visibility.Visible && !_closing;
         _closing = false;
-        _generation++;
+        if (!alreadyOpen)
+            _generation++;
         if (_searchOpen)
             CollapseSearch(focusTarget: null, clearQuery: true);
         Load(preferredRepo, SelectedVersion);
         SearchBox.Text = string.Empty;
-        // 在面板切到 Visible 之前把遮罩画刷、尺寸和初始变换先归位，
-        // 避免首帧出现缺遮罩 / 尺寸跳变 / Scale=1→0.97 回弹引起的闪屏。
-        RestoreScrimBrush();
         FitSheetToWindow();
         if (!alreadyOpen)
         {
-            Scrim.Opacity = 0;
-            if (!ReduceMotion)
-            {
-                SheetMotion.Y = SheetClosedOffset;
-                SheetScale.ScaleX = SheetScale.ScaleY = 0.97;
-            }
-        }
-        Visibility = Visibility.Visible;
-        if (alreadyOpen)
-            ApplySheetState(open: true);
-        else
+            if (Visibility == Visibility.Collapsed)
+                ApplySheetState(open: false);
+            Visibility = Visibility.Visible;
             AnimateSheet(opening: true, _generation);
+        }
 
         // 刚撕掉 Collapsed 的元素还没参与布局，立刻 Focus 会被丢掉（焦点会留在外壳按钮上）。
         // 打开后焦点直接落在第一个仓库上：键盘用户按回车就能选，不用先 Tab 过搜索按钮；
@@ -1564,8 +1531,15 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void AnimateSheet(bool opening, int generation)
     {
+        // Stop 会还原基础值，反向播放前先保留当前帧。
+        double opacity = Scrim.Opacity;
+        double offset = SheetMotion.Y;
+        double scale = SheetScale.ScaleY;
         _sheetStoryboard?.Stop();
         _sheetStoryboard = null;
+        Scrim.Opacity = opacity;
+        SheetMotion.Y = offset;
+        SheetScale.ScaleX = SheetScale.ScaleY = scale;
         LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
 
         if (ReduceMotion)
@@ -1603,7 +1577,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         var scaleY = new DoubleAnimation
         {
-            From = opening ? 0.97 : 1,
+            From = scale,
             To = opening ? 1 : 0.97,
             Duration = duration,
             EasingFunction = easing,
@@ -1614,7 +1588,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         var scaleX = new DoubleAnimation
         {
-            From = opening ? 0.97 : 1,
+            From = scale,
             To = opening ? 1 : 0.97,
             Duration = duration,
             EasingFunction = easing,
@@ -1640,18 +1614,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (generation != _generation)
             return;
 
-        if (opening)
-        {
-            ApplySheetState(open: true);
-            return;
-        }
-
-        ApplySheetState(open: false);
+        _sheetStoryboard?.Stop();
         _sheetStoryboard = null;
-        // 收尾：实色遮罩归零。不摘画刷：AcrylicBrush 摘掉再挂回来，重开瞬间要重新生成合成层，正是那一下闪的来处。
-        // 面板底板的 AcrylicBrush 只是被折叠，全程没有参加过 alpha 动画。
-        LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
+        ApplySheetState(opening);
+        if (opening)
+            return;
+
         Visibility = Visibility.Collapsed;
+        LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
         _closing = false;
         Dismissed?.Invoke(this, EventArgs.Empty);
     }

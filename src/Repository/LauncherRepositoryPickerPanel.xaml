@@ -49,10 +49,10 @@
     </UserControl.Resources>
 
     <Grid>
-        <!-- 全窗毛玻璃遮罩（极速档自动退化为等效半透明压暗），与设置/日志/参数浮层保持一致。 -->
+        <!-- 透明度动画只作用于半透明色层；完整档的毛玻璃留在 Sheet 上。 -->
         <Grid x:Name="Scrim" Opacity="0" Tapped="Scrim_Tapped">
             <Grid.Background>
-                <AcrylicBrush x:Name="BackdropAcrylic" TintColor="#FF120E16" TintOpacity="0.46" TintLuminosityOpacity="0.60" FallbackColor="#CC120E16" />
+                <SolidColorBrush x:Name="ScrimTint" Color="#75120E16" />
             </Grid.Background>
         </Grid>
 
