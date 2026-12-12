@@ -542,6 +542,36 @@ if (host.HasCapability(PluginCapabilities.ModsLaunch))
 未知能力名不会让插件加载失败，只会记一行日志并按"拒绝"处理 —— 老启动器遇到新能力名
 时行为可预期。
 
+## 5.6 服务分发（契约 v7）
+
+`IPluginHost` 以前是一个 19 个成员的巨型接口——每加一个服务它就要长一截。v7 加了 `Services`：
+
+```csharp
+if (host.Services.TryGet<IThemeService>() is { } theme)
+{
+    // 有就用；没有就是"这台机器不提供 / 没声明能力"，属于正常结果
+}
+else
+{
+    // 降级：不画主题相关的东西
+}
+
+var storage = host.Services.Get<IStorageService>();   // 拿不到会抛，适合"必须有"的服务
+bool hasBadges = host.Services.Has<IRankBadgeService>();
+```
+
+**能力过滤是契约的一部分**：没声明（或被玩家关掉）对应能力的服务**不在容器里**——
+`TryGet` 返回 `null`，和 `HasCapability` 给的是同一个答案，只是换成了对象形式。
+
+| 服务 | 需要的能力 |
+| --- | --- |
+| `IThemeService` | `theme.read`（免费） |
+| `IStorageService` | `storage.write`（需声明 + 玩家开关） |
+| `ISystemService` / `ILauncherEvents` / `IRankBadgeService` / `IFilePickerService` / `IPluginBus` / `IHostWindowState` / `IPluginAccount` / `IHttpAccess` | 无 |
+
+**v7 不删任何东西**：旧的 `host.Theme` / `host.Storage` … 在 v7 里照常可用，v8 才会移除。
+新插件写 `Services`，旧插件一行不用改。
+
 ## 6. 安全与隔离
 
 - 每个插件在自己的 `AssemblyLoadContext` 里加载，依赖互不干扰。

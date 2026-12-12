@@ -117,8 +117,18 @@ public interface IPluginHost
     ILauncherInfo Launcher { get; }
 
     /// <summary>
+    /// Typed service container (v7). Preferred over the individual properties below: a service
+    /// this host does not offer, or this plugin may not use, simply isn't there.
+    ///
+    /// <para>The properties below still work in v7 and are removed in v8. New plugins should read
+    /// services through <c>Services.TryGet&lt;T&gt;()</c>.</para>
+    /// </summary>
+    IPluginServices Services { get; }
+
+    /// <summary>
     /// Network access that honours the player's 连接 settings (proxy / mirror). Plugin
     /// traffic should go through this rather than a bare <c>HttpClient</c>.
+    /// <para>v7: prefer <c>Services.TryGet&lt;IHttpAccess&gt;()</c>. This property is removed in v8.</para>
     /// </summary>
     IHttpAccess Http { get; }
 

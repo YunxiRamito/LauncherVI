@@ -378,6 +378,14 @@ internal sealed class PluginHostFacade : IPluginHost
 
     public IPluginBus Bus => _bus ??= new PluginBusHandle(_owner.Bus, Manifest.Id);
 
+    private IPluginServices? _serviceContainer;
+
+    /// <summary>Typed service container (v7). See <see cref="PluginServiceBindings"/> for the table.</summary>
+    public IPluginServices Services => _serviceContainer ??= new PluginServicesHandle(this);
+
+    /// <summary>The capability switches this plugin's host currently presents.</summary>
+    internal CapabilityGrants OwnerGrants => _owner.CurrentGrants;
+
     public void ShowNotice(string title, string detail) =>
         Bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
 
