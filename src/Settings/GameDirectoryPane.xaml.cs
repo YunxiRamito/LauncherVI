@@ -24,7 +24,16 @@ public sealed partial class GameDirectoryPane : UserControl
     private LauncherText? _text;
     private Func<string, string> _loc = key => key;
     private bool _loading = true;
+    internal Func<Task<string>>? ClearShadersAsync { get; set; }
     private bool _cacheClearing;
+
+    internal void SetCleanupBusy(bool busy)
+    {
+        _cacheClearing = busy;
+        ClearCacheButton.IsEnabled = !busy;
+        if (!busy && Visibility == Visibility.Visible)
+            UpdateCacheSize();
+    }
     private CancellationTokenSource? _scanCancellation;
     // 缓存目录统计的代次号：切页 / 改目录时自增，过期的后台结果据此丢弃。
     private int _cacheSizeGeneration;
@@ -147,7 +156,7 @@ public sealed partial class GameDirectoryPane : UserControl
         string dir = LauncherPrecompile.ResolveCacheDir(LauncherRuntime.Settings);
         int generation = ++_cacheSizeGeneration;
         CacheSizeValue.Text = $"{dir} · …";
-        ClearCacheButton.IsEnabled = LauncherRuntime.InstalledFor(LauncherRuntime.Settings.Ui.SelectedRepo) is not null;
+        ClearCacheButton.IsEnabled = !_cacheClearing;
         if (!IsLoaded)
             return;
         _ = MeasureCacheSizeAsync(dir, generation);
@@ -184,33 +193,10 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async void ClearCache_Click(object sender, RoutedEventArgs args)
     {
-        var settings = LauncherRuntime.Settings;
-        string repo = settings.Ui.SelectedRepo;
-        if (repo.Length == 0)
-        {
-            CacheStatus.Text = _loc("precompileNoRepo");
+        if (_cacheClearing || ClearShadersAsync is null)
             return;
-        }
-        if (_cacheClearing)
-            return;
-
-        _cacheClearing = true;
-        ClearCacheButton.IsEnabled = false;
         CacheStatus.Text = _loc("precompileClearing");
-        try
-        {
-            await Task.Run(() => LauncherPrecompile.ClearCache(settings, repo));
-            CacheStatus.Text = _loc("precompileCleared");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            CacheStatus.Text = error.Message;
-        }
-        finally
-        {
-            _cacheClearing = false;
-            UpdateCacheSize();
-        }
+        CacheStatus.Text = await ClearShadersAsync();
     }
 
     private void UpdateDetected()

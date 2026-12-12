@@ -45,6 +45,7 @@ public sealed partial class MainWindow
         _appearanceSubclass = HandleSystemAppearanceMessage;
         if (!SetWindowSubclass(_appearanceHwnd, _appearanceSubclass, 1, 0))
             _appearanceSubclass = null;
+        PreferencesPane.BindShaderCleanup(ClearShadersAsync);
         PreferencesPane.AppearanceChanged += AppearanceChanged;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;

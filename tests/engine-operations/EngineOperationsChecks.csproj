@@ -12,6 +12,7 @@
     <Compile Include="EngineTestStubs.cs" />
     <!-- 旧布局按版本缓存：形状判定、保留策略与「只删 home\cache」的边界都在 LauncherDataCleanup 里。 -->
     <Compile Include="../../src/Engine/LauncherDataCleanup.cs" Link="LauncherDataCleanup.cs" />
+    <Compile Include="../../src/Engine/LauncherShaderCleanup.cs" Link="LauncherShaderCleanup.cs" />
     <Compile Include="../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
     <Compile Include="../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.cs" Link="LauncherSaves.cs" />

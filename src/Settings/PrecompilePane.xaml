@@ -54,6 +54,10 @@
                     </StackPanel>
                     <TextBlock x:Name="CacheLocationHint" Style="{StaticResource PaneHintStyle}"
                                AutomationProperties.AutomationId="PrecompileCacheLocationHint" />
+                    <Button x:Name="ClearShadersButton" MinHeight="34" Padding="12,6" Click="ClearShaders_Click"
+                            AutomationProperties.AutomationId="PrecompileClearShadersButton" />
+                    <TextBlock x:Name="CleanupStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
+                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
             </Border>
 
