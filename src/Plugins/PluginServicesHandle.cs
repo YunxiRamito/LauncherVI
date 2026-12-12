@@ -22,6 +22,9 @@ internal static class PluginServiceBindings
         (typeof(IHostWindowState), facade => facade.Window, null),
         (typeof(IPluginAccount), facade => facade.Account, null),
         (typeof(IHttpAccess), facade => facade.Http, null),
+        // 核心接口（v8）也是一项「服务」：同一个 facade 同时满足两代接口，
+        // v6/v7 插件拿 IPluginHost 全成员，v8 插件拿这个干净的核心。
+        (typeof(IPluginHostV8), facade => facade, null),
     ];
 
     /// <summary>Resolves <paramref name="service"/> for <paramref name="facade"/>, or null when unavailable.</summary>

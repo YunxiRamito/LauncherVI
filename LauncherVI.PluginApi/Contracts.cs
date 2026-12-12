@@ -105,7 +105,15 @@ public sealed class WidgetPlacement
     public double Opacity { get; set; } = 1;
 }
 
-/// <summary>What a plugin may ask of the launcher.</summary>
+/// <summary>
+/// What a plugin may ask of the launcher (v6 shape).
+///
+/// <para><b>Frozen as of v8.</b> Every member here keeps working — the host still implements this
+/// interface in full — but no member will be added to it again, and none will be removed before
+/// v9. New plugins should take <see cref="IPluginHostV8"/> (via
+/// <c>host.Services.Get&lt;IPluginHostV8&gt;()</c>) and read services from
+/// <see cref="Services"/>; old plugins need no change at all.</para>
+/// </summary>
 public interface IPluginHost
 {
     /// <summary>This plugin's manifest, already validated.</summary>

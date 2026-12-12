@@ -569,8 +569,27 @@ bool hasBadges = host.Services.Has<IRankBadgeService>();
 | `IStorageService` | `storage.write`（需声明 + 玩家开关） |
 | `ISystemService` / `ILauncherEvents` / `IRankBadgeService` / `IFilePickerService` / `IPluginBus` / `IHostWindowState` / `IPluginAccount` / `IHttpAccess` | 无 |
 
-**v7 不删任何东西**：旧的 `host.Theme` / `host.Storage` … 在 v7 里照常可用，v8 才会移除。
+**v7 不删任何东西**：旧的 `host.Theme` / `host.Storage` … 在 v7 里照常可用。
 新插件写 `Services`，旧插件一行不用改。
+
+### v8：核心接口 + 兼容承诺
+
+v8 加了 `IPluginHostV8`（只有 6 个成员），并把 `IPluginHost` **冻结**：
+
+| 接口 | 成员 | 状态 |
+| --- | --- | --- |
+| `IPluginHostV8` | `Manifest` / `Log` / `Launcher` / `Services` / `HasCapability` / `RequestRefresh` | 新插件用这个 |
+| `IPluginHost`（v6 形状） | 19 个成员 | **冻结**：全部照常可用，不再新增，v9 之前不删 |
+
+**同一个宿主对象同时实现两代接口**，所以：
+
+- v6/v7 插件：`Initialize(IPluginHost host)` 拿到的还是全功能对象，**一行不用改**；
+- v8 插件：`host.Services.Get<IPluginHostV8>()`（或 `host is IPluginHostV8`）拿到干净的核心；
+- 两者可以混用——一个插件可以先只用 `Services`，把旧成员留在那里不用，等 v9 再清理。
+
+这就是"兼容器"的实际形态：**不是给老插件换一个适配器，而是让新老接口指向同一个实现**。
+v9 若真要删旧成员，那一步才需要为 `contractVersion < 9` 的插件单独构造适配器；在那之前，
+没有任何插件会因为接口演进而失效。
 
 ## 6. 安全与隔离
 

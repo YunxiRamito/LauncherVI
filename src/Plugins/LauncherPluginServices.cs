@@ -318,7 +318,7 @@ internal sealed class PluginOverlayContext : IOverlayContext
 }
 
 /// <summary>The <see cref="IPluginHost"/> a plugin receives in Initialize.</summary>
-internal sealed class PluginHostFacade : IPluginHost
+internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 {
     private readonly LauncherPluginServices _services;
     private readonly Dictionary<string, IPluginSettings> _settings;
