@@ -1,5 +1,18 @@
 # 变更记录
 
+## 0.3.3.5 · 2026-12-12
+
+- 版本：`0.3.3.5`，文件版本：`0.3.3.5`（正式 Release 紧急热修）。
+
+- **彻底修复 `0.3.2.0` 起高发的启动期 `0xC000027B / Microsoft.UI.Xaml.dll+0x3A7515 (E_UNEXPECTED)` 闪退（Issue #82）**（`LauncherNvidiaProfile.cs`、`LauncherProcess.cs`、`PrecompilePane.xaml.cs`、`GameDirectoryPane.xaml.cs`、`MainWindow.Launch.cs`、`MainWindow.Tray.cs`、`MainWindow.CustomRepository.cs`、`LauncherArchive.cs`、`LauncherPrecompile.cs`、`LauncherDownloaderExtras.cs`）：
+  - 根因：`PrecompilePane.Loaded` 在首帧 XAML Tick 内同步调用 `LauncherNvidiaProfile.ProbeAsync()` → `Process.WaitForExitAsync()`，`.NET 8` 在 `[STAThread]` 主线程上经 `ProcessManager.HasExited` → `WaitHandle.WaitOne(0)` 触发 `combase!CoWaitForMultipleHandles` 泵送 Win32 消息，导致 `CoreMessagingXP!DispatcherQueueTimer` 重入同一 XAML 帧 Tick 触发 `E_UNEXPECTED` FailFast；同时隐藏的 `GameDirectoryPane.Loaded` 在首帧后台遍历大体积着色器缓存目录进一步拉长 I/O 竞争窗口。
+  - 修复：`LauncherNvidiaProfile.ProbeAsync` / `RunProcessAsync` / `ApplyAsync` 与全部 `Process.WaitForExitAsync` 入口脱离 STA 线程执行；新增基于 `WaitForSingleObject(..., 0)` 的无泵送进程存活检测 `LauncherProcess.IsRunningNoPump` 替换 UI 线程上的 `Process.HasExited`；隐藏态的「预编译」与「目录」设置子页不再在启动首帧触发子进程探测或 20 万文件缓存扫盘；托盘释放内存的 `GC.WaitForPendingFinalizers()` 移出 UI 定时器线程。
+- **修复可选组件（如 `larp` 必需的 `shaders`）偶发校验失败后被锁死 30 分钟的问题**（`MainWindow.Launch.cs`）：
+  - 下载失败仅在同一次部署/启动点击流程内去重，不再持久化 30 分钟 `failed@` 退避，并自动清理旧版本遗留的 `failed@` 标记，用户重新点击「启动游戏」即可立即重试补齐组件。
+- **合入社区 PR #83 / PR #84（感谢 @naixue2233）**：
+  - 支持在「设置 → 目录 / 预编译」一键清理当前所选端口的着色器与管线缓存，含占用检测、路径保护、清理确认弹窗（已接入 `LauncherDialog.ShowSerializedAsync` 串行排队）与四语文案；
+  - 仓库选择面板遮罩层保持纯色淡入动画消除闪烁，入场动画改用 `FillBehavior.HoldEnd` 避免中断后元素停留在半透明残留状态。
+
 ## 0.3.3.1 · 2026-12-12
 
 - 版本：`0.3.3.1`，文件版本：`0.3.3.1`（正式 Release；合并此前撤包的 `0.3.3` 全部内容与自更新可靠性修复）。

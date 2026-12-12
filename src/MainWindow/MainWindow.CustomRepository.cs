@@ -529,7 +529,7 @@ public sealed partial class MainWindow
         using var cts = new CancellationTokenSource(timeout);
         try
         {
-            await process.WaitForExitAsync(cts.Token);
+            await LauncherProcess.WaitForExitOffThreadAsync(process, cts.Token).ConfigureAwait(false);
             return process.ExitCode;
         }
         catch (OperationCanceledException)

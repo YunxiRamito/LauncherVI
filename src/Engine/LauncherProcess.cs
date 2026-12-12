@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace LauncherVI.Engine;
@@ -18,6 +19,42 @@ internal readonly record struct ProcessResult(int ExitCode, string Output, strin
 /// </summary>
 internal static class LauncherProcess
 {
+    private const uint WaitTimeout = 0x00000102;
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint WaitForSingleObject(SafeHandle handle, uint milliseconds);
+
+    /// <summary>
+    /// 在 WinUI STA 线程上无泵送检测进程是否仍在运行。
+    /// 直接读 <see cref="Process.HasExited"/> 在进程尚未退出时会经 <c>WaitHandle.WaitOne(0)</c>
+    /// 触发 CLR STA 等待（<c>CoWaitForMultipleHandles</c>），导致 Win32 消息重入 XAML 帧 Tick 崩溃。
+    /// </summary>
+    internal static bool IsRunningNoPump(Process? process)
+    {
+        if (process is null)
+            return false;
+        try
+        {
+            var handle = process.SafeHandle;
+            if (handle.IsInvalid || handle.IsClosed)
+                return false;
+            return WaitForSingleObject(handle, 0) == WaitTimeout;
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException
+                                          or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 保证 <see cref="Process.WaitForExitAsync"/> 的同步首段（含 <c>HasExited</c> 检查）不在 STA 线程上执行，
+    /// 防止触发 <c>CoWaitForMultipleHandles</c> 造成 XAML 重入 FailFast（0xC000027B / E_UNEXPECTED）。
+    /// </summary>
+    internal static Task WaitForExitOffThreadAsync(Process process, CancellationToken cancellation = default) =>
+        Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+            ? Task.Run(() => process.WaitForExitAsync(cancellation), cancellation)
+            : process.WaitForExitAsync(cancellation);
     /// <param name="redirect">
     /// When false the child inherits the parent's handles and no stream encoding is set.
     /// Process.Start throws "StandardOutputEncoding is only supported when standard output
@@ -105,7 +142,7 @@ internal static class LauncherProcess
             attempt.CancelAfter(timeout);
             try
             {
-                await process.WaitForExitAsync(attempt.Token).ConfigureAwait(false);
+                await WaitForExitOffThreadAsync(process, attempt.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

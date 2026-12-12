@@ -741,7 +741,7 @@ internal static class LauncherPrecompile
             try { process.StandardInput.Close(); } catch (InvalidOperationException) { }
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
-            await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
+            await LauncherProcess.WaitForExitOffThreadAsync(process, cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

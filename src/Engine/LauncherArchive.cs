@@ -319,7 +319,9 @@ internal static class LauncherArchive
         process.BeginErrorReadLine();
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         attempt.CancelAfter(TimeSpan.FromMinutes(10));
-        var wait = process.WaitForExitAsync(attempt.Token);
+        var wait = Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+            ? Task.Run(() => process.WaitForExitAsync(attempt.Token), attempt.Token)
+            : process.WaitForExitAsync(attempt.Token);
         try
         {
             while (!wait.IsCompleted)

@@ -203,31 +203,32 @@ public sealed partial class MainWindow
     }
 
     /// <summary>等游戏窗口出现（最久 120 秒）；进程先退出就直接返回，交给退出监控处理。</summary>
-    private static async Task WaitForGameReadyAsync(Process process, CancellationToken token)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(120);
-        while (DateTime.UtcNow < deadline)
+    private static Task WaitForGameReadyAsync(Process process, CancellationToken token) =>
+        Task.Run(async () =>
         {
-            try
+            var deadline = DateTime.UtcNow.AddSeconds(120);
+            while (DateTime.UtcNow < deadline)
             {
-                token.ThrowIfCancellationRequested();
-                if (process.HasExited)
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (process.HasExited)
+                        return;
+                    process.Refresh();
+                    if (process.MainWindowHandle != IntPtr.Zero)
+                        return;
+                    await Task.Delay(250, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
                     return;
-                process.Refresh();
-                if (process.MainWindowHandle != IntPtr.Zero)
+                }
+                catch (InvalidOperationException)
+                {
                     return;
-                await Task.Delay(250, token).ConfigureAwait(true);
+                }
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (InvalidOperationException)
-            {
-                return;
-            }
-        }
-    }
+        });
 
     /// <summary>
     /// 目录刷新后记住的版本已经不存在、被面板清掉时重算按钮与副标题：
@@ -897,7 +898,7 @@ public sealed partial class MainWindow
         // 适配器只用来补启动契约（参数模板 / 预编译命令）。本站仓库直接下载安装，
         // 没有适配器条目也照常部署启动，不再在这里拦下来。
         var adapter = LauncherRuntime.AdapterFor(repo);
-        if (settings.Launch.SingleInstance && _gameProcess is { HasExited: false })
+        if (settings.Launch.SingleInstance && LauncherProcess.IsRunningNoPump(_gameProcess))
         {
             SetLaunchHint(_text.Get("launchAlreadyRunning"));
             return;
@@ -1883,12 +1884,13 @@ public sealed partial class MainWindow
                 continue;
             }
 
-            // 兼容旧版：旧版点过「不再提示」会留下 extra.<id>=skip 导致缺组件无法补装；
-            // 自动清掉该旧标记，重新放入本次勾选清单让用户决定是否补全。
-            if (RepositoryExtras.IsSkipState(state))
+            // 兼容旧版：旧版点过「不再提示」会留下 extra.<id>=skip，旧版下载偶发失败会留下 failed@ 30 分钟退避；
+            // 自动清掉这些历史标记，允许玩家重新点击启动时立刻重试补全必选/可选组件。
+            if (RepositoryExtras.IsSkipState(state)
+                || state.StartsWith("failed@", StringComparison.OrdinalIgnoreCase))
             {
                 staleLegacySkips.Add(extra.Id);
-                job.Log($"可选文件 {extra.Id}：已清除旧版跳过标记，重新加入本次组件勾选清单", "info");
+                job.Log($"可选文件 {extra.Id}：已清除旧版跳过/失败退避标记，重新加入本次组件勾选清单", "info");
             }
 
             if (!isSeedExtra && RepositoryExtras.IsSettledState(state, target, extra.Marker))
@@ -1896,13 +1898,7 @@ public sealed partial class MainWindow
 
             if (_extrasTempSkippedInLaunch.Contains(TempExtraSkipKey(repo, extra.Id)))
             {
-                job.Log($"可选文件 {extra.Id}：本次启动已暂时跳过，不再重复提示", "debug");
-                continue;
-            }
-
-            if (RepositoryExtras.InFailureBackoff(state))
-            {
-                job.Log($"可选文件 {extra.Id}：刚装过一次没成功（{state}），这次不再重试，下次启动会再试", "warn");
+                job.Log($"可选文件 {extra.Id}：本次启动已暂时跳过或刚尝试失败，不再重复提示", "debug");
                 continue;
             }
 
@@ -2037,9 +2033,9 @@ public sealed partial class MainWindow
                 token.ThrowIfCancellationRequested();
             }
 
-            // 失败要留痕：状态记成 failed@<时间>（30 分钟内不再重试），日志和提示都给一句话，
-            // 而不是像以前那样把"缺文件"原样留给下一次启动再问一遍。
-            MarkExtraState(settings, repo, extra.Id, RepositoryExtras.FailureState());
+            // 仅在同一次部署+启动点击流程内去重，避免写死 30 分钟退避导致偶发 SHA-256 校验失败后
+            // 玩家再次点击启动仍跳过必需组件（如 larp 的 shader-replace）反复报退出码 1。
+            _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, extra.Id));
             job.Log($"可选文件 {extra.Id}：安装失败 —— {outcome.Message}", "error");
             // 没配代理导致的失败，提示要指到「连接」那页去 —— 否则用户只会反复点启动。
             SetLaunchHint(outcome.NeedsProxy
@@ -2104,7 +2100,7 @@ public sealed partial class MainWindow
         // 同时不抢占刚拉起的游戏前台焦点。
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (_closed || !AppWindow.IsVisible || _watchedGameProcess is not { HasExited: false })
+            if (_closed || !AppWindow.IsVisible || !LauncherProcess.IsRunningNoPump(_watchedGameProcess))
                 return;
             try
             {
@@ -2165,7 +2161,7 @@ public sealed partial class MainWindow
         }
         try
         {
-            await process.WaitForExitAsync(_lifetime.Token);
+            await LauncherProcess.WaitForExitOffThreadAsync(process, _lifetime.Token);
             // Read the exit code before disposing: Process throws
             // "No process is associated with this object" once it has been disposed.
             code = process.ExitCode;
@@ -2327,7 +2323,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
         bool hadPending = _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen;
-        bool hadProcess = _gameProcess is { HasExited: false };
+        bool hadProcess = LauncherProcess.IsRunningNoPump(_gameProcess);
         if (!hadPending && !hadProcess)
             return;
 
@@ -2354,7 +2350,7 @@ public sealed partial class MainWindow
         if (ForceStopButton is null)
             return;
 
-        bool show = !_closed && (_launchInFlight || _inlineLaunchLoading || _gameProcess is { HasExited: false });
+        bool show = !_closed && (_launchInFlight || _inlineLaunchLoading || LauncherProcess.IsRunningNoPump(_gameProcess));
         var target = show ? Visibility.Visible : Visibility.Collapsed;
         if (ForceStopButton.Visibility == target)
             return;
@@ -2423,7 +2419,7 @@ public sealed partial class MainWindow
     {
         try
         {
-            if (_gameProcess is not { HasExited: false } process)
+            if (_gameProcess is not { } process || !LauncherProcess.IsRunningNoPump(process))
                 return;
             LauncherLog.Write("launch", $"{reason}：结束端口进程树（pid {process.Id}）");
             LauncherJob.KillTree(process);

@@ -41,7 +41,12 @@ public sealed partial class GameDirectoryPane : UserControl
     public GameDirectoryPane()
     {
         InitializeComponent();
-        Loaded += (_, _) => Refresh();
+        // 仅在实际可见时刷新，避免设置面板隐藏时在启动首帧就遍历数十万着色器缓存文件。
+        Loaded += (_, _) =>
+        {
+            if (Visibility == Visibility.Visible)
+                Refresh();
+        };
         Unloaded += (_, _) =>
         {
             _cacheSizeGeneration++;
@@ -157,7 +162,7 @@ public sealed partial class GameDirectoryPane : UserControl
         int generation = ++_cacheSizeGeneration;
         CacheSizeValue.Text = $"{dir} · …";
         ClearCacheButton.IsEnabled = !_cacheClearing;
-        if (!IsLoaded)
+        if (!IsLoaded || Visibility != Visibility.Visible)
             return;
         _ = MeasureCacheSizeAsync(dir, generation);
     }

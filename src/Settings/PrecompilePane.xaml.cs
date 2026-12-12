@@ -60,7 +60,12 @@ public sealed partial class PrecompilePane : UserControl
     public PrecompilePane()
     {
         InitializeComponent();
-        Loaded += (_, _) => Refresh();
+        // 设置面板启动时处于 Collapsed；仅在页面实际可见时再刷新，避免首帧 XAML Loaded 回调里无谓拉起探测子进程。
+        Loaded += (_, _) =>
+        {
+            if (Visibility == Visibility.Visible)
+                Refresh();
+        };
     }
 
     internal void ApplyLocalization(LauncherText text)
@@ -133,7 +138,8 @@ public sealed partial class PrecompilePane : UserControl
             : LauncherPrecompile.ResolveCacheDir(settings);
         CacheLocationHint.Text = $"{_loc("gameDirShaderLabel")} · {cachePath}";
         UpdateSupport();
-        _ = RefreshNvidiaProfileAsync();
+        if (Visibility == Visibility.Visible)
+            _ = RefreshNvidiaProfileAsync();
     }
 
     private static void SelectByValue(ComboBox selector, string value)

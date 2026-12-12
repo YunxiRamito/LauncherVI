@@ -311,7 +311,7 @@ public sealed partial class MainWindow
                 ExitFromTray);
 
             // 主项跟着启动状态变：运行中（含正在部署/等待游戏进程）显示「停止」。
-            bool running = _launchInFlight || _inlineLaunchLoading || _gameProcess is { HasExited: false };
+            bool running = _launchInFlight || _inlineLaunchLoading || Engine.LauncherProcess.IsRunningNoPump(_gameProcess);
             _trayMenu.SetPrimary(running ? "\uE71A" : "\uE768",
                 _text.Get(running ? "trayStop" : "trayStart"));
             _trayMenu.Show();
@@ -330,7 +330,7 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        bool running = _launchInFlight || _inlineLaunchLoading || _gameProcess is { HasExited: false };
+        bool running = _launchInFlight || _inlineLaunchLoading || Engine.LauncherProcess.IsRunningNoPump(_gameProcess);
         ShowFromTray();
         if (running)
         {
@@ -404,34 +404,38 @@ public sealed partial class MainWindow
         if (_closed || _uiMemoryReleased || AppWindow.IsVisible)
             return;
 
-        var process = Process.GetCurrentProcess();
-        long before = process.WorkingSet64;
+        _uiMemoryReleased = true;
+        // 背景位图是最大的一块，先在 UI 线程放掉；GC.WaitForPendingFinalizers 会泵送 STA/COM 消息，
+        // 移出 DispatcherQueueTimer.Tick 所在的 UI 线程执行。
+        BackdropImage.Source = null;
+        BackdropLayer.Visibility = Visibility.Collapsed;
 
-        try
+        _ = Task.Run(() =>
         {
-            // 背景位图是最大的一块，先放掉；别的（页面缓存、装饰层）交给 GC。
-            BackdropImage.Source = null;
-            BackdropLayer.Visibility = Visibility.Collapsed;
+            var process = Process.GetCurrentProcess();
+            long before = process.WorkingSet64;
 
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Forced, blocking: true);
 
-            // GC 放掉的是托管堆，进程工作集里还留着已释放的页；通知系统回收。
-            _ = EmptyWorkingSet(process.Handle);
-        }
-        catch (Exception error)
-        {
-            Engine.LauncherLog.Write("tray", $"释放界面内存失败：{error.Message}");
-        }
-        finally
-        {
-            _uiMemoryReleased = true;
-            process.Refresh();
-            long after = process.WorkingSet64;
-            Engine.LauncherLog.Write("tray",
-                $"收进托盘 {TrayMemoryReleaseDelay.TotalSeconds:0} 秒，释放界面内存：工作集 {Format(before)} → {Format(after)}");
-        }
+                // GC 放掉的是托管堆，进程工作集里还留着已释放的页；通知系统回收。
+                _ = EmptyWorkingSet(process.Handle);
+            }
+            catch (Exception error)
+            {
+                Engine.LauncherLog.Write("tray", $"释放界面内存失败：{error.Message}");
+            }
+            finally
+            {
+                process.Refresh();
+                long after = process.WorkingSet64;
+                Engine.LauncherLog.Write("tray",
+                    $"收进托盘 {TrayMemoryReleaseDelay.TotalSeconds:0} 秒，释放界面内存：工作集 {Format(before)} → {Format(after)}");
+            }
+        });
     }
 
     private void RestoreUiMemory()

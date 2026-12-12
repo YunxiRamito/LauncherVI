@@ -1110,7 +1110,9 @@ internal static class RepositoryExtras
                 line => log(line, "info"), LauncherRuntime.Settings.Ui.LogMode);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(commandTimeout);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            await (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
+                ? Task.Run(() => process.WaitForExitAsync(timeout.Token), timeout.Token)
+                : process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
             if (process.ExitCode != 0)
                 return new(false, $"端口下载命令退出码 {process.ExitCode}");
 

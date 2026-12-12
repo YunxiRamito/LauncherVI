@@ -9,7 +9,7 @@ public sealed partial class MainWindow
     private bool _clearingShaders;
 
     private bool ShaderCacheInUse() => _launchInFlight || _inlineLaunchLoading ||
-        _gameProcess is { HasExited: false } || LauncherRuntime.Jobs.Active().Count != 0;
+        LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count != 0;
 
     private async Task<string> ClearShadersAsync()
     {
@@ -40,7 +40,7 @@ public sealed partial class MainWindow
                 LauncherDialog.Text($"{scope}\n{path}\n\n{_text.Get("shaderCleanupConfirm")}", theme),
                 primaryButtonText: _text.Get("precompileClearCache"), closeButtonText: _text.Get("cancel"),
                 defaultButton: ContentDialogButton.Close);
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || _closed)
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
                 return string.Empty;
             if (ShaderCacheInUse() || settings != LauncherRuntime.Settings || repo != settings.Ui.SelectedRepo ||
                 directory != LauncherPrecompile.PortCacheDir(settings, repo))

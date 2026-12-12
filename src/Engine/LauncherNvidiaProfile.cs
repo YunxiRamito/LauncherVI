@@ -145,7 +145,11 @@ internal static class LauncherNvidiaProfile
         || text.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
         || text.Contains("Usage:", StringComparison.OrdinalIgnoreCase);
 
-    internal static async Task<NvidiaProfileProbeResult> ProbeAsync(string? repo, string exe, string workdir,
+    internal static Task<NvidiaProfileProbeResult> ProbeAsync(string? repo, string exe, string workdir,
+        IReadOnlyList<GpuAdapter>? adapters, CancellationToken cancellation) =>
+        Task.Run(() => ProbeCoreAsync(repo, exe, workdir, adapters, cancellation), cancellation);
+
+    private static async Task<NvidiaProfileProbeResult> ProbeCoreAsync(string? repo, string exe, string workdir,
         IReadOnlyList<GpuAdapter>? adapters, CancellationToken cancellation)
     {
         var list = adapters ?? LauncherGpuInventory.Detect();
@@ -213,7 +217,10 @@ internal static class LauncherNvidiaProfile
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             timeout.CancelAfter(ApplyTimeout);
-            await elevated.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            // 严禁在 WinUI [STAThread] 上同步进入 Process.WaitForExitAsync / HasExited：
+            // .NET 的 ProcessManager.HasExited 会经 WaitHandle.WaitOne(0) 进入 combase!CoWaitForMultipleHandles
+            // 泵送 Win32 消息并重入 XAML 帧 Tick，触发 Microsoft.UI.Xaml.dll 0xC000027B (E_UNEXPECTED)。
+            await Task.Run(() => elevated.WaitForExitAsync(timeout.Token), timeout.Token).ConfigureAwait(false);
             int code = elevated.ExitCode;
             if (code == 0)
             {
@@ -241,7 +248,11 @@ internal static class LauncherNvidiaProfile
 
     private readonly record struct ProcessRunOutcome(bool Ok, int ExitCode, string Output);
 
-    private static async Task<ProcessRunOutcome> RunProcessAsync(string exe, IReadOnlyList<string> args,
+    private static Task<ProcessRunOutcome> RunProcessAsync(string exe, IReadOnlyList<string> args,
+        TimeSpan timeout, string workdir, CancellationToken cancellation) =>
+        Task.Run(() => RunProcessCoreAsync(exe, args, timeout, workdir, cancellation), cancellation);
+
+    private static async Task<ProcessRunOutcome> RunProcessCoreAsync(string exe, IReadOnlyList<string> args,
         TimeSpan timeout, string workdir, CancellationToken cancellation)
     {
         Process? process = null;
