@@ -551,6 +551,7 @@ internal sealed partial class FallbackFpsCollector
     private volatile bool _hasDrawCountSignal;
     private volatile bool _inWorld = true;
     private volatile int _pipelinesBeingMade;
+    private volatile string _detectedErrorSummary = string.Empty;
 
     internal string DetectedUpscaler => _detectedUpscaler;
     internal string DetectedRenderResolution => _detectedRenderResolution;
@@ -564,8 +565,11 @@ internal sealed partial class FallbackFpsCollector
     internal long DetectedPeakVramBytes => _detectedPeakVramMb > 0 ? (long)_detectedPeakVramMb * 1024L * 1024L : 0;
     internal long DetectedPeakSharedVramBytes => _detectedPeakSharedVramMb > 0 ? (long)_detectedPeakSharedVramMb * 1024L * 1024L : 0;
     internal bool? DetectedVramStreamPressure => _detectedVramStreamPressure ? true : null;
+    internal string DetectedErrorSummary => _detectedErrorSummary;
     /// <summary>当端口输出 draws/frame 时，&lt; 500 或后台仍有大量管线在编译（&gt; 50）代表加载/菜单/编译期；无该信号时默认 true。</summary>
     internal bool IsInWorld => (!_hasDrawCountSignal || _inWorld) && _pipelinesBeingMade <= 50;
+    /// <summary>仅当端口日志明确回报 draws/frame &gt;= 500 且管线编译稳定时为 true，可用于非 XInput 手柄或子进程渲染时的自动解锁。</summary>
+    internal bool IsConfirmedInWorld => _hasDrawCountSignal && _inWorld && _pipelinesBeingMade <= 50;
 
     internal double? ComputeAverageGpuBusyPct()
     {
@@ -591,6 +595,7 @@ internal sealed partial class FallbackFpsCollector
             text = AnsiEscapeRegex().Replace(text, string.Empty);
 
         ObserveGraphicsHints(text);
+        ObserveErrorHints(text);
 
         if (_isRecordingActive is not null && !_isRecordingActive())
             return;
@@ -778,14 +783,33 @@ internal sealed partial class FallbackFpsCollector
 
         if (_detectedFrameGenType.Length == 0)
         {
-            if ((text.Contains("dlssg", StringComparison.OrdinalIgnoreCase) || text.Contains("dlss-g", StringComparison.OrdinalIgnoreCase))
-                && !text.Contains("not available", StringComparison.OrdinalIgnoreCase)
-                && !text.Contains("disabled", StringComparison.OrdinalIgnoreCase))
-                _detectedFrameGenType = "dlss";
-            else if (text.Contains("frame generation", StringComparison.OrdinalIgnoreCase)
-                && text.Contains("fsr", StringComparison.OrdinalIgnoreCase)
-                && !text.Contains("disabled", StringComparison.OrdinalIgnoreCase))
-                _detectedFrameGenType = "fsr";
+            bool looksDisabledOrUnsupported =
+                text.Contains("not available", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("unavailable", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("disabled", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("skipped", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("failed", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("=off", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("=0", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("=false", StringComparison.OrdinalIgnoreCase);
+
+            bool looksActivated =
+                text.Contains("enabled", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("active", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("initialized", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("created", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("feature made", StringComparison.OrdinalIgnoreCase);
+
+            if (!looksDisabledOrUnsupported && looksActivated)
+            {
+                if (text.Contains("dlssg", StringComparison.OrdinalIgnoreCase) || text.Contains("dlss-g", StringComparison.OrdinalIgnoreCase))
+                    _detectedFrameGenType = "dlss";
+                else if (text.Contains("frame generation", StringComparison.OrdinalIgnoreCase)
+                    && text.Contains("fsr", StringComparison.OrdinalIgnoreCase))
+                    _detectedFrameGenType = "fsr";
+            }
         }
 
         if (_detectedFpsCap == 0 && text.Contains("frame_rate", StringComparison.OrdinalIgnoreCase))
@@ -940,6 +964,25 @@ internal sealed partial class FallbackFpsCollector
             }
         }
     }
+
+    private void ObserveErrorHints(string text)
+    {
+        if (text.Length < 6 || text.Contains("draws/frame", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("session watch", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("0 errors", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("no error", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!ErrorLineHintRegex().IsMatch(text))
+            return;
+
+        string cleaned = LauncherBenchmarkCollector.SanitizeErrorSummary(text);
+        if (cleaned.Length > 0)
+            _detectedErrorSummary = cleaned.Length > 300 ? cleaned[..300] : cleaned;
+    }
+
+    [GeneratedRegex(@"\b(?:panic|fatal|error:|dxgi_error_[a-z0-9_]+|vk_error_[a-z0-9_]+|access violation|out of memory|device lost|device hung|assertion failed|unhandled exception|failed to (?:open|load|create|init|compile|allocate)|file not found|missing required)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ErrorLineHintRegex();
 
     [GeneratedRegex(@"\x1b\[[0-9;]*m")]
     private static partial Regex AnsiEscapeRegex();
@@ -1165,20 +1208,31 @@ internal sealed class ProcessVramSampler : IDisposable
 /// </summary>
 internal sealed class PlayerActivityGate : IDisposable
 {
-    private const int DefaultRequiredInputs = 6;
-    private const int DefaultWindowMs = 5000;
-    private const int WasdHoldMs = 1000;
-    private const int PadStickHoldMs = 1200;
+    private const int DefaultRequiredInputs = 4;
+    private const int DefaultWindowMs = 6000;
+    private const int WasdHoldMs = 800;
+    private const int PadStickHoldMs = 600;
+    private const int InWorldAutoArmMs = 20_000;
+    private const int CursorMoveThresholdPx = 32;
+    private const long CursorInputCooldownMs = 300;
     private const int PollIntervalMs = 100;
     private const int ForegroundPollIntervalMs = 500;
-    private const short StickDeadzone = 16000;
+    private const short StickDeadzone = 12000;
+    private const byte TriggerThreshold = 40;
 
-    // 键盘只监听 W / A / S / D：5 秒内按下 6 次，或任意 WASD 单次长按 ≥ 1 秒即触发。
-    private static readonly int[] WatchedVirtualKeys = [0x57, 0x41, 0x53, 0x44]; // W, A, S, D
+    // 监听常用游戏操控键：WASD、方向键、空格、Shift、E/F 以及鼠标左右键，兼顾键鼠与非 WASD 操控习惯。
+    private static readonly int[] WatchedVirtualKeys =
+    [
+        0x57, 0x41, 0x53, 0x44, // W, A, S, D
+        0x20, 0x10, 0x45, 0x46, // Space, Shift, E, F
+        0x25, 0x26, 0x27, 0x28, // Left, Up, Right, Down
+        0x01, 0x02,             // Mouse Left, Right
+    ];
 
     private readonly int _gamePid;
     private readonly int _requiredInputs;
     private readonly int _windowMs;
+    private readonly Func<bool>? _isConfirmedInWorld;
     private readonly CancellationTokenSource _cts = new();
     private readonly Thread _worker;
     private volatile bool _armed;
@@ -1190,11 +1244,12 @@ internal sealed class PlayerActivityGate : IDisposable
     public bool IsGameForeground => _gameForeground;
     public int ActiveGameplaySeconds => (int)Math.Round(Interlocked.Read(ref _activeForegroundMs) / 1000.0);
 
-    private PlayerActivityGate(int gamePid, int requiredInputs, int windowMs)
+    private PlayerActivityGate(int gamePid, int requiredInputs, int windowMs, Func<bool>? isConfirmedInWorld)
     {
         _gamePid = gamePid;
         _requiredInputs = Math.Max(1, requiredInputs);
         _windowMs = Math.Max(1000, windowMs);
+        _isConfirmedInWorld = isConfirmedInWorld;
         _worker = new Thread(PollLoop)
         {
             Name = "LauncherVI-StarScout-InputGate",
@@ -1204,40 +1259,78 @@ internal sealed class PlayerActivityGate : IDisposable
         _worker.Start();
     }
 
-    internal static PlayerActivityGate? Start(int gamePid, int requiredInputs = DefaultRequiredInputs, int windowMs = DefaultWindowMs) =>
-        gamePid > 0 ? new PlayerActivityGate(gamePid, requiredInputs, windowMs) : null;
+    internal static PlayerActivityGate? Start(
+        int gamePid,
+        int requiredInputs = DefaultRequiredInputs,
+        int windowMs = DefaultWindowMs,
+        Func<bool>? isConfirmedInWorld = null) =>
+        gamePid > 0 ? new PlayerActivityGate(gamePid, requiredInputs, windowMs, isConfirmedInWorld) : null;
 
     private void PollLoop()
     {
         bool[] prevKeys = new bool[WatchedVirtualKeys.Length];
         long[] keyHoldStartTick = new long[WatchedVirtualKeys.Length];
         long[] padStickHoldStartTick = new long[4];
+        ushort[] prevPadButtons = new ushort[4];
+        bool[] prevPadTriggers = new bool[4];
         var recentInputs = new Queue<long>(12);
         bool xinput14Available = true;
         bool xinput910Available = true;
+        bool hasLastCursor = false;
+        POINT lastCursor = default;
+        long lastCursorInputTick = 0;
+        long inWorldSinceTick = 0;
+        bool everObservedFg = false;
 
         try
         {
             while (!_cts.IsCancellationRequested && !_armed)
             {
+                long now = Environment.TickCount64;
                 bool fg = IsGameWindowForeground(_gamePid);
+                if (fg)
+                    everObservedFg = true;
                 _gameForeground = fg;
+
+                // 若端口日志连续 ≥20 秒确认已进入 3D 世界（draws/frame >= 500 且无管线编译风暴），
+                // 即使玩家使用非 XInput 手柄（DualSense/DirectInput）或端口使用子进程窗口，也自动解锁采样。
+                bool confirmedInWorld = _isConfirmedInWorld is not null && _isConfirmedInWorld();
+                if (confirmedInWorld)
+                {
+                    if (inWorldSinceTick == 0)
+                        inWorldSinceTick = now;
+                    else if (now - inWorldSinceTick >= InWorldAutoArmMs)
+                    {
+                        _armed = true;
+                        _gameForeground = fg || !everObservedFg;
+                        LauncherLog.Write("telemetry",
+                            $"端口日志连续确认进入 3D 世界 ≥ {InWorldAutoArmMs / 1000} 秒，自动开始帧率性能采样");
+                        break;
+                    }
+                }
+                else
+                {
+                    inWorldSinceTick = 0;
+                }
+
                 if (!fg)
                 {
                     Array.Clear(prevKeys);
                     Array.Clear(keyHoldStartTick);
                     Array.Clear(padStickHoldStartTick);
+                    Array.Clear(prevPadButtons);
+                    Array.Clear(prevPadTriggers);
+                    hasLastCursor = false;
                     if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
                         break;
                     continue;
                 }
 
-                long now = Environment.TickCount64;
                 int newInputCount = 0;
-                bool wasdHoldTrigger = false;
+                bool holdTrigger = false;
                 bool padStickTrigger = false;
 
-                // 1. 键盘 WASD：5 秒内按下 6 次，或单次长按 ≥ 1 秒
+                // 1. 键盘与鼠标按键：6 秒内按下 4 次，或单次长按 ≥ 0.8 秒
                 for (int i = 0; i < WatchedVirtualKeys.Length; i++)
                 {
                     bool down = (GetAsyncKeyState(WatchedVirtualKeys[i]) & 0x8000) != 0;
@@ -1248,9 +1341,9 @@ internal sealed class PlayerActivityGate : IDisposable
                             newInputCount++;
                             keyHoldStartTick[i] = now;
                         }
-                        else if (keyHoldStartTick[i] > 0 && now - keyHoldStartTick[i] >= WasdHoldMs)
+                        else if (i < 4 && keyHoldStartTick[i] > 0 && now - keyHoldStartTick[i] >= WasdHoldMs)
                         {
-                            wasdHoldTrigger = true;
+                            holdTrigger = true;
                         }
                     }
                     else
@@ -1260,7 +1353,29 @@ internal sealed class PlayerActivityGate : IDisposable
                     prevKeys[i] = down;
                 }
 
-                // 2. XInput 手柄左右摇杆：长推 ≥ 1.2 秒触发
+                // 2. 鼠标视角位移检测（仅在游戏处于前台时）
+                if (GetCursorPos(out POINT cursor))
+                {
+                    if (hasLastCursor)
+                    {
+                        int dx = Math.Abs(cursor.X - lastCursor.X);
+                        int dy = Math.Abs(cursor.Y - lastCursor.Y);
+                        if ((dx >= CursorMoveThresholdPx || dy >= CursorMoveThresholdPx)
+                            && now - lastCursorInputTick >= CursorInputCooldownMs)
+                        {
+                            newInputCount++;
+                            lastCursorInputTick = now;
+                            lastCursor = cursor;
+                        }
+                    }
+                    else
+                    {
+                        lastCursor = cursor;
+                        hasLastCursor = true;
+                    }
+                }
+
+                // 3. XInput 手柄：摇杆长推 ≥ 0.6 秒，或按键/扳机上升沿计入操作
                 if (xinput14Available || xinput910Available)
                 {
                     for (uint slot = 0; slot < 4; slot++)
@@ -1268,8 +1383,21 @@ internal sealed class PlayerActivityGate : IDisposable
                         if (!TryReadXInput(slot, ref xinput14Available, ref xinput910Available, out XINPUT_STATE state))
                         {
                             padStickHoldStartTick[slot] = 0;
+                            prevPadButtons[slot] = 0;
+                            prevPadTriggers[slot] = false;
                             continue;
                         }
+
+                        ushort buttons = state.Gamepad.wButtons;
+                        if ((buttons & ~prevPadButtons[slot]) != 0)
+                            newInputCount++;
+                        prevPadButtons[slot] = buttons;
+
+                        bool triggerDown = state.Gamepad.bLeftTrigger > TriggerThreshold
+                                           || state.Gamepad.bRightTrigger > TriggerThreshold;
+                        if (triggerDown && !prevPadTriggers[slot])
+                            newInputCount++;
+                        prevPadTriggers[slot] = triggerDown;
 
                         bool stickActive = Math.Abs((int)state.Gamepad.sThumbLX) > StickDeadzone
                                            || Math.Abs((int)state.Gamepad.sThumbLY) > StickDeadzone
@@ -1278,9 +1406,14 @@ internal sealed class PlayerActivityGate : IDisposable
                         if (stickActive)
                         {
                             if (padStickHoldStartTick[slot] == 0)
+                            {
                                 padStickHoldStartTick[slot] = now;
+                                newInputCount++;
+                            }
                             else if (now - padStickHoldStartTick[slot] >= PadStickHoldMs)
+                            {
                                 padStickTrigger = true;
+                            }
                         }
                         else
                         {
@@ -1289,7 +1422,7 @@ internal sealed class PlayerActivityGate : IDisposable
                     }
                 }
 
-                if (wasdHoldTrigger)
+                if (holdTrigger)
                 {
                     _armed = true;
                     _gameForeground = true;
@@ -1320,7 +1453,7 @@ internal sealed class PlayerActivityGate : IDisposable
                         _armed = true;
                         _gameForeground = true;
                         LauncherLog.Write("telemetry",
-                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次 WASD 按键），正式开始帧率性能采样");
+                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键鼠/手柄输入），正式开始帧率性能采样");
                         break;
                     }
                 }
@@ -1329,7 +1462,8 @@ internal sealed class PlayerActivityGate : IDisposable
                     break;
             }
 
-            // 触发后切到超低频（500ms）仅监控游戏是否在前台，用于切屏暂停记帧和统计真实游玩时长。
+            // 触发后切到超低频（500ms）监控游戏是否在前台，用于切屏暂停记帧和统计真实游玩时长；
+            // 若渲染窗口属于子进程（从未命中主 PID 前台），则按端口日志的 3D 世界状态继续累计活跃时长。
             long lastTick = Environment.TickCount64;
             while (_armed && !_cts.IsCancellationRequested)
             {
@@ -1337,8 +1471,11 @@ internal sealed class PlayerActivityGate : IDisposable
                     break;
                 long now = Environment.TickCount64;
                 bool fg = IsGameWindowForeground(_gamePid);
-                _gameForeground = fg;
                 if (fg)
+                    everObservedFg = true;
+                bool activeNow = fg || (!everObservedFg && _isConfirmedInWorld is not null && _isConfirmedInWorld());
+                _gameForeground = activeNow;
+                if (activeNow)
                 {
                     long delta = Math.Clamp(now - lastTick, 0, 2000);
                     Interlocked.Add(ref _activeForegroundMs, delta);
@@ -1438,8 +1575,18 @@ internal sealed class PlayerActivityGate : IDisposable
         public XINPUT_GAMEPAD Gamepad;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);

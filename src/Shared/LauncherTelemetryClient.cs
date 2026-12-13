@@ -74,6 +74,7 @@ internal sealed class BenchmarkTelemetryPayload
     public int DurationSec { get; init; }
     public int? ActiveGameplaySec { get; init; }
     public int ExitCode { get; init; }
+    public bool ForceStopped { get; init; }
     public string ErrorSummary { get; init; } = string.Empty;
     public string TelemetryMode { get; init; } = "basic";
 }

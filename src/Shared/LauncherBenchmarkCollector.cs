@@ -25,6 +25,16 @@ internal readonly record struct BenchmarkFrameStats(
     double? StutterPct = null);
 
 /// <summary>
+/// Authoritative exit outcome captured by the process owner (<c>WatchGameExitAsync</c>) before
+/// disposing the <see cref="Process"/> handle, preventing mid-game crash exit codes from being lost
+/// when the PID handle is closed between polling ticks.
+/// </summary>
+internal readonly record struct GameRunExitOutcome(
+    int ExitCode,
+    bool ForceStopped,
+    string ErrorSummary);
+
+/// <summary>
 /// Low-overhead hardware spec and gameplay telemetry collector.
 /// Zero DLL injection, zero network/disk I/O while the game is running.
 /// All telemetry is packaged and uploaded asynchronously only after the game exits.
@@ -57,7 +67,9 @@ internal static partial class LauncherBenchmarkCollector
         CancellationToken ct = default,
         FallbackFpsCollector? fallbackFps = null,
         IReadOnlyDictionary<string, string>? launchEnv = null,
-        LaunchParamsSettings? activeParams = null)
+        LaunchParamsSettings? activeParams = null,
+        DateTimeOffset? runStartedAt = null,
+        Task<GameRunExitOutcome>? exitOutcomeTask = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo))
             return;
@@ -87,7 +99,7 @@ internal static partial class LauncherBenchmarkCollector
                 ownsTracked = false;
             }
 
-            DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+            DateTimeOffset startedAt = runStartedAt ?? DateTimeOffset.UtcNow;
             string resolution = string.Empty;
             string displayMode = string.Empty;
             long peakWorkingSetBytes = 0;
@@ -105,7 +117,9 @@ internal static partial class LauncherBenchmarkCollector
             bool vsyncOn = inferred.VsyncOn;
 
             var fpsFallback = fallbackFps ?? new FallbackFpsCollector();
-            using PlayerActivityGate? activityGate = isConsented() ? PlayerActivityGate.Start(pid) : null;
+            using PlayerActivityGate? activityGate = isConsented()
+                ? PlayerActivityGate.Start(pid, isConfirmedInWorld: () => fpsFallback.IsConfirmedInWorld)
+                : null;
             if (activityGate is not null)
                 fpsFallback.AttachActivityGate(() => activityGate.IsActive);
             using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate, fpsFallback) : null;
@@ -195,9 +209,38 @@ internal static partial class LauncherBenchmarkCollector
                 return;
 
             int exitCode = 0;
+            bool forceStopped = false;
+            string externalErrorSummary = string.Empty;
+            bool hasExitOutcome = false;
+
+            if (exitOutcomeTask is not null)
+            {
+                try
+                {
+                    var completed = await Task.WhenAny(exitOutcomeTask, Task.Delay(3000, ct)).ConfigureAwait(false);
+                    if (ReferenceEquals(completed, exitOutcomeTask) && exitOutcomeTask.IsCompletedSuccessfully)
+                    {
+                        var outcome = await exitOutcomeTask.ConfigureAwait(false);
+                        exitCode = outcome.ExitCode;
+                        forceStopped = outcome.ForceStopped;
+                        externalErrorSummary = outcome.ErrorSummary ?? string.Empty;
+                        hasExitOutcome = true;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch
+                {
+                    // Fall back to process handle query below.
+                }
+            }
+
             try
             {
-                exitCode = tracked.ExitCode;
+                if (!hasExitOutcome)
+                    exitCode = tracked.ExitCode;
                 long finalPeak = Math.Max(tracked.PeakWorkingSet64, tracked.WorkingSet64);
                 if (finalPeak > peakWorkingSetBytes)
                     peakWorkingSetBytes = finalPeak;
@@ -259,9 +302,16 @@ internal static partial class LauncherBenchmarkCollector
 
             scoutToast?.SendProgress(58, "翻日志查字典中...");
 
-            string errorSummary = exitCode != 0
-                ? SanitizeErrorSummary($"Process exited with code 0x{exitCode:X8} ({exitCode})")
-                : string.Empty;
+            string errorSummary = string.Empty;
+            if (!forceStopped && exitCode != 0)
+            {
+                string rawSummary = !string.IsNullOrWhiteSpace(externalErrorSummary)
+                    ? externalErrorSummary
+                    : !string.IsNullOrWhiteSpace(fpsFallback.DetectedErrorSummary)
+                        ? fpsFallback.DetectedErrorSummary
+                        : $"Process exited with code 0x{exitCode:X8} ({exitCode})";
+                errorSummary = SanitizeErrorSummary(rawSummary);
+            }
 
             // 补入端口运行日志里识别到的显示模式 / 超分 / 光追 / 档位 / 锁帧 / 插帧信息
             if (string.IsNullOrEmpty(displayMode) && !string.IsNullOrEmpty(fpsFallback.DetectedWindowMode))
@@ -296,10 +346,19 @@ internal static partial class LauncherBenchmarkCollector
                     frameGenMultiplier = 2;
             }
 
+            // 硬件能力校验：非 RTX 40/50 系显卡无法开启 DLSS 帧生成，避免配置残留或探测日志造成误标。
+            if (frameGenType == "dlss" && !SupportsDlssFrameGen(hw.Gpu))
+            {
+                frameGenDetected = false;
+                frameGenType = "none";
+                frameGenMultiplier = null;
+            }
+
             // 区分原始帧率与插帧后帧率：
             // - Lossless Scaling / 游戏自报原生帧率（basic 模式）：采到的本来就是原始帧率。
             // - ETW 模式下且明确启用了进程内 DXGI 插帧（DLSS / FSR）：ETW 采到的是插帧后输出帧率（presentedAvgFps）；
-            //   优先使用端口日志同步记录的原生渲染帧率（fallbackStats），其次按已知倍率除以倍率还原，避免污染原始帧率均值。
+            //   优先使用端口日志同步记录的原生渲染帧率（fallbackStats）；若无日志帧率，仅在呈现帧率足够高（>= 45 FPS）时按倍率还原，
+            //   避免插帧实际未生效时把 20–30 FPS 原生帧误除成 10 FPS。
             double? rawAvgFps = frameStats?.AvgFps;
             double? rawLow1Fps = frameStats?.Low1Fps;
             double? rawLow01Fps = frameStats?.Low01Fps;
@@ -313,7 +372,7 @@ internal static partial class LauncherBenchmarkCollector
                     rawLow1Fps = fallbackStats.Value.Low1Fps ?? rawLow1Fps;
                     rawLow01Fps = null;
                 }
-                else if (frameGenMultiplier is >= 2 and <= 4)
+                else if (frameGenMultiplier is >= 2 and <= 4 && frameStats.Value.AvgFps >= 45.0)
                 {
                     rawAvgFps = Math.Round(frameStats.Value.AvgFps / frameGenMultiplier.Value, 1);
                     rawLow1Fps = frameStats.Value.Low1Fps.HasValue
@@ -378,6 +437,7 @@ internal static partial class LauncherBenchmarkCollector
                 DurationSec = durationSec,
                 ActiveGameplaySec = activeGameplaySec,
                 ExitCode = exitCode,
+                ForceStopped = forceStopped,
                 ErrorSummary = errorSummary,
                 TelemetryMode = telemetryMode,
             };
@@ -447,7 +507,7 @@ internal static partial class LauncherBenchmarkCollector
         var (gpu, vramGb, driver) = ReadPrimaryGpuInfo();
         string cpu = ReadCpuName();
         double? ramGb = ReadTotalRamGb();
-        var (ramType, ramSpeedMhz, ramChannels) = DetectMemoryDetails();
+        var (ramType, ramSpeedMhz, ramChannels) = DetectMemoryDetails(cpu);
 
         return new HardwareTelemetryPayload
         {
@@ -465,7 +525,7 @@ internal static partial class LauncherBenchmarkCollector
         };
     }
 
-    internal static (string? RamType, int? RamSpeedMhz, int? RamChannels) DetectMemoryDetails()
+    internal static (string? RamType, int? RamSpeedMhz, int? RamChannels) DetectMemoryDetails(string? cpuName = null)
     {
         try
         {
@@ -478,7 +538,7 @@ internal static partial class LauncherBenchmarkCollector
             if (written < 8 || written > requiredSize)
                 return (null, null, null);
 
-            return ParseSmbiosMemoryDetails(buffer.AsSpan(0, (int)written));
+            return ParseSmbiosMemoryDetails(buffer.AsSpan(0, (int)written), cpuName);
         }
         catch
         {
@@ -486,7 +546,7 @@ internal static partial class LauncherBenchmarkCollector
         }
     }
 
-    internal static (string? RamType, int? RamSpeedMhz, int? RamChannels) ParseSmbiosMemoryDetails(ReadOnlySpan<byte> rawTable)
+    internal static (string? RamType, int? RamSpeedMhz, int? RamChannels) ParseSmbiosMemoryDetails(ReadOnlySpan<byte> rawTable, string? cpuName = null)
     {
         // RawSMBIOSData header: 4 single-byte fields + 4-byte Length (8 bytes total).
         if (rawTable.Length < 8)
@@ -566,9 +626,15 @@ internal static partial class LauncherBenchmarkCollector
             pos = next;
         }
 
+        bool isHedtOrServer = !string.IsNullOrEmpty(cpuName)
+            && (cpuName.Contains("Threadripper", StringComparison.OrdinalIgnoreCase)
+                || cpuName.Contains("Xeon", StringComparison.OrdinalIgnoreCase)
+                || cpuName.Contains("EPYC", StringComparison.OrdinalIgnoreCase));
+        // 消费级主板插满 4 根内存（2DPC）仍为双通道；仅工作站/服务器平台或 >=6 根才归为 4 通道。
         int? ramChannels = populatedSlots switch
         {
-            >= 4 => 4,
+            >= 6 => 4,
+            >= 4 when isHedtOrServer => 4,
             >= 2 => 2,
             1 => 1,
             _ => null,
@@ -707,8 +773,17 @@ internal static partial class LauncherBenchmarkCollector
                lower.Contains("apollo") ||
                lower.Contains("citrix") ||
                lower.Contains("vmware") ||
-               lower.Contains("qxl");
+               lower.Contains("qxl") ||
+               lower.Contains("todesk") ||
+               lower.Contains("gameviewer") ||
+               lower.Contains("sunflower") ||
+               lower.Contains("spacedesk") ||
+               lower.Contains("displaylink") ||
+               lower.Contains("luminon");
     }
+
+    internal static bool SupportsDlssFrameGen(string? gpu) =>
+        !string.IsNullOrWhiteSpace(gpu) && DlssFrameGenGpuRegex().IsMatch(gpu);
 
     private static int GpuPriority(string name)
     {
@@ -995,6 +1070,9 @@ internal static partial class LauncherBenchmarkCollector
 
     [GeneratedRegex(@"/Users/[^/\r\n""'<>|]+", RegexOptions.IgnoreCase)]
     private static partial Regex UnixUserPathRegex();
+
+    [GeneratedRegex(@"\bRTX\s*[45]\d{3}\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DlssFrameGenGpuRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiWhitespaceRegex();

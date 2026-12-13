@@ -929,6 +929,7 @@ public sealed partial class MainWindow
         var job = LauncherRuntime.Jobs.Start("launch", repo, repo);
         _launchJob = job;
         bool openFullProfileSettingsAfterExit = false;
+        TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
         try
         {
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
@@ -1173,6 +1174,8 @@ public sealed partial class MainWindow
             if (showConsole)
                 job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
             var benchmarkFpsObserver = new FallbackFpsCollector();
+            DateTimeOffset runStartedAt = DateTimeOffset.UtcNow;
+            benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
                 {
@@ -1182,6 +1185,20 @@ public sealed partial class MainWindow
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
                 }, showConsole);
+            // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
+            _ = LauncherBenchmarkCollector.TrackGameRunAsync(
+                _gameProcess,
+                repo,
+                installed.Version,
+                LauncherLaunch.DescribeArgv(plan.Args),
+                () => LauncherAccountClient.CurrentAccessToken,
+                () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
+                _lifetime.Token,
+                benchmarkFpsObserver,
+                plan.Env,
+                settings.EffectiveParamsFor(repo),
+                runStartedAt,
+                benchmarkExitTcs.Task);
             MarkPluginSessionStarted(_gameProcess);
             UpdateForceStopButton();
             settings.Stats.Launches++;
@@ -1195,26 +1212,22 @@ public sealed partial class MainWindow
             await WaitForGameReadyAsync(_gameProcess, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
             if (_gameProcess is null)
+            {
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, _forceStoppedByUser, string.Empty));
                 return;
+            }
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get("launchRunning"));
             _watchedGameProcess = _gameProcess;
             MinimizeToTaskbarForGame();
-            _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu);
-            _ = LauncherBenchmarkCollector.TrackGameRunAsync(
-                _gameProcess,
-                repo,
-                installed.Version,
-                LauncherLaunch.DescribeArgv(plan.Args),
-                () => LauncherAccountClient.CurrentAccessToken,
-                () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
-                _lifetime.Token,
-                benchmarkFpsObserver,
-                plan.Env,
-                settings.EffectiveParamsFor(repo));
+            _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
+                larpRetried: false,
+                benchmarkExitTcs: benchmarkExitTcs,
+                benchmarkFpsObserver: benchmarkFpsObserver);
         }
         catch (OperationCanceledException)
         {
+            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, true, string.Empty));
             job.Finish(LauncherJobState.Cancelled);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get(_forceStoppedByUser ? "launchForceStopped" : "launchCancelled"));
@@ -1223,6 +1236,7 @@ public sealed partial class MainWindow
                                           or ArgumentException or HttpRequestException or InvalidDataException
                                           or System.ComponentModel.Win32Exception)
         {
+            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, _forceStoppedByUser, string.Empty));
             job.Finish(LauncherJobState.Failed, null, error.Message);
             await FailAsync(_text.Get("launchFailedTitle"), error.Message).ConfigureAwait(true);
         }
@@ -2188,10 +2202,13 @@ public sealed partial class MainWindow
 
     /// <summary>Wait for the game to exit, then explain the exit code when it is not 0.</summary>
     private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
-        LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false)
+        LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
+        TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
+        FallbackFpsCollector? benchmarkFpsObserver = null)
     {
         bool forceStopped = false;
-        int code;
+        int code = 0;
+        bool outcomeReported = false;
         // 标题自己写的转储只有「本次运行之后」的才算数，先把起点记下来。
         DateTime startedUtc;
         try
@@ -2205,159 +2222,255 @@ public sealed partial class MainWindow
         }
         try
         {
-            await LauncherProcess.WaitForExitOffThreadAsync(process, _lifetime.Token);
-            // Read the exit code before disposing: Process throws
-            // "No process is associated with this object" once it has been disposed.
-            code = process.ExitCode;
-        }
-        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException)
-        {
-            return;
+            try
+            {
+                await LauncherProcess.WaitForExitOffThreadAsync(process, _lifetime.Token);
+                // Read the exit code before disposing: Process throws
+                // "No process is associated with this object" once it has been disposed.
+                code = process.ExitCode;
+            }
+            catch (Exception error) when (error is OperationCanceledException or InvalidOperationException)
+            {
+                return;
+            }
+            finally
+            {
+                forceStopped = _forceStoppedProcesses.Remove(process);
+                if (ReferenceEquals(_watchedGameProcess, process))
+                    _watchedGameProcess = null;
+                process.Dispose();
+                if (ReferenceEquals(_gameProcess, process))
+                    _gameProcess = null;
+                if (!_closed)
+                    UpdateForceStopButton();
+            }
+
+            EndPluginSession(code, _launchFlowStartedAt is { } startedAt
+                ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
+                : 0);
+
+            if (forceStopped || code == 0)
+            {
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(code, forceStopped, string.Empty));
+                outcomeReported = true;
+            }
+
+            if (_closed)
+                return;
+
+            if (forceStopped)
+            {
+                RestoreFromGameMinimize();
+                return;
+            }
+
+            var diagnosis = LauncherLaunch.DescribeExitCode(code);
+            if (code == 0)
+            {
+                SetLaunchHint(null);
+                RestoreFromGameMinimize();
+                return;
+            }
+
+            if (plan is null)
+            {
+                string summary = $"0x{code:X8}";
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
+                    code,
+                    false,
+                    BuildTelemetryCrashSummary(code, LauncherLarpLaunch.Failure.None, null, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
+                outcomeReported = true;
+                string report = BuildCrashDiagnosticReport(repo, code, summary, null);
+                SetLaunchHint(null);
+                RestoreFromGameMinimize();
+                await ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report);
+                return;
+            }
+
+            var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
+            if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
+                && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
+                && TryRestartLarp(recovery, repo, larpGpu))
+            {
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
+                    code,
+                    false,
+                    BuildTelemetryCrashSummary(code, larpFailures, larpOutput.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
+                outcomeReported = true;
+                return;
+            }
+
+            // A startup crash on a Series S-capable port gets one automatic relaunch
+            // with the Series S profile before we bother the user with a dialog.
+            var adapter = LauncherRuntime.AdapterFor(repo);
+            if (!LauncherLarpLaunch.IsPackage(plan.Exe) && adapter is not null && ShouldRetryWithSeriesS(code, plan, adapter, repo))
+            {
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
+                    code,
+                    false,
+                    BuildTelemetryCrashSummary(code, larpFailures, larpOutput?.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
+                outcomeReported = true;
+                await RetryWithSeriesSAsync(plan, adapter, repo);
+                return;
+            }
+
+            RestoreFromGameMinimize();
+
+            var evidence = LauncherLaunch.ScanVictoryLog(startedUtc.ToLocalTime(), plan.Workdir);
+            // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。
+            // 只认本次进程启动之后写下的记录 —— 早于 startedUtc 的是上一次运行留下的，
+            // 拿它当本次证据会把旧崩溃的偏移安到新崩溃上。
+            var portLog = LauncherPortLog.Scan(startedUtc);
+            // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
+            var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, startedUtc.ToLocalTime());
+            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
+                code,
+                false,
+                BuildTelemetryCrashSummary(
+                    code,
+                    larpFailures,
+                    larpOutput?.LastPipelineHash,
+                    gameCrash?.Exception,
+                    evidence?.Error,
+                    portLog?.Report,
+                    benchmarkFpsObserver?.DetectedErrorSummary)));
+            outcomeReported = true;
+            string detail = $"{diagnosis.Title} (0x{code:X8})";
+            string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
+            if (diagnosis.Hint.Length > 0)
+                detail += $"\n{diagnosis.Hint}";
+            if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DriverCapability))
+            {
+                reason = _text.Get("launchLarpDriverCapability");
+                if (larpGpu is { DriverVersion.Length: > 0 })
+                    detail += $"\n{larpGpu.Name} · {larpGpu.DriverVersion}";
+            }
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.CommitExhausted))
+                reason = _text.Get("launchLarpCommitExhausted");
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.OutOfMemory))
+                reason = _text.Get("launchLarpOutOfMemory");
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DeviceLost))
+                reason = _text.Get("launchLarpDeviceLost");
+            if (larpFailures != LauncherLarpLaunch.Failure.None)
+                detail += $"\n{reason}";
+            if (larpOutput is { LastPipelineHash.Length: > 0 })
+                detail += $"\n崩溃管线: {larpOutput.LastPipelineHash}";
+            if (portLog is { Report.Length: > 0 } crash)
+                detail += $"\n{crash.Report}";
+            // 标题（Breakpad）崩之前会自己写转储，就落在端口的临时目录里；抄出来才好交给端口作者。
+            var titleDumps = await Task.Run(() => LauncherTitleDumps.Collect(startedUtc, LauncherPaths.DataDir, LauncherPaths.LogDir)).ConfigureAwait(true);
+            if (titleDumps is { } dumps)
+                detail += $"\n{dumps.Report}";
+            if (evidence is { Error.Length: > 0 } found)
+                detail += $"\n{found.Name}: {found.Error}";
+            // 变量名别叫 crash：上面端口日志那一块已经用过这个模式变量名。
+            if (gameCrash is { File.Length: > 0 } crashed)
+            {
+                if (crashed.Exception.Length > 0)
+                    detail += $"\n{crashed.Name}: {crashed.Exception}";
+                if (crashed.Frame.Length > 0 && !crashed.Exception.Contains(crashed.Frame, StringComparison.Ordinal))
+                    detail += $"\n栈顶: {crashed.Frame}";
+                detail += $"\n崩溃日志: {crashed.File}";
+                LauncherLog.Write("launch",
+                    $"游戏崩溃证据：{crashed.File}（{crashed.Exception}）");
+            }
+            if (plan.Notes.Count > 0)
+                detail += "\n" + string.Join("\n", plan.Notes);
+
+            var rdna4Kind = LauncherLarpLaunch.DiagnoseRdna4Crash(repo, plan.Exe, code, larpFailures, detail, plan.Env);
+            Rdna4UpscalerCrashFix? rdna4Fix = null;
+            if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint)
+            {
+                reason = _text.Get("rdna4UpscalerCrashReason");
+                detail += $"\n{reason}";
+                var crashProfile = LauncherPortProfiles.ResolveForRepo(repo, portDir: LauncherRuntime.InstalledFor(repo)?.PortDir);
+                rdna4Fix = new Rdna4UpscalerCrashFix(repo, crashProfile);
+            }
+            else if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.MiniXsDriverInternalError)
+            {
+                reason = _text.Get("rdna4MiniXsCrashReason");
+                detail += $"\n{reason}";
+            }
+
+            string diagnosticReport = BuildCrashDiagnosticReport(repo, code, detail, plan);
+            // 进程已经退出了，副标题别再挂着「游戏运行中」。
+            SetLaunchHint(null);
+            // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」；
+            // 若为 0x887A0005/0x887A0006 设备重置且当前端口尚未应用 NVIDIA 着色器缓存配置，附带一键提权修复条。
+            NvidiaProfileCrashFix? nvFix = null;
+            if (LauncherNvidiaProfile.IsDeviceRemovedCrash(code, larpFailures, detail)
+                && LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
+            {
+                try
+                {
+                    var nvProbe = await LauncherNvidiaProfile.ProbeAsync(repo, plan.Exe, plan.Workdir, adapters: null, _lifetime.Token)
+                        .ConfigureAwait(true);
+                    if (nvProbe.Status == NvidiaProfileStatus.NeedsApply)
+                        nvFix = new NvidiaProfileCrashFix(repo, plan.Exe, plan.Workdir, nvProbe.Protocol, nvProbe.TargetMiB);
+                }
+                catch (OperationCanceledException) { }
+            }
+            await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
+                nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix).ConfigureAwait(true);
         }
         finally
         {
-            forceStopped = _forceStoppedProcesses.Remove(process);
-            if (ReferenceEquals(_watchedGameProcess, process))
-                _watchedGameProcess = null;
-            process.Dispose();
-            if (ReferenceEquals(_gameProcess, process))
-                _gameProcess = null;
-            if (!_closed)
-                UpdateForceStopButton();
-        }
-
-        EndPluginSession(code, _launchFlowStartedAt is { } startedAt
-            ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
-            : 0);
-
-        if (_closed)
-            return;
-
-        if (forceStopped)
-        {
-            RestoreFromGameMinimize();
-            return;
-        }
-
-        var diagnosis = LauncherLaunch.DescribeExitCode(code);
-        if (code == 0)
-        {
-            SetLaunchHint(null);
-            RestoreFromGameMinimize();
-            return;
-        }
-
-        if (plan is null)
-        {
-            string summary = $"0x{code:X8}";
-            string report = BuildCrashDiagnosticReport(repo, code, summary, null);
-            SetLaunchHint(null);
-            RestoreFromGameMinimize();
-            await ShowErrorDialogAsync(_text.Get("launchExitTitle"), summary, report);
-            return;
-        }
-
-        var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
-        if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
-            && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
-            && TryRestartLarp(recovery, repo, larpGpu))
-            return;
-
-        // A startup crash on a Series S-capable port gets one automatic relaunch
-        // with the Series S profile before we bother the user with a dialog.
-        var adapter = LauncherRuntime.AdapterFor(repo);
-        if (!LauncherLarpLaunch.IsPackage(plan.Exe) && adapter is not null && ShouldRetryWithSeriesS(code, plan, adapter, repo))
-        {
-            await RetryWithSeriesSAsync(plan, adapter, repo);
-            return;
-        }
-
-        RestoreFromGameMinimize();
-
-        var evidence = LauncherLaunch.ScanVictoryLog(startedUtc.ToLocalTime(), plan.Workdir);
-        // 端口已经把话说清楚时别再让用户猜错误码：日志里常有「哪个文件坏了」「崩在镜像哪个偏移」。
-        // 只认本次进程启动之后写下的记录 —— 早于 startedUtc 的是上一次运行留下的，
-        // 拿它当本次证据会把旧崩溃的偏移安到新崩溃上。
-        var portLog = LauncherPortLog.Scan(startedUtc);
-        // 端口自己写的崩溃日志（victory 系在端口目录、larp 在数据目录），与上面那条日志扫描互补。
-        var gameCrash = LauncherLaunch.ScanGameCrashLog(plan, startedUtc.ToLocalTime());
-        string detail = $"{diagnosis.Title} (0x{code:X8})";
-        string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
-        if (diagnosis.Hint.Length > 0)
-            detail += $"\n{diagnosis.Hint}";
-        if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DriverCapability))
-        {
-            reason = _text.Get("launchLarpDriverCapability");
-            if (larpGpu is { DriverVersion.Length: > 0 })
-                detail += $"\n{larpGpu.Name} · {larpGpu.DriverVersion}";
-        }
-        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.CommitExhausted))
-            reason = _text.Get("launchLarpCommitExhausted");
-        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.OutOfMemory))
-            reason = _text.Get("launchLarpOutOfMemory");
-        else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DeviceLost))
-            reason = _text.Get("launchLarpDeviceLost");
-        if (larpFailures != LauncherLarpLaunch.Failure.None)
-            detail += $"\n{reason}";
-        if (larpOutput is { LastPipelineHash.Length: > 0 })
-            detail += $"\n崩溃管线: {larpOutput.LastPipelineHash}";
-        if (portLog is { Report.Length: > 0 } crash)
-            detail += $"\n{crash.Report}";
-        // 标题（Breakpad）崩之前会自己写转储，就落在端口的临时目录里；抄出来才好交给端口作者。
-        var titleDumps = await Task.Run(() => LauncherTitleDumps.Collect(startedUtc, LauncherPaths.DataDir, LauncherPaths.LogDir)).ConfigureAwait(true);
-        if (titleDumps is { } dumps)
-            detail += $"\n{dumps.Report}";
-        if (evidence is { Error.Length: > 0 } found)
-            detail += $"\n{found.Name}: {found.Error}";
-        // 变量名别叫 crash：上面端口日志那一块已经用过这个模式变量名。
-        if (gameCrash is { File.Length: > 0 } crashed)
-        {
-            if (crashed.Exception.Length > 0)
-                detail += $"\n{crashed.Name}: {crashed.Exception}";
-            if (crashed.Frame.Length > 0 && !crashed.Exception.Contains(crashed.Frame, StringComparison.Ordinal))
-                detail += $"\n栈顶: {crashed.Frame}";
-            detail += $"\n崩溃日志: {crashed.File}";
-            LauncherLog.Write("launch",
-                $"游戏崩溃证据：{crashed.File}（{crashed.Exception}）");
-        }
-        if (plan.Notes.Count > 0)
-            detail += "\n" + string.Join("\n", plan.Notes);
-
-        var rdna4Kind = LauncherLarpLaunch.DiagnoseRdna4Crash(repo, plan.Exe, code, larpFailures, detail, plan.Env);
-        Rdna4UpscalerCrashFix? rdna4Fix = null;
-        if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.UpscalerInitBreakpoint)
-        {
-            reason = _text.Get("rdna4UpscalerCrashReason");
-            detail += $"\n{reason}";
-            var crashProfile = LauncherPortProfiles.ResolveForRepo(repo, portDir: LauncherRuntime.InstalledFor(repo)?.PortDir);
-            rdna4Fix = new Rdna4UpscalerCrashFix(repo, crashProfile);
-        }
-        else if (rdna4Kind == LauncherLarpLaunch.Rdna4CrashKind.MiniXsDriverInternalError)
-        {
-            reason = _text.Get("rdna4MiniXsCrashReason");
-            detail += $"\n{reason}";
-        }
-
-        string diagnosticReport = BuildCrashDiagnosticReport(repo, code, detail, plan);
-        // 进程已经退出了，副标题别再挂着「游戏运行中」。
-        SetLaunchHint(null);
-        // 崩溃弹窗只给三行 + 三个按钮，完整证据走「复制错误报告」；
-        // 若为 0x887A0005/0x887A0006 设备重置且当前端口尚未应用 NVIDIA 着色器缓存配置，附带一键提权修复条。
-        NvidiaProfileCrashFix? nvFix = null;
-        if (LauncherNvidiaProfile.IsDeviceRemovedCrash(code, larpFailures, detail)
-            && LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
-        {
-            try
+            if (!outcomeReported)
             {
-                var nvProbe = await LauncherNvidiaProfile.ProbeAsync(repo, plan.Exe, plan.Workdir, adapters: null, _lifetime.Token)
-                    .ConfigureAwait(true);
-                if (nvProbe.Status == NvidiaProfileStatus.NeedsApply)
-                    nvFix = new NvidiaProfileCrashFix(repo, plan.Exe, plan.Workdir, nvProbe.Protocol, nvProbe.TargetMiB);
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
+                    code,
+                    forceStopped,
+                    !forceStopped && code != 0
+                        ? BuildTelemetryCrashSummary(code, larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None, larpOutput?.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)
+                        : string.Empty));
             }
-            catch (OperationCanceledException) { }
         }
-        await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
-            nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix).ConfigureAwait(true);
+    }
+
+    private static string BuildTelemetryCrashSummary(
+        int exitCode,
+        LauncherLarpLaunch.Failure larpFailures,
+        string? lastPipelineHash,
+        string? gameCrashException,
+        string? victoryError,
+        string? portLogReport,
+        string? observedErrorLine)
+    {
+        var parts = new List<string>(2);
+        if (larpFailures != LauncherLarpLaunch.Failure.None)
+        {
+            if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DriverCapability)) parts.Add("Larp:DriverCapability");
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.CommitExhausted)) parts.Add("Larp:CommitExhausted");
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.OutOfMemory)) parts.Add("Larp:OutOfMemory");
+            else if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DeviceLost)) parts.Add("Larp:DeviceLost");
+            if (!string.IsNullOrWhiteSpace(lastPipelineHash))
+                parts.Add($"pipeline={lastPipelineHash.Trim()}");
+        }
+
+        string? primary = FirstNonEmptyLine(gameCrashException)
+            ?? FirstNonEmptyLine(victoryError)
+            ?? FirstNonEmptyLine(portLogReport)
+            ?? FirstNonEmptyLine(observedErrorLine);
+        if (!string.IsNullOrWhiteSpace(primary))
+            parts.Add(primary);
+
+        if (parts.Count == 0)
+            return $"Process exited with code 0x{exitCode:X8} ({exitCode})";
+
+        return LauncherBenchmarkCollector.SanitizeErrorSummary(string.Join(" | ", parts));
+    }
+
+    private static string? FirstNonEmptyLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        foreach (string line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string trimmed = line.Trim();
+            if (trimmed.Length > 0)
+                return trimmed;
+        }
+        return null;
     }
 
     private static string BuildCrashDiagnosticReport(string repo, int exitCode, string summary, LaunchPlan? plan)
