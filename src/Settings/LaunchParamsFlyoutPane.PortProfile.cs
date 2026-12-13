@@ -38,7 +38,9 @@ public sealed partial class LaunchParamsFlyoutPane
     private ControlsIniDocument? _flyoutControlsIni;
     private bool _flyoutProfileLoading;
     private readonly List<FlyoutOptionEntry> _flyoutBindings = [];
+    private readonly List<Control> _flyoutHeaderFocusStops = [];
     private readonly List<Control> _flyoutFocusStops = [];
+    private StackPanel? _flyoutResultsHost;
 
     private string FlyoutLocale() =>
         string.IsNullOrWhiteSpace(LauncherRuntime.Settings.Ui.Language)
@@ -175,7 +177,9 @@ public sealed partial class LaunchParamsFlyoutPane
     {
         _flyoutProfileLoading = true;
         _flyoutBindings.Clear();
+        _flyoutHeaderFocusStops.Clear();
         _flyoutFocusStops.Clear();
+        _flyoutResultsHost = null;
         PortProfileRoot.Children.Clear();
 
         try
@@ -183,11 +187,13 @@ public sealed partial class LaunchParamsFlyoutPane
             Brush textBrush = (Brush)Resources["FpTextBrush"];
             Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
             Brush accentBrush = (Brush)Resources["FpAccentBrush"];
+            Brush accentStrongBrush = (Brush)Resources["FpAccentStrongBrush"];
             Brush accentSoftBrush = (Brush)Resources["FpAccentSoftBrush"];
+            Brush onAccentSoftBrush = (Brush)Resources["FpOnAccentSoftBrush"];
             Brush lineBrush = (Brush)Resources["FpLineBrush"];
             var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeFlyoutRepo);
 
-            // 1) 顶栏专项配置徽章卡
+            // 1) 顶栏专项配置徽章卡（底色为 AccentSoft，文字使用 OnAccentSoft 保证浅色柔色与高对比度均清晰可读）
             string badgeText = profile.Badge(locale);
             string descText = profile.Description(locale);
             if (badgeText.Length > 0 || descText.Length > 0)
@@ -208,7 +214,7 @@ public sealed partial class LaunchParamsFlyoutPane
                         Text = badgeText,
                         FontSize = 12,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = accentBrush,
+                        Foreground = onAccentSoftBrush,
                         TextWrapping = TextWrapping.Wrap,
                     });
                 }
@@ -218,7 +224,8 @@ public sealed partial class LaunchParamsFlyoutPane
                     {
                         Text = descText,
                         FontSize = 11,
-                        Foreground = mutedBrush,
+                        Foreground = onAccentSoftBrush,
+                        Opacity = 0.85,
                         TextWrapping = TextWrapping.Wrap,
                     });
                 }
@@ -263,14 +270,14 @@ public sealed partial class LaunchParamsFlyoutPane
                             Glyph = ResolveFlyoutPageGlyph(page),
                             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
                             FontSize = 12,
-                            Foreground = selected ? accentBrush : mutedBrush,
+                            Foreground = selected ? onAccentSoftBrush : mutedBrush,
                         });
                         contentPanel.Children.Add(new TextBlock
                         {
                             Text = page.Title(locale),
                             FontSize = 12,
                             FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-                            Foreground = selected ? accentBrush : textBrush,
+                            Foreground = selected ? onAccentSoftBrush : textBrush,
                             TextTrimming = TextTrimming.CharacterEllipsis,
                         });
                         if (modCount > 0)
@@ -299,7 +306,7 @@ public sealed partial class LaunchParamsFlyoutPane
                             Padding = new Thickness(8, 4, 8, 4),
                             CornerRadius = new CornerRadius(6),
                             BorderThickness = new Thickness(selected ? 1 : 0),
-                            BorderBrush = selected ? accentBrush : new SolidColorBrush(Colors.Transparent),
+                            BorderBrush = selected ? accentStrongBrush : new SolidColorBrush(Colors.Transparent),
                             Background = selected ? accentSoftBrush : new SolidColorBrush(Colors.Transparent),
                         };
                         AutomationProperties.SetName(tabBtn, page.Title(locale));
@@ -316,7 +323,7 @@ public sealed partial class LaunchParamsFlyoutPane
                         };
                         Grid.SetColumn(tabBtn, c);
                         rowGrid.Children.Add(tabBtn);
-                        _flyoutFocusStops.Add(tabBtn);
+                        _flyoutHeaderFocusStops.Add(tabBtn);
                     }
                     navRows.Children.Add(rowGrid);
                 }
@@ -329,7 +336,7 @@ public sealed partial class LaunchParamsFlyoutPane
 
             if (activePage is not null)
             {
-                // 3) 可搜索高级页提供紧凑搜索框 + 「仅看已修改」按钮
+                // 3) 可搜索高级页：搜索框与「仅已改」按钮常驻，筛选时仅重建下方结果区，避免按键失焦或打断输入法
                 if (activePage.Searchable)
                 {
                     var searchRow = new Grid { ColumnSpacing = 8 };
@@ -342,135 +349,55 @@ public sealed partial class LaunchParamsFlyoutPane
                         PlaceholderText = "筛选参数名称或键名…",
                         FontSize = 12,
                     };
+                    AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
                     searchBox.TextChanged += (_, _) =>
                     {
                         if (_flyoutProfileLoading)
                             return;
-                        _flyoutSearchQuery = searchBox.Text.Trim();
-                        RebuildFlyoutProfileUi(profile, pages, FlyoutLocale());
+                        _flyoutSearchQuery = searchBox.Text;
+                        RebuildFlyoutResults(profile, activePage, FlyoutLocale());
                     };
                     Grid.SetColumn(searchBox, 0);
                     searchRow.Children.Add(searchBox);
+                    _flyoutHeaderFocusStops.Add(searchBox);
 
                     var modFilterBtn = new Button
                     {
-                        Content = _flyoutModifiedOnly ? "仅已改 ✓" : "仅已改",
                         FontSize = 11.5,
                         Padding = new Thickness(9, 5, 9, 5),
                         CornerRadius = new CornerRadius(5),
                         BorderThickness = new Thickness(1),
-                        BorderBrush = _flyoutModifiedOnly ? accentBrush : lineBrush,
-                        Background = _flyoutModifiedOnly ? accentSoftBrush : new SolidColorBrush(Colors.Transparent),
-                        Foreground = _flyoutModifiedOnly ? accentBrush : textBrush,
                     };
+                    void SyncModFilterVisual()
+                    {
+                        modFilterBtn.Content = _flyoutModifiedOnly ? "仅已改 ✓" : "仅已改";
+                        modFilterBtn.BorderBrush = _flyoutModifiedOnly ? accentStrongBrush : lineBrush;
+                        modFilterBtn.Background = _flyoutModifiedOnly ? accentSoftBrush : new SolidColorBrush(Colors.Transparent);
+                        modFilterBtn.Foreground = _flyoutModifiedOnly ? onAccentSoftBrush : textBrush;
+                        AutomationProperties.SetName(modFilterBtn, _flyoutModifiedOnly ? "仅已改 已开启" : "仅已改");
+                    }
+                    SyncModFilterVisual();
                     modFilterBtn.Click += (_, _) =>
                     {
                         SoundRequested?.Invoke(this, "toggle");
                         _flyoutModifiedOnly = !_flyoutModifiedOnly;
-                        RebuildFlyoutProfileUi(profile, pages, FlyoutLocale());
+                        SyncModFilterVisual();
+                        RebuildFlyoutResults(profile, activePage, FlyoutLocale());
                     };
                     Grid.SetColumn(modFilterBtn, 1);
                     searchRow.Children.Add(modFilterBtn);
+                    _flyoutHeaderFocusStops.Add(modFilterBtn);
                     PortProfileRoot.Children.Add(searchRow);
                 }
 
-                // 4) 按分区渲染卡片式分组（与设置页一致的层级与清晰视觉分割）
-                int renderedCards = 0;
-                foreach (PortProfileSection section in activePage.Sections)
-                {
-                    var options = section.Options
-                        .Where(o => !string.Equals(o.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
-                        .Where(o =>
-                        {
-                            if (!activePage.Searchable)
-                                return true;
-                            if (_flyoutModifiedOnly)
-                            {
-                                string cur = LauncherPortProfiles.ResolveEffectiveValue(profile, o, stored, _flyoutSettingsIni, _flyoutControlsIni);
-                                if (!IsFlyoutOptionModified(o, cur))
-                                    return false;
-                            }
-                            if (_flyoutSearchQuery.Length == 0)
-                                return true;
-                            return o.Key.Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase)
-                                || o.Label(locale).Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase)
-                                || o.Description(locale).Contains(_flyoutSearchQuery, StringComparison.OrdinalIgnoreCase);
-                        })
-                        .ToList();
-                    if (options.Count == 0)
-                        continue;
-
-                    var card = new Border
-                    {
-                        CornerRadius = new CornerRadius(8),
-                        BorderThickness = new Thickness(1),
-                        BorderBrush = lineBrush,
-                        Padding = new Thickness(14, 12, 14, 12),
-                    };
-                    var cardStack = new StackPanel { Spacing = 11 };
-
-                    string sectionTitle = section.Title(locale);
-                    string sectionDesc = section.Description(locale);
-                    if (sectionTitle.Length > 0 || sectionDesc.Length > 0)
-                    {
-                        var titleStack = new StackPanel { Spacing = 2 };
-                        if (sectionTitle.Length > 0)
-                        {
-                            titleStack.Children.Add(new TextBlock
-                            {
-                                Text = sectionTitle,
-                                FontSize = 12.5,
-                                FontWeight = FontWeights.SemiBold,
-                                Foreground = accentBrush,
-                                TextWrapping = TextWrapping.Wrap,
-                            });
-                        }
-                        if (sectionDesc.Length > 0)
-                        {
-                            titleStack.Children.Add(new TextBlock
-                            {
-                                Text = sectionDesc,
-                                FontSize = 11,
-                                Foreground = mutedBrush,
-                                TextWrapping = TextWrapping.Wrap,
-                            });
-                        }
-                        cardStack.Children.Add(titleStack);
-                    }
-
-                    for (int idx = 0; idx < options.Count; idx++)
-                    {
-                        if (idx > 0 || sectionTitle.Length > 0)
-                        {
-                            cardStack.Children.Add(new Border
-                            {
-                                Height = 1,
-                                Background = lineBrush,
-                                Opacity = 0.55,
-                            });
-                        }
-                        PortProfileOption option = options[idx];
-                        string currentValue = LauncherPortProfiles.ResolveEffectiveValue(
-                            profile, option, stored, _flyoutSettingsIni, _flyoutControlsIni);
-                        cardStack.Children.Add(BuildFlyoutOptionRow(profile, option, currentValue, locale));
-                    }
-
-                    card.Child = cardStack;
-                    PortProfileRoot.Children.Add(card);
-                    renderedCards++;
-                }
-
-                if (renderedCards == 0 && activePage.Searchable)
-                {
-                    PortProfileRoot.Children.Add(new TextBlock
-                    {
-                        Text = "没有匹配的参数项。",
-                        FontSize = 12,
-                        Foreground = mutedBrush,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        Margin = new Thickness(0, 12, 0, 12),
-                    });
-                }
+                // 4) 分区结果容器：搜索与筛选只刷新此容器
+                _flyoutResultsHost = new StackPanel { Spacing = 12 };
+                PortProfileRoot.Children.Add(_flyoutResultsHost);
+                RebuildFlyoutResults(profile, activePage, locale);
+            }
+            else
+            {
+                _flyoutFocusStops.AddRange(_flyoutHeaderFocusStops);
             }
 
             if (profile.Pages.Count > pages.Count)
@@ -484,12 +411,135 @@ public sealed partial class LaunchParamsFlyoutPane
                     Margin = new Thickness(2, 2, 2, 0),
                 });
             }
+        }
+        finally
+        {
+            _flyoutProfileLoading = false;
+        }
+    }
+
+    private void RebuildFlyoutResults(PortLaunchProfile profile, PortProfilePage activePage, string locale)
+    {
+        if (_flyoutResultsHost is null)
+            return;
+
+        bool wasLoading = _flyoutProfileLoading;
+        _flyoutProfileLoading = true;
+        _flyoutBindings.Clear();
+        _flyoutFocusStops.Clear();
+        _flyoutFocusStops.AddRange(_flyoutHeaderFocusStops);
+        _flyoutResultsHost.Children.Clear();
+
+        try
+        {
+            Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
+            Brush accentStrongBrush = (Brush)Resources["FpAccentStrongBrush"];
+            Brush lineBrush = (Brush)Resources["FpLineBrush"];
+            var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeFlyoutRepo);
+            string query = _flyoutSearchQuery.Trim();
+
+            int renderedCards = 0;
+            foreach (PortProfileSection section in activePage.Sections)
+            {
+                var options = section.Options
+                    .Where(o => !string.Equals(o.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
+                    .Where(o =>
+                    {
+                        if (!activePage.Searchable)
+                            return true;
+                        if (_flyoutModifiedOnly)
+                        {
+                            string cur = LauncherPortProfiles.ResolveEffectiveValue(profile, o, stored, _flyoutSettingsIni, _flyoutControlsIni);
+                            if (!IsFlyoutOptionModified(o, cur))
+                                return false;
+                        }
+                        if (query.Length == 0)
+                            return true;
+                        return o.Key.Contains(query, StringComparison.OrdinalIgnoreCase)
+                            || o.Label(locale).Contains(query, StringComparison.OrdinalIgnoreCase)
+                            || o.Description(locale).Contains(query, StringComparison.OrdinalIgnoreCase);
+                    })
+                    .ToList();
+                if (options.Count == 0)
+                    continue;
+
+                var card = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = lineBrush,
+                    Padding = new Thickness(14, 12, 14, 12),
+                };
+                var cardStack = new StackPanel { Spacing = 11 };
+
+                string sectionTitle = section.Title(locale);
+                string sectionDesc = section.Description(locale);
+                if (sectionTitle.Length > 0 || sectionDesc.Length > 0)
+                {
+                    var titleStack = new StackPanel { Spacing = 2 };
+                    if (sectionTitle.Length > 0)
+                    {
+                        titleStack.Children.Add(new TextBlock
+                        {
+                            Text = sectionTitle,
+                            FontSize = 12.5,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = accentStrongBrush,
+                            TextWrapping = TextWrapping.Wrap,
+                        });
+                    }
+                    if (sectionDesc.Length > 0)
+                    {
+                        titleStack.Children.Add(new TextBlock
+                        {
+                            Text = sectionDesc,
+                            FontSize = 11,
+                            Foreground = mutedBrush,
+                            TextWrapping = TextWrapping.Wrap,
+                        });
+                    }
+                    cardStack.Children.Add(titleStack);
+                }
+
+                for (int idx = 0; idx < options.Count; idx++)
+                {
+                    if (idx > 0 || sectionTitle.Length > 0)
+                    {
+                        cardStack.Children.Add(new Border
+                        {
+                            Height = 1,
+                            Background = lineBrush,
+                            Opacity = 0.55,
+                        });
+                    }
+                    PortProfileOption option = options[idx];
+                    string currentValue = LauncherPortProfiles.ResolveEffectiveValue(
+                        profile, option, stored, _flyoutSettingsIni, _flyoutControlsIni);
+                    cardStack.Children.Add(BuildFlyoutOptionRow(profile, option, currentValue, locale));
+                }
+
+                card.Child = cardStack;
+                _flyoutResultsHost.Children.Add(card);
+                renderedCards++;
+            }
+
+            if (renderedCards == 0 && activePage.Searchable)
+            {
+                _flyoutResultsHost.Children.Add(new TextBlock
+                {
+                    Text = "没有匹配的参数项。",
+                    FontSize = 12,
+                    Foreground = mutedBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 12, 0, 12),
+                });
+            }
 
             RefreshFlyoutDependsOn(profile);
         }
         finally
         {
-            _flyoutProfileLoading = false;
+            _flyoutProfileLoading = wasLoading;
         }
     }
 
@@ -498,7 +548,7 @@ public sealed partial class LaunchParamsFlyoutPane
         Style labelStyle = (Style)Resources["FpLabelStyle"];
         Style hintStyle = (Style)Resources["FpHintStyle"];
         Style comboStyle = (Style)Resources["FpComboStyle"];
-        Brush accentBrush = (Brush)Resources["FpAccentBrush"];
+        Brush accentBrush = (Brush)Resources["FpAccentStrongBrush"];
         Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
 
         string label = option.Label(locale);

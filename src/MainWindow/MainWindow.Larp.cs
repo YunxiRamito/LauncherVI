@@ -117,7 +117,10 @@ public sealed partial class MainWindow
         _errorDialogOpen = true;
         try
         {
-            result = await dialog.ShowAsync();
+            var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "ui");
+            if (shown is not { } dialogResult)
+                return;
+            result = dialogResult;
         }
         catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException
                                           or System.Runtime.InteropServices.COMException)

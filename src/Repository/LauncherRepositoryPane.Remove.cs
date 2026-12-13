@@ -51,7 +51,7 @@ public sealed partial class LauncherRepositoryPane
             secondaryButtonText: Get("repositoryRemoveKeepAction"),
             closeButtonText: Get("cancel"),
             defaultButton: ContentDialogButton.Close);
-        var answer = await dialog.ShowAsync();
+        var answer = await LauncherDialog.ShowSerializedAsync(dialog, "repository");
         if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
             return;
 

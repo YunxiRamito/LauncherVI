@@ -74,19 +74,26 @@ internal static class LauncherDialog
     /// 并发调用会抛出 <see cref="COMException"/> (0x80000019)。这里通过信号量串行排队，
     /// 并在遇到未受控弹窗或窗口已关闭时捕获 <see cref="COMException"/> 安全返回。
     /// </summary>
-    internal static async Task<ContentDialogResult> ShowSerializedAsync(ContentDialog dialog, string logCategory = "ui")
+    internal static async Task<ContentDialogResult> ShowSerializedAsync(ContentDialog dialog, string logCategory = "ui") =>
+        await TryShowSerializedAsync(dialog, logCategory).ConfigureAwait(true) ?? ContentDialogResult.None;
+
+    /// <summary>
+    /// 与 <see cref="ShowSerializedAsync"/> 共用同一把串行锁，但在弹窗未能展示时返回 <see langword="null"/>，
+    /// 供需要区分「用户主动取消」与「弹窗展示失败」的调用方（如遥测授权提示）使用。
+    /// </summary>
+    internal static async Task<ContentDialogResult?> TryShowSerializedAsync(ContentDialog dialog, string logCategory = "ui")
     {
         await _dialogGate.WaitAsync().ConfigureAwait(true);
         try
         {
             if (dialog.XamlRoot is null)
-                return ContentDialogResult.None;
+                return null;
             return await dialog.ShowAsync();
         }
         catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
         {
             LauncherLog.Write(logCategory, $"弹窗展示被跳过或失败（{error.GetType().Name}）：{error.Message}");
-            return ContentDialogResult.None;
+            return null;
         }
         finally
         {

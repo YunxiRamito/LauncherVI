@@ -242,7 +242,9 @@ public sealed partial class MainWindow
         _telemetryDialogOpen = true;
         try
         {
-            var result = await dialog.ShowAsync();
+            var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "telemetry");
+            if (shown is not { } result)
+                return;
             var settings = LauncherRuntime.Settings;
             bool accepted = result == ContentDialogResult.Primary;
             settings.Telemetry.ConsentState = accepted ? "accepted" : "declined";

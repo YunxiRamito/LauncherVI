@@ -139,7 +139,7 @@ public sealed partial class MainWindow
                 _text.Get("trayCloseExit"),
                 _text.Get("trayCloseCancel"));
 
-            var result = await dialog.ShowAsync();
+            var result = await LauncherDialog.ShowSerializedAsync(dialog, "tray");
 
             // 记住的是“这次点了哪个”，取消不算选择。
             if (remember.IsChecked == true)

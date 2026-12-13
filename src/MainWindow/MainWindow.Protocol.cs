@@ -266,7 +266,7 @@ public sealed partial class MainWindow
         _activeProtocolDialog = dialog;
         try
         {
-            var result = await dialog.ShowAsync();
+            var result = await LauncherDialog.ShowSerializedAsync(dialog, "protocol");
             await Task.WhenAny(closedTcs.Task, Task.Delay(150));
             return result;
         }

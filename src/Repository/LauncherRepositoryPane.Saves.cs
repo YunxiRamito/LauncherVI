@@ -432,7 +432,7 @@ public sealed partial class LauncherRepositoryPane
             primaryButtonText: Get("savesDeleteConfirm"),
             closeButtonText: Get("cancel"),
             defaultButton: ContentDialogButton.Close);
-        var answer = await dialog.ShowAsync();
+        var answer = await LauncherDialog.ShowSerializedAsync(dialog, "saves");
         if (answer != ContentDialogResult.Primary)
             return;
 

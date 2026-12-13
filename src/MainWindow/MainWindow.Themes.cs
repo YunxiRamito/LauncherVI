@@ -320,7 +320,7 @@ public sealed partial class MainWindow
             primaryButtonText: _text.Get("themePackRemove"),
             closeButtonText: _text.Get("close"),
             defaultButton: ContentDialogButton.Close);
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || _closed)
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "themes") != ContentDialogResult.Primary || _closed)
             return;
 
         var store = _themePackStore;

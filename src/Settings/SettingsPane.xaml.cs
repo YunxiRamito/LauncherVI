@@ -340,16 +340,17 @@ public sealed partial class SettingsPane : UserControl
     /// </summary>
     private void ApplyMotionEffects(AppearanceMotionEffects effects, bool highContrast)
     {
-        if (effects != AppearanceMotionEffects.Full || highContrast)
+        bool useAcrylic = !highContrast && effects == AppearanceMotionEffects.Full;
+        if (!useAcrylic)
             ReleaseHomeBlur();
         else if (_isOpen && !_isClosing && _homeBlurBrush is null)
             EnsureHomeBlur();
         // 遮罩层固定实色：它是覆盖整窗的最大一层，还要做透明度动画；挂亚克力时
         // 合成层会随动画/摘挂重建，导致主界面闪一下或留下没刷新的方块。
-        // 面板两层（左侧抽屉 / 二级页底板）始终保留亚克力，不管动效设置。
+        // 面板两层（左侧抽屉 / 二级页底板）仅在完整动效且非高对比度下使用亚克力，极速与高对比度退回实色。
         ApplyPaneTint(Backdrop, BackdropAcrylic, _backdropSpeedTint, full: false, opaque: highContrast);
-        ApplyPaneTint(DetailPane, DetailPaneAcrylic, _detailSpeedTint, full: true, opaque: true);
-        ApplyPaneTint(NavigationSurface, PaneAcrylic, _navigationSpeedTint, full: true, opaque: true);
+        ApplyPaneTint(DetailPane, DetailPaneAcrylic, _detailSpeedTint, full: useAcrylic, opaque: true);
+        ApplyPaneTint(NavigationSurface, PaneAcrylic, _navigationSpeedTint, full: useAcrylic, opaque: true);
     }
 
     private static void ApplyPaneTint(Grid surface, AcrylicBrush acrylic, SolidColorBrush tint, bool full, bool opaque)

@@ -111,7 +111,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     }
 
     internal void ApplyPalette(Brush surface, Brush line, Brush title, Brush text, Brush muted,
-        Brush accent, Brush accentSoft, Brush accentText, Brush backdrop, bool isDark, bool highContrast)
+        Brush accent, Brush accentSoft, Brush accentText, Brush backdrop, bool isDark, bool highContrast,
+        Brush? accentStrong = null, Brush? onAccentSoft = null)
     {
         // 必须原地改 Color，不能替换 Resources 里的条目：
         // XAML 里的 {StaticResource} 在加载时就把 brush 对象抓走了，
@@ -122,7 +123,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         SetBrushColor("FpTextBrush", text);
         SetBrushColor("FpMutedBrush", muted);
         SetBrushColor("FpAccentBrush", accent);
+        SetBrushColor("FpAccentStrongBrush", accentStrong ?? accent);
         SetBrushColor("FpAccentSoftBrush", accentSoft);
+        SetBrushColor("FpOnAccentSoftBrush", onAccentSoft ?? text);
 
         // 滑块 / 开关跟随设置页的强调色。设置页用的是 palette.Accent 派生的
         // DetailAccent 三态 + DetailOnAccent 圆点，这里取同一来源，两处组件颜色才对得上。

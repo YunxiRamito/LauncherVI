@@ -229,7 +229,7 @@ internal static class PortProfileFirstLaunchDialog
         ContentDialogResult choice;
         try
         {
-            choice = await dialog.ShowAsync();
+            choice = await LauncherDialog.ShowSerializedAsync(dialog, "launch");
         }
         finally
         {

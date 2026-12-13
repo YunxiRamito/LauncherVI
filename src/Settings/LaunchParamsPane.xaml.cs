@@ -772,7 +772,7 @@ public sealed partial class LaunchParamsPane : UserControl
                 settings.Ui.CustomRepositoryPassLaunchParams, out var passLaunchParams);
             var dialog = LauncherDialog.Create(root, optionsTheme, _loc("customRepositoryLocalMode"), editor,
                 primaryButtonText: _loc("customRepositoryUse"), closeButtonText: _loc("cancel"));
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "launch") == ContentDialogResult.Primary)
             {
                 settings.Ui.CustomRepositoryArguments = LauncherLocalRepository.ParseArguments(arguments.Text);
                 settings.Ui.CustomRepositoryPassLaunchParams = passLaunchParams.IsChecked == true;

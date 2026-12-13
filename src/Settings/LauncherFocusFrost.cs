@@ -20,10 +20,9 @@ internal sealed class LauncherFocusFrost
         public required Grid Wrapper { get; init; }
         public required ContentPresenter ContentHost { get; init; }
         public required Border FrostLayer { get; init; }
-        public required AcrylicBrush FrostBrush { get; init; }
+        public required SolidColorBrush FrostTint { get; init; }
+        public required SolidColorBrush FrostBorderBrush { get; init; }
         public required bool IsPrimaryAccent { get; init; }
-        // 极速档用的实色替代笔刷：与 FrostBrush 同色同透明度，只是不再参与模糊合成。
-        public SolidColorBrush? FrostTint { get; set; }
         public SolidColorBrush? FocusBorderBrush { get; set; }
         public Brush? OriginalBorderBrush { get; set; }
         public bool HasLocalOriginalBorderBrush { get; set; }
@@ -31,7 +30,6 @@ internal sealed class LauncherFocusFrost
         public long CornerRadiusCallbackToken { get; set; }
         public long BorderThicknessCallbackToken { get; set; }
         public bool IsRewrapping { get; set; }
-        public Brush? OriginalBackground { get; set; }
         public Storyboard? OpacityStoryboard { get; set; }
         public bool IsKeyboardFocused { get; set; }
         public bool IsPinnedHighlight { get; set; }
@@ -120,21 +118,16 @@ internal sealed class LauncherFocusFrost
             ? button.VerticalContentAlignment
             : VerticalAlignment.Center;
 
-        var frostBrush = new AcrylicBrush
-        {
-            TintColor = ColorHelper.FromArgb(255, 214, 43, 108),
-            TintOpacity = isPrimaryAccent ? 0.56 : 0.34,
-            TintLuminosityOpacity = isPrimaryAccent ? 0.66 : 0.56,
-            FallbackColor = ColorHelper.FromArgb(168, 214, 43, 108)
-        };
+        var frostTint = new SolidColorBrush(ColorHelper.FromArgb(isPrimaryAccent ? (byte)52 : (byte)86, 214, 43, 108));
+        var frostBorderBrush = new SolidColorBrush(ColorHelper.FromArgb(110, 255, 255, 255));
 
         var frostLayer = new Border
         {
-            Background = frostBrush,
+            Background = frostTint,
             BorderThickness = HasBorder(button.BorderThickness)
                 ? new Thickness(0)
                 : new Thickness(isPrimaryAccent ? 1.5 : 1),
-            BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(110, 255, 255, 255)),
+            BorderBrush = frostBorderBrush,
             CornerRadius = InnerCornerRadius(button.CornerRadius, button.BorderThickness),
             Opacity = 0,
             Visibility = Visibility.Collapsed,
@@ -176,9 +169,9 @@ internal sealed class LauncherFocusFrost
             Wrapper = wrapper,
             ContentHost = contentHost,
             FrostLayer = frostLayer,
-            FrostBrush = frostBrush,
+            FrostTint = frostTint,
+            FrostBorderBrush = frostBorderBrush,
             IsPrimaryAccent = isPrimaryAccent,
-            OriginalBackground = button.Background
         };
 
         // Keep localized/dynamic button.Content updates wrapped inside ContentHost so padding,
@@ -223,8 +216,6 @@ internal sealed class LauncherFocusFrost
 
         if (_hasPalette)
             ApplyEntryPalette(entry);
-        else
-            ApplyEntryBrush(entry);
     }
 
     internal void Detach(Button button)
@@ -234,11 +225,6 @@ internal sealed class LauncherFocusFrost
 
         entry.OpacityStoryboard?.Stop();
         RestoreOriginalBorderBrush(entry);
-        if (entry.IsPrimaryAccent && entry.OriginalBackground is not null &&
-            entry.Button.Background is SolidColorBrush { Color.A: 0 })
-        {
-            entry.Button.Background = entry.OriginalBackground;
-        }
         if (entry.ContentCallbackToken != 0)
         {
             button.UnregisterPropertyChangedCallback(ContentControl.ContentProperty, entry.ContentCallbackToken);
@@ -294,36 +280,16 @@ internal sealed class LauncherFocusFrost
         }
     }
 
-    /// <summary>
-    /// 「启动器动态效果」的极速档：焦点霜化本来是一层 AcrylicBrush 模糊，
-    /// 这里换成同色同透明度的实色，焦点提示还在，但不再参与模糊合成。
-    /// </summary>
     internal void SetMotionEffects(AppearanceMotionEffects effects)
     {
         if (_motionEffects == effects)
             return;
 
         _motionEffects = effects;
-        foreach (var entry in _entries)
-            ApplyEntryBrush(entry);
-    }
-
-    /// <summary>按当前档位决定焦点层用毛玻璃还是实色 tint；只在引用不同时才换，避免每帧重设背景。</summary>
-    private void ApplyEntryBrush(FrostEntry entry)
-    {
-        if (_motionEffects == AppearanceMotionEffects.Speed)
-        {
-            entry.FrostTint ??= new SolidColorBrush();
-            var tint = LauncherPalette.SpeedTint(entry.FrostBrush);
-            if (entry.FrostTint.Color != tint)
-                entry.FrostTint.Color = tint;
-            if (!ReferenceEquals(entry.FrostLayer.Background, entry.FrostTint))
-                entry.FrostLayer.Background = entry.FrostTint;
+        if (!_hasPalette)
             return;
-        }
-
-        if (!ReferenceEquals(entry.FrostLayer.Background, entry.FrostBrush))
-            entry.FrostLayer.Background = entry.FrostBrush;
+        foreach (var entry in _entries)
+            ApplyEntryPalette(entry);
     }
 
     private void ApplyEntryPalette(FrostEntry entry)
@@ -334,7 +300,6 @@ internal sealed class LauncherFocusFrost
         if (_highContrast)
         {
             RestoreOriginalBorderBrush(entry);
-            ApplyEntryBrush(entry);
             entry.FrostLayer.Opacity = 0;
             entry.FrostLayer.Visibility = Visibility.Collapsed;
             return;
@@ -347,34 +312,35 @@ internal sealed class LauncherFocusFrost
         if (entry.FocusBorderBrush.Color != focusBorderColor)
             entry.FocusBorderBrush.Color = focusBorderColor;
 
+        // 焦点层使用原地改色的半透明实色，避免在 <Viewbox> 内对 AcrylicBrush 做 Opacity 动画
+        // 触发 DirectComposition 层混合伪影，同时保留 LaunchButton 原本的垂直渐变底色。
         if (entry.IsPrimaryAccent)
         {
-            // Frosted Vice-Pink glass veil over the primary launch button.
-            Color tint = _palette.IsDark
-                ? LauncherPalette.Mix(_palette.Accent, Colors.White, 0.22)
-                : LauncherPalette.Mix(_palette.Accent, Colors.White, 0.16);
-            entry.FrostBrush.TintColor = tint;
-            entry.FrostBrush.TintOpacity = _palette.IsDark ? 0.46 : 0.44;
-            entry.FrostBrush.TintLuminosityOpacity = _palette.IsDark ? 0.56 : 0.62;
-            entry.FrostBrush.FallbackColor = LauncherPalette.WithAlpha(tint, 210);
-            entry.FrostLayer.BorderBrush = new SolidColorBrush(
-                LauncherPalette.WithAlpha(Colors.White, _palette.IsDark ? (byte)165 : (byte)195));
+            byte veilAlpha = _motionEffects == AppearanceMotionEffects.Speed
+                ? (_palette.IsDark ? (byte)40 : (byte)34)
+                : (_palette.IsDark ? (byte)52 : (byte)44);
+            Color tintColor = LauncherPalette.WithAlpha(Colors.White, veilAlpha);
+            if (entry.FrostTint.Color != tintColor)
+                entry.FrostTint.Color = tintColor;
+            Color borderColor = LauncherPalette.WithAlpha(Colors.White, _palette.IsDark ? (byte)165 : (byte)195);
+            if (entry.FrostBorderBrush.Color != borderColor)
+                entry.FrostBorderBrush.Color = borderColor;
         }
         else
         {
-            // Whole-button translucent frosted glass highlight blurring the backdrop behind the button.
-            Color tint = _palette.IsDark
+            Color baseTint = _palette.IsDark
                 ? LauncherPalette.Mix(_palette.Surface, _palette.Accent, 0.34)
                 : LauncherPalette.Mix(_palette.Surface, _palette.Accent, 0.26);
-            entry.FrostBrush.TintColor = tint;
-            entry.FrostBrush.TintOpacity = _palette.IsDark ? 0.46 : 0.38;
-            entry.FrostBrush.TintLuminosityOpacity = _palette.IsDark ? 0.56 : 0.68;
-            entry.FrostBrush.FallbackColor = LauncherPalette.WithAlpha(tint, _palette.IsDark ? (byte)196 : (byte)184);
-            entry.FrostLayer.BorderBrush = new SolidColorBrush(
-                LauncherPalette.WithAlpha(_palette.AccentStrong, _palette.IsDark ? (byte)115 : (byte)95));
+            byte tintAlpha = _motionEffects == AppearanceMotionEffects.Speed
+                ? (_palette.IsDark ? (byte)112 : (byte)92)
+                : (_palette.IsDark ? (byte)124 : (byte)102);
+            Color tintColor = LauncherPalette.WithAlpha(baseTint, tintAlpha);
+            if (entry.FrostTint.Color != tintColor)
+                entry.FrostTint.Color = tintColor;
+            Color borderColor = LauncherPalette.WithAlpha(_palette.AccentStrong, _palette.IsDark ? (byte)115 : (byte)95);
+            if (entry.FrostBorderBrush.Color != borderColor)
+                entry.FrostBorderBrush.Color = borderColor;
         }
-
-        ApplyEntryBrush(entry);
     }
 
     private void ApplyEntryState(FrostEntry entry, bool animate)
@@ -386,8 +352,6 @@ internal sealed class LauncherFocusFrost
             entry.FrostLayer.Opacity = 0;
             entry.FrostLayer.Visibility = Visibility.Collapsed;
             RestoreOriginalBorderBrush(entry);
-            if (entry.IsPrimaryAccent && entry.OriginalBackground is not null)
-                entry.Button.Background = entry.OriginalBackground;
             return;
         }
 
@@ -411,24 +375,12 @@ internal sealed class LauncherFocusFrost
             RestoreOriginalBorderBrush(entry);
         }
 
-        if (entry.IsPrimaryAccent)
-        {
-            // Let the real AcrylicBrush blur through the button when focused; restore solid accent when unfocused.
-            if (active)
-            {
-                if (entry.Button.Background is not SolidColorBrush { Color.A: 0 })
-                    entry.OriginalBackground = entry.Button.Background;
-                entry.Button.Background = new SolidColorBrush(Colors.Transparent);
-            }
-            else if (entry.OriginalBackground is not null)
-            {
-                entry.Button.Background = entry.OriginalBackground;
-            }
-        }
-
         double targetOpacity = active ? 1.0 : 0.0;
+        // Stop 会把动画属性打回基础值，先快照当前不透明度避免中途打断回弹。
+        double currentOpacity = entry.FrostLayer.Opacity;
         entry.OpacityStoryboard?.Stop();
         entry.OpacityStoryboard = null;
+        entry.FrostLayer.Opacity = currentOpacity;
 
         if (!animate || _reduceMotion || !entry.FrostLayer.IsLoaded)
         {
@@ -437,8 +389,6 @@ internal sealed class LauncherFocusFrost
             return;
         }
 
-        // Collapse dormant AcrylicBrush nodes whenever inactive so WinUI's PointerOver VisualState
-        // on the parent Button never forces DirectComposition to re-sample an invisible backdrop brush.
         if (!active && entry.FrostLayer.Visibility == Visibility.Collapsed)
         {
             entry.FrostLayer.Opacity = 0;
@@ -450,7 +400,7 @@ internal sealed class LauncherFocusFrost
 
         var animation = new DoubleAnimation
         {
-            From = entry.FrostLayer.Opacity,
+            From = currentOpacity,
             To = targetOpacity,
             Duration = TimeSpan.FromMilliseconds(active ? 185 : 150),
             EasingFunction = new CubicEase { EasingMode = active ? EasingMode.EaseOut : EasingMode.EaseIn },

@@ -489,7 +489,7 @@ internal static class WorkshopModDialogs
     {
         try
         {
-            return await dialog.ShowAsync();
+            return await LauncherDialog.ShowSerializedAsync(dialog, "workshop");
         }
         catch (COMException ex) when (ex.HResult == unchecked((int)0x80000019))
         {

@@ -70,6 +70,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private Brush _selectedCardBorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     private AppearanceMotionEffects _motionEffects = AppearanceMotionEffects.Full;
     private bool _highContrast;
+    private bool _isDark = true;
+    private Windows.UI.Color _elevatedColor = Windows.UI.Color.FromArgb(0xFF, 0x21, 0x1B, 0x27);
     private bool _heightSyncQueued;
     private int _heightSyncGeneration;
     private bool _isGroupedView;
@@ -77,8 +79,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
     private const double ScrimTargetOpacity = 1.0;
 
-    /// <summary>面板收起时下滑的距离，与 XAML 里的初始 Y 保持一致。</summary>
-    private const double SheetClosedOffset = 12;
+    /// <summary>面板收起时下滑的距离，与 XAML 里的初始 Y 保持一致（6px 刚好落在与启动按钮的 6px 净空内，不压按钮顶缘）。</summary>
+    private const double SheetClosedOffset = 6;
 
     private const double MinPreferredSheetWidth = 420;
     private double _anchorWidth = MinPreferredSheetWidth;
@@ -242,6 +244,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Brush cardBorderBrush = _cardBorderBrush;
 
         Windows.UI.Color elevatedColor = (surface as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Transparent;
+        _elevatedColor = elevatedColor;
+        _isDark = isDark;
         Windows.UI.Color backdropBase = (backdrop as SolidColorBrush)?.Color ?? elevatedColor;
         Windows.UI.Color backdropTint = highContrast
             ? backdropBase
@@ -252,11 +256,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         // 只有遮罩做透明度动画，不让它在每一帧重新采样主页。
         byte scrimAlpha = highContrast ? (byte)204 : (byte)Math.Round((isDark ? 0.44 : 0.48) * 255);
         ScrimTint.Color = LauncherPalette.WithAlpha(backdropTint, scrimAlpha);
-
-        SheetAcrylic.TintColor = elevatedColor;
-        SheetAcrylic.TintOpacity = highContrast ? 1 : isDark ? 0.90 : 0.92;
-        SheetAcrylic.TintLuminosityOpacity = highContrast ? 1 : isDark ? 0.92 : 0.96;
-        SheetAcrylic.FallbackColor = elevatedColor;
 
         // XAML 里的 {StaticResource} 只在加载时解析一次，所以默认画刷就地改色（Tint），
         // 这里再把手写过画刷的元素直接赋值一遍，暗色主题才不会剩下加载时的默认色。
@@ -286,14 +285,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void ApplySurfaceEffects()
     {
-        if (!_highContrast && _motionEffects == AppearanceMotionEffects.Full)
-        {
-            if (!ReferenceEquals(Sheet.Background, SheetAcrylic))
-                Sheet.Background = SheetAcrylic;
-            return;
-        }
-        if (!ReferenceEquals(Sheet.Background, _seatBrush))
-            Sheet.Background = _seatBrush;
+        // Sheet 位于 <Viewbox>（ScaledViewport）内且随开合做缩放/位移动画；
+        // 使用原地改色的半透明实色而非 in-app AcrylicBrush，彻底避免 DirectComposition
+        // 合成层在关闭或模态弹窗切换时在底部按钮上残留暗色矩形块。
+        byte alpha = !_highContrast && _motionEffects == AppearanceMotionEffects.Full
+            ? (_isDark ? (byte)242 : (byte)246)
+            : (byte)255;
+        var targetColor = LauncherPalette.WithAlpha(_elevatedColor, alpha);
+        if (SheetSurfaceBrush.Color != targetColor)
+            SheetSurfaceBrush.Color = targetColor;
+        if (!ReferenceEquals(Sheet.Background, SheetSurfaceBrush))
+            Sheet.Background = SheetSurfaceBrush;
     }
 
     /// <summary>跟随启动器的圆角 / 直角设置：面板、搜索框、下拉、行与状态标签一起换。</summary>
@@ -354,6 +356,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         {
             if (Visibility == Visibility.Collapsed)
                 ApplySheetState(open: false);
+            Sheet.Visibility = Visibility.Visible;
             Visibility = Visibility.Visible;
             AnimateSheet(opening: true, _generation);
         }
@@ -433,9 +436,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         FocusList();
     }
 
-    internal void Dismiss()
+    internal void Dismiss(bool immediate = false)
     {
-        if (Visibility != Visibility.Visible || _closing)
+        if (Visibility != Visibility.Visible || (_closing && !immediate))
             return;
 
         // 关闭前先把焦点交回外壳按钮：等面板折叠时列表项已经被销毁，
@@ -447,7 +450,15 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         _closing = true;
         StopSheetHeightAnimation();
-        AnimateSheet(opening: false, ++_generation);
+        int generation = ++_generation;
+        if (immediate)
+        {
+            _sheetStoryboard?.Stop();
+            _sheetStoryboard = null;
+            CompleteSheetAnimation(opening: false, generation);
+            return;
+        }
+        AnimateSheet(opening: false, generation);
     }
 
     internal static ImageSource? LoadIcon(string path)
@@ -1924,7 +1935,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (_closing)
             return;
-        Dismiss();
+        Dismiss(immediate: true);
         CustomRepositoryRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -2444,11 +2455,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         // Stop 会还原基础值，反向播放前先保留当前帧。
         double opacity = Scrim.Opacity;
+        double sheetOpacity = Sheet.Opacity;
         double offset = SheetMotion.Y;
         double scale = SheetScale.ScaleY;
         _sheetStoryboard?.Stop();
         _sheetStoryboard = null;
         Scrim.Opacity = opacity;
+        Sheet.Opacity = sheetOpacity;
         SheetMotion.Y = offset;
         SheetScale.ScaleX = SheetScale.ScaleY = scale;
         LogBackdropState(opening ? "打开动画开始" : "返回主界面动画开始", opening, generation);
@@ -2474,6 +2487,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Storyboard.SetTarget(scrimFade, Scrim);
         Storyboard.SetTargetProperty(scrimFade, "Opacity");
         storyboard.Children.Add(scrimFade);
+
+        var sheetFade = new DoubleAnimation
+        {
+            From = Sheet.Opacity,
+            To = opening ? 1 : 0,
+            Duration = duration,
+            EasingFunction = easing,
+        };
+        Storyboard.SetTarget(sheetFade, Sheet);
+        Storyboard.SetTargetProperty(sheetFade, "Opacity");
+        storyboard.Children.Add(sheetFade);
 
         var slide = new DoubleAnimation
         {
@@ -2516,6 +2540,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private void ApplySheetState(bool open)
     {
         Scrim.Opacity = open ? ScrimTargetOpacity : 0;
+        Sheet.Opacity = open ? 1 : 0;
         SheetMotion.Y = open ? 0 : SheetClosedOffset;
         SheetScale.ScaleX = SheetScale.ScaleY = open ? 1 : 0.97;
     }
@@ -2533,6 +2558,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         StopSheetHeightAnimation();
         Sheet.Height = double.NaN;
+        Sheet.Visibility = Visibility.Collapsed;
         Visibility = Visibility.Collapsed;
         LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
         _closing = false;

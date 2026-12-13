@@ -783,19 +783,9 @@ public sealed partial class PluginsPane : UserControl
             DefaultButton = ContentDialogButton.Close,
         };
 
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        catch (Exception error)
-        {
-            // WinUI throws a COMException (0x80000019) when another dialog already owns
-            // the root, and an uncaught exception inside an async void handler takes the
-            // whole process down. Refuse the removal and say why.
-            StatusText.Text = error.Message;
+        var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "plugins");
+        if (shown is not { } result)
             return false;
-        }
 
         if (result != ContentDialogResult.Primary)
         {

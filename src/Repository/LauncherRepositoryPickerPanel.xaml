@@ -59,14 +59,15 @@
         <Border x:Name="Sheet" Width="420" MaxHeight="520" MinHeight="156"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,4,22,100"
                 BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1" CornerRadius="11"
+                Opacity="0" Visibility="Collapsed"
                 RenderTransformOrigin="0.5,1">
             <Border.Background>
-                <AcrylicBrush x:Name="SheetAcrylic" TintColor="#FF211B27" TintOpacity="0.90" TintLuminosityOpacity="0.92" FallbackColor="#FF211B27" />
+                <SolidColorBrush x:Name="SheetSurfaceBrush" Color="#F2211B27" />
             </Border.Background>
             <Border.RenderTransform>
                 <TransformGroup>
                     <ScaleTransform x:Name="SheetScale" ScaleX="0.97" ScaleY="0.97" />
-                    <TranslateTransform x:Name="SheetMotion" Y="12" />
+                    <TranslateTransform x:Name="SheetMotion" Y="6" />
                 </TransformGroup>
             </Border.RenderTransform>
             <!-- 不使用统一 RowSpacing，避免一级页隐藏 BackButton 后顶部仍白留死空隙。 -->

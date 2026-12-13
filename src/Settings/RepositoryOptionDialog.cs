@@ -29,7 +29,7 @@ internal static class RepositoryOptionDialog
             closeButtonText: text.Get("launchProfileCancel"),
             defaultButton: ContentDialogButton.Primary);
 
-        var result = await dialog.ShowAsync();
+        var result = await LauncherDialog.ShowSerializedAsync(dialog, "launch");
         if (result != ContentDialogResult.Primary)
             return false;
 

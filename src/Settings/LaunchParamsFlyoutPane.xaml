@@ -13,7 +13,9 @@
         <SolidColorBrush x:Key="FpTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpAccentBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="FpAccentStrongBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="FpOnAccentSoftBrush" Color="Transparent" />
         <!-- 「完成」按钮的悬停/按下底色：由 ApplyPalette 写入，供自定义模板的 VisualState 使用。 -->
         <SolidColorBrush x:Key="FpApplyHoverBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpApplyPressedBrush" Color="Transparent" />

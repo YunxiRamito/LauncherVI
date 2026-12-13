@@ -336,7 +336,7 @@ internal static class RepositoryExtrasDialog
         ContentDialogResult choice;
         try
         {
-            choice = await dialog.ShowAsync();
+            choice = await LauncherDialog.ShowSerializedAsync(dialog, "launch");
         }
         finally
         {
