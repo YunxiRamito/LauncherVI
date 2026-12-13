@@ -55,6 +55,7 @@ $script:AppPrefixes = @(
     'Resources\'
     'themepack\'
     'data\'
+    '.agents\skills\'
 )
 
 $script:AppNamePrefixes = @(

@@ -4,7 +4,7 @@
     <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <UseWinUI>true</UseWinUI>
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;themepack/**;InfoHost/**;Updates/**;tests/**;bootstrap/**;LauncherVI.PluginApi/**;plugins/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;themepack/**;InfoHost/**;Updates/**;tests/**;bootstrap/**;LauncherVI.PluginApi/**;plugins/**;.agents/worktrees/**</DefaultItemExcludes>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained Condition="'$(LauncherSelfContained)' == 'true'">true</WindowsAppSDKSelfContained>
     <WindowsAppSDKSelfContained Condition="'$(LauncherSelfContained)' != 'true'">false</WindowsAppSDKSelfContained>
@@ -65,6 +65,9 @@
     <!-- 插件是可拖入的：plugins/ 下的一切随 exe 一起发布。源码目录和构建残留不属于插件。 -->
     <None Include="plugins/**/*"
           Exclude="plugins/**/src/**;plugins/**/tests/**;plugins/**/bin/**;plugins/**/obj/**;plugins/**/runtimes/**;plugins/**/win-x64/**;plugins/**/*.pri;plugins/**/*.pdb;plugins/**/Microsoft.Web.WebView2.*;plugins/**/Microsoft.Windows.SDK.NET.dll;plugins/**/WinRT.Runtime.dll"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 内置 Agent Skills（排障与 API/目录索引 + 创意工坊扩展开发指南）：随 exe 与热更新包一并发布，排除本地 worktrees。 -->
+    <None Include=".agents/skills/**/*"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!--
       The JSON payloads are embedded gzip-compressed. Shipping them as plain text
