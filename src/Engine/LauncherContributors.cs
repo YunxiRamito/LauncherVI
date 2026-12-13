@@ -5,63 +5,37 @@ using System.Text.Json.Serialization;
 
 namespace LauncherVI.Engine;
 
-/// <summary>关于页上的一位贡献者。<paramref name="Name"/> 取 GitHub 的资料名，没有就退回登录名。</summary>
+/// <summary>关于页上的一位创作者或贡献者。<paramref name="Name"/> 取 GitHub 的资料名，没有就退回登录名。</summary>
 internal sealed record LauncherContributor(
     string Login,
     string Name,
     string AvatarUrl,
     int Contributions,
-    [property: JsonIgnore] bool IsCreator)
+    bool IsCreator)
 {
     internal string DisplayName => string.IsNullOrWhiteSpace(Name) ? Login : Name;
 }
 
 /// <summary>
-/// 创作者与贡献者名单：取 GitHub 仓库的 contributors，再补每个账号的资料名与头像。
+/// 创作者与贡献者名单：统一从官网 <c>vi.ramirinko.top</c>（失败自动回退 <c>vix.ramirinko.top</c>）拉取
+/// 由服务端聚合 GitHub Manage access（创作者）与 PR 贡献者生成的名单，避免客户端直连 GitHub 触发限流或不可达。
 /// <para>
-/// 缓存一天：当天第一次打开「关于」页时拉一次，之后直接用 <c>%LOCALAPPDATA%\LauncherVI\cache\contributors.json</c>；
-/// 头像单独缓存成 PNG。请求走 <see cref="LauncherHttpAccess.Client"/>，因此跟随「连接」页的代理设置；
-/// 如果当前生效的是 gh 镜像源，额外试一次「镜像前缀 + api.github.com」。
+/// 加载优先级：新鲜本地缓存（1 天 TTL）→ 在线 <c>vi</c>/<c>vix</c> API → 过期本地缓存 → 发版内置快照
+/// （<c>LauncherVI.Engine.contributors-snapshot.json</c>）。头像单独缓存成 PNG。
 /// </para>
 /// </summary>
 internal static class LauncherContributors
 {
-    /// <summary>仓库坐标。</summary>
-    private const string Owner = "YunxiRamito";
-    private const string Repository = "LauncherVI";
-
-    /// <summary>
-    /// 创作者：仓库的建立者与主要作者，永远排在最前，不重复出现在贡献者里。
-    /// 目前是这五位（前三位建仓，后两位是自定义仓库与运行库/存档那几轮的主作者）；
-    /// 其余从 GitHub 拉到的账号一律算贡献者。
-    /// </summary>
-    internal static readonly IReadOnlyList<string> CreatorLogins = Array.AsReadOnly(new[]
-    {
-        "YunxiRamito", "Taffy-yffaT", "fruvianmakesbetter",
-        "naixue2233", "xyb20060212-sudo",
-    });
-
-    /// <summary>贡献者最多显示这么多，防止仓库热起来之后一屏刷不完。</summary>
-    // 「关于」页只展示 5 个人：再多就变成一屏头像墙，前面几位反而看不清。
-    private const int ContributorLimit = 5;
+    private const string PrimaryEndpoint = "https://vi.ramirinko.top/api/about/contributors";
+    private const string FallbackEndpoint = "https://vix.ramirinko.top/api/about/contributors";
+    private const string SnapshotResourceName = "LauncherVI.Engine.contributors-snapshot.json";
+    private const int CacheSchemaVersion = 2;
 
     private static readonly TimeSpan Ttl = TimeSpan.FromDays(1);
 
-    /// <summary>
-    /// 抓不到时用这份名单兜底。
-    ///
-    /// GitHub 未登录限额是 60 次/小时，按 IP 算 —— 启动器还要拉图标、查更新，
-    /// 很容易把它用光（实测就是这个 403），于是「关于」页只剩上一次的旧缓存，
-    /// 后面加入的贡献者一直不出现。这份名单保证最差情况下五个人也在。
-    /// 抓到实时数据后会被覆盖，不会一直用。
-    /// </summary>
-    private static readonly IReadOnlyList<LauncherContributor> Fallback = Array.AsReadOnly(new[]
+    private static readonly IReadOnlyList<LauncherContributor> MinimalFallback = Array.AsReadOnly(new[]
     {
-        new LauncherContributor("YunxiRamito", string.Empty, string.Empty, 0, true),
-        new LauncherContributor("Taffy-yffaT", string.Empty, string.Empty, 0, true),
-        new LauncherContributor("fruvianmakesbetter", string.Empty, string.Empty, 0, true),
-        new LauncherContributor("naixue2233", string.Empty, string.Empty, 0, true),
-        new LauncherContributor("xyb20060212-sudo", string.Empty, string.Empty, 0, true),
+        new LauncherContributor("YunxiRamito", string.Empty, "https://github.com/YunxiRamito.png", 0, true),
     });
 
     private static string CacheFile => Path.Combine(LauncherPaths.CacheDir, "contributors.json");
@@ -70,13 +44,14 @@ internal static class LauncherContributors
 
     private sealed class CacheDocument
     {
+        [JsonPropertyName("version")] public int Version { get; set; }
         [JsonPropertyName("fetchedAt")] public string FetchedAt { get; set; } = string.Empty;
         [JsonPropertyName("people")] public List<LauncherContributor> People { get; set; } = [];
     }
 
     /// <summary>
-    /// 取名单：缓存新鲜就直接用，否则拉一次并写回。
-    /// 失败时退回缓存（哪怕过期），没有缓存就返回空列表，界面自己给空态。
+    /// 取名单：缓存新鲜就直接用，否则从 <c>vi</c>/<c>vix</c> 拉取并写回。
+    /// 失败时依次回退到过期本地缓存、发版内置快照与最小兜底名单。
     /// </summary>
     internal static async Task<(IReadOnlyList<LauncherContributor> People, bool Fresh)> LoadAsync(
         HttpClient http, CancellationToken cancellation)
@@ -87,7 +62,7 @@ internal static class LauncherContributors
 
         try
         {
-            var people = await FetchAsync(http, cancellation).ConfigureAwait(false);
+            var people = await FetchFromSiteAsync(http, cancellation).ConfigureAwait(false);
             if (people.Count > 0)
             {
                 WriteCache(people);
@@ -101,139 +76,113 @@ internal static class LauncherContributors
             LauncherLog.Write("about", $"贡献者名单获取失败：{error.Message}");
         }
 
-        // 缓存什么都没有（首次运行 / 被清过）时至少给五个人，别让页面空着。
-        return (cached ?? Fallback, false);
+        if (cached is { Count: > 0 })
+            return (cached, false);
+
+        var snapshot = ReadBundledSnapshot();
+        return (snapshot is { Count: > 0 } ? snapshot : MinimalFallback, false);
     }
 
-    private static async Task<List<LauncherContributor>> FetchAsync(HttpClient http, CancellationToken cancellation)
+    private static async Task<List<LauncherContributor>> FetchFromSiteAsync(HttpClient http, CancellationToken cancellation)
+    {
+        string[] endpoints = [PrimaryEndpoint, FallbackEndpoint];
+        Exception? lastError = null;
+
+        foreach (string endpoint in endpoints)
+        {
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+                request.Headers.Accept.ParseAdd("application/json");
+                if (!request.Headers.UserAgent.Any())
+                    request.Headers.TryAddWithoutValidation("User-Agent", $"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
+
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation)
+                    .ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    LauncherLog.Write("about", $"贡献者接口请求失败：HTTP {(int)response.StatusCode} ({endpoint})");
+                    continue;
+                }
+
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
+                using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellation)
+                    .ConfigureAwait(false);
+                var people = ParseApiPayload(document.RootElement);
+                if (people.Count > 0)
+                    return people;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or JsonException
+                                              or InvalidOperationException or TaskCanceledException
+                                              or UriFormatException)
+            {
+                lastError = error;
+                LauncherLog.Write("about", $"贡献者接口回退（{endpoint}）：{error.Message}");
+            }
+        }
+
+        if (lastError is not null)
+            throw lastError;
+
+        return [];
+    }
+
+    private static List<LauncherContributor> ParseApiPayload(JsonElement root)
     {
         var people = new List<LauncherContributor>();
-        using var document = await GetJsonAsync(http,
-            $"https://api.github.com/repos/{Owner}/{Repository}/contributors?per_page=100", cancellation)
-            .ConfigureAwait(false);
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("contributors", out var list) ||
+            list.ValueKind != JsonValueKind.Array)
+        {
+            return people;
+        }
 
-        foreach (var entry in document.RootElement.EnumerateArray())
+        foreach (var entry in list.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.Object)
                 continue;
-            if (!entry.TryGetProperty("login", out var loginValue) || loginValue.GetString() is not { Length: > 0 } login)
+            if (!entry.TryGetProperty("login", out var loginValue) || loginValue.GetString() is not { Length: > 0 } rawLogin)
                 continue;
-            if (login.Equals("github-actions[bot]", StringComparison.OrdinalIgnoreCase))
+            string login = rawLogin.Trim();
+            if (login.Length == 0 || login.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            int contributions = entry.TryGetProperty("contributions", out var count) && count.TryGetInt32(out int parsed)
-                ? parsed
+            string name = entry.TryGetProperty("name", out var nameValue) && nameValue.ValueKind == JsonValueKind.String
+                ? (nameValue.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+            string avatar = entry.TryGetProperty("avatarUrl", out var avatarValue) && avatarValue.ValueKind == JsonValueKind.String
+                ? (avatarValue.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+            int contributions = entry.TryGetProperty("contributions", out var countValue) && countValue.TryGetInt32(out int parsed)
+                ? Math.Max(0, parsed)
                 : 0;
-            bool creator = CreatorLogins.Contains(login, StringComparer.OrdinalIgnoreCase);
-            people.Add(new LauncherContributor(login, string.Empty, string.Empty, contributions, creator));
+            string role = entry.TryGetProperty("role", out var roleValue) && roleValue.ValueKind == JsonValueKind.String
+                ? (roleValue.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+            bool isCreator = role.Equals("creator", StringComparison.OrdinalIgnoreCase)
+                || role.Equals("owner", StringComparison.OrdinalIgnoreCase)
+                || role.Equals("author", StringComparison.OrdinalIgnoreCase);
+
+            people.Add(new LauncherContributor(login, name, avatar, contributions, isCreator));
         }
 
-        // 创作者排前面（固定顺序），其余按提交数从多到少。
-        var ordered = people
-            .OrderBy(person => creatorIndex(person.Login))
-            .ThenByDescending(person => person.Contributions)
-            .ToList();
-
-        int detailBudget = Math.Min(ordered.Count, CreatorLogins.Count + ContributorLimit);
-        for (int index = 0; index < detailBudget; index++)
-        {
-            var person = ordered[index];
-            try
-            {
-                using var user = await GetJsonAsync(http, $"https://api.github.com/users/{person.Login}", cancellation)
-                    .ConfigureAwait(false);
-                string name = user.RootElement.TryGetProperty("name", out var nameValue) && nameValue.GetString() is { } value
-                    ? value
-                    : string.Empty;
-                string avatar = user.RootElement.TryGetProperty("avatar_url", out var avatarValue)
-                    ? avatarValue.GetString() ?? string.Empty
-                    : string.Empty;
-                ordered[index] = person with { Name = name, AvatarUrl = avatar };
-            }
-            catch (Exception error) when (error is HttpRequestException or IOException or JsonException or TaskCanceledException)
-            {
-                // 单个账号查不到不影响整份名单。
-                LauncherLog.Write("about", $"账号资料获取失败（{person.Login}）：{error.Message}");
-            }
-        }
-
-        return ordered;
+        return people;
     }
 
-    private static int creatorIndex(string login)
-    {
-        for (int index = 0; index < CreatorLogins.Count; index++)
-        {
-            if (CreatorLogins[index].Equals(login, StringComparison.OrdinalIgnoreCase))
-                return index;
-        }
-
-        return CreatorLogins.Count;
-    }
-
-    /// <summary>
-    /// 发一次 GitHub API 请求：先直连，失败且当前源是 gh 镜像时再套一次镜像前缀。
-    /// </summary>
-    private static async Task<JsonDocument> GetJsonAsync(HttpClient http, string url, CancellationToken cancellation)
-    {
-        foreach (string candidate in Candidates(url))
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, candidate);
-            // GitHub API 要求带 User-Agent，.NET 默认不发 → 403 Forbidden。
-            // 这也是「扫不到其它贡献者」的根因：抓取一直失败，界面只好用旧缓存（只有三个人）。
-            if (!request.Headers.UserAgent.Any())
-                request.Headers.TryAddWithoutValidation("User-Agent", "LauncherVI");
-            // 登录了就用令牌：未登录 60 次/小时按 IP 算，启动器自己还要拉图标/查更新，
-            // 很容易把额度用光（实测返回 403 rate limit）。令牌能提到 5000 次/小时。
-            if (LauncherAuth.AccessToken is { Length: > 0 } token)
-                request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
-            using var response = await http.SendAsync(request, cancellation).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                // 状态码和剩余额度都记下来：403 基本就是「未登录限额用光」，
-                // 不记的话现场只看到一句「不可用」，根本想不到要登录。
-                string remain = response.Headers.TryGetValues("X-RateLimit-Remaining", out var values)
-                    ? string.Join('/', values)
-                    : "?";
-                LauncherLog.Write("about",
-                    $"贡献者请求失败：HTTP {(int)response.StatusCode}（剩余额度 {remain}）{candidate}");
-                continue;
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            return await JsonDocument.ParseAsync(stream, cancellationToken: cancellation).ConfigureAwait(false);
-        }
-
-        throw new HttpRequestException($"GitHub API 不可用：{url}");
-    }
-
-    private static IEnumerable<string> Candidates(string url)
-    {
-        yield return url;
-        if (MirrorPrefix() is { } prefix)
-            yield return prefix + url;
-    }
-
-    /// <summary>当前生效的 gh 镜像前缀（跟随「连接」页的选择），不是镜像就返回 null。</summary>
-    private static string? MirrorPrefix()
+    private static List<LauncherContributor>? ReadBundledSnapshot()
     {
         try
         {
-            var settings = LauncherConnectionRuntime.Settings;
-            var source = LauncherConnectionRoutes.Resolve(settings, LauncherConnectionRuntime.LastProbeResults)
-                .EffectiveSource;
-            return source switch
-            {
-                LauncherConnectionSource.GhproxyNet => "https://ghproxy.net/",
-                LauncherConnectionSource.GhProxyCom => "https://gh-proxy.com/",
-                LauncherConnectionSource.Ghfast => "https://ghfast.top/",
-                _ => null,
-            };
+            string? raw = LauncherResources.ReadText(SnapshotResourceName);
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            using var document = JsonDocument.Parse(raw);
+            var people = ParseApiPayload(document.RootElement);
+            return people.Count > 0 ? people : null;
         }
-        catch (Exception error) when (error is InvalidOperationException or IOException)
+        catch (Exception error) when (error is JsonException or IOException or InvalidOperationException)
         {
+            LauncherLog.Write("about", $"内置贡献者快照解析失败：{error.Message}");
             return null;
         }
     }
@@ -275,19 +224,12 @@ internal static class LauncherContributors
                 return null;
 
             var document = JsonSerializer.Deserialize<CacheDocument>(File.ReadAllText(CacheFile));
-            if (document is null || document.People.Count == 0)
+            if (document is null || document.Version < CacheSchemaVersion || document.People.Count == 0)
                 return null;
 
             if (!DateTimeOffset.TryParse(document.FetchedAt, out fetchedAt))
                 fetchedAt = DateTimeOffset.MinValue;
-            // IsCreator 是 [JsonIgnore]，从缓存读回来一律是 false；不在这里按登录名补回去，
-            // 创作者就会被当成普通贡献者塞进下面的列表里。
-            return document.People
-                .Select(person => person with
-                {
-                    IsCreator = CreatorLogins.Contains(person.Login, StringComparer.OrdinalIgnoreCase),
-                })
-                .ToList();
+            return document.People;
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -302,6 +244,7 @@ internal static class LauncherContributors
             Directory.CreateDirectory(LauncherPaths.CacheDir);
             var document = new CacheDocument
             {
+                Version = CacheSchemaVersion,
                 FetchedAt = DateTimeOffset.UtcNow.ToString("o"),
                 People = people,
             };

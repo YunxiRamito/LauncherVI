@@ -23,6 +23,7 @@ $feedDir = Join-Path $publish 'feed'
 $dotnet = if ($env:LAUNCHER_DOTNET) { $env:LAUNCHER_DOTNET } elseif ($env:DOTNET_ROOT) { Join-Path $env:DOTNET_ROOT 'dotnet.exe' } elseif (Test-Path (Join-Path $env:LOCALAPPDATA 'LauncherVI-dotnet8\dotnet.exe')) { Join-Path $env:LOCALAPPDATA 'LauncherVI-dotnet8\dotnet.exe' } else { 'dotnet' }
 
 Write-Host "== 1/5 发布应用（自包含 Windows App SDK + .NET）"
+& (Join-Path $PSScriptRoot 'Sync-ContributorsSnapshot.ps1') -Root $root
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 & $dotnet publish $project -c Release -r win-x64 --self-contained true `
     -p:Platform=x64 `

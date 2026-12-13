@@ -18,7 +18,8 @@ $map = @(
     @{ Source = 'launcher-strings.json';            Target = 'launcher-strings.json.gz' },
     @{ Source = 'launch-profiles.json';             Target = 'launch-profiles.json.gz' },
     @{ Source = 'Resources/adapters.json';          Target = 'adapters.json.gz' },
-    @{ Source = 'Resources/seed/dashboard.json';    Target = 'seed-dashboard.json.gz' }
+    @{ Source = 'Resources/seed/dashboard.json';    Target = 'seed-dashboard.json.gz' },
+    @{ Source = 'Resources/seed/contributors.json'; Target = 'contributors-snapshot.json.gz' }
 )
 
 $outputDirectory = Join-Path $Root 'Resources/compiled'

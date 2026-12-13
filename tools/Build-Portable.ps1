@@ -31,6 +31,7 @@ if ([string]::IsNullOrWhiteSpace($dotnet)) {
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 if (-not $SkipPublish) {
+    & (Join-Path $PSScriptRoot 'Sync-ContributorsSnapshot.ps1') -Root $root
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
     Write-Host 'Publishing self-contained Windows x64 payload...'
     & $dotnet publish $project -c $Configuration -r win-x64 --self-contained true -o $folder `

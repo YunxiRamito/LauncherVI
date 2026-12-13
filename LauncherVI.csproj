@@ -79,6 +79,7 @@
     <EmbeddedResource Include="Resources/compiled/launch-profiles.json.gz" LogicalName="LauncherVI.PortProfiles" />
     <EmbeddedResource Include="Resources/compiled/adapters.json.gz" LogicalName="LauncherVI.Engine.adapters.json" />
     <EmbeddedResource Include="Resources/compiled/seed-dashboard.json.gz" LogicalName="LauncherVI.Engine.seed-dashboard.json" />
+    <EmbeddedResource Include="Resources/compiled/contributors-snapshot.json.gz" LogicalName="LauncherVI.Engine.contributors-snapshot.json" />
     <None Update="Resources/seed/icons/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Register-LauncherProtocol.ps1;Unregister-LauncherProtocol.ps1"
           CopyToOutputDirectory="PreserveNewest"

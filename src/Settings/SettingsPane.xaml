@@ -888,8 +888,8 @@
                                                           Foreground="{StaticResource AccentStrongBrush}" VerticalAlignment="Center" />
                                                 <StackPanel Grid.Column="1" Spacing="1">
                                                     <TextBlock x:Name="AboutLicenseLabel" FontSize="11.5" Foreground="{StaticResource MutedBrush}" />
-                                                    <TextBlock Text="GNU GPL-3.0" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
-                                                               TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="PolyForm Noncommercial 1.0.0" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                               TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="PolyForm Noncommercial License 1.0.0" />
                                                 </StackPanel>
                                             </Grid>
 
