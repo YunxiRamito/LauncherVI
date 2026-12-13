@@ -86,6 +86,7 @@ internal static class LauncherTelemetryClient
 {
     private const string InstallEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/install";
     private const string RepoDeployEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/repo-deploy";
+    private const string LaunchEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/launch";
     private const string HardwareEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/hardware";
     private const string BenchmarkEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/benchmark";
     private const string ConsentEndpoint = "https://vi.ramirinko.top/api/launcher/telemetry/consent";
@@ -143,6 +144,18 @@ internal static class LauncherTelemetryClient
             repositoryId = trimmed,
         });
         return PostQuietlyAsync(RepoDeployEndpoint, payload, $"repo-deploy:{trimmed}", null, cancellation);
+    }
+
+    internal static Task ReportGameLaunchAsync(string? repositoryId, string version, CancellationToken cancellation)
+    {
+        string? trimmedRepo = string.IsNullOrWhiteSpace(repositoryId) ? null : repositoryId.Trim();
+        string payload = JsonSerializer.Serialize(new
+        {
+            machineHash = MachineHash,
+            repo = trimmedRepo,
+            version = string.IsNullOrWhiteSpace(version) ? "0.0.0" : version.Trim(),
+        }, s_jsonOptions);
+        return PostQuietlyAsync(LaunchEndpoint, payload, trimmedRepo is null ? "launch" : $"launch:{trimmedRepo}", null, cancellation);
     }
 
     internal static async Task<bool> ReportHardwareAsync(HardwareTelemetryPayload payload, string? accessToken, CancellationToken ct = default)

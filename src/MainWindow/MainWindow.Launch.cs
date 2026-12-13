@@ -1187,6 +1187,7 @@ public sealed partial class MainWindow
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
             LauncherRuntime.Save();
+            _ = LauncherTelemetryClient.ReportGameLaunchAsync(repo, LauncherBuildInfo.DisplayVersion, CancellationToken.None);
             job.SetProgress(100, "started", plan.Exe);
             job.Finish();
 
