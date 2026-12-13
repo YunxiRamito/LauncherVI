@@ -7,9 +7,61 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private bool _clearingShaders;
+    private int _autoPruningShaders;
 
     private bool ShaderCacheInUse() => _launchInFlight || _inlineLaunchLoading ||
         LauncherProcess.IsRunningNoPump(_gameProcess) || LauncherRuntime.Jobs.Active().Count != 0;
+
+    /// <summary>
+    /// 后台检查着色器缓存是否超过用户设定的 GB 上限；开启时按最久未修改优先自动清理旧着色器。
+    /// 绝不阻塞 UI 线程，也不会与运行中的游戏、预编译或手动清理并发冲突。
+    /// </summary>
+    private void ScheduleAutoPruneShaders(string trigger)
+    {
+        if (_closed || _clearingShaders || ShaderCacheInUse())
+            return;
+        var settings = LauncherRuntime.Settings;
+        if (!settings.Precompile.AutoPruneCache)
+            return;
+        if (Interlocked.Exchange(ref _autoPruningShaders, 1) != 0)
+            return;
+
+        int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
+        string selectedRepo = settings.Ui.SelectedRepo;
+        string[] protect = [LauncherPaths.DataDir, AppContext.BaseDirectory, settings.GameDir,
+            settings.EffectivePortsDir, LauncherPaths.SaveBackupDir,
+            .. (string.IsNullOrWhiteSpace(selectedRepo) ? [] : new[] { LauncherSaves.ResolveSavesDirFor(settings, selectedRepo) }),
+            .. settings.Installed.Values.Select(port => port.PortDir)];
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (_closed || _clearingShaders || ShaderCacheInUse())
+                    return;
+                var result = LauncherPrecompile.PruneOldShadersIfOverLimit(settings, protect);
+                if (result.Files > 0 || result.Failed > 0)
+                {
+                    LauncherLog.Write("precompile",
+                        $"自动清理旧着色器（{trigger}，上限 {limitGb} GB）：清理 {result.Files} 个文件，释放 {LauncherPaths.FormatBytes(result.FreedBytes)}，剩余 {LauncherPaths.FormatBytes(result.RemainingBytes)}（前 {LauncherPaths.FormatBytes(result.TotalBeforeBytes)}，失败 {result.Failed}）");
+                    if (!_closed)
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (!_closed && !_clearingShaders)
+                                PreferencesPane.SetShaderCleanupBusy(false);
+                        });
+                }
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("precompile", $"自动清理旧着色器（{trigger}）跳过：{error.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _autoPruningShaders, 0);
+            }
+        });
+    }
 
     private async Task<string> ClearShadersAsync()
     {

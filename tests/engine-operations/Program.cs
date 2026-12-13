@@ -102,6 +102,37 @@ void TestShaderCleanup()
         Check(LauncherShaderCleanup.Clear(cache, false).Failed > 0 && File.Exists(locked),
             "report locked cache files instead of claiming success");
     }
+
+    // Auto-prune oldest shaders when total size exceeds threshold
+    string pruneRootA = Path.Combine(root, "prune-cache-a");
+    string pruneRootB = Path.Combine(root, "prune-cache-b");
+    string PutSized(string baseDir, string relative, int size, DateTime utcTime)
+    {
+        string file = Path.Combine(baseDir, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, new byte[size]);
+        File.SetLastWriteTimeUtc(file, utcTime);
+        return file;
+    }
+
+    var now = DateTime.UtcNow;
+    string old1 = PutSized(pruneRootA, "shaders/old1.dxil", 40, now.AddDays(-10));
+    string old2 = PutSized(pruneRootB, "blobs-gpu/old2.blob", 40, now.AddDays(-5));
+    string newer = PutSized(pruneRootA, "shaders/newer.dxil", 40, now.AddDays(-1));
+    string keepIndex = PutSized(pruneRootA, "pipelines/known-pipelines.bin", 100, now.AddDays(-30));
+    string keepSource = PutSized(pruneRootA, "shaders/source.hlsl", 100, now.AddDays(-30));
+
+    var under = LauncherShaderCleanup.PruneOldest([pruneRootA, pruneRootB], maxBytes: 200);
+    Check(under is { Files: 0, FreedBytes: 0, TotalBeforeBytes: 120, RemainingBytes: 120 },
+        "auto-prune is a no-op when total shader cache is under limit");
+
+    var pruned = LauncherShaderCleanup.PruneOldest([pruneRootA, pruneRootB], maxBytes: 60);
+    Check(pruned.Files == 2 && pruned.FreedBytes == 80 && pruned.RemainingBytes == 40 && pruned.Failed == 0,
+        "auto-prune deletes oldest compiled shaders across roots until under limit");
+    Check(!File.Exists(old1) && !File.Exists(old2) && File.Exists(newer),
+        "auto-prune removes oldest shaders first and preserves newest shaders");
+    Check(File.Exists(keepIndex) && File.Exists(keepSource),
+        "auto-prune preserves pipeline index and non-compiled shader source files");
 }
 
 void Check(bool condition, string name)

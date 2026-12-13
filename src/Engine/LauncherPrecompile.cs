@@ -167,6 +167,101 @@ internal static class LauncherPrecompile
     internal static string PortCacheDir(LauncherSettings settings, string repo)
         => ResolveCacheDir(settings, repo);
 
+    /// <summary>收集启动器管理的全部着色器缓存根目录（供超限自动清理旧着色器使用，已去重且仅返回存在的目录）。</summary>
+    internal static IReadOnlyList<string> ManagedShaderCacheRoots(LauncherSettings settings)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var roots = new List<string>();
+
+        void AddIfExists(string? dir)
+        {
+            string full = SafeFullPath(dir ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (full.Length > 0 && Directory.Exists(full) && seen.Add(full))
+                roots.Add(full);
+        }
+
+        AddIfExists(SharedCacheDir);
+
+        string defaultPortsDir = LauncherPaths.DefaultPortsDir;
+        if (Directory.Exists(defaultPortsDir))
+        {
+            try
+            {
+                foreach (string portDir in Directory.EnumerateDirectories(defaultPortsDir))
+                {
+                    AddIfExists(Path.Combine(portDir, "home", "cache"));
+                    try
+                    {
+                        foreach (string child in Directory.EnumerateDirectories(portDir))
+                        {
+                            string name = Path.GetFileName(child);
+                            if (string.Equals(name, "home", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            AddIfExists(Path.Combine(child, "home", "cache"));
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        if (HasUserCacheDir(settings) && Directory.Exists(settings.ShaderRoot))
+        {
+            AddIfExists(settings.ShaderRoot);
+            try
+            {
+                foreach (string sub in Directory.EnumerateDirectories(settings.ShaderRoot))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (string.Equals(name, "per-version", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            foreach (string repoDir in Directory.EnumerateDirectories(sub))
+                            {
+                                try
+                                {
+                                    foreach (string verDir in Directory.EnumerateDirectories(repoDir))
+                                        AddIfExists(verDir);
+                                }
+                                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                            }
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                    }
+                    else if (!string.Equals(name, "shaders", StringComparison.OrdinalIgnoreCase)
+                             && !string.Equals(name, "pipelines", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AddIfExists(sub);
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        foreach (string repo in settings.Installed.Keys)
+        {
+            if (!string.IsNullOrWhiteSpace(repo) && repo != LauncherLocalRepository.Id)
+                AddIfExists(PortCacheDir(settings, repo));
+        }
+        if (!string.IsNullOrWhiteSpace(settings.Ui.SelectedRepo) && settings.Ui.SelectedRepo != LauncherLocalRepository.Id)
+            AddIfExists(PortCacheDir(settings, settings.Ui.SelectedRepo));
+
+        return roots;
+    }
+
+    /// <summary>当设置中启用了“缓存过大时自动清理旧着色器”且总占用超过上限时，按最久未修改优先清理旧着色器。</summary>
+    internal static LauncherShaderCleanup.PruneResult PruneOldShadersIfOverLimit(
+        LauncherSettings settings, params string[] protectedPaths)
+    {
+        if (!settings.Precompile.AutoPruneCache)
+            return default;
+        int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
+        long maxBytes = limitGb * 1024L * 1024L * 1024L;
+        return LauncherShaderCleanup.PruneOldest(ManagedShaderCacheRoots(settings), maxBytes, protectedPaths);
+    }
+
     // ---------------------------------------------------------------- 旧版缓存清理（P1-3 之前按版本分的目录）
 
     /// <summary>
@@ -413,7 +508,7 @@ internal static class LauncherPrecompile
             string candidate = SafeFullPath(versioned);
             if (candidate.Length == 0 || string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase))
                 continue;
-            string layout = settings.Precompile.CacheMode == "perPort" ? "版本隔离" : "所有端口共享";
+            string layout = settings.Precompile.CacheMode == "perPort" ? "版本隔离" : "同仓库共用";
             lines.Add($"缓存目录从 {candidate} 变为 {cacheDir}：当前设置为{layout}，"
                       + "旧目录原样保留（没有删除），需要的话可以手动把里面的产物搬过来");
             break;

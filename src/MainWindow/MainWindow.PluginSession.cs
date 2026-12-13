@@ -102,6 +102,9 @@ public sealed partial class MainWindow
         {
             LauncherLog.Write("plugins", $"退出通知失败：{error.Message}");
         }
+
+        if (!_closed)
+            ScheduleAutoPruneShaders("game-exit");
     }
 
     /// <summary>

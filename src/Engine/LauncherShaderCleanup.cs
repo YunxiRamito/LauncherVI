@@ -8,6 +8,204 @@ internal static class LauncherShaderCleanup
 {
     internal readonly record struct Result(long Bytes, int Files, int Failed);
 
+    internal readonly record struct PruneResult(
+        long TotalBeforeBytes,
+        long RemainingBytes,
+        int Files,
+        long FreedBytes,
+        int Failed);
+
+    private readonly record struct PruneCandidate(string Path, string RootDir, long Size, DateTime LastWriteUtc);
+
+    internal static PruneResult PruneOldest(IEnumerable<string> cacheRoots, long maxBytes, params string[] protectedPaths)
+    {
+        if (maxBytes <= 0 || cacheRoots is null)
+            return default;
+
+        var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var candidates = new List<PruneCandidate>();
+
+        foreach (string rawDir in cacheRoots)
+        {
+            if (string.IsNullOrWhiteSpace(rawDir)
+                || !Path.IsPathFullyQualified(rawDir)
+                || rawDir.Split('/', '\\').Any(segment => segment is "." or ".."))
+                continue;
+
+            string root;
+            try
+            {
+                root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawDir));
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                continue;
+            }
+
+            if (!seenRoots.Add(root)
+                || root.StartsWith(@"\\?\", StringComparison.Ordinal)
+                || root.StartsWith(@"\\.\", StringComparison.Ordinal))
+                continue;
+
+            var folder = new DirectoryInfo(root);
+            if (folder.Parent is null || !folder.Exists)
+                continue;
+
+            if (protectedPaths.Where(Path.IsPathFullyQualified).Any(path => LauncherPaths.IsInside(root, path)))
+                continue;
+
+            if (!AncestorsSafe(folder))
+                continue;
+
+            IEnumerable<FileSystemInfo> topEntries;
+            try
+            {
+                topEntries = folder.EnumerateFileSystemInfos().ToArray();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var entry in topEntries)
+            {
+                if (entry is not DirectoryInfo subdir)
+                    continue;
+                string name = entry.Name.ToLowerInvariant();
+                bool isShaders = name == "shaders";
+                bool isBlobs = name == LarpBlobsDir || name.StartsWith(LarpBlobsDir + "-", StringComparison.Ordinal);
+                if (!isShaders && !isBlobs)
+                    continue;
+                CollectPruneCandidates(subdir, root, blobs: isBlobs, seenFiles, candidates);
+            }
+        }
+
+        long totalBefore = 0;
+        foreach (var item in candidates)
+            totalBefore += item.Size;
+
+        if (totalBefore <= maxBytes)
+            return new PruneResult(totalBefore, totalBefore, 0, 0, 0);
+
+        long targetBytes = maxBytes <= 10 ? maxBytes : (long)(maxBytes * 0.9);
+        candidates.Sort((a, b) =>
+        {
+            int cmp = a.LastWriteUtc.CompareTo(b.LastWriteUtc);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path);
+        });
+
+        long remaining = totalBefore;
+        long freed = 0;
+        int files = 0;
+        int failed = 0;
+        var touchedDirs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in candidates)
+        {
+            if (remaining <= targetBytes)
+                break;
+            try
+            {
+                if ((File.GetAttributes(item.Path) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                File.Delete(item.Path);
+                files++;
+                freed += item.Size;
+                remaining = Math.Max(0, remaining - item.Size);
+                string? parent = Path.GetDirectoryName(item.Path);
+                if (!string.IsNullOrEmpty(parent))
+                    touchedDirs[parent] = item.RootDir;
+            }
+            catch (FileNotFoundException)
+            {
+                remaining = Math.Max(0, remaining - item.Size);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+            }
+        }
+
+        // Best-effort cleanup of empty leaf directories inside shaders/ or blobs* without ever removing the cache root.
+        foreach (var entry in touchedDirs.OrderByDescending(pair => pair.Key.Length))
+        {
+            string? current = entry.Key;
+            string root = entry.Value;
+            while (!string.IsNullOrEmpty(current)
+                   && !string.Equals(current, root, StringComparison.OrdinalIgnoreCase)
+                   && LauncherPaths.IsInside(root, current))
+            {
+                try
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        break;
+                    if (Directory.EnumerateFileSystemEntries(current).Any())
+                        break;
+                    Directory.Delete(current, recursive: false);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    break;
+                }
+                current = Path.GetDirectoryName(current);
+            }
+        }
+
+        return new PruneResult(totalBefore, remaining, files, freed, failed);
+
+        static bool AncestorsSafe(DirectoryInfo leaf)
+        {
+            for (DirectoryInfo? parent = leaf; parent is not null; parent = parent.Parent)
+            {
+                try
+                {
+                    if ((File.GetAttributes(parent.FullName) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static void CollectPruneCandidates(DirectoryInfo dir, string rootDir, bool blobs,
+            HashSet<string> seenFiles, List<PruneCandidate> output)
+        {
+            try
+            {
+                if ((File.GetAttributes(dir.FullName) & FileAttributes.ReparsePoint) != 0)
+                    return;
+                foreach (var nested in dir.EnumerateFileSystemInfos())
+                {
+                    if (nested is DirectoryInfo subdir)
+                    {
+                        CollectPruneCandidates(subdir, rootDir, blobs, seenFiles, output);
+                        continue;
+                    }
+                    if (nested is not FileInfo file)
+                        continue;
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                    string ext = file.Extension.ToLowerInvariant();
+                    bool compiled = blobs
+                        ? ext is ".blob" or ".bin" or ".pso"
+                        : ext is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso";
+                    if (!compiled)
+                        continue;
+                    if (seenFiles.Add(file.FullName))
+                        output.Add(new PruneCandidate(file.FullName, rootDir, file.Length, file.LastWriteTimeUtc));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Skip unreadable cache directories without aborting pruning.
+            }
+        }
+    }
+
     internal static Result Clear(string directory, bool larp, params string[] protectedPaths)
     {
         if (!Path.IsPathFullyQualified(directory) || directory.Split('/', '\\').Any(segment => segment is "." or ".."))

@@ -124,6 +124,12 @@ internal sealed class PrecompileSettings
     /// </summary>
     public bool ClearOnVersionChange { get; set; }
 
+    /// <summary>着色器缓存总大小超过 <see cref="AutoPruneMaxGb"/> GB 时自动按最久未修改优先清理旧着色器；默认关闭。</summary>
+    public bool AutoPruneCache { get; set; }
+
+    /// <summary>自动清理旧着色器的缓存总大小上限（GB），默认 10 GB，范围 1–200 GB。</summary>
+    public int AutoPruneMaxGb { get; set; } = 10;
+
     /// <summary>默认值迁移标记：升到"预编译默认开启"之后置 1，老配置只迁一次。</summary>
     public int DefaultsVersion { get; set; }
 
@@ -914,6 +920,7 @@ internal sealed class LauncherSettings
             Precompile.CacheDir = string.Empty;
         }
         Precompile.Jobs = Math.Clamp(Precompile.Jobs, 0, 256);
+        Precompile.AutoPruneMaxGb = Math.Clamp(Precompile.AutoPruneMaxGb <= 0 ? 10 : Precompile.AutoPruneMaxGb, 1, 200);
         Precompile.Mode = LauncherOptionSets.PrecompileModeValues.Contains(Precompile.Mode, StringComparer.Ordinal)
             ? Precompile.Mode
             : "auto";

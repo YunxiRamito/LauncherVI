@@ -73,6 +73,10 @@ public sealed partial class GameDirectoryPane : UserControl
         VersionIsolationToggle.OnContent = _loc("gameDirVersionIsolationOn");
         VersionIsolationToggle.OffContent = _loc("gameDirVersionIsolationOff");
         ClearCacheButton.Content = _loc("precompileClearCache");
+        AutoPruneShadersToggle.Header = _loc("gameDirAutoPruneShaders");
+        AutoPruneShadersToggle.OnContent = _loc("gameDirAutoPruneOn");
+        AutoPruneShadersToggle.OffContent = _loc("gameDirAutoPruneOff");
+        AutoPruneLimitLabel.Text = _loc("gameDirAutoPruneLimitLabel");
         DataDirLabel.Text = _loc("gameDirDataLabel");
         DataDirHint.Text = _loc("gameDirDataHint");
         ShaderBrowseButton.Content = _loc("gameDirBrowse");
@@ -95,6 +99,8 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetName(ShaderBrowseButton, $"{ShaderDirLabel.Text} · {ShaderBrowseButton.Content}");
         AutomationProperties.SetName(ShaderOpenButton, $"{ShaderDirLabel.Text} · {ShaderOpenButton.Content}");
         AutomationProperties.SetName(VersionIsolationToggle, VersionIsolationToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(AutoPruneShadersToggle, AutoPruneShadersToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(AutoPruneLimitBox, $"{AutoPruneLimitLabel.Text} (GB)");
         Refresh();
     }
 
@@ -112,7 +118,7 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         Control[] stops = [GameDirBox, BrowseButton, RevealButton, ScanButton, PortsDirBox, PortsBrowseButton,
             PortsOpenButton, ShaderDirBox, ShaderBrowseButton, ShaderOpenButton, VersionIsolationToggle, ClearCacheButton,
-            DataDirBox, DataDirBrowseButton, OpenDataButton, DataDirApplyButton];
+            AutoPruneShadersToggle, AutoPruneLimitBox, DataDirBox, DataDirBrowseButton, OpenDataButton, DataDirApplyButton];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -124,8 +130,12 @@ public sealed partial class GameDirectoryPane : UserControl
         PortsDirBox.Text = settings.DeployRoot;
         ShaderDirBox.Text = settings.ShaderRoot;
         VersionIsolationToggle.IsOn = settings.Precompile.CacheMode == "perPort";
+        AutoPruneShadersToggle.IsOn = settings.Precompile.AutoPruneCache;
+        int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
+        AutoPruneLimitBox.Value = limitGb;
         DataDirBox.Text = LauncherPaths.DataDir;
         _loading = false;
+        UpdateAutoPruneUi(limitGb);
         UpdateStorageAvailability();
         UpdateDetected();
         UpdateCacheSize();
@@ -202,6 +212,53 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         CacheStatus.Text = _loc("precompileClearing");
         CacheStatus.Text = await ClearShadersAsync();
+    }
+
+    private void UpdateAutoPruneUi(int limitGb)
+    {
+        AutoPruneLimitBox.IsEnabled = AutoPruneShadersToggle.IsOn;
+        AutoPruneHint.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirAutoPruneHint"), limitGb);
+    }
+
+    private void AutoPruneShaders_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_loading)
+            return;
+        var precompile = LauncherRuntime.Settings.Precompile;
+        precompile.AutoPruneCache = AutoPruneShadersToggle.IsOn;
+        int limitGb = Math.Clamp(precompile.AutoPruneMaxGb <= 0 ? 10 : precompile.AutoPruneMaxGb, 1, 200);
+        precompile.AutoPruneMaxGb = limitGb;
+        LauncherRuntime.Save();
+        UpdateAutoPruneUi(limitGb);
+    }
+
+    private void AutoPruneLimit_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading)
+            return;
+        if (double.IsNaN(args.NewValue) || !double.IsFinite(args.NewValue))
+        {
+            int fallback = Math.Clamp(LauncherRuntime.Settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : LauncherRuntime.Settings.Precompile.AutoPruneMaxGb, 1, 200);
+            _loading = true;
+            AutoPruneLimitBox.Value = fallback;
+            _loading = false;
+            UpdateAutoPruneUi(fallback);
+            return;
+        }
+        int clamped = Math.Clamp((int)Math.Round(args.NewValue), 1, 200);
+        if (Math.Abs(AutoPruneLimitBox.Value - clamped) > 0.001)
+        {
+            _loading = true;
+            AutoPruneLimitBox.Value = clamped;
+            _loading = false;
+        }
+        var precompile = LauncherRuntime.Settings.Precompile;
+        if (precompile.AutoPruneMaxGb != clamped)
+        {
+            precompile.AutoPruneMaxGb = clamped;
+            LauncherRuntime.Save();
+        }
+        UpdateAutoPruneUi(clamped);
     }
 
     private void UpdateDetected()

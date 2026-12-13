@@ -122,6 +122,7 @@ public sealed partial class MainWindow : Window
             SetMainInteractive(true);
             ApplySettingsRail();
             RefreshRepositoryList();
+            ScheduleAutoPruneShaders("settings");
         };
         // 运行日志二级界面关闭后恢复主界面交互与左侧快捷栏，与设置面板同一套语义。
         ConsolePane.Dismissed += (_, _) =>
@@ -495,6 +496,7 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
             _ = StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
+            ScheduleAutoPruneShaders("startup");
             RunUiProbe();
         });
     }

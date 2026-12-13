@@ -97,6 +97,25 @@
                         <TextBlock x:Name="CacheStatus" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center"
                                    AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
+                    <StackPanel Spacing="6">
+                        <ToggleSwitch x:Name="AutoPruneShadersToggle" Toggled="AutoPruneShaders_Toggled"
+                                      AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AutoPruneLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
+                            <NumberBox x:Name="AutoPruneLimitBox" Grid.Column="1" Minimum="1" Maximum="200" SmallChange="1"
+                                       LargeChange="5" Value="10" SpinButtonPlacementMode="Compact" MinWidth="116"
+                                       ValueChanged="AutoPruneLimit_ValueChanged"
+                                       AutomationProperties.AutomationId="GameDirectoryAutoPruneLimitBox" />
+                            <TextBlock x:Name="AutoPruneLimitUnit" Grid.Column="2" Style="{StaticResource PaneHintStyle}"
+                                       VerticalAlignment="Center" Text="GB" />
+                        </Grid>
+                        <TextBlock x:Name="AutoPruneHint" Style="{StaticResource PaneHintStyle}" />
+                    </StackPanel>
                     <TextBlock x:Name="DataDirLabel" Style="{StaticResource PaneHintStyle}" />
                     <TextBlock x:Name="DataDirHint" Style="{StaticResource PaneHintStyle}" TextWrapping="Wrap"
                                AutomationProperties.LiveSetting="Polite" />
