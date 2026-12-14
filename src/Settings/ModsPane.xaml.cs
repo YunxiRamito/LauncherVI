@@ -11,11 +11,13 @@ namespace LauncherVI;
 /// <summary>
 /// 设置「游戏」分组下的「Mod」管理页：按已部署仓库分组展示工坊与本地导入的 Mod
 ///（支持分仓库启用/禁用 .dll ↔ .dll.disabled、打开配置目录、精确台账卸载与本地 .zip/.dll 导入），
-/// 以及各已部署端口/游戏目录下 <c>mods/</c> 文件夹中的本地文件。
+/// 以及各已部署端口/游戏目录下 <c>mods/</c> 文件夹中的本地文件
+///（<c>.dll</c> 可逐个启用/禁用，任意文件或文件夹可确认后删除）。
 /// </summary>
 public sealed partial class ModsPane : UserControl
 {
     private readonly List<Button> _dynamicButtons = [];
+    private readonly List<Button> _localModButtons = [];
     private readonly List<Control> _dynamicToggles = [];
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
@@ -93,6 +95,8 @@ public sealed partial class ModsPane : UserControl
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         foreach (var button in _dynamicButtons)
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+        foreach (var button in _localModButtons)
+            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         LauncherCornerStyle.Sweep(WorkshopModsHost, _rounded);
     }
 
@@ -108,6 +112,7 @@ public sealed partial class ModsPane : UserControl
         };
         stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
+        stops.AddRange(_localModButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         return stops.ToArray();
     }
 
@@ -416,6 +421,11 @@ public sealed partial class ModsPane : UserControl
 
     private void RenderLocalFiles()
     {
+        // 本地条目的按钮每重建一次就换一批：先把旧按钮从焦点链里摘掉，再清列表，
+        // 否则切换目标文件夹后 _localModButtons 会一直涨，Tab 顺序也会指到已移除的控件。
+        foreach (var button in _localModButtons)
+            FocusButtonRemoved?.Invoke(button);
+        _localModButtons.Clear();
         LocalFilesHost.Children.Clear();
         var folder = SelectedFolder();
         if (folder is null)
@@ -453,27 +463,7 @@ public sealed partial class ModsPane : UserControl
             }
 
             foreach (string entry in entries)
-            {
-                bool isDir = Directory.Exists(entry);
-                string name = Path.GetFileName(entry);
-                bool isDisabledFile = !isDir && name.EndsWith(LauncherWorkshopStore.DisabledSuffix, StringComparison.OrdinalIgnoreCase);
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                row.Children.Add(new FontIcon
-                {
-                    Glyph = isDir ? "\uE8B7" : "\uE8A5",
-                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                    FontSize = 12,
-                    Foreground = _mutedBrush,
-                });
-                row.Children.Add(new TextBlock
-                {
-                    Text = name,
-                    FontSize = 12,
-                    Foreground = isDisabledFile ? _mutedBrush : _textBrush,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-                LocalFilesHost.Children.Add(row);
-            }
+                LocalFilesHost.Children.Add(BuildLocalFileRow(folder.Path, entry));
         }
         catch (Exception ex)
         {
@@ -487,7 +477,145 @@ public sealed partial class ModsPane : UserControl
         }
     }
 
-    private Button CreateActionButton(string label, string automationId)
+    /// <summary>
+    /// 一行本地条目：图标 + 文件名（禁用态灰显并带「已禁用」标签）+ 操作按钮。
+    /// <c>.dll</c> 给「启用/禁用」，任意文件或文件夹都给「卸载」（删除前会再确认一次）。
+    /// </summary>
+    private Grid BuildLocalFileRow(string modsRoot, string entry)
+    {
+        bool isDir = Directory.Exists(entry);
+        string name = Path.GetFileName(entry);
+        bool disabled = !isDir && LauncherLocalMods.IsDisabledName(name);
+
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var label = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        label.Children.Add(new FontIcon
+        {
+            Glyph = isDir ? "\uE8B7" : "\uE8A5",
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 12,
+            Foreground = _mutedBrush,
+        });
+        label.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 12,
+            Foreground = disabled ? _mutedBrush : _textBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        if (disabled)
+        {
+            label.Children.Add(new Border
+            {
+                Background = _accentSoftBrush,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 1, 6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = T("modsLocalDisabledTag", "已禁用"),
+                    FontSize = 10.5,
+                    Foreground = _onAccentSoftBrush,
+                },
+            });
+        }
+        row.Children.Add(label);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        string safeKey = LauncherPaths.SafeSegment(name);
+        if (!isDir && LauncherLocalMods.CanToggle(entry))
+        {
+            bool currentlyDisabled = disabled;
+            var toggle = CreateActionButton(
+                currentlyDisabled ? T("modsLocalEnable", "启用") : T("modsLocalDisable", "禁用"),
+                $"ModsLocalToggle_{safeKey}",
+                local: true);
+            toggle.Click += (_, _) => ToggleLocalMod(modsRoot, entry, currentlyDisabled);
+            actions.Children.Add(toggle);
+        }
+
+        var remove = CreateActionButton(T("workshopUninstall", "卸载"), $"ModsLocalUninstall_{safeKey}", local: true);
+        remove.Click += (_, _) => _ = UninstallLocalModAsync(modsRoot, entry, name);
+        actions.Children.Add(remove);
+        Grid.SetColumn(actions, 1);
+        row.Children.Add(actions);
+        return row;
+    }
+
+    /// <summary>本地 .dll 的启用/禁用：只改文件名（.dll ↔ .dll.disabled），不动内容。</summary>
+    private void ToggleLocalMod(string modsRoot, string entry, bool currentlyDisabled)
+    {
+        SoundRequested?.Invoke(this, "selected");
+        var res = LauncherLocalMods.SetEnabled(modsRoot, entry, currentlyDisabled, _language);
+        StatusText.Text = res.Message;
+        if (!res.Ok)
+        {
+            SoundRequested?.Invoke(this, "back");
+            return;
+        }
+        SoundRequested?.Invoke(this, "toggle");
+        RenderLocalFiles();
+    }
+
+    /// <summary>删除本地条目：先确认，再按文件/文件夹分别处理，最后只重建这一块列表。</summary>
+    private async Task UninstallLocalModAsync(string modsRoot, string entry, string name)
+    {
+        if (!await ConfirmLocalModUninstallAsync(entry, name).ConfigureAwait(true))
+            return;
+        var res = LauncherLocalMods.Remove(modsRoot, entry, _language);
+        StatusText.Text = res.Message;
+        if (!res.Ok)
+        {
+            SoundRequested?.Invoke(this, "back");
+            return;
+        }
+        SoundRequested?.Invoke(this, "selected");
+        RenderLocalFiles();
+    }
+
+    /// <summary>删除是不可撤销的：确认框默认落在「取消」上，避免回车误删。</summary>
+    private async Task<bool> ConfirmLocalModUninstallAsync(string entry, string name)
+    {
+        if (XamlRoot is not { } root)
+            return false;
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        string body = string.Format(CultureInfo.CurrentCulture,
+            T("modsLocalUninstallBody", "将从 mods 文件夹删除「{0}」：\n{1}\n\n删除后无法恢复。"), name, entry);
+        var dialog = LauncherDialog.Create(root, theme, T("modsLocalUninstallTitle", "卸载本地 Mod"),
+            LauncherDialog.Text(body, theme),
+            primaryButtonText: T("modsLocalUninstallConfirm", "删除"),
+            closeButtonText: T("cancel", "取消"),
+            defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "ModsLocalUninstallDialog");
+        ContentDialogResult result;
+        try
+        {
+            result = await LauncherDialog.ShowSerializedAsync(dialog, "mods").ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
+        bool confirmed = result == ContentDialogResult.Primary;
+        SoundRequested?.Invoke(this, confirmed ? "selected" : "back");
+        return confirmed;
+    }
+
+    private Button CreateActionButton(string label, string automationId, bool local = false)
     {
         var btn = new Button
         {
@@ -500,7 +628,10 @@ public sealed partial class ModsPane : UserControl
         LauncherCornerStyle.Apply(btn, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
         AutomationProperties.SetAutomationId(btn, automationId);
         AutomationProperties.SetName(btn, label);
-        _dynamicButtons.Add(btn);
+        if (local)
+            _localModButtons.Add(btn);
+        else
+            _dynamicButtons.Add(btn);
         FocusButtonCreated?.Invoke(btn);
         return btn;
     }

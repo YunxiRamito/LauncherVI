@@ -1,0 +1,224 @@
+using System.IO;
+using LauncherVI.Engine;
+
+namespace LauncherVI;
+
+/// <summary>
+/// 直接放在 <c>mods/</c> 文件夹里的本地 Mod 的文件级管理。
+///
+/// Mod 页「当前 mods 文件夹内容」以前只列文件名：从创意工坊安装的 Mod 有启用/禁用开关和
+/// 台账卸载，手动放进来的 <c>.dll</c> 却一项管理操作都没有。这里补上同样两件事 ——
+/// <c>x.dll</c> ↔ <c>x.dll.disabled</c> 改名、删除单个文件/文件夹 —— 且全程只动
+/// 调用方给定的 mods 根目录之内的条目，拒绝符号链接。
+/// </summary>
+internal static class LauncherLocalMods
+{
+    internal const string DisabledSuffix = LauncherWorkshopStore.DisabledSuffix;
+
+    /// <summary>一次文件级操作的结果；<see cref="Message"/> 已经是当前语言的成品文案。</summary>
+    internal readonly record struct Result(bool Ok, string Message, string Path);
+
+    /// <summary>名字是不是「已禁用」形态（<c>.disabled</c> 结尾）。</summary>
+    internal static bool IsDisabledName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>这个条目能不能在启用/禁用之间切换：只有 <c>.dll</c> 文件可以。</summary>
+    internal static bool CanToggle(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return false;
+        string name = Path.GetFileName(path);
+        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith(".dll" + DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 启用或禁用一个本地 <c>.dll</c>：禁用改成 <c>name.dll.disabled</c>，启用改回来。
+    /// 不改文件内容；重新启用即可完全恢复。
+    /// </summary>
+    internal static Result SetEnabled(string modsRoot, string entryPath, bool enable, string language = "zh-CN",
+        Func<string, string?>? runningProcessChecker = null)
+    {
+        if (!TryResolveEntry(modsRoot, entryPath, language, out string full, out Result invalid))
+            return invalid;
+
+        if (Directory.Exists(full) || !CanToggle(full))
+        {
+            return Fail(Loc(language,
+                "只有 .dll 文件支持启用/禁用切换；文件夹和其他文件请直接卸载。",
+                "只有 .dll 檔案支援啟用/停用切換；資料夾和其他檔案請直接解除安裝。",
+                "Only .dll files can be enabled/disabled; uninstall folders and other files instead.",
+                ".dll ファイルのみ有効化/無効化できます。フォルダーなどはアンインストールしてください。"), full);
+        }
+
+        string name = Path.GetFileName(full);
+        bool disabled = IsDisabledName(name);
+        // 提示里始终说用户认得的那个文件名（禁用态去掉 .disabled 后缀）。
+        string baseName = disabled ? name[..^DisabledSuffix.Length] : name;
+        if (disabled == !enable)
+        {
+            return Fail(disabled
+                ? Loc(language, "该文件已经是禁用状态。", "該檔案已經是停用狀態。", "That file is already disabled.",
+                    "そのファイルはすでに無効化されています。")
+                : Loc(language, "该文件已经是启用状态。", "該檔案已經是啟用狀態。", "That file is already enabled.",
+                    "そのファイルはすでに有効になっています。"), full);
+        }
+
+        string? running = RunningProcess(modsRoot, runningProcessChecker);
+        if (!string.IsNullOrEmpty(running))
+            return Fail(FormatProcessLocked(language, running), full);
+
+        string target = enable ? full[..^DisabledSuffix.Length] : full + DisabledSuffix;
+        if (!LauncherPaths.IsInside(Path.GetFullPath(modsRoot), target))
+        {
+            return Fail(Loc(language,
+                "目标路径不在当前 mods 文件夹内，已取消操作。",
+                "目標路徑不在目前 mods 資料夾內，已取消操作。",
+                "The target path is outside the current mods folder. Nothing was changed.",
+                "対象パスが現在の mods フォルダー外のため、操作を中止しました。"), full);
+        }
+        if (File.Exists(target) || Directory.Exists(target))
+        {
+            return Fail(string.Format(Loc(language,
+                    "已存在同名文件「{0}」，未覆盖，请先处理它。",
+                    "已存在同名檔案「{0}」，未覆寫，請先處理它。",
+                    "A file named \"{0}\" already exists; nothing was overwritten.",
+                    "同名の「{0}」が既に存在するため上書きしませんでした。"), Path.GetFileName(target)), full);
+        }
+
+        try
+        {
+            File.Move(full, target);
+            LauncherLog.Write("workshop", $"Local mod {(enable ? "enabled" : "disabled")}: {full} -> {target}");
+            return new Result(true, enable
+                ? Loc(language, $"已启用「{baseName}」。", $"已啟用「{baseName}」。", $"Enabled \"{baseName}\".", $"「{baseName}」を有効化しました。")
+                : string.Format(Loc(language,
+                    "已禁用「{0}」（文件改名为 {1}，随时可恢复）。",
+                    "已停用「{0}」（檔案改名為 {1}，隨時可恢復）。",
+                    "Disabled \"{0}\" (renamed to {1}; enable it again to restore).",
+                    "「{0}」を無効化しました（{1} に改名。いつでも元に戻せます）。"), baseName, Path.GetFileName(target)),
+                target);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Fail(string.Format(Loc(language,
+                "操作失败（文件可能被游戏占用，请先关闭游戏）：{0}",
+                "操作失敗（檔案可能被遊戲佔用，請先關閉遊戲）：{0}",
+                "Operation failed (the file may be in use; close the game first): {0}",
+                "操作に失敗しました（ファイルが使用中の可能性があります。ゲームを終了してから再試行してください）：{0}"),
+                error.Message), full);
+        }
+    }
+
+    /// <summary>删除一个本地 mods 条目（文件或整个文件夹）。调用方负责先让用户确认。</summary>
+    internal static Result Remove(string modsRoot, string entryPath, string language = "zh-CN",
+        Func<string, string?>? runningProcessChecker = null)
+    {
+        if (!TryResolveEntry(modsRoot, entryPath, language, out string full, out Result invalid))
+            return invalid;
+
+        string root = Path.GetFullPath(modsRoot);
+        if (LauncherWorkshopRegistry.SameNormalizedPath(full, root))
+        {
+            return Fail(Loc(language,
+                "不能删除 mods 文件夹本身。",
+                "不能刪除 mods 資料夾本身。",
+                "The mods folder itself cannot be deleted.",
+                "mods フォルダー自体は削除できません。"), full);
+        }
+
+        string? running = RunningProcess(modsRoot, runningProcessChecker);
+        if (!string.IsNullOrEmpty(running))
+            return Fail(FormatProcessLocked(language, running), full);
+
+        string name = Path.GetFileName(full);
+        try
+        {
+            if (Directory.Exists(full))
+                Directory.Delete(full, recursive: true);
+            else
+                File.Delete(full);
+            LauncherLog.Write("workshop", $"Removed local mod entry: {full}");
+            return new Result(true, Loc(language,
+                $"已删除「{name}」。",
+                $"已刪除「{name}」。",
+                $"Deleted \"{name}\".",
+                $"「{name}」を削除しました。"), full);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Fail(string.Format(Loc(language,
+                "删除失败（文件可能被占用，请先关闭游戏）：{0}",
+                "刪除失敗（檔案可能被佔用，請先關閉遊戲）：{0}",
+                "Delete failed (the file may be in use; close the game first): {0}",
+                "削除に失敗しました（ファイルが使用中の可能性があります。ゲームを終了してから再試行してください）：{0}"),
+                error.Message), full);
+        }
+    }
+
+    /// <summary>
+    /// 把用户给的条目解析成绝对路径，并保证它就在 <paramref name="modsRoot"/> 里、不经过符号链接。
+    /// 任何一条不满足都直接带上成品文案返回。
+    /// </summary>
+    private static bool TryResolveEntry(string modsRoot, string entryPath, string language, out string full,
+        out Result failure)
+    {
+        full = string.Empty;
+        failure = default;
+
+        if (string.IsNullOrWhiteSpace(modsRoot) || !Directory.Exists(modsRoot))
+        {
+            failure = Fail(Loc(language,
+                "mods 文件夹不存在，请刷新后重试。",
+                "mods 資料夾不存在，請重新整理後重試。",
+                "The mods folder does not exist; refresh and try again.",
+                "mods フォルダーが存在しません。更新してから再試行してください。"), entryPath ?? string.Empty);
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(entryPath) || (!File.Exists(entryPath) && !Directory.Exists(entryPath)))
+        {
+            failure = Fail(Loc(language,
+                "目标已不存在，可能已被移动或删除。",
+                "目標已不存在，可能已被移動或刪除。",
+                "The target no longer exists; it may have been moved or deleted.",
+                "対象は既に存在しません（移動または削除された可能性があります）。"), entryPath ?? string.Empty);
+            return false;
+        }
+
+        string root = Path.GetFullPath(modsRoot);
+        if (!LauncherPaths.TryResolveInside(root, entryPath, out full) || LauncherPaths.HasReparsePoint(root, full))
+        {
+            failure = Fail(Loc(language,
+                "路径不在当前 mods 文件夹内（或经过符号链接），已取消操作。",
+                "路徑不在目前 mods 資料夾內（或經過符號連結），已取消操作。",
+                "The path is outside the current mods folder (or goes through a symlink). Nothing was changed.",
+                "パスが現在の mods フォルダー外（またはシンボリックリンク経由）のため中止しました。"), entryPath);
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>mods 目录里有没有正在运行的游戏把它锁住；有就返回进程名。</summary>
+    private static string? RunningProcess(string modsRoot, Func<string, string?>? runningProcessChecker) =>
+        runningProcessChecker?.Invoke(modsRoot) ?? LauncherWorkshopStore.FindRunningProcessLockingRepo(modsRoot);
+
+    private static Result Fail(string message, string path) => new(false, message, path);
+
+    private static string FormatProcessLocked(string language, string processName) => Loc(language,
+        $"检测到 {processName} 正在运行，请先关闭游戏再操作 Mod。",
+        $"偵測到 {processName} 正在執行，請先關閉遊戲再操作 Mod。",
+        $"{processName} is running. Close the game before modifying mods.",
+        $"{processName} が実行中です。Mod を変更する前にゲームを終了してください。");
+
+    private static string Loc(string language, string zhCn, string zhTw, string en, string ja) =>
+        language.ToLowerInvariant() switch
+        {
+            "zh-hant" or "zh-tw" => zhTw,
+            "en" => en,
+            "ja" => ja,
+            _ => zhCn,
+        };
+}
