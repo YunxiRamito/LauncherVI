@@ -67,3 +67,7 @@ plugins/**/Microsoft.Web.WebView2.*
 plugins/**/Microsoft.Windows.SDK.NET.dll
 plugins/**/WinRT.Runtime.dll
 plugins/**/win-x64/
+
+# 本地测试用的临时 TEMP（测试项目会把它当 %TEMP%），里面是 VBCSCompiler 的构建垃圾。
+.tmp-test/
+.eo-test/

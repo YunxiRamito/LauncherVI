@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -11,14 +10,15 @@ using Microsoft.Win32.SafeHandles;
 namespace LauncherVI;
 
 /// <summary>
-/// 把协议激活交给已经在运行的那个进程。
+/// 把协议激活交给已经在运行的那个进程，并保证同一会话里只有一个启动器窗口宿主。
 ///
 /// <see cref="LauncherProtocol.TryReturnToRunningWindow"/> 只能把窗口前置，无法告诉它
 /// 「这次是 account 激活」。因此第二个进程会先把激活意图通过命名管道发过去，再退出；
 /// 否则 <c>ramirinkovi://account</c> 会新开一个主窗口，而登录令牌是进程内静态字段，
 /// 两个进程各持一份，同一账号出现两套互相覆盖的状态。
 ///
-/// 管道名按可执行文件完整路径派生，同一台机器上的不同安装目录不会互相串线；
+/// 管道与互斥体用固定名字（不再按 exe 路径派生）：同一个用户会话里，不管从哪个安装目录
+/// 或哪份调试副本启动，第二个进程都能认出「已经有一个在跑」，而不是各开一个窗口。
 /// 服务端使用 <see cref="PipeOptions.CurrentUserOnly"/>，其它用户无法投递激活。
 ///
 /// 一个命名互斥体把「谁拥有窗口」这件事定下来：只有拿到互斥体的进程才开窗口，
@@ -32,10 +32,12 @@ internal static class LauncherSingleInstance
     private const int DefaultDeliveryBudgetMilliseconds = 6000;
     private const int RetryIntervalMilliseconds = 80;
 
-    private static readonly string s_pipeName = BuildPipeName();
+    // 固定名：同一会话只允许一个启动器，不区分安装目录 / 调试副本。
+    private const string PipeNameValue = "LauncherVI.Activation.Singleton";
+
     private static Mutex? s_owner;
 
-    internal static string PipeName => s_pipeName;
+    internal static string PipeName => PipeNameValue;
 
     /// <summary>
     /// 声明本进程是唯一的窗口宿主。返回 false 表示已有实例持有它（可能还在启动中）。
@@ -81,14 +83,6 @@ internal static class LauncherSingleInstance
         }
     }
 
-    private static string BuildPipeName()
-    {
-        string path = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "LauncherVI.exe");
-        string normalized = Path.GetFullPath(path).ToLowerInvariant();
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return "LauncherVI.Activation." + Convert.ToHexString(hash, 0, 8);
-    }
-
     /// <summary>
     /// 通知已运行的实例切换激活目标。返回 false 表示在预算内没有送达（对端未确认），
     /// 调用方应记日志并退出，而不是再开一个窗口。
@@ -126,7 +120,7 @@ internal static class LauncherSingleInstance
         bool acknowledged = false;
         try
         {
-            using var pipe = new NamedPipeClientStream(".", s_pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using var pipe = new NamedPipeClientStream(".", PipeNameValue, PipeDirection.InOut, PipeOptions.Asynchronous);
             pipe.Connect(ConnectTimeoutMilliseconds);
 
             // Grant foreground rights to the already-running primary instance while this
@@ -197,7 +191,7 @@ internal static class LauncherSingleInstance
         {
             try
             {
-                await using var pipe = CreateServerPipe(s_pipeName);
+                await using var pipe = CreateServerPipe(PipeNameValue);
                 await pipe.WaitForConnectionAsync(cancellation).ConfigureAwait(false);
                 string? payload = await ReadPayloadAsync(pipe, cancellation).ConfigureAwait(false);
                 bool accepted = TryParsePayload(payload, out var request) && handler(request);

@@ -263,12 +263,28 @@
                         Spacing="8"
                         AutomationProperties.AutomationId="ModsWorkshopList" />
 
-            <TextBlock x:Name="LocalFilesSectionTitle"
-                       Text="当前 mods 文件夹内容"
-                       FontSize="13"
-                       FontWeight="SemiBold"
-                       Foreground="{StaticResource ModsTextBrush}"
-                       Margin="4,6,4,0" />
+            <Grid Margin="4,6,4,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LocalFilesSectionTitle"
+                           Text="当前 mods 文件夹内容"
+                           FontSize="13"
+                           FontWeight="SemiBold"
+                           Foreground="{StaticResource ModsTextBrush}"
+                           VerticalAlignment="Center" />
+                <!-- 整组开关：文件夹里有启用的 .dll 就是「全部禁用」，只剩禁用项时变成「全部启用」。 -->
+                <Button x:Name="LocalFilesBatchButton"
+                        Grid.Column="1"
+                        Style="{StaticResource ModsSecondaryButtonStyle}"
+                        MinHeight="28"
+                        Padding="10,3,10,3"
+                        FontSize="12"
+                        Visibility="Collapsed"
+                        Click="LocalFilesBatchButton_Click"
+                        AutomationProperties.AutomationId="ModsLocalBatchButton" />
+            </Grid>
             <Border x:Name="LocalFilesCard"
                     Background="{StaticResource ModsCardBrush}"
                     BorderBrush="{StaticResource ModsLineBrush}"

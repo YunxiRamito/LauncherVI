@@ -98,6 +98,15 @@ internal sealed class SaveOperationResult
 internal static class LauncherSaves
 {
     private static readonly Regex SlotPattern = new(@"^SARC.*~[0-9a-f]{16}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// 存档槽 id 是否可以被安全地拼进路径：必须是单个名字（不带分隔符、不是 "." / ".."），
+    /// 且长得像真实槽位名。所有「用 slotId 拼路径去动文件」的入口都先过这一关。
+    /// </summary>
+    internal static bool IsSafeSlotId(string? slotId) =>
+        !string.IsNullOrEmpty(slotId)
+        && SlotPattern.IsMatch(slotId)
+        && Path.GetFileName(slotId) == slotId;
     /// <summary>玩家档案与首启设置（Player~* / SettingsProfileSettings~* / SARC*）均按此格式命名，导入/同步时需一并带上。</summary>
     private static readonly Regex ContainerPattern = new(@"^.+~[0-9a-f]{16}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex VersionPattern = new(@"^v(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -857,7 +866,7 @@ internal static class LauncherSaves
     /// </summary>
     internal static SaveOperationResult TouchSlot(string savesDir, string slotId)
     {
-        if (savesDir.Length == 0 || slotId.Length == 0)
+        if (savesDir.Length == 0 || !IsSafeSlotId(slotId))
             return SaveOperationResult.Fail("没有指定存档");
 
         foreach (string providerDir in SafeDirectories(savesDir))
@@ -887,7 +896,9 @@ internal static class LauncherSaves
 
     internal static SaveOperationResult DeleteSlot(string savesDir, string slotId)
     {
-        if (savesDir.Length == 0 || slotId.Length == 0)
+        // 这里以前只判空：slotId 一旦带上 ".."，Path.Combine 就会指到槽位之外，
+        // 而下面是 DeleteTree —— 删存档的入口必须和 EnsureSlotInSavesDir 用同一把尺子。
+        if (savesDir.Length == 0 || !IsSafeSlotId(slotId))
             return SaveOperationResult.Fail("没有指定存档");
 
         foreach (string providerDir in SafeDirectories(savesDir))
@@ -912,7 +923,7 @@ internal static class LauncherSaves
     /// </summary>
     internal static SaveOperationResult EnsureSlotInSavesDir(string sourceSavesDir, string targetSavesDir, string slotId)
     {
-        if (string.IsNullOrWhiteSpace(targetSavesDir) || !SlotPattern.IsMatch(slotId) || Path.GetFileName(slotId) != slotId)
+        if (string.IsNullOrWhiteSpace(targetSavesDir) || !IsSafeSlotId(slotId))
             return SaveOperationResult.Fail("没有指定存档");
 
         string canonicalSource = CanonicalPath(sourceSavesDir);

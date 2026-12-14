@@ -134,6 +134,24 @@ void TestShaderCleanup()
     Check(File.Exists(keepIndex) && File.Exists(keepSource),
         "auto-prune preserves pipeline index and non-compiled shader source files");
 
+    // 存档槽名越界：删除入口必须拒绝带 .. 的 slotId（否则 DeleteTree 会删到槽位之外）
+    string saveGuardRoot = Path.Combine(root, "saves-guard");
+    string guardUser = Path.Combine(saveGuardRoot, "123456", "user1");
+    string guardSlotDir = Path.Combine(guardUser, "SARC0001~0123456789abcdef");
+    Directory.CreateDirectory(guardSlotDir);
+    File.WriteAllText(Path.Combine(guardSlotDir, "save.dat"), "x");
+    string victimDir = Path.Combine(root, "victim-dir");
+    Directory.CreateDirectory(victimDir);
+    File.WriteAllText(Path.Combine(victimDir, "keep.txt"), "x");
+
+    var badSlot = LauncherSaves.DeleteSlot(saveGuardRoot, "../../victim-dir");
+    Check(!badSlot.Ok, "DeleteSlot rejects a slotId containing '..'");
+    Check(Directory.Exists(victimDir) && Directory.Exists(guardSlotDir),
+        "traversal slotId deletes neither the outside directory nor the real slot");
+
+    var goodSlot = LauncherSaves.DeleteSlot(saveGuardRoot, "SARC0001~0123456789abcdef");
+    Check(goodSlot.Ok && !Directory.Exists(guardSlotDir), "a well-formed slotId still deletes normally");
+
     // 清理途中被叫停：玩家在清理多 GB 缓存时点了启动，必须立刻停手。
     string pruneRootC = Path.Combine(root, "prune-cache-c");
     for (int i = 0; i < 20; i++)

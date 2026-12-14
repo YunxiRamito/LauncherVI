@@ -17,6 +17,7 @@
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.cs" Link="LauncherWorkshopStore.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Deploy.cs" Link="LauncherWorkshopStore.Deploy.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Migration.cs" Link="LauncherWorkshopStore.Migration.cs" />
+    <Compile Include="..\..\src\Workshop\LauncherLocalMods.cs" Link="LauncherLocalMods.cs" />
     <Compile Include="..\..\src\Engine\LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
   </ItemGroup>
 </Project>
