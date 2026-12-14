@@ -359,12 +359,25 @@ public sealed partial class MainWindow
         }
         if (LauncherExe.IsXboxTitle(path))
         {
+            ReportLaunchFailure("launch-executable", repo: CustomRepositoryId, operation: "XboxTitle");
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), _text.Get("launchXboxTitleAsPort"));
             return;
         }
 
         _launchInFlight = true;
+        _forceStoppedByUser = false;
         _launchFlowStartedAt = DateTime.UtcNow;
+        bool reported = false;
+        string failureStage = "launch-plan";
+        void ReportCustomFailure(string stage, string? detail = null, Exception? error = null, int? code = null)
+        {
+            if (reported || _closed || _forceStoppedByUser || _lifetime.IsCancellationRequested)
+                return;
+            reported = true;
+            ReportLaunchFailure(stage, detail, error, code, CustomRepositoryId, "Custom",
+                (DateTime.UtcNow - _launchFlowStartedAt)?.TotalSeconds);
+        }
+
         try
         {
             var settings = LauncherRuntime.Settings;
@@ -389,12 +402,14 @@ public sealed partial class MainWindow
             localPlan = LauncherLarpLaunch.Prepare(localPlan, gpu, gameExe, LauncherPaths.DataDir);
             if (isLarp && localPlan.Args.Count == 0)
             {
+                ReportCustomFailure("launch-game-dir");
                 await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), _text.Get("launchGameDirInvalidHint"));
                 return;
             }
             if (passThrough is not null)
                 LauncherLaunch.SyncRuntimeMenuSettings(localPlan, settings.Params, LauncherPaths.DataDir);
             var output = isLarp ? new LauncherLarpLaunch.Output() : null;
+            failureStage = "launch-process";
             Process? process;
             if (output is null)
             {
@@ -416,6 +431,8 @@ public sealed partial class MainWindow
                     string detail = $"{localPlan.Exe}\n0x{early:X8}";
                     if (tail.Count > 0)
                         detail += "\n\n" + string.Join("\n", tail);
+                    if (early != unchecked((int)0xC000013A))
+                        ReportCustomFailure("launch-early-exit", detail, code: early);
                     process.Dispose();
                     EndPluginSession(early, 0);
                     await ShowErrorDialogAsync(_text.Get("launchExitTitle"), detail);
@@ -444,8 +461,10 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException
+                                           or InvalidOperationException or ArgumentException or InvalidDataException)
         {
+            ReportCustomFailure(failureStage, error: error);
             await ShowErrorDialogAsync(_text.Get("launchFailedTitle"), error.Message);
         }
         finally

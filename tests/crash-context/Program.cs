@@ -25,6 +25,32 @@ try
         Console.WriteLine("PASS " + name);
     }
     Check(data.Length <= 32768, "payload bound");
+    var denied = new HttpRequestException("https://private.invalid/secret?token=secret", null, System.Net.HttpStatusCode.Forbidden);
+    var failure = LauncherFailureReport.Create("deploy-download", @"D:\private\name@example.com", denied,
+        null, "owner/port", "Network", 2.75, "v1.2")!;
+    Check(failure.Source == "deploy-failure" && failure.Message.Contains("reason=authorization")
+        && failure.Message.Contains("http=403") && failure.Message.Contains("elapsedMs=2750"), "deployment fields");
+    Check(failure.ShouldQueue(0) && !failure.ShouldQueue(59999) && failure.ShouldQueue(60000), "duplicate suppression");
+    var receipt = failure.Write("0.3.6.0", Path.Combine(root, "operations"), "zh-CN")!;
+    var raw = File.ReadAllText(receipt);
+    Check(!raw.Contains("private.invalid") && !raw.Contains("example.com") && !raw.Contains("secret")
+        && !raw.Contains("aaaaaa") && !raw.Contains(@"D:\\"), "no raw error, log, path or URL");
+    if (args is ["--emit-fixture"]) Console.WriteLine(raw);
+    using var record = JsonDocument.Parse(raw);
+    Check(!record.RootElement.GetProperty("wasRollback").GetBoolean(), "no rollback");
+    var custom = LauncherFailureReport.Create("launch-early-exit", "", null, unchecked((int)0xC0000135),
+        @"D:\personal\repo", "Custom", 0.5, "personal-version")!;
+    Check(custom.Source == "launch-failure" && custom.Message.Contains("dependency-missing") &&
+        custom.Repo == "custom" && !custom.Message.Contains("personal"), "early exit and custom repo");
+    Check(LauncherFailureReport.Create("launch-process", null, new OperationCanceledException(), null,
+        null, null, null, null) is null, "skip cancellation");
+    Check(LauncherFailureReport.Create("launch-process", "", new System.ComponentModel.Win32Exception(1223),
+        null, null, null, null, null) is null, "skip cancelled UAC");
+    Check(LauncherFailureReport.Create("launch-cache", "", new IOException("private", unchecked((int)0x80070070)),
+        null, null, "Write", null, null)!.Type.EndsWith("disk-full"), "disk error reason");
+    Check(LauncherFailureReport.Create("private", "", null, null, null, null, null, null) is null, "unrecognized stage");
+    Check(LauncherFailureReport.Create("deploy-install", "SHA-256 mismatch", null, null, "owner/port", "Network",
+        1, "v1.2")!.Type.EndsWith("integrity"), "checksum mismatch is separate from network");
     Check(tail.Contains("hr=0x80070490 stack=absent uiThread=True"), "stackless COM failure");
     Check(tail.Contains("Settings/ConnectionButton") && tail.Contains("Tap/Other"), "recent UI actions");
     Check(tail.Split("Focus/TextBox").Length == 11, "12 entry ring");

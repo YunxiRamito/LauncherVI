@@ -169,6 +169,7 @@ public sealed partial class MainWindow
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         await LauncherCrashReporter.FlushPendingReportsAsync(runtimeCrashQueueDir, http, _lifetime.Token)
             .ConfigureAwait(false);
+        await FlushOperationReportsAsync(_lifetime.Token).ConfigureAwait(false);
     }
 
     private async void UpdateCheckRequested(object? sender, EventArgs args) =>

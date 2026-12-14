@@ -76,6 +76,9 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)
         {
+            if (!_closed && !_lifetime.IsCancellationRequested && !_forceStoppedByUser)
+                ReportLaunchFailure("launch-process", error: error, repo: repo, operation: "SeriesS",
+                    elapsedSeconds: (DateTime.UtcNow - _launchFlowStartedAt)?.TotalSeconds);
             ShowLauncherNotice("game.retry", _text.Get("launchFailedTitle"), error.Message);
             SetLaunchHint(null);
         }
