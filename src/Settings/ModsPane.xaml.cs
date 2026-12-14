@@ -23,6 +23,8 @@ public sealed partial class ModsPane : UserControl
     private readonly List<Button> _dynamicButtons = [];
     private readonly List<Button> _localModButtons = [];
     private readonly List<ToggleSwitch> _localModToggles = [];
+    // 本地行「按启用态重算」的回调，键是去掉 .disabled 的完整路径：记录开关联动时按文件精确更新。
+    private readonly Dictionary<string, Action<bool>> _localModRows = new(StringComparer.OrdinalIgnoreCase);
     // 「全部禁用 / 全部启用」当前该做哪个动作：null = 当前文件夹没有可切换的 .dll。
     private bool? _localBatchEnable;
     private readonly List<Control> _dynamicToggles = [];
@@ -353,9 +355,14 @@ public sealed partial class ModsPane : UserControl
             // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
             nameText.Foreground = desired ? _textBrush : _mutedBrush;
             metaText.Text = DescribeModMeta(mod, desired, isLocal);
-            // 记录里的 .dll/.asi 已被改名：同步刷新下面「当前 mods 文件夹内容」的开关，
-            // 上面关掉时下面的同批文件也一起关掉。
-            RenderLocalFiles();
+            // 只更新这条记录登记的文件：上面的开关关了，下面跟它关联的 .dll/.asi 一起关，
+            // 同目录里不属于它的 Mod 一个都不动。
+            foreach (string rel in mod.Files)
+            {
+                string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
+                if (_localModRows.TryGetValue(absolute, out var applyState))
+                    applyState(desired);
+            }
             ModsChanged?.Invoke(this, EventArgs.Empty);
         };
         _dynamicToggles.Add(toggle);
@@ -449,6 +456,7 @@ public sealed partial class ModsPane : UserControl
             FocusButtonRemoved?.Invoke(button);
         _localModButtons.Clear();
         _localModToggles.Clear();
+        _localModRows.Clear();
         LocalFilesHost.Children.Clear();
         // 先藏起整组开关：没有可切换的 .dll 时它不该占位，等拿到条目再决定显示哪种动作。
         _localBatchEnable = null;
@@ -670,9 +678,36 @@ public sealed partial class ModsPane : UserControl
             Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
         };
+
+        string basePath = entry;
+        if (disabled && basePath.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase))
+            basePath = basePath[..^LauncherLocalMods.DisabledSuffix.Length];
+
+        ToggleSwitch? toggle = null;
+        bool syncingToggle = false;
+        bool toggling = false;
+
+        // 按「启用 / 禁用」重算这一行的显示。上方记录开关联动时也调它，
+        // 只更新这条记录登记的文件，不碰同目录里别的 Mod。
+        void ApplyState(bool enabled)
+        {
+            currentPath = enabled ? basePath : basePath + LauncherLocalMods.DisabledSuffix;
+            nameText.Text = Path.GetFileName(currentPath);
+            pathText.Text = currentPath;
+            ToolTipService.SetToolTip(pathText, currentPath);
+            nameText.Foreground = enabled ? _textBrush : _mutedBrush;
+            disabledTag.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+            if (toggle is null)
+                return;
+            syncingToggle = true;
+            toggle.IsOn = enabled;
+            syncingToggle = false;
+            AutomationProperties.SetName(toggle, nameText.Text);
+        }
+
         if (LauncherLocalMods.CanToggle(entry))
         {
-            var toggle = new ToggleSwitch
+            var createdToggle = new ToggleSwitch
             {
                 IsOn = !disabled,
                 MinWidth = 0,
@@ -680,15 +715,14 @@ public sealed partial class ModsPane : UserControl
                 OffContent = string.Empty,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            AutomationProperties.SetAutomationId(toggle, $"ModsLocalToggle_{safeKey}");
-            AutomationProperties.SetName(toggle, name);
-            bool syncing = false;
-            bool toggling = false;
-            toggle.Toggled += async (_, _) =>
+            toggle = createdToggle;
+            AutomationProperties.SetAutomationId(createdToggle, $"ModsLocalToggle_{safeKey}");
+            AutomationProperties.SetName(createdToggle, name);
+            createdToggle.Toggled += async (_, _) =>
             {
-                if (syncing || toggling)
+                if (syncingToggle || toggling)
                     return;
-                bool desired = toggle.IsOn;
+                bool desired = createdToggle.IsOn;
                 toggling = true;
                 try
                 {
@@ -699,21 +733,14 @@ public sealed partial class ModsPane : UserControl
                     StatusText.Text = result.Message;
                     if (!result.Ok)
                     {
-                        syncing = true;
-                        toggle.IsOn = !desired;
-                        syncing = false;
+                        syncingToggle = true;
+                        createdToggle.IsOn = !desired;
+                        syncingToggle = false;
                         SoundRequested?.Invoke(this, "back");
                         return;
                     }
-                    currentPath = result.Path;
                     SoundRequested?.Invoke(this, "toggle");
-                    // 原地更新颜色、文件名与标签：整页重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画就没了。
-                    nameText.Text = Path.GetFileName(currentPath);
-                    pathText.Text = currentPath;
-                    ToolTipService.SetToolTip(pathText, currentPath);
-                    nameText.Foreground = desired ? _textBrush : _mutedBrush;
-                    disabledTag.Visibility = desired ? Visibility.Collapsed : Visibility.Visible;
-                    AutomationProperties.SetName(toggle, nameText.Text);
+                    ApplyState(desired);
                     await RefreshLocalBatchButton(modsRoot).ConfigureAwait(true);
                 }
                 finally
@@ -721,8 +748,9 @@ public sealed partial class ModsPane : UserControl
                     toggling = false;
                 }
             };
-            _localModToggles.Add(toggle);
-            actions.Children.Add(toggle);
+            _localModToggles.Add(createdToggle);
+            actions.Children.Add(createdToggle);
+            _localModRows[basePath] = ApplyState;
         }
 
         // 展开后先显示一个红字「垃圾桶 + 卸载」；第一次点它先抖一下，再换成带文案与
