@@ -9,8 +9,10 @@ using Microsoft.Win32;
 
 namespace LauncherVI;
 
-internal sealed class HardwareTelemetryPayload
+internal sealed record HardwareTelemetryPayload
 {
+    public int TelemetrySchemaVersion => 2;
+    public int ConsentVersion { get; init; }
     public string MachineHash { get; init; } = string.Empty;
     public string Gpu { get; init; } = string.Empty;
     public double? GpuVramGb { get; init; }
@@ -29,6 +31,18 @@ internal sealed class HardwareTelemetryPayload
 
 internal sealed class BenchmarkTelemetryPayload
 {
+    public int TelemetrySchemaVersion => 2;
+    public required Guid RunId { get; init; }
+    public required string LauncherVersion { get; init; }
+    public required string CaptureStatus { get; init; }
+    public string? CaptureFailureReason { get; init; }
+    public bool? ActivityGateTriggered { get; init; }
+    public bool? EnteredWorld { get; init; }
+    public int? TimeToFirstFrameSec { get; init; }
+    public int? TimeToGameplaySec { get; init; }
+    public int? SamplingDurationSec { get; init; }
+    public double? EarlyAvgFps { get; init; }
+    public double? LateAvgFps { get; init; }
     public string MachineHash { get; init; } = string.Empty;
     public string Repo { get; init; } = string.Empty;
     public string Build { get; init; } = string.Empty;
@@ -73,7 +87,7 @@ internal sealed class BenchmarkTelemetryPayload
     public int? PresentFrames { get; init; }
     public int DurationSec { get; init; }
     public int? ActiveGameplaySec { get; init; }
-    public int ExitCode { get; init; }
+    public int? ExitCode { get; init; }
     public bool ForceStopped { get; init; }
     public string ErrorSummary { get; init; } = string.Empty;
     public string TelemetryMode { get; init; } = "basic";
@@ -159,121 +173,35 @@ internal static class LauncherTelemetryClient
         return PostQuietlyAsync(LaunchEndpoint, payload, trimmedRepo is null ? "launch" : $"launch:{trimmedRepo}", null, cancellation);
     }
 
-    internal static async Task<bool> ReportHardwareAsync(HardwareTelemetryPayload payload, string? accessToken, CancellationToken ct = default)
+    // Hardware and run payloads are anonymous even while signed in. Authentication belongs
+    // solely to the separate consent request, which never contains the machine hash.
+    internal static Task<bool> ReportHardwareAsync(HardwareTelemetryPayload payload, CancellationToken ct = default)
+        => PostQuietlyAsync(HardwareEndpoint, JsonSerializer.Serialize(payload, s_jsonOptions), "hardware", null, ct);
+
+    internal static Task<bool> ReportBenchmarkAsync(BenchmarkTelemetryPayload payload, CancellationToken ct = default)
+        => string.IsNullOrWhiteSpace(payload.Repo)
+            ? Task.FromResult(false)
+            : PostQuietlyAsync(BenchmarkEndpoint, JsonSerializer.Serialize(payload, s_jsonOptions), "benchmark", null, ct);
+
+    internal static Task<bool> UpdateStarScoutConsentAsync(bool consented, string accessToken, bool syncOnly, CancellationToken ct = default)
+        => string.IsNullOrWhiteSpace(accessToken)
+            ? Task.FromResult(false)
+            : PostQuietlyAsync(ConsentEndpoint, JsonSerializer.Serialize(new { consented, syncOnly, telemetrySchemaVersion = 2 }),
+                "consent", accessToken, ct);
+
+    internal static string BuildScoutAdviceUrl(bool accepted, string? catalogRepo, string? gpu)
     {
-        if (payload is null)
-            return false;
-
-        string jsonBody = JsonSerializer.Serialize(payload, s_jsonOptions);
-        try
-        {
-            using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-            using var request = new HttpRequestMessage(HttpMethod.Post, HardwareEndpoint)
-            {
-                Content = new StringContent(jsonBody, Encoding.UTF8, "application/json"),
-            };
-            request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
-            if (!string.IsNullOrWhiteSpace(accessToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
-
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
-                .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                LauncherLog.Write("telemetry", $"hardware failed HTTP {(int)response.StatusCode}");
-                return false;
-            }
-
-            string responseBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return ParseStarScoutGranted(responseBody);
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("telemetry", $"hardware skipped: {error.GetType().Name}");
-            return false;
-        }
+        const string page = "https://vi.ramirinko.top/stats/#whatsmyfps";
+        if (!accepted || string.IsNullOrWhiteSpace(gpu) || gpu.Length > 120 || gpu.Any(char.IsControl))
+            return page;
+        // Website JavaScript reads the fragment for a user-initiated lookup. No account,
+        // device identifier, driver or local executable ever belongs in this URL.
+        string repo = !string.IsNullOrWhiteSpace(catalogRepo) && catalogRepo.Length <= 120
+            ? $"repo={Uri.EscapeDataString(catalogRepo)}&" : string.Empty;
+        return $"{page}?{repo}gpu={Uri.EscapeDataString(gpu.Trim())}&targetFps=30";
     }
 
-    internal static async Task<bool> ReportBenchmarkAsync(BenchmarkTelemetryPayload payload, string? accessToken, CancellationToken ct = default)
-    {
-        if (payload is null || string.IsNullOrWhiteSpace(payload.Repo))
-            return false;
-
-        string jsonBody = JsonSerializer.Serialize(payload, s_jsonOptions);
-        try
-        {
-            using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-            using var request = new HttpRequestMessage(HttpMethod.Post, BenchmarkEndpoint)
-            {
-                Content = new StringContent(jsonBody, Encoding.UTF8, "application/json"),
-            };
-            request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
-            if (!string.IsNullOrWhiteSpace(accessToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
-
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                LauncherLog.Write("telemetry", $"benchmark:{payload.Repo.Trim()} failed HTTP {(int)response.StatusCode}");
-                return false;
-            }
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("telemetry", $"benchmark:{payload.Repo.Trim()} skipped: {error.GetType().Name}");
-            return false;
-        }
-    }
-
-    internal static async Task<bool> UpdateStarScoutConsentAsync(bool consented, string? accessToken, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(accessToken))
-            return false;
-
-        string jsonBody = JsonSerializer.Serialize(new { consented }, s_jsonOptions);
-        try
-        {
-            using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-            using var request = new HttpRequestMessage(HttpMethod.Post, ConsentEndpoint)
-            {
-                Content = new StringContent(jsonBody, Encoding.UTF8, "application/json"),
-            };
-            request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken.Trim());
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                LauncherLog.Write("telemetry", $"consent({consented}) failed HTTP {(int)response.StatusCode}");
-                return false;
-            }
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
-        catch (Exception error)
-        {
-            LauncherLog.Write("telemetry", $"consent({consented}) skipped: {error.GetType().Name}");
-            return false;
-        }
-    }
-
-    internal static async Task<int> FetchStarScoutCountAsync(CancellationToken ct = default)
+    internal static async Task<int> FetchStarScoutDeviceCountAsync(CancellationToken ct = default)
     {
         try
         {
@@ -284,60 +212,31 @@ internal static class LauncherTelemetryClient
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                return 0;
+                return -1;
 
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body))
-                return 0;
+                return -1;
 
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return 0;
+                return -1;
 
             if (root.TryGetProperty("totals", out var totals) && totals.ValueKind == JsonValueKind.Object)
             {
-                if (totals.TryGetProperty("starScouts", out var sc) && sc.ValueKind == JsonValueKind.Number && sc.TryGetInt32(out int starScouts) && starScouts > 0)
-                    return starScouts;
                 if (totals.TryGetProperty("devices", out var dev) && dev.ValueKind == JsonValueKind.Number && dev.TryGetInt32(out int devices) && devices > 0)
                     return devices;
             }
-            return 0;
+            return -1;
         }
         catch
         {
-            return 0;
+            return -1;
         }
     }
 
-    private static bool ParseStarScoutGranted(string responseBody)
-    {
-        if (string.IsNullOrWhiteSpace(responseBody))
-            return false;
-        try
-        {
-            using var doc = JsonDocument.Parse(responseBody);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                return false;
-            if (root.TryGetProperty("starScoutGranted", out var direct) && direct.ValueKind == JsonValueKind.True)
-                return true;
-            if (root.TryGetProperty("starScout", out var nested) && nested.ValueKind == JsonValueKind.Object)
-            {
-                if (nested.TryGetProperty("granted", out var g) && g.ValueKind == JsonValueKind.True)
-                    return true;
-                if (nested.TryGetProperty("alreadyGranted", out var ag) && ag.ValueKind == JsonValueKind.True)
-                    return true;
-            }
-            return false;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task PostQuietlyAsync(string url, string jsonBody, string label, string? accessToken, CancellationToken cancellation)
+    private static async Task<bool> PostQuietlyAsync(string url, string jsonBody, string label, string? accessToken, CancellationToken cancellation)
     {
         try
         {
@@ -354,6 +253,7 @@ internal static class LauncherTelemetryClient
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 LauncherLog.Write("telemetry", $"{label} failed HTTP {(int)response.StatusCode}");
+            return response.IsSuccessStatusCode;
         }
         catch (OperationCanceledException)
         {
@@ -363,5 +263,6 @@ internal static class LauncherTelemetryClient
         {
             LauncherLog.Write("telemetry", $"{label} skipped: {error.GetType().Name}");
         }
+        return false;
     }
 }

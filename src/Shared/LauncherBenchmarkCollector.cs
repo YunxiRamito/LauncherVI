@@ -8,29 +8,12 @@ using Microsoft.Win32;
 namespace LauncherVI;
 
 /// <summary>
-/// Optional high-precision frame-time sampler contract (e.g. ETW DXGI/DwmCore Present timestamps
-/// skipping the first 30s warmup). Kept cleanly extensible without requiring UAC elevation.
-/// </summary>
-internal interface IBenchmarkFrameSampler : IDisposable
-{
-    string TelemetryMode { get; }
-    BenchmarkFrameStats? TryFinalize();
-}
-
-internal readonly record struct BenchmarkFrameStats(
-    double AvgFps,
-    double? Low1Fps,
-    double? Low01Fps,
-    int ValidFrames,
-    double? StutterPct = null);
-
-/// <summary>
 /// Authoritative exit outcome captured by the process owner (<c>WatchGameExitAsync</c>) before
 /// disposing the <see cref="Process"/> handle, preventing mid-game crash exit codes from being lost
 /// when the PID handle is closed between polling ticks.
 /// </summary>
 internal readonly record struct GameRunExitOutcome(
-    int ExitCode,
+    int? ExitCode,
     bool ForceStopped,
     string ErrorSummary);
 
@@ -62,7 +45,6 @@ internal static partial class LauncherBenchmarkCollector
         string repo,
         string build,
         string launchArgs,
-        Func<string?> getAccessToken,
         Func<bool> isConsented,
         CancellationToken ct = default,
         FallbackFpsCollector? fallbackFps = null,
@@ -71,7 +53,7 @@ internal static partial class LauncherBenchmarkCollector
         DateTimeOffset? runStartedAt = null,
         Task<GameRunExitOutcome>? exitOutcomeTask = null)
     {
-        if (process is null || string.IsNullOrWhiteSpace(repo))
+        if (process is null || string.IsNullOrWhiteSpace(repo) || !isConsented())
             return;
 
         int pid;
@@ -99,6 +81,7 @@ internal static partial class LauncherBenchmarkCollector
                 ownsTracked = false;
             }
 
+            Guid runId = Guid.NewGuid();
             DateTimeOffset startedAt = runStartedAt ?? DateTimeOffset.UtcNow;
             string resolution = string.Empty;
             string displayMode = string.Empty;
@@ -121,13 +104,14 @@ internal static partial class LauncherBenchmarkCollector
                 ? PlayerActivityGate.Start(pid, isConfirmedInWorld: () => fpsFallback.IsConfirmedInWorld)
                 : null;
             if (activityGate is not null)
-                fpsFallback.AttachActivityGate(() => activityGate.IsActive);
+                fpsFallback.AttachActivityGate(() => activityGate.IsActive && activityGate.IsGameForeground);
             using IBenchmarkFrameSampler? frameSampler = isConsented() ? TryStartFrameSampler(pid, activityGate, fpsFallback) : null;
             using ProcessVramSampler? vramSampler = isConsented() ? ProcessVramSampler.TryCreate(pid) : null;
 
             // Low-frequency poll while game is running: zero network/disk I/O.
             while (!ct.IsCancellationRequested)
             {
+                if (!isConsented()) return;
                 bool exited;
                 try
                 {
@@ -208,7 +192,7 @@ internal static partial class LauncherBenchmarkCollector
             if (ct.IsCancellationRequested || !isConsented())
                 return;
 
-            int exitCode = 0;
+            int? exitCode = null;
             bool forceStopped = false;
             string externalErrorSummary = string.Empty;
             bool hasExitOutcome = false;
@@ -224,7 +208,7 @@ internal static partial class LauncherBenchmarkCollector
                         exitCode = outcome.ExitCode;
                         forceStopped = outcome.ForceStopped;
                         externalErrorSummary = outcome.ErrorSummary ?? string.Empty;
-                        hasExitOutcome = true;
+                        hasExitOutcome = exitCode.HasValue;
                     }
                 }
                 catch (OperationCanceledException)
@@ -250,7 +234,10 @@ internal static partial class LauncherBenchmarkCollector
                 // Keep defaults if process handle is no longer queryable.
             }
 
-            int durationSec = Math.Max(0, (int)Math.Round((DateTimeOffset.UtcNow - startedAt).TotalSeconds));
+            DateTimeOffset endedAt = DateTimeOffset.UtcNow;
+            try { endedAt = tracked.ExitTime.ToUniversalTime(); }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            int durationSec = Math.Max(0, (int)Math.Round((endedAt - startedAt).TotalSeconds));
             using var scoutToast = durationSec >= 10 ? StarScoutReportHost.TryStart() : null;
             scoutToast?.SendProgress(15, "收集零碎的帧数碎片...");
 
@@ -303,14 +290,14 @@ internal static partial class LauncherBenchmarkCollector
             scoutToast?.SendProgress(58, "翻日志查字典中...");
 
             string errorSummary = string.Empty;
-            if (!forceStopped && exitCode != 0)
+            if (!forceStopped && exitCode is not null and not 0)
             {
                 string rawSummary = !string.IsNullOrWhiteSpace(externalErrorSummary)
                     ? externalErrorSummary
                     : !string.IsNullOrWhiteSpace(fpsFallback.DetectedErrorSummary)
                         ? fpsFallback.DetectedErrorSummary
                         : $"Process exited with code 0x{exitCode:X8} ({exitCode})";
-                errorSummary = SanitizeErrorSummary(rawSummary);
+                errorSummary = ScoutCapture.CrashCategory(rawSummary, exitCode.Value);
             }
 
             // 补入端口运行日志里识别到的显示模式 / 超分 / 光追 / 档位 / 锁帧 / 插帧信息
@@ -363,17 +350,20 @@ internal static partial class LauncherBenchmarkCollector
             double? rawLow1Fps = frameStats?.Low1Fps;
             double? rawLow01Fps = frameStats?.Low01Fps;
             double? presentedAvgFps = null;
+            ScoutFpsSegments segments = frameStats?.Segments ?? default;
             if (frameStats.HasValue && telemetryMode == "etw" && frameGenType is "dlss" or "fsr")
             {
                 presentedAvgFps = frameStats.Value.AvgFps;
                 if (fallbackStats.HasValue && fallbackStats.Value.AvgFps > 0)
                 {
+                    segments = fallbackStats.Value.Segments;
                     rawAvgFps = fallbackStats.Value.AvgFps;
                     rawLow1Fps = fallbackStats.Value.Low1Fps ?? rawLow1Fps;
                     rawLow01Fps = null;
                 }
                 else if (frameGenMultiplier is >= 2 and <= 4 && frameStats.Value.AvgFps >= 45.0)
                 {
+                    segments = segments.ToNative(frameGenMultiplier.Value);
                     rawAvgFps = Math.Round(frameStats.Value.AvgFps / frameGenMultiplier.Value, 1);
                     rawLow1Fps = frameStats.Value.Low1Fps.HasValue
                         ? Math.Round(frameStats.Value.Low1Fps.Value / frameGenMultiplier.Value, 1)
@@ -384,17 +374,35 @@ internal static partial class LauncherBenchmarkCollector
                 }
                 else
                 {
+                    segments = new(segments.DurationSec, null, null);
                     rawAvgFps = null;
                     rawLow1Fps = null;
                     rawLow01Fps = null;
                 }
             }
 
+            rawAvgFps = ScoutCapture.Fps(rawAvgFps);
+            rawLow1Fps = ScoutCapture.Fps(rawLow1Fps);
+            rawLow01Fps = ScoutCapture.Fps(rawLow01Fps);
+            presentedAvgFps = ScoutCapture.Fps(presentedAvgFps, 1000);
             bool fpsCapped = DetectFpsCapped(rawAvgFps, rawLow1Fps, fpsCap, vsyncOn);
-            int? activeGameplaySec = activityGate is not null ? activityGate.ActiveGameplaySeconds : null;
+            int? activeGameplaySec = ScoutCapture.Seconds(activityGate?.ActiveGameplaySeconds);
 
+            var capture = ScoutCapture.Classify(activityGate?.IsActive, activeGameplaySec ?? durationSec,
+                rawAvgFps, presentedAvgFps, segments.DurationSec);
             var payload = new BenchmarkTelemetryPayload
             {
+                RunId = runId,
+                LauncherVersion = LauncherBuildInfo.DisplayVersion,
+                CaptureStatus = capture.Status,
+                CaptureFailureReason = capture.Reason,
+                ActivityGateTriggered = activityGate?.IsActive,
+                EnteredWorld = fpsFallback.EnteredWorld,
+                TimeToFirstFrameSec = ScoutCapture.Seconds(fpsFallback.FirstFrameSeconds(frameSampler?.FirstFrameTick)),
+                TimeToGameplaySec = ScoutCapture.Seconds(fpsFallback.TimeToGameplaySec),
+                SamplingDurationSec = ScoutCapture.Seconds(segments.DurationSec),
+                EarlyAvgFps = ScoutCapture.Fps(segments.EarlyAvgFps),
+                LateAvgFps = ScoutCapture.Fps(segments.LateAvgFps),
                 MachineHash = hw.MachineHash,
                 Repo = repo.Trim(),
                 Build = string.IsNullOrWhiteSpace(build) ? "unknown" : build.Trim(),
@@ -423,18 +431,18 @@ internal static partial class LauncherBenchmarkCollector
                 ConsoleProfile = consoleProfile,
                 FrameGenDetected = frameGenDetected,
                 FrameGenType = frameGenType,
-                FrameGenMultiplier = frameGenMultiplier,
+                FrameGenMultiplier = frameGenMultiplier is >= 2 and <= 4 ? frameGenMultiplier : null,
                 AvgFps = rawAvgFps,
                 PresentedAvgFps = presentedAvgFps,
                 Low1Fps = rawLow1Fps,
                 Low01Fps = rawLow01Fps,
                 StutterPct = frameStats?.StutterPct,
                 GpuBusyPct = gpuBusyPct,
-                FpsCap = fpsCap,
+                FpsCap = fpsCap is >= 15 and <= 500 ? fpsCap : null,
                 FpsCapped = fpsCapped,
                 ValidFrames = frameStats?.ValidFrames,
                 PresentFrames = frameStats?.ValidFrames,
-                DurationSec = durationSec,
+                DurationSec = Math.Min(durationSec, 86_400),
                 ActiveGameplaySec = activeGameplaySec,
                 ExitCode = exitCode,
                 ForceStopped = forceStopped,
@@ -450,9 +458,8 @@ internal static partial class LauncherBenchmarkCollector
             scoutToast?.SendProgress(75, "翻日志查字典中...");
 
             scoutToast?.SendProgress(85, "向星探总部发报中...");
-            string? token = null;
-            try { token = getAccessToken?.Invoke(); } catch { }
-            bool sent = await LauncherTelemetryClient.ReportBenchmarkAsync(payload, token, ct).ConfigureAwait(false);
+            if (!isConsented() || ct.IsCancellationRequested) return;
+            bool sent = await LauncherTelemetryClient.ReportBenchmarkAsync(payload, ct).ConfigureAwait(false);
             if (sent)
                 scoutToast?.SendProgress(100, "向星探总部发报中...");
             scoutToast?.Complete(sent, sent ? "已送达总部，感谢星探贡献！" : "总部信号微弱，下次再试");

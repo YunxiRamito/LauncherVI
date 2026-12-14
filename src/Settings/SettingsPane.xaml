@@ -489,13 +489,23 @@
                                     <Grid ColumnSpacing="14">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <StackPanel Spacing="4" VerticalAlignment="Center">
-                                            <TextBlock x:Name="StarScoutTelemetryTitle" Text="星探众测计划（隐私授权）" Style="{StaticResource AppearanceLabelStyle}" />
+                                            <TextBlock x:Name="StarScoutTelemetryTitle" Text="星探众测计划" Style="{StaticResource AppearanceLabelStyle}" />
                                             <TextBlock x:Name="StarScoutTelemetrySubtitle"
-                                                       Text="仅在进入游戏实际操作后匿名采样硬件配置、渲染分辨率、画质/超分/光追、帧率与脱敏报错，退出后静默上报；登录网站账号后自动点亮「星探」专属身份头衔。"
+                                                       Text="上传硬件信息，退出游戏后发送画质、采样状态、性能变化与脱敏报错。设备哈希和随机运行编号用于去重。账号徽章授权单独同步。"
                                                        FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                             <TextBlock x:Name="StarScoutCountText"
                                                        FontSize="11.5" Foreground="{StaticResource AccentStrongBrush}"
                                                        TextWrapping="Wrap" Visibility="Collapsed" />
+                                            <Button x:Name="StarScoutAdviceButton" Margin="0,4,0,0" Padding="12,6"
+                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
+                                                    FocusVisualPrimaryBrush="{StaticResource AccentBrush}" BorderThickness="0"
+                                                    Click="StarScoutAdviceButton_Click" AutomationProperties.AutomationId="StarScoutAdviceButton">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="StarScoutAdviceText" TextWrapping="Wrap" />
+                                                    <FontIcon Grid.Column="1" Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                                </Grid>
+                                            </Button>
                                         </StackPanel>
                                         <ToggleSwitch x:Name="StarScoutTelemetryToggle" Grid.Column="1"
                                                       OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center"

@@ -10,13 +10,23 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private bool _telemetryDialogOpen;
-    private int _starScoutCount;
+    private int _starScoutCount = -1;
+    private int _scoutEpoch;
+    private readonly SemaphoreSlim _scoutSync = new(1, 1);
 
     private void InitializeTelemetryUi()
     {
         var telemetry = LauncherRuntime.Settings.Telemetry;
         PreferencesPane.SetStarScoutConsent(string.Equals(telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase));
         PreferencesPane.StarScoutConsentChanged += StarScoutConsentChanged;
+        PreferencesPane.StarScoutAdviceRequested += (_, _) =>
+        {
+            bool accepted = LauncherRuntime.Settings.Telemetry.ConsentState == "accepted";
+            string? repo = accepted && SelectedRepository is { Length: > 0 } selected && selected != CustomRepositoryId
+                ? ActiveRepositoryCatalog?.Find(selected)?.Repo : null;
+            string? gpu = accepted ? LauncherBenchmarkCollector.GetHardwareSpec().Gpu : null;
+            SettingsPane.OpenExternalUrl(LauncherTelemetryClient.BuildScoutAdviceUrl(accepted, repo, gpu));
+        };
     }
 
     private async Task InitializeTelemetryConsentAsync()
@@ -24,8 +34,8 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        // Fetch participant count quietly in background and update Settings → Account card.
-        int count = await LauncherTelemetryClient.FetchStarScoutCountAsync(_lifetime.Token).ConfigureAwait(true);
+        // Fetch device count quietly in background and update Settings → Account card.
+        int count = await LauncherTelemetryClient.FetchStarScoutDeviceCountAsync(_lifetime.Token).ConfigureAwait(true);
         if (_closed)
             return;
 
@@ -46,12 +56,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (string.Equals(settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase) &&
-            !settings.Telemetry.StarScoutSynced &&
-            !string.IsNullOrWhiteSpace(LauncherAccountClient.CurrentAccessToken))
-        {
-            await SyncHardwareTelemetryAsync().ConfigureAwait(true);
-        }
+        await SyncStarScoutAsync().ConfigureAwait(true);
     }
 
     private async Task ShowTelemetryConsentDialogAsync()
@@ -67,7 +72,7 @@ public sealed partial class MainWindow
         // 1. Concise intro line
         bodyStack.Children.Add(new TextBlock
         {
-            Text = "为帮助社区建立更准确的硬件兼容与帧率数据库，Launcher VI 希望在您运行游戏时匿名采集以下非个人隐私数据：",
+            Text = _text.Get("scoutLead"),
             FontSize = 13,
             Foreground = new SolidColorBrush(theme.Muted),
             TextWrapping = TextWrapping.Wrap,
@@ -88,13 +93,13 @@ public sealed partial class MainWindow
         var scopeStack = new StackPanel { Spacing = 10 };
 
         scopeStack.Children.Add(MakeTelemetryRow(
-            "\uE950", "硬件配置",
-            "显卡（GPU、显存与驱动）、处理器（CPU）、内存（容量/代数/频率）与系统版本",
+            "\uE950", _text.Get("scoutHardware"),
+            _text.Get("scoutHardwareDetail"),
             theme.Accent, theme.Text, theme.Muted));
 
         scopeStack.Children.Add(MakeTelemetryRow(
-            "\uE9D9", "运行性能与画质",
-            "所选仓库/构建版本、渲染与输出分辨率、超分/光追/插帧状态、平均帧率与 1% Low 帧、显存与 GPU 负载、脱敏报错信息等",
+            "\uE9D9", _text.Get("scoutRun"),
+            _text.Get("scoutRunDetail"),
             theme.Accent, theme.Text, theme.Muted));
 
         scopeStack.Children.Add(new Border
@@ -121,7 +126,7 @@ public sealed partial class MainWindow
 
         var promiseText = new TextBlock
         {
-            Text = "不采集任何个人文件、账号密码或隐私信息；仅在进入游戏并开始实际操作后才采样（自动跳过菜单与管线编译期），退出后静默上报，不影响游戏性能，随时可在「设置 → 账号」一键关闭。",
+            Text = _text.Get("scoutPrivacy"),
             FontSize = 12,
             Foreground = new SolidColorBrush(theme.Muted),
             TextWrapping = TextWrapping.Wrap,
@@ -155,10 +160,10 @@ public sealed partial class MainWindow
         }
 
         var incentiveTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var incentiveTitleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var incentiveTitleRow = new StackPanel { Spacing = 4 };
         incentiveTitleRow.Children.Add(new TextBlock
         {
-            Text = "星探激励 · 点亮专属身份头衔",
+            Text = _text.Get("scoutBadge"),
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(theme.Text),
@@ -168,7 +173,8 @@ public sealed partial class MainWindow
         {
             incentiveTitleRow.Children.Add(new TextBlock
             {
-                Text = $"· 已有 {_starScoutCount:N0} 人加入",
+                Text = string.Format(_text.Get("scoutDevices"), _starScoutCount),
+                TextWrapping = TextWrapping.Wrap,
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(theme.Muted),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -177,7 +183,7 @@ public sealed partial class MainWindow
         incentiveTextStack.Children.Add(incentiveTitleRow);
         incentiveTextStack.Children.Add(new TextBlock
         {
-            Text = "同意并绑定网站账号后，将自动点亮官网与弹幕的「星探」专属徽章。",
+            Text = _text.Get("scoutBadgeDetail"),
             FontSize = 12,
             Foreground = new SolidColorBrush(theme.Muted),
             TextWrapping = TextWrapping.Wrap,
@@ -232,10 +238,10 @@ public sealed partial class MainWindow
         var dialog = LauncherDialog.Create(
             xamlRoot,
             theme,
-            "加入星探众测计划（隐私授权）",
+            _text.Get("scoutTitle"),
             LauncherDialog.Scroll(bodyStack, maxHeight: 380),
-            primaryButtonText: "同意并加入星探",
-            closeButtonText: "暂不开启",
+            primaryButtonText: _text.Get("scoutAccept"),
+            closeButtonText: _text.Get("scoutDecline"),
             defaultButton: ContentDialogButton.Primary);
         AttachDialogBackSound(dialog);
 
@@ -245,17 +251,9 @@ public sealed partial class MainWindow
             var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "telemetry");
             if (shown is not { } result)
                 return;
-            var settings = LauncherRuntime.Settings;
             bool accepted = result == ContentDialogResult.Primary;
-            settings.Telemetry.ConsentState = accepted ? "accepted" : "declined";
-            settings.Telemetry.ConsentVersion = 2;
-            if (!accepted)
-                settings.Telemetry.StarScoutSynced = false;
-            LauncherRuntime.Save();
             PreferencesPane.SetStarScoutConsent(accepted);
-
-            if (accepted)
-                _ = SyncHardwareTelemetryAsync();
+            await SetStarScoutChoiceAsync(accepted, initialPrompt: true).ConfigureAwait(true);
         }
         catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
         {
@@ -267,57 +265,85 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void StarScoutConsentChanged(object? sender, bool accepted)
+    private void StarScoutConsentChanged(object? sender, bool accepted)
     {
-        if (_closed)
-            return;
-
-        var settings = LauncherRuntime.Settings;
-        settings.Telemetry.ConsentState = accepted ? "accepted" : "declined";
-        settings.Telemetry.ConsentVersion = Math.Max(1, settings.Telemetry.ConsentVersion);
-        if (!accepted)
-            settings.Telemetry.StarScoutSynced = false;
-        LauncherRuntime.Save();
-
-        if (accepted)
-        {
-            await SyncHardwareTelemetryAsync().ConfigureAwait(true);
-            return;
-        }
-
-        string? token = LauncherAccountClient.CurrentAccessToken;
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            await LauncherTelemetryClient.UpdateStarScoutConsentAsync(false, token, _lifetime.Token).ConfigureAwait(true);
-            if (!_closed)
-            {
-                RefreshAccountPreferences(force: true);
-                UpdateAccountDisplay();
-            }
-        }
+        if (!_closed) _ = SetStarScoutChoiceAsync(accepted, initialPrompt: false);
     }
 
-    private async Task SyncHardwareTelemetryAsync()
+    private Task SetStarScoutChoiceAsync(bool accepted, bool initialPrompt)
     {
-        if (_closed)
-            return;
+        // A run spanning any change of consent is never uploaded, even after quick off/on.
+        Interlocked.Increment(ref _scoutEpoch);
+        var telemetry = LauncherRuntime.Settings.Telemetry;
+        telemetry.ConsentState = accepted ? "accepted" : "declined";
+        telemetry.ConsentVersion = 2;
+        telemetry.StarScoutHardwareV2Sent = false;
+        telemetry.StarScoutSynced = false;
+        telemetry.StarScoutSyncUid = _account?.Uid ?? 0;
+        // A guest opt-in follows the next sign-in. Declining the first prompt or turning
+        // off while signed out must never withdraw a future account's grant.
+        telemetry.StarScoutChoicePending = accepted || (!initialPrompt && telemetry.StarScoutSyncUid > 0);
+        LauncherRuntime.Save();
+        return SyncStarScoutAsync();
+    }
 
-        var spec = LauncherBenchmarkCollector.GetHardwareSpec();
-        string? token = LauncherAccountClient.CurrentAccessToken;
-        bool starScoutGranted = await LauncherTelemetryClient
-            .ReportHardwareAsync(spec, token, _lifetime.Token)
-            .ConfigureAwait(true);
-
-        if (_closed)
-            return;
-
-        if (starScoutGranted)
+    private async Task SyncStarScoutAsync()
+    {
+        // Serialize login, startup and toggle requests. Re-read the latest desired state
+        // after waiting. An obsolete grant response must never overwrite a newer refusal.
+        await _scoutSync.WaitAsync().ConfigureAwait(true);
+        try
         {
-            var settings = LauncherRuntime.Settings;
-            settings.Telemetry.StarScoutSynced = true;
-            LauncherRuntime.Save();
-            RefreshAccountPreferences(force: true);
-            UpdateAccountDisplay();
+            if (_closed) return;
+            int epoch = Volatile.Read(ref _scoutEpoch);
+            var telemetry = LauncherRuntime.Settings.Telemetry;
+            bool accepted = telemetry.ConsentState == "accepted";
+            long uid = _account?.Uid ?? 0;
+            string? token = LauncherAccountClient.CurrentAccessToken;
+            var action = ScoutConsentPlan.Resolve(accepted, telemetry.StarScoutChoicePending,
+                telemetry.StarScoutSynced, telemetry.StarScoutSyncUid, uid);
+            if (action != ScoutAccountAction.None && !string.IsNullOrWhiteSpace(token))
+            {
+                if (action == ScoutAccountAction.Grant && telemetry.StarScoutSyncUid == 0)
+                {
+                    telemetry.StarScoutSyncUid = uid;
+                    LauncherRuntime.Save();
+                }
+                // Existing installations only reconcile existing grants. Only a new explicit
+                // choice may grant access, so an older device cannot restore a revoked badge.
+                bool synced = await LauncherTelemetryClient.UpdateStarScoutConsentAsync(
+                    accepted, token, syncOnly: action == ScoutAccountAction.Reconcile, _lifetime.Token).ConfigureAwait(true);
+                if (_closed || epoch != Volatile.Read(ref _scoutEpoch)) return;
+                if (synced)
+                {
+                    telemetry.StarScoutSynced = accepted;
+                    telemetry.StarScoutChoicePending = false;
+                    telemetry.StarScoutSyncUid = uid;
+                    LauncherRuntime.Save();
+                    if (_account?.Uid == uid)
+                    {
+                        RefreshAccountPreferences(force: true);
+                        UpdateAccountDisplay();
+                    }
+                }
+            }
+
+            if (!accepted || telemetry.StarScoutHardwareV2Sent || epoch != Volatile.Read(ref _scoutEpoch)) return;
+            var spec = LauncherBenchmarkCollector.GetHardwareSpec() with { ConsentVersion = telemetry.ConsentVersion };
+            bool sent = await LauncherTelemetryClient.ReportHardwareAsync(spec, _lifetime.Token).ConfigureAwait(true);
+            if (sent && !_closed && epoch == Volatile.Read(ref _scoutEpoch))
+            {
+                telemetry.StarScoutHardwareV2Sent = true;
+                LauncherRuntime.Save();
+            }
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("telemetry", $"consent sync skipped: {error.GetType().Name}");
+        }
+        finally
+        {
+            _scoutSync.Release();
         }
     }
 }
