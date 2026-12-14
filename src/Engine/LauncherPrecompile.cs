@@ -474,7 +474,7 @@ internal static class LauncherPrecompile
     /// 本次缓存选择的说明文字（LauncherJob.Log 按换行拆成多条）。
     /// <para>
     /// 两件事要说清楚：<br/>
-    /// 1. 旧目录有产物、没索引 —— 那种目录补不出索引，只能在我们自己的根里重译一遍；<br/>
+    /// 1. 当前目录没有索引时，说明旧目录是否还有翻译产物。<br/>
     /// 2. 缓存目录在版本隔离和共享之间切换时，给出"从 A 变为 B"的原样路径，
     ///    并明确旧目录没删。用户可能想自己搬运已翻译的着色器。
     /// </para>
@@ -488,6 +488,8 @@ internal static class LauncherPrecompile
             ? $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir, isLarp)}，直接续用）"
             : $"缓存：{cacheDir}（{DescribePipelineIndex(cacheDir, isLarp)}）");
 
+        if (isLarp && !string.IsNullOrWhiteSpace(cacheDir))
+            lines.Add(LauncherPipelineWarmup.DescribeCreatedFiles(cacheDir));
         string normalized = SafeFullPath(cacheDir);
         if (bytes < 0)
         {
@@ -498,8 +500,7 @@ internal static class LauncherPrecompile
                     continue;
                 if (!HasTranslations(candidate))
                     continue;
-                lines.Add($"旧缓存 {candidate} 里有翻译产物但没有 {PipelineIndexFile}：索引补不回来，"
-                          + $"已改在 {cacheDir} 重新建立缓存，本次会把着色器重新翻译一遍；旧目录保留，不删");
+                lines.Add($"旧缓存 {candidate} 里有翻译产物，已保留。本次使用 {cacheDir}，可能需要重新翻译着色器。");
             }
         }
 
@@ -722,7 +723,8 @@ internal static class LauncherPrecompile
             return (false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, -1);
 
         LauncherPaths.EnsureDir(plan.CacheDir);
-        bool isLarp = LauncherLarpLaunch.IsPackage(plan.Exe) || plan.Env.ContainsKey("LARP_PRELOAD");
+        bool isLarp = LauncherPipelineWarmup.IsLarpRepo(job.Repo)
+            || LauncherLarpLaunch.IsPackage(plan.Exe) || plan.Env.ContainsKey("LARP_PRELOAD");
         // 开局先把"这次用的是哪个缓存、里面有没有索引"写进日志：下次现场只要看一眼这两行，
         // 就知道是端口真的没东西可热，还是我们把索引和产物又拆到了两个目录。
         bool hadPipelineIndex = PipelineIndexBytes(plan.CacheDir, isLarp) >= 0;

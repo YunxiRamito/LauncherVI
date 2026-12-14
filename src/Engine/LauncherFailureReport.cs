@@ -52,7 +52,11 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
         string source = stage.StartsWith("deploy-", StringComparison.Ordinal) ? "deploy-failure" : "launch-failure";
         string repo = officialRepo is { Length: <= 100 } && Regex.IsMatch(officialRepo, @"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z")
             ? officialRepo : op == "Custom" ? "custom" : "unknown";
-        string version = installedVersion is { Length: <= 40 } && Regex.IsMatch(installedVersion, @"\Av?\d+(?:[.-]\d+){1,5}\z")
+        // Keep the public catalog's date builds, AMD releases, Larp-D tags and RCs.
+        // Never copy arbitrary installed names or a custom repository's version.
+        string version = repo is not ("custom" or "unknown") && installedVersion is { Length: <= 40 }
+            && Regex.IsMatch(installedVersion,
+                @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+)?)\z")
             ? installedVersion : "unknown";
         int? http = (int?)(error as HttpRequestException)?.StatusCode;
         string text = detail ?? error?.Message ?? "";

@@ -289,7 +289,25 @@ internal sealed class UpdateCheckResult
     public string CheckedAt { get; set; } = string.Empty;
     public List<UpdateCandidate> Updates { get; set; } = [];
     public int CheckedCount { get; set; }
+    public int SkippedCount { get; set; }
     public string? Error { get; set; }
+
+    internal string WithSkipped(string summary, Func<string, string> text) =>
+        SkippedCount > 0 ? $"{summary} · {string.Format(text("portUpdateSkipped"), SkippedCount)}" : summary;
+
+    internal string EmptySummary(Func<string, string> text) =>
+        text(CheckedCount == 0 ? "portUpdateNoComparison" : "portUpdateNone");
+
+    internal string FormatSummary(Func<string, string> text)
+    {
+        if (Updates.Count == 0)
+            return WithSkipped(EmptySummary(text), text);
+
+        var shown = Updates.Take(3)
+            .Select(update => update.LatestVersion.Length > 0 ? $"{update.Repo} {update.LatestVersion}" : update.Repo);
+        string tail = Updates.Count > 3 ? " …" : string.Empty;
+        return WithSkipped($"{string.Format(text("portUpdateChip"), Updates.Count)} · {string.Join(", ", shown)}{tail}", text);
+    }
 }
 
 internal sealed class UpdateSettings

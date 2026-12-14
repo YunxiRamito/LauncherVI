@@ -207,11 +207,11 @@ internal static class LauncherUpdates
     {
         var settings = LauncherSettingsStore.Current;
         var result = new UpdateCheckResult { CheckedAt = DateTime.UtcNow.ToString("o") };
-        int skipped = 0;
         _ = includeSourceBuilds;
 
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation).ConfigureAwait(false);
+        // An installed-only snapshot cannot tell us about new releases. Preserve the last successful check.
+        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation, allowOffline: false).ConfigureAwait(false);
         log?.Invoke($"仓库目录已载入：{repoCatalog.Repositories.Count} 个仓库（本站目录）");
 
         // 汇总本机还在磁盘上的已装构建（launcher-builds.json 优先，兼容旧版 settings.Installed）。
@@ -238,24 +238,29 @@ internal static class LauncherUpdates
         foreach (var (repo, builds) in installedByRepo)
         {
             cancellation.ThrowIfCancellationRequested();
-            result.CheckedCount += 1;
-
             var repository = repoCatalog.Repositories.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo));
             if (repository is null)
             {
-                skipped += 1;
+                result.SkippedCount++;
                 log?.Invoke($"{repo} 跳过：本站仓库目录中未收录");
                 continue;
             }
 
-            var target = FindCatalogUpdate(repository, builds, adapters);
+            var target = FindCatalogUpdate(repository, builds, adapters, out bool compared);
+            if (!compared)
+            {
+                result.SkippedCount++;
+                log?.Invoke($"{repo} 跳过：目录中找不到已安装版本或可供比较的兼容版本");
+                continue;
+            }
             if (target is null)
                 continue;
 
             var (build, _) = LauncherRepositoryInstall.PickBuild(target.Latest);
             if (build is null || !build.Asset.IsUsable)
             {
-                skipped += 1;
+                result.SkippedCount++;
+                log?.Invoke($"{repo} 跳过：新版没有可用的安装包");
                 continue;
             }
 
@@ -275,6 +280,7 @@ internal static class LauncherUpdates
             });
         }
 
+        result.CheckedCount = installedByRepo.Count - result.SkippedCount;
         result.Updates = result.Updates
             .OrderByDescending(update => ParseDate(update.PublishedAt))
             .ToList();
@@ -282,9 +288,7 @@ internal static class LauncherUpdates
         settings.Updates.LastCheckAt = result.CheckedAt;
         settings.Updates.LastResult = result;
         LauncherSettingsStore.Save(settings);
-        log?.Invoke(FormatSummary(result.Updates));
-        if (skipped > 0)
-            log?.Invoke($"{skipped} 个仓库在目录中暂无可用更新，已跳过");
+        log?.Invoke($"仓库更新检查完成：已比对 {result.CheckedCount} 个，可更新 {result.Updates.Count} 个，跳过 {result.SkippedCount} 个");
         return result;
     }
 
@@ -307,8 +311,14 @@ internal static class LauncherUpdates
     /// 已装版本在目录里找不到（被下架 / 改名）时无从比较，返回 null。
     /// </summary>
     internal static CatalogUpdateTarget? FindCatalogUpdate(RepositoryRecord repository,
-        IReadOnlyList<InstalledBuild> installedBuilds, IReadOnlyList<GpuAdapter> adapters)
+        IReadOnlyList<InstalledBuild> installedBuilds, IReadOnlyList<GpuAdapter> adapters) =>
+        FindCatalogUpdate(repository, installedBuilds, adapters, out _);
+
+    // 没有可比版本和已是最新都会返回 null，只有完成比对的仓库才能计入已检查。
+    private static CatalogUpdateTarget? FindCatalogUpdate(RepositoryRecord repository,
+        IReadOnlyList<InstalledBuild> installedBuilds, IReadOnlyList<GpuAdapter> adapters, out bool compared)
     {
+        compared = false;
         var installed = new List<(RepositoryVersion Version, InstalledBuild Build)>();
         foreach (InstalledBuild item in installedBuilds)
         {
@@ -334,6 +344,7 @@ internal static class LauncherUpdates
         candidates = candidates.Where(version => !version.Retired);
 
         var latest = candidates.OrderBy(version => version, LauncherVersionOrder.NewestFirst).FirstOrDefault();
+        compared = latest is not null;
         if (latest is null || LauncherRepositoryInstall.Same(latest.Name, current.Version.Name))
             return null;
         return LauncherVersionOrder.CompareNewestFirst(latest, current.Version) < 0
@@ -378,18 +389,6 @@ internal static class LauncherUpdates
             out var parsed)
             ? parsed
             : DateTime.MinValue;
-
-    /// <summary>One-line summary for the UI.</summary>
-    internal static string FormatSummary(IReadOnlyList<UpdateCandidate> updates)
-    {
-        if (updates.Count == 0)
-            return "所有仓库都是最新版本";
-
-        var shown = updates.Take(3)
-            .Select(update => update.LatestVersion.Length > 0 ? $"{update.Repo} {update.LatestVersion}" : update.Repo);
-        string tail = updates.Count > 3 ? " 等" : string.Empty;
-        return $"{updates.Count} 个仓库有新版本：{string.Join('、', shown)}{tail}";
-    }
 
     /// <summary>通过本站仓库目录（api.ramirinko.top / R2）下载并安装最新版本。</summary>
     internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, LauncherAdapterRegistry registry,

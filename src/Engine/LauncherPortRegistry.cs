@@ -91,6 +91,7 @@ internal static class LauncherPortRegistry
             || name.EndsWith("-larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("vodka-rdna", StringComparison.OrdinalIgnoreCase)
             || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
             || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase);

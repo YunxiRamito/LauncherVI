@@ -42,6 +42,14 @@ try
         @"D:\personal\repo", "Custom", 0.5, "personal-version")!;
     Check(custom.Source == "launch-failure" && custom.Message.Contains("dependency-missing") &&
         custom.Repo == "custom" && !custom.Message.Contains("personal"), "early exit and custom repo");
+    foreach (string tag in new[] { "20261214_3", "amd-4.7.3", "v1213-r135", "2.2.0-rc.8", "0.7.3.1" })
+        Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, "owner/port",
+            "BeforeWindow", 9, tag)!.Message.Contains($"installed={tag} "), "catalog tag " + tag);
+    foreach (string tag in new[] { "20261214_3\n", "amd-personal", "v1213-r135/private", "20261214_3 extra" })
+        Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, "owner/port",
+            "BeforeWindow", 9, tag)!.Message.Contains("installed=unknown "), "private tag excluded");
+    Check(LauncherFailureReport.Create("launch-early-exit", "", null, 78, null,
+        "Custom", 9, "20261214_3")!.Message.Contains("installed=unknown "), "custom version excluded");
     Check(LauncherFailureReport.Create("launch-process", null, new OperationCanceledException(), null,
         null, null, null, null) is null, "skip cancellation");
     Check(LauncherFailureReport.Create("launch-process", "", new System.ComponentModel.Win32Exception(1223),
