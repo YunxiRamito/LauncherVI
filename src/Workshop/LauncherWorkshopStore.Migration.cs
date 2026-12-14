@@ -117,6 +117,10 @@ internal static partial class LauncherWorkshopStore
             StringComparison.OrdinalIgnoreCase);
 
         bool targetUsesProxy = ShouldUseProxyLayout(sourceRec.InstallLayout, newBuild.Repo, newDirFull);
+        bool vise = sourceRec.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins;
+        string? prefix = vise ? VisePrefix(newDirFull) : null;
+        if (vise && prefix is null)
+            return (false, $"跳过 {sourceRec.Id}：新版本的根目录和 bin 目录中需要且只能有一份 vise_core.dll。", null);
 
         // Build copy plan first so proxy conflicts abort cleanly before copying anything.
         var copyPlan = new List<(string SrcFull, string DstFull, string CanonicalRel, string ActualRel, bool IsDisabled, string? Sha256)>();
@@ -137,12 +141,25 @@ internal static partial class LauncherWorkshopStore
                   File.Exists(Path.Combine(oldRoot, (rel + DisabledSuffix).Replace('/', Path.DirectorySeparatorChar)))));
 
             string srcRel = isDisabled ? rel + DisabledSuffix : rel;
+            if (vise && !ViseFileMatches(sourceRec, rel, srcRel))
+                return (false, $"跳过 {sourceRec.Id}：源插件文件缺失或已修改。", null);
             if (!LauncherPaths.TryResolveFileInside(oldRoot, srcRel.Replace('/', Path.DirectorySeparatorChar), out string srcFull))
                 continue;
 
             string canonicalDestRel = oldRootIsModsSubdir && !rel.StartsWith("mods/", StringComparison.OrdinalIgnoreCase) && !isProxy
                 ? "mods/" + rel
                 : rel;
+            if (vise)
+            {
+                string relative = rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? rel[4..] : rel;
+                if (!SafeVisePath(relative))
+                    return (false, $"跳过 {sourceRec.Id}：无效的 VISE 文件位置。", null);
+                canonicalDestRel = prefix + relative;
+                string path = Path.Combine(newDirFull, canonicalDestRel);
+                if (Path.Exists(path) || Path.Exists(path + DisabledSuffix) ||
+                    new FileInfo(path).LinkTarget is not null || new FileInfo(path + DisabledSuffix).LinkTarget is not null)
+                    return (false, $"跳过 {sourceRec.Id}：目标已有同名文件。", null);
+            }
             string actualDestRel = isDisabled ? canonicalDestRel + DisabledSuffix : canonicalDestRel;
 
             if (!LauncherPaths.TryResolveInside(newDirFull, actualDestRel.Replace('/', Path.DirectorySeparatorChar), out string dstFull) ||
@@ -170,24 +187,32 @@ internal static partial class LauncherWorkshopStore
             copyPlan.Add((srcFull, dstFull, canonicalDestRel, actualDestRel, isDisabled, fileSha));
         }
 
-        if (copyPlan.Count == 0)
+        if (copyPlan.Count == 0 || (vise && copyPlan.Count != sourceRec.Files.Count))
             return (false, $"迁移 Mod {sourceRec.Id} 时未找到可复制的已追踪文件。", null);
 
         var newFiles = new List<string>(copyPlan.Count);
         var newDisabled = new List<string>();
         var newHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var entry in copyPlan)
+        try
         {
-            string? parent = Path.GetDirectoryName(entry.DstFull);
-            if (!string.IsNullOrEmpty(parent))
-                Directory.CreateDirectory(parent);
-            File.Copy(entry.SrcFull, entry.DstFull, overwrite: true);
-            newFiles.Add(entry.CanonicalRel);
-            if (entry.IsDisabled)
-                newDisabled.Add(entry.ActualRel);
-            if (!string.IsNullOrEmpty(entry.Sha256))
-                newHashes[entry.CanonicalRel] = entry.Sha256;
+            foreach (var entry in copyPlan)
+            {
+                string? parent = Path.GetDirectoryName(entry.DstFull);
+                if (!string.IsNullOrEmpty(parent))
+                    Directory.CreateDirectory(parent);
+                File.Copy(entry.SrcFull, entry.DstFull, overwrite: !vise);
+                newFiles.Add(entry.CanonicalRel);
+                if (entry.IsDisabled)
+                    newDisabled.Add(entry.ActualRel);
+                if (!string.IsNullOrEmpty(entry.Sha256))
+                    newHashes[entry.CanonicalRel] = entry.Sha256;
+            }
+        }
+        catch when (vise)
+        {
+            foreach (var entry in copyPlan.Take(newFiles.Count)) File.Delete(entry.DstFull);
+            throw;
         }
 
         var migratedRec = CloneRecord(sourceRec);

@@ -11,7 +11,9 @@ internal sealed record WorkshopExtensionSummary(
     string? PackageUrl,
     string? PackageSha256,
     IReadOnlyList<string> TargetRepos,
-    IReadOnlyList<string> Capabilities);
+    IReadOnlyList<string> Capabilities,
+    string MinLauncherVersion = "",
+    string InstallLayout = LauncherWorkshopCatalogParser.LayoutModsDir);
 
 internal sealed record WorkshopThemeSummary(
     string Id,
@@ -58,7 +60,9 @@ internal static class LauncherWorkshopImport
             PackageUrl: item.PackageUrl,
             PackageSha256: item.PackageSha256,
             TargetRepos: item.TargetRepos,
-            Capabilities: item.Capabilities);
+            Capabilities: item.Capabilities,
+            MinLauncherVersion: item.MinLauncherVersion,
+            InstallLayout: item.InstallLayout);
     }
 
     internal static async Task<WorkshopThemeSummary?> FetchThemeAsync(string id, CancellationToken cancellation, string language = "zh-CN")
@@ -86,7 +90,7 @@ internal static class LauncherWorkshopImport
             Kind: ext.Kind,
             PackageMode: ext.PackageMode,
             Version: ext.Version,
-            MinLauncherVersion: "0.2.4",
+            MinLauncherVersion: ext.MinLauncherVersion,
             Author: ext.Author,
             Titles: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["zh-CN"] = ext.Title },
             Descriptions: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["zh-CN"] = ext.Description },
@@ -101,7 +105,8 @@ internal static class LauncherWorkshopImport
             Downloads: 0,
             Featured: false,
             PublishedAt: string.Empty,
-            Changelog: string.Empty);
+            Changelog: string.Empty,
+            InstallLayout: ext.InstallLayout);
 
         var result = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
             item,

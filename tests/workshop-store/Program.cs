@@ -667,6 +667,181 @@ try
         Assert(allLocal.All(r => r.Enabled && r.Version == "local"), "all imported local records must be enabled");
     });
 
+    Check("Workshop minimum launcher version gate", MinimumChecks.Run);
+
+    Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
+    {
+        byte[] zip = CreateZipBytes(
+            ("plugins/modmee.asi", "entry"u8.ToArray()),
+            ("plugins/modmee_core/modmee_core.dll", "core"u8.ToArray()),
+            ("plugins/modmee_core/controls.json", "{}"u8.ToArray()),
+            ("src/example.cpp", "source"u8.ToArray()),
+            ("README.md", "instructions"u8.ToArray()));
+        var pkg = new { url = "workshop/mods/modmee.zip", fileName = "modmee.zip", sha256 = Sha256Hex(zip), sizeBytes = zip.Length };
+        string json = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            items = new[]
+            {
+                new { id = "community.modmee", kind = "mod", version = "1.0", packageMode = "mod-package",
+                    installLayout = "vise-plugins", package = (object?)null, visePackage = pkg },
+                new { id = "community.standard", kind = "mod", version = "1.0", packageMode = "mod-package",
+                    installLayout = "mods-dir", package = (object?)null, visePackage = pkg },
+            }
+        });
+        var (items, _, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+        var item = items.Single(i => i.Id == "community.modmee");
+        Assert(item.InstallLayout == "vise-plugins", "VISE layout was lost");
+        Assert(item.PackageUrl == "https://dl.ramirinko.top/" + pkg.url
+            && item.PackageSha256 == pkg.sha256 && item.SizeBytes == zip.Length, "VISE package fields were lost");
+        Assert(!items.Any(i => i.Id == "community.standard" && !string.IsNullOrEmpty(i.PackageUrl)),
+            "ordinary mods must not pick up a VISE-only download");
+
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-online.json"));
+        using var http = new HttpClient(new MockZipHandler(() => zip));
+        var targets = new List<ModTargetBuild>();
+        foreach (string variant in new[] { "root", "bin" })
+        {
+            string root = Path.Combine(testRoot, "vise-online", variant);
+            string loader = variant == "bin" ? Path.Combine(root, "bin") : root;
+            Directory.CreateDirectory(loader);
+            File.WriteAllText(Path.Combine(loader, "vise_core.dll"), "VISE");
+            targets.Add(new ModTargetBuild("demo/" + variant, "v1", "default", root, "game.exe"));
+        }
+        var result = LauncherWorkshopStore.SyncModAcrossReposAsync(item, targets, [], null, CancellationToken.None,
+            registry: registry, httpClientOverride: http, runningProcessChecker: _ => null).GetAwaiter().GetResult();
+        Assert(result.Ok && result.InstalledCount == 2, result.Summary);
+        foreach (var target in targets)
+        {
+            string root = target.Directory;
+            string loader = target.Repo == "demo/bin" ? Path.Combine(root, "bin") : root;
+            string plugins = Path.Combine(loader, "plugins");
+            Assert(File.ReadAllText(Path.Combine(plugins, "modmee.asi")) == "entry"
+                && File.ReadAllText(Path.Combine(plugins, "modmee_core", "modmee_core.dll")) == "core"
+                && File.ReadAllText(Path.Combine(plugins, "modmee_core", "controls.json")) == "{}", "plugin tree mismatch");
+            Assert(File.ReadAllText(Path.Combine(loader, "vise_core.dll")) == "VISE"
+                && Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 4, "unexpected files outside plugins/");
+            var record = registry.FindForTarget("mod", item.Id, target.Repo, root);
+            Assert(record?.InstallLayout == "vise-plugins" && record.Files.Count == 3, "incomplete VISE ledger");
+        }
+    });
+
+    Check("VISE local ZIP upgrades keep a stable identity, disabled state, settings and neighboring plugins", () =>
+    {
+        string root = Path.Combine(testRoot, "vise-local");
+        string plugins = Path.Combine(root, "bin", "plugins");
+        Directory.CreateDirectory(plugins);
+        string marker = Path.Combine(root, "bin", "vise_core.dll");
+        string neighbor = Path.Combine(plugins, "other.asi");
+        string settings = Path.Combine(plugins, "modmee_core", "settings.ini");
+        string entry = Path.Combine(plugins, "modmee.asi");
+        File.WriteAllText(marker, "VISE");
+        File.WriteAllText(neighbor, "unrelated");
+        var target = new ModTargetBuild("demo/local", "v1", "default", root, "game.exe");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-local.json"));
+        WorkshopInstalledRecord Import(string version)
+        {
+            string zip = Path.Combine(testRoot, $"ModmeeCharacterEditor-{version}.zip");
+            File.WriteAllBytes(zip, CreateZipBytes(
+                ("plugins/modmee.asi", Encoding.UTF8.GetBytes(version)),
+                ("plugins/modmee_core/modmee_core.dll", "core"u8.ToArray())));
+            var installed = LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: registry, runningProcessChecker: _ => null);
+            Assert(installed.Ok, installed.Summary);
+            return registry.Load().Single();
+        }
+        var first = Import("1.0");
+        Assert(first.InstallLayout == "vise-plugins" && File.ReadAllText(entry) == "1.0", "local VISE detection failed");
+        File.WriteAllText(settings, "personal");
+        Assert(LauncherWorkshopStore.SetModEnabled(first, false, registry, _ => null).Ok, "disable failed");
+        var updated = Import("1.1");
+        Assert(first.Id == updated.Id && !updated.Enabled, "update changed the local ID or enabled the plugin");
+        Assert(!File.Exists(entry) && File.ReadAllText(entry + ".disabled") == "1.1", "disabled entry did not update");
+        Assert(LauncherWorkshopStore.UninstallModRecord(updated, registry, _ => null).Ok, "uninstall failed");
+        Assert(!File.Exists(entry + ".disabled") && !File.Exists(entry) && registry.Load().Count == 0, "entry or ledger left behind");
+        Assert(File.ReadAllText(settings) == "personal" && File.ReadAllText(neighbor) == "unrelated"
+            && File.ReadAllText(marker) == "VISE" && Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 3,
+            "uninstall must preserve user files, other plugins and VISE itself");
+    });
+
+    Check("VISE migration validates the new loader and remaps a disabled plugin from bin to root", () =>
+    {
+        string oldDir = Path.Combine(testRoot, "vise-migrate-v1");
+        string newDir = Path.Combine(testRoot, "vise-migrate-v2");
+        Directory.CreateDirectory(Path.Combine(oldDir, "bin"));
+        Directory.CreateDirectory(newDir);
+        File.WriteAllText(Path.Combine(oldDir, "bin", "vise_core.dll"), "VISE");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-migration.json"));
+        var target = new ModTargetBuild("demo/vise", "v1", "default", oldDir, "game.exe");
+        string zip = Path.Combine(testRoot, "migration.zip");
+        File.WriteAllBytes(zip, CreateZipBytes(("plugins/demo.asi", "entry"u8.ToArray())));
+        var result = LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: reg, runningProcessChecker: _ => null);
+        Assert(result.Ok && LauncherWorkshopStore.SetModEnabled(reg.Load().Single(), false, reg, _ => null).Ok, "setup failed");
+        var build = new InstalledBuild { Repo = target.Repo, Version = "v2", BuildId = "default", Directory = newDir, FileName = "game.exe" };
+        var skipped = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(build, reg, _ => null);
+        Assert(skipped.SkippedCount == 1 && !Directory.EnumerateFileSystemEntries(newDir).Any(), "missing VISE must block migration");
+        File.WriteAllText(Path.Combine(newDir, "vise_core.dll"), "VISE");
+        var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(build, reg, _ => null);
+        Assert(migrated.MigratedCount == 1 && File.Exists(Path.Combine(newDir, "plugins", "demo.asi.disabled")), "incorrect migration");
+        var record = reg.Load().Single();
+        Assert(LauncherWorkshopStore.SetModEnabled(record, true, reg, _ => null).Ok, "enable after migration");
+        string plugin = Path.Combine(newDir, "plugins", "demo.asi");
+        File.WriteAllText(plugin, "replacement");
+        Assert(!LauncherWorkshopStore.SetModEnabled(record, false, reg, _ => null).Ok,
+            "toggle must not rename a replacement file");
+        Assert(LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(), reg, _ => null).Ok &&
+            File.ReadAllText(plugin) == "replacement", "uninstall removed an unowned replacement");
+    });
+
+    Check("VISE rejects unsafe ZIP paths and restores an old version when an update fails midway", () =>
+    {
+        string root = Path.Combine(testRoot, "vise-rollback");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-rollback.json"));
+        var target = new ModTargetBuild("demo/rollback", "v1", "default", root, "game.exe");
+        string zip = Path.Combine(testRoot, "rollback.zip");
+        bool Import(params (string, byte[])[] files)
+        {
+            File.WriteAllBytes(zip, CreateZipBytes(files));
+            return LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: reg, runningProcessChecker: _ => null).Ok;
+        }
+        Assert(Import(("plugins/demo.asi", "old"u8.ToArray())), "setup failed");
+        var original = reg.Load().Single();
+        string plugin = Path.Combine(root, "plugins", "demo.asi");
+        foreach (string invalid in new[] { "plugins/../outside.dll", "plugins/demo.asi/child.txt", "plugins/DEMO.ASI" })
+        {
+            Assert(!Import(("plugins/demo.asi", "new"u8.ToArray()), (invalid, "bad"u8.ToArray())), "bad entry accepted");
+            Assert(File.ReadAllText(plugin) == "old" && reg.Load().Single().Sha256 == original.Sha256, "old installation lost");
+        }
+    });
+
+    Check("VISE local import refuses missing or ambiguous loaders and unowned file conflicts before any writes", () =>
+    {
+        string zip = Path.Combine(testRoot, "vise-blocked.zip");
+        File.WriteAllBytes(zip, CreateZipBytes(("plugins/demo.asi", "plugin"u8.ToArray()),
+            ("plugins/demo/core.dll", "new"u8.ToArray())));
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-blocked.json"));
+        foreach (string variant in new[] { "missing", "ambiguous", "conflict" })
+        {
+            string root = Path.Combine(testRoot, "vise-blocked", variant);
+            Directory.CreateDirectory(Path.Combine(root, "bin"));
+            string conflict = Path.Combine(root, "plugins", "demo", "core.dll");
+            if (variant != "missing") File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+            if (variant == "ambiguous") File.WriteAllText(Path.Combine(root, "bin", "vise_core.dll"), "VISE");
+            if (variant == "conflict")
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(conflict)!);
+                File.WriteAllText(conflict, "unowned");
+            }
+            var target = new ModTargetBuild("demo/" + variant, "v1", "default", root, "game.exe");
+            int before = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length;
+            var result = LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: registry, runningProcessChecker: _ => null);
+            Assert(!result.Ok && registry.Load().Count == 0, $"unsafe VISE import accepted: {variant}");
+            Assert(Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == before
+                && (variant != "conflict" || File.ReadAllText(conflict) == "unowned"), $"files changed on failure: {variant}");
+        }
+    });
+
     Check("Dependency chain resolution orders dependencies topologically, deduplicates diamonds, and guards cycles", () =>
     {
         WorkshopItem MakeMod(string id, params string[] deps) => new(
