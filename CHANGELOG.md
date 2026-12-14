@@ -1,5 +1,9 @@
 # 变更记录
 
+## 未发布
+
+- **存档删除入口补上槽位名校验**：`LauncherSaves.DeleteSlot` 以前只判空，紧接着就是 `LauncherPaths.DeleteTree(slotDir)`，而 `slotDir = Path.Combine(userDir, slotId)` —— `slotId` 一旦带 `..`，删的就是槽位之外的目录。同文件的 `EnsureSlotInSavesDir` 一直有 `SlotPattern` + `Path.GetFileName` 校验，删除入口漏了。现在三处入口（`DeleteSlot` / `TouchSlot` / `EnsureSlotInSavesDir`）统一走 `IsSafeSlotId`。新增 3 条用例：`../` 被拒、外部目录与真实槽位都没动、合法槽位仍能正常删除。
+
 ## 未发布 · 2026-12-14
 
 - **自动清理着色器缓存时，玩家启动游戏会立刻停手**（PR #121）：`AutoPruneCache` 只在任务开始时检查一次「缓存是否在用」，而 10 GB 级缓存在慢盘上清理可能持续几十秒——这段时间里玩家点启动，游戏会开始写缓存，清理循环却还在删文件。现在 `PruneOldest` 接受 `shouldStop` 回调，每删十几个文件复查一次（`_closed || _clearingShaders || ShaderCacheInUse()`），发现游戏/预编译/手动清理介入就立刻 break，已删的保留、结果如实汇报。新增 1 条用例（20 个文件、上限 50 字节，第 16 个时叫停 → 删 15 剩 5）。
