@@ -28,6 +28,10 @@
 
 ## 未发布 · 2026-12-14
 
+- **AI 助手 Harness 与本地能力安全**（PR #117）：补齐可恢复的本地加密会话、附件、官方表情包、思考与额度状态；官方 Skill 支持版本检查、SHA-256 校验和会话前热更新。
+- AI 抽屉复用 `LauncherOverlayBlur`，加入主页背景 42px 高斯模糊，并在高速动态、高对比度和卸载路径安全降级 / 释放。
+- 官方 AI 强制 HTTPS 且拒绝自动重定向；网站 MCP 权限关闭即时取消当前回合；补齐只读执行保护、工具续轮和用户权限变更处理。
+- 验证：SDK 8.0.425 Debug 构建 0 警告 / 0 错误；AI 108/108、MCP 232/232、表情包 78/78、会话记录通过；网站 Skill manifest 4/4。未部署、未发版。
 - **自动清理着色器缓存时，玩家启动游戏会立刻停手**（PR #121）：`AutoPruneCache` 只在任务开始时检查一次「缓存是否在用」，而 10 GB 级缓存在慢盘上清理可能持续几十秒——这段时间里玩家点启动，游戏会开始写缓存，清理循环却还在删文件。现在 `PruneOldest` 接受 `shouldStop` 回调，每删十几个文件复查一次（`_closed || _clearingShaders || ShaderCacheInUse()`），发现游戏/预编译/手动清理介入就立刻 break，已删的保留、结果如实汇报。新增 1 条用例（20 个文件、上限 50 字节，第 16 个时叫停 → 删 15 剩 5）。
 - **更新看门狗：`pending-update.json` 被改坏时不再让启动器永久崩溃**（PR #124）：`ReadPendingUpdateFile` 以前只校验 `BootAttempts < 0`，没有上限；`TryRecordStartupAttempt` 用的是 `checked(BootAttempts + 1)`。如果文件被手改或写坏成 `int.MaxValue`，下一次启动就会抛 `OverflowException`——它不在调用方的异常过滤器里，于是**每次启动都崩，而且因为文件还在，永远自愈不了**。现在读取时把超过 1000 次（默认 `MaxCrashBoots = 2`，1000 已远超真实场景）的记录按无效处理，计数改成饱和加法。临时程序实测：`attempts=1001` 与 `attempts=2147483647` 均被拒绝，修复前两者都会通过。
 - **星探输入闸门：线程没退干净时不再释放 CTS**（PR #127）：`PlayerActivityGate.Dispose` 的顺序是 `Cancel()` → `Join(300)` → **无条件 `_cts.Dispose()`**。而工作线程在 `WaitOne` 之后还会访问 `_cts.Token.WaitHandle`；如果那 300 ms 内线程正卡在 `XInputGetState` / `GetForegroundWindow` 之类的调用上，`Join` 超时后 CTS 被释放，线程恢复时就会抛 `ObjectDisposedException` —— 后台线程上的未捕获异常会终止整个进程。现在只在 `Join` 确实成功（返回 true）时才释放 CTS，没退干净的交给 GC（每次启动只建一个，代价可忽略）。

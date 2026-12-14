@@ -221,6 +221,8 @@ public sealed partial class MainWindow
         // 账号这一份状态也要到插件那里：登录完成、退出登录、换账号都在这里汇合，
         // 插件订阅 IPluginAccount.Changed 就能回落到匿名或切到带身份发送。
         _pluginHost?.NotifyAccountChanged();
+        PreferencesPane.NotifyAccountStateChanged();
+        AiChatDrawer.NotifyAccountStateChanged(LauncherAuth.IsSignedIn ? _account?.Uid : null);
     }
 
     private static byte[]? ReadAccountAvatar(string? data)
@@ -449,6 +451,34 @@ public sealed partial class MainWindow
         {
             ApplyAppearance();
             UpdateAccountDisplay();
+        }
+    }
+
+    private async Task<bool> TryRenewTokenForAiAsync(CancellationToken cancellation)
+    {
+        if (_closed || _account is not { } account || !LauncherAccountClient.CanEditPreferences)
+            return false;
+        if (!await _accountRenewGate.WaitAsync(TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false))
+            return false;
+        try
+        {
+            if (_closed || _account is not { } current || current.Uid != account.Uid)
+                return false;
+            var outcome = await LauncherAccountClient.RenewWithOutcomeAsync(current, cancellation).ConfigureAwait(false);
+            if (outcome == LauncherRenewalOutcome.Renewed)
+            {
+                DispatcherQueue.TryEnqueue(UpdateAccountDisplay);
+                return true;
+            }
+            return false;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return false;
+        }
+        finally
+        {
+            _accountRenewGate.Release();
         }
     }
 

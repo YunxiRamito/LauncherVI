@@ -70,15 +70,15 @@ public sealed partial class MainWindow
     /// </summary>
     private void RefreshRepositoryList() => RefreshRepositoryList(deferPanelLoad: false);
 
-    private void RefreshRepositoryList(bool deferPanelLoad)
+    private void RefreshRepositoryList(bool deferPanelLoad, bool useSavedSelection = false)
     {
         _launchHintSticky = false;   // 换了仓库/版本：上一次的预检提示不再适用
         var settings = LauncherRuntime.Settings;
-        string? priorId = RepositoryPicker.SelectedRepository;
+        string? priorId = useSavedSelection ? settings.Ui.SelectedRepo : RepositoryPicker.SelectedRepository;
         if (priorId is null && settings.Ui.SelectedRepo.Length > 0)
             priorId = settings.Ui.SelectedRepo;
 
-        string priorVersion = RepositoryPickerPanel.SelectedVersion;
+        string priorVersion = useSavedSelection ? settings.Ui.SelectedVersion : RepositoryPickerPanel.SelectedVersion;
         if (priorVersion.Length == 0)
             priorVersion = settings.Ui.SelectedVersion;
 

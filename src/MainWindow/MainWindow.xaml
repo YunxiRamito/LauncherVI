@@ -211,6 +211,16 @@
                 </StackPanel>
                 <StackPanel x:Name="TitleBarRight" Grid.Column="1" Orientation="Horizontal" Spacing="4"
                             VerticalAlignment="Center">
+                    <Button x:Name="AiTitleButton" Width="32" Height="32" Padding="0" Background="{StaticResource BadgeBrush}"
+                            VerticalAlignment="Center" Visibility="Collapsed"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="7"
+                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                            AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
+                            Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
+                        <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
+                        <Viewbox Width="16" Height="16"><PathIcon Width="24" Height="24" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M9 6 L8 9 L5 10 L8 11 L9 14 L10 11 L13 10 L10 9 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" /></Viewbox>
+                    </Button>
                     <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
                          藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
                     <Button x:Name="ConsoleButton" Width="34" Height="34" Padding="0" Background="Transparent"
@@ -250,7 +260,7 @@
           </Grid>
           <!-- 首屏主内容直接随窗口首次绘制显示，避免启动时先闪出一帧纯白空窗再加载。 -->
           <Viewbox x:Name="ScaledViewport" Stretch="Fill" StretchDirection="Both">
-            <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="False"
+            <Grid x:Name="ScaledContent" Width="1280" Height="720" UseLayoutRounding="True"
                   SizeChanged="DashboardCardsViewport_SizeChanged" Loaded="DashboardCards_Loaded">
               <Grid x:Name="Stage">
 
@@ -380,20 +390,32 @@
                         <local:LauncherRepositoryPicker.RenderTransform><ScaleTransform /></local:LauncherRepositoryPicker.RenderTransform>
                     </local:LauncherRepositoryPicker>
 
-                    <Button x:Name="SettingsButton" Grid.Row="1" Width="48" Height="48" Padding="0" Background="Transparent"
-                            HorizontalAlignment="Center" VerticalAlignment="Center"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            BorderThickness="0" Foreground="{StaticResource MutedBrush}" CornerRadius="7"
-                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                            AutomationProperties.AutomationId="SettingsButton" RenderTransformOrigin="0.5,0.5" Click="SettingsButton_Click">
-                        <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-<FontIcon x:Name="SettingsGearIcon" Glyph="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="21"
-                                  RenderTransformOrigin="0.5,0.5">
-                            <FontIcon.RenderTransform>
-                                <RotateTransform x:Name="SettingsGearRotation" />
-                            </FontIcon.RenderTransform>
-                        </FontIcon>
-                    </Button>
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <Button x:Name="AiAssistantButton" Width="42" Height="42" Padding="0" Background="{StaticResource BadgeBrush}"
+                                VerticalAlignment="Center" Visibility="Collapsed"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="7"
+                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                                AutomationProperties.AutomationId="AiAssistantButton" RenderTransformOrigin="0.5,0.5"
+                                Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
+                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
+                            <Viewbox Width="19" Height="19"><PathIcon Width="24" Height="24" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M9 6 L8 9 L5 10 L8 11 L9 14 L10 11 L13 10 L10 9 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" /></Viewbox>
+                        </Button>
+                        <Button x:Name="SettingsButton" Width="48" Height="48" Padding="0" Background="Transparent"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                BorderThickness="0" Foreground="{StaticResource MutedBrush}" CornerRadius="7"
+                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                                AutomationProperties.AutomationId="SettingsButton" RenderTransformOrigin="0.5,0.5" Click="SettingsButton_Click">
+                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
+                            <FontIcon x:Name="SettingsGearIcon" Glyph="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="21"
+                                      RenderTransformOrigin="0.5,0.5">
+                                <FontIcon.RenderTransform>
+                                    <RotateTransform x:Name="SettingsGearRotation" />
+                                </FontIcon.RenderTransform>
+                            </FontIcon>
+                        </Button>
+                    </StackPanel>
 
                     <!-- 画面参数入口：取代原来的「更多」按钮。箭头朝左指向启动按钮，
                          点击从右侧滑出画面参数调节面板；运行中任务列表已并入运行日志页。 -->
@@ -474,6 +496,8 @@
               <!-- The optional repository picker is created after the shell has loaded. -->
               <!-- 画面参数浮层贴在启动按钮一侧，层级高于主页但低于设置/日志。 -->
               <local:LaunchParamsFlyoutPane x:Name="ParamsFlyout" Canvas.ZIndex="7" />
+              <!-- 右侧 WinUI 3 亚克力 AI 助手抽屉（保留左侧问候语/头像/PortWatch 可见）。 -->
+              <local:AiChatDrawerPane x:Name="AiChatDrawer" Canvas.ZIndex="10" />
               <local:SettingsPane x:Name="PreferencesPane" Canvas.ZIndex="9" />
               <!-- 运行日志改为应用内二级界面（原独立窗口已移除），层级高于设置面板。 -->
               <local:LauncherConsolePane x:Name="ConsolePane" Canvas.ZIndex="9" />

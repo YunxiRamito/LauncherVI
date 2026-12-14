@@ -1,0 +1,151 @@
+using System.Net.Http;
+using System.Text;
+using LauncherVI.Ai;
+
+internal static class AiResponseChecks
+{
+    // Non-seekable so HttpContent cannot infer Content-Length. Optionally block after a prefix.
+    private sealed class Chunks(byte[] data, int size, bool stall = false) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (stall && Position == Length) await Task.Delay(Timeout.Infinite, ct);
+            return await base.ReadAsync(buffer[..Math.Min(buffer.Length, size)], ct);
+        }
+    }
+
+    private static StreamContent Body(string s, int size = 8192, bool stall = false) =>
+        new(new Chunks(Encoding.UTF8.GetBytes(s), size, stall));
+
+    internal static async Task RunAsync(Action<bool, string> check)
+    {
+        async Task Reject(HttpContent content, bool stream, string name)
+        {
+            using (content)
+            {
+                int events = 0;
+                bool rejected = false;
+                try
+                {
+                    if (stream)
+                        await AiResponseReader.ReadEventsAsync(content, (_, _) => events++, default, allowJson: true);
+                    else
+                        await AiResponseReader.ReadTextAsync(content, default);
+                }
+                catch (AiApiException e) when (e.ErrorCode == "response_too_large") { rejected = true; }
+                check(rejected && events == 0, name);
+            }
+        }
+
+        var declared = Body("tiny");
+        declared.Headers.ContentLength = AiResponseReader.MaxResponseBytes + 1;
+        await Reject(declared, true, "Reject oversized declared response before reading");
+        string huge = new('x', AiResponseReader.MaxResponseBytes);
+        using (var exact = Body(huge))
+            check(exact.Headers.ContentLength is null && (await AiResponseReader.ReadTextAsync(exact, default)).Length == huge.Length,
+                "An unknown-length response exactly at the byte limit is accepted");
+        await Reject(Body(huge + "!"), false, "Bound non-streamed JSON without a length header");
+        await Reject(Body("{\n\"value\":\"" + huge + "\"}"), true, "No truncated JSON fallback event");
+        await Reject(Body("data:" + new string('鲸', AiResponseReader.MaxEventBytes / 3)), true, "SSE line uses UTF-8 bytes");
+        await Reject(Body("data:" + huge[..600000] + "\ndata:" + huge[..600000]), true, "Bound multiline SSE event");
+        await Reject(Body(string.Concat(Enumerable.Repeat(":" + huge[..4096] + "\n\n", 1024))), true, "Comments count toward total response size");
+        using (var body = Body("\uFEFFevent: msg\r\ndata: 鲸\r\ndata: tail\r\n\r\ndata: last", 1))
+        {
+            var events = new List<(string, string)>();
+            await AiResponseReader.ReadEventsAsync(body, (name, value) => events.Add((name, value)), default, true);
+            check(events.SequenceEqual([("msg", "鲸\ntail"), ("", "last")]), "Fragmented UTF-8, CRLF, multiple data lines and EOF");
+        }
+        using (var slow = Body("data: waiting", 2, stall: true))
+        using (var cts = new CancellationTokenSource(50))
+        {
+            bool cancelled = false;
+            try { await AiResponseReader.ReadEventsAsync(slow, (_, _) => throw new Exception("partial event"), cts.Token); }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { cancelled = true; }
+            check(cancelled, "Cancellation interrupts a stalled SSE line");
+        }
+
+        const string json = """
+            {
+              "type":"message","stop_reason":"tool_use","content":[
+                {"type":"text","text":"hello"},
+                {"type":"tool_use","id":"u1","name":"read_a","input":{"n":42}},
+                {"type":"text","text":" world"},
+                {"type":"tool_use","id":"u2","name":"read_b","input":{}}
+              ]
+            }
+            """;
+        var chat = new AiChatOrchestrator();
+        int requests = 0;
+        var executed = new List<string>();
+        await chat.SendUserMessageCoreAsync("test", LauncherAiSettings.Defaults, new(), async (history, _, emit, ct) =>
+        {
+            if (++requests == 1)
+            {
+                using var body = Body("\uFEFF" + new string(' ', 70) + json, 2);
+                await AiResponseReader.ReadEventsAsync(body, (name, value) =>
+                {
+                    var events = AiProtocolParsers.ParseAnthropicSseEvent(name, value, new());
+                    check(events.Last().FinishReason == "tool_calls" && events.Count(e => e.Kind == AiStreamEventKind.Done) == 1,
+                        "Full Anthropic response emits a single tool completion");
+                    foreach (var e in events) emit(e);
+                }, ct, true);
+            }
+            else
+            {
+                check(history[1].Content == "hello world" && history.Skip(2).Select(m => m.ToolCallId).SequenceEqual(["u1", "u2"]),
+                    "Mixed Anthropic response preserves ordered text and tool IDs");
+                emit(new(AiStreamEventKind.Delta, DeltaText: "done"));
+            }
+        }, (name, args, _) =>
+        {
+            executed.Add(name + args.ToJsonString());
+            return Task.FromResult((true, "{}", "ok"));
+        }, default);
+        check(requests == 2 && executed.SequenceEqual(["read_a{\"n\":42}", "read_b{}"]), "Each JSON tool runs once with its parameters");
+
+        for (int i = 0; i < 40; i++)
+            await chat.SendUserMessageCoreAsync($"turn{i}", LauncherAiSettings.Defaults, new(), (history, _, emit, _) =>
+            {
+                if (history.Count(m => m.Role == "user") > AiConversationLimits.MaxTurns
+                    || history[0].Role != "user" || history.Sum(m => m.ToolCalls?.Count ?? 0) != history.Count(m => m.Role == "tool"))
+                    throw new Exception("Incomplete history");
+                emit(new(AiStreamEventKind.Delta, DeltaText: "ok"));
+                return Task.CompletedTask;
+            }, null, default);
+        check(chat.History.Count == 32 && chat.History[0].Content == "turn24" && chat.History[chat.LastTurnStart].Content == "turn39",
+            "Active history keeps the newest 16 complete turns and the correct final projection");
+        chat.RestoreHistory([new() { Content = "old" }, new() { Role = "assistant", ReasoningContent = new string('r', 100000) },
+            new() { Content = "new" }, new() { Role = "assistant", Content = new string('s', 40000) }]);
+        check(chat.History.Count == 2 && chat.History[0].Content == "new", "Restore includes model reasoning in the character budget");
+        bool oversized = false;
+        try
+        {
+            await chat.SendUserMessageCoreAsync("large", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}"), new("b", "read", "{}")]));
+                return Task.CompletedTask;
+            }, (_, _, _) => Task.FromResult((true, huge, "ok")), default);
+        }
+        catch (AiApiException e) when (e.ErrorCode == "context_too_large") { oversized = true; }
+        check(oversized && chat.History.Count == 2 && chat.History[^1].Role == "assistant",
+            "An oversized tool result cannot leave a dangling call or be sent on the next turn");
+        var beforeFailure = chat.History.ToArray();
+        foreach (string code in new[] { "context_too_large", "response_too_large" })
+        {
+            bool rejected = false;
+            try
+            {
+                await chat.SendUserMessageCoreAsync("failed prompt", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
+                {
+                    if (code == "response_too_large") throw new AiApiException(413, code, "oversized");
+                    emit(new(AiStreamEventKind.Delta, DeltaText: huge));
+                    return Task.CompletedTask;
+                }, null, default);
+            }
+            catch (AiApiException e) when (e.ErrorCode == code) { rejected = true; }
+            check(rejected && chat.History.SequenceEqual(beforeFailure), $"{code} restores previous history without the failed prompt");
+        }
+
+    }
+}

@@ -1,0 +1,362 @@
+using System.Text.Json.Nodes;
+
+namespace LauncherVI.Mcp;
+
+internal static class McpToolDefinitions
+{
+    private static readonly HashSet<string> KnownTools = new(StringComparer.Ordinal)
+    {
+        "get_launcher_status",
+        "get_local_hardware",
+        "get_all_settings",
+        "list_repositories",
+        "get_diagnostics",
+        "list_saves_and_mods",
+        "check_updates",
+        "update_settings",
+        "update_repo_config",
+        "manage_shader_cache",
+        "backup_saves",
+        "download_repository",
+        "delete_repository",
+        "open_launcher_page",
+        "file_list", "file_read", "file_write", "file_create_directory", "file_copy", "file_move", "file_delete",
+    };
+
+    internal static bool IsKnownTool(string name) => KnownTools.Contains(name);
+
+    // Share the same allowlist between discovery, in-process UI actions and the executor.
+    // A model can still request tools from an earlier turn after permissions change.
+    internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
+    {
+        "get_launcher_status" or "get_local_hardware" or "get_all_settings" or "list_repositories"
+            or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
+            or "file_list" or "file_read" => true,
+        "manage_shader_cache" => args is null || IsShaderCachePreview(args),
+        _ => false
+    };
+
+    internal static bool IsShaderCachePreview(JsonObject args)
+    {
+        if (args["action"] is JsonValue action && action.TryGetValue<string>(out var name) &&
+            string.Equals(name?.Trim(), "inspect", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // Cache cleanup only runs when dryRun is explicitly false.
+        return args["dryRun"] is not JsonValue dryRun || !dryRun.TryGetValue<bool>(out var preview) || preview;
+    }
+
+    internal static void RestrictToReadOnly(JsonArray tools)
+    {
+        for (int i = tools.Count - 1; i >= 0; i--)
+        {
+            var tool = tools[i]!.AsObject();
+            string name = tool["name"]!.GetValue<string>();
+            if (!IsReadOnlyCall(name))
+                tools.RemoveAt(i);
+            else if (name == "manage_shader_cache")
+            {
+                tool["description"] = "Inspect the shader cache or preview cleanup. This session cannot delete cache files.";
+                tool["inputSchema"]!["properties"]!.AsObject().Remove("dryRun");
+            }
+        }
+    }
+
+    internal static JsonArray BuildToolsArray()
+    {
+        var pagesEnum = new JsonArray();
+        foreach (string p in LauncherProtocol.CanonicalPages)
+            pagesEnum.Add(p);
+
+        return new JsonArray
+        {
+            Tool(
+                "get_launcher_status",
+                "Read-only summary of Launcher VI version, sanitized CPU/GPU/memory hardwareSummary, OS/runtime, active repository/version, key directories, running GUI/game process status, and installed port count.",
+                Obj()),
+
+            Tool(
+                "get_local_hardware",
+                "Read-only sanitized local hardware: GPU model and dedicated VRAM (unknown when not reliably available), CPU model/physical cores/logical threads, total RAM, Windows version/architecture and .NET/Launcher runtime versions. Bounded collection with partial/timeout fallback; no serials, user names, personal paths or credentials. Use for hardware questions, performance advice and compatibility troubleshooting.",
+                Obj(), readOnly: true),
+
+            FileTool("file_list", "List ordinary entries in a local directory (at most 100).", readOnly: true),
+            FileTool("file_read", "Read a local ordinary UTF-8 text file up to 64 KiB.", readOnly: true),
+            FileTool("file_write", "Create or overwrite an ordinary local file with UTF-8 text up to 64 KiB.", text: true),
+            FileTool("file_create_directory", "Create a single directory. Its parent must already exist."),
+            FileTool("file_copy", "Copy an ordinary local file up to 16 MiB. A destination directory is not accepted.", twoPaths: true),
+            FileTool("file_move", "Move or rename an ordinary local file on the same volume. A destination directory is not accepted.", twoPaths: true),
+            FileTool("file_delete", "Delete one ordinary local file or empty directory. There is no recursive deletion."),
+
+            Tool(
+                "get_all_settings",
+                "Read-only sanitized snapshot of all Launcher VI settings (language, appearance, connection/proxy, directories, precompile/shader auto-prune, telemetry, build, updates, launch, saves, active repo & launch params). Never exposes tokens or passwords.",
+                Obj()),
+
+            Tool(
+                "list_repositories",
+                "Read-only list of installed local port repositories (with path, disk size, active state) plus cached/built-in catalog repositories and available versions (offline-safe).",
+                Obj()),
+
+            Tool(
+                "get_diagnostics",
+                "Read-only sanitized diagnostics: tail of launcher.log & watchdog/update-helper logs, crash dump/receipt filenames, shader cache breakdown by root, and VC++/WebView2/Windows App Runtime health.",
+                Obj(new JsonObject
+                {
+                    ["logLines"] = new JsonObject
+                    {
+                        ["type"] = "integer",
+                        ["description"] = "Number of tail lines to include per log file (1-500, default 80).",
+                        ["minimum"] = 1,
+                        ["maximum"] = 500
+                    }
+                })),
+
+            Tool(
+                "list_saves_and_mods",
+                "Read-only list of installed Workshop mods/plugins (workshop-installed.json), discovered save roots/slots, and save backups (save-backups/).",
+                Obj()),
+
+            Tool(
+                "check_updates",
+                "Read-only check for Launcher VI self-updates and installed repository updates using configured update/mirror sources with a bounded timeout.",
+                Obj(new JsonObject
+                {
+                    ["timeoutSeconds"] = new JsonObject
+                    {
+                        ["type"] = "integer",
+                        ["description"] = "Network timeout in seconds (3-30, default 15).",
+                        ["minimum"] = 3,
+                        ["maximum"] = 30
+                    }
+                })),
+
+            Tool(
+                "update_settings",
+                "Update Launcher VI settings (language, appearance, connection/proxy/mirror, directories with safety guards, version isolation, shader auto-prune, precompile, build, updates, launch, saves, UI flags). Creates .bak backups before writing and notifies a running GUI to reload.",
+                Obj(new JsonObject
+                {
+                    ["language"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "UI language override: \"\" (follow system), \"zh-CN\", \"zh-Hant\", \"en\", or \"ja\"."
+                    },
+                    ["appearance"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Appearance settings: theme (Light|Dark|System), windowStyle (Windows10|Windows11), material (Solid|Mica|MicaAlt|AcrylicThin|AcrylicBase), motionEffects (Full|Speed), uiScale (75-125), scaleMode (System|Adaptive|Custom), windowRatio (Ratio16x9|Ratio16x10|Free), useLauncherIntro, useThemeColorOverride, useGameLoadingScreen, enableSettingsRail, pinnedSettingsPages, launcherAccentId, rememberWindowBounds."
+                    },
+                    ["connection"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Connection settings: manualSource (GitHub|GhproxyNet|GhProxyCom|Ghfast|JsDelivr), automaticSource, proxyMode (Disabled|System|Custom), proxyProtocol (Http|Https|Socks5), proxyHost, proxyPort (1-65535), proxyUrl (e.g. http://127.0.0.1:7890), proxyDownloads, proxyWebsite."
+                    },
+                    ["directories"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Directory overrides: gameDir, deployRoot, shaderRoot, savesDir, saveBackupDir (empty string clears override; guarded against system/Program Files/drive-root/Low-IL paths)."
+                    },
+                    ["precompile"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Precompile & shader cache settings: onLaunch, cacheMode (perPort|shared), jobs (0-256), mode (auto|used|all), extraArgs (string[]), clearOnVersionChange, autoPruneCache, autoPruneMaxGb (1-200)."
+                    },
+                    ["build"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Source build settings: sourceMode (auto|git|zip), jobs (0-256), targetDir, keepSource, rustflags, autoUpdate."
+                    },
+                    ["updates"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|GitHub)."
+                    },
+                    ["launch"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Launch flags: silent, singleInstance, autoRetrySeriesS, dismissNvidiaProfilePrompt."
+                    },
+                    ["saves"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Save backup flags: autoBackup, keepBackups (0-200), applyOnLaunch."
+                    },
+                    ["ui"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "UI flags: logMode (bool), scale (0.8-1.25)."
+                    }
+                })),
+
+            Tool(
+                "update_repo_config",
+                "Switch active repository and/or modify global or per-repo LaunchParams (res, dlss, framegen, fgType, fps, rayTracing, textureQuality, vsync, seriesS, overrideGameSettings, extraSets, extraArgs) with atomic save + .bak backup.",
+                Obj(new JsonObject
+                {
+                    ["repoId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Target repository ID (owner/name). Defaults to currently selected repository when omitted."
+                    },
+                    ["selectRepository"] = new JsonObject
+                    {
+                        ["type"] = "boolean",
+                        ["description"] = "When true, switches the launcher's active selected repository to repoId."
+                    },
+                    ["selectedVersion"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Optional selected version identifier."
+                    },
+                    ["useRepoOverride"] = new JsonObject
+                    {
+                        ["type"] = "boolean",
+                        ["description"] = "Enable or disable per-repository LaunchParams override for repoId."
+                    },
+                    ["launchParams"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["description"] = "Launch parameters to update: res (1440|1080to1440|4k), dlss (off|dlaa|quality|balanced|performance|ultraperformance), framegen (0-6), fgType (auto|dlss|fsr|fsr4), fps (30-1000), rayTracing (off|low|medium|high|ultra), textureQuality (low|medium|high|ultra), vsync (off|on|adaptive), seriesS (bool), overrideGameSettings (bool), extraSets ([{name,value,enabled}]), extraArgs (string[])."
+                    }
+                })),
+
+            Tool(
+                "manage_shader_cache",
+                "Inspect, prune old shaders, clear one repository's shader cache, or clear all managed shader caches. Defaults dryRun=true for destructive actions and refuses destructive actions while the game is running.",
+                Obj(new JsonObject
+                {
+                    ["action"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["enum"] = new JsonArray("inspect", "prune_old", "clear_repo", "clear_all"),
+                        ["description"] = "Shader cache action to perform."
+                    },
+                    ["dryRun"] = new JsonObject
+                    {
+                        ["type"] = "boolean",
+                        ["description"] = "Preview impact without deleting files. Defaults to true for destructive actions."
+                    },
+                    ["repoId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Repository ID (owner/name) for clear_repo. Defaults to active repo if omitted."
+                    },
+                    ["maxGb"] = new JsonObject
+                    {
+                        ["type"] = "integer",
+                        ["description"] = "Target size limit in GB (1-200) for prune_old. Defaults to AutoPruneMaxGb.",
+                        ["minimum"] = 1,
+                        ["maximum"] = 200
+                    }
+                }, ["action"])),
+
+            Tool(
+                "backup_saves",
+                "Create a timestamped non-destructive zip backup of current saves into save-backups/. Refuses while the game process is running.",
+                Obj(new JsonObject
+                {
+                    ["label"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Optional short alphanumeric label appended to the backup filename."
+                    },
+                    ["repoId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Optional repository ID to resolve its saves directory."
+                    }
+                })),
+
+            Tool(
+                "download_repository",
+                "Validate repoId (and optional version/source) and wake/launch Launcher VI via single-instance protocol IPC to open the native repository download UI.",
+                Obj(new JsonObject
+                {
+                    ["repoId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Repository ID in owner/name format."
+                    },
+                    ["version"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Optional version identifier to pre-select."
+                    },
+                    ["source"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Optional mirror source hint (auto|github|ghproxynet|ghproxycom|ghfast|jsdelivr|r2|vi|vix)."
+                    }
+                }, ["repoId"])),
+
+            Tool(
+                "delete_repository",
+                "Validate an installed repository and open Launcher VI's native WinUI ContentDialog so the user can physically confirm deletion. NEVER deletes repository files directly from MCP.",
+                Obj(new JsonObject
+                {
+                    ["repoId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Installed repository ID in owner/name format."
+                    }
+                }, ["repoId"])),
+
+            Tool(
+                "open_launcher_page",
+                "Wake or launch Launcher VI via single-instance protocol IPC and jump directly to an allowlisted page or settings section for manual user action.",
+                Obj(new JsonObject
+                {
+                    ["page"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["enum"] = pagesEnum,
+                        ["description"] = "Target Launcher VI page or settings section."
+                    }
+                }, ["page"]))
+        };
+    }
+
+    private static JsonObject FileTool(string name, string description, bool readOnly = false, bool twoPaths = false, bool text = false)
+    {
+        string[] required = twoPaths ? ["source", "destination"] : text ? ["path", "text"] : ["path"];
+        var properties = new JsonObject();
+        foreach (string key in required)
+            properties[key] = new JsonObject
+            {
+                ["type"] = "string",
+                ["maxLength"] = key == "text" ? McpFileTools.MaxTextBytes : McpLocalPath.MaxLength,
+                ["description"] = key == "text" ? "UTF-8 text to write." : "Absolute local drive path with backslashes."
+            };
+        return Tool(name, description + " Access is restricted to verified local NTFS paths and the launcher's file permission mode.",
+            Obj(properties, required), readOnly);
+    }
+    private static JsonObject Tool(string name, string description, JsonObject inputSchema, bool readOnly = false)
+    {
+        var tool = new JsonObject
+        {
+            ["name"] = name,
+            ["description"] = description,
+            ["inputSchema"] = inputSchema
+        };
+        if (readOnly)
+            tool["annotations"] = new JsonObject { ["readOnlyHint"] = true, ["destructiveHint"] = false, ["openWorldHint"] = false };
+        return tool;
+    }
+
+    private static JsonObject Obj(JsonObject? properties = null, string[]? required = null)
+    {
+        var schema = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = properties ?? new JsonObject(),
+            ["additionalProperties"] = false
+        };
+        if (required is { Length: > 0 })
+        {
+            var req = new JsonArray();
+            foreach (string r in required)
+                req.Add(r);
+            schema["required"] = req;
+        }
+        return schema;
+    }
+}

@@ -148,6 +148,8 @@
                               ScrollViewer.IsVerticalRailEnabled="True"
                               ScrollViewer.IsVerticalScrollChainingEnabled="False"
                               AutomationProperties.AutomationId="RepositoryList">
+                        <!-- LevelHost already animates the entire list. Avoid per-row transitions on reset. -->
+                        <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
                         <ListView.Resources>
                             <!-- 接通 WinUI 3 ListViewItem 原生圆角，消除选中态与焦点框 0px 直角穿帮。 -->
                             <CornerRadius x:Key="ListViewItemCornerRadius">8</CornerRadius>

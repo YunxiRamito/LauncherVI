@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="LocalHardwareChecks.cs" />
+    <Compile Include="LocalFileChecks.cs" />
+    <Compile Include="../../src/Mcp/LocalHardwareReader.cs" Link="LocalHardwareReader.cs" />
+    <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />
+    <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
+    <Compile Include="../../src/Mcp/McpFilePolicy.cs" Link="McpFilePolicy.cs" />
+    <Compile Include="../../src/Mcp/McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />
+    <Compile Include="../../src/Mcp/McpFileTools.cs" Link="McpFileTools.cs" />
+    <Compile Include="../../src/Mcp/McpToolResult.cs" Link="McpToolResult.cs" />
+    <Compile Include="LauncherLogShim.cs" />
+    <Compile Include="../../src/Shared/LauncherProtocol.cs" Link="LauncherProtocol.cs" />
+  </ItemGroup>
+</Project>

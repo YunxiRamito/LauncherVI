@@ -41,6 +41,11 @@ public static class Program
         if (ConsoleHostMode.IsRequest(args))
             return ConsoleHostMode.Run(args);
 
+        // 纯 stdio JSON-RPC 2.0 MCP 服务分流：零端口、零 WinUI/XAML 初始化，
+        // 让任何 MCP 客户端都能通过 LauncherVI.exe --mcp 直接交互。
+        if (Mcp.McpServerMode.IsRequest(args))
+            return Mcp.McpServerMode.Run(args);
+
         // 已有实例在跑：把激活请求交给它、说明情况，然后本进程退出（不碰 WinUI）。
         int duplicateExit = HandleDuplicateInstance(args);
         if (duplicateExit >= 0)

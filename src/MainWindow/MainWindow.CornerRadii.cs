@@ -131,7 +131,18 @@ public sealed partial class MainWindow
 
         foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot))
             if (popup.Child is { } child)
+            {
+                SmoothVisualEdges(child);
                 SyncCornerRadii(child, rounded);
+            }
+    }
+
+    // Popups have separate visual roots. Set the inherited edge mode once per root,
+    // without promoting every card and list row to an independent visual.
+    private static void SmoothVisualEdges(UIElement root)
+    {
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(root).BorderMode =
+            Microsoft.UI.Composition.CompositionBorderMode.Soft;
     }
 
     /// <summary>

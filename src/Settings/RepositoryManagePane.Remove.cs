@@ -21,6 +21,35 @@ public sealed partial class RepositoryManagePane
 {
     private bool _uninstallDialogOpen;
 
+    /// <summary>
+    /// 协议激活入口（<c>ramirinkovi://action/delete-repo?repo=...</c>）：定位目标仓库并弹出原生卸载确认弹窗，
+    /// 由用户在界面上亲自确认是否删除文件或取消。绝不绕过确认直接删除磁盘文件。
+    /// </summary>
+    internal async Task RequestUninstallByRepoAsync(string repoId)
+    {
+        if (string.IsNullOrWhiteSpace(repoId) || _busy || _uninstallDialogOpen)
+            return;
+
+        Reload();
+        // 等待本轮目录扫描把已装仓库列表填好（最多 2 秒），避免冷启动时列表尚未就绪。
+        var deadline = Environment.TickCount64 + 2000;
+        LocalRepository? repository = null;
+        while (Environment.TickCount64 < deadline)
+        {
+            repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, repoId));
+            if (repository is not null && XamlRoot is not null)
+                break;
+            await Task.Delay(60).ConfigureAwait(true);
+        }
+
+        if (repository is null || XamlRoot is null)
+            return;
+
+        _focusRepo = repository.Repo;
+        RefreshDetail();
+        await UninstallCoreAsync(repository, targetVersion: null);
+    }
+
     private async void UninstallRepo_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _uninstallDialogOpen)

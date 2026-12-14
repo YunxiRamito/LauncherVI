@@ -56,7 +56,7 @@ public sealed partial class MainWindow
         // 插件的 ShowNotice 走启动器自己的通知窗，和账号、更新用的是同一处。
         _hostWindowState.NoticeHandler = ShowLauncherNotice;
 
-        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, RepositoryPickerPanel })
+        foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         bool open = PreferencesPane.Visibility == Visibility.Visible
             || ConsolePane.Visibility == Visibility.Visible
             || ParamsFlyout.Visibility == Visibility.Visible
+            || AiChatDrawer.Visibility == Visibility.Visible
             || RepositoryPickerPanel.Visibility == Visibility.Visible;
         if (open == _overlayPanelsOpen)
             return;
