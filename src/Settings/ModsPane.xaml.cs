@@ -520,47 +520,6 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>
-    /// 找出某个本地文件属于哪条已安装记录；不属于任何记录时返回 null。
-    /// 反向联动用：底行关掉时改走记录级开关，上方卡片才会同步。
-    /// </summary>
-    private static WorkshopInstalledRecord? FindOwnerRecord(string filePath)
-    {
-        string target = NormalizeTogglePath(filePath);
-        foreach (var record in LauncherWorkshopRegistry.Default().Load())
-        {
-            if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrWhiteSpace(record.InstalledPath))
-                continue;
-            foreach (string relative in record.Files.Concat(record.DisabledFiles))
-            {
-                if (string.IsNullOrWhiteSpace(relative))
-                    continue;
-                string full = Path.Combine(record.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
-                if (string.Equals(NormalizeTogglePath(full), target, StringComparison.OrdinalIgnoreCase))
-                    return record;
-            }
-        }
-        return null;
-    }
-
-    /// <summary>用来比较的规范化路径：全路径、去掉 .disabled 后缀。</summary>
-    private static string NormalizeTogglePath(string path)
-    {
-        string full;
-        try
-        {
-            full = Path.GetFullPath(path);
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            full = path;
-        }
-        return full.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
-            ? full[..^LauncherLocalMods.DisabledSuffix.Length]
-            : full;
-    }
-
-    /// <summary>
     /// 汇总当前下拉目录 + 所有已安装 Mod 记录的实际插件文件。
     /// 记录里的路径优先于当前目录：例如选中 v26.12.12 时，0.0.2 里的 WorldSmith 也会出现在列表里。
     /// </summary>
@@ -857,28 +816,8 @@ public sealed partial class ModsPane : UserControl
                 toggling = true;
                 try
                 {
-                    // 这一行属于某条已安装记录时，走记录级开关：一次关掉/启用整条 Mod，
-                    // 并重建上方卡片，上方开关与下方文件就不会各说各话。
-                    var owner = await Task.Run(() => FindOwnerRecord(currentPath)).ConfigureAwait(true);
-                    if (owner is not null)
-                    {
-                        var recordResult = await Task.Run(() =>
-                            LauncherWorkshopStore.SetModEnabled(owner, desired, language: _language)).ConfigureAwait(true);
-                        StatusText.Text = recordResult.Message;
-                        if (!recordResult.Ok)
-                        {
-                            syncingToggle = true;
-                            createdToggle.IsOn = !desired;
-                            syncingToggle = false;
-                            SoundRequested?.Invoke(this, "back");
-                            return;
-                        }
-                        SoundRequested?.Invoke(this, "toggle");
-                        RenderWorkshopMods();
-                        RenderLocalFiles();
-                        return;
-                    }
-
+                    // 单文件开关只动这一个文件，不改上方记录的启用状态：
+                    // 记录级联动只发生在「全部禁用 / 全部启用」时。
                     // 改名和「游戏是否在运行」的进程扫描都别放 UI 线程：
                     // 那一下同步 IO 正是点开关时界面顿住的来源。
                     var result = await Task.Run(() =>
@@ -894,7 +833,7 @@ public sealed partial class ModsPane : UserControl
                     }
                     SoundRequested?.Invoke(this, "toggle");
                     ApplyState(desired);
-                    await RefreshLocalBatchButton(modsRoot).ConfigureAwait(true);
+                    await RefreshLocalBatchButton().ConfigureAwait(true);
                 }
                 finally
                 {
@@ -1086,13 +1025,18 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
-    private async Task RefreshLocalBatchButton(string folderPath)
+    private async Task RefreshLocalBatchButton()
     {
+        var folder = SelectedFolder();
+        if (folder is null)
+        {
+            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
+            return;
+        }
         try
         {
-            var entries = await Task.Run(() => Directory.EnumerateFileSystemEntries(folderPath)
-                .Where(entry => !Directory.Exists(entry) &&
-                                LauncherLocalMods.IsModFileName(Path.GetFileName(entry)))
+            var entries = await Task.Run(() => CollectAllLocalModEntries(folder.Path)
+                .Select(entry => entry.Path)
                 .ToList()).ConfigureAwait(true);
             UpdateLocalBatchButton(entries);
         }
