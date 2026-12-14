@@ -577,13 +577,14 @@ public sealed partial class ModsPane : UserControl
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var label = new StackPanel
+        // 收起状态也要能看出动的是哪个文件：上排名称/标签，下排完整路径（过长省略，悬停看全文）。
+        var nameLine = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        label.Children.Add(new FontIcon
+        nameLine.Children.Add(new FontIcon
         {
             Glyph = "\uE8A5",
             FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
@@ -598,7 +599,7 @@ public sealed partial class ModsPane : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        label.Children.Add(nameText);
+        nameLine.Children.Add(nameText);
 
         // 「已禁用」标签常驻在行里，只切可见性：开关拨动时标签跟着淡入淡出，不必重建整行。
         var disabledTag = new Border
@@ -617,7 +618,7 @@ public sealed partial class ModsPane : UserControl
         };
         if (archive)
         {
-            label.Children.Add(new Border
+            nameLine.Children.Add(new Border
             {
                 Background = _accentSoftBrush,
                 CornerRadius = new CornerRadius(4),
@@ -633,8 +634,20 @@ public sealed partial class ModsPane : UserControl
         }
         else
         {
-            label.Children.Add(disabledTag);
+            nameLine.Children.Add(disabledTag);
         }
+        var label = new StackPanel { Spacing = 2 };
+        label.Children.Add(nameLine);
+        var pathText = new TextBlock
+        {
+            Text = entry,
+            FontSize = 11,
+            Foreground = _mutedBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(20, 0, 0, 0),
+        };
+        ToolTipService.SetToolTip(pathText, entry);
+        label.Children.Add(pathText);
         header.Children.Add(label);
 
         var actions = new StackPanel
@@ -675,6 +688,8 @@ public sealed partial class ModsPane : UserControl
                 SoundRequested?.Invoke(this, "toggle");
                 // 原地更新颜色、文件名与标签：整页重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画就没了。
                 nameText.Text = Path.GetFileName(currentPath);
+                pathText.Text = currentPath;
+                ToolTipService.SetToolTip(pathText, currentPath);
                 nameText.Foreground = desired ? _textBrush : _mutedBrush;
                 disabledTag.Visibility = desired ? Visibility.Collapsed : Visibility.Visible;
                 AutomationProperties.SetName(toggle, nameText.Text);
@@ -704,14 +719,14 @@ public sealed partial class ModsPane : UserControl
         var trashTransform = new CompositeTransform();
         trashButton.RenderTransformOrigin = new Point(0.5, 0.5);
         trashButton.RenderTransform = trashTransform;
-        trashButton.PointerEntered += (_, _) => ScaleTrash(trashTransform, 1.12);
-        trashButton.PointerExited += (_, _) => ScaleTrash(trashTransform, 1.0);
+        trashButton.PointerEntered += (_, _) => ScaleIcon(trashTransform, 1.12);
+        trashButton.PointerExited += (_, _) => ScaleIcon(trashTransform, 1.0);
 
         var confirmTransform = new CompositeTransform();
         confirmTrash.RenderTransformOrigin = new Point(0.5, 0.5);
         confirmTrash.RenderTransform = confirmTransform;
-        confirmTrash.PointerEntered += (_, _) => ScaleTrash(confirmTransform, 1.12);
-        confirmTrash.PointerExited += (_, _) => ScaleTrash(confirmTransform, 1.0);
+        confirmTrash.PointerEntered += (_, _) => ScaleIcon(confirmTransform, 1.12);
+        confirmTrash.PointerExited += (_, _) => ScaleIcon(confirmTransform, 1.0);
 
         var cancelButton = CreateActionButton(T("cancel", "取消"), $"ModsLocalCancel_{safeKey}", local: true);
         cancelButton.MinHeight = 26;
@@ -794,14 +809,19 @@ public sealed partial class ModsPane : UserControl
         };
 
         bool expanded = false;
+        var expandIcon = new FontIcon
+        {
+            Glyph = "\uE70D", // ChevronDown
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 11,
+            Foreground = _textBrush,
+        };
+        var expandTransform = new CompositeTransform();
+        expandIcon.RenderTransformOrigin = new Point(0.5, 0.5);
+        expandIcon.RenderTransform = expandTransform;
         var expandButton = new Button
         {
-            Content = new FontIcon
-            {
-                Glyph = "\uE70D", // ChevronDown
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 11,
-            },
+            Content = expandIcon,
             Style = Resources["ModsSecondaryButtonStyle"] as Style,
             MinWidth = 28,
             MinHeight = 28,
@@ -810,12 +830,23 @@ public sealed partial class ModsPane : UserControl
         };
         AutomationProperties.SetAutomationId(expandButton, $"ModsLocalExpand_{safeKey}");
         AutomationProperties.SetName(expandButton, T("modsLocalExpandActions", "展开 Mod 操作"));
+        // 悬停：放大一点 + 变成主题色，让这个箭头看起来「可以点」。
+        expandButton.PointerEntered += (_, _) =>
+        {
+            ScaleIcon(expandTransform, 1.25);
+            expandIcon.Foreground = _accentBrush;
+        };
+        expandButton.PointerExited += (_, _) =>
+        {
+            ScaleIcon(expandTransform, 1.0);
+            expandIcon.Foreground = _textBrush;
+        };
         expandButton.Click += (_, _) =>
         {
             expanded = !expanded;
             expandedActions.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            if (expandButton.Content is FontIcon icon)
-                icon.Glyph = expanded ? "\uE70E" : "\uE70D"; // ChevronUp / ChevronDown
+            // 用旋转代替换字形：展开转 180°，收起转回 0°，箭头本身就有动画。
+            RotateIcon(expandTransform, expanded ? 180 : 0);
             AutomationProperties.SetName(expandButton,
                 T(expanded ? "modsLocalCollapseActions" : "modsLocalExpandActions",
                     expanded ? "收起 Mod 操作" : "展开 Mod 操作"));
@@ -961,7 +992,7 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>垃圾桶悬停/离开时的小幅缩放：提示这一下是「删除」。</summary>
-    private static void ScaleTrash(CompositeTransform transform, double scale)
+    private static void ScaleIcon(CompositeTransform transform, double scale)
     {
         var storyboard = new Storyboard();
         foreach (string property in new[] { "ScaleX", "ScaleY" })
@@ -976,6 +1007,22 @@ public sealed partial class ModsPane : UserControl
             Storyboard.SetTargetProperty(animation, property);
             storyboard.Children.Add(animation);
         }
+        storyboard.Begin();
+    }
+
+    /// <summary>展开/收起箭头旋转 180°，带缓动。</summary>
+    private static void RotateIcon(CompositeTransform transform, double rotation)
+    {
+        var storyboard = new Storyboard();
+        var animation = new DoubleAnimation
+        {
+            To = rotation,
+            Duration = TimeSpan.FromMilliseconds(180),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(animation, transform);
+        Storyboard.SetTargetProperty(animation, "Rotation");
+        storyboard.Children.Add(animation);
         storyboard.Begin();
     }
 
