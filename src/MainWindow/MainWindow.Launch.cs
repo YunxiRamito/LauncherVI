@@ -1869,7 +1869,9 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// 端口的可选组件（<c>version.json</c> 的 <c>extras[]</c>）：部署完与启动前汇总本仓库所有缺失组件，
-    /// 弹出一次批量勾选清单（<see cref="RepositoryExtrasDialog"/>，默认全选），避免多个组件逐一弹窗。
+    /// 弹出一次批量勾选清单（<see cref="RepositoryExtrasDialog"/>），避免多个组件逐一弹窗。
+    /// 清单按 <see cref="RepositoryExtra.IsMod"/> 分成「可选组件」与「Mod」两组：组件默认全选，
+    /// Mod（修改器、内容解锁之类）默认不勾选，只有玩家自己勾了才装。
     /// <para>
     /// 结算策略：已装好记 <c>done</c>；不提供永久「不再提示」选项（防止玩家误点后无法再补装必选组件导致游戏反复报错）；
     /// 点「暂时跳过」或本次取消勾选仅在当前启动流程内跳过，下次启动或重装仍会弹出清单供勾选；

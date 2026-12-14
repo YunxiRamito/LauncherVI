@@ -200,6 +200,17 @@ internal sealed class RepositoryExtra
     internal IReadOnlyDictionary<string, string> Bodies { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Downloading { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// 这条 extras 是不是"会改变游戏行为的 Mod"（修改器、内容解锁之类），而不是运行库 / 图形组件。
+    /// <para>
+    /// 契约里显式写 <c>"kind": "mod"</c> 最可靠；没写时按 <c>target</c> / <c>marker</c> 里有没有
+    /// <c>mods</c> 这一级目录兜底 —— WorldSmith 这类老契约不写类别，但 marker 本身就是
+    /// <c>mods/worldsmith.dll</c>。判定结果决定勾选清单怎么分组、默认勾不勾：Mod 默认不装，
+    /// 免得"只想正常玩"的玩家被顺手装上修改器（Issue #118）。
+    /// </para>
+    /// </summary>
+    internal bool IsMod { get; init; }
+
     /// <summary>文件要落在哪（占位符展开后是绝对路径）。</summary>
     internal string Target { get; init; } = string.Empty;
 
@@ -593,6 +604,7 @@ internal sealed class RepositoryCatalog
                 continue;
             string id = Text(item["id"]);
             string target = Text(item["target"]);
+            string marker = Text(item["marker"]);
             IReadOnlyList<string> command = Strings(item["command"]);
             RepositoryExtraSource? source = ParseExtraSource(item["source"]);
             if (id.Length == 0 || target.Length == 0 || (command.Count == 0 && source is not { IsUsable: true }))
@@ -604,8 +616,9 @@ internal sealed class RepositoryCatalog
                 Titles = LocaleMap(item["title"]),
                 Bodies = LocaleMap(item["body"]),
                 Downloading = LocaleMap(item["downloading"]),
+                IsMod = ParseExtraIsMod(item["kind"], target, marker),
                 Target = target,
-                Marker = Text(item["marker"]),
+                Marker = marker,
                 Command = command,
                 Source = source,
                 SettingKey = Text(item["settingKey"]),
@@ -613,6 +626,34 @@ internal sealed class RepositoryCatalog
             });
         }
         return extras;
+    }
+
+    /// <summary>
+    /// <c>extras[].kind</c>：<c>mod</c> = 会改变游戏行为的 Mod，<c>component</c>（缺省）= 运行库 / 图形组件。
+    /// 契约没写或写了认不得的值时，按 <c>target</c> / <c>marker</c> 里有没有 <c>mods</c> 目录兜底
+    /// ——老契约不加字段也能被分进 Mod 组，不用等所有仓库补契约。
+    /// </summary>
+    private static bool ParseExtraIsMod(JsonNode? node, string target, string marker)
+    {
+        string kind = Text(node).Trim().ToLowerInvariant();
+        if (kind is "mod" or "mods" or "trainer" or "cheat")
+            return true;
+        if (kind is "component" or "components" or "runtime" or "graphics" or "library")
+            return false;
+        return HasModsSegment(target) || HasModsSegment(marker);
+    }
+
+    /// <summary>路径里有没有 <c>mods</c> 这一级目录（<c>{installDir}/mods/x.dll</c>、<c>mods/a.dll</c> 都算）。</summary>
+    private static bool HasModsSegment(string path)
+    {
+        if (path.Length == 0)
+            return false;
+        foreach (string segment in path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (string.Equals(segment, "mods", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
