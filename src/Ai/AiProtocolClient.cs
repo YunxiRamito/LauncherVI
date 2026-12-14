@@ -194,7 +194,7 @@ internal static class AiProtocolClient
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
 
-                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
+                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
                     if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is not null)
                     {
                         renewedOnce = true;
@@ -208,7 +208,7 @@ internal static class AiProtocolClient
                             }
                         }
                     }
-                    string body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                    string body = await AiResponseReader.ReadTextAsync(resp.Content, timeoutCts.Token).ConfigureAwait(false);
                     return AiProtocolParsers.ParseQuotaJson(body, (int)resp.StatusCode);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -293,19 +293,19 @@ internal static class AiProtocolClient
                     }
                     if (!resp.IsSuccessStatusCode)
                     {
-                        string errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        string errBody = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
                         throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, errBody);
                     }
 
                     string? contentType = resp.Content.Headers.ContentType?.MediaType;
                     if (string.Equals(contentType, "application/json", StringComparison.OrdinalIgnoreCase))
                     {
-                        string raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        string raw = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
                         EmitOfficialJsonResponse(raw, onEvent);
                         return;
                     }
 
-                    await ReadSseStreamAsync(resp, (evtName, data) =>
+                    await AiResponseReader.ReadEventsAsync(resp.Content, (evtName, data) =>
                     {
                         var parsed = AiProtocolParsers.ParseOfficialSseEvent(evtName, data);
                         if (parsed is not null)
@@ -413,13 +413,13 @@ internal static class AiProtocolClient
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            string err = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string err = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
             throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, err);
         }
 
         var accumulators = new Dictionary<int, AiToolCallAccumulator>();
         var reasoning = new StringBuilder();
-        await ReadSseStreamAsync(resp, (_, data) =>
+        await AiResponseReader.ReadEventsAsync(resp.Content, (_, data) =>
         {
             foreach (var ev in AiProtocolParsers.ParseOpenAiSseData(data, accumulators, reasoning))
                 onEvent(ev);
@@ -457,12 +457,12 @@ internal static class AiProtocolClient
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            string err = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string err = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
             throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, err);
         }
 
         var accumulators = new Dictionary<int, AiToolCallAccumulator>();
-        await ReadSseStreamAsync(resp, (evtName, data) =>
+        await AiResponseReader.ReadEventsAsync(resp.Content, (evtName, data) =>
         {
             foreach (var ev in AiProtocolParsers.ParseAnthropicSseEvent(evtName, data, accumulators))
                 onEvent(ev);
@@ -501,12 +501,12 @@ internal static class AiProtocolClient
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            string err = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string err = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
             throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, err);
         }
 
         int callCounter = 0;
-        await ReadSseStreamAsync(resp, (_, data) =>
+        await AiResponseReader.ReadEventsAsync(resp.Content, (_, data) =>
         {
             foreach (var ev in AiProtocolParsers.ParseGeminiSseData(data, ref callCounter))
                 onEvent(ev);
@@ -548,8 +548,8 @@ internal static class AiProtocolClient
         }
 
         var client = GetHttpClient();
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
-        string body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+        string body = await AiResponseReader.ReadTextAsync(resp.Content, timeoutCts.Token).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, body);
 
@@ -706,10 +706,10 @@ internal static class AiProtocolClient
                 };
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, timeoutCts.Token).ConfigureAwait(false);
+                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode)
                     continue;
-                string raw = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                string raw = await AiResponseReader.ReadTextAsync(resp.Content, timeoutCts.Token).ConfigureAwait(false);
                 if (JsonNode.Parse(raw) is JsonObject obj)
                     return obj;
             }
@@ -717,6 +717,7 @@ internal static class AiProtocolClient
             {
                 throw;
             }
+            catch (AiApiException) { throw; }
             catch
             {
                 // Try mirror fallback.
@@ -908,63 +909,5 @@ internal static class AiProtocolClient
         for (int i = messages.Count - 1; i >= 0; i--)
             if (messages[i].Role == "user") return i;
         return -1;
-    }
-
-    private static async Task ReadSseStreamAsync(
-        HttpResponseMessage response,
-        Action<string, string> onEvent,
-        CancellationToken ct, bool allowJson = false)
-    {
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        string currentEvent = string.Empty;
-        var dataLines = new StringBuilder();
-
-        while (!ct.IsCancellationRequested)
-        {
-            string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-            if (line is null)
-            {
-                if (dataLines.Length > 0)
-                    onEvent(currentEvent, dataLines.ToString());
-                break;
-            }
-
-            if (line.Length == 0)
-            {
-                if (dataLines.Length > 0)
-                {
-                    onEvent(currentEvent, dataLines.ToString());
-                    dataLines.Clear();
-                }
-                currentEvent = string.Empty;
-                continue;
-            }
-
-            // Detect by body, as some gateways label SSE as JSON and vice versa.
-            if (allowJson && dataLines.Length == 0 && line.TrimStart().StartsWith('{'))
-            {
-                onEvent(string.Empty, line + "\n" + await reader.ReadToEndAsync(ct).ConfigureAwait(false));
-                return;
-            }
-
-            if (line.StartsWith(':'))
-                continue;
-
-            if (line.StartsWith("event:", StringComparison.Ordinal))
-            {
-                currentEvent = line["event:".Length..].Trim();
-            }
-            else if (line.StartsWith("data:", StringComparison.Ordinal))
-            {
-                string payload = line["data:".Length..];
-                if (payload.StartsWith(' '))
-                    payload = payload[1..];
-                if (dataLines.Length > 0)
-                    dataLines.Append('\n');
-                dataLines.Append(payload);
-            }
-        }
     }
 }

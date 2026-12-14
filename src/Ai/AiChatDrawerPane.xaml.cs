@@ -736,6 +736,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
             return;
 
+        if (text.Length > AiConversationLimits.MaxContextChars)
+        {
+            ShowErrorInfoBar("context_too_large", T("aiContextTooLarge", "本轮对话内容过长，请缩短输入或减少工具返回的数据。"), null);
+            return;
+        }
         _settings = LauncherAiSettingsStore.Load();
         SynchronizeOfficialDisclosure();
         if (NeedsAcknowledgement) return;
@@ -783,7 +788,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         string transcriptText = turnAttachments.Length == 0 ? text : text + Environment.NewLine + string.Join(Environment.NewLine, turnAttachments.Select(file => "[" + file.FileName + "]"));
         AppendUserBubble(transcriptText);
         var (assistantBubbleText, toolStack, actionStack) = AppendAssistantBubblePlaceholder();
-        int turnStart = _orchestrator.History.Count;
         var turnMode = _settings.Mode;
         var turnSettings = _settings;
         var reasoning = _lastQuota?.SupportsReasoningEffort == true ? _reasoningEffort : null;
@@ -885,6 +889,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             // The last UI delta can still be queued when the HTTP task completes.
             // Only assistant text from this turn belongs in the reply, never tool payloads.
             turnEnded = true;
+            int turnStart = _orchestrator.LastTurnStart;
             string finalText = string.Concat(_orchestrator.History.Skip(turnStart)
                 .Where(message => message.Role == "assistant").Select(message => message.Content));
             if (finalText.Length == 0) finalText = streamedBuffer.ToString();
@@ -918,10 +923,16 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _lastQuota = apiEx.QuotaStatus;
                 UpdateHeaderBadges();
             }
-            ShowErrorInfoBar(apiEx.ErrorCode, apiEx.Message, apiEx.QuotaStatus);
+            string message = apiEx.ErrorCode switch
+            {
+                "response_too_large" => T("aiResponseTooLarge", apiEx.Message),
+                "context_too_large" => T("aiContextTooLarge", apiEx.Message),
+                _ => apiEx.Message
+            };
+            ShowErrorInfoBar(apiEx.ErrorCode, message, apiEx.QuotaStatus);
             if (string.IsNullOrWhiteSpace(assistantBubbleText.Text))
                 assistantBubbleText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
-                    T("aiFailure", "请求未完成：{0}"), apiEx.Message);
+                    T("aiFailure", "请求未完成：{0}"), message);
             LiveAnnouncementText.Text = T("aiRequestError", "AI 请求未完成");
         }
         catch (Exception ex)
@@ -1038,6 +1049,12 @@ public sealed partial class AiChatDrawerPane : UserControl
             }
         };
         AutomationProperties.SetName(bubble, T("aiTranscriptYou", "你"));
+        // Each displayed turn is one user bubble followed by one assistant stack.
+        while (MessagesPanel.Children.Count >= 2 * AiConversationLimits.MaxTurns)
+        {
+            MessagesPanel.Children.RemoveAt(0);
+            MessagesPanel.Children.RemoveAt(0);
+        }
         MessagesPanel.Children.Add(bubble);
         AnimateMessageEntry(bubble);
         ScrollToBottom();
@@ -1251,7 +1268,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         stops[next].Focus(FocusState.Keyboard);
     }
 
-    private readonly List<Button> _activityButtons = new();
+    // Only enumerate timeline buttons still attached to the visible transcript.
+    private IEnumerable<Button> ActivityButtons => MessagesPanel.Children.OfType<StackPanel>()
+        .Select(panel => panel.Children.FirstOrDefault()).OfType<StackPanel>()
+        .Where(panel => panel.Visibility == Visibility.Visible)
+        .SelectMany(panel => panel.Children.OfType<Button>());
 
     private List<Control> GetDrawerFocusStops() => NeedsAcknowledgement
         ? [OpenSettingsButton, CloseButton, AcceptNoticeButton] : new Control[]
@@ -1260,7 +1281,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         ResumeErrorDiagnoseButton, InlineStatusActionButton,
         QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4,
         ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton
-    }.Concat(_activityButtons).Concat(AttachmentItems.Children.OfType<Button>()).Where(control => control.Visibility == Visibility.Visible && control.IsEnabled && control.IsTabStop).ToList();
+    }.Concat(ActivityButtons).Concat(AttachmentItems.Children.OfType<Button>()).Where(control => control.Visibility == Visibility.Visible && control.IsEnabled && control.IsTabStop).ToList();
 
     private void DeferFocus(Control control)
     {
@@ -1308,7 +1329,6 @@ public sealed partial class AiChatDrawerPane : UserControl
             // HoldEnd would keep the entire conversation transparent after a session switch.
             storyboard.Stop();
         }
-        _activityButtons.Clear();
         MessagesPanel.Children.Clear();
         MessagesPanel.Opacity = 1;
     }

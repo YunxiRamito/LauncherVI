@@ -89,7 +89,6 @@ public sealed partial class AiChatDrawerPane
                 if (activity.Parent == body) pane.UpdateActivityMotion();
                 arrow.Glyph = open ? "\uE70D" : "\uE76C";
             };
-            _pane._activityButtons.Add(button);
             _stack.Children.Add(button);
             _stack.Children.Add(body);
             _started = DateTime.Now;

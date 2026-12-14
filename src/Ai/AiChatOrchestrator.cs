@@ -74,7 +74,40 @@ internal sealed class AiChatOrchestrator
     {
         ClearHistory();
         _history.AddRange(messages);
+        try { TrimHistory(); }
+        catch (AiApiException) { _history.Clear(); throw; }
     }
+
+    internal int LastTurnStart => _history.FindLastIndex(m => m.Role == "user");
+
+    // Keep a contiguous suffix of whole turns. A tool result must always travel with
+    // its call. Count the model-only data too, including reasoning and binary attachments.
+    private void TrimHistory()
+    {
+        long chars = 0, bytes = 0;
+        int turns = 0;
+        for (int i = _history.Count - 1; i >= 0; i--)
+        {
+            var m = _history[i];
+            chars += m.Content.Length + (m.ReasoningContent?.Length ?? 0)
+                + (m.ToolCallId?.Length ?? 0) + (m.ToolName?.Length ?? 0);
+            if (m.ToolCalls is { } calls)
+                foreach (var call in calls)
+                    chars += call.Id.Length + call.Name.Length + call.ArgumentsJson.Length;
+            if (m.Attachments is { } files)
+                foreach (var file in files) bytes += file.Bytes.Length;
+            if (m.Role != "user") continue;
+            if (++turns <= AiConversationLimits.MaxTurns && chars <= AiConversationLimits.MaxContextChars
+                && bytes <= AiComposerAttachments.MaxCombinedBytes) continue;
+            if (turns == 1) throw ContextTooLarge();
+            int next = _history.FindIndex(i + 1, item => item.Role == "user");
+            _history.RemoveRange(0, next);
+            break;
+        }
+    }
+
+    private static AiApiException ContextTooLarge() =>
+        new(413, "context_too_large", "本轮对话内容过长，请缩短输入或减少工具返回的数据。");
 
     internal Task<int> SendUserMessageAsync(
         string userText,
@@ -126,6 +159,26 @@ internal sealed class AiChatOrchestrator
             break;
         }
 
+        // A rejected response must not resend this input or evict successful earlier turns.
+        // Messages are immutable, so this only copies references, not attachment buffers.
+        var previousHistory = _history.ToArray();
+        try
+        {
+            return await RunTurnAsync(trimmed, settings, callbacks, streamOverride, toolOverride,
+                ct, attachments, reasoningEffort, memes).ConfigureAwait(false);
+        }
+        catch (AiApiException error) when (error.ErrorCode is "context_too_large" or "response_too_large")
+        {
+            _history.Clear();
+            _history.AddRange(previousHistory);
+            throw;
+        }
+    }
+
+    private async Task<int> RunTurnAsync(string trimmed, LauncherAiSettings settings, AiTurnCallbacks callbacks,
+        StreamTurnDelegate? streamOverride, ExecuteToolDelegate? toolOverride, CancellationToken ct,
+        IReadOnlyList<AiComposerAttachment>? attachments, string? reasoningEffort, AiOfficialMemeCatalog? memes)
+    {
         _history.Add(new AiChatMessage
         {
             Role = "user",
@@ -133,6 +186,7 @@ internal sealed class AiChatOrchestrator
             Attachments = attachments is { Count: > 0 } ? attachments.ToArray() : null
         });
 
+        TrimHistory();
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
         if (_fileSession is null || _fileSession.Mode != settings.FileAccessMode)
             _fileSession = new McpFileSession(settings.FileAccessMode, FileApproval);
@@ -207,10 +261,15 @@ internal sealed class AiChatOrchestrator
                 {
                     case AiStreamEventKind.Delta when !string.IsNullOrEmpty(ev.DeltaText):
                         if (firstTextTick == 0) firstTextTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (ev.DeltaText.Length > AiConversationLimits.MaxContextChars - assistantText.Length)
+                            throw ContextTooLarge();
                         assistantText.Append(ev.DeltaText);
                         callbacks.OnTextDelta?.Invoke(ev.DeltaText);
                         break;
                     case AiStreamEventKind.ToolCalls when ev.ToolCalls is { Count: > 0 }:
+                        // Bound timeline controls and execution even for many tiny calls.
+                        if (ev.ToolCalls.Count > CustomToolLimit - pendingToolCalls.Count)
+                            throw ContextTooLarge();
                         pendingToolCalls.AddRange(ev.ToolCalls);
                         reasoningContent = ev.ReasoningContent ?? reasoningContent;
                         break;
@@ -272,6 +331,7 @@ internal sealed class AiChatOrchestrator
                 ReasoningContent = reasoningContent
             });
 
+            TrimHistory();
             if (pendingToolCalls.Count == 0)
                 break;
 
@@ -300,6 +360,7 @@ internal sealed class AiChatOrchestrator
                         Role = "tool", ToolCallId = call.Id, ToolName = call.Name, Content = resultJson, ToolFailed = !ok
                     });
                     completed++;
+                    TrimHistory();
                     callbacks.OnToolUpdate?.Invoke(new AiToolExecutionUpdate(call.Name, call.Id, IsCompleted: true, Ok: ok, Summary: summary));
                 }
             }
@@ -314,8 +375,8 @@ internal sealed class AiChatOrchestrator
                         Content = """{"ok":false,"error":"tool_interrupted"}"""
                     });
                 }
+                TrimHistory();
             }
-
         }
 
         return toolRounds;

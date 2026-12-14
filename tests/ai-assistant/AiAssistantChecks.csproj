@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="AiResponseChecks.cs" />
+    <Compile Include="../../src/Ai/AiResponseReader.cs" Link="AiResponseReader.cs" />
     <Compile Include="AiLocalCapabilitiesChecks.cs" />
     <Compile Include="AiHarnessTestDoubles.cs" />
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />

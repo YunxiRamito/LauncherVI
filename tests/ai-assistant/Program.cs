@@ -422,6 +422,7 @@ if (args.Length > 0 && File.Exists(args[0]))
     }
 }
 
+await AiResponseChecks.RunAsync(Check);
 await AiLocalCapabilitiesChecks.RunAsync(Check);
 
 Console.WriteLine($"AI Assistant Checks: {passed} passed, {failed} failed.");

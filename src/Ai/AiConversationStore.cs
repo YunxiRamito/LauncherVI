@@ -26,7 +26,7 @@ internal sealed record AiChatSession(
 internal sealed class AiConversationStore(string directory)
 {
     internal const int MaxSessionsPerMode = 24;
-    internal const int MaxTurnsPerSession = 16;
+    internal const int MaxTurnsPerSession = AiConversationLimits.MaxTurns;
     internal const int MaxCharsPerMessage = 6_000;
     private const int MaxCharsPerSession = 36_000;
     private const int MaxProtectedBytes = 6 * 1024 * 1024;

@@ -349,12 +349,20 @@ internal static class AiProtocolParsers
         {
             case "message" when obj["content"] is JsonArray blocks:
             {
+                var calls = new List<AiToolCall>();
                 foreach (var part in blocks.OfType<JsonObject>())
                 {
-                    if (GetString(part, "type") == "text" && GetString(part, "text") is { Length: > 0 } text)
+                    string? kind = GetString(part, "type");
+                    if (kind == "text" && GetString(part, "text") is { Length: > 0 } text)
                         events.Add(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: text));
+                    else if (kind == "tool_use" && GetString(part, "name") is { Length: > 0 } name)
+                        calls.Add(new AiToolCall(GetString(part, "id") ?? $"toolu_{calls.Count}", name,
+                            part["input"]?.ToJsonString() ?? "{}"));
                 }
-                events.Add(new AiStreamEvent(AiStreamEventKind.Done, FinishReason: GetString(obj, "stop_reason")));
+                if (calls.Count > 0)
+                    events.Add(new AiStreamEvent(AiStreamEventKind.ToolCalls, ToolCalls: calls));
+                events.Add(new AiStreamEvent(AiStreamEventKind.Done,
+                    FinishReason: calls.Count > 0 ? "tool_calls" : GetString(obj, "stop_reason")));
                 break;
             }
             case "content_block_start":

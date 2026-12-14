@@ -71,6 +71,12 @@ internal static class AiOfficialAccessPolicy
 
 internal sealed record AiToolCall(string Id, string Name, string ArgumentsJson);
 
+internal static class AiConversationLimits
+{
+    internal const int MaxTurns = 16;
+    internal const int MaxContextChars = 128 * 1024;
+}
+
 internal sealed record AiChatMessage
 {
     public string Role { get; init; } = "user";
