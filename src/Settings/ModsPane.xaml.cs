@@ -549,16 +549,25 @@ public sealed partial class ModsPane : UserControl
         AutomationProperties.SetName(LocalFilesBatchButton, label);
     }
 
-    private void LocalFilesBatchButton_Click(object sender, RoutedEventArgs e)
+    private async void LocalFilesBatchButton_Click(object sender, RoutedEventArgs e)
     {
         var folder = SelectedFolder();
         if (folder is null || _localBatchEnable is not { } enable)
             return;
         SoundRequested?.Invoke(this, "selected");
-        var result = LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language);
-        StatusText.Text = result.Message;
-        SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
-        RenderLocalFiles();
+        LocalFilesBatchButton.IsEnabled = false;
+        try
+        {
+            var result = await Task.Run(() =>
+                LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language)).ConfigureAwait(true);
+            StatusText.Text = result.Message;
+            SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
+            RenderLocalFiles();
+        }
+        finally
+        {
+            LocalFilesBatchButton.IsEnabled = true;
+        }
     }
 
     /// <summary>
@@ -671,31 +680,43 @@ public sealed partial class ModsPane : UserControl
             AutomationProperties.SetAutomationId(toggle, $"ModsLocalToggle_{safeKey}");
             AutomationProperties.SetName(toggle, name);
             bool syncing = false;
-            toggle.Toggled += (_, _) =>
+            bool toggling = false;
+            toggle.Toggled += async (_, _) =>
             {
-                if (syncing)
+                if (syncing || toggling)
                     return;
                 bool desired = toggle.IsOn;
-                var result = LauncherLocalMods.SetEnabled(modsRoot, currentPath, desired, _language);
-                StatusText.Text = result.Message;
-                if (!result.Ok)
+                toggling = true;
+                try
                 {
-                    syncing = true;
-                    toggle.IsOn = !desired;
-                    syncing = false;
-                    SoundRequested?.Invoke(this, "back");
-                    return;
+                    // 改名和「游戏是否在运行」的进程扫描都别放 UI 线程：
+                    // 那一下同步 IO 正是点开关时界面顿住的来源。
+                    var result = await Task.Run(() =>
+                        LauncherLocalMods.SetEnabled(modsRoot, currentPath, desired, _language)).ConfigureAwait(true);
+                    StatusText.Text = result.Message;
+                    if (!result.Ok)
+                    {
+                        syncing = true;
+                        toggle.IsOn = !desired;
+                        syncing = false;
+                        SoundRequested?.Invoke(this, "back");
+                        return;
+                    }
+                    currentPath = result.Path;
+                    SoundRequested?.Invoke(this, "toggle");
+                    // 原地更新颜色、文件名与标签：整页重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画就没了。
+                    nameText.Text = Path.GetFileName(currentPath);
+                    pathText.Text = currentPath;
+                    ToolTipService.SetToolTip(pathText, currentPath);
+                    nameText.Foreground = desired ? _textBrush : _mutedBrush;
+                    disabledTag.Visibility = desired ? Visibility.Collapsed : Visibility.Visible;
+                    AutomationProperties.SetName(toggle, nameText.Text);
+                    await RefreshLocalBatchButton(modsRoot).ConfigureAwait(true);
                 }
-                currentPath = result.Path;
-                SoundRequested?.Invoke(this, "toggle");
-                // 原地更新颜色、文件名与标签：整页重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画就没了。
-                nameText.Text = Path.GetFileName(currentPath);
-                pathText.Text = currentPath;
-                ToolTipService.SetToolTip(pathText, currentPath);
-                nameText.Foreground = desired ? _textBrush : _mutedBrush;
-                disabledTag.Visibility = desired ? Visibility.Collapsed : Visibility.Visible;
-                AutomationProperties.SetName(toggle, nameText.Text);
-                RefreshLocalBatchButton(modsRoot);
+                finally
+                {
+                    toggling = false;
+                }
             };
             _localModToggles.Add(toggle);
             actions.Children.Add(toggle);
@@ -872,14 +893,14 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
-    private void RefreshLocalBatchButton(string folderPath)
+    private async Task RefreshLocalBatchButton(string folderPath)
     {
         try
         {
-            var entries = Directory.EnumerateFileSystemEntries(folderPath)
+            var entries = await Task.Run(() => Directory.EnumerateFileSystemEntries(folderPath)
                 .Where(entry => !Directory.Exists(entry) &&
                                 LauncherLocalMods.IsModFileName(Path.GetFileName(entry)))
-                .ToList();
+                .ToList()).ConfigureAwait(true);
             UpdateLocalBatchButton(entries);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -893,7 +914,7 @@ public sealed partial class ModsPane : UserControl
     {
         if (confirm && !await ConfirmLocalModUninstallAsync(entry, name).ConfigureAwait(true))
             return;
-        var res = LauncherLocalMods.Remove(modsRoot, entry, _language);
+        var res = await Task.Run(() => LauncherLocalMods.Remove(modsRoot, entry, _language)).ConfigureAwait(true);
         StatusText.Text = res.Message;
         if (!res.Ok)
         {
