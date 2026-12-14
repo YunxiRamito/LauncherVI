@@ -353,6 +353,9 @@ public sealed partial class ModsPane : UserControl
             // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
             nameText.Foreground = desired ? _textBrush : _mutedBrush;
             metaText.Text = DescribeModMeta(mod, desired, isLocal);
+            // 记录里的 .dll/.asi 已被改名：同步刷新下面「当前 mods 文件夹内容」的开关，
+            // 上面关掉时下面的同批文件也一起关掉。
+            RenderLocalFiles();
             ModsChanged?.Invoke(this, EventArgs.Empty);
         };
         _dynamicToggles.Add(toggle);

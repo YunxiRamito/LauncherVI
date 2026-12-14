@@ -132,7 +132,7 @@ internal static partial class LauncherWorkshopStore
 
             foreach (var pf in plannedFiles)
             {
-                bool writeDisabled = preserveDisabledState && IsToggleableDll(pf.TargetRel);
+                bool writeDisabled = preserveDisabledState && IsToggleablePlugin(pf.TargetRel);
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
                 string? destParent = Path.GetDirectoryName(destFull);
@@ -467,7 +467,7 @@ internal static partial class LauncherWorkshopStore
                 continue;
             string norm = rel.Replace('\\', '/');
             toRemove.Add(norm);
-            if (IsToggleableDll(norm))
+            if (IsToggleablePlugin(norm))
                 toRemove.Add(norm + DisabledSuffix);
         }
         foreach (string rel in record.DisabledFiles)
@@ -527,9 +527,11 @@ internal static partial class LauncherWorkshopStore
         return LauncherPaths.TryResolveInside(rootFull, candidate, out resolved) && File.Exists(resolved);
     }
 
-    private static bool IsToggleableDll(string relativePath) =>
+    /// <summary>可启用/禁用的插件文件：.dll 与 .asi（禁用靠改名加 .disabled）。</summary>
+    private static bool IsToggleablePlugin(string relativePath) =>
         !string.IsNullOrWhiteSpace(relativePath) &&
-        relativePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+        (relativePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+         relativePath.EndsWith(".asi", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsProxyRelativePath(string relativePath, IReadOnlyList<string> proxyFiles)
     {
