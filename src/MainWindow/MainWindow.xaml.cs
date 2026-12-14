@@ -541,6 +541,8 @@ public sealed partial class MainWindow : Window
                 RepositoryPickerPanel.Show(SelectedRepository);
             else if (string.Equals(probe, "console", StringComparison.OrdinalIgnoreCase))
                 OpenConsolePane();
+            else if (string.Equals(probe, "mods", StringComparison.OrdinalIgnoreCase))
+                _ = RunModsProbeAsync();
             else if (string.Equals(probe, "crash", StringComparison.OrdinalIgnoreCase))
                 _ = RunCrashDialogProbeAsync(decoys: true);
             else if (string.Equals(probe, "crashraw", StringComparison.OrdinalIgnoreCase))
@@ -565,6 +567,26 @@ public sealed partial class MainWindow : Window
         await ShowGameCrashDialogAsync("UI 探针模拟的崩溃原因", unchecked((int)0xC0000005),
             "UI 探针模拟的错误报告正文", decoys).ConfigureAwait(true);
         LauncherLog.Write("ui", "UI 探针：崩溃弹窗已关闭");
+    }
+
+    /// <summary>
+    /// UI 探针专用：等首页画完再打开「设置 → Mod」，给本地 .dll 的启用/禁用与卸载按钮截图验收用。
+    /// 打开的还是真实数据目录里的 Mod 列表，不额外造数据。
+    /// </summary>
+    private async Task RunModsProbeAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2), _lifetime.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (_closed)
+            return;
+        LauncherLog.Write("ui", "UI 探针：打开 设置 → Mod");
+        PreferencesPane.Open(SettingsButton, _reduceMotion, _text.Get, "modsSection");
     }
 
     private void ContentRoot_Changed(XamlRoot root, XamlRootChangedEventArgs args)
