@@ -684,8 +684,8 @@ public sealed partial class ModsPane : UserControl
             actions.Children.Add(toggle);
         }
 
-        // 展开后的操作区：红字「垃圾桶 + 卸载」。第一次点垃圾桶先抖一下并弹出确认条；
-        // 确认条点「取消」收起，再点垃圾桶才真正删除（不再走内容弹窗）。
+        // 展开后先显示一个红字「垃圾桶 + 卸载」；第一次点它先抖一下，再换成带文案与
+        // 「取消」的小信息框，框里的垃圾桶才是真正的执行按钮。
         var expandedActions = new StackPanel
         {
             Spacing = 6,
@@ -698,57 +698,8 @@ public sealed partial class ModsPane : UserControl
             ? dangerColor
             : new SolidColorBrush(Color.FromArgb(255, 235, 75, 96));
 
-        var confirmRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Visibility = Visibility.Collapsed,
-        };
-        confirmRow.Children.Add(new TextBlock
-        {
-            Text = T("modsLocalConfirmUninstall", "真的要卸载这个 mod 吗？"),
-            FontSize = 11.5,
-            Foreground = _textBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        var cancelButton = CreateActionButton(T("cancel", "取消"), $"ModsLocalCancel_{safeKey}", local: true);
-        cancelButton.MinHeight = 26;
-        cancelButton.Padding = new Thickness(8, 2, 8, 2);
-        confirmRow.Children.Add(cancelButton);
-        expandedActions.Children.Add(confirmRow);
-
-        var trashIcon = new FontIcon
-        {
-            Glyph = "\uE74D", // Delete
-            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-            FontSize = 13,
-            Foreground = dangerBrush,
-        };
-        var trashLabel = new TextBlock
-        {
-            Text = T("workshopUninstall", "卸载"),
-            FontSize = 11.5,
-            Foreground = dangerBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var trashButton = new Button
-        {
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Spacing = 5,
-                Children = { trashIcon, trashLabel },
-            },
-            Style = Resources["ModsSecondaryButtonStyle"] as Style,
-            MinHeight = 28,
-            Padding = new Thickness(10, 3, 10, 3),
-            Foreground = dangerBrush,
-            BorderBrush = dangerBrush,
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        AutomationProperties.SetAutomationId(trashButton, $"ModsLocalUninstall_{safeKey}");
-        AutomationProperties.SetName(trashButton, T("workshopUninstall", "卸载"));
+        var trashButton = CreateTrashButton(dangerBrush, T("workshopUninstall", "卸载"), $"ModsLocalUninstall_{safeKey}");
+        var confirmTrash = CreateTrashButton(dangerBrush, T("workshopUninstall", "卸载"), $"ModsLocalConfirmUninstall_{safeKey}");
 
         var trashTransform = new CompositeTransform();
         trashButton.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -756,13 +707,61 @@ public sealed partial class ModsPane : UserControl
         trashButton.PointerEntered += (_, _) => ScaleTrash(trashTransform, 1.12);
         trashButton.PointerExited += (_, _) => ScaleTrash(trashTransform, 1.0);
 
+        var confirmTransform = new CompositeTransform();
+        confirmTrash.RenderTransformOrigin = new Point(0.5, 0.5);
+        confirmTrash.RenderTransform = confirmTransform;
+        confirmTrash.PointerEntered += (_, _) => ScaleTrash(confirmTransform, 1.12);
+        confirmTrash.PointerExited += (_, _) => ScaleTrash(confirmTransform, 1.0);
+
+        var cancelButton = CreateActionButton(T("cancel", "取消"), $"ModsLocalCancel_{safeKey}", local: true);
+        cancelButton.MinHeight = 26;
+        cancelButton.Padding = new Thickness(8, 2, 8, 2);
+
+        var confirmBox = new Border
+        {
+            Background = _cardBrush,
+            BorderBrush = dangerBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 8, 10, 8),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Visibility = Visibility.Collapsed,
+        };
+        var confirmBody = new StackPanel { Spacing = 7 };
+        confirmBody.Children.Add(new TextBlock
+        {
+            Text = T("modsLocalConfirmUninstall", "真的要卸载这个 mod 吗？"),
+            FontSize = 11.5,
+            Foreground = _textBrush,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var confirmActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        confirmActions.Children.Add(confirmTrash);
+        confirmActions.Children.Add(cancelButton);
+        confirmBody.Children.Add(confirmActions);
+        confirmBox.Child = confirmBody;
+
+        expandedActions.Children.Add(trashButton);
+        expandedActions.Children.Add(confirmBox);
+
         bool armed = false;
         bool busy = false;
+        void SetConfirmVisible(bool visible)
+        {
+            armed = visible;
+            trashButton.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            confirmBox.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         cancelButton.Click += (_, _) =>
         {
             SoundRequested?.Invoke(this, "back");
-            armed = false;
-            confirmRow.Visibility = Visibility.Collapsed;
+            SetConfirmVisible(false);
         };
         trashButton.Click += (_, _) =>
         {
@@ -771,23 +770,28 @@ public sealed partial class ModsPane : UserControl
             busy = true;
             trashButton.IsEnabled = false;
             SoundRequested?.Invoke(this, "selected");
-            // 先抖一下，再决定是弹确认条还是真的删除。
             ShakeTrash(trashTransform, () =>
             {
                 busy = false;
                 trashButton.IsEnabled = true;
-                if (!armed)
-                {
-                    armed = true;
-                    confirmRow.Visibility = Visibility.Visible;
-                    return;
-                }
-                armed = false;
-                confirmRow.Visibility = Visibility.Collapsed;
+                SetConfirmVisible(true);
+            });
+        };
+        confirmTrash.Click += (_, _) =>
+        {
+            if (busy)
+                return;
+            busy = true;
+            confirmTrash.IsEnabled = false;
+            SoundRequested?.Invoke(this, "selected");
+            ShakeTrash(confirmTransform, () =>
+            {
+                busy = false;
+                confirmTrash.IsEnabled = true;
+                SetConfirmVisible(false);
                 _ = UninstallLocalModAsync(modsRoot, currentPath, Path.GetFileName(currentPath), confirm: false);
             });
         };
-        expandedActions.Children.Add(trashButton);
 
         bool expanded = false;
         var expandButton = new Button
@@ -815,11 +819,14 @@ public sealed partial class ModsPane : UserControl
             AutomationProperties.SetName(expandButton,
                 T(expanded ? "modsLocalCollapseActions" : "modsLocalExpandActions",
                     expanded ? "收起 Mod 操作" : "展开 Mod 操作"));
+            if (!expanded)
+                SetConfirmVisible(false);
             SoundRequested?.Invoke(this, "select");
         };
         _localModButtons.Add(expandButton);
         FocusButtonCreated?.Invoke(expandButton);
         actions.Children.Add(expandButton);
+
 
 
         Grid.SetColumn(actions, 1);
@@ -909,6 +916,48 @@ public sealed partial class ModsPane : UserControl
             _dynamicButtons.Add(btn);
         FocusButtonCreated?.Invoke(btn);
         return btn;
+    }
+
+    /// <summary>红字「垃圾桶 + 卸载」按钮：展开区与确认框共用。</summary>
+    private Button CreateTrashButton(Brush dangerBrush, string label, string automationId)
+    {
+        var button = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Children =
+                {
+                    new FontIcon
+                    {
+                        Glyph = "\uE74D", // Delete
+                        FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                        FontSize = 13,
+                        Foreground = dangerBrush,
+                    },
+                    new TextBlock
+                    {
+                        Text = label,
+                        FontSize = 11.5,
+                        Foreground = dangerBrush,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                },
+            },
+            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            MinHeight = 28,
+            Padding = new Thickness(10, 3, 10, 3),
+            Foreground = dangerBrush,
+            BorderBrush = dangerBrush,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        AutomationProperties.SetAutomationId(button, automationId);
+        AutomationProperties.SetName(button, label);
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        _localModButtons.Add(button);
+        FocusButtonCreated?.Invoke(button);
+        return button;
     }
 
     /// <summary>垃圾桶悬停/离开时的小幅缩放：提示这一下是「删除」。</summary>
