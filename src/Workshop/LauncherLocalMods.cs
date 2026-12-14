@@ -157,6 +157,109 @@ internal static class LauncherLocalMods
         }
     }
 
+    /// <summary>一次「全部启用 / 全部禁用」的结果。</summary>
+    internal readonly record struct BatchResult(bool Ok, int Changed, int Failed, string Message);
+
+    /// <summary>
+    /// 把当前 mods 文件夹里所有可切换的 <c>.dll</c> 一次禁用（<paramref name="enable"/> = false）
+    /// 或一次启用（true）；非 <c>.dll</c> 条目原样不动。
+    /// 单个文件失败不中断整批，最后汇总「成功几个 / 失败几个」。
+    /// </summary>
+    internal static BatchResult SetAllEnabled(string modsRoot, bool enable, string language = "zh-CN",
+        Func<string, string?>? runningProcessChecker = null)
+    {
+        if (string.IsNullOrWhiteSpace(modsRoot) || !Directory.Exists(modsRoot))
+        {
+            return new BatchResult(false, 0, 0, Loc(language,
+                "mods 文件夹不存在，请刷新后重试。",
+                "mods 資料夾不存在，請重新整理後重試。",
+                "The mods folder does not exist; refresh and try again.",
+                "mods フォルダーが存在しません。更新してから再試行してください。"));
+        }
+
+        string? running = RunningProcess(modsRoot, runningProcessChecker);
+        if (!string.IsNullOrEmpty(running))
+            return new BatchResult(false, 0, 0, FormatProcessLocked(language, running));
+
+        string root = Path.GetFullPath(modsRoot);
+        List<string> targets;
+        try
+        {
+            targets = Directory.EnumerateFileSystemEntries(root)
+                .Where(path => File.Exists(path) && CanToggle(path))
+                .Where(path => IsDisabledName(Path.GetFileName(path)) == enable)
+                .ToList();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new BatchResult(false, 0, 0, string.Format(Loc(language,
+                "读取 mods 文件夹失败：{0}",
+                "讀取 mods 資料夾失敗：{0}",
+                "Failed to read the mods folder: {0}",
+                "mods フォルダーの読み取りに失敗しました：{0}"), error.Message));
+        }
+
+        if (targets.Count == 0)
+        {
+            return new BatchResult(true, 0, 0, enable
+                ? Loc(language, "没有需要启用的 .dll。", "沒有需要啟用的 .dll。", "No .dll files need enabling.",
+                    "有効化が必要な .dll はありません。")
+                : Loc(language, "没有需要禁用的 .dll。", "沒有需要停用的 .dll。", "No .dll files need disabling.",
+                    "無効化が必要な .dll はありません。"));
+        }
+
+        int changed = 0;
+        int failed = 0;
+        string firstError = string.Empty;
+        foreach (string path in targets)
+        {
+            if (LauncherPaths.HasReparsePoint(root, path))
+            {
+                failed++;
+                continue;
+            }
+
+            string destination = enable ? path[..^DisabledSuffix.Length] : path + DisabledSuffix;
+            if (File.Exists(destination) || Directory.Exists(destination))
+            {
+                failed++;
+                if (firstError.Length == 0)
+                    firstError = Path.GetFileName(destination);
+                continue;
+            }
+
+            try
+            {
+                File.Move(path, destination);
+                changed++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+                if (firstError.Length == 0)
+                    firstError = error.Message;
+            }
+        }
+
+        LauncherLog.Write("workshop",
+            $"Batch {(enable ? "enabled" : "disabled")} {changed} local mods in {root} ({failed} failed)");
+
+        string summary = enable
+            ? string.Format(Loc(language, "已启用 {0} 个 Mod。", "已啟用 {0} 個 Mod。", "Enabled {0} mod(s).",
+                "{0} 個の Mod を有効化しました。"), changed)
+            : string.Format(Loc(language, "已禁用 {0} 个 Mod。", "已停用 {0} 個 Mod。", "Disabled {0} mod(s).",
+                "{0} 個の Mod を無効化しました。"), changed);
+        if (failed > 0)
+        {
+            summary += string.Format(Loc(language,
+                "（{0} 个失败：{1}）",
+                "（{0} 個失敗：{1}）",
+                " ({0} failed: {1})",
+                "（{0} 件失敗：{1}）"), failed, firstError);
+        }
+        return new BatchResult(failed == 0, changed, failed, summary);
+    }
+
     /// <summary>
     /// 把用户给的条目解析成绝对路径，并保证它就在 <paramref name="modsRoot"/> 里、不经过符号链接。
     /// 任何一条不满足都直接带上成品文案返回。

@@ -818,6 +818,28 @@ try
         Assert(Directory.Exists(mods), "mods root must still exist");
     });
 
+    Check("local mods: disable-all/enable-all flips every .dll and leaves other entries", () =>
+    {
+        string mods = Path.Combine(testRoot, "local-mods-batch");
+        Directory.CreateDirectory(mods);
+        File.WriteAllBytes(Path.Combine(mods, "a.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(mods, "b.dll"), [2]);
+        File.WriteAllBytes(Path.Combine(mods, "c.ini"), [3]);
+        File.WriteAllBytes(Path.Combine(mods, "d.dll.disabled"), [4]);
+
+        var disable = LauncherLocalMods.SetAllEnabled(mods, false, runningProcessChecker: _ => null);
+        Assert(disable.Ok && disable.Changed == 2, $"batch disable: {disable.Message}");
+        Assert(File.Exists(Path.Combine(mods, "a.dll.disabled")) && File.Exists(Path.Combine(mods, "b.dll.disabled")),
+            "every enabled dll must be renamed");
+        Assert(File.Exists(Path.Combine(mods, "d.dll.disabled")), "already-disabled dll stays as is");
+        Assert(File.Exists(Path.Combine(mods, "c.ini")), "non-dll entries must be untouched");
+
+        var enable = LauncherLocalMods.SetAllEnabled(mods, true, runningProcessChecker: _ => null);
+        Assert(enable.Ok && enable.Changed == 3, $"batch enable: {enable.Message}");
+        Assert(File.Exists(Path.Combine(mods, "a.dll")) && File.Exists(Path.Combine(mods, "b.dll"))
+               && File.Exists(Path.Combine(mods, "d.dll")), "every disabled dll must be restored");
+    });
+
     Check("local mods: uninstall deletes files and folders; enable refuses to overwrite an existing name", () =>
     {
         string mods = Path.Combine(testRoot, "local-mods-remove");

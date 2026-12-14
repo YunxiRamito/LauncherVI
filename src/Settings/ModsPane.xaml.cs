@@ -18,6 +18,8 @@ public sealed partial class ModsPane : UserControl
 {
     private readonly List<Button> _dynamicButtons = [];
     private readonly List<Button> _localModButtons = [];
+    // 「全部禁用 / 全部启用」当前该做哪个动作：null = 当前文件夹没有可切换的 .dll。
+    private bool? _localBatchEnable;
     private readonly List<Control> _dynamicToggles = [];
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
@@ -91,7 +93,7 @@ public sealed partial class ModsPane : UserControl
 
         LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         LauncherCornerStyle.Apply(LocalFilesCard, Border.CornerRadiusProperty, cardDesign, _rounded);
-        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton })
+        foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton, LocalFilesBatchButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         foreach (var button in _dynamicButtons)
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
@@ -109,6 +111,7 @@ public sealed partial class ModsPane : UserControl
             RefreshButton,
             FolderComboBox,
             OpenFolderButton,
+            LocalFilesBatchButton,
         };
         stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
@@ -427,6 +430,9 @@ public sealed partial class ModsPane : UserControl
             FocusButtonRemoved?.Invoke(button);
         _localModButtons.Clear();
         LocalFilesHost.Children.Clear();
+        // 先藏起整组开关：没有可切换的 .dll 时它不该占位，等拿到条目再决定显示哪种动作。
+        _localBatchEnable = null;
+        LocalFilesBatchButton.Visibility = Visibility.Collapsed;
         var folder = SelectedFolder();
         if (folder is null)
             return;
@@ -462,6 +468,8 @@ public sealed partial class ModsPane : UserControl
                 return;
             }
 
+            UpdateLocalBatchButton(entries);
+
             foreach (string entry in entries)
                 LocalFilesHost.Children.Add(BuildLocalFileRow(folder.Path, entry));
         }
@@ -475,6 +483,50 @@ public sealed partial class ModsPane : UserControl
                 TextWrapping = TextWrapping.Wrap,
             });
         }
+    }
+
+    /// <summary>
+    /// 整组开关的文案：还有启用的 .dll 就是「全部禁用」，只剩禁用项时变成「全部启用」，
+    /// 没有可切换的 .dll 时整个按钮藏起来。
+    /// </summary>
+    private void UpdateLocalBatchButton(IReadOnlyList<string> entries)
+    {
+        int enabledDlls = 0;
+        int disabledDlls = 0;
+        foreach (string entry in entries)
+        {
+            if (Directory.Exists(entry))
+                continue;
+            string name = Path.GetFileName(entry);
+            if (LauncherLocalMods.IsDisabledName(name))
+                disabledDlls++;
+            else if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                enabledDlls++;
+        }
+
+        _localBatchEnable = enabledDlls > 0 ? false : disabledDlls > 0 ? true : null;
+        if (_localBatchEnable is not { } enable)
+        {
+            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string label = enable ? T("modsLocalEnableAll", "全部启用") : T("modsLocalDisableAll", "全部禁用");
+        LocalFilesBatchButton.Content = label;
+        LocalFilesBatchButton.Visibility = Visibility.Visible;
+        AutomationProperties.SetName(LocalFilesBatchButton, label);
+    }
+
+    private void LocalFilesBatchButton_Click(object sender, RoutedEventArgs e)
+    {
+        var folder = SelectedFolder();
+        if (folder is null || _localBatchEnable is not { } enable)
+            return;
+        SoundRequested?.Invoke(this, "selected");
+        var result = LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language);
+        StatusText.Text = result.Message;
+        SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
+        RenderLocalFiles();
     }
 
     /// <summary>
