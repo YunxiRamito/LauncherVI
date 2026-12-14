@@ -1,5 +1,27 @@
 # 变更记录
 
+## 0.3.4.4 · 2026-12-14
+
+- 版本：`0.3.4.4`，文件版本：`0.3.4.4`（正式 Release）。
+- **附带组件清单拆成「可选组件 / Mod」两步分页，Mod 默认不勾选**（PR #123，Issue #118）：
+  - `extras[]` 新增可选 `kind`（`mod` / `trainer` / `cheat` → Mod 页；缺省或 `component` / `runtime` / `graphics` → 组件页；未写时按 `target` / `marker` 是否经过 `mods/` 兜底），同步 `docs/distribution/catalog-schema.md`；
+  - 弹窗分两步：第一页只列可选组件（默认勾选），主按钮「下一步」；第二页只列 Mod（默认不勾），主按钮「下载选中组件 (N)」；页底「上一步」与「第 x/y 页」，两页勾选互不影响、返回不丢勾选；两步列表区等高居中，只有一类时不出现第二页；
+  - 记住上次选择并在设置提供恢复入口；四语补齐 `extraPageBack` / `extraPageNext` / `extraPageNumberFormat`。
+- **Mod 页补齐本地 Mod 管理**（PR #126）：
+  - 新增 `src/Workshop/LauncherLocalMods.cs`：只列 `.dll` / `.dll.disabled` / `.asi` / `.asi.disabled` / `.zip`，跨版本目录汇总已装记录与当前 mods 目录并按规范化路径去重；单文件开关、记录开关、全部启用 / 禁用、确认卸载（拒绝 reparse point、游戏占用与越界路径），IO 移至后台线程；
+  - 修复导入 Mod 时 `IFileDialog.SetFileTypes` 封送错误导致的 `AccessViolationException`，以及展开三角属性名写错导致的 `ArgumentException`；`WorkshopStoreChecks` 18/18 通过。
+- **同一用户会话只允许一个客户端**（PR #129）：
+  - 互斥体与命名管道固定为 `LauncherVI.Activation.Singleton`，跨安装目录 / 调试副本互相识别；第二实例先投递「显示窗口」请求（3s），再用 `MessageBox` 说明「Launcher VI 已在运行，请从系统托盘打开」并以退出码 0 退出，协议回调静默转发（6s）；abandoned 互斥体可立即接管，`--launchervi-health-v1` 健康探针不拦截。
+- **选择游戏目录时即校验结构与主程序**（PR #125）。
+- **存档槽删除前校验 `slotId`**（PR #130）：`LauncherSaves.DeleteSlot` 拒绝含 `..` 的越界路径。
+- **稳定性修复**：
+  - 自动清理着色器缓存遇到游戏 / 预编译启动立即停手（PR #121）；
+  - 移除仓库选择器自定义 `ListViewItem` 模板，规避启动 `XamlParseException`（PR #122）；
+  - `pending-update.json` 的 `bootAttempts` 超过上限不再让启动器永久无法启动（PR #124）；
+  - `PlayerActivityGate` 输入闸门线程未退出时不再提前释放 CTS（PR #127）；
+  - PR #117（AI 接入）合并后已 revert，不在本版。
+- 验证：锁定 SDK `8.0.425`，Debug x64 构建 0 警告 0 错误；`WorkshopStoreChecks` 18/18、`EngineOperationsChecks` 101 项、`RepositoryBuildChecks` 599/599 通过；出包运行时指纹与 0.3.4.3 线上基准一致。
+
 ## 未发布
 
 - **存档删除入口补上槽位名校验**：`LauncherSaves.DeleteSlot` 以前只判空，紧接着就是 `LauncherPaths.DeleteTree(slotDir)`，而 `slotDir = Path.Combine(userDir, slotId)` —— `slotId` 一旦带 `..`，删的就是槽位之外的目录。同文件的 `EnsureSlotInSavesDir` 一直有 `SlotPattern` + `Path.GetFileName` 校验，删除入口漏了。现在三处入口（`DeleteSlot` / `TouchSlot` / `EnsureSlotInSavesDir`）统一走 `IsSafeSlotId`。新增 3 条用例：`../` 被拒、外部目录与真实槽位都没动、合法槽位仍能正常删除。
