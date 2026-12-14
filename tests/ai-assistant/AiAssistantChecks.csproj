@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Ai/AiReplyPresentation.cs" Link="AiReplyPresentation.cs" />
+    <Compile Include="../../src/Ai/AiIssueDraft.cs" Link="AiIssueDraft.cs" />
+    <Compile Include="AiIssueDraftChecks.cs" />
     <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
     <Compile Include="AiReplyPresentationChecks.cs" />
     <Compile Include="../../src/Ai/AiDiagnosticReport.cs" Link="AiDiagnosticReport.cs" />
@@ -27,6 +29,8 @@
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
     <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
+    <Compile Include="../../src/Ai/AiMemoryStore.cs" Link="AiMemoryStore.cs" />
+    <Compile Include="../../src/Ai/AiTurnMemory.cs" Link="AiTurnMemory.cs" />
     <Compile Include="../../src/Ai/AiChatOrchestrator.cs" Link="AiChatOrchestrator.cs" />
     <Compile Include="../../src/Ai/AiLauncherContext.cs" Link="AiLauncherContext.cs" />
     <Compile Include="AiLauncherContextChecks.cs" />

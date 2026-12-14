@@ -55,6 +55,7 @@ public sealed partial class AiIntegrationPane
             choices.SelectionChanged += (_, _) => RefreshDescription();
             RefreshDescription();
 
+            AiDialogPalette.Apply(dialog, Resources, false, new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast, ActualTheme);
             if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedIndex < 0 ||
                 (RequiresOptIn() && optIn.IsChecked != true)) return;
             var selected = modes[choices.SelectedIndex];

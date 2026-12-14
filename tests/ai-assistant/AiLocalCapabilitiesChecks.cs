@@ -164,8 +164,80 @@ internal static class AiLocalCapabilitiesChecks
             }, null, CancellationToken.None);
     }
 
+    internal static void CheckSkillLimits(Action<bool, string> check)
+    {
+        const string id = "launcher-vi-troubleshoot";
+        string root = Path.Combine(Path.GetTempPath(), "ai-skill-limits-" + Guid.NewGuid().ToString("N"));
+        string skills = Path.Combine(root, ".agents", "skills");
+        string overlay = Path.Combine(root, "overlay");
+        static void Write(string directory, string name, string content)
+        {
+            string target = Path.Combine(directory, name);
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, "SKILL.md"), content, new UTF8Encoding(false));
+        }
+        static JsonNode List(AiLocalCapabilitiesSnapshot snapshot) =>
+            JsonNode.Parse(snapshot.ExecuteSkillTool("list_local_skills", new()).ResultJson)!;
+        try
+        {
+            // Exactly 48,000 UTF-8 bytes, beyond the former 32 KiB scanner cap.
+            var full = string.Concat(Enumerable.Repeat("排障🐋", 4800));
+            Write(skills, id, full);
+            var snapshot = AiLocalCapabilities.ScanInstalledSkills(root, default);
+            var list = List(snapshot);
+            check(list["skills"]![0]!["id"]!.GetValue<string>() == id && !list["partial"]!.GetValue<bool>() &&
+                list["partialReasons"]!.AsArray().Count == 0 && snapshot.SkippedCount == 0,
+                "A valid 48,000-byte troubleshooting skill is listed without a false partial status");
+            CheckSkillPages(snapshot, id, full, check);
+            check(!snapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = id, ["offset"] = 3 }).Ok,
+                "Skill paging rejects a continuation inside a surrogate pair");
+
+            Write(skills, "too-long", full + "!");
+            var partial = List(AiLocalCapabilities.ScanInstalledSkills(root, default));
+            check(partial["partial"]!.GetValue<bool>() && partial["skippedCount"]!.GetValue<int>() == 1 &&
+                partial["partialReasons"]!.AsArray().Single()!.GetValue<string>() == "file_too_large" &&
+                partial["skills"]!.AsArray().Count == 1, "One excess UTF-8 byte yields an explicit partial result");
+            File.Delete(Path.Combine(skills, "too-long", "SKILL.md"));
+            Directory.Delete(Path.Combine(skills, "too-long"));
+            Write(skills, id, "\uFEFF" + new string('a', 47_997));
+            for (int i = 1; i < AiLocalCapabilities.MaxSkillCount; i++) Write(skills, $"item-{i:D2}", full);
+            Write(overlay, id, full);
+            var replaced = AiLocalCapabilities.ScanInstalledSkills(root, default, overlay);
+            check(replaced.SkillCount == 32 && !List(replaced)["partial"]!.GetValue<bool>() &&
+                ReadFirstPage(replaced, id).StartsWith("排障🐋", StringComparison.Ordinal),
+                "A full official catalog and cached replacement fit without charging the replaced UTF-8 BOM twice");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+
+        static string ReadFirstPage(AiLocalCapabilitiesSnapshot snapshot, string id) =>
+            JsonNode.Parse(snapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = id }).ResultJson)!["content"]!.GetValue<string>();
+    }
+
+    internal static void CheckSkillPages(AiLocalCapabilitiesSnapshot snapshot, string id, string expected, Action<bool, string> check)
+    {
+        var reconstructed = new StringBuilder();
+        int pages = 0;
+        bool bounded = true;
+        do
+        {
+            int offset = reconstructed.Length;
+            var page = snapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = id, ["offset"] = offset });
+            var payload = JsonNode.Parse(page.ResultJson)!;
+            bool truncated = payload["truncated"]!.GetValue<bool>();
+            reconstructed.Append(payload["content"]!.GetValue<string>());
+            bounded &= page.Ok && page.ResultJson.Length <= 22_000 && payload["offset"]!.GetValue<int>() == offset &&
+                (truncated ? payload["nextOffset"]?.GetValue<int>() == reconstructed.Length && reconstructed.Length > offset :
+                    payload["nextOffset"] is null && reconstructed.Length == expected.Length);
+            pages++;
+            if (!truncated) break;
+        } while (pages < 20);
+        check(bounded && pages > 1, "Long Unicode skill pages advertise valid offsets within the encoded message budget");
+        check(reconstructed.ToString() == expected, "Paged skill reads preserve complete text and surrogate pairs");
+    }
+
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        CheckSkillLimits(check);
         string root = Path.Combine(Path.GetTempPath(), "ai-local-capabilities-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         string skillsRoot = Path.Combine(root, ".agents", "skills");
@@ -249,21 +321,7 @@ internal static class AiLocalCapabilitiesChecks
             string longContent = string.Concat(Enumerable.Repeat("中文排障🧭\n", 1200));
             AddSkill("long-unicode", longContent);
             var longSnapshot = Scan();
-            var reconstructed = new StringBuilder();
-            int offset = 0, pages = 0;
-            bool bounded = true;
-            do
-            {
-                var page = longSnapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = "long-unicode", ["offset"] = offset });
-                bounded &= page.Ok && page.ResultJson.Length <= 22_000;
-                var payload = JsonNode.Parse(page.ResultJson)!;
-                reconstructed.Append(payload["content"]!.GetValue<string>());
-                pages++;
-                if (payload["nextOffset"] is null) break;
-                offset = payload["nextOffset"]!.GetValue<int>();
-            } while (pages < 20);
-            check(bounded && pages > 1, "Long Unicode Skill pages stay below the official tool-message encoded length cap");
-            check(reconstructed.ToString() == longContent, "Paged Skill reads preserve complete text and surrogate pairs without silent truncation");
+            CheckSkillPages(longSnapshot, "long-unicode", longContent, check);
             foreach (JsonNode badOffset in new JsonNode[] { JsonValue.Create(-1)!, JsonValue.Create(1_000_000)!, JsonValue.Create("not-an-offset")! })
                 check(!longSnapshot.ExecuteSkillTool("read_local_skill", new() { ["id"] = "long-unicode", ["offset"] = badOffset }).Ok,
                     "Invalid Skill continuation offset fails closed");

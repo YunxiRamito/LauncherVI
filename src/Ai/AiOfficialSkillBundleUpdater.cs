@@ -15,8 +15,8 @@ internal sealed record AiSkillBundleStatus(string? Version, string? Sha256, Date
 internal static class AiOfficialSkillBundleUpdater
 {
     private const int MaxBundleBytes = 1_048_576;
-    private const int MaxSkillBytes = 48_000;
-    private const int MaxSkillCount = 32;
+    private const int MaxSkillBytes = AiLocalCapabilities.MaxSkillBytes;
+    private const int MaxSkillCount = AiLocalCapabilities.MaxSkillCount;
     private const string StateFileName = "ai-skill-bundle.json";
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static AiSkillBundleStatus _status = ReadStatus();
@@ -130,7 +130,12 @@ internal static class AiOfficialSkillBundleUpdater
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 using Stream input = entry.Open();
                 using FileStream output = new(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                input.CopyTo(output);
+                // Bound actual decompressed bytes even if an entry misstates its length.
+                byte[] bytes = new byte[(int)entry.Length];
+                input.ReadExactly(bytes);
+                if (input.ReadByte() != -1)
+                    throw new InvalidDataException("Skill bundle entry exceeds its declared size.");
+                output.Write(bytes);
             }
             if (seen.Count != expected.Count)
                 throw new InvalidDataException("Skill bundle is missing an expected entry.");

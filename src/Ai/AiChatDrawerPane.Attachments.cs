@@ -105,7 +105,7 @@ public sealed partial class AiChatDrawerPane
                         }
                     }
                 };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary || !Active()) return;
+                if (await ShowAiDialogAsync(dialog) != ContentDialogResult.Primary || !Active()) return;
                 if (string.IsNullOrWhiteSpace(preview.Text)) return;
                 picked.Add(new AiComposerAttachment(name, "text/plain", Encoding.UTF8.GetBytes(preview.Text), false));
             }

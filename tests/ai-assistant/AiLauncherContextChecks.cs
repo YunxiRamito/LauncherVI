@@ -6,6 +6,7 @@ internal static class AiLauncherContextChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         await CheckTrimNoticeAsync(check);
+        await CheckMemoryAsync(check);
         static JsonObject Effort(AiCustomProtocol protocol, string model, string? level)
         {
             var payload = new JsonObject();
@@ -129,6 +130,65 @@ internal static class AiLauncherContextChecks
             await malformed.SendUserMessageAsync("malformed", LauncherAiSettings.Defaults, new(), CancellationToken.None);
             check(malformed.History.Count(m => m.Role == "tool" && m.ToolFailed) == 4,
                 "Malformed GUI tool values fail before dispatch without aborting the conversation");
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+    }
+
+    private static async Task CheckMemoryAsync(Action<bool, string> check)
+    {
+        const string earlier = "我喜欢先看结论";
+        const string current = "我偏好稳定帧率";
+        AiMemoryEntry[] entries = [new(Guid.NewGuid(), null, earlier, DateTimeOffset.UtcNow)];
+        try
+        {
+            foreach (var mode in new[] { AiServiceMode.Official, AiServiceMode.Custom })
+            {
+                var settings = LauncherAiSettings.Defaults with { Mode = mode, AllowLauncherTools = true, AllowWebsiteMcp = false };
+                var memory = new AiTurnMemory(entries);
+                var chat = new AiChatOrchestrator();
+                int requests = 0;
+                AiProtocolClient.StreamHandler = (history, tools, send, _) =>
+                {
+                    requests++;
+                    var prompt = history.Last(m => m.Role == "user").Content;
+                    check(prompt.StartsWith(current) && prompt.Split(earlier).Length == 2 &&
+                        tools?.ToJsonString().Contains(AiTurnMemory.Tool) == true && !tools.ToJsonString().Contains(earlier),
+                        $"{mode} sends preferences once as optional user context, including on continuation");
+                    if (requests == 1)
+                        send(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                            new("a", AiTurnMemory.Tool, """{"text":"我喜欢先看结论"}"""),
+                            new("b", AiTurnMemory.Tool, """{"text":"我偏好稳定帧率"}"""),
+                            new("c", AiTurnMemory.Tool, """{"text":"我偏好稳定帧率"}""")]));
+                    else send(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                    return Task.CompletedTask;
+                };
+                await chat.SendUserMessageAsync(current, settings, new() { Memory = memory }, default);
+                check(requests == 2 && memory.Candidate == current && chat.History.First().Content == current &&
+                    chat.History.Where(m => m.Role == "tool").Select(m => m.ToolFailed).SequenceEqual([true, false, true]),
+                    $"{mode} accepts only one original preference and keeps recall out of history");
+                memory.Discard();
+                check(memory.Candidate is null && !memory.Propose(new() { Content = current }, new() { ["text"] = current }, ""),
+                    $"{mode} rejected turns cannot re-propose a memory");
+
+                foreach (bool off in new[] { true, false })
+                {
+                    var isolated = new AiChatOrchestrator();
+                    var prefs = off ? null : new AiTurnMemory(entries);
+                    AiProtocolClient.StreamHandler = (history, tools, send, _) =>
+                    {
+                        check(tools?.ToJsonString().Contains(AiTurnMemory.Tool) != true &&
+                              history.First().Content.Contains(earlier) == !off,
+                            $"{mode} respects independent memory and launcher tool switches");
+                        if (history.Last().Role == "user")
+                            send(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("f", AiTurnMemory.Tool, """{"text":"我偏好稳定帧率"}""")]));
+                        else send(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                        return Task.CompletedTask;
+                    };
+                    await isolated.SendUserMessageAsync(current, settings with { AllowLauncherTools = off }, new() { Memory = prefs }, default);
+                    check(isolated.History.Single(m => m.Role == "tool").ToolFailed && prefs?.Candidate is null,
+                        $"{mode} refuses unadvertised memory writes");
+                }
+            }
         }
         finally { AiProtocolClient.StreamHandler = null; }
     }
