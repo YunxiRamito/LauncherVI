@@ -54,8 +54,7 @@ internal static class LauncherPluginFileDialog
                 for (int i = 0; i < patterns.Count; i++)
                     filters[i] = new LauncherThemeFilePicker.FileTypeFilter { Name = patterns[i], Pattern = patterns[i] };
 
-                LauncherThemeFilePicker.FileTypeFilter first = filters[0];
-                dialog.SetFileTypes((uint)filters.Length, in first);
+                dialog.SetFileTypes((uint)filters.Length, filters);
             }
 
             int result = dialog.Show(owner);
