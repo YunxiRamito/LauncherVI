@@ -127,7 +127,8 @@ public sealed partial class MainWindow
         {
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                          or ArgumentException or JsonException or InvalidOperationException)
+                                          or ArgumentException or JsonException or InvalidOperationException
+                                          or UnauthorizedAccessException or OperationCanceledException)
         {
             LogPortUpdate($"检查失败：{error.Message}");
             if (!automatic && !_closed)
@@ -171,7 +172,8 @@ public sealed partial class MainWindow
         {
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                          or ArgumentException or JsonException or InvalidOperationException)
+                                          or ArgumentException or JsonException or InvalidOperationException
+                                          or UnauthorizedAccessException or OperationCanceledException)
         {
             LogPortUpdate($"更新失败：{error.Message}");
             if (!silent && !_closed)
@@ -200,10 +202,30 @@ public sealed partial class MainWindow
             PreferencesPane.SetPortUpdateProgress(repos.Count, done, note);
 
             var job = LauncherRuntime.Jobs.Start("update", repo, repo);
-            var outcome = await LauncherUpdates.ApplyAsync(job, repo, registry, catalog, cancellation)
-                .ConfigureAwait(true);
+            DeployOutcome outcome;
+            try
+            {
+                outcome = await LauncherUpdates.ApplyAsync(job, repo, registry, catalog, cancellation)
+                    .ConfigureAwait(true);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+                                                or ArgumentException or JsonException or InvalidOperationException
+                                                or UnauthorizedAccessException or OperationCanceledException)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!_closed && job.State != LauncherJobState.Cancelled)
+                    ReportLaunchFailure("deploy-update", error: error, repo: repo,
+                        operation: error is OperationCanceledException ? "Timeout" : silent ? "Automatic" : "Manual",
+                        elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                throw;
+            }
             if (!outcome.Ok)
+            {
+                if (!outcome.Skipped && !_closed && !cancellation.IsCancellationRequested && job.State != LauncherJobState.Cancelled)
+                    ReportLaunchFailure("deploy-update", outcome.Error, repo: repo,
+                        operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
                 job.Log(string.Format(_text.Get("portUpdateFailed"), outcome.Error ?? string.Empty), "warn");
+            }
             else
                 done += 1;
         }

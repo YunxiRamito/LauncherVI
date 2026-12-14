@@ -673,6 +673,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             return;
         if (!build.Asset.IsUsable)
         {
+            MainWindow.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild");
             ShowActionNotice("repositoryActionUnavailable");
             return;
         }
@@ -681,8 +682,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
         LauncherRuntime.Settings.Ui.SelectedRepo = repository.Repo;
         LauncherRuntime.Save();
 
-        string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
         _cancellation = new CancellationTokenSource();
+        var token = _cancellation.Token;
         var job = LauncherRuntime.Jobs.Start("download", repository.Repo, $"{repository.Repo} {version.Name} {build.Id}");
         _job = job;
         DemoProgressCard.Visibility = Visibility.Visible;
@@ -716,12 +717,23 @@ public sealed partial class LauncherRepositoryPane : UserControl
         });
 
         bool installed = false;
+        string stage = "deploy-install";
+        void ReportInstallFailure(Exception error, string operation)
+        {
+            if (!installed && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
+                MainWindow.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: operation,
+                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+        }
+
         try
         {
+            string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
+            stage = "deploy-download";
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), progress,
-                _cancellation.Token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
+                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
+            stage = "deploy-install";
             var installedRecord = LauncherInstalledBuilds.Record(new InstalledBuild
             {
                 Repo = repository.Repo,
@@ -750,6 +762,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
         catch (RepositoryQuotaException error)
         {
+            ReportInstallFailure(error, "Quota");
             string quota = string.Format(Get("repositoryQuotaFormat"), error.RetryAfterSeconds);
             // 游客额度用尽时顺带提示登录：登录后走账号额度，而不是等一小时。
             row.DemoStatus.Text = LauncherAuth.IsSignedIn
@@ -757,13 +770,20 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 : $"{quota} {Get("repositoryQuotaGuestHint")}";
             DemoProgressStep.Text = row.DemoStatus.Text;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
         {
             row.DemoStatus.Text = Get("repositoryDemoStepStopped");
         }
         catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
-                                          or UnauthorizedAccessException)
+                                          or UnauthorizedAccessException or RepositoryAuthorizationException
+                                          or OperationCanceledException or ArgumentException or InvalidOperationException)
         {
+            ReportInstallFailure(error, error switch
+            {
+                RepositoryAuthorizationException => "Authorization",
+                OperationCanceledException => "Timeout",
+                _ => "Manual"
+            });
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadFailedFormat"), error.Message);
             DemoProgressStep.Text = row.DemoStatus.Text;
         }

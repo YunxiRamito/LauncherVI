@@ -27,6 +27,20 @@ public sealed partial class MainWindow
     private bool _forceStoppedByUser;
     private Storyboard? _forceStopStoryboard;
     private LauncherJob? _launchJob;
+    private bool _launchFailureReported;
+
+    // A stale attempt may still resume after a forced reset. Never attach it to a newer launch.
+    private void ReportLaunchJobFailure(LauncherJob job, string stage, string? detail = null,
+        Exception? error = null, int? exitCode = null, string? operation = null)
+    {
+        if (!ReferenceEquals(_launchJob, job) || _launchFailureReported || _closed || _forceStoppedByUser ||
+            _launchCancellation?.IsCancellationRequested != false || job.State == LauncherJobState.Cancelled)
+            return;
+        _launchFailureReported = true;
+        ReportLaunchFailure(stage, detail, error, exitCode, job.Repo, operation,
+            (DateTime.UtcNow - (_launchFlowStartedAt ?? job.StartedAt)).TotalSeconds);
+    }
+
     private DateTime? _launchFlowStartedAt;
     private bool _minimizedForGame;
 
@@ -206,7 +220,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>等游戏窗口出现（最久 120 秒）；进程先退出就直接返回，交给退出监控处理。</summary>
-    private static Task WaitForGameReadyAsync(Process process, CancellationToken token) =>
+    private static Task<bool> ExitedBeforeWindowAsync(Process process, CancellationToken token) =>
         Task.Run(async () =>
         {
             var deadline = DateTime.UtcNow.AddSeconds(120);
@@ -216,21 +230,22 @@ public sealed partial class MainWindow
                 {
                     token.ThrowIfCancellationRequested();
                     if (process.HasExited)
-                        return;
+                        return true;
                     process.Refresh();
                     if (process.MainWindowHandle != IntPtr.Zero)
-                        return;
+                        return false;
                     await Task.Delay(250, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    return;
+                    return false;
                 }
                 catch (InvalidOperationException)
                 {
-                    return;
+                    return false;
                 }
             }
+            return false;
         });
 
     /// <summary>
@@ -533,6 +548,7 @@ public sealed partial class MainWindow
             if (archiveError is not null)
             {
                 // 端口还没拉起来：任务标记失败 + 应用内错误框，和缓存预检失败同一条收尾。
+                ReportLaunchJobFailure(job, "launch-archives", archiveError);
                 job.Finish(LauncherJobState.Failed, null, archiveError);
                 await FailAsync(_text.Get("launchGameArchivesTitle"), archiveError).ConfigureAwait(true);
                 return false;
@@ -549,6 +565,7 @@ public sealed partial class MainWindow
                 + "端口没有它就会在自己的目录里找游戏然后退出。请到「设置 → 游戏目录」里指定。", "error");
         // 留在这里直到用户处理：状态行本身也会写「游戏目录未设置（设置 → 游戏目录）」，
         // 这条只是把"你刚点的这一下为什么没动"当场说清楚。
+        ReportLaunchJobFailure(job, "launch-game-dir", detail, operation: empty ? "Missing" : "Invalid");
         SetLaunchHintSticky(_text.Get(empty ? "launchGameDirMissingHint" : "launchGameDirInvalidHint"));
         return false;
     }
@@ -701,6 +718,7 @@ public sealed partial class MainWindow
 
         job.Log($"启动前预检未通过：着色器缓存{(probe.Step == LauncherPrecompile.CacheProbeStep.Create ? "创建" : "写入")}"
                 + $"失败 —— {probe.Dir}：{probe.Error}", "error");
+        ReportLaunchJobFailure(job, "launch-cache", probe.Error, operation: probe.Step.ToString());
         job.Finish(LauncherJobState.Failed, null, detail);
         await FailAsync(_text.Get("launchCacheFailedTitle"), detail).ConfigureAwait(true);
         return false;
@@ -928,6 +946,8 @@ public sealed partial class MainWindow
 
         var job = LauncherRuntime.Jobs.Start("launch", repo, repo);
         _launchJob = job;
+        _launchFailureReported = false;
+        string failureStage = "launch-preflight";
         bool openFullProfileSettingsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
         try
@@ -970,13 +990,16 @@ public sealed partial class MainWindow
                 && !contractDisablesPrecompile
                 && (installedBefore is null || !shadersTranslated || pipelinesPending);
 
+            failureStage = "deploy-install";
             var installed = await EnsureInstalledAsync(job, adapter, repo, token).ConfigureAwait(true);
             if (installed is null)
                 return;
 
             // 启动前预检缓存目录：建出来再试写一次，失败就带着完整路径说清是哪一步（issue #39 / #43）。
+            failureStage = "launch-cache";
             if (!await PreflightCacheDirAsync(job, repo, installed).ConfigureAwait(true))
                 return;
+            failureStage = "launch-plan";
 
             // 先确保 extras 就绪再跑预编译：larp 需要 shader-replace/、D3D12/、vcrun 以及社区预置的
             // drawn-pipelines.txt 种子，Darner 也需要 mingw-runtime，缺文件时预编译会直接失败或空转。
@@ -1008,6 +1031,7 @@ public sealed partial class MainWindow
 
             if (needsCompile)
             {
+                failureStage = "precompile";
                 if (!await CompileShadersAsync(job, adapter, settings, installed, token).ConfigureAwait(true))
                     return;
 
@@ -1029,6 +1053,7 @@ public sealed partial class MainWindow
 
             // 若该移植仓库拥有专属 JSON 配置档且从未弹出过首次引导，在真正启动前弹出快速配置框；
             // 更新端口版本不清空已提示记录，仅卸载后重新部署才会再次引导；未匹配配置档的仓库永不弹窗。
+            failureStage = "launch-plan";
             RepositoryVersion? contractVersion = VersionFor(repo, installed.Version);
             RepositoryRecord? repoRecord = ActiveRepositoryCatalog?.Find(repo);
             PortLaunchProfile? portProfile = LauncherPortProfiles.ResolveForRepo(
@@ -1085,6 +1110,7 @@ public sealed partial class MainWindow
 
             if (plan is null)
             {
+                ReportLaunchJobFailure(job, "launch-plan", contractError);
                 await FailAsync(_text.Get("launchFailedTitle"),
                     contractError.Length > 0 ? contractError : _text.Get("launchNoLaunchContract"))
                     .ConfigureAwait(true);
@@ -1093,6 +1119,7 @@ public sealed partial class MainWindow
 
             if (plan.Exe.Length == 0 || !File.Exists(plan.Exe))
             {
+                ReportLaunchJobFailure(job, "launch-executable", operation: "Missing");
                 await FailAsync(_text.Get("launchFailedTitle"),
                     string.Format(CultureInfo.CurrentCulture, _text.Get("launchMissingExeFormat"), installed.PortDir))
                     .ConfigureAwait(true);
@@ -1101,6 +1128,7 @@ public sealed partial class MainWindow
 
             if (LauncherExe.IsXboxTitle(plan.Exe))
             {
+                ReportLaunchJobFailure(job, "launch-executable", operation: "XboxTitle");
                 await FailAsync(_text.Get("launchFailedTitle"), _text.Get("launchXboxTitleAsPort")).ConfigureAwait(true);
                 return;
             }
@@ -1119,6 +1147,7 @@ public sealed partial class MainWindow
                     job.Log($"已同步 F1 菜单配置文件（防止旧保存覆盖启动参数）：{string.Join("；", menuSynced)}");
             }
 
+            failureStage = "launch-save";
             string activeSlot = settings.Saves.ActiveSlots.TryGetValue(repo, out string? repoSlot) && repoSlot.Length > 0
                 ? repoSlot
                 : settings.Saves.ActiveSlot;
@@ -1128,6 +1157,7 @@ public sealed partial class MainWindow
                 () => LauncherSettingsStore.Save(settings));
             if (pendingSave is { Ok: false })
             {
+                ReportLaunchJobFailure(job, "launch-save", pendingSave.Error);
                 await FailAsync(_text.Get("launchFailedTitle"), pendingSave.Error ?? "同步存档失败")
                     .ConfigureAwait(true);
                 return;
@@ -1154,6 +1184,7 @@ public sealed partial class MainWindow
 
             // Capture the port's output so a refusal ("invalid value for --res", a missing
             // DLL) shows up in the console and the log instead of vanishing.
+            failureStage = "launch-process";
             var gameJob = job;
 
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
@@ -1213,7 +1244,7 @@ public sealed partial class MainWindow
             job.Finish();
 
             // 等游戏自己的窗口出来再收起动画；进程提前退出或超时就照常收尾。
-            await WaitForGameReadyAsync(_gameProcess, token).ConfigureAwait(true);
+            bool exitedBeforeWindow = await ExitedBeforeWindowAsync(_gameProcess, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
             if (_gameProcess is null)
             {
@@ -1227,9 +1258,9 @@ public sealed partial class MainWindow
             _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
-                benchmarkFpsObserver: benchmarkFpsObserver);
+                benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, true, string.Empty));
             job.Finish(LauncherJobState.Cancelled);
@@ -1238,8 +1269,11 @@ public sealed partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or HttpRequestException or InvalidDataException
-                                          or System.ComponentModel.Win32Exception)
+                                          or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
+            if (job.State != LauncherJobState.Done)
+                ReportLaunchJobFailure(job, error is OperationCanceledException ? "deploy-download" : failureStage,
+                    error: error, operation: error is OperationCanceledException ? "Timeout" : null);
             benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));
             job.Finish(LauncherJobState.Failed, null, error.Message);
             await FailAsync(_text.Get("launchFailedTitle"), error.Message).ConfigureAwait(true);
@@ -1401,6 +1435,9 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
                                           or TaskCanceledException or UnauthorizedAccessException)
         {
+            token.ThrowIfCancellationRequested();
+            ReportLaunchJobFailure(job, "deploy-catalog", error: error,
+                operation: error is OperationCanceledException ? "Timeout" : null);
             await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
             return null;
         }
@@ -1419,6 +1456,10 @@ public sealed partial class MainWindow
             .ConfigureAwait(true);
         if (!result.Ok)
         {
+            token.ThrowIfCancellationRequested();
+            string stage = result.Failure is RepositoryInstallFailure.Network or RepositoryInstallFailure.Quota
+                or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
+            ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString());
             job.Log(result.Message, "error");
             await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result)).ConfigureAwait(true);
             return null;
@@ -1655,9 +1696,14 @@ public sealed partial class MainWindow
             bool requireBeforeLaunch = contract?.RequireBeforeLaunch == true;
             if (requireBeforeLaunch)
             {
+                ReportLaunchJobFailure(job, "precompile", error, exitCode: exitCode, operation: "Required");
                 await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
                 return false;
             }
+            // An optional compiler failure does not consume a subsequent launch failure.
+            if (ReferenceEquals(_launchJob, job) && !_closed && !_forceStoppedByUser && job.State != LauncherJobState.Cancelled)
+                ReportLaunchFailure("precompile", error, exitCode: exitCode, repo: repo, operation: "Optional",
+                    elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
             job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
             return true;
         }
@@ -2256,12 +2302,14 @@ public sealed partial class MainWindow
     private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
-        FallbackFpsCollector? benchmarkFpsObserver = null)
+        FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false)
     {
         bool forceStopped = false;
         int code = 0;
         bool outcomeReported = false;
         bool exitCodeKnown = false;
+        double? processSeconds = null;
+        bool knownStart = true;
         // 标题自己写的转储只有「本次运行之后」的才算数，先把起点记下来。
         DateTime startedUtc;
         try
@@ -2271,6 +2319,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is InvalidOperationException or NotSupportedException
             or System.ComponentModel.Win32Exception)
         {
+            knownStart = false;
             startedUtc = DateTime.UtcNow.AddMinutes(-30);
         }
         try
@@ -2282,6 +2331,13 @@ public sealed partial class MainWindow
                 // "No process is associated with this object" once it has been disposed.
                 code = process.ExitCode;
                 exitCodeKnown = true;
+                if (knownStart && code != 0)
+                {
+                    // ExitTime avoids counting UI delay and the transition out of the loading screen.
+                    try { processSeconds = Math.Max(0, (process.ExitTime.ToUniversalTime() - startedUtc).TotalSeconds); }
+                    catch (Exception error) when (error is InvalidOperationException or NotSupportedException
+                        or System.ComponentModel.Win32Exception) { }
+                }
             }
             catch (Exception error) when (error is OperationCanceledException or InvalidOperationException)
             {
@@ -2326,6 +2382,18 @@ public sealed partial class MainWindow
                 return;
             }
 
+            // Normal gameplay crashes use the existing game report. Classify only nonzero
+            // exits before the first window or within the same two-second custom-port grace period.
+            bool startupExit = (exitedBeforeWindow || processSeconds is <= 2)
+                && code != unchecked((int)0xC000013A); // STATUS_CONTROL_C_EXIT
+            void ReportStartupExit(string? detail)
+            {
+                if (startupExit && !_closed && !_lifetime.IsCancellationRequested)
+                    ReportLaunchFailure("launch-early-exit", detail, exitCode: code, repo: repo,
+                        operation: repo == CustomRepositoryId ? "Custom" : exitedBeforeWindow ? "BeforeWindow" : "EarlyExit",
+                        elapsedSeconds: processSeconds);
+            }
+
             if (plan is null)
             {
                 string summary = $"0x{code:X8}";
@@ -2334,6 +2402,7 @@ public sealed partial class MainWindow
                     false,
                     BuildTelemetryCrashSummary(code, LauncherLarpLaunch.Failure.None, null, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
                 outcomeReported = true;
+                ReportStartupExit(benchmarkFpsObserver?.DetectedErrorSummary);
                 string report = BuildCrashDiagnosticReport(repo, code, summary, null);
                 SetLaunchHint(null);
                 RestoreFromGameMinimize();
@@ -2428,6 +2497,8 @@ public sealed partial class MainWindow
                 LauncherLog.Write("launch",
                     $"游戏崩溃证据：{crashed.File}（{crashed.Exception}）");
             }
+            ReportStartupExit(gameCrash?.Exception ?? evidence?.Error ?? portLog?.Report ??
+                benchmarkFpsObserver?.DetectedErrorSummary ?? detail);
             if (plan.Notes.Count > 0)
                 detail += "\n" + string.Join("\n", plan.Notes);
 
