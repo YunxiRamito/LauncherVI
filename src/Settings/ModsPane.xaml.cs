@@ -519,6 +519,87 @@ public sealed partial class ModsPane : UserControl
         }
     }
 
+    /// <summary>找出文件属于哪条已安装记录；不属于任何记录返回 null。</summary>
+    private static WorkshopInstalledRecord? FindOwnerRecord(string filePath)
+    {
+        string target = NormalizeTogglePath(filePath);
+        foreach (var record in LauncherWorkshopRegistry.Default().Load())
+        {
+            if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(record.InstalledPath))
+                continue;
+            foreach (string relative in record.Files.Concat(record.DisabledFiles))
+            {
+                if (string.IsNullOrWhiteSpace(relative))
+                    continue;
+                string full = Path.Combine(record.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (string.Equals(NormalizeTogglePath(full), target, StringComparison.OrdinalIgnoreCase))
+                    return record;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>比较用的规范化路径：全路径、去掉 .disabled。</summary>
+    private static string NormalizeTogglePath(string path)
+    {
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            full = path;
+        }
+        return full.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+            ? full[..^LauncherLocalMods.DisabledSuffix.Length]
+            : full;
+    }
+
+    /// <summary>
+    /// 单个文件开关之后按磁盘实际状态重算整条记录：全部文件都禁用时记录才是禁用，
+    /// 任意一个重新启用就回到启用。返回 true 表示卡片状态需要重建。
+    /// </summary>
+    private static bool SyncRecordStateFromDisk(WorkshopInstalledRecord record)
+    {
+        var registry = LauncherWorkshopRegistry.Default();
+        var records = registry.Load();
+        var target = records.FirstOrDefault(candidate =>
+            string.Equals(candidate.Id, record.Id, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(candidate.Kind, record.Kind, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(candidate.TargetRepo, record.TargetRepo, StringComparison.OrdinalIgnoreCase));
+        if (target is null)
+            return false;
+
+        bool anyEnabled = false;
+        bool anyToggleable = false;
+        var disabled = new List<string>();
+        foreach (string relative in target.Files)
+        {
+            if (string.IsNullOrWhiteSpace(relative)
+                || !LauncherLocalMods.IsModFileName(Path.GetFileName(relative)))
+                continue;
+            anyToggleable = true;
+            string full = Path.Combine(target.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(full))
+                anyEnabled = true;
+            if (File.Exists(full + LauncherLocalMods.DisabledSuffix))
+                disabled.Add(relative + LauncherLocalMods.DisabledSuffix);
+        }
+
+        bool enabled = !anyToggleable || anyEnabled;
+        bool changed = target.Enabled != enabled ||
+                       !target.DisabledFiles.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                           .SequenceEqual(disabled.OrderBy(f => f, StringComparer.OrdinalIgnoreCase));
+        if (!changed)
+            return false;
+        target.Enabled = enabled;
+        target.DisabledFiles = disabled;
+        registry.Save(records);
+        return true;
+    }
+
     /// <summary>
     /// 汇总当前下拉目录 + 所有已安装 Mod 记录的实际插件文件。
     /// 记录里的路径优先于当前目录：例如选中 v26.12.12 时，0.0.2 里的 WorldSmith 也会出现在列表里。
@@ -833,6 +914,10 @@ public sealed partial class ModsPane : UserControl
                     }
                     SoundRequested?.Invoke(this, "toggle");
                     ApplyState(desired);
+                    // 单文件只改自己；但若这条记录的文件被关光了，上方卡片同步成「已禁用」。
+                    var owner = FindOwnerRecord(currentPath);
+                    if (owner is not null && SyncRecordStateFromDisk(owner))
+                        RenderWorkshopMods();
                     await RefreshLocalBatchButton().ConfigureAwait(true);
                 }
                 finally
