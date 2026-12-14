@@ -18,6 +18,7 @@ public sealed partial class ModsPane : UserControl
 {
     private readonly List<Button> _dynamicButtons = [];
     private readonly List<Button> _localModButtons = [];
+    private readonly List<ToggleSwitch> _localModToggles = [];
     // 「全部禁用 / 全部启用」当前该做哪个动作：null = 当前文件夹没有可切换的 .dll。
     private bool? _localBatchEnable;
     private readonly List<Control> _dynamicToggles = [];
@@ -116,6 +117,7 @@ public sealed partial class ModsPane : UserControl
         stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         stops.AddRange(_localModButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
+        stops.AddRange(_localModToggles.Where(t => t.IsEnabled && t.Visibility == Visibility.Visible));
         return stops.ToArray();
     }
 
@@ -282,7 +284,7 @@ public sealed partial class ModsPane : UserControl
 
         var titleStack = new StackPanel { Spacing = 3 };
         var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        nameRow.Children.Add(new TextBlock
+        var nameText = new TextBlock
         {
             Text = mod.EffectiveDisplayName,
             FontSize = 13.5,
@@ -290,7 +292,8 @@ public sealed partial class ModsPane : UserControl
             Foreground = mod.Enabled ? _textBrush : _mutedBrush,
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
-        });
+        };
+        nameRow.Children.Add(nameText);
         nameRow.Children.Add(new Border
         {
             Background = _accentSoftBrush,
@@ -306,24 +309,14 @@ public sealed partial class ModsPane : UserControl
         });
         titleStack.Children.Add(nameRow);
 
-        var meta = new List<string>
+        var metaText = new TextBlock
         {
-            isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}",
-            string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count),
-            mod.Enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用"),
-        };
-        if (!string.IsNullOrWhiteSpace(mod.TargetVersion))
-            meta.Add(mod.TargetVersion);
-        if (mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Any(p => string.Equals(p, f, StringComparison.OrdinalIgnoreCase))))
-            meta.Add(T("modsProxyTag", "代理模式"));
-
-        titleStack.Children.Add(new TextBlock
-        {
-            Text = string.Join(" · ", meta),
+            Text = DescribeModMeta(mod, mod.Enabled, isLocal),
             FontSize = 11.5,
             Foreground = _mutedBrush,
             TextWrapping = TextWrapping.Wrap,
-        });
+        };
+        titleStack.Children.Add(metaText);
         head.Children.Add(titleStack);
 
         var toggle = new ToggleSwitch
@@ -353,8 +346,10 @@ public sealed partial class ModsPane : UserControl
                 return;
             }
             SoundRequested?.Invoke(this, "toggle");
+            // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
+            nameText.Foreground = desired ? _textBrush : _mutedBrush;
+            metaText.Text = DescribeModMeta(mod, desired, isLocal);
             ModsChanged?.Invoke(this, EventArgs.Empty);
-            Refresh();
         };
         _dynamicToggles.Add(toggle);
         Grid.SetColumn(toggle, 1);
@@ -422,6 +417,23 @@ public sealed partial class ModsPane : UserControl
         return card;
     }
 
+    /// <summary>卡片副标题：版本 / 文件数 / 启用状态 / 目标版本 / 代理标记。</summary>
+    private string DescribeModMeta(WorkshopInstalledRecord mod, bool enabled, bool isLocal)
+    {
+        var meta = new List<string>
+        {
+            isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}",
+            string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count),
+            enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用"),
+        };
+        if (!string.IsNullOrWhiteSpace(mod.TargetVersion))
+            meta.Add(mod.TargetVersion);
+        if (mod.Files.Any(f => !f.Contains('/') &&
+                               mod.ProxyFiles.Any(p => string.Equals(p, f, StringComparison.OrdinalIgnoreCase))))
+            meta.Add(T("modsProxyTag", "代理模式"));
+        return string.Join(" · ", meta);
+    }
+
     private void RenderLocalFiles()
     {
         // 本地条目的按钮每重建一次就换一批：先把旧按钮从焦点链里摘掉，再清列表，
@@ -429,6 +441,7 @@ public sealed partial class ModsPane : UserControl
         foreach (var button in _localModButtons)
             FocusButtonRemoved?.Invoke(button);
         _localModButtons.Clear();
+        _localModToggles.Clear();
         LocalFilesHost.Children.Clear();
         // 先藏起整组开关：没有可切换的 .dll 时它不该占位，等拿到条目再决定显示哪种动作。
         _localBatchEnable = null;
@@ -572,18 +585,32 @@ public sealed partial class ModsPane : UserControl
             FontSize = 12,
             Foreground = _mutedBrush,
         });
-        label.Children.Add(new TextBlock
+        var nameText = new TextBlock
         {
             Text = name,
             FontSize = 12,
             Foreground = disabled ? _mutedBrush : _textBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
-        });
-        string? tagText = disabled
-            ? T("modsLocalDisabledTag", "已禁用")
-            : archive ? T("modsLocalArchiveTag", "压缩包") : null;
-        if (tagText is not null)
+        };
+        label.Children.Add(nameText);
+
+        // 「已禁用」标签常驻在行里，只切可见性：开关拨动时标签跟着淡入淡出，不必重建整行。
+        var disabledTag = new Border
+        {
+            Background = _accentSoftBrush,
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 1, 6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = disabled ? Visibility.Visible : Visibility.Collapsed,
+            Child = new TextBlock
+            {
+                Text = T("modsLocalDisabledTag", "已禁用"),
+                FontSize = 10.5,
+                Foreground = _onAccentSoftBrush,
+            },
+        };
+        if (archive)
         {
             label.Children.Add(new Border
             {
@@ -593,11 +620,15 @@ public sealed partial class ModsPane : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = tagText,
+                    Text = T("modsLocalArchiveTag", "压缩包"),
                     FontSize = 10.5,
                     Foreground = _onAccentSoftBrush,
                 },
             });
+        }
+        else
+        {
+            label.Children.Add(disabledTag);
         }
         row.Children.Add(label);
 
@@ -608,38 +639,71 @@ public sealed partial class ModsPane : UserControl
             VerticalAlignment = VerticalAlignment.Center,
         };
         string safeKey = LauncherPaths.SafeSegment(name);
+        string currentPath = entry;
         if (!isDir && LauncherLocalMods.CanToggle(entry))
         {
-            bool currentlyDisabled = disabled;
-            var toggle = CreateActionButton(
-                currentlyDisabled ? T("modsLocalEnable", "启用") : T("modsLocalDisable", "禁用"),
-                $"ModsLocalToggle_{safeKey}",
-                local: true);
-            toggle.Click += (_, _) => ToggleLocalMod(modsRoot, entry, currentlyDisabled);
+            var toggle = new ToggleSwitch
+            {
+                IsOn = !disabled,
+                MinWidth = 0,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAutomationId(toggle, $"ModsLocalToggle_{safeKey}");
+            AutomationProperties.SetName(toggle, name);
+            bool syncing = false;
+            toggle.Toggled += (_, _) =>
+            {
+                if (syncing)
+                    return;
+                bool desired = toggle.IsOn;
+                var result = LauncherLocalMods.SetEnabled(modsRoot, currentPath, desired, _language);
+                StatusText.Text = result.Message;
+                if (!result.Ok)
+                {
+                    syncing = true;
+                    toggle.IsOn = !desired;
+                    syncing = false;
+                    SoundRequested?.Invoke(this, "back");
+                    return;
+                }
+                currentPath = result.Path;
+                SoundRequested?.Invoke(this, "toggle");
+                // 原地更新颜色、文件名与标签：整页重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画就没了。
+                nameText.Text = Path.GetFileName(currentPath);
+                nameText.Foreground = desired ? _textBrush : _mutedBrush;
+                disabledTag.Visibility = desired ? Visibility.Collapsed : Visibility.Visible;
+                AutomationProperties.SetName(toggle, nameText.Text);
+                RefreshLocalBatchButton(modsRoot);
+            };
+            _localModToggles.Add(toggle);
             actions.Children.Add(toggle);
         }
 
         var remove = CreateActionButton(T("workshopUninstall", "卸载"), $"ModsLocalUninstall_{safeKey}", local: true);
-        remove.Click += (_, _) => _ = UninstallLocalModAsync(modsRoot, entry, name);
+        remove.Click += (_, _) => _ = UninstallLocalModAsync(modsRoot, currentPath, Path.GetFileName(currentPath));
         actions.Children.Add(remove);
         Grid.SetColumn(actions, 1);
         row.Children.Add(actions);
         return row;
     }
 
-    /// <summary>本地 .dll 的启用/禁用：只改文件名（.dll ↔ .dll.disabled），不动内容。</summary>
-    private void ToggleLocalMod(string modsRoot, string entry, bool currentlyDisabled)
+    /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
+    private void RefreshLocalBatchButton(string folderPath)
     {
-        SoundRequested?.Invoke(this, "selected");
-        var res = LauncherLocalMods.SetEnabled(modsRoot, entry, currentlyDisabled, _language);
-        StatusText.Text = res.Message;
-        if (!res.Ok)
+        try
         {
-            SoundRequested?.Invoke(this, "back");
-            return;
+            var entries = Directory.EnumerateFileSystemEntries(folderPath)
+                .Where(entry => !Directory.Exists(entry) &&
+                                LauncherLocalMods.IsModFileName(Path.GetFileName(entry)))
+                .ToList();
+            UpdateLocalBatchButton(entries);
         }
-        SoundRequested?.Invoke(this, "toggle");
-        RenderLocalFiles();
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>删除本地条目：先确认，再按文件/文件夹分别处理，最后只重建这一块列表。</summary>
