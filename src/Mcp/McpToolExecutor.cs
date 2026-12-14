@@ -47,7 +47,7 @@ internal static class McpToolExecutor
             "get_launcher_status" => await GetLauncherStatusAsync(cancellation).ConfigureAwait(false),
             "get_local_hardware" => McpToolResult.Ok(await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false)),
             "get_all_settings" => GetAllSettings(),
-            "list_repositories" => ListRepositories(),
+            "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args),
             "list_saves_and_mods" => ListSavesAndMods(),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
@@ -71,6 +71,13 @@ internal static class McpToolExecutor
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
         var installedBuilds = LauncherInstalledBuilds.Load();
+        string selectedVersion = settings.Ui.SelectedVersion;
+        bool selectedBuildPresent = !string.IsNullOrWhiteSpace(selectedVersion) &&
+            LauncherInstalledBuilds.IsVersionInstalled(settings.Ui.SelectedRepo, selectedVersion);
+        bool matchingPortPresent = activeInstalled is not null &&
+            (string.IsNullOrWhiteSpace(selectedVersion) || string.Equals(activeInstalled.Version, selectedVersion, StringComparison.OrdinalIgnoreCase)) &&
+            !string.IsNullOrWhiteSpace(activeInstalled.PortDir) && !string.IsNullOrWhiteSpace(activeInstalled.Exe) &&
+            File.Exists(Path.Combine(activeInstalled.PortDir, activeInstalled.Exe));
 
         var uniqueInstalledRepos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string r in settings.Installed.Keys)
@@ -96,7 +103,9 @@ internal static class McpToolExecutor
             {
                 ["repoId"] = settings.Ui.SelectedRepo,
                 ["selectedVersion"] = settings.Ui.SelectedVersion,
-                ["installedVersion"] = activeInstalled?.Version ?? string.Empty,
+                ["installedVersion"] = selectedBuildPresent ? selectedVersion : matchingPortPresent ? activeInstalled!.Version : string.Empty,
+                ["registeredPortVersion"] = activeInstalled?.Version ?? string.Empty,
+                ["selectedEntryPresent"] = selectedBuildPresent || matchingPortPresent,
                 ["buildBranch"] = activeInstalled?.BuildBranch ?? string.Empty,
                 ["source"] = activeInstalled?.Source ?? string.Empty
             },
@@ -116,7 +125,7 @@ internal static class McpToolExecutor
             },
             ["processes"] = new JsonObject
             {
-                ["launcherGuiRunning"] = McpToolHelpers.IsLauncherGuiRunning(),
+                ["launcherGuiRunning"] = McpToolHelpers.IsLauncherGuiRunning(includeSelf: true),
                 ["gameProcessRunning"] = gameRunning,
                 ["runningGameProcesses"] = gameProcs
             },
@@ -264,8 +273,17 @@ internal static class McpToolExecutor
 
     // ── 3. list_repositories ──────────────────────────────────────────────
 
-    private static McpToolResult ListRepositories()
+    private static async Task<McpToolResult> ListRepositoriesAsync(JsonObject args, CancellationToken cancellation)
     {
+        TryGetString(args, "repoId", out string filter);
+        filter = filter.Trim();
+        bool performance = TryGetBool(args, "includePerformance", out bool include) && include;
+        var refresh = await McpRepositoryCatalog.RefreshAsync(cancellation).ConfigureAwait(false);
+        var hardware = performance && refresh.Catalog is not null
+            ? await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false)
+            : null;
+        cancellation.ThrowIfCancellationRequested();
+
         var settings = LauncherSettingsStore.Reload();
         var builds = LauncherInstalledBuilds.Load();
 
@@ -280,6 +298,9 @@ internal static class McpToolExecutor
         var installedArray = new JsonArray();
         foreach (string repoId in allInstalledKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
+            cancellation.ThrowIfCancellationRequested();
+            if (filter.Length > 0 && !LauncherRepositoryInstall.Same(filter, repoId))
+                continue;
             settings.Installed.TryGetValue(repoId, out var port);
             buildsByRepo.TryGetValue(repoId, out var repoBuilds);
             string installPath = port?.PortDir ?? repoBuilds?.FirstOrDefault()?.Directory ?? string.Empty;
@@ -315,83 +336,8 @@ internal static class McpToolExecutor
             });
         }
 
-        // Load cached/known catalog (offline-safe).
-        var catalogArray = new JsonArray();
-        string catalogSource = "builtin";
-        var seenCatalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // 1) Try cached repos.json in cache directory
-        string cachedReposFile = Path.Combine(LauncherPaths.CacheDir, "repos.json");
-        if (File.Exists(cachedReposFile))
-        {
-            try
-            {
-                var parsed = RepositoryCatalog.Parse(File.ReadAllText(cachedReposFile));
-                catalogSource = "cache";
-                foreach (var repo in parsed.Repositories)
-                {
-                    if (!seenCatalog.Add(repo.Repo))
-                        continue;
-                    var vers = new JsonArray();
-                    foreach (var v in repo.Versions.Take(20))
-                        vers.Add(new JsonObject
-                        {
-                            ["name"] = v.Name,
-                            ["label"] = v.DisplayName,
-                            ["builtAt"] = v.BuiltAt
-                        });
-                    var cats = new JsonArray();
-                    foreach (string c in repo.Categories)
-                        cats.Add(c);
-                    catalogArray.Add(new JsonObject
-                    {
-                        ["repoId"] = repo.Repo,
-                        ["name"] = repo.Title(string.IsNullOrWhiteSpace(settings.Ui.Language) ? "zh-CN" : settings.Ui.Language),
-                        ["categories"] = cats,
-                        ["availableVersions"] = vers,
-                        ["isInstalled"] = allInstalledKeys.Contains(repo.Repo)
-                    });
-                }
-            }
-            catch
-            {
-                // Fall back gracefully to built-in config below.
-            }
-        }
-
-        // 2) Graceful offline fallback: built-in configuration repositories
-        if (catalogArray.Count == 0)
-        {
-            try
-            {
-                var builtIn = LauncherConfiguration.BuiltIn();
-                foreach (var repo in builtIn.Repositories)
-                {
-                    if (string.IsNullOrWhiteSpace(repo.Id) || !seenCatalog.Add(repo.Id))
-                        continue;
-                    catalogArray.Add(new JsonObject
-                    {
-                        ["repoId"] = repo.Id,
-                        ["name"] = repo.Name,
-                        ["enabled"] = repo.Enabled,
-                        ["availableVersions"] = new JsonArray(),
-                        ["isInstalled"] = allInstalledKeys.Contains(repo.Id)
-                    });
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        return McpToolResult.Ok(new JsonObject
-        {
-            ["ok"] = true,
-            ["activeRepoId"] = settings.Ui.SelectedRepo,
-            ["installed"] = installedArray,
-            ["catalogSource"] = catalogSource,
-            ["catalog"] = catalogArray
-        });
+        return McpRepositoryCatalog.Describe(refresh, settings.Ui.Language, settings.Ui.SelectedRepo,
+            allInstalledKeys, installedArray, filter, hardware);
     }
 
     // ── 4. get_diagnostics ────────────────────────────────────────────────
@@ -601,9 +547,10 @@ internal static class McpToolExecutor
                     launcherUpdateObj["packageSizeBytes"] = release.SizeBytes;
                 }
             }
-            catch (Exception error) when (error is not OutOfMemoryException)
+            catch (Exception error) when (!cancellation.IsCancellationRequested && error is not OutOfMemoryException)
             {
-                launcherUpdateObj["error"] = error.Message;
+                launcherUpdateObj["error"] = error is OperationCanceledException ? "timeout" : "launcher_check_failed";
+                launcherUpdateObj["hasUpdate"] = null;
             }
         }
 
@@ -614,9 +561,6 @@ internal static class McpToolExecutor
 
         try
         {
-            var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-            var catalog = await downloader.FetchCatalogAsync(cts.Token).ConfigureAwait(false);
-
             var installedByRepo = new Dictionary<string, List<InstalledBuild>>(StringComparer.OrdinalIgnoreCase);
             foreach (var build in LauncherInstalledBuilds.Load())
             {
@@ -636,11 +580,19 @@ internal static class McpToolExecutor
                     installedByRepo[repo] = [new InstalledBuild { Repo = repo, Version = entry.Version }];
             }
 
+            // A stale or retired-only snapshot cannot establish that a build is up to date.
+            var refresh = installedByRepo.Count > 0
+                ? await McpRepositoryCatalog.RefreshAsync(cts.Token).ConfigureAwait(false)
+                : default;
+            if (refresh.UsedFallback)
+                repoCheckError = "catalog_unavailable";
             var adapters = LauncherGpuInventory.Detect();
             foreach (var (repo, builds) in installedByRepo)
             {
+                if (refresh.UsedFallback || refresh.Catalog is null)
+                    break;
                 checkedCount++;
-                var repository = catalog.Repositories.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo));
+                var repository = refresh.Catalog.Find(repo);
                 if (repository is null)
                     continue;
                 var target = LauncherUpdates.FindCatalogUpdate(repository, builds, adapters);
@@ -657,9 +609,9 @@ internal static class McpToolExecutor
                 });
             }
         }
-        catch (Exception error) when (error is not OutOfMemoryException)
+        catch (Exception error) when (!cancellation.IsCancellationRequested && error is not OutOfMemoryException)
         {
-            repoCheckError = error.Message;
+            repoCheckError = error is OperationCanceledException ? "timeout" : "catalog_check_failed";
         }
 
         var repoSection = new JsonObject
@@ -670,13 +622,21 @@ internal static class McpToolExecutor
         if (repoCheckError is not null)
             repoSection["error"] = repoCheckError;
 
-        return McpToolResult.Ok(new JsonObject
+        cancellation.ThrowIfCancellationRequested();
+        bool launcherFailed = launcherUpdateObj.ContainsKey("error");
+        bool failed = repoCheckError is not null && (launcherFailed || !UpdateTrustConfiguration.Compiled.IsConfigured);
+        var result = new JsonObject
         {
-            ["ok"] = true,
+            ["ok"] = !failed,
+            ["scope"] = "launcher_and_installed_repositories",
+            ["status"] = failed ? "failed" : launcherFailed || repoCheckError is not null ? "partial" : "ready",
             ["checkedAtUtc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             ["launcherUpdate"] = launcherUpdateObj,
             ["repositoryUpdates"] = repoSection
-        });
+        };
+        if (failed)
+            result["message"] = "Update checks failed. Use list_repositories to discover available repositories.";
+        return new McpToolResult(result, IsError: failed);
     }
 
     // ── 7. update_settings ────────────────────────────────────────────────
@@ -1222,12 +1182,25 @@ internal static class McpToolExecutor
         if (!settingsChanged && !appearanceChanged && !connectionChanged)
             return McpToolResult.Fail("no_changes", "No recognized settings fields were provided.");
 
-        if (settingsChanged && !McpToolHelpers.SaveSettingsWithBackup(settings))
-            return McpToolResult.Fail("save_failed", "Failed to save settings.json atomically.");
-        if (appearanceChanged && !LauncherAppearanceFile.Save(appearance))
-            return McpToolResult.Fail("save_failed", "Failed to save appearance.json atomically.");
-        if (connectionChanged && !LauncherConnectionRuntime.Apply(connection))
-            return McpToolResult.Fail("save_failed", "Failed to save connection.json atomically.");
+        var verifiedFiles = new JsonArray();
+        McpToolResult SaveFailed(string file) => McpToolResult.Fail("save_failed",
+            $"Could not save and verify {file}. Check current settings before retrying.",
+            new JsonObject { ["unverifiedFile"] = file, ["verifiedFiles"] = verifiedFiles });
+        if (settingsChanged)
+        {
+            if (!McpToolHelpers.SaveSettingsWithBackup(settings)) return SaveFailed("settings.json");
+            verifiedFiles.Add("settings.json");
+        }
+        if (appearanceChanged)
+        {
+            if (!McpToolHelpers.SaveAppearanceVerified(appearance)) return SaveFailed("appearance.json");
+            verifiedFiles.Add("appearance.json");
+        }
+        if (connectionChanged)
+        {
+            if (!McpToolHelpers.SaveConnectionVerified(connection)) return SaveFailed("connection.json");
+            verifiedFiles.Add("connection.json");
+        }
 
         bool guiNotified = McpToolHelpers.NotifyRunningGuiReloadSettings();
 
@@ -1235,9 +1208,12 @@ internal static class McpToolExecutor
         {
             ["ok"] = true,
             ["updatedFields"] = updatedFields,
-            ["settingsBackupPath"] = settingsChanged ? LauncherSettingsPaths.Backup("settings.json") : null,
-            ["appearanceBackupPath"] = appearanceChanged ? LauncherSettingsPaths.Backup("appearance.json") : null,
-            ["connectionBackupPath"] = connectionChanged ? LauncherSettingsPaths.Backup("connection.json") : null,
+            ["persistedVerified"] = true,
+            ["verifiedFiles"] = verifiedFiles,
+            ["guiReloadVerified"] = false,
+            ["settingsBackupPath"] = settingsChanged ? McpToolHelpers.ExistingBackup("settings.json") : null,
+            ["appearanceBackupPath"] = appearanceChanged ? McpToolHelpers.ExistingBackup("appearance.json", "LAUNCHER_APPEARANCE_DIR") : null,
+            ["connectionBackupPath"] = connectionChanged ? McpToolHelpers.ExistingBackup("connection.json", "LAUNCHER_CONNECTION_DIR") : null,
             ["guiReloadNotified"] = guiNotified
         });
     }
@@ -1270,6 +1246,8 @@ internal static class McpToolExecutor
 
         if (TryGetString(args, "selectedVersion", out string? selVersion))
         {
+            if (!string.Equals(settings.Ui.SelectedRepo, targetRepo, StringComparison.OrdinalIgnoreCase))
+                return McpToolResult.Fail("inactive_repository", "Select the target repository before changing its selectedVersion.");
             string trimmedVer = selVersion.Trim();
             if (trimmedVer.Length > 0 && !LauncherProtocol.IsSafeValue(trimmedVer))
                 return McpToolResult.Fail("invalid_version", $"Invalid selectedVersion '{trimmedVer}'.");
@@ -1395,18 +1373,21 @@ internal static class McpToolExecutor
             return McpToolResult.Fail("no_changes", "No recognized repository config fields were provided.");
 
         if (!McpToolHelpers.SaveSettingsWithBackup(settings))
-            return McpToolResult.Fail("save_failed", "Failed to save settings.json atomically.");
+            return McpToolResult.Fail("save_failed", "Could not save and verify repository settings.");
 
         bool guiNotified = McpToolHelpers.NotifyRunningGuiReloadSettings();
 
         return McpToolResult.Ok(new JsonObject
         {
             ["ok"] = true,
+            ["persistedVerified"] = true,
+            ["guiReloadVerified"] = false,
             ["activeRepoId"] = settings.Ui.SelectedRepo,
+            ["selectedVersion"] = settings.Ui.SelectedVersion,
             ["targetRepoId"] = targetRepo,
             ["usingRepoOverride"] = settings.HasRepoParamsOverride(targetRepo),
             ["effectiveParams"] = SerializeLaunchParams(settings.EffectiveParamsFor(targetRepo)),
-            ["settingsBackupPath"] = LauncherSettingsPaths.Backup("settings.json"),
+            ["settingsBackupPath"] = McpToolHelpers.ExistingBackup("settings.json"),
             ["guiReloadNotified"] = guiNotified
         });
     }
@@ -1423,7 +1404,7 @@ internal static class McpToolExecutor
             return McpToolResult.Fail("invalid_action", $"Unsupported action '{action}'. Allowed: inspect, prune_old, clear_repo, clear_all.");
 
         bool dryRun = McpToolDefinitions.IsShaderCachePreview(args);
-        var settings = LauncherSettingsStore.Reload();
+        var settings = LauncherSettingsStore.Load(persistMigration: false);
 
         if (action != "inspect" && !dryRun)
         {
@@ -1497,9 +1478,8 @@ internal static class McpToolExecutor
             }
 
             var pruneRes = LauncherShaderCleanup.PruneOldest(managedRoots, maxBytes, protectedPaths);
-            return McpToolResult.Ok(new JsonObject
+            return CleanupResult(new JsonObject
             {
-                ["ok"] = true,
                 ["action"] = "prune_old",
                 ["dryRun"] = false,
                 ["maxGb"] = maxGb,
@@ -1509,7 +1489,7 @@ internal static class McpToolExecutor
                 ["freedBytes"] = pruneRes.FreedBytes,
                 ["freedFormatted"] = LauncherPaths.FormatBytes(pruneRes.FreedBytes),
                 ["failedFiles"] = pruneRes.Failed
-            });
+            }, pruneRes.Failed > 0 || pruneRes.RemainingBytes > maxBytes);
         }
 
         if (action == "clear_repo")
@@ -1538,16 +1518,18 @@ internal static class McpToolExecutor
                 });
             }
 
-            var cleared = Directory.Exists(cacheDir)
-                ? LauncherShaderCleanup.Clear(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repoId), protectedPaths)
-                : default;
-            settings.ForgetShaderCompiled(repoId);
-            McpToolHelpers.SaveSettingsWithBackup(settings);
-            McpToolHelpers.NotifyRunningGuiReloadSettings();
-
-            return McpToolResult.Ok(new JsonObject
+            LauncherShaderCleanup.Result cleared;
+            try
             {
-                ["ok"] = true,
+                cleared = LauncherShaderCleanup.Clear(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repoId), protectedPaths);
+            }
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                return McpToolResult.Fail("cache_unavailable", "The cache directory is unavailable or protected.");
+            }
+            settings.ForgetShaderCompiled(repoId);
+            return CleanupResult(new JsonObject
+            {
                 ["action"] = "clear_repo",
                 ["dryRun"] = false,
                 ["repoId"] = repoId,
@@ -1556,7 +1538,7 @@ internal static class McpToolExecutor
                 ["freedBytes"] = cleared.Bytes,
                 ["freedFormatted"] = LauncherPaths.FormatBytes(cleared.Bytes),
                 ["failedFiles"] = cleared.Failed
-            });
+            }, cleared.Failed > 0, settings);
         }
 
         // clear_all
@@ -1589,6 +1571,7 @@ internal static class McpToolExecutor
         long totalFreed = 0;
         int totalFiles = 0;
         int totalFailed = 0;
+        int failedRoots = 0;
         foreach (string root in managedRoots)
         {
             try
@@ -1597,28 +1580,42 @@ internal static class McpToolExecutor
                 totalFreed += res.Bytes;
                 totalFiles += res.Files;
                 totalFailed += res.Failed;
+                if (res.Failed > 0) failedRoots++;
             }
-            catch (InvalidOperationException)
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
-                totalFailed++;
+                failedRoots++;
             }
         }
         foreach (string repo in settings.Installed.Keys.ToArray())
             settings.ForgetShaderCompiled(repo);
-        McpToolHelpers.SaveSettingsWithBackup(settings);
-        McpToolHelpers.NotifyRunningGuiReloadSettings();
-
-        return McpToolResult.Ok(new JsonObject
+        return CleanupResult(new JsonObject
         {
-            ["ok"] = true,
             ["action"] = "clear_all",
             ["dryRun"] = false,
-            ["rootsCleared"] = managedRoots.Count,
+            ["rootsCleared"] = managedRoots.Count - failedRoots,
+            ["failedRoots"] = failedRoots,
             ["deletedFiles"] = totalFiles,
             ["freedBytes"] = totalFreed,
             ["freedFormatted"] = LauncherPaths.FormatBytes(totalFreed),
             ["failedFiles"] = totalFailed
-        });
+        }, failedRoots > 0, settings);
+    }
+
+    private static McpToolResult CleanupResult(JsonObject result, bool incomplete, LauncherSettings? settings = null)
+    {
+        if (settings is not null)
+        {
+            bool saved = McpToolHelpers.SaveSettingsWithBackup(settings);
+            result["persistedVerified"] = saved;
+            result["guiReloadNotified"] = saved && McpToolHelpers.NotifyRunningGuiReloadSettings();
+            if (!saved)
+                return McpToolResult.Fail("save_failed", "Cache cleanup ran, but its settings could not be verified.", result);
+        }
+        if (incomplete)
+            return McpToolResult.Fail("cleanup_incomplete", "Cache cleanup was incomplete. Check the counts before retrying.", result);
+        result["ok"] = true;
+        return McpToolResult.Ok(result);
     }
 
     // ── 10. backup_saves ──────────────────────────────────────────────────
@@ -1654,6 +1651,16 @@ internal static class McpToolExecutor
         var backup = LauncherSaves.Backup(settings, savesDir, label);
         if (!backup.Ok)
             return McpToolResult.Fail("backup_failed", backup.Error);
+        try
+        {
+            using var archive = System.IO.Compression.ZipFile.OpenRead(backup.File);
+            if (archive.Entries.Count == 0 || new FileInfo(backup.File).Length != backup.Bytes)
+                return McpToolResult.Fail("backup_unverified", "The save archive is empty or changed after creation.");
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return McpToolResult.Fail("backup_unverified", "The save archive could not be reopened after backup rotation.");
+        }
 
         var pruned = new JsonArray();
         foreach (string rem in backup.Removed)
@@ -1703,15 +1710,9 @@ internal static class McpToolExecutor
             Version: version,
             Source: source);
 
-        var (uiOpened, delivery, uri) = McpToolHelpers.DeliverProtocolToUi(request);
-
-        return McpToolResult.Ok(new JsonObject
+        return DispatchUiRequest(request, "download_requested", new JsonObject
         {
-            ["ok"] = true,
-            ["status"] = "ui_download_opened",
-            ["uiOpened"] = uiOpened,
-            ["delivery"] = delivery,
-            ["uri"] = uri,
+            ["installationVerified"] = false,
             ["repoId"] = repoId,
             ["version"] = version,
             ["source"] = source
@@ -1762,21 +1763,15 @@ internal static class McpToolExecutor
             ? LauncherSaves.ListSlots(savesDir).Count
             : 0;
 
-        string warning = "Deletion is NEVER performed directly from MCP. Launcher VI has been opened with a native confirmation dialog — the user must physically confirm deletion in the UI.";
+        string warning = "MCP never deletes repositories directly. The user must confirm deletion in Launcher VI. Check the launcher for the dialog.";
         if (repoModsCount > 0 || saveSlotCount > 0)
             warning += $" Detected {repoModsCount} Workshop mod(s) targeting this repo and {saveSlotCount} save slot(s); consider running backup_saves first.";
 
         // STRICT GATE: Never delete any file here! Only dispatch protocol IPC to foreground UI + native ContentDialog.
         var request = new LauncherProtocolRequest(LauncherProtocolActivation.DeleteRepo, Target: repoId);
-        var (uiOpened, delivery, uri) = McpToolHelpers.DeliverProtocolToUi(request);
-
-        return McpToolResult.Ok(new JsonObject
+        return DispatchUiRequest(request, "awaiting_user_confirmation", new JsonObject
         {
-            ["ok"] = true,
-            ["status"] = "awaiting_user_confirmation",
-            ["uiOpened"] = uiOpened,
-            ["delivery"] = delivery,
-            ["uri"] = uri,
+            ["deletionVerified"] = false,
             ["repoId"] = repoId,
             ["installPath"] = installPath,
             ["estimatedBytes"] = estimatedBytes,
@@ -1806,17 +1801,23 @@ internal static class McpToolExecutor
         }
 
         var request = new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: canonicalPage);
-        var (uiOpened, delivery, uri) = McpToolHelpers.DeliverProtocolToUi(request);
+        return DispatchUiRequest(request, "page_requested", new JsonObject { ["page"] = canonicalPage });
+    }
 
-        return McpToolResult.Ok(new JsonObject
-        {
-            ["ok"] = true,
-            ["status"] = "ui_page_opened",
-            ["uiOpened"] = uiOpened,
-            ["delivery"] = delivery,
-            ["page"] = canonicalPage,
-            ["uri"] = uri
-        });
+    private static McpToolResult DispatchUiRequest(LauncherProtocolRequest request, string status, JsonObject payload)
+    {
+        // IPC and process creation only acknowledge dispatch. Neither confirms a rendered
+        // page, an accepted dialog, or completion of a download.
+        var (dispatched, delivery, uri) = McpToolHelpers.DeliverProtocolToUi(request);
+        payload["delivery"] = delivery;
+        payload["uri"] = uri;
+        payload["dispatched"] = dispatched;
+        payload["uiVerified"] = false;
+        if (!dispatched)
+            return McpToolResult.Fail("ui_dispatch_failed", "The request was not sent to Launcher VI.", payload);
+        payload["ok"] = true;
+        payload["status"] = status;
+        return McpToolResult.Ok(payload);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
