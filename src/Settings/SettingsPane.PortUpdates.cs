@@ -9,7 +9,7 @@ namespace LauncherVI;
 /// Settings → Updates: port (deployed repository) update checking and silent updates.
 ///
 /// This is the C# counterpart of the source launcher's "cloud control" panel: it
-/// lists every deployed port that has a newer GitHub release, lets the user apply
+/// lists every deployed port that has a newer catalog version, lets the user apply
 /// them one at a time or all at once, and exposes the auto-check / silent-update
 /// switches plus the recheck interval.
 /// </summary>
@@ -76,8 +76,8 @@ public sealed partial class SettingsPane
 
         string summary = progressNote ?? string.Empty;
         if (summary.Length == 0 && result is not null)
-            summary = string.Format(_text("portUpdateSummaryFormat"), count, result.CheckedCount,
-                DescribeCheckedAt(result.CheckedAt));
+            summary = result.WithSkipped(string.Format(_text("portUpdateSummaryFormat"), count, result.CheckedCount,
+                DescribeCheckedAt(result.CheckedAt)), _text);
         PortUpdateSummaryText.Text = summary;
 
         PortUpdatesPanel.Children.Clear();
@@ -88,7 +88,7 @@ public sealed partial class SettingsPane
                 ? _text("portUpdateChecking")
                 : result is null
                     ? _text("portUpdateNeverChecked")
-                    : _text("portUpdateNone");
+                    : result.EmptySummary(_text);
             return;
         }
 

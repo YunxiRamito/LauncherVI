@@ -1242,7 +1242,7 @@ internal sealed class RepositoryDownloader
         return RepositoryQuota.Parse(body);
     }
 
-    internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation)
+    internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation, bool allowOffline = true)
     {
         string body;
         string? etag;
@@ -1256,7 +1256,7 @@ internal sealed class RepositoryDownloader
             body = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
             live = RepositoryCatalog.Parse(body);
         }
-        catch (Exception error) when (!cancellation.IsCancellationRequested
+        catch (Exception error) when (allowOffline && !cancellation.IsCancellationRequested
                                       && (error is HttpRequestException or IOException or InvalidDataException
                                           or TaskCanceledException))
         {

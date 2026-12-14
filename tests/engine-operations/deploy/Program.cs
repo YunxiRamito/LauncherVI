@@ -16,6 +16,18 @@ void Check(bool condition, string message)
 }
 
 const string repo = "owner/port";
+Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
+    && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
+    && !LauncherPipelineWarmup.IsLarpRepo("owner/vodka-other")
+    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA pipeline family");
+string cache = Path.Combine(root, "cache-diagnostic");
+Directory.CreateDirectory(Path.Combine(cache, "pipelines"));
+File.WriteAllBytes(Path.Combine(cache, "pipelines", "created-shaders.bin"), [1, 2, 3]);
+Check(LauncherPipelineWarmup.DescribeCreatedFiles(cache).Contains("created-shaders.bin 3 B")
+    && !LauncherPipelineWarmup.IndexStamp.Read(cache, true).Exists, "Shader bodies alone are not a pipeline index");
+File.WriteAllBytes(Path.Combine(cache, "created-pipelines.bin"), [1, 2]);
+Check(LauncherPipelineWarmup.DescribeCreatedFiles(cache).Contains("created-pipelines.bin 2 B")
+    && LauncherPipelineWarmup.IndexStamp.Read(cache, true).Size == 2, "Pipeline bytes stay independent of shader bodies");
 string ports = Path.Combine(root, "ports");
 string port = Path.Combine(ports, LauncherPaths.RepoSegment(repo));
 string oldExe = Path.Combine(port, "old.exe");
@@ -63,6 +75,25 @@ async Task<DeployOutcome> Deploy(string tag, string file, string hint, string[]?
 
 try
 {
+    // A skipped repository is neither current nor a failed deployment. The persisted
+    // result drives both automatic update notices and the manual check panel.
+    static string Text(string key) => key switch
+    {
+        "portUpdateSkipped" => "{0} skipped",
+        "portUpdateChip" => "{0} available",
+        _ => key,
+    };
+    var checkResult = System.Text.Json.JsonSerializer.Deserialize<UpdateCheckResult>("""{"CheckedCount":1}""")!;
+    Check(checkResult.FormatSummary(Text) == "portUpdateNone", "Older results default to zero skipped repositories");
+    checkResult.SkippedCount = 2;
+    Check(checkResult.FormatSummary(Text) == "portUpdateNone · 2 skipped", "A partial comparison reports skips");
+    checkResult.CheckedCount = 0;
+    Check(checkResult.FormatSummary(Text) == "portUpdateNoComparison · 2 skipped", "No comparable versions is not up to date");
+    checkResult.CheckedCount = 1;
+    checkResult.Updates.Add(new UpdateCandidate { Repo = repo, LatestVersion = "v2" });
+    var restored = System.Text.Json.JsonSerializer.Deserialize<UpdateCheckResult>(System.Text.Json.JsonSerializer.Serialize(checkResult))!;
+    Check(restored.FormatSummary(Text) == "1 available · owner/port v2 · 2 skipped", "Updates and skips survive a restart together");
+
     var settings = LauncherSettingsStore.Current;
     settings.DeployRoot = ports;
     var original = await Deploy("v1", "old.exe", "");

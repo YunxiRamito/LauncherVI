@@ -42,6 +42,30 @@ internal static class LauncherPipelineWarmup
     /// <summary>larp 运行时记录的已创建管线清单。</summary>
     internal const string LarpCreatedPipelinesFile = "created-pipelines.bin";
 
+    // Diagnostic only. Shader bodies alone do not make a reusable pipeline index.
+    internal static string DescribeCreatedFiles(string cacheDir)
+    {
+        string Describe(string name)
+        {
+            try
+            {
+                foreach (string dir in new[] { cacheDir, Path.Combine(cacheDir, "pipelines") })
+                {
+                    var file = new FileInfo(Path.Combine(dir, name));
+                    if (file.Exists)
+                        return $"{name} {file.Length} B";
+                }
+                return $"{name} 未找到";
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException)
+            {
+                return $"{name} 无法读取";
+            }
+        }
+        return $"{Describe(LarpCreatedPipelinesFile)}，{Describe("created-shaders.bin")}";
+    }
+
     /// <summary>larp v1.2.4+ 预热完成后写出的管线预热清单。</summary>
     internal const string LarpWarmManifestFile = "warm-manifest-v1.bin";
 

@@ -4153,6 +4153,10 @@ Check(LauncherLaunchMerge.DescribePrecedence().StartsWith("端口配置档"),
         using var offlineClient = new HttpClient(new FixtureHttpHandler((_, _) =>
             throw new HttpRequestException("Offline fixture")));
         var dead = new RepositoryDownloader(offlineClient, "https://fixture.test", "https://fixture.test/catalog");
+        bool checkFailed = false;
+        try { await dead.FetchCatalogAsync(CancellationToken.None, allowOffline: false); }
+        catch (HttpRequestException) { checkFailed = true; }
+        Check(checkFailed, "检查更新需要在线目录，不能用本地快照覆盖上一次成功结果");
         var offline = await dead.FetchCatalogAsync(CancellationToken.None);
         var offlineV1 = offline.Find("owner/keep")?.Versions.SingleOrDefault();
         Check(offlineV1 is { Name: "v1", Retired: true } && offlineV1.Launch.Arguments.SequenceEqual(["--old"]),

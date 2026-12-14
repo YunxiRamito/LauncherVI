@@ -114,9 +114,8 @@ public sealed partial class MainWindow
                 return;
 
             UpdatePortUpdateChip(result);
-            string summary = LauncherUpdates.FormatSummary(result.Updates);
             if (result.Updates.Count > 0)
-                ShowLauncherNotice("ports.available", _text.Get("portUpdateList"), summary);
+                ShowLauncherNotice("ports.available", _text.Get("portUpdateList"), result.FormatSummary(_text.Get));
 
             // Silent update: redeploy immediately, in the background, without focus changes.
             if (LauncherRuntime.Settings.Updates.AutoApply && result.Updates.Count > 0)
@@ -239,7 +238,7 @@ public sealed partial class MainWindow
             .ConfigureAwait(true);
         UpdatePortUpdateChip(result);
         if (!silent)
-            ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), LauncherUpdates.FormatSummary(result.Updates));
+            ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), result.FormatSummary(_text.Get));
     }
 
     private void PortAutoCheckChanged(bool enabled)
