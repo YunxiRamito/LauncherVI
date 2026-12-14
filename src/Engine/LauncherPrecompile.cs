@@ -252,14 +252,15 @@ internal static class LauncherPrecompile
     }
 
     /// <summary>当设置中启用了“缓存过大时自动清理旧着色器”且总占用超过上限时，按最久未修改优先清理旧着色器。</summary>
+    /// <param name="shouldStop">清理途中复查：返回 true 立刻停手（例如玩家这时点了启动）。</param>
     internal static LauncherShaderCleanup.PruneResult PruneOldShadersIfOverLimit(
-        LauncherSettings settings, params string[] protectedPaths)
+        LauncherSettings settings, Func<bool>? shouldStop = null, params string[] protectedPaths)
     {
         if (!settings.Precompile.AutoPruneCache)
             return default;
         int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
         long maxBytes = limitGb * 1024L * 1024L * 1024L;
-        return LauncherShaderCleanup.PruneOldest(ManagedShaderCacheRoots(settings), maxBytes, protectedPaths);
+        return LauncherShaderCleanup.PruneOldest(ManagedShaderCacheRoots(settings), maxBytes, protectedPaths, shouldStop);
     }
 
     // ---------------------------------------------------------------- 旧版缓存清理（P1-3 之前按版本分的目录）

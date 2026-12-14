@@ -39,7 +39,9 @@ public sealed partial class MainWindow
             {
                 if (_closed || _clearingShaders || ShaderCacheInUse())
                     return;
-                var result = LauncherPrecompile.PruneOldShadersIfOverLimit(settings, protect);
+                // 清理途中每十几个文件复查一次运行状态：玩家可能在这期间点了启动。
+                var result = LauncherPrecompile.PruneOldShadersIfOverLimit(settings,
+                    () => _closed || _clearingShaders || ShaderCacheInUse(), protect);
                 if (result.Files > 0 || result.Failed > 0)
                 {
                     LauncherLog.Write("precompile",

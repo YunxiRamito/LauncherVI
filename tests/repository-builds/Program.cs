@@ -1540,6 +1540,32 @@ const string ExtrasJson = """
             "marker": "old.dll",
             "command": ["get-old"]
           },
+          {
+            "id": "trainer-explicit",
+            "target": "{dataDir}/trainer",
+            "marker": "trainer.dll",
+            "kind": "mod",
+            "command": ["get-trainer"]
+          },
+          {
+            "id": "worldsmith-legacy",
+            "target": "{installDir}",
+            "marker": "mods/worldsmith.dll",
+            "command": ["get-worldsmith"]
+          },
+          {
+            "id": "component-under-mods",
+            "target": "{installDir}",
+            "marker": "mods/component.dll",
+            "kind": "component",
+            "command": ["get-component"]
+          },
+          {
+            "id": "dlss-runtime",
+            "target": "{installDir}/dlss",
+            "marker": "nvngx_dlss.dll",
+            "command": ["get-dlss"]
+          },
           { "id": "no-way", "target": "{dataDir}/no-way", "marker": "x.dll" },
           { "id": "no-target", "marker": "x.dll", "command": ["get-x"] }
         ]
@@ -1552,7 +1578,7 @@ const string ExtrasJson = """
 var extrasCatalog = RepositoryCatalog.Parse(ExtrasJson);
 var extrasVersion = extrasCatalog.Find("owner/extras")?.Versions
     .FirstOrDefault(version => version.Name == "20261204_1");
-Check(extrasVersion is { Extras.Count: 3 }, "extras with no install route or no target are dropped from the contract");
+Check(extrasVersion is { Extras.Count: 7 }, "extras with no install route or no target are dropped from the contract");
 
 var zipExtra = extrasVersion!.Extras.First(extra => extra.Id == "vendor-a");
 var zip = zipExtra.Source;
@@ -1579,6 +1605,16 @@ Check(filesExtra.Marker.Length == 0 && filesExtra.IsActionable,
 var legacyExtra = extrasVersion.Extras.First(extra => extra.Id == "legacy");
 Check(legacyExtra.Source is null && legacyExtra.Command.SequenceEqual(["get-old"]) && legacyExtra.IsActionable,
     "an old contract with only a port command still parses and stays installable");
+
+var explicitModExtra = extrasVersion.Extras.First(extra => extra.Id == "trainer-explicit");
+Check(explicitModExtra.IsMod, "kind: mod explicitly classifies an extra as a Mod");
+var legacyWorldsmithExtra = extrasVersion.Extras.First(extra => extra.Id == "worldsmith-legacy");
+Check(legacyWorldsmithExtra.IsMod, "legacy marker under mods/ falls back to Mod classification");
+var componentUnderModsExtra = extrasVersion.Extras.First(extra => extra.Id == "component-under-mods");
+Check(!componentUnderModsExtra.IsMod, "kind: component overrides a marker under mods/");
+var dlssRuntimeExtra = extrasVersion.Extras.First(extra => extra.Id == "dlss-runtime");
+Check(!dlssRuntimeExtra.IsMod && !zipExtra.IsMod && !filesExtra.IsMod && !legacyExtra.IsMod,
+    "DLSS runtime and ordinary extras remain non-Mods");
 
 
 // ——— 管线预热判据（Darner 部署后「完全不 warm」那次事故）———————————————

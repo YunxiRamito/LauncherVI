@@ -39,6 +39,12 @@ internal sealed record PendingRollbackResult(
 /// </summary>
 public static class UpdateWatchdog
 {
+    /// <summary>
+    /// 启动尝试次数的合理上限。默认 <c>MaxCrashBoots = 2</c>，1000 已经远超任何真实场景；
+    /// 超过就说明 pending 记录被手改或写坏了，按无效处理，而不是让计数溢出。
+    /// </summary>
+    internal const int MaxReasonableBootAttempts = 1000;
+
     public const string PendingUpdateFileName = "pending-update.json";
     public const string RollbackStateFileName = "rollback-state.json";
     public const string CrashQueueDirectoryName = "crash-queue";
@@ -242,7 +248,12 @@ public static class UpdateWatchdog
         if (pending is null)
             return false;
 
-        var incremented = pending with { BootAttempts = checked(pending.BootAttempts + 1) };
+        // 饱和而不是 checked：这个文件可能被手改或写坏，溢出异常会逃出调用方的过滤器，
+        // 结果是「每次启动都崩、而且因为文件还在永远自愈不了」。
+        var incremented = pending with
+        {
+            BootAttempts = pending.BootAttempts >= int.MaxValue ? int.MaxValue : pending.BootAttempts + 1,
+        };
         try
         {
             WritePendingUpdate(installDirectory, incremented);
@@ -414,7 +425,9 @@ public static class UpdateWatchdog
             throw new InvalidDataException($"Unsupported pending update schema '{record.Schema}'.");
         if (!UpdateVersion.IsValid(record.NewVersion) || !UpdateVersion.IsValid(record.PreviousVersion))
             throw new InvalidDataException("Pending update versions are invalid.");
-        if (record.BootAttempts < 0 || record.MaxCrashBoots < 1)
+        if (record.BootAttempts < 0 || record.MaxCrashBoots < 1
+            || record.BootAttempts > MaxReasonableBootAttempts
+            || record.MaxCrashBoots > MaxReasonableBootAttempts)
             throw new InvalidDataException("Pending update boot attempt thresholds are invalid.");
         ValidateBackupDirectory(record.BackupDirectory, parentDirectory);
 

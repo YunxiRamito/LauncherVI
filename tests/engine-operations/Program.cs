@@ -133,6 +133,17 @@ void TestShaderCleanup()
         "auto-prune removes oldest shaders first and preserves newest shaders");
     Check(File.Exists(keepIndex) && File.Exists(keepSource),
         "auto-prune preserves pipeline index and non-compiled shader source files");
+
+    // 清理途中被叫停：玩家在清理多 GB 缓存时点了启动，必须立刻停手。
+    string pruneRootC = Path.Combine(root, "prune-cache-c");
+    for (int i = 0; i < 20; i++)
+        PutSized(pruneRootC, $"shaders/f{i:00}.dxil", 10, now.AddDays(-20 + i));
+    int stopChecks = 0;
+    var stopped = LauncherShaderCleanup.PruneOldest([pruneRootC], maxBytes: 50, protectedPaths: null,
+        shouldStop: () => ++stopChecks >= 1);
+    // 每 16 个文件复查一次；第 16 个进来时发现该停，所以已删 15 个、剩 5 个。
+    Check(stopped.Files == 15 && Directory.GetFiles(Path.Combine(pruneRootC, "shaders")).Length == 5,
+        "auto-prune stops within one poll window when the caller asks it to");
 }
 
 void Check(bool condition, string name)
@@ -143,9 +154,72 @@ void Check(bool condition, string name)
     Console.WriteLine("PASS: " + name);
 }
 
+void TestGameDirectoryProbe()
+{
+    string box = Path.Combine(root, "game-dir-probe");
+    Directory.CreateDirectory(box);
+    string exe = LauncherGameAssets.ScarlettExecutable;
+
+    Check(LauncherGameDirProbe.Inspect(string.Empty).State == GameDirectoryState.Unset,
+        "blank game folder is reported as unset");
+    Check(LauncherGameDirProbe.Inspect(Path.Combine(box, "absent")).State == GameDirectoryState.Missing,
+        "absent game folder is reported as missing");
+
+    // 只有主程序、没有归档：算「找到了」，但要提醒结构不完整。
+    string ready = Path.Combine(box, "ready");
+    Directory.CreateDirectory(ready);
+    File.WriteAllBytes(Path.Combine(ready, exe), [0]);
+    var probe = LauncherGameDirProbe.Inspect(ready);
+    Check(probe.State == GameDirectoryState.Ready && probe.HasExecutable,
+        "game executable at the root is accepted");
+    Check(probe.MissingArchives.Count == LauncherGameAssets.Archives.Length && probe.ArchiveDirectory.Length == 0,
+        "executable without archives carries a structure warning");
+
+    // 归档与随附标题 DLL 齐了：结构没有问题，界面不该再提醒。
+    foreach (string name in LauncherGameAssets.Archives)
+        File.WriteAllBytes(Path.Combine(ready, name), [1]);
+    foreach (string name in LauncherGameAssets.TitleDlls)
+        File.WriteAllBytes(Path.Combine(ready, name), [1]);
+    probe = LauncherGameDirProbe.Inspect(ready);
+    Check(probe.State == GameDirectoryState.Ready && !probe.HasStructureWarning,
+        "a complete game folder has no structure warning");
+
+    // 解压多套一层：外层没有 exe，唯一的子目录里有。
+    string outer = Path.Combine(box, "outer");
+    string inner = Path.Combine(outer, "GTA VI");
+    Directory.CreateDirectory(inner);
+    File.WriteAllBytes(Path.Combine(inner, exe), [0]);
+    probe = LauncherGameDirProbe.Inspect(outer);
+    Check(probe.State == GameDirectoryState.Nested
+          && string.Equals(probe.NestedDirectory, inner, StringComparison.OrdinalIgnoreCase)
+          && string.Equals(probe.Executable, Path.Combine(inner, exe), StringComparison.OrdinalIgnoreCase),
+        "one level too high is detected and the nested folder is offered");
+
+    // 两套并列时无法替用户选：单独报「有多份」，让用户自己指到那一层。
+    string twin = Path.Combine(outer, "copy");
+    Directory.CreateDirectory(twin);
+    File.WriteAllBytes(Path.Combine(twin, exe), [0]);
+    Check(LauncherGameDirProbe.Inspect(outer).State == GameDirectoryState.Ambiguous,
+        "two nested copies are reported as ambiguous instead of guessed");
+
+    // 目录里只有别的 exe（安装包 / 启动器）：不能算找到主程序，
+    // 否则检测说「通过」、启动前预检却还是「找不到游戏程序」。
+    string stray = Path.Combine(box, "stray-exe");
+    Directory.CreateDirectory(stray);
+    File.WriteAllBytes(Path.Combine(stray, "setup.exe"), [0]);
+    Check(LauncherGameDirProbe.Inspect(stray).State == GameDirectoryState.ExeMissing,
+        "an unrelated exe is not mistaken for the game executable");
+
+    string empty = Path.Combine(box, "empty");
+    Directory.CreateDirectory(empty);
+    Check(LauncherGameDirProbe.Inspect(empty).State == GameDirectoryState.ExeMissing,
+        "a folder without the game executable is rejected");
+}
+
 try
 {
     TestShaderCleanup();
+    TestGameDirectoryProbe();
     string download = Path.Combine(root, "optional.zip");
     await ServeDownloadAsync(async url =>
     {

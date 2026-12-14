@@ -37,6 +37,10 @@ public sealed partial class GameDirectoryPane : UserControl
     private CancellationTokenSource? _scanCancellation;
     // 缓存目录统计的代次号：切页 / 改目录时自增，过期的后台结果据此丢弃。
     private int _cacheSizeGeneration;
+    // 游戏目录检查的代次号：连续选目录 / 页面反复打开时，只采用最后一次探测的结果。
+    private int _gameDirGeneration;
+    // 正在落盘游戏目录：这期间不跑「复检已保存目录」，否则一次操作会连着写两套提示。
+    private bool _applyingGameDir;
 
     public GameDirectoryPane()
     {
@@ -50,7 +54,16 @@ public sealed partial class GameDirectoryPane : UserControl
         Unloaded += (_, _) =>
         {
             _cacheSizeGeneration++;
+            _gameDirGeneration++;
         };
+    }
+
+    /// <summary>ScanStatus 的三种语气：普通说明、检查通过、检查没过。</summary>
+    private enum StatusTone
+    {
+        None,
+        Success,
+        Warning,
     }
 
     internal void ApplyLocalization(LauncherText text)
@@ -101,6 +114,7 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetName(VersionIsolationToggle, VersionIsolationToggle.Header?.ToString() ?? string.Empty);
         AutomationProperties.SetName(AutoPruneShadersToggle, AutoPruneShadersToggle.Header?.ToString() ?? string.Empty);
         AutomationProperties.SetName(AutoPruneLimitBox, $"{AutoPruneLimitLabel.Text} (GB)");
+        // Refresh 里会按新语言把已保存目录的检查结果重算一次（页面可见时）。
         Refresh();
     }
 
@@ -139,6 +153,11 @@ public sealed partial class GameDirectoryPane : UserControl
         UpdateStorageAvailability();
         UpdateDetected();
         UpdateCacheSize();
+        // 每次真正显示目录页（打开设置 / 导航回来 / 换语言）都把已保存的目录复检一遍：
+        // 目录被移动、主程序被删、归档被解到别的层，都该在这里看到，而不是等点了启动才发现。
+        // 落盘流程自己会写检查结果，用 _applyingGameDir 防止一次操作出两套文案。
+        if (!_applyingGameDir && IsLoaded && Visibility == Visibility.Visible)
+            _ = CheckSavedGameDirAsync();
     }
 
     /// <summary>
@@ -311,7 +330,7 @@ public sealed partial class GameDirectoryPane : UserControl
         if (picked is null)
             return;
         GameDirBox.Text = picked;
-        ApplyGameDir(picked);
+        await ApplyGameDirAsync(picked);
     }
 
     private async Task<string?> PickFolderAsync()
@@ -328,12 +347,12 @@ public sealed partial class GameDirectoryPane : UserControl
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException
                                           or UnauthorizedAccessException)
         {
-            ScanStatus.Text = error.Message;
+            SetScanStatus(error.Message, StatusTone.Warning);
             return null;
         }
     }
 
-    private void GameDirBox_LostFocus(object sender, RoutedEventArgs args) => ApplyGameDir(GameDirBox.Text);
+    private void GameDirBox_LostFocus(object sender, RoutedEventArgs args) => _ = ApplyGameDirAsync(GameDirBox.Text);
 
     /// <summary>
     /// 回车就落盘。以前只有 LostFocus 一个时机，输入路径后按回车不会保存，
@@ -344,24 +363,198 @@ public sealed partial class GameDirectoryPane : UserControl
         if (args.Key is not (VirtualKey.Enter or VirtualKey.GamepadA))
             return;
         args.Handled = true;
-        ApplyGameDir(GameDirBox.Text);
+        _ = ApplyGameDirAsync(GameDirBox.Text);
     }
 
-    private void ApplyGameDir(string value)
+    /// <summary>
+    /// 落盘一个游戏目录，但先检查「目录结构 + 主程序」：
+    /// <list type="bullet">
+    /// <item>主程序就在这一层 → 落盘，并确认识别到的是哪个 exe；</item>
+    /// <item>这一层没有、唯一的子目录里有 → 直接落到子目录，并说明换到了哪一层；</item>
+    /// <item>哪儿都没有 → 不落盘，提示去检查 <c>game_scarlett_master.exe</c> 是否存在。</item>
+    /// </list>
+    /// 探测放后台（网络盘 / 层级很深的目录不至于卡住界面），代次号保证只采用最后一次结果。
+    /// 落盘 + 回填默认存储位置仍然只走 <see cref="LauncherRuntime.SelectGameDirectory"/> 一个入口。
+    /// </summary>
+    private async Task ApplyGameDirAsync(string value)
     {
         if (_loading)
             return;
+        int generation = ++_gameDirGeneration;
         string cleaned = (value ?? string.Empty).Trim();
-        if (cleaned.Length > 0 && !Directory.Exists(cleaned))
+        if (cleaned.Length == 0)
         {
-            ScanStatus.Text = _loc("gameDirStatusMissing");
+            // 清空选择：目录本身清掉，已经填过的存储位置沿用老规则（不清空）。
+            LauncherRuntime.SelectGameDirectory(string.Empty);
+            SetScanStatus(string.Empty);
+            RefreshAfterGameDirChange();
             return;
         }
-        // 落盘 + 回填默认存储位置都走同一个入口：选了目录就把「仓库位置 / 着色器位置」里
-        // 还没设过的两项定位到游戏目录下（用户改过的不动），然后整页刷新一次把新值显示出来。
-        LauncherRuntime.SelectGameDirectory(cleaned);
-        ScanStatus.Text = string.Empty;
-        Refresh();
+        if (!Directory.Exists(cleaned))
+        {
+            SetScanStatus(_loc("gameDirStatusMissing"), StatusTone.Warning);
+            return;
+        }
+
+        SetScanStatus(_loc("gameDirChecking"));
+        GameDirectoryProbe probe;
+        try
+        {
+            probe = await Task.Run(() => LauncherGameDirProbe.Inspect(cleaned)).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (generation == _gameDirGeneration)
+                SetScanStatus(error.Message, StatusTone.Warning);
+            return;
+        }
+        if (generation != _gameDirGeneration)
+            return;
+
+        string exe = LauncherGameAssets.ScarlettExecutable;
+        switch (probe.State)
+        {
+            case GameDirectoryState.Missing:
+                SetScanStatus(_loc("gameDirStatusMissing"), StatusTone.Warning);
+                return;
+
+            case GameDirectoryState.ExeMissing:
+                // 用户报「选不了目录」时，日志里得能查到是哪个目录、缺哪个 exe。
+                LauncherLog.Write("settings", $"游戏目录检查未通过：{cleaned} 里没有 {exe}，子目录里也没有找到");
+                SetScanStatus(string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckExeMissing"), exe),
+                    StatusTone.Warning);
+                return;
+
+            case GameDirectoryState.Ambiguous:
+                LauncherLog.Write("settings", $"游戏目录检查未通过：{cleaned} 的多个子目录里都有 {exe}，无法自动选择");
+                SetScanStatus(string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckAmbiguous"), exe, cleaned),
+                    StatusTone.Warning);
+                return;
+
+            case GameDirectoryState.Nested:
+                LauncherLog.Write("settings", $"游戏目录检查：{cleaned} 里没有 {exe}，已切到子目录 {probe.NestedDirectory}");
+                LauncherRuntime.SelectGameDirectory(probe.NestedDirectory);
+                RefreshAfterGameDirChange();
+                SetScanStatus(ComposeDirectoryStatus(string.Format(CultureInfo.CurrentCulture,
+                        _loc("gameDirCheckNested"), Path.GetFileName(probe.Executable), probe.NestedDirectory), probe),
+                    probe.HasStructureWarning ? StatusTone.Warning : StatusTone.Success);
+                return;
+
+            case GameDirectoryState.Ready:
+                LauncherRuntime.SelectGameDirectory(cleaned);
+                RefreshAfterGameDirChange();
+                SetScanStatus(ComposeDirectoryStatus(string.Format(CultureInfo.CurrentCulture,
+                        _loc("gameDirCheckReady"), Path.GetFileName(probe.Executable)), probe),
+                    probe.HasStructureWarning ? StatusTone.Warning : StatusTone.Success);
+                return;
+        }
+    }
+
+    /// <summary>
+    /// 落盘游戏目录后重画整页：期间不跑「复检已保存目录」，
+    /// 提示由这次操作自己写（切换子目录 / 识别到主程序 / 结构提醒）。
+    /// </summary>
+    private void RefreshAfterGameDirChange()
+    {
+        _applyingGameDir = true;
+        try
+        {
+            Refresh();
+        }
+        finally
+        {
+            _applyingGameDir = false;
+        }
+    }
+
+    /// <summary>
+    /// 打开设置页时把已保存的目录再验一遍（只提示，不偷偷改设置）：
+    /// 目录被移动、主程序被删、归档被解到别的层，都该在这里看到，而不是等点了启动才发现。
+    /// </summary>
+    private async Task CheckSavedGameDirAsync()
+    {
+        int generation = ++_gameDirGeneration;
+        string saved = LauncherRuntime.Settings.GameDir.Trim();
+        if (saved.Length == 0)
+        {
+            SetScanStatus(string.Empty);
+            return;
+        }
+        if (!Directory.Exists(saved))
+        {
+            SetScanStatus(_loc("gameDirStatusMissing"), StatusTone.Warning);
+            return;
+        }
+
+        GameDirectoryProbe probe;
+        try
+        {
+            probe = await Task.Run(() => LauncherGameDirProbe.Inspect(saved)).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (generation == _gameDirGeneration)
+                SetScanStatus(error.Message, StatusTone.Warning);
+            return;
+        }
+        if (generation != _gameDirGeneration || !IsLoaded)
+            return;
+
+        string exe = LauncherGameAssets.ScarlettExecutable;
+        switch (probe.State)
+        {
+            case GameDirectoryState.ExeMissing:
+                SetScanStatus(string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckExeMissing"), exe),
+                    StatusTone.Warning);
+                return;
+            case GameDirectoryState.Ambiguous:
+                SetScanStatus(string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckAmbiguous"), exe, saved),
+                    StatusTone.Warning);
+                return;
+            case GameDirectoryState.Nested:
+                SetScanStatus(string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckNestedHint"),
+                        exe, probe.NestedDirectory),
+                    StatusTone.Warning);
+                return;
+            case GameDirectoryState.Ready:
+                SetScanStatus(ComposeDirectoryStatus(string.Format(CultureInfo.CurrentCulture,
+                        _loc("gameDirCheckReady"), Path.GetFileName(probe.Executable)), probe),
+                    probe.HasStructureWarning ? StatusTone.Warning : StatusTone.Success);
+                return;
+        }
+    }
+
+    /// <summary>在「找到了主程序」这句后面补一条结构提醒；结构没问题时原样返回。</summary>
+    private string ComposeDirectoryStatus(string text, GameDirectoryProbe probe)
+    {
+        if (probe.ArchiveDirectory.Length > 0)
+            return text + "\n" + string.Format(CultureInfo.CurrentCulture,
+                _loc("gameDirCheckArchivesElsewhere"), probe.ArchiveDirectory);
+        if (probe.MissingArchives.Count > 0)
+            return text + "\n" + string.Format(CultureInfo.CurrentCulture,
+                _loc("gameDirCheckArchivesMissing"), probe.MissingArchives.Count, probe.MissingArchives[0]);
+        return text;
+    }
+
+    /// <summary>ScanStatus 的统一出口：文案 + 语气色（检查通过走成功色，检查没过走警示色）。</summary>
+    private void SetScanStatus(string text, StatusTone tone = StatusTone.None)
+    {
+        ScanStatus.Text = text;
+        ScanStatus.Foreground = tone switch
+        {
+            StatusTone.Success => StatusBrush("SystemFillColorSuccessBrush"),
+            StatusTone.Warning => StatusBrush("SystemFillColorCautionBrush"),
+            _ => StatusBrush(string.Empty),
+        };
+    }
+
+    /// <summary>取系统语义色；取不到时退回面板的弱化色，保证文字仍然可读。</summary>
+    private Brush StatusBrush(string key)
+    {
+        if (key.Length > 0 && Application.Current is { } app
+            && app.Resources.TryGetValue(key, out object? value) && value is Brush brush)
+            return brush;
+        return (Brush)Resources["PaneMutedBrush"];
     }
 
     private void PortsDirBox_LostFocus(object sender, RoutedEventArgs args)
@@ -379,13 +572,13 @@ public sealed partial class GameDirectoryPane : UserControl
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                                               or NotSupportedException)
             {
-                ScanStatus.Text = error.Message;
+                SetScanStatus(error.Message, StatusTone.Warning);
                 return;
             }
         }
         LauncherRuntime.Settings.DeployRoot = cleaned;
         LauncherRuntime.Save();
-        ScanStatus.Text = string.Empty;
+        SetScanStatus(string.Empty);
         UpdateStorageAvailability();
         UpdateDetected();
     }
@@ -414,13 +607,13 @@ public sealed partial class GameDirectoryPane : UserControl
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                                               or NotSupportedException)
             {
-                ScanStatus.Text = error.Message;
+                SetScanStatus(error.Message, StatusTone.Warning);
                 return;
             }
         }
         LauncherRuntime.Settings.ShaderRoot = cleaned;
         LauncherRuntime.Save();
-        ScanStatus.Text = string.Empty;
+        SetScanStatus(string.Empty);
         UpdateStorageAvailability();
         UpdateCacheSize();
     }
@@ -499,7 +692,7 @@ public sealed partial class GameDirectoryPane : UserControl
         _scanCancellation = new CancellationTokenSource();
         ScanButton.Content = _loc("gameDirScanCancel");
         ScanProgress.Visibility = Visibility.Visible;
-        ScanStatus.Text = _loc("gameDirScanRunning");
+        SetScanStatus(_loc("gameDirScanRunning"));
         DetectedList.Children.Clear();
         DetectedList.Visibility = Visibility.Collapsed;
         var token = _scanCancellation.Token;
@@ -510,17 +703,17 @@ public sealed partial class GameDirectoryPane : UserControl
                 .ConfigureAwait(true);
             if (token.IsCancellationRequested)
             {
-                ScanStatus.Text = _loc("gameDirScanCancelled");
+                SetScanStatus(_loc("gameDirScanCancelled"));
                 return;
             }
 
             if (result.Found.Count == 0)
             {
-                ScanStatus.Text = result.TimedOut ? _loc("gameDirScanTimeout") : _loc("gameDirScanEmpty");
+                SetScanStatus(result.TimedOut ? _loc("gameDirScanTimeout") : _loc("gameDirScanEmpty"));
                 return;
             }
 
-            ScanStatus.Text = string.Format(_loc("gameDirScanFound"), result.Found.Count);
+            SetScanStatus(string.Format(_loc("gameDirScanFound"), result.Found.Count));
             DetectedList.Visibility = Visibility.Visible;
             foreach (string dir in result.Found.Take(20))
             {
@@ -535,18 +728,18 @@ public sealed partial class GameDirectoryPane : UserControl
                 button.Click += (_, _) =>
                 {
                     GameDirBox.Text = dir;
-                    ApplyGameDir(dir);
+                    _ = ApplyGameDirAsync(dir);
                 };
                 DetectedList.Children.Add(button);
             }
         }
         catch (OperationCanceledException)
         {
-            ScanStatus.Text = _loc("gameDirScanCancelled");
+            SetScanStatus(_loc("gameDirScanCancelled"));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            ScanStatus.Text = error.Message;
+            SetScanStatus(error.Message, StatusTone.Warning);
         }
         finally
         {

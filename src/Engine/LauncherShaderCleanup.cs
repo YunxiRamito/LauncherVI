@@ -17,10 +17,18 @@ internal static class LauncherShaderCleanup
 
     private readonly record struct PruneCandidate(string Path, string RootDir, long Size, DateTime LastWriteUtc);
 
-    internal static PruneResult PruneOldest(IEnumerable<string> cacheRoots, long maxBytes, params string[] protectedPaths)
+    /// <param name="shouldStop">
+    /// Polled while deleting: pruning a multi-GB cache can take a while, and the player may start
+    /// the game halfway through. The caller returns true to stop early (files already deleted stay
+    /// deleted; the result reports what actually happened).
+    /// </param>
+    internal static PruneResult PruneOldest(IEnumerable<string> cacheRoots, long maxBytes,
+        IReadOnlyList<string>? protectedPaths = null, Func<bool>? shouldStop = null)
     {
         if (maxBytes <= 0 || cacheRoots is null)
             return default;
+
+        protectedPaths ??= [];
 
         var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -101,10 +109,20 @@ internal static class LauncherShaderCleanup
         int failed = 0;
         var touchedDirs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        int sinceCheck = 0;
         foreach (var item in candidates)
         {
             if (remaining <= targetBytes)
                 break;
+
+            // 每删十几个文件复查一次：清理期间玩家可能已经点启动，游戏正在写缓存。
+            if (shouldStop is not null && ++sinceCheck >= 16)
+            {
+                sinceCheck = 0;
+                if (shouldStop())
+                    break;
+            }
+
             try
             {
                 if ((File.GetAttributes(item.Path) & FileAttributes.ReparsePoint) != 0)
