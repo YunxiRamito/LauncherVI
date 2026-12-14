@@ -210,6 +210,11 @@
                             <TextBlock x:Name="CategoryHeading" Text="通用" FontSize="28" FontWeight="SemiBold"
                                        Foreground="{StaticResource TitleBrush}" TextWrapping="Wrap" />
                         </StackPanel>
+                        <ScrollViewer x:Name="NotificationsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
+                                      VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                      Padding="0,0,18,0">
+                            <StackPanel x:Name="NotificationsContent" Spacing="12" Padding="0,0,0,16" XYFocusKeyboardNavigation="Enabled"/>
+                        </ScrollViewer>
                         <ScrollViewer x:Name="GeneralSettingsScrollViewer" Grid.Row="1" Visibility="Collapsed" IsTabStop="False"
                                       VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       Padding="0,0,18,0">
@@ -1192,6 +1197,15 @@
                                     <FontIcon x:Name="GeneralIcon" Grid.Column="1" Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Center"/>
                                     <TextBlock x:Name="GeneralText" Grid.Column="2" Text="通用" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                     <FontIcon x:Name="GeneralChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
+                                </Grid>
+                            </Button>
+                            <Button x:Name="NotificationsButton" Tag="notifications" Click="CategoryButton_Click" AutomationProperties.Name="通知" AutomationProperties.AutomationId="SettingsNotificationsButton" Style="{StaticResource CategoryButtonStyle}">
+                                <Grid ColumnSpacing="9">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="3"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Border x:Name="NotificationsMarker" Grid.Column="0" Width="3" Height="16" VerticalAlignment="Center" Background="{StaticResource CategoryMarkerBrush}" Opacity="0" CornerRadius="2"/>
+                                    <FontIcon x:Name="NotificationsIcon" Grid.Column="1" Glyph="&#xEA8F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="NotificationsText" Grid.Column="2" Text="通知" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <FontIcon x:Name="NotificationsChevron" Grid.Column="3" Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Opacity="0.45"/>
                                 </Grid>
                             </Button>
                             <Button x:Name="AccountButton" Tag="account" Click="CategoryButton_Click" AutomationProperties.Name="账号" AutomationProperties.AutomationId="SettingsAccountButton" Style="{StaticResource CategoryButtonStyle}">

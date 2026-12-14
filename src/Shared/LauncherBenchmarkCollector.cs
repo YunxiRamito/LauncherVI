@@ -1079,83 +1079,32 @@ internal static partial class LauncherBenchmarkCollector
 }
 
 /// <summary>
-/// Launches <c>LauncherVI.InfoHost.exe --star-scout-report</c> and streams JSON progress
-/// updates over stdin so the player sees the Star-Scout rocket progress toast after exiting.
+/// Keep data collection independent from notification preferences and window lifetime.
 /// </summary>
 internal sealed class StarScoutReportHost : IDisposable
 {
-    private readonly Process _process;
-    private readonly StreamWriter _writer;
-    private bool _disposed;
+    internal int Percent { get; private set; }
+    internal bool Done { get; private set; }
+    internal bool Success { get; private set; }
+    internal bool Canceled { get; private set; }
 
-    private StarScoutReportHost(Process process, StreamWriter writer)
-    {
-        _process = process;
-        _writer = writer;
-    }
+    internal static StarScoutReportHost TryStart() => new();
 
-    internal static StarScoutReportHost? TryStart()
+    internal void SendProgress(int percent, string _) => Update(percent, false, false, false);
+    internal void Complete(bool ok, string _) => Update(100, true, ok, false);
+    public void Dispose() => Update(0, true, false, true);
+
+    private void Update(int percent, bool done, bool ok, bool canceled)
     {
-        try
+        var client = LauncherInfoWindowClient.Current;
+        client?.Dispatch(() =>
         {
-            string exePath = Path.Combine(AppContext.BaseDirectory, "LauncherVI.InfoHost.exe");
-            if (!File.Exists(exePath))
-                exePath = Path.Combine(AppContext.BaseDirectory, "info-host", "LauncherVI.InfoHost.exe");
-            if (!File.Exists(exePath))
-                return null;
-
-            string themeArg = LauncherAppearanceFile.Load().Theme == AppearanceTheme.Light ? "Light" : "Dark";
-            var psi = new ProcessStartInfo(exePath, $"--star-scout-report --theme={themeArg}")
-            {
-                UseShellExecute = false,
-                RedirectStandardInput = true,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
-            };
-            var process = Process.Start(psi);
-            if (process is null)
-                return null;
-
-            var writer = new StreamWriter(process.StandardInput.BaseStream, new System.Text.UTF8Encoding(false))
-            {
-                AutoFlush = true,
-            };
-            return new StarScoutReportHost(process, writer);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    internal void SendProgress(double percent, string text)
-    {
-        if (_disposed) return;
-        try
-        {
-            string line = System.Text.Json.JsonSerializer.Serialize(new { percent, text, done = false, ok = true });
-            _writer.WriteLine(line);
-        }
-        catch { }
-    }
-
-    internal void Complete(bool ok, string text)
-    {
-        if (_disposed) return;
-        try
-        {
-            string line = System.Text.Json.JsonSerializer.Serialize(new { percent = 100, text, done = true, ok });
-            _writer.WriteLine(line);
-            _writer.Flush();
-        }
-        catch { }
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        try { _writer.Dispose(); } catch { }
-        try { _process.Dispose(); } catch { }
+            if (Done) return;
+            Percent = percent;
+            Done = done;
+            Success = ok;
+            Canceled = canceled;
+            client.ScoutChanged(this);
+        });
     }
 }

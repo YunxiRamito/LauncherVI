@@ -10,6 +10,7 @@ public sealed partial class SettingsPane
 
     internal event Action<string?>? WorkshopRepositoryPickerRequested;
 
+    internal void SelectNotificationsCategory() => OpenProtocolCategory(NotificationsButton);
     internal void SelectGeneralCategory() => OpenProtocolCategory(GeneralButton);
     internal void SelectAccountCategory() => OpenProtocolCategory(AccountButton);
     internal void SelectPersonalizationCategory() => OpenProtocolCategory(PersonalizationButton);

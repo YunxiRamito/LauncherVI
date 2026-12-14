@@ -101,7 +101,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
 
     void IPluginHostBridge.ShowNotice(string title, string detail) =>
-        ShowLauncherNotice(title, detail);
+        ShowLauncherNotice("plugins.general", title, detail);
 
     /// <summary>
     /// 插件要身份标签就给主界面那枚：同一个控件、同一套金属薄膜动效，圆角与高对比度也归窗口管，

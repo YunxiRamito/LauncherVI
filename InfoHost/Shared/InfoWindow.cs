@@ -102,15 +102,19 @@ namespace DeepSeekHarnessLauncher
         private readonly FontIcon _resultIcon;
         private readonly TextBlock _title;
         private readonly TextBlock _detail;
-        private StackPanel _noticeFooter;
-        private TextBlock _noticeTimestamp;
-        private StackPanel _noticeButtons;
         private ScrollViewer _detailScroll;
         private string _noticeId;
         private string _displayedNoticeId;
         private bool _noticeAutoDismiss;
         private Border _noticeIcon;
-        internal event Action<string, int?> NoticeAction;
+        private readonly NativeMethods.SubclassProc _windowProc;
+        private readonly bool _reduceMotion;
+        private bool _hovered;
+        private long _dismissAt;
+        private readonly uint _dismissMessage = NativeMethods.RegisterWindowMessageW("LauncherVI.InfoHost.Dismiss.v1");
+        internal Task PendingAudio { get; set; } = Task.CompletedTask;
+        internal TaskCompletionSource FirstFrame { get; set; }
+        internal Task AudioReady { get; set; } = Task.CompletedTask;
         internal event Action<string> NoticeDisplayed;
         private readonly DispatcherQueue _dispatcher;
         private Grid _root;
@@ -151,12 +155,16 @@ namespace DeepSeekHarnessLauncher
         private bool _firstFrameRendered;
         private bool _closed;
 
-        public InfoWindow(DispatcherQueue dispatcher)
+        public InfoWindow(DispatcherQueue dispatcher, bool reduceMotion = false)
         {
             _dispatcher = dispatcher;
+            _reduceMotion = reduceMotion || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+            _windowProc = HandleWindowMessage;
 
             _window = new WinUIWindow();
             _window.Title = Constants.Title + " 信息";
+            nint hwnd = WindowNative.GetWindowHandle(_window);
+            NativeMethods.SetWindowSubclass(hwnd, _windowProc, 1, 0);
             _window.AppWindow.IsShownInSwitchers = false;
 
             OverlappedPresenter presenter = _window.AppWindow.Presenter as OverlappedPresenter;
@@ -302,18 +310,6 @@ namespace DeepSeekHarnessLauncher
 
             Grid.SetRow(barHost, 1);
             panel.Children.Add(barHost);
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _noticeTimestamp = new TextBlock { FontSize = 11, Opacity = 0.65 };
-            _noticeButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
-                HorizontalAlignment = HorizontalAlignment.Right };
-            _noticeFooter = new StackPanel { Spacing = 12, Margin = new Thickness(0, 14, 0, 0), Visibility = Visibility.Collapsed };
-            _noticeFooter.Children.Add(_noticeTimestamp);
-            _noticeFooter.Children.Add(_noticeButtons);
-            Grid.SetRow(_noticeFooter, 2);
-            panel.Children.Add(_noticeFooter);
-            // 这里刻意不放「下载任务中心」之类的入口：这个窗只在自动检查/更新时
-            // 出现几秒，塞一个跳转按钮属于画蛇添足，还会把窗口撑高。
-
             Brush surfaceBrush = GetSurfaceBrush();
             Border surface = new Border
             {
@@ -345,6 +341,9 @@ namespace DeepSeekHarnessLauncher
             root.Children.Add(_scoutBorderOverlay);
             _root = root;
             _panel = panel;
+            root.PointerEntered += (_, _) => SetHovered(true);
+            root.PointerExited += (_, _) => SetHovered(false);
+            root.Tapped += (_, _) => Close();
             _window.Content = root;
 
             // 内容铺满整块窗口（跟设置窗口一样），但**不设标题栏**：
@@ -370,15 +369,30 @@ namespace DeepSeekHarnessLauncher
                 _firstFrameTimer?.Stop();
                 StopResultTimer();
                 _slideTimer?.Stop();
+                StopStarScoutEffects();
+                NativeMethods.RemoveWindowSubclass(hwnd, _windowProc, 1);
                 LauncherAppearance.Unregister(_window);
                 _closed = true;
             };
+        }
+
+        private nint HandleWindowMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+        {
+            if (message == 0x0021) return 3; // WM_MOUSEACTIVATE -> MA_NOACTIVATE, still deliver clicks.
+            if (_dismissMessage != 0 && message == _dismissMessage)
+            {
+                _dispatcher.TryEnqueue(Close);
+                return 0;
+            }
+            return NativeMethods.DefSubclassProc(hwnd, message, wParam, lParam);
         }
 
         public bool IsClosed
         {
             get { return _closed; }
         }
+
+        public bool IsClosing => _slideClosing || _closed;
 
         /// <summary>
         /// 是不是正在展示「服务已启动 / 启动失败」这类结果（3 秒后自己向右滑出）。
@@ -412,8 +426,6 @@ namespace DeepSeekHarnessLauncher
                         _windowHeight,
                         out int offscreenX,
                         out int offscreenY);
-                    _window.AppWindow.MoveAndResize(
-                        new RectInt32(offscreenX, targetY, _windowWidth, _windowHeight));
                     _windowX = offscreenX;
                     _windowY = targetY;
                     if (_root != null)
@@ -421,7 +433,7 @@ namespace DeepSeekHarnessLauncher
                         _root.Opacity = 0;
                     }
 
-                    // New information must appear in the foreground and remain above other windows.
+                    // Set the initial bounds without activating the helper, even for the first frame.
                     IntPtr handle = WindowNative.GetWindowHandle(_window);
                     NativeMethods.SetWindowPos(
                         handle,
@@ -430,16 +442,13 @@ namespace DeepSeekHarnessLauncher
                         targetY,
                         _windowWidth,
                         _windowHeight,
-                        NativeMethods.SWP_SHOWWINDOW);
-                    _window.Activate();
-                    WindowForeground.BringForward(handle, true);
+                        NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_NOACTIVATE);
 
                     // 先把窗口内容真正渲染出来（它在屏幕外，用户看不到），
                     // 拿到的下一帧再开始滑动——启动阶段 UI 线程忙的时候也不会变成"瞬移"。
                     if (_root == null)
                     {
-                        _firstFrameRendered = true;
-                        StartSlide(offscreenX, targetX, targetY, targetY, false);
+                        OnFirstFrameRendered(null, null);
                     }
                     else
                     {
@@ -462,12 +471,15 @@ namespace DeepSeekHarnessLauncher
         }
 
         /// <summary>窗口渲染出第一帧之后才开始滑入（从屏幕外整块滑进来）。</summary>
-        private void OnFirstFrameRendered(object sender, object args)
+        private async void OnFirstFrameRendered(object sender, object args)
         {
             CompositionTarget.Rendering -= OnFirstFrameRendered;
             _firstFrameTimer?.Stop();
-            if (_closed || _firstFrameRendered) return;
+            if (_closed || _slideClosing || _firstFrameRendered) return;
             _firstFrameRendered = true;
+            FirstFrame?.TrySetResult();
+            await AudioReady;
+            if (_closed || _slideClosing) return;
             ComputeBottomRight(
                 _windowWidth,
                 _windowHeight,
@@ -541,7 +553,7 @@ namespace DeepSeekHarnessLauncher
             _animToBottom = toY + toHeight;
             _animToWidth = toWidth;
             _animToHeight = toHeight;
-            _animDurationMs = durationMs > 0 ? durationMs : SlideDurationMs;
+            _animDurationMs = _reduceMotion ? 1 : durationMs > 0 ? durationMs : SlideDurationMs;
             _slideTicks = 0;
             if (_slideTimer == null)
             {
@@ -559,6 +571,8 @@ namespace DeepSeekHarnessLauncher
             // 用帧数推进而不是墙钟：启动那会儿 UI 线程可能被插件/市场加载卡住，
             // 墙钟一算就"已经到点了"，动画会直接瞬移，看着像没做动画。
             _slideTicks++;
+            if (_slideTicks == 1 && !_slideClosing && Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE") == "notifications")
+                Console.Error.WriteLine($"slide-first-frame={Environment.TickCount64}");
             double progress = (double)(_slideTicks * SlideFrameMs) / _animDurationMs;
             if (progress >= 1)
             {
@@ -578,7 +592,8 @@ namespace DeepSeekHarnessLauncher
             int y = bottom - height;
             try
             {
-                _window.AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+                NativeMethods.SetWindowPos(WindowNative.GetWindowHandle(_window), NativeMethods.HWND_TOPMOST,
+                    x, y, width, height, NativeMethods.SWP_NOACTIVATE);
                 _windowX = x;
                 _windowY = y;
                 _windowWidth = width;
@@ -600,16 +615,22 @@ namespace DeepSeekHarnessLauncher
 
             _slideTimer.Stop();
             if (_slideClosing)
-            {
-                try
-                {
-                    _window.Close();
-                }
-                catch
-                {
-                }
-            }
+                _ = FinishCloseAsync();
             else if (_state == WindowState.Notice) QueueNoticeDisplayReceipt();
+        }
+
+        private async Task FinishCloseAsync()
+        {
+            // Closing the last WinUI window exits the dispatcher. Let the longest scout track finish first.
+            try
+            {
+                _window.AppWindow.Hide();
+                await PendingAudio;
+            }
+            finally
+            {
+                if (!_closed) _window.Close();
+            }
         }
 
         private void QueueNoticeDisplayReceipt()
@@ -663,13 +684,7 @@ namespace DeepSeekHarnessLauncher
                 + (t * t * t);
         }
 
-        /// <summary>
-        /// 通用进行中状态：转圈 + 标题 + 描述，不显示进度条。
-        /// 什么时候用：任何不属于「带百分比进度」的进行中动作——服务启动/重启、
-        /// 后台任务执行中；要显示百分比进度或进度条就改用 Update。
-        /// </summary>
-        internal void ShowNotice(string id, string title, string markdown, string publishedAt, string[] buttons,
-            bool isLocal = false, bool autoDismiss = false)
+        internal void ShowNotice(string id, string title, string body, bool plainText = true)
         {
             RunOnUi(() =>
             {
@@ -677,14 +692,14 @@ namespace DeepSeekHarnessLauncher
                 _state = WindowState.Notice;
                 _panel.Padding = new Thickness(18, 20, 18, 20);
                 _noticeId = id;
-                _noticeAutoDismiss = autoDismiss;
+                _noticeAutoDismiss = true;
                 _title.Text = title ?? "";
                 _title.TextWrapping = TextWrapping.Wrap;
                 _title.MaxLines = 3;
                 _title.TextTrimming = TextTrimming.CharacterEllipsis;
                 ToolTipService.SetToolTip(_title, title);
-                _detail.Text = markdown ?? "";
-                _detailScroll.Content = NoticeMarkdownRenderer.Create(markdown);
+                _detail.Text = body ?? "";
+                _detailScroll.Content = plainText ? _detail : NoticeMarkdownRenderer.Create(body);
                 _detail.MaxLines = 0;
                 _detail.TextTrimming = TextTrimming.None;
                 _detailScroll.MaxHeight = 320;
@@ -696,37 +711,14 @@ namespace DeepSeekHarnessLauncher
                 _noticeIcon.Visibility = Visibility.Visible;
                 _noticeIcon.VerticalAlignment = VerticalAlignment.Top;
                 _indicator.VerticalAlignment = VerticalAlignment.Top;
-                _noticeTimestamp.Text = publishedAt ?? "";
-                _noticeTimestamp.Visibility = isLocal ? Visibility.Collapsed : Visibility.Visible;
-                _noticeFooter.Visibility = Visibility.Visible;
-                _noticeButtons.Children.Clear();
                 double scale = LayoutScale();
                 double contentWidth = NoticeWindowWidth / scale - 2;
-                const double readButtonWidth = 56;
-                double buttonWidth = Math.Max(40, (contentWidth - 36 - readButtonWidth - 16) / 2);
-                for (int index = 0; index < Math.Min(buttons?.Length ?? 0, 2); index++)
-                {
-                    int selected = index;
-                    var button = new Button { Content = new TextBlock { Text = buttons[index], FontSize = 12,
-                        TextWrapping = TextWrapping.NoWrap, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis },
-                        Padding = new Thickness(8, 6, 8, 6), MaxWidth = buttonWidth };
-                    ToolTipService.SetToolTip(button, buttons[index]);
-                    button.Click += (_, _) => NoticeAction?.Invoke(_noticeId, selected);
-                    _noticeButtons.Children.Add(button);
-                }
-                var confirm = new Button { Content = new TextBlock { Text = isLocal ? "关闭" : "已读", FontSize = 12,
-                    TextWrapping = TextWrapping.NoWrap }, Width = readButtonWidth, Padding = new Thickness(8, 6, 8, 6) };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(confirm, isLocal ? "关闭" : "已读");
-                ToolTipService.SetToolTip(confirm, isLocal ? "关闭通知" : "标记已读并关闭");
-                confirm.Click += (_, _) => NoticeAction?.Invoke(_noticeId, null);
-                _noticeButtons.Children.Add(confirm);
                 // XAML measures in DIPs; AppWindow bounds are physical pixels, including at 150% DPI.
                 _panel.Measure(new Windows.Foundation.Size(contentWidth, Double.PositiveInfinity));
                 double fixedHeight = _panel.DesiredSize.Height - _detailScroll.DesiredSize.Height;
                 _detailScroll.MaxHeight = Math.Max(40, Math.Min(320, 480 / scale - 2 - fixedHeight));
                 _panel.Measure(new Windows.Foundation.Size(contentWidth, Double.PositiveInfinity));
-                Resize(NoticeWindowWidth, Math.Clamp((int)Math.Ceiling((_panel.DesiredSize.Height + 2) * scale), 120, 480), true);
-                WindowForeground.BringForward(WindowNative.GetWindowHandle(_window), true);
+                Resize(NoticeWindowWidth, Math.Clamp((int)Math.Ceiling((_panel.DesiredSize.Height + 2) * scale), 84, 480), true);
                 QueueNoticeDisplayReceipt();
             });
         }
@@ -876,7 +868,6 @@ namespace DeepSeekHarnessLauncher
                     StopResultTimer();
                     _state = WindowState.Update;
                     _noticeIcon.Visibility = Visibility.Collapsed;
-                    _noticeFooter.Visibility = Visibility.Collapsed;
                     _resultIcon.Opacity = 0;
 
                     var scoutPurple = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xC8, 0x74, 0xFF));
@@ -888,7 +879,7 @@ namespace DeepSeekHarnessLauncher
                     _bar.Foreground = scoutPurple;
                     _barHost.Visibility = Visibility.Visible;
                     _bar.Visibility = Visibility.Visible;
-                    _barShimmer.Visibility = Visibility.Visible;
+                    _barShimmer.Visibility = _reduceMotion ? Visibility.Collapsed : Visibility.Visible;
                     _bar.IsIndeterminate = percent < 0;
                     if (percent >= 0)
                         _bar.Value = Math.Clamp(percent, 0, 100);
@@ -900,7 +891,7 @@ namespace DeepSeekHarnessLauncher
                     _detail.MaxLines = 3;
                     _detail.TextTrimming = TextTrimming.CharacterEllipsis;
 
-                    StartStarScoutEffects();
+                    if (!_reduceMotion) StartStarScoutEffects();
                     ApplyStateSize();
                 }
                 catch
@@ -1075,7 +1066,8 @@ namespace DeepSeekHarnessLauncher
         {
             try
             {
-                _window.AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+                NativeMethods.SetWindowPos(WindowNative.GetWindowHandle(_window), NativeMethods.HWND_TOPMOST,
+                    x, y, width, height, NativeMethods.SWP_NOACTIVATE);
                 _windowX = x;
                 _windowY = y;
                 _windowWidth = width;
@@ -1097,7 +1089,6 @@ namespace DeepSeekHarnessLauncher
             _title.TextWrapping = TextWrapping.NoWrap;
             _title.MaxLines = 1;
             _title.TextTrimming = TextTrimming.CharacterEllipsis;
-            _noticeFooter.Visibility = Visibility.Collapsed;
             _barHost.Visibility = _state == WindowState.Update ? Visibility.Visible : Visibility.Collapsed;
             _indicator.VerticalAlignment = VerticalAlignment.Center;
             _detailScroll.Content = _detail;
@@ -1342,6 +1333,12 @@ namespace DeepSeekHarnessLauncher
 
             try
             {
+                if (_reduceMotion)
+                {
+                    _ring.IsActive = false;
+                    _ring.Visibility = Visibility.Collapsed;
+                    return;
+                }
                 // 圈停转后淡出、缩小到原来的 0.6 倍。
                 _ring.IsActive = false;
                 Visual ringVisual = ElementCompositionPreview.GetElementVisual(_ring);
@@ -1414,12 +1411,31 @@ namespace DeepSeekHarnessLauncher
             _resultTimer.IsRepeating = false;
             _resultTimer.Tick += OnResultTimer;
             _resultTimer.Interval = TimeSpan.FromSeconds(outcome == InfoOutcome.Information ? 8 : ResultHoldSeconds);
+            if (!_hovered) ResumeCountdown();
+        }
+
+        private void SetHovered(bool hovered)
+        {
+            if (_hovered == hovered) return;
+            _hovered = hovered;
+            if (_resultTimer == null || _slideClosing) return;
+            if (hovered)
+            {
+                _resultTimer.Stop();
+                _resultTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, _dismissAt - Environment.TickCount64));
+            }
+            else ResumeCountdown();
+        }
+
+        private void ResumeCountdown()
+        {
+            _dismissAt = Environment.TickCount64 + (long)_resultTimer.Interval.TotalMilliseconds;
             _resultTimer.Start();
         }
 
         private void OnResultTimer(DispatcherQueueTimer sender, object args)
         {
-            if (_closed || !ReferenceEquals(sender, _resultTimer)
+            if (_closed || _hovered || !ReferenceEquals(sender, _resultTimer)
                 || (_state != WindowState.Result && !(_state == WindowState.Notice && _noticeAutoDismiss))) return;
             StopResultTimer();
             CloseAnimated();
@@ -1446,6 +1462,7 @@ namespace DeepSeekHarnessLauncher
         {
             RunOnUi(delegate()
             {
+                if (_closed || _slideClosing) return;
                 try
                 {
                     StopResultTimer();
@@ -1549,6 +1566,9 @@ namespace DeepSeekHarnessLauncher
             try
             {
                 IntPtr handle = WindowNative.GetWindowHandle(_window);
+                long exStyle = NativeMethods.GetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE).ToInt64();
+                NativeMethods.SetWindowLongPtr(handle, NativeMethods.GWL_EXSTYLE,
+                    new IntPtr(exStyle | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW));
                 long style = NativeMethods
                     .GetWindowLongPtr(handle, NativeMethods.GWL_STYLE)
                     .ToInt64();

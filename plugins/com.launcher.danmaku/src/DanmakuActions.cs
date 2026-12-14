@@ -413,13 +413,14 @@ internal sealed class DanmakuActions : IDisposable
     /// </summary>
     internal async Task<DanmakuSendResult> SendAsync(
         string text,
-        IReadOnlyList<int>? mentions = null,
+        IReadOnlyList<long>? mentions = null,
         string? replyTo = null,
         string? color = null,
         IReadOnlyList<string>? rankTags = null,
         int groupTag = 0,
         bool? sponsorTagFollowColor = null,
-        CancellationToken cancel = default)
+        CancellationToken cancel = default,
+        bool mentionAll = false)
     {
         if (!SendEnabled)
         {
@@ -491,10 +492,11 @@ internal sealed class DanmakuActions : IDisposable
             {
                 writer.WriteString("text", body);
                 writer.WriteString("nonce", nonce);
+                if (mentionAll && useLauncherChannel) writer.WriteBoolean("mentionAll", true);
                 if (mentions is { Count: > 0 })
                 {
                     writer.WriteStartArray("mentions");
-                    foreach (int uid in mentions)
+                    foreach (long uid in mentions)
                         writer.WriteNumberValue(uid);
                     writer.WriteEndArray();
                 }
@@ -1421,6 +1423,30 @@ internal sealed class DanmakuActions : IDisposable
         return result;
     }
 
+    internal async Task<string> QueryReceiptsAsync(IEnumerable<string> ids, CancellationToken cancel)
+    {
+        if (!TrustedStream || !IsSignedIn || !CanModerate || StaffRole is not ("owner" or "admin" or "moderator")) return "";
+        string list = string.Join(",", ids.Distinct().Take(50).Select(Uri.EscapeDataString));
+        if (list.Length == 0) return "";
+        var reply = await CallAsync(HttpMethod.Get, AdminUrl("receipts?ids=" + list), null, cancel, true).ConfigureAwait(false);
+        if (reply.Status is 401 or 403) ApplyModerationCapability(false, "", false, "receipt");
+        return reply.Status == 200 ? reply.Body : "";
+    }
+
+    internal bool TrustedStream => IsOfficialOrLoopback(BaseUrl);
+
+    internal async Task<bool> ReceiptAsync(string id, bool deferred, CancellationToken cancel)
+    {
+        if (!TrustedStream) return false;
+        bool launcher = IsSignedIn;
+        string url = launcher ? $"{ConsoleOrigin}/api/launcher/danmaku/receipt" : BaseUrl + "/receipt";
+        string json = JsonSerializer.Serialize(new { messageId = id, state = deferred ? "deferred" : "received" });
+        var reply = await CallAsync(HttpMethod.Post, url, json, cancel, launcher).ConfigureAwait(false);
+        if (!reply.Reached && !cancel.IsCancellationRequested)
+            reply = await CallAsync(HttpMethod.Post, url, json, cancel, launcher).ConfigureAwait(false);
+        return reply.Status == 200 && ReadBool(reply.Body, "own", false);
+    }
+
     private static bool TryReadMentions(string json, out List<DanmakuMention> entries)
     {
         entries = [];
@@ -1437,7 +1463,8 @@ internal sealed class DanmakuActions : IDisposable
             {
                 if (entry.ValueKind != JsonValueKind.Object)
                     continue;
-                int uid = ReadInt(entry, "uid", -1);
+                if (!entry.TryGetProperty("uid", out var rawUid) || rawUid.ValueKind != JsonValueKind.Number ||
+                    !rawUid.TryGetInt64(out long uid) || uid >= 9007199254740991L) continue;
                 string nickname = ReadString(entry, "nickname");
                 if (uid < 0 || nickname.Length == 0)
                     continue;
@@ -1450,7 +1477,7 @@ internal sealed class DanmakuActions : IDisposable
                     entry.TryGetProperty("online", out JsonElement online) && online.ValueKind == JsonValueKind.True,
                     ReadString(entry, "unavailableReason"),
                     avatar,
-                    ReadString(entry, "roleBadge")));
+                    ReadString(entry, "staff")));
             }
             return true;
         }
@@ -2008,7 +2035,7 @@ internal sealed record DanmakuHistoryResult(
 /// <see cref="RoleBadge"/> 是服务端可选的额外身份标记（没有就从 <see cref="IsBot"/> 推）。
 /// </summary>
 internal sealed record DanmakuMention(
-    int Uid,
+    long Uid,
     string Nickname,
     string Type,
     bool Online,

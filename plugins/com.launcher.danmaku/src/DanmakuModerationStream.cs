@@ -90,6 +90,7 @@ internal sealed class DanmakuModerationStream : IDisposable
 
     /// <summary>一条复核事件（SSE 推送：新到的 pending，或别处决断后的状态变更）。在后台线程上触发。</summary>
     internal event Action<DanmakuWordReview>? ReviewArrived;
+    internal event Action<IReadOnlyList<DanmakuReceipt>>? ReceiptsArrived;
 
     /// <summary>一次轮询的完整快照（已经去重成 pending 队列）。在后台线程上触发。</summary>
     internal event Action<IReadOnlyList<DanmakuWordReview>>? QueuePolled;
@@ -335,6 +336,11 @@ internal sealed class DanmakuModerationStream : IDisposable
                     {
                         case "word-review":
                             DispatchWordReview(data.ToString());
+                            gotData = true;
+                            break;
+                        case "receipt":
+                            if (!token.IsCancellationRequested && DanmakuReceipt.Parse(data.ToString()) is { Count: > 0 } items)
+                                ReceiptsArrived?.Invoke(items);
                             gotData = true;
                             break;
                         case "ready":

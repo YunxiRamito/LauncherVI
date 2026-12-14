@@ -11,6 +11,8 @@
     <!-- Build straight into the plugin folder so a rebuild is immediately usable. -->
     <OutputPath>../</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- The host packages only files at the plugin root. Keep RID builds in the same location. -->
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <!--
       WinUI is loaded once, by the launcher. A plugin that shipped its own copy would
       produce a second set of FrameworkElement types and every cross-assembly cast would

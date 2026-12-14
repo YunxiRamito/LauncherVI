@@ -174,24 +174,26 @@ public sealed partial class SettingsPane : UserControl
         // basics / game / look, and matches LauncherAppearanceSettings.SettingsRailPageOrder
         // so the Up/Down and Tab order never disagrees with what the user sees.
         // 「仓库」分类已移除（仓库选择由主页的仓库按钮负责）；「AI 接入」紧贴「关于」上方。
-        _categories = [GeneralButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
+        _categories = [GeneralButton, NotificationsButton, AccountButton, PersonalizationButton, WidgetsButton, ConnectionButton,
             GameDirectoryButton, LaunchParamsButton, SavesButton, RepositoryButton, PrecompileButton, ModsButton, UpdatesButton,
             WorkshopButton, PluginsButton, AiIntegrationButton, AboutButton];
-        _categoryMarkers = [GeneralMarker, AccountMarker, PersonalizationMarker, WidgetsMarker, ConnectionMarker,
+        _categoryMarkers = [GeneralMarker, NotificationsMarker, AccountMarker, PersonalizationMarker, WidgetsMarker, ConnectionMarker,
             GameDirectoryMarker, LaunchParamsMarker, SavesMarker, RepositoryMarker, PrecompileMarker, ModsMarker, UpdatesMarker,
             WorkshopMarker, PluginsMarker, AiIntegrationMarker, AboutMarker];
-        _categoryIcons = [GeneralIcon, AccountIcon, PersonalizationIcon, WidgetsIcon, ConnectionIcon,
+        _categoryIcons = [GeneralIcon, NotificationsIcon, AccountIcon, PersonalizationIcon, WidgetsIcon, ConnectionIcon,
             GameDirectoryIcon, LaunchParamsIcon, SavesIcon, RepositoryIcon, PrecompileIcon, ModsIcon, UpdatesIcon,
             WorkshopIcon, PluginsIcon, AiIntegrationIcon, AboutIcon];
-        _categoryTexts = [GeneralText, AccountText, PersonalizationText, WidgetsText, ConnectionText,
+        _categoryTexts = [GeneralText, NotificationsText, AccountText, PersonalizationText, WidgetsText, ConnectionText,
             GameDirectoryText, LaunchParamsText, SavesText, RepositoryText, PrecompileText, ModsText, UpdatesText,
             WorkshopText, PluginsText, AiIntegrationText, AboutText];
-        _categoryChevrons = [GeneralChevron, AccountChevron, PersonalizationChevron, WidgetsChevron, ConnectionChevron,
+        _categoryChevrons = [GeneralChevron, NotificationsChevron, AccountChevron, PersonalizationChevron, WidgetsChevron, ConnectionChevron,
             GameDirectoryChevron, LaunchParamsChevron, SavesChevron, RepositoryChevron, PrecompileChevron, ModsChevron, UpdatesChevron,
             WorkshopChevron, PluginsChevron, AiIntegrationChevron, AboutChevron];
         _markerInitialized = new bool[_categories.Length];
         foreach (var button in _categories)
             _focusFrost.Attach(button);
+        Loaded += (_, _) => PluginNotifications.Changed += RefreshNotifications;
+        Unloaded += (_, _) => PluginNotifications.Changed -= RefreshNotifications;
         PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
@@ -1348,6 +1350,7 @@ public sealed partial class SettingsPane : UserControl
     private Control? FirstCategoryFocusStop(int index) =>
         index == Array.IndexOf(_categories, PersonalizationButton) ? _appearanceFields.FirstOrDefault(control => control.IsEnabled)
             : index == Array.IndexOf(_categories, WidgetsButton) ? WidgetsFocusStops().FirstOrDefault() ?? BackButton
+            : index == Array.IndexOf(_categories, NotificationsButton) ? NotificationStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, AccountButton) ? AccountPreferenceStops().FirstOrDefault() ?? AccountActionButton
             : index == Array.IndexOf(_categories, ConnectionButton) ? ConnectionFocusStops().FirstOrDefault() ?? BackButton
             : index == Array.IndexOf(_categories, SavesButton)
@@ -1651,6 +1654,7 @@ public sealed partial class SettingsPane : UserControl
         bool aiIntegration = Is(AiIntegrationButton);
 
         AccountScrollViewer.Visibility = account ? Visibility.Visible : Visibility.Collapsed;
+        NotificationsScrollViewer.Visibility = Is(NotificationsButton) ? Visibility.Visible : Visibility.Collapsed;
         GeneralSettingsScrollViewer.Visibility = general ? Visibility.Visible : Visibility.Collapsed;
         PersonalizationScrollViewer.Visibility = personalization ? Visibility.Visible : Visibility.Collapsed;
         WidgetsScrollViewer.Visibility = widgets ? Visibility.Visible : Visibility.Collapsed;
@@ -1715,6 +1719,11 @@ public sealed partial class SettingsPane : UserControl
             RefreshAccountContent();
             AccountContent.Opacity = 1;
             AccountTranslation.Y = 0;
+        }
+        if (_selectedIndex == Array.IndexOf(_categories, NotificationsButton))
+        {
+            BuildNotifications();
+            NotificationsScrollViewer.ChangeView(null, 0, null, true);
         }
         if (general)
         {
@@ -2163,7 +2172,7 @@ public sealed partial class SettingsPane : UserControl
             }
             if (key is VirtualKey.Left or VirtualKey.Right)
             {
-                if (previewField is TextBox or NumberBox)
+                if (previewField is TextBox or NumberBox or Slider)
                     return;
                 args.Handled = true;
                 int direction = key == VirtualKey.Right ? 1 : -1;
@@ -2323,6 +2332,7 @@ public sealed partial class SettingsPane : UserControl
             : ReferenceEquals(_categories[_selectedIndex], PersonalizationButton) ? _appearanceFields.ToArray()
             : ReferenceEquals(_categories[_selectedIndex], WidgetsButton) ? WidgetsFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], ConnectionButton) ? ConnectionFocusStops()
+            : ReferenceEquals(_categories[_selectedIndex], NotificationsButton) ? NotificationStops()
             : ReferenceEquals(_categories[_selectedIndex], AccountButton) ? AccountPreferenceStops()
             : ReferenceEquals(_categories[_selectedIndex], UpdatesButton) ? UpdateFocusStops()
             : ReferenceEquals(_categories[_selectedIndex], GameDirectoryButton) ? GameDirectoryControl.FocusStops()

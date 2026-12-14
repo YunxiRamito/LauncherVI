@@ -374,6 +374,7 @@ internal sealed class LauncherSettings
     public Dictionary<string, InstalledPort> Installed { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> SeenVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public LaunchStats Stats { get; set; } = new();
+    public NotificationSettings Notifications { get; set; } = new();
     public TelemetrySettings Telemetry { get; set; } = new();
 
     /// <summary>
@@ -1060,6 +1061,9 @@ internal sealed class LauncherSettings
         SeenVersions ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         Stats ??= new LaunchStats();
 
+        Notifications ??= new();
+        Notifications.Switches ??= new();
+        Notifications.Volume = Math.Clamp(Notifications.Volume, 0, 100);
         Telemetry ??= new TelemetrySettings();
         string consent = Clean(Telemetry.ConsentState).ToLowerInvariant();
         Telemetry.ConsentState = consent is "accepted" or "declined" or "unset" ? consent : "unset";

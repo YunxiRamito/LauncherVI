@@ -275,6 +275,19 @@ internal sealed class DanmakuCanvas : IDisposable
     /// </summary>
     internal bool CanModerate { get; set; }
 
+    internal IReadOnlyDictionary<string, DanmakuReceipt>? Receipts { get; set; }
+
+    internal void RefreshReceipt(DanmakuReceipt? receipt)
+    {
+        if (_disposed) return;
+        foreach (var entry in _feedItems)
+            if (entry.Message.MentionAll && (receipt is null || entry.Message.Id == receipt.Value.MessageId))
+                entry.Visual.UpdateReceipt(receipt, _context.Language);
+        foreach (var entry in _riding)
+            if (entry.Message.MentionAll && (receipt is null || entry.Message.Id == receipt.Value.MessageId))
+                entry.Visual.UpdateReceipt(receipt, _context.Language);
+    }
+
     /// <summary>由外壳同步视口、可见带与右下角对齐宽度；展开/收起输入栏时不清空现有卡片。</summary>
     internal void UpdateViewport(double width, double height, Rect band, double feedWidth)
     {
@@ -1444,6 +1457,7 @@ internal sealed class DanmakuCanvas : IDisposable
         ShowBadges = _showBadges,
         Badges = _rankBadges,
         ShowLikes = _showLikes,
+        Receipts = Receipts,
         Origin = Origin(),
         Language = _context.Language,
         Note = note => _context.Log.Info(note),

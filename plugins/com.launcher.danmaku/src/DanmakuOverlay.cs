@@ -177,7 +177,7 @@ internal sealed class DanmakuOverlay : IDisposable
     /// <summary>刚才那次弹窗内指针交互的截止时刻（TickCount64 毫秒）：期间 LostFocus 不许关弹窗。</summary>
     private long _mentionPointerUntil;
 
-    private readonly List<(int Uid, string Nickname)> _pendingMentions = [];
+    private readonly List<(long Uid, string Nickname)> _pendingMentions = [];
 
     // —— 输入框上方详细思考框（站点 danmaku-activity-view.js / danmaku-activity.css）——
 
@@ -260,6 +260,10 @@ internal sealed class DanmakuOverlay : IDisposable
     private DanmakuWordReview? _reviewPeekRecord;
 
     private DanmakuModerationStream? _moderationStream;
+    private readonly Dictionary<string, DanmakuReceipt> _receipts = new(StringComparer.Ordinal);
+    private int _receiptGeneration;
+    private bool CanReadReceipts => !_disposed && _actions.IsSignedIn && _actions.CanModerate && _actions.TrustedStream &&
+        _actions.StaffRole is "owner" or "admin" or "moderator";
     private DanmakuModerationDialog? _moderationDialog;
     private bool _moderationBusy;
 
@@ -302,6 +306,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _actions.ModerationCapabilityChanged += OnModerationCapabilityChanged;
         _board.ModerationRequested += OnCanvasModerationRequested;
         _board.CanModerate = _actions.CanModerate;
+        _board.Receipts = CanReadReceipts ? _receipts : null;
 
         _preferences = new DanmakuPreferenceHub(_actions, context.Log);
         _preferences.Changed += OnPreferencesChanged;
@@ -405,6 +410,7 @@ internal sealed class DanmakuOverlay : IDisposable
     {
         if (_disposed)
             return;
+        SyncReceiptAccess();
         RefreshSendAvailability();
         ApplyTheme();
         LayoutEverything();
@@ -810,7 +816,12 @@ internal sealed class DanmakuOverlay : IDisposable
         _inlineSend.TextChanged += (_, _) =>
         {
             if (!_suppressMentionSearch)
+            {
+                // Deleting a selected token also cancels the broadcast intent. Retyping it is just text.
+                string draft = _inlineSend.Text ?? "";
+                _pendingMentions.RemoveAll(m => !draft.Contains("@" + m.Nickname, StringComparison.Ordinal));
                 ScheduleMentionSearch();
+            }
         };
         _inlineSend.KeyDown += async (_, args) =>
         {
@@ -1740,6 +1751,8 @@ internal sealed class DanmakuOverlay : IDisposable
             ApplyDockVisualState(_dockExpanded);
             if (!can)
                 ClearModerationState();
+            else
+                SyncReceiptAccess();
             SyncModerationStream();
             LayoutEverything();
         });
@@ -1748,6 +1761,7 @@ internal sealed class DanmakuOverlay : IDisposable
     /// <summary>登出 / 降权：管理 UI、后台连接、本地复核缓存同时清空（绝不留下上一个人的队列）。</summary>
     private void ClearModerationState()
     {
+        ClearReceipts();
         _moderationStream?.Stop(_actions.IsSignedIn ? "账号没有弹幕管理权限" : "已登出");
         _pendingReviews.Clear();
         _pendingReviewsKnown = false;
@@ -1788,6 +1802,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _moderationStream = _actions.CreateModerationStream(ModerationQuietNow);
             _moderationStream.ReviewArrived += OnModerationReviewArrived;
+            _moderationStream.ReceiptsArrived += OnReceiptsArrived;
             _moderationStream.QueuePolled += OnModerationQueuePolled;
             _moderationStream.ModeChanged += OnModerationModeChanged;
         }
@@ -1807,6 +1822,68 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _ = error;
             return false;
+        }
+    }
+
+    private void SyncReceiptAccess()
+    {
+        if (!CanReadReceipts)
+        {
+            if (_board.Receipts is not null) ClearReceipts();
+            return;
+        }
+        if (_board.Receipts is not null) return;
+        _board.Receipts = _receipts;
+        if (_historyOpen) RenderHistoryMessages(_historyCache);
+    }
+
+    private void ClearReceipts()
+    {
+        _receiptGeneration++;
+        _receipts.Clear();
+        _board.Receipts = null;
+        _board.RefreshReceipt(null);
+        foreach (var visual in _historyVisuals.Values) visual.UpdateReceipt(null, _context.Language);
+    }
+
+    private void OnReceiptsArrived(IReadOnlyList<DanmakuReceipt> items)
+    {
+        int generation = Volatile.Read(ref _receiptGeneration);
+        TryPostToUi(() =>
+        {
+            if (!CanReadReceipts || generation != _receiptGeneration || _board.Receipts is null)
+                return;
+            foreach (var item in items)
+            {
+                if (_receipts.TryGetValue(item.MessageId, out var previous) && !item.Supersedes(previous))
+                    continue;
+                if (_receipts.Count >= DanmakuActions.MaxHistory * 2 && !_receipts.ContainsKey(item.MessageId))
+                    _receipts.Remove(_receipts.Keys.First());
+                _receipts[item.MessageId] = item;
+                _board.RefreshReceipt(item);
+                if (_historyVisuals.TryGetValue(item.MessageId, out var visual))
+                    visual.UpdateReceipt(item, _context.Language);
+            }
+        });
+    }
+
+    private async Task RefreshReceiptsAsync(IEnumerable<DanmakuMessage> messages)
+    {
+        if (!CanReadReceipts || _board.Receipts is null) return;
+        string[] ids = messages.Where(message => message.MentionAll).Select(message => message.Id)
+            .Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).Take(50).ToArray();
+        if (ids.Length == 0) return;
+        int generation = _receiptGeneration;
+        try
+        {
+            string payload = await _actions.QueryReceiptsAsync(ids, _cancel).ConfigureAwait(true);
+            if (generation == _receiptGeneration && CanReadReceipts)
+                OnReceiptsArrived(DanmakuReceipt.Parse(payload));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            _context.Log.Warn($"无法读取全体弹幕回执（{error.GetType().Name}）");
         }
     }
 
@@ -1851,6 +1928,7 @@ internal sealed class DanmakuOverlay : IDisposable
             if (_disposed)
                 return;
             var known = new HashSet<string>(_pendingReviews.Keys, StringComparer.Ordinal);
+            _ = RefreshReceiptsAsync(_historyCache);
             _pendingReviews.Clear();
             DanmakuWordReview? newest = null;
             foreach (DanmakuWordReview record in incoming)
@@ -1881,6 +1959,8 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
         TryPostToUi(() =>
         {
+            if (mode == DanmakuModerationStreamMode.Streaming)
+                _ = RefreshReceiptsAsync(_historyCache);
             if (_disposed || !_adminOpen || _adminStatus is null || _adminLoading || _adminError.Length > 0)
                 return;
             if (mode == DanmakuModerationStreamMode.Polling)
@@ -3858,6 +3938,7 @@ internal sealed class DanmakuOverlay : IDisposable
             _historyQuotes[pair.Key] = pair.Value;
 
         DanmakuChip.ChipStyle style = HistoryStyle();
+        _ = RefreshReceiptsAsync(messages);
         foreach (DanmakuMessage message in messages)
         {
             string quote = message.ReplyTo.Length > 0
@@ -3918,6 +3999,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 ClearReplyTarget();
 
             _historyCache.RemoveAll(m => string.Equals(m.Id, messageId, StringComparison.Ordinal));
+            _receipts.Remove(messageId);
             if (_historyRows.Remove(messageId, out FrameworkElement? row) && _historyList is not null)
                 _historyList.Children.Remove(row);
             _historyVisuals.Remove(messageId);
@@ -3932,6 +4014,8 @@ internal sealed class DanmakuOverlay : IDisposable
         TryPostToUi(() =>
         {
             PrependHistoryCache(message);
+            if (message.MentionAll && !_receipts.ContainsKey(message.Id))
+                _ = RefreshReceiptsAsync([message]);
             if (!_historyOpen || _historyList is null || _historyVisuals.ContainsKey(message.Id))
                 return;
 
@@ -4104,6 +4188,7 @@ internal sealed class DanmakuOverlay : IDisposable
             ShowBadges = _context.Settings.GetFlag(DanmakuCanvas.BadgeSettingKey, true),
             Badges = _rankBadges,
             ShowLikes = _context.Settings.GetFlag(DanmakuCanvas.LikesSettingKey, true),
+            Receipts = CanReadReceipts ? _board.Receipts : null,
             Origin = Origin(),
             Language = _context.Language,
             HeadFontOverride = Math.Round(0.80 * fontSize, 1),
@@ -4237,6 +4322,8 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
         TryPostToUi(() =>
         {
+            _pendingMentions.Clear();
+            CloseMentionPopup();
             _styleFlyout?.Hide();
             _paintPreferences = null;
             _styleLoadGen++;
@@ -4831,11 +4918,12 @@ internal sealed class DanmakuOverlay : IDisposable
                 return;
         }
 
+        if (text != _inlineSend.Text.Trim()) return;
         _pendingMentions.RemoveAll(m =>
             !text.Contains("@" + m.Nickname, StringComparison.Ordinal) &&
             !text.Contains("＠" + m.Nickname, StringComparison.Ordinal));
-        int[]? mentionUids = _pendingMentions.Count > 0
-            ? _pendingMentions.Select(m => m.Uid).Distinct().ToArray()
+        long[]? mentionUids = _pendingMentions.Count > 0
+            ? _pendingMentions.Where(m => m.Uid >= 0).Select(m => m.Uid).Distinct().ToArray()
             : null;
         string? replyTo = _replyTarget?.Id;
         int groupTag = (int)Math.Clamp(_context.Settings.GetNumber(DanmakuSettings.KeyGroupTag, 0), 0, 8);
@@ -4849,6 +4937,7 @@ internal sealed class DanmakuOverlay : IDisposable
             var result = await _actions.SendAsync(
                 text,
                 mentions: mentionUids,
+                mentionAll: _pendingMentions.Any(m => m.Uid == -2) && _actions.StaffRole is ("owner" or "admin" or "moderator"),
                 replyTo: replyTo,
                 color: _selectedColor,
                 rankTags: _selectedRankTags,
@@ -5058,7 +5147,13 @@ internal sealed class DanmakuOverlay : IDisposable
             switch (result.Outcome)
             {
                 case DanmakuMentionsOutcome.Ok:
-                    ShowMentionPopup(result.Entries);
+                    var entries = result.Entries.ToList();
+                    string everyone = DanmakuLocale.Pick(_context.Language, "全体成员", "全體成員", "everyone", "全員");
+                    if (_actions.UseLauncherDanmakuChannel && _actions.StaffRole is ("owner" or "admin" or "moderator")
+                        && new[] { everyone, "全体成员", "全體成員", "everyone", "全員" }
+                            .Any(label => label.StartsWith(query, StringComparison.OrdinalIgnoreCase)))
+                        entries.Add(new DanmakuMention(-2, everyone, "everyone", true, ""));
+                    ShowMentionPopup(entries);
                     return;
                 case DanmakuMentionsOutcome.Offline:
                 case DanmakuMentionsOutcome.Unavailable:
@@ -5116,7 +5211,11 @@ internal sealed class DanmakuOverlay : IDisposable
 
         EnsureMentionPopup();
         // 在线在前、离线在后（服务端本来就按在线排序，这里再稳一次）；分组标题不可被上下键选中。
-        _mentionEntries = [.. entries.OrderByDescending(entry => entry.Online)];
+        _mentionEntries = [.. entries.OrderByDescending(entry => entry.Online).ThenBy(entry =>
+            entry.IsBot ? 0 : entry.RoleBadge switch
+            {
+                "owner" => 1, "admin" => 2, "moderator" => 3, _ => entry.Type == "everyone" ? 4 : 5
+            })];
         _mentionRows.Clear();
         ClearMentionChildren();
 
@@ -5328,6 +5427,12 @@ internal sealed class DanmakuOverlay : IDisposable
 
         if (entry.IsBot)
             content.Children.Add(BuildMentionRoleBadge());
+        else if (entry.RoleBadge is ("owner" or "admin" or "moderator") &&
+                 _rankBadges?.Create(entry.RoleBadge, null, 10.5) is { } badge)
+        {
+            name.MaxWidth = 130;
+            content.Children.Add(badge);
+        }
         if (!entry.Available && entry.UnavailableReason.Length > 0)
         {
             string reason = entry.IsBot && entry.UnavailableReason == "chat_closed"
@@ -5625,6 +5730,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _historyRetryButton = null;
         _historyOpen = false;
         _historyCache.Clear();
+        ClearReceipts();
         _styleFlyout?.Hide();
         _styleFlyout = null;
         HideNoticePopup();
@@ -5640,6 +5746,7 @@ internal sealed class DanmakuOverlay : IDisposable
             try
             {
                 stream.ReviewArrived -= OnModerationReviewArrived;
+                stream.ReceiptsArrived -= OnReceiptsArrived;
                 stream.QueuePolled -= OnModerationQueuePolled;
                 stream.ModeChanged -= OnModerationModeChanged;
                 stream.Dispose();

@@ -54,7 +54,7 @@ public sealed partial class MainWindow
     private void InitializePluginOverlays()
     {
         // 插件的 ShowNotice 走启动器自己的通知窗，和账号、更新用的是同一处。
-        _hostWindowState.NoticeHandler = ShowLauncherNotice;
+        _hostWindowState.NoticeHandler = (title, detail) => ShowLauncherNotice("plugins.general", title, detail);
 
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
@@ -146,7 +146,7 @@ public sealed partial class MainWindow
                 _pluginHost.SettingsFor(plugin.Manifest.Id),
                 new PluginLogger(plugin.Manifest.Id),
                 LauncherPaths.DataDir,
-                _hostWindowState)
+                new PluginWindowService(this, _hostWindowState, new PluginNotifications(plugin.Manifest)))
             {
                 HitTestRequested = wanted =>
                 {

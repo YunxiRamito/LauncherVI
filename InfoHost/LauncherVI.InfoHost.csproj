@@ -25,7 +25,21 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
     <PackageReference Include="Markdig" Version="0.37.0" />
+    <None Remove="Audio\*.mp3" />
+    <Content Remove="Audio\*.mp3" />
+    <NotificationSound Include="Audio\*.mp3" />
   </ItemGroup>
+  <!-- Embed into the native apphost before the SDK copies it to bin or publish. -->
+  <Target Name="EmbedInfoHostSounds" AfterTargets="_CreateAppHost"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(AppHostIntermediatePath)' != ''"
+          Inputs="$(AppHostIntermediatePath);@(NotificationSound);$(MSBuildThisFileDirectory)EmbedSounds.ps1"
+          Outputs="$(IntermediateOutputPath)infohost-audio.stamp">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)EmbedSounds.ps1&quot; -AppHost &quot;$(AppHostIntermediatePath)&quot;" />
+    <Touch Files="$(IntermediateOutputPath)infohost-audio.stamp" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)infohost-audio.stamp" />
+    </ItemGroup>
+  </Target>
   <Target Name="CopyInfoHostXamlResourcesToPublish" AfterTargets="Publish">
     <Copy SourceFiles="$(OutDir)LauncherVI.InfoHost.pri;$(OutDir)App.xbf"
           DestinationFolder="$(PublishDir)"

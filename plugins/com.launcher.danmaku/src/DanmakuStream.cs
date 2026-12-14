@@ -428,7 +428,7 @@ internal sealed class DanmakuStream : IDisposable
             return false;
         }
 
-        if (_paused)
+        if (_paused && !payload.Contains("\"mention", StringComparison.Ordinal))
         {
             Interlocked.Increment(ref _skippedWhilePaused);
             return false;
@@ -944,7 +944,8 @@ internal sealed record DanmakuMessage(
     internal int Likes { get; init; }
 
     /// <summary>被 @ 的人的 uid（站点在消息里放的是 <c>{uid,name}</c> 对象，这里只留 uid）。</summary>
-    internal IReadOnlyList<int> Mentions { get; init; } = [];
+    internal bool MentionAll { get; init; }
+    internal IReadOnlyList<long> Mentions { get; init; } = [];
 
     /// <summary>发布时间（ISO 8601 字符串，站点原样给的）。</summary>
     internal string CreatedAt { get; init; } = string.Empty;
@@ -1085,6 +1086,7 @@ internal sealed record DanmakuMessage(
                 RankTag = rankTag,
                 RankTags = rankTags,
                 Likes = ReadInt(root, "likes", 0),
+                MentionAll = ReadFlag(root, "mentionAll") && kind.Length == 0,
                 Mentions = ReadMentions(root),
                 CreatedAt = ReadString(root, "createdAt"),
                 Avatar = avatar,
@@ -1125,19 +1127,19 @@ internal sealed record DanmakuMessage(
     }
 
     /// <summary>@ 关系：站点发 <c>[{uid,name}]</c>，发送请求收 <c>[uid]</c>，两种都认。</summary>
-    private static IReadOnlyList<int> ReadMentions(JsonElement root)
+    private static IReadOnlyList<long> ReadMentions(JsonElement root)
     {
         if (!root.TryGetProperty("mentions", out JsonElement value) || value.ValueKind != JsonValueKind.Array)
             return [];
 
-        var uids = new List<int>();
+        var uids = new List<long>();
         foreach (JsonElement entry in value.EnumerateArray())
         {
-            if (entry.ValueKind == JsonValueKind.Number && entry.TryGetInt32(out int plain))
+            if (entry.ValueKind == JsonValueKind.Number && entry.TryGetInt64(out long plain))
                 uids.Add(plain);
             else if (entry.ValueKind == JsonValueKind.Object &&
                      entry.TryGetProperty("uid", out JsonElement nested) &&
-                     nested.ValueKind == JsonValueKind.Number && nested.TryGetInt32(out int uid))
+                     nested.ValueKind == JsonValueKind.Number && nested.TryGetInt64(out long uid))
                 uids.Add(uid);
 
             if (uids.Count >= MaxMentions)

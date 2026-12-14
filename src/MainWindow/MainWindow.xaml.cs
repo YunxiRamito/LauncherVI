@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
     {
         LauncherCrashContext.StartWindow();
         InitializeComponent();
+        _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
         Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
         Root.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
             LauncherCrashContext.Record(LauncherCrashContext.Action.Tap, e.OriginalSource?.GetType().Name)), true);
@@ -501,6 +502,12 @@ public sealed partial class MainWindow : Window
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();
+
+        if (LauncherSingleInstance.NotificationProbe)
+        {
+            DispatcherQueue.TryEnqueue(() => OpenSettingsCategory(PreferencesPane.SelectNotificationsCategory, initialCategory: "notifications"));
+            return;
+        }
 
         // 非首屏所需的网络/更新检查与图标预热放到首帧绘制之后，避免抢占启动首屏渲染。
         bool healthProbeActive = IsUpdateHealthProbeActive();

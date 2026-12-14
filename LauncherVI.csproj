@@ -67,8 +67,12 @@
     <Content Include="assets/themeplayer/ai/danmaku-whale-level-2.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 插件是可拖入的：plugins/ 下的一切随 exe 一起发布。源码目录和构建残留不属于插件。 -->
     <None Include="plugins/**/*"
-          Exclude="plugins/**/src/**;plugins/**/tests/**;plugins/**/bin/**;plugins/**/obj/**;plugins/**/runtimes/**;plugins/**/win-x64/**;plugins/**/*.pri;plugins/**/*.pdb;plugins/**/Microsoft.Web.WebView2.*;plugins/**/Microsoft.Windows.SDK.NET.dll;plugins/**/WinRT.Runtime.dll"
+          Exclude="plugins/com.launcher.danmaku/*.dll;plugins/com.launcher.danmaku/*.exe;plugins/com.launcher.danmaku/*.deps.json;plugins/com.launcher.danmaku/*.runtimeconfig.json;plugins/**/src/**;plugins/**/tests/**;plugins/**/bin/**;plugins/**/obj/**;plugins/**/runtimes/**;plugins/**/win-x64/**;plugins/**/*.pri;plugins/**/*.pdb;plugins/**/Microsoft.Web.WebView2.*;plugins/**/Microsoft.Windows.SDK.NET.dll;plugins/**/WinRT.Runtime.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Include first-build plugin outputs even when they do not exist at evaluation time. -->
+    <None Remove="plugins/com.launcher.danmaku/LauncherV.Danmaku.dll;plugins/com.launcher.danmaku/LauncherV.Danmaku.deps.json" />
+    <None Include="plugins/com.launcher.danmaku/LauncherV.Danmaku.dll;plugins/com.launcher.danmaku/LauncherV.Danmaku.deps.json"
+          CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
     <!-- 内置 Agent Skills（排障与 API/目录索引 + 创意工坊扩展开发指南）：随 exe 与热更新包一并发布，排除本地 worktrees。 -->
     <None Include=".agents/skills/**/*"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -97,7 +101,8 @@
     <ProjectReference Include="LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" GlobalPropertiesToRemove="WindowsAppSDKSelfContained;LauncherSelfContained;PublishDir;RuntimeIdentifier;SelfContained;Platform" />
     <!-- 内置插件随主项目一起构建；只构建，不把它的输出当成程序集引用。 -->
     <ProjectReference Include="plugins/com.launcher.danmaku/src/LauncherV.Danmaku.csproj"
-                      ReferenceOutputAssembly="false" Private="false" />
+                      ReferenceOutputAssembly="false" Private="false"
+                      GlobalPropertiesToRemove="PublishDir;SelfContained;WindowsAppSDKSelfContained;LauncherSelfContained" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinUIAnalyzer" Version="0.8.0" PrivateAssets="all" />
     <ProjectReference Include="InfoHost/LauncherVI.InfoHost.csproj" ReferenceOutputAssembly="false" Private="false" GlobalPropertiesToRemove="PublishDir;RuntimeIdentifier;SelfContained;Platform" />
     <ProjectReference Include="Updates/LauncherVI.Updates.csproj" />

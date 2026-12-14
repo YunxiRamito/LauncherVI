@@ -221,8 +221,10 @@ internal sealed class PluginWindowService : IHostWindowState
     private readonly IPluginHostBridge _bridge;
     private readonly IHostWindowState _state;
 
-    internal PluginWindowService(IPluginHostBridge bridge, IHostWindowState state)
+    private readonly IPluginNotifications? _notifications;
+    internal PluginWindowService(IPluginHostBridge bridge, IHostWindowState state, IPluginNotifications? notifications = null)
     {
+        _notifications = notifications;
         _bridge = bridge;
         _state = state;
     }
@@ -243,8 +245,11 @@ internal sealed class PluginWindowService : IHostWindowState
         remove => _state.MinimizedChanged -= value;
     }
 
-    public void ShowNotice(string title, string detail) =>
-        _bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
+    public void ShowNotice(string title, string detail)
+    {
+        if (_notifications is not null) _notifications.Show("general", title, detail);
+        else _bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
+    }
 }
 
 /// <summary>

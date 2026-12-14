@@ -116,7 +116,7 @@ public sealed partial class MainWindow
             UpdatePortUpdateChip(result);
             string summary = LauncherUpdates.FormatSummary(result.Updates);
             if (result.Updates.Count > 0)
-                ShowLauncherNotice(_text.Get("portUpdateList"), summary);
+                ShowLauncherNotice("ports.available", _text.Get("portUpdateList"), summary);
 
             // Silent update: redeploy immediately, in the background, without focus changes.
             if (LauncherRuntime.Settings.Updates.AutoApply && result.Updates.Count > 0)
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
         {
             LogPortUpdate($"检查失败：{error.Message}");
             if (!automatic && !_closed)
-                ShowLauncherNotice(_text.Get("portUpdateList"), string.Format(_text.Get("portUpdateFailed"), error.Message));
+                ShowLauncherNotice("ports.check", _text.Get("portUpdateList"), string.Format(_text.Get("portUpdateFailed"), error.Message));
         }
         finally
         {
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
         {
             LogPortUpdate($"更新失败：{error.Message}");
             if (!silent && !_closed)
-                ShowLauncherNotice(_text.Get("portUpdateList"), string.Format(_text.Get("portUpdateFailed"), error.Message));
+                ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), string.Format(_text.Get("portUpdateFailed"), error.Message));
         }
         finally
         {
@@ -217,7 +217,7 @@ public sealed partial class MainWindow
             .ConfigureAwait(true);
         UpdatePortUpdateChip(result);
         if (!silent)
-            ShowLauncherNotice(_text.Get("portUpdateDone"), LauncherUpdates.FormatSummary(result.Updates));
+            ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), LauncherUpdates.FormatSummary(result.Updates));
     }
 
     private void PortAutoCheckChanged(bool enabled)

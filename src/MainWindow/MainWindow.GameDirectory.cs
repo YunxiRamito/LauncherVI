@@ -38,14 +38,14 @@ public sealed partial class MainWindow
         {
             case GameDirectoryState.Missing:
                 LauncherLog.Write("settings", $"主界面：游戏目录不存在或不可访问：{picked}");
-                ShowLauncherNotice(_text.Get("gameDirCheckTitle"),
+                ShowLauncherNotice("directory.missing", _text.Get("gameDirCheckTitle"),
                     string.Format(CultureInfo.CurrentCulture, _text.Get("gameDirCheckMissingPath"), picked));
                 SetLaunchHintSticky(_text.Get("gameDirStatusMissing"));
                 return;
 
             case GameDirectoryState.ExeMissing:
                 LauncherLog.Write("settings", $"主界面：游戏目录检查未通过：{picked} 里没有 {exe}，子目录里也没有找到");
-                ShowLauncherNotice(_text.Get("gameDirCheckTitle"),
+                ShowLauncherNotice("directory.exe", _text.Get("gameDirCheckTitle"),
                     string.Format(CultureInfo.CurrentCulture, _text.Get("gameDirCheckExeMissingPath"), exe, picked));
                 // 提示窗关掉之后这一行还在：状态行是最容易被回头看一眼的位置。
                 SetLaunchHintSticky(string.Format(CultureInfo.CurrentCulture,
@@ -55,7 +55,7 @@ public sealed partial class MainWindow
             case GameDirectoryState.Ambiguous:
                 LauncherLog.Write("settings",
                     $"主界面：游戏目录检查未通过：{picked} 的多个子目录里都有 {exe}，无法自动选择");
-                ShowLauncherNotice(_text.Get("gameDirCheckTitle"),
+                ShowLauncherNotice("directory.ambiguous", _text.Get("gameDirCheckTitle"),
                     string.Format(CultureInfo.CurrentCulture, _text.Get("gameDirCheckAmbiguous"), exe, picked));
                 return;
 
@@ -77,7 +77,7 @@ public sealed partial class MainWindow
                     LauncherLog.Write("settings",
                         $"主界面：游戏目录结构提醒：{picked}；缺归档 {probe.MissingArchives.Count} 个；"
                         + $"完整归档位置：{(probe.ArchiveDirectory.Length > 0 ? probe.ArchiveDirectory : "无")}");
-                    ShowLauncherNotice(_text.Get("launchGameArchivesTitle"), DescribeStructure(probe));
+                    ShowLauncherNotice("directory.archives", _text.Get("launchGameArchivesTitle"), DescribeStructure(probe));
                 }
                 return;
         }

@@ -17,6 +17,12 @@ namespace LauncherV.Danmaku;
 public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IPluginSettingsObserver
 {
     private IPluginHost? _host;
+    private IDanmakuNotifications? _notice;
+    private CancellationTokenSource? _mentionLifetime;
+    private readonly HashSet<string> _seenMentions = new();
+    private readonly Queue<string> _mentionOrder = new();
+    private DateTimeOffset _connectedAt;
+    private volatile bool _minimized;
     private DanmakuSettings? _settings;
     private DanmakuTheme? _theme;
     private DanmakuCanvas? _canvas;
@@ -71,6 +77,9 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
 
             _overlay = new DanmakuOverlay(context, _theme, _canvas, _actions, _host.Badges);
 
+            _notice = _host.Services.TryGet<IDanmakuNotifications>();
+            _mentionLifetime = new CancellationTokenSource();
+            _connectedAt = DateTimeOffset.UtcNow;
             _stream = new DanmakuStream(context.Log, _host.Http,
                 () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _stream.ThinkingChanged += t =>
@@ -116,6 +125,9 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
 
     private void OnMessage(DanmakuMessage message)
     {
+        if ((message.MentionAll || message.Mentions.Count > 0) && _mentionLifetime is { } lifetime)
+            _ = NotifyMentionAsync(message, lifetime.Token);
+        if (_minimized) return;
         _canvas?.Submit(message);
         _overlay?.OnLiveMessage(message);
         // 只有哦鲸鲸的回复才收起对应那问的思考；普通玩家「引用同一条问题」不是回复。
@@ -126,15 +138,56 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
     /// <summary>
     /// 暂停判定只看窗口最小化；输入条缩回时弹幕流照常保持显示与更新。
     /// </summary>
+    private async Task NotifyMentionAsync(DanmakuMessage message, CancellationToken token)
+    {
+        try
+        {
+            var notices = _notice;
+            var actions = _actions;
+            if (notices is null || actions is null || !actions.TrustedStream || message.Id.Length == 0 ||
+                !DateTimeOffset.TryParse(message.CreatedAt, out var sent) || sent < _connectedAt.AddSeconds(-2) ||
+                sent < DateTimeOffset.UtcNow.AddMinutes(-2)) return;
+            long uid = notices.CurrentUid;
+            if (!message.MentionAll && (uid <= 0 || !message.Mentions.Any(id => id == uid))) return;
+            lock (_seenMentions)
+            {
+                if (!_seenMentions.Add(message.Id)) return;
+                _mentionOrder.Enqueue(message.Id);
+                if (_mentionOrder.Count > 2048) _seenMentions.Remove(_mentionOrder.Dequeue());
+            }
+            bool deferred = notices.IsDeferred(message.MentionAll);
+            if (message.MentionAll && await actions.ReceiptAsync(message.Id, deferred, token).ConfigureAwait(false)) return;
+            if (token.IsCancellationRequested || uid != notices.CurrentUid) return;
+            bool lastDeferred = deferred;
+            notices.Mention(message.Id, message.Nickname, message.Text, message.MentionAll, message.MentionAll ? held =>
+            {
+                if (held != lastDeferred && !token.IsCancellationRequested && uid == notices.CurrentUid)
+                {
+                    lastDeferred = held;
+                    _ = actions.ReceiptAsync(message.Id, held, token);
+                }
+            } : null);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _log?.Warn("Mention delivery: " + ex.GetType().Name);
+        }
+    }
+
     private void ApplyPause()
     {
         bool minimized = _window?.IsMinimized ?? false;
+        _minimized = minimized;
         _canvas?.SetPaused(minimized);
         _stream?.SetPaused(minimized);
     }
 
     public void Shutdown()
     {
+        _mentionLifetime?.Cancel();
+        _mentionLifetime?.Dispose();
+        _mentionLifetime = null;
+        _notice = null;
         var stream = _stream;
         var canvas = _canvas;
         var overlay = _overlay;
