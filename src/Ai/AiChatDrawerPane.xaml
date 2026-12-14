@@ -126,12 +126,11 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AiAccentBrush}">
-                            <Viewbox Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <PathIcon Width="20" Height="20" Foreground="{StaticResource AiAccentTextBrush}"
-                                      Data="M10 0 L12.6 7.4 L20 10 L12.6 12.6 L10 20 L7.4 12.6 L0 10 L7.4 7.4 Z M10 5.8 L8.9 8.9 L5.8 10 L8.9 11.1 L10 14.2 L11.1 11.1 L14.2 10 L11.1 8.9 Z" />
-                            </Viewbox>
-                        </Border>
+                        <!-- Microsoft Fluent UI System Icons, Panel Left 20 Regular (MIT) -->
+                        <Button x:Name="ConversationSessionsButton" Style="{StaticResource AiHeaderIconBtnStyle}"
+                                AutomationProperties.AutomationId="AiDrawerSessionsButton">
+                            <PathIcon Width="20" Height="20" Data="M15 4C16.6569 4 18 5.34315 18 7V13C18 14.6569 16.6569 16 15 16H5C3.34315 16 2 14.6569 2 13V7C2 5.34315 3.34315 4 5 4H15ZM8.5 15H15C16.1046 15 17 14.1046 17 13V7C17 5.89543 16.1046 5 15 5H8.5V15ZM5 5C3.89543 5 3 5.89543 3 7V13C3 14.1046 3.89543 15 5 15H7.5V5H5Z" />
+                        </Button>
                         <TextBlock x:Name="DrawerTitle" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"
                                    Foreground="{StaticResource AiTitleBrush}" />
                     </StackPanel>
@@ -146,14 +145,8 @@
                         </Grid>
                     </Border>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                        <Button x:Name="ConversationSessionsButton" Style="{StaticResource AiHeaderIconBtnStyle}" />
                         <PathIcon x:Name="FullAccessBadge" Width="19" Height="19" Margin="0,0,4,0" Visibility="Collapsed"
                                   Foreground="{ThemeResource SystemFillColorCriticalBrush}" Data="F1 M12.0098 22H12L12.0049 21.999L12.0098 22ZM11.6104 2.10938C11.8502 1.95965 12.1498 1.95966 12.3896 2.10938C16.6696 4.72938 20.2803 5.09961 20.3203 5.09961C20.7002 5.13976 21 5.45972 21 5.84961V12C20.9997 19.2397 12.5797 21.8597 12.2197 21.9697C12.1513 21.9893 12.0827 21.9986 12.0049 21.999C11.9361 21.9985 11.8583 21.9892 11.79 21.9697C11.43 21.8597 3.00035 19.2397 3 12V5.84961C3 5.45972 3.28985 5.13975 3.67969 5.09961C3.71969 5.09961 7.33035 4.71938 11.6104 2.10938ZM12.0098 3.62989C8.6599 5.59974 5.76973 6.28001 4.50977 6.5V12C4.5101 17.5296 10.7596 20.0199 12.0098 20.46C13.2597 20.02 19.5094 17.5297 19.5098 12V6.5C18.2397 6.27997 15.3596 5.58981 12.0098 3.62989ZM12 16C12.5522 16 12.9998 16.4479 13 17C13 17.5523 12.5523 18 12 18C11.4477 18 11 17.5523 11 17C11.0002 16.4479 11.4478 16 12 16ZM12 7.00391C12.3797 7.00391 12.6935 7.28627 12.7432 7.65235L12.75 7.75391V13.7529C12.7498 14.167 12.4141 14.5029 12 14.5029C11.6203 14.5029 11.3065 14.2205 11.2568 13.8545L11.25 13.7529V7.75391C11.25 7.33969 11.5858 7.00391 12 7.00391Z" />
-                        <Button x:Name="NewChatButton" Style="{StaticResource AiHeaderIconBtnStyle}"
-                                Click="NewChatButton_Click" ToolTipService.ToolTip="新对话"
-                                AutomationProperties.AutomationId="AiDrawerNewChatButton">
-                            <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
-                        </Button>
                         <Button x:Name="OpenSettingsButton" Style="{StaticResource AiHeaderIconBtnStyle}"
                                 Click="OpenSettingsButton_Click" ToolTipService.ToolTip="AI 设置"
                                 AutomationProperties.AutomationId="AiDrawerSettingsButton">
@@ -350,6 +343,51 @@
                         </Grid>
                     </StackPanel>
                 </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid x:Name="SessionsDismissLayer" Background="Transparent" Visibility="Collapsed"
+              Tapped="SessionsDismissLayer_Tapped" IsTabStop="False" />
+        <Border x:Name="SessionRail" HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                Background="{StaticResource AiSurfaceBrush}" BorderBrush="{StaticResource AiLineBrush}"
+                BorderThickness="1" CornerRadius="14" Visibility="Collapsed"
+                AutomationProperties.AutomationId="AiDrawerSessionsPane">
+            <Border.RenderTransform><TranslateTransform x:Name="SessionOffset" /></Border.RenderTransform>
+            <Grid RowSpacing="10" Padding="10,10,10,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid Margin="3,0,0,0">
+                    <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                        <Border Width="28" Height="28" CornerRadius="8" Background="{StaticResource AiAccentBrush}">
+                            <Viewbox Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <PathIcon Width="20" Height="20" Foreground="{StaticResource AiAccentTextBrush}"
+                                      Data="M10 0 L12.6 7.4 L20 10 L12.6 12.6 L10 20 L7.4 12.6 L0 10 L7.4 7.4 Z M10 5.8 L8.9 8.9 L5.8 10 L8.9 11.1 L10 14.2 L11.1 11.1 L14.2 10 L11.1 8.9 Z" />
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Text="VI Agent" FontWeight="SemiBold" FontSize="15"
+                                   VerticalAlignment="Center" Foreground="{StaticResource AiTitleBrush}" />
+                    </StackPanel>
+                    <Button x:Name="CollapseSessionsButton" HorizontalAlignment="Right"
+                            Style="{StaticResource AiHeaderIconBtnStyle}" Click="CollapseSessionsButton_Click"
+                            AutomationProperties.AutomationId="AiDrawerCollapseSessions">
+                        <FontIcon Glyph="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
+                    </Button>
+                </Grid>
+                <Button x:Name="NewChatButton" Grid.Row="1" Style="{StaticResource AiQuickChipStyle}"
+                        Click="NewChatButton_Click" AutomationProperties.AutomationId="AiDrawerNewChatButton">
+                    <StackPanel Orientation="Horizontal" Spacing="9">
+                        <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
+                        <TextBlock x:Name="NewChatLabel" FontSize="13" FontWeight="SemiBold" />
+                    </StackPanel>
+                </Button>
+                <ScrollViewer x:Name="SessionsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                              IsTabStop="False" AutomationProperties.AutomationId="AiDrawerSessionsList">
+                    <StackPanel x:Name="SessionRows" Spacing="2" />
+                </ScrollViewer>
             </Grid>
         </Border>
     </Grid>

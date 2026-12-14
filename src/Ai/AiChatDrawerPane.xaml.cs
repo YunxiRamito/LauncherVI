@@ -161,10 +161,10 @@ public sealed partial class AiChatDrawerPane : UserControl
         string inputHelp = T("aiDrawerInputPlaceholder", "输入问题…（Enter 发送，Shift+Enter 换行）");
         ToolTipService.SetToolTip(InputBox, inputHelp);
         AutomationProperties.SetHelpText(InputBox, inputHelp);
-        ToolTipService.SetToolTip(NewChatButton, T("aiDrawerNewChat", "新对话"));
+        ToolTipService.SetToolTip(NewChatButton, T("aiDrawerNewChat", "新建会话"));
         ToolTipService.SetToolTip(OpenSettingsButton, T("aiDrawerSettings", "AI 设置"));
         ToolTipService.SetToolTip(CloseButton, T("close", "关闭"));
-        AutomationProperties.SetName(NewChatButton, T("aiDrawerNewChat", "新对话"));
+        AutomationProperties.SetName(NewChatButton, T("aiDrawerNewChat", "新建会话"));
         AutomationProperties.SetName(OpenSettingsButton, T("aiDrawerSettings", "AI 设置"));
         AutomationProperties.SetName(CloseButton, T("close", "关闭"));
         AutomationProperties.SetName(InputBox, T("aiInput", "向 AI 助手提问"));
@@ -225,7 +225,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void ApplyCornerStyle(bool rounded)
     {
-        PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
+        SessionRail.CornerRadius = PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
         AcceptNoticeButton.CornerRadius = ctrl;
         ComposerBar.CornerRadius = rounded ? new CornerRadius(10) : new CornerRadius(0);
@@ -262,7 +262,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_settings.Mode == AiServiceMode.Official && !NeedsAcknowledgement)
             _ = RefreshHeaderQuotaAsync();
         UpdatePendingErrorBanner();
-        if (ConversationScopeChanged(_settings)) _ = ResetConversationAsync();
     }
 
     internal async Task OpenWithErrorContextAsync(AiErrorContext context, Control returnFocus, bool reduceMotion)
@@ -357,7 +356,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         _isClosing = true;
         CancelPendingFileApproval();
-        CloseConversationSessionsFlyout();
+        CloseSessionControls();
         AnimateDrawer(show: false);
     }
 
@@ -366,6 +365,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         double avail = ActualWidth;
         _paneWidth = avail > 0 ? Math.Min(Math.Max(0, avail - 28), Math.Clamp(avail * 0.395, 386, 448)) : DefaultPaneWidth;
         PaneSurface.Width = _paneWidth;
+        LayoutSessions();
     }
 
     private void ApplySurfaceTint()
@@ -609,14 +609,27 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private async void NewChatButton_Click(object sender, RoutedEventArgs e)
     {
+        HideSessions(false);
         await ResetConversationAsync().ConfigureAwait(true);
+        DeferFocus(InputBox);
     }
 
     private async Task ResetConversationAsync(AiChatSession? session = null)
     {
+        // Account/provider changes may arrive while the old transcript is fading or replaying.
+        // Hide it immediately and invalidate any in-flight media before returning to the reset.
+        if (_activeConversationScope.Length != 0 && ConversationScopeChanged(_settings))
+        {
+            CloseSessionControls();
+            MessagesPanel.Children.Clear();
+            MessagesPanel.Visibility = Visibility.Collapsed;
+            InputBox.Text = string.Empty;
+            ClearComposerAttachments();
+            if (_isResettingConversation) ++_conversationGeneration;
+        }
         if (_isResettingConversation) return;
         _isResettingConversation = true;
-        ++_conversationGeneration;
+        int resetGeneration = ++_conversationGeneration;
         NewChatButton.IsEnabled = false;
         try
         {
@@ -631,29 +644,37 @@ public sealed partial class AiChatDrawerPane : UserControl
             _outputSpeed = null;
             UpdateComposerStatus();
             await FadeAndClearMessagesAsync().ConfigureAwait(true);
+            if (resetGeneration != _conversationGeneration) session = null;
             var restored = ActivateConversationSession(session);
-            bool hasConversationMessages = restored.Count != 0;
-            MessagesPanel.Visibility = hasConversationMessages ? Visibility.Visible : Visibility.Collapsed;
             _conversationMode = _settings.Mode;
-            EmptyStatePanel.Visibility = hasConversationMessages ? Visibility.Collapsed : Visibility.Visible;
             InlineStatusInfoBar.IsOpen = false;
             SynchronizeOfficialDisclosure();
-            if (hasConversationMessages)
+            if (restored.Count != 0)
             {
                 AiOfficialMemeCatalog memes = await LoadMemeCatalogAsync(_conversationMode, CancellationToken.None);
                 foreach (var message in restored)
                 {
+                    if (resetGeneration != _conversationGeneration) break;
                     if (message.Role == "user") AppendUserBubble(message.Content);
                     else
                     {
                         var (reply, _, actions) = AppendAssistantBubblePlaceholder();
                         var memeReply = memes.ParseAssistantReply(_conversationMode, message.Content);
                         RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions));
-                        await RenderOfficialMemesAsync(memeReply.Memes, actions, _conversationGeneration, CancellationToken.None);
+                        await RenderOfficialMemesAsync(memeReply.Memes, actions, resetGeneration, CancellationToken.None);
                         if (actions.Children.Count > 0 && actions.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
                     }
                 }
+                if (resetGeneration != _conversationGeneration)
+                {
+                    MessagesPanel.Children.Clear();
+                    restored = ActivateConversationSession(null);
+                    _conversationMode = _settings.Mode;
+                    SynchronizeOfficialDisclosure();
+                }
             }
+            MessagesPanel.Visibility = restored.Count != 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmptyStatePanel.Visibility = restored.Count != 0 ? Visibility.Collapsed : Visibility.Visible;
             ChatScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
         }
         finally
@@ -677,7 +698,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 blocked ? Visibility.Collapsed : Visibility.Visible;
         if (entering && _isOpen && !_isClosing)
         {
-            CloseConversationSessionsFlyout();
+            CloseSessionControls();
             DeferFocus(AcceptNoticeButton);
         }
     }
@@ -1264,18 +1285,19 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void Drawer_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (IsConversationSessionsOpen || _importing || _attachmentMenuOpen) return;
+        if (_sessionMenuOpen || _importing || _attachmentMenuOpen) return;
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
             SoundRequested?.Invoke(this, "back");
-            Dismiss();
+            if (IsConversationSessionsOpen) HideSessions();
+            else Dismiss();
             return;
         }
         if (e.Key != VirtualKey.Tab)
             return;
 
-        var stops = GetDrawerFocusStops();
+        var stops = IsConversationSessionsOpen ? _sessionStops : GetDrawerFocusStops();
         if (stops.Count == 0)
             return;
         object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
@@ -1297,7 +1319,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private List<Control> GetDrawerFocusStops() => NeedsAcknowledgement
         ? [OpenSettingsButton, CloseButton, AcceptNoticeButton] : new Control[]
     {
-        ConversationSessionsButton, NewChatButton, OpenSettingsButton, CloseButton,
+        ConversationSessionsButton, OpenSettingsButton, CloseButton,
         ResumeErrorDiagnoseButton, InlineStatusActionButton,
         QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4,
         ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton

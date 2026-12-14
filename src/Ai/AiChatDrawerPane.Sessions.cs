@@ -7,7 +7,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
@@ -15,14 +14,10 @@ namespace LauncherVI;
 
 public sealed partial class AiChatDrawerPane
 {
-    private const string SessionsGlyph = "\uE8A4";
     private const string PinSessionGlyph = "\uE718";
     private const string UnpinSessionGlyph = "\uE77A";
     private const string DeleteSessionGlyph = "\uE74D";
-    private const string CurrentSessionGlyph = "\uE73E";
     private const string MoreSessionGlyph = "\uE712";
-    private Button? _conversationSessionsButton;
-    private Flyout? _conversationSessionsFlyout;
     private ContentDialog? _deleteConversationDialog;
     private long? _officialConversationUid;
     private string _activeConversationScope = string.Empty;
@@ -51,55 +46,138 @@ public sealed partial class AiChatDrawerPane
         return "custom-" + fingerprint;
     }
 
+    private Storyboard? _sessionsAnimation;
+    private readonly List<Control> _sessionStops = [];
+    private bool _sessionMenuOpen;
+
     private void InitializeConversationSessions(Button button)
     {
-        _conversationSessionsButton = button;
-        button.Content = SessionIcon(SessionsGlyph);
-        AutomationProperties.SetAutomationId(button, "AiDrawerSessionsButton");
-        var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-        flyout.Opening += (_, _) => BuildConversationSessionsFlyout();
-        flyout.Opened += (_, _) =>
-        {
-            IsConversationSessionsOpen = true;
-            if (flyout.Content is DependencyObject content)
-                LauncherCornerStyle.Sweep(content);
-        };
-        flyout.Closed += (_, _) =>
-        {
-            IsConversationSessionsOpen = false;
-            flyout.Content = null;
-        };
-        _conversationSessionsFlyout = flyout;
-        button.Flyout = flyout;
+        button.Click += (_, _) => ShowSessions();
         RefreshConversationSessionsLocalization();
     }
 
     private void RefreshConversationSessionsLocalization()
     {
-        if (_conversationSessionsButton is not { } button)
-            return;
         string label = T("aiSessionsOpen", "聊天记录");
-        ToolTipService.SetToolTip(button, label);
-        AutomationProperties.SetName(button, label);
+        ToolTipService.SetToolTip(ConversationSessionsButton, label);
+        AutomationProperties.SetName(ConversationSessionsButton, label);
+        string collapse = T("aiSessionsCollapse", "收起会话列表");
+        ToolTipService.SetToolTip(CollapseSessionsButton, collapse);
+        AutomationProperties.SetName(CollapseSessionsButton, collapse);
+        NewChatLabel.Text = T("aiDrawerNewChat", "新建会话");
+        AutomationProperties.SetHelpText(SessionRail, T("aiSessionsRetention", "近期聊天文本加密保存在此设备上。"));
         if (IsConversationSessionsOpen)
-            BuildConversationSessionsFlyout();
+            BuildSessionList();
     }
 
-    private void CloseConversationSessionsFlyout()
+    private void LayoutSessions()
     {
-        _conversationSessionsFlyout?.Hide();
+        const double width = 248;
+        double available = Math.Max(0, ActualWidth - 28);
+        bool beside = available >= _paneWidth + 8 + width;
+        SessionRail.Width = Math.Min(width, available);
+        SessionRail.Margin = new Thickness(0, 8, beside ? _paneWidth + 22 : 14 + Math.Max(0, _paneWidth - SessionRail.Width), 14);
+    }
+
+    private void ShowSessions()
+    {
+        if (NeedsAcknowledgement || !_isOpen || _isClosing || _isResettingConversation || IsConversationSessionsOpen)
+            return;
+        LayoutSessions();
+        IsConversationSessionsOpen = true;
+        SessionRail.Visibility = SessionsDismissLayer.Visibility = Visibility.Visible;
+        SessionRail.IsHitTestVisible = true;
+        BuildSessionList();
+        SessionsScroll.ChangeView(null, 0, null, true);
+        AnimateSessions(true);
+        if (ConversationSessionsButton.FocusState == FocusState.Keyboard)
+            DeferFocus(NewChatButton);
+        else
+            NewChatButton.Focus(FocusState.Pointer);
+    }
+
+    private void HideSessions(bool restoreFocus = true)
+    {
+        if (!IsConversationSessionsOpen) return;
+        IsConversationSessionsOpen = false;
+        _sessionMenuOpen = false;
+        SessionRail.IsHitTestVisible = false;
+        SessionsDismissLayer.Visibility = Visibility.Collapsed;
+        AnimateSessions(false);
+        if (restoreFocus) DeferFocus(ConversationSessionsButton);
+    }
+
+    private void AnimateSessions(bool show)
+    {
+        double from = _sessionsAnimation is null ? (show ? 0 : 1) : SessionRail.Opacity;
+        _sessionsAnimation?.Stop();
+        _sessionsAnimation = null;
+        void Finish()
+        {
+            SessionOffset.X = 0;
+            SessionRail.Opacity = 1;
+            if (show) return;
+            SessionRail.Visibility = Visibility.Collapsed;
+            SessionRows.Children.Clear();
+            _sessionStops.Clear();
+        }
+        if (_reduceMotion || _isClosing || NeedsAcknowledgement || ConversationScopeChanged(_settings))
+        {
+            Finish();
+            return;
+        }
+        var sb = new Storyboard();
+        void Tween(DependencyObject target, string property, double start, double end)
+        {
+            var anim = new DoubleAnimationUsingKeyFrames();
+            anim.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = start });
+            anim.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(show ? 210 : 140), Value = end,
+                KeySpline = new KeySpline { ControlPoint1 = new Windows.Foundation.Point(.18, .78), ControlPoint2 = new Windows.Foundation.Point(.24, 1) }
+            });
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, property);
+            sb.Children.Add(anim);
+        }
+        Tween(SessionRail, "Opacity", from, show ? 1 : 0);
+        Tween(SessionOffset, "X", 16 * (1 - from), show ? 0 : 16);
+        sb.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(sb, _sessionsAnimation)) return;
+            _sessionsAnimation = null;
+            sb.Stop();
+            Finish();
+        };
+        _sessionsAnimation = sb;
+        sb.Begin();
+    }
+
+    private void SessionsDismissLayer_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        HideSessions();
+    }
+
+    private void CollapseSessionsButton_Click(object sender, RoutedEventArgs e) => HideSessions();
+
+    private void CloseSessionControls()
+    {
+        HideSessions(false);
         _deleteConversationDialog?.Hide();
     }
 
     // The caller has already canceled and awaited the old turn. A fresh transport session also resets file grants.
     private IReadOnlyList<AiChatMessage> ActivateConversationSession(AiChatSession? session)
     {
-        CloseConversationSessionsFlyout();
+        CloseSessionControls();
         AiServiceMode mode = _settings.Mode;
-        if (session?.Mode != mode)
+        string scope = ConversationScope(_settings);
+        // A selected record belongs to the store that was active before the asynchronous reset.
+        if (session?.Mode != mode || _activeConversationScope != scope)
             session = null;
         _activeLocalConversationMode = mode;
-        _activeConversationScope = ConversationScope(_settings);
+        _activeConversationScope = scope;
         _skillsCheckedForConversation = false;
         _activeLocalConversationId = session?.Id ?? Guid.NewGuid();
         _localConversationSaved = session is not null;
@@ -134,7 +212,7 @@ public sealed partial class AiChatDrawerPane
 
     private void PersistConversationTurn(AiServiceMode turnMode, int turnStart)
     {
-        if (turnMode != _activeLocalConversationMode || turnMode != _settings.Mode)
+        if (turnMode != _activeLocalConversationMode || turnMode != _settings.Mode || ConversationScopeChanged(_settings))
             return;
         try
         {
@@ -146,6 +224,7 @@ public sealed partial class AiChatDrawerPane
             {
                 _localConversationSaved = true;
                 _conversationStorageNotice = null;
+                if (IsConversationSessionsOpen && !_sessionMenuOpen) BuildSessionList();
             }
             else
             {
@@ -158,22 +237,20 @@ public sealed partial class AiChatDrawerPane
         }
     }
 
-    private void BuildConversationSessionsFlyout(Guid? focusId = null)
+    private void BuildSessionList(Guid? focusId = null)
     {
-        if (_conversationSessionsFlyout is not { } flyout)
-            return;
+        if (!IsConversationSessionsOpen) return;
+        var content = SessionRows;
+        content.Children.Clear();
+        _sessionStops.Clear();
+        _sessionStops.Add(CollapseSessionsButton);
+        _sessionStops.Add(NewChatButton);
+        if (!_reduceMotion)
+            content.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 3 } };
+        else content.ChildrenTransitions = null;
         AiServiceMode mode = _settings.Mode;
-        double paneWidth = PaneSurface.ActualWidth > 0 ? PaneSurface.ActualWidth : _paneWidth;
-        var content = new StackPanel { Width = Math.Clamp(paneWidth - 76, 148, 280), Spacing = 8 };
-        string modeLabel = mode == AiServiceMode.Official
-            ? T("aiSessionsOfficial", "官方 AI 聊天记录") : T("aiSessionsCustom", "自定义 API 聊天记录");
-        content.Children.Add(new TextBlock { Text = modeLabel, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        content.Children.Add(new TextBlock
-        {
-            Text = T("aiSessionsRetention", "近期聊天文本加密保存在此设备上。每个模式最多保存 24 个聊天，每个聊天仅保留近期消息。聊天文本可能含有私人信息。"),
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12
-        });
+        AutomationProperties.SetName(SessionsScroll, mode == AiServiceMode.Official
+            ? T("aiSessionsOfficial", "官方 AI 聊天记录") : T("aiSessionsCustom", "自定义 API 聊天记录"));
 
         IReadOnlyList<AiChatSession> sessions = [];
         if (mode == _conversationMode && !_isResettingConversation)
@@ -187,7 +264,7 @@ public sealed partial class AiChatDrawerPane
 
         if (_conversationStorageNotice is { } notice)
         {
-            var warning = new TextBlock { Text = notice, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+            var warning = new TextBlock { Text = notice, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = (Brush)Resources["AiTextBrush"], Margin = new Thickness(8) };
             AutomationProperties.SetLiveSetting(warning, AutomationLiveSetting.Polite);
             content.Children.Add(warning);
         }
@@ -196,41 +273,36 @@ public sealed partial class AiChatDrawerPane
             content.Children.Add(new TextBlock
             {
                 Text = T("aiSessionsEmpty", "此模式暂无已保存的聊天。"),
+                Foreground = (Brush)Resources["AiMutedBrush"], Margin = new Thickness(8),
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 12
             });
         }
 
         Button? requestedFocus = null;
-        if (sessions.Count > 0)
+        bool? lastPinned = null;
+        foreach (var session in sessions)
         {
-            var rows = new StackPanel { Spacing = 3 };
-            if (!_reduceMotion)
-                rows.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 3 } };
-            foreach (AiChatSession session in sessions)
+            if (session.IsPinned != lastPinned)
             {
-                var (row, openButton) = BuildConversationSessionRow(session);
-                rows.Children.Add(row);
-                if (session.Id == focusId)
-                    requestedFocus = openButton;
+                var heading = new TextBlock
+                {
+                    Text = session.IsPinned ? T("aiSessionsPinned", "已置顶") : T("aiSessionsRecent", "最近"),
+                    FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = (Brush)Resources["AiMutedBrush"],
+                    Margin = new Thickness(10, lastPinned is null ? 4 : 14, 0, 4)
+                };
+                ToolTipService.SetToolTip(heading, T("aiSessionsRetention", "近期聊天文本加密保存在此设备上。"));
+                content.Children.Add(heading);
+                lastPinned = session.IsPinned;
             }
-            var list = new ScrollViewer
-            {
-                Content = rows,
-                MaxHeight = Math.Clamp(ActualHeight - 250, 100, 316),
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                HorizontalScrollMode = ScrollMode.Disabled,
-                IsTabStop = false
-            };
-            AutomationProperties.SetAutomationId(list, "AiDrawerSessionsList");
-            content.Children.Add(list);
+            var (row, openButton) = BuildConversationSessionRow(session);
+            content.Children.Add(row);
+            if (session.Id == focusId) requestedFocus = openButton;
         }
-        flyout.Content = content;
-        if (IsConversationSessionsOpen)
-            LauncherCornerStyle.Sweep(content);
+        LauncherCornerStyle.Sweep(content);
         if (requestedFocus is { } focus)
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => focus.Focus(FocusState.Programmatic));
+            DeferFocus(focus);
     }
 
     private (Grid Row, Button Open) BuildConversationSessionRow(AiChatSession session)
@@ -241,34 +313,30 @@ public sealed partial class AiChatDrawerPane
         if (session.IsPinned)
             suffix = suffix.Length == 0 ? T("aiSessionsPinned", "已置顶") : $"{suffix}, {T("aiSessionsPinned", "已置顶")}";
         string name = suffix.Length == 0 ? title : $"{title} · {suffix}";
-        var label = new Grid { ColumnSpacing = 7 };
-        label.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        label.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        if (current || session.IsPinned)
-            label.Children.Add(SessionIcon(current ? CurrentSessionGlyph : PinSessionGlyph));
-        var titleText = new TextBlock { Text = title, MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(titleText, 1);
-        label.Children.Add(titleText);
+        var row = new Grid { CornerRadius = NewChatButton.CornerRadius, ColumnSpacing = 2 };
+        if (current) row.Background = (Brush)Resources["AiAccentSoftBrush"];
         var open = new Button
         {
-            Content = label,
+            Content = new TextBlock
+            {
+                Text = title, MaxLines = 1, FontSize = 13,
+                FontWeight = current ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+            },
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(8, 4, 8, 4),
-            MinHeight = 32
+            Padding = new Thickness(10, 5, 0, 5), MinHeight = 34,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Foreground = (Brush)Resources[current ? "AiOnAccentSoftBrush" : "AiTextBrush"],
+            CornerRadius = row.CornerRadius, BorderThickness = new Thickness(0)
         };
-        if (current && Resources["AiAccentSoftBrush"] is Brush accent && Resources["AiOnAccentSoftBrush"] is Brush onAccent)
-        {
-            open.Background = accent;
-            open.Foreground = onAccent;
-        }
         AutomationProperties.SetAutomationId(open, "AiDrawerSession_" + session.Id.ToString("N"));
         AutomationProperties.SetName(open, name);
         ToolTipService.SetToolTip(open, name);
         open.Click += async (_, _) => await SelectConversationSessionAsync(session.Mode, session.Id);
 
         string menuName = string.Format(CultureInfo.CurrentCulture, T("aiSessionsActions", "聊天操作：{0}"), title);
-        var more = new Button { Content = SessionIcon(MoreSessionGlyph), Width = 32, Height = 32, Padding = new Thickness(0) };
+        var more = new Button { Content = SessionIcon(MoreSessionGlyph), Style = (Style)Resources["AiHeaderIconBtnStyle"] };
         AutomationProperties.SetAutomationId(more, "AiDrawerSessionActions_" + session.Id.ToString("N"));
         AutomationProperties.SetName(more, menuName);
         ToolTipService.SetToolTip(more, menuName);
@@ -286,7 +354,10 @@ public sealed partial class AiChatDrawerPane
         menu.Items.Add(pin);
         menu.Items.Add(delete);
         more.Flyout = menu;
-        var row = new Grid { ColumnSpacing = 4 };
+        menu.Opened += (_, _) => _sessionMenuOpen = true;
+        menu.Closed += (_, _) => _sessionMenuOpen = false;
+        _sessionStops.Add(open);
+        _sessionStops.Add(more);
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.Children.Add(open);
@@ -301,7 +372,7 @@ public sealed partial class AiChatDrawerPane
             return;
         if (_localConversationSaved && id == _activeLocalConversationId)
         {
-            _conversationSessionsFlyout?.Hide();
+            HideSessions(false);
             DeferFocus(InputBox);
             return;
         }
@@ -310,15 +381,15 @@ public sealed partial class AiChatDrawerPane
         catch (Exception ex) when (IsConversationStorageError(ex))
         {
             SetConversationStorageNotice(T("aiSessionsReadFailed", "无法打开本地聊天记录。"));
-            BuildConversationSessionsFlyout();
+            BuildSessionList();
             return;
         }
         if (session is null)
         {
-            BuildConversationSessionsFlyout();
+            BuildSessionList();
             return;
         }
-        _conversationSessionsFlyout?.Hide();
+        HideSessions(false);
         SoundRequested?.Invoke(this, "selected");
         await ResetConversationAsync(session);
         DeferFocus(InputBox);
@@ -341,14 +412,14 @@ public sealed partial class AiChatDrawerPane
             SetConversationStorageNotice(T("aiSessionsPinFailed", "无法更新置顶状态。"));
         }
         if (IsConversationSessionsOpen)
-            BuildConversationSessionsFlyout(id);
+            BuildSessionList(id);
     }
 
     private async Task DeleteConversationSessionAsync(AiServiceMode mode, Guid id)
     {
         if (!CanUseConversationSessions(mode) || XamlRoot is not { } root || _deleteConversationDialog is not null || _fileApprovalDialog is not null)
             return;
-        _conversationSessionsFlyout?.Hide();
+        HideSessions(false);
         var dialog = new ContentDialog
         {
             XamlRoot = root,
@@ -384,8 +455,7 @@ public sealed partial class AiChatDrawerPane
         catch (Exception ex) when (IsConversationStorageError(ex))
         {
             SetConversationStorageNotice(T("aiSessionsDeleteFailed", "无法删除这条本地记录。"));
-            if (_conversationSessionsButton is { } button)
-                _conversationSessionsFlyout?.ShowAt(button);
+            ShowSessions();
             return;
         }
         _conversationStorageNotice = null;
