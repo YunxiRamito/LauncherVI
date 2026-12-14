@@ -152,7 +152,7 @@ try
         // 确保同安装目录下没有其他抢跑/残留的 LauncherVI.exe 进程占用 DLL。
         await TerminateSiblingLaunchersAsync(rollbackInstall, excludePid: null, Log);
 
-        PendingRollbackResult result = UpdateWatchdog.ExecutePendingRollback(pendingFile, rollbackReason, Log);
+        PendingRollbackResult result = UpdateWatchdog.ExecutePendingRollback(pendingFile, rollbackInstallLock, rollbackReason, Log);
         string restoredExe = Path.Combine(result.InstallDirectory, "LauncherVI.exe");
         UpdateInstallTransaction.EnsureNoReparsePoints(restoredExe);
         string? restoredVersion = File.Exists(restoredExe) ? FileVersionInfo.GetVersionInfo(restoredExe).FileVersion : null;

@@ -621,8 +621,8 @@ internal static class LauncherPaths
         }
     }
 
-    /// <summary>Replace a directory by renaming the old copy aside and rolling it back on failure.</summary>
-    internal static void ReplaceDirectory(string stagedDirectory, string destination)
+    /// <summary>Keep the previous directory until both the move and optional registration succeed.</summary>
+    internal static void ReplaceDirectory(string stagedDirectory, string destination, Action? commit = null)
     {
         if (!Directory.Exists(stagedDirectory))
             throw new DirectoryNotFoundException($"替换暂存目录不存在：{stagedDirectory}");
@@ -632,14 +632,26 @@ internal static class LauncherPaths
         if (hadDestination)
             Directory.Move(destination, backup);
 
+        bool moved = false;
         try
         {
             Directory.Move(stagedDirectory, destination);
+            moved = true;
+            commit?.Invoke();
         }
         catch
         {
-            if (hadDestination && Directory.Exists(backup) && !Directory.Exists(destination))
-                Directory.Move(backup, destination);
+            try
+            {
+                if (moved)
+                    Directory.Move(destination, stagedDirectory);
+                if (hadDestination)
+                    Directory.Move(backup, destination);
+            }
+            catch (Exception error) when (hadDestination && error is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"目录恢复失败，原安装保留在 {backup}：{error.Message}", error);
+            }
             throw;
         }
 

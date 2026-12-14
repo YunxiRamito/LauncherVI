@@ -1185,6 +1185,39 @@ internal static class LauncherSettingsStore
         }
     }
 
+    /// <summary>Serialize directory replacement and registration with other settings writes.</summary>
+    internal static void SaveInstallation(InstalledPort entry, string? stagedDirectory = null)
+    {
+        lock (Gate)
+        {
+            void Register()
+            {
+                var settings = Current;
+                var previous = settings.FindInstalled(entry.Repo);
+                settings.MarkInstalled(entry);
+                try
+                {
+                    if (!Save(settings))
+                        throw new IOException("无法保存安装登记，请检查磁盘空间和设置文件的写入权限");
+                }
+                catch
+                {
+                    // UnmarkInstalled also deletes version and profile preferences.
+                    if (previous is null)
+                        settings.Installed.Remove(entry.Repo);
+                    else
+                        settings.MarkInstalled(previous);
+                    throw;
+                }
+            }
+
+            if (stagedDirectory is null)
+                Register();
+            else
+                LauncherPaths.ReplaceDirectory(stagedDirectory, entry.PortDir, Register);
+        }
+    }
+
     internal static bool Save(LauncherSettings settings)
     {
         lock (Gate)

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/App/ConsoleHostMode.cs" Link="ConsoleHostMode.cs" />
+    <Compile Include="../../../src/Engine/LauncherAdapters.cs" Link="LauncherAdapters.cs" />
+    <Compile Include="../../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
+    <Compile Include="../../../src/Engine/LauncherConsoleMirror.cs" Link="LauncherConsoleMirror.cs" />
+    <Compile Include="../../../src/Engine/LauncherDeploy.cs" Link="LauncherDeploy.cs" />
+    <Compile Include="../../../src/Engine/LauncherExe.cs" Link="LauncherExe.cs" />
+    <Compile Include="../../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
+    <Compile Include="../../../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
+    <Compile Include="../../../src/Engine/LauncherJob.cs" Link="LauncherJob.cs" />
+    <Compile Include="../../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
+    <Compile Include="../../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
+    <Compile Include="../../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
+    <Compile Include="../../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
+    <Compile Include="../../../src/Engine/LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
+    <Compile Include="../../../src/Engine/LauncherProcess.cs" Link="LauncherProcess.cs" />
+    <Compile Include="../../../src/Engine/LauncherSettings.cs" Link="LauncherSettings.cs" />
+  </ItemGroup>
+</Project>

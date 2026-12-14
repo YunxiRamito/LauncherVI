@@ -108,6 +108,18 @@ test('console routes and intro injection point preserve public /vi/ ownership', 
   assert.equal((await s.request('/vi/vi-intro.js',{origin:false})).status,200);
   assert.equal((await s.request('/vi/vi-intro.css',{method:'POST'})).status,405);
 });
+test('credential issuance rejects non-objects and incomplete credentials without issuing a token', async t => {
+  const s = await start(t);
+  const headers = { Cookie: await login(s) };
+  const route = '/api/launcher/admin/vi/credentials';
+  for (const value of [null, [], true, 42, 'text', {}, { id: 'missing-fields' }]) {
+    const response = await s.request(route, { method: 'POST', headers, body: JSON.stringify(value) });
+    assert.equal(response.status, 400, JSON.stringify(value));
+    assert.equal((await response.json()).error, 'invalid_input');
+  }
+  assert.deepEqual((await (await s.request(route, { headers })).json()).credentials, []);
+});
+
 test('scoped credentials isolate sessions, notes drafts round-trip and owner publishes read-only feed', async t => {
   const s = await start(t); const cookie = await login(s); const owner = { Cookie: cookie };
   const tokenResponse = await s.request('/api/launcher/admin/vi/credentials', { method: 'POST', headers: owner, body: JSON.stringify({ id: 'ci-agent', scopes: ['notes:draft', 'notes:read'], expiresAt: new Date(Date.now() + 86400000).toISOString() }) });

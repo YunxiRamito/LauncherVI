@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -113,23 +114,45 @@ internal static class RepositoryExtras
         return extra.Source?.Files.Any(file => IsPipelineSeedFile(file.FileName)) == true;
     }
 
-    /// <summary>管线种子 extras 的结算状态：带上源 sha256，种子更新时能触发一次增量合并。</summary>
-    internal static string SeedDoneState(RepositoryExtra extra)
+    private static bool AcceptFileHash(RepositoryExtraFile file) =>
+        CacheKeyOf(file.Sha256).Length > 0 || (AllowUnverifiedExtras && string.IsNullOrWhiteSpace(file.Sha256));
+
+    /// <summary>按仓库保存的成功记录需要区分目标版本、文件清单和种子更新。</summary>
+    internal static string InstalledState(RepositoryExtra extra, string target)
     {
-        string sha = extra.Source?.Files.FirstOrDefault(file => IsPipelineSeedFile(file.FileName))?.Sha256
-            ?? extra.Source?.Sha256
-            ?? string.Empty;
-        string key = CacheKeyOf(sha);
+        if (extra.Source is { Files.Count: > 0 } source)
+        {
+            var identity = new
+            {
+                target, source.Dir,
+                files = source.Files.Select(file => new { file.Dir, file.FileName, sha = CacheKeyOf(file.Sha256) }),
+            };
+            return DoneState + ":" + Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)));
+        }
+        string key = IsPipelineSeedExtra(extra) ? CacheKeyOf(extra.Source?.Sha256 ?? "") : "";
         return key.Length > 0 ? $"{DoneState}:{key}" : DoneState;
     }
 
-    /// <summary>管线种子 extras 是否已经把当前版本的种子合并过。</summary>
-    internal static bool IsSeedSettled(string? state, string target, RepositoryExtra extra)
+    /// <summary>启动流程与设置页共用。旧版可能在拒绝无哈希文件前就留下了 marker 和普通 done。</summary>
+    internal static bool IsInstalled(string? state, string target, RepositoryExtra extra)
     {
-        if (!MarkerPresent(target, extra.Marker))
-            return false;
-        string expected = SeedDoneState(extra);
-        return string.Equals(state, expected, StringComparison.OrdinalIgnoreCase);
+        if (extra.Source is { Files.Count: > 0 } source)
+        {
+            if (!string.Equals(state, InstalledState(extra, target), StringComparison.OrdinalIgnoreCase))
+                return false;
+            try
+            {
+                return source.Files.All(file => AcceptFileHash(file)
+                    && File.Exists(FileDestination(target, source, file, static (_, _) => { })));
+            }
+            catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException)
+            {
+                return false;
+            }
+        }
+        return (!IsPipelineSeedExtra(extra)
+                || string.Equals(state, InstalledState(extra, target), StringComparison.OrdinalIgnoreCase))
+            && MarkerPresent(target, extra.Marker);
     }
 
     /// <summary>失败状态的写法：<c>failed@&lt;unix 秒&gt;</c>，退避判断只靠它，不写进别的字段。</summary>
@@ -243,6 +266,17 @@ internal static class RepositoryExtras
         if (target.Length == 0)
             return new(false, $"契约里的 target 展开为空，不知道装到哪（{extra.Target}）");
 
+        // 整批预检，避免先发布前面的文件或合并种子，后发现缺少哈希。命令兜底也不能绕过此检查。
+        if (extra.Source is { Files.Count: > 0 } declared)
+        {
+            foreach (var file in declared.Files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!AcceptFileHash(file))
+                    return new(false, $"契约里 {file.FileName} 缺少有效的 sha256，拒绝安装未校验的文件");
+            }
+        }
+
         if (extra.Source is { IsUsable: true } source)
         {
             var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token, repo, version)
@@ -303,12 +337,18 @@ internal static class RepositoryExtras
         }
     }
 
-    /// <summary><c>source.kind = "files"</c>：逐个下单个文件，按 URL 最后一段（或 name）落盘。</summary>
+    private static string FileDestination(string target, RepositoryExtraSource source, RepositoryExtraFile file, ExtraLog log)
+    {
+        string relativeDir = Combine(source.Dir, file.Dir);
+        string dir = relativeDir.Length == 0 ? target : SafeJoin(target, relativeDir, log);
+        return dir.Length == 0 ? "" : SafeJoin(dir, file.FileName, log);
+    }
+
+    /// <summary><c>source.kind = "files"</c>：LauncherNet 先写 .part，哈希通过后才原子改名。</summary>
     private static async Task<RepositoryExtraInstallOutcome> InstallFilesAsync(RepositoryExtra extra,
         RepositoryExtraSource source, string target, ExtraLog log, Action<string, double?> report,
         CancellationToken token)
     {
-        var written = new List<string>();
         bool verified = true;
         foreach (RepositoryExtraFile file in source.Files)
         {
@@ -317,53 +357,31 @@ internal static class RepositoryExtras
             if (name.Length == 0)
                 return new(false, $"files 里这条没有可用的文件名：{file.Url}");
 
-            // source.dir / file.dir 都空时就是直接落在 target 下（FSR 那种"几个 dll 平铺"的源）。
-            string relativeDir = Combine(source.Dir, file.Dir);
-            string dir = relativeDir.Length == 0 ? target : SafeJoin(target, relativeDir, log);
-            if (dir.Length == 0)
-                return new(false, "契约里的目录跳出了 target");
-            LauncherPaths.EnsureDir(dir);
-
-            string destination = SafeJoin(dir, name, log);
+            string destination = FileDestination(target, source, file, log);
             if (destination.Length == 0)
                 return new(false, $"文件名不安全：{name}");
 
-            if (IsPipelineSeedFile(name) && File.Exists(destination))
+            string sha = CacheKeyOf(file.Sha256);
+            verified &= sha.Length > 0;
+            bool mergeSeed = IsPipelineSeedFile(name) && File.Exists(destination);
+            string downloadPath = mergeSeed ? destination + $".seed-{Guid.NewGuid():N}.tmp" : destination;
+            try
             {
-                string seedTemp = destination + $".seed-{Guid.NewGuid():N}.tmp";
-                try
-                {
-                    var seedOutcome = await DownloadWithFallbackAsync(extra, file.Url, seedTemp, file.Sha256,
-                        file.SizeBytes, log, report, token).ConfigureAwait(false);
-                    if (!seedOutcome.Ok)
-                        return seedOutcome;
-                    var (existingCount, addedCount) = LauncherLarpLaunch.MergePipelineListFile(destination, seedTemp);
-                    log($"可选文件 {extra.Id}：{name} 已保留本地 {existingCount} 条记录，合并新增 {addedCount} 条预置管线", "info");
-                }
-                finally
-                {
-                    try { if (File.Exists(seedTemp)) File.Delete(seedTemp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
-            }
-            else
-            {
-                var outcome = await DownloadWithFallbackAsync(extra, file.Url, destination, file.Sha256, file.SizeBytes,
-                    log, report, token).ConfigureAwait(false);
+                var outcome = await DownloadWithFallbackAsync(extra, file.Url, downloadPath, sha, file.SizeBytes,
+                    log, report, token, name).ConfigureAwait(false);
                 if (!outcome.Ok)
                     return outcome;
-            }
-            written.Add(destination);
-            if (file.Sha256.Length == 0)
-            {
-                // 目录响应本身没有签名，期望哈希也来自同一份响应，所以"没有哈希"等于完全不可校验。
-                // 默认拒绝安装未校验的可选文件；本地调试可显式放开。
-                if (!AllowUnverifiedExtras)
+                if (mergeSeed)
                 {
-                    return new(false,
-                        $"契约里 {name} 没有 sha256，拒绝安装未校验的文件（调试可设 LAUNCHER_ALLOW_UNVERIFIED_EXTRAS=1）");
+                    var (existingCount, addedCount) = LauncherLarpLaunch.MergePipelineListFile(destination, downloadPath);
+                    log($"可选文件 {extra.Id}：{name} 已保留本地 {existingCount} 条记录，合并新增 {addedCount} 条预置管线", "info");
                 }
-
-                verified = false;
+            }
+            finally
+            {
+                if (mergeSeed)
+                    DeleteTemporaryFile(downloadPath);
+                DeleteTemporaryFile(downloadPath + ".part");
             }
         }
 
@@ -449,7 +467,7 @@ internal static class RepositoryExtras
     /// <summary>
     /// 按 entries 从归档里挑条目、算落位、解出来。解包本身的失败由调用方收拾归档。
     /// 若同一分卷内已有相同 <c>source.sha256</c> 的已装版本（记在 <c>launcher-builds.json</c>），
-    /// 对大小一致的既有文件直接建硬链接复用，失败时无感退回普通解包。
+    /// 对内容与归档成员一致的既有文件建硬链接复用，失败时无感退回普通解包。
     /// </summary>
     internal static RepositoryExtraInstallOutcome ExtractArchive(RepositoryExtra extra, RepositoryExtraSource source,
         string archivePath, string target, ExtraLog log, CancellationToken token,
@@ -514,10 +532,9 @@ internal static class RepositoryExtras
             bool hardLinked = false;
             if (reusable.TryGetValue(relInTarget, out var existing)
                 && existing.SizeBytes == entry.Length
-                && File.Exists(existing.FullPath)
-                && LengthOf(existing.FullPath) == entry.Length)
+                && File.Exists(existing.FullPath))
             {
-                hardLinked = TryCreateHardLink(destination, existing.FullPath);
+                hardLinked = TryLinkMatchingEntry(entry, destination, existing.FullPath);
             }
 
             if (hardLinked)
@@ -526,7 +543,17 @@ internal static class RepositoryExtras
             }
             else
             {
-                entry.ExtractToFile(destination, overwrite: true);
+                // 同名目标可能已与别的版本硬链接，不能就地截断。
+                string staging = destination + $".{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    entry.ExtractToFile(staging);
+                    File.Move(staging, destination, overwrite: true);
+                }
+                finally
+                {
+                    DeleteTemporaryFile(staging);
+                }
                 copied++;
                 log($"  解出 {relInTarget}" +
                     $"（{LauncherPaths.FormatBytes(entry.Length)}）", "info");
@@ -595,6 +622,31 @@ internal static class RepositoryExtras
             }
         }
         return map;
+    }
+
+    private static void DeleteTemporaryFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static bool TryLinkMatchingEntry(ZipArchiveEntry entry, string destination, string candidate)
+    {
+        try
+        {
+            // 旧清单只记路径和长度。直接以校验过的归档为准，并持有只读句柄直到链接创建完毕。
+            using var existing = File.OpenRead(candidate);
+            if (existing.Length != entry.Length)
+                return false;
+            using var expected = entry.Open();
+            return SHA256.HashData(expected).AsSpan().SequenceEqual(SHA256.HashData(existing))
+                && TryCreateHardLink(destination, candidate);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string VolumeRootOf(string path)
@@ -721,7 +773,7 @@ internal static class RepositoryExtras
 
         string stateKey = StateKeyPrefix + extra.Id;
         string state = profile.TryGetValue(stateKey, out string? saved) ? saved : string.Empty;
-        if (MarkerPresent(target, extra.Marker))
+        if (IsInstalled(state, target, extra))
             return ExtraReadiness.Ready;
         if (IsSkipState(state))
             return ExtraReadiness.Skipped;
@@ -1099,6 +1151,22 @@ internal static class RepositoryExtras
     }
 
     // ------------------------------------------------------------------ 端口自己的下载命令（command）
+    internal static async Task<bool> VerifyCommandFilesAsync(RepositoryExtraSource source, string target,
+        ExtraLog log, CancellationToken token)
+    {
+        foreach (var file in source.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            string path = FileDestination(target, source, file, log);
+            if (!AcceptFileHash(file) || !File.Exists(path))
+                return false;
+            string hash = CacheKeyOf(file.Sha256);
+            if (hash.Length > 0 && hash != await LauncherNet.Sha256Async(path, token).ConfigureAwait(false))
+                return false;
+        }
+        return true;
+    }
+
     private static async Task<RepositoryExtraInstallOutcome> RunCommandAsync(RepositoryExtra extra, string target,
         string portExe, string portDir, IReadOnlyDictionary<string, string> contractEnvironment, ExtraLog log,
         Action<string, double?> report, TimeSpan commandTimeout, CancellationToken token)
@@ -1129,6 +1197,9 @@ internal static class RepositoryExtras
                 : process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
             if (process.ExitCode != 0)
                 return new(false, $"端口下载命令退出码 {process.ExitCode}");
+            if (extra.Source is { Files.Count: > 0 } source
+                && !await VerifyCommandFilesAsync(source, target, log, token).ConfigureAwait(false))
+                return new(false, "端口下载命令完成，但文件缺失或 SHA-256 不匹配");
 
             return MarkerPresent(target, extra.Marker)
                 ? new(true, "端口下载命令完成")
@@ -1142,7 +1213,8 @@ internal static class RepositoryExtras
             token.ThrowIfCancellationRequested();
             return new(false, $"端口下载命令超过 {commandTimeout.TotalMinutes:0} 分钟没有结束，已结束它");
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException
+        catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException
+                                          or UnauthorizedAccessException
                                           or System.ComponentModel.Win32Exception or NotSupportedException)
         {
             return new(false, $"端口下载命令起不来：{error.Message}");

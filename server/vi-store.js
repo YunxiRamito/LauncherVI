@@ -77,7 +77,9 @@ class ConsoleStore {
       return result;
     } finally { release(); }
   }
-  async issue(actor, { id, scopes, expiresAt }) {
+  async issue(actor, input) {
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid_credential');
+    const { id, scopes, expiresAt } = input;
     if (typeof id !== 'string' || !ID.test(id) || !Array.isArray(scopes) || !scopes.length
       || new Set(scopes).size !== scopes.length || !scopes.every(scope => SCOPES.includes(scope))
       || typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt))

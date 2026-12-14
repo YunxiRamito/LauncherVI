@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Reflection.PortableExecutable;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -188,6 +189,29 @@ internal static class LauncherDeploy
         return (wrapper, true);
     }
 
+    private static bool IsValidEntry(string path)
+    {
+        if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return (LauncherExe.IsScriptWrapper(path) || path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+                && new FileInfo(path).Length > 0;
+
+        // Inspect the image without loading or executing untrusted package code.
+        try
+        {
+            using var file = File.OpenRead(path);
+            using var reader = new PEReader(file);
+            var headers = reader.PEHeaders;
+            return headers.PEHeader is not null && headers.IsExe && !headers.IsDll
+                && headers.SectionHeaders.Length > 0
+                && headers.SectionHeaders.All(section => section.PointerToRawData >= 0 && section.SizeOfRawData >= 0
+                    && (long)section.PointerToRawData + section.SizeOfRawData <= file.Length);
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Deploy one adapter into the deploy root. Runs on a job thread.</summary>
     internal static async Task<DeployOutcome> DeployAsync(LauncherJob job, LauncherAdapter adapter, LauncherCatalog catalog,
         bool preferGithub, CancellationToken cancellation)
@@ -301,106 +325,80 @@ internal static class LauncherDeploy
 
         string assetKind = LauncherArchive.KindOf(asset.Name);
         bool singleExe = adapter.Deploy.Strategy == "single-exe" || assetKind == "installer";
-        if (singleExe)
+        string staging = portDir + $".staging-{Guid.NewGuid():N}";
+        try
         {
-            string staging = portDir + ".staging";
-            LauncherPaths.DeleteTree(staging);
-            try
-            {
-                LauncherPaths.EnsureDir(staging);
-                File.Copy(archive, Path.Combine(staging, Path.GetFileName(archive)), overwrite: true);
-                LauncherPaths.ReplaceDirectory(staging, portDir);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                LauncherPaths.DeleteTree(staging);
-                return new DeployOutcome { Error = $"写入部署目录失败：{error.Message}" };
-            }
-            job.Log($"已放置可执行文件：{Path.GetFileName(archive)}");
-        }
-        else
-        {
-            string staging = portDir + ".staging";
-            LauncherPaths.DeleteTree(staging);
             LauncherPaths.EnsureDir(staging);
-            job.SetProgress(74, "解压构建产物", asset.Name);
-            try
+            string sourceRoot = staging;
+            if (singleExe)
             {
-                await LauncherArchive.ExtractAsync(archive, staging,
-                    line => job.Log(line.TrimEnd(), "debug"), cancellation).ConfigureAwait(false);
+                exeHint = Path.GetFileName(archive);
+                File.Copy(archive, Path.Combine(staging, exeHint));
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
-                                              or NotSupportedException or OperationCanceledException
-                                              or UnauthorizedAccessException)
-            {
-                LauncherPaths.DeleteTree(staging);
-                return new DeployOutcome { Error = $"解压失败：{error.Message}" };
-            }
-
-            var (wrapper, lift) = PlanStripRoot(staging, exeHint, adapter);
-            string sourceRoot = lift && wrapper.Length > 0 ? Path.Combine(staging, wrapper) : staging;
-            if (wrapper.Length > 0)
-                job.Log(lift ? $"已跳过压缩包顶层目录：{wrapper}" : $"保留压缩包顶层目录：{wrapper}");
-
-            job.SetProgress(84, "写入部署目录", portDir);
-            try
-            {
-                LauncherPaths.ReplaceDirectory(sourceRoot, portDir);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                return new DeployOutcome { Error = $"写入部署目录失败：{error.Message}" };
-            }
-            finally
-            {
-                LauncherPaths.DeleteTree(staging);
-            }
-        }
-
-        // 4. locate the entry -------------------------------------------------
-        job.SetProgress(92, "定位启动程序");
-        string exe = string.Empty;
-        if (singleExe)
-        {
-            exe = Path.Combine(portDir, Path.GetFileName(archive));
-        }
-        else if (exeHint.Length > 0)
-        {
-            string hinted = Path.Combine(portDir, exeHint.Replace('\\', Path.DirectorySeparatorChar)
-                .Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(hinted))
-                exe = hinted;
             else
-                job.Log($"清单指定的启动程序不存在：{exeHint}，改为自动搜索", "warn");
+            {
+                job.SetProgress(74, "解压构建产物", asset.Name);
+                try
+                {
+                    await LauncherArchive.ExtractAsync(archive, staging,
+                        line => job.Log(line.TrimEnd(), "debug"), cancellation).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+                                                  or NotSupportedException or OperationCanceledException
+                                                  or UnauthorizedAccessException)
+                {
+                    return new DeployOutcome { Error = $"解压失败：{error.Message}" };
+                }
+
+                var (wrapper, lift) = PlanStripRoot(staging, exeHint, adapter);
+                if (lift)
+                    sourceRoot = Path.Combine(staging, wrapper);
+                if (wrapper.Length > 0)
+                    job.Log(lift ? $"已跳过压缩包顶层目录：{wrapper}" : $"保留压缩包顶层目录：{wrapper}");
+            }
+
+            // Validate the exact tree that would replace the old installation, before moving it.
+            job.SetProgress(84, "定位启动程序");
+            string exe = LauncherExe.Find(sourceRoot, exeHint) ?? string.Empty;
+            if (!LauncherPaths.TryResolveFileInside(sourceRoot, exe, out exe) || !IsValidEntry(exe))
+                return new DeployOutcome { Error = "部署包中没有找到可用的启动程序" };
+
+            foreach (string required in adapter.Deploy.RequiredFiles)
+            {
+                if (!LauncherPaths.TryResolveFileInside(sourceRoot, required, out _))
+                    return new DeployOutcome { Error = $"部署包缺少必需文件：{required}" };
+            }
+
+            string relative = Path.GetRelativePath(sourceRoot, exe).Replace('\\', '/');
+            job.Log($"启动程序：{relative}");
+            var entry = new InstalledPort
+            {
+                Repo = repo,
+                PortDir = portDir,
+                Exe = relative,
+                Version = tag,
+                DeployedAt = DateTime.UtcNow.ToString("o"),
+                SizeBytes = LauncherPaths.DirSize(sourceRoot),
+                AdapterId = adapter.Id,
+                Source = asset.Url,
+            };
+
+            job.SetProgress(97, "登记安装信息");
+            cancellation.ThrowIfCancellationRequested();
+            job.ThrowIfCancelled();
+            LauncherSettingsStore.SaveInstallation(entry, sourceRoot);
+            job.SetProgress(100, "部署完成", $"{entry.SizeBytes / 1048576.0:0} MB");
+            job.Log($"部署完成：{relative}（{entry.SizeBytes / 1048576.0:0} MB）");
+            return new DeployOutcome { Port = entry };
         }
-
-        if (exe.Length == 0)
-            exe = LauncherExe.Find(portDir) ?? string.Empty;
-        if (exe.Length == 0 || !LauncherPaths.TryResolveFileInside(portDir, exe, out exe))
-            return new DeployOutcome { Error = "部署完成，但目录内没有找到可执行文件；请在设置中手动指定启动程序" };
-
-        string relative = LauncherExe.RelativeExe(portDir, exe).Replace('\\', '/');
-        job.Log($"启动程序：{relative}");
-        job.SetProgress(97, "登记安装信息");
-
-        long sizeBytes = LauncherPaths.DirSize(portDir);
-        var entry = new InstalledPort
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Repo = repo,
-            PortDir = portDir,
-            Exe = relative,
-            Version = tag,
-            DeployedAt = DateTime.UtcNow.ToString("o"),
-            SizeBytes = sizeBytes,
-            AdapterId = adapter.Id,
-            Source = asset.Url,
-        };
-
-        settings.MarkInstalled(entry);
-        LauncherSettingsStore.Save(settings);
-        job.SetProgress(100, "部署完成", $"{sizeBytes / 1048576.0:0} MB");
-        job.Log($"部署完成：{relative}（{sizeBytes / 1048576.0:0} MB）");
-        return new DeployOutcome { Port = entry };
+            return new DeployOutcome { Error = $"部署失败：{error.Message}" };
+        }
+        finally
+        {
+            LauncherPaths.DeleteTree(staging);
+        }
     }
 
     /// <summary>Register a folder the user already extracted by hand.</summary>
@@ -427,9 +425,15 @@ internal static class LauncherDeploy
             AdapterId = settings.FindInstalled(repo)?.AdapterId ?? string.Empty,
             Source = "adopt",
         };
-        settings.MarkInstalled(entry);
-        LauncherSettingsStore.Save(settings);
-        return new DeployOutcome { Port = entry };
+        try
+        {
+            LauncherSettingsStore.SaveInstallation(entry);
+            return new DeployOutcome { Port = entry };
+        }
+        catch (IOException error)
+        {
+            return new DeployOutcome { Error = error.Message };
+        }
     }
 
     /// <summary>Delete a deployed port and its install record.</summary>
