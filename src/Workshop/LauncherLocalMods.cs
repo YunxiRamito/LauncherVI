@@ -34,6 +34,23 @@ internal static class LauncherLocalMods
     }
 
     /// <summary>
+    /// 文件名算不算「Mod 条目」：可切换的 <c>.dll</c> / <c>.dll.disabled</c>，
+    /// 以及 <c>.zip</c> 形态的 Mod 包。<c>.ini</c>、日志、说明文件都不算，界面上不列。
+    /// </summary>
+    internal static bool IsModFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith(".dll" + DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+               || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>是不是 <c>.zip</c> 形态的 Mod 包（不能开关，只能卸载或导入）。</summary>
+    internal static bool IsArchiveFileName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// 启用或禁用一个本地 <c>.dll</c>：禁用改成 <c>name.dll.disabled</c>，启用改回来。
     /// 不改文件内容；重新启用即可完全恢复。
     /// </summary>

@@ -818,6 +818,15 @@ try
         Assert(Directory.Exists(mods), "mods root must still exist");
     });
 
+    Check("local mods: only .dll/.dll.disabled/.zip count as list entries", () =>
+    {
+        Assert(LauncherLocalMods.IsModFileName("a.dll"), "dll must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.dll.disabled"), "disabled dll must be listed");
+        Assert(LauncherLocalMods.IsModFileName("pack.zip"), "zip mod package must be listed");
+        foreach (string hidden in new[] { "a.ini", "a.log", "a.dll.enbak", "readme.md", "a.txt" })
+            Assert(!LauncherLocalMods.IsModFileName(hidden), $"{hidden} must be hidden from the mod list");
+    });
+
     Check("local mods: disable-all/enable-all flips every .dll and leaves other entries", () =>
     {
         string mods = Path.Combine(testRoot, "local-mods-batch");

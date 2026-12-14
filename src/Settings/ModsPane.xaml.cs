@@ -452,15 +452,20 @@ public sealed partial class ModsPane : UserControl
 
         try
         {
+            // 只列真正的 Mod 条目：.dll / .dll.disabled / .zip。同目录的 .ini、日志、说明文件
+            // 和文件夹是 Mod 的配套数据，混在列表里既吵又容易误点卸载。
             var entries = Directory.EnumerateFileSystemEntries(folder.Path)
+                .Where(entry => !Directory.Exists(entry) &&
+                                LauncherLocalMods.IsModFileName(Path.GetFileName(entry)))
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .Take(100)
+                .Take(200)
                 .ToList();
             if (entries.Count == 0)
             {
                 LocalFilesHost.Children.Add(new TextBlock
                 {
-                    Text = T("modsFolderEmpty", "当前 mods 文件夹为空，可将本地 Mod 文件放入此处或从创意工坊一键安装。"),
+                    Text = T("modsFolderEmpty",
+                        "当前 mods 文件夹里没有可管理的 Mod（.dll / .dll.disabled / .zip）。.ini、日志和文件夹等已隐藏。"),
                     FontSize = 12,
                     Foreground = _mutedBrush,
                     TextWrapping = TextWrapping.Wrap,
@@ -472,6 +477,16 @@ public sealed partial class ModsPane : UserControl
 
             foreach (string entry in entries)
                 LocalFilesHost.Children.Add(BuildLocalFileRow(folder.Path, entry));
+
+            // 说清楚为什么列表变短了：ini / 日志 / 文件夹是 Mod 的配套数据，不再列出来。
+            LocalFilesHost.Children.Add(new TextBlock
+            {
+                Text = T("modsLocalHiddenHint", "仅显示 .dll / .dll.disabled / .zip；.ini、日志与文件夹等已隐藏。"),
+                FontSize = 11,
+                Foreground = _mutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0),
+            });
         }
         catch (Exception ex)
         {
@@ -530,14 +545,15 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>
-    /// 一行本地条目：图标 + 文件名（禁用态灰显并带「已禁用」标签）+ 操作按钮。
-    /// <c>.dll</c> 给「启用/禁用」，任意文件或文件夹都给「卸载」（删除前会再确认一次）。
+    /// 一行本地 Mod 条目：图标 + 文件名（禁用态灰显并带「已禁用」标签，<c>.zip</c> 带「压缩包」标签）
+    /// + 操作按钮。<c>.dll</c> 给「启用/禁用」，所有条目都给「卸载」（删除前会再确认一次）。
     /// </summary>
     private Grid BuildLocalFileRow(string modsRoot, string entry)
     {
         bool isDir = Directory.Exists(entry);
         string name = Path.GetFileName(entry);
         bool disabled = !isDir && LauncherLocalMods.IsDisabledName(name);
+        bool archive = !isDir && LauncherLocalMods.IsArchiveFileName(name);
 
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -564,7 +580,10 @@ public sealed partial class ModsPane : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        if (disabled)
+        string? tagText = disabled
+            ? T("modsLocalDisabledTag", "已禁用")
+            : archive ? T("modsLocalArchiveTag", "压缩包") : null;
+        if (tagText is not null)
         {
             label.Children.Add(new Border
             {
@@ -574,7 +593,7 @@ public sealed partial class ModsPane : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = T("modsLocalDisabledTag", "已禁用"),
+                    Text = tagText,
                     FontSize = 10.5,
                     Foreground = _onAccentSoftBrush,
                 },
