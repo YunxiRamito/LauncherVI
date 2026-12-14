@@ -8,7 +8,7 @@ using LauncherVI.Updates;
 
 namespace LauncherVI.Mcp;
 
-internal static class McpToolExecutor
+internal static partial class McpToolExecutor
 {
     private static readonly LocalHardwareReader HardwareReader = new(LauncherBuildInfo.DisplayVersion, LauncherBuildInfo.Version);
     private static readonly McpFileSession StdioFileSession = new(McpFileAccessMode.Ask);
@@ -45,7 +45,8 @@ internal static class McpToolExecutor
         return toolName switch
         {
             "get_launcher_status" => await GetLauncherStatusAsync(cancellation).ConfigureAwait(false),
-            "get_local_hardware" => McpToolResult.Ok(await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false)),
+            "get_active_context" => await ActiveContextAsync(args, cancellation).ConfigureAwait(false),
+            "get_local_hardware" => McpToolResult.Ok(await GetLocalHardwareAsync(cancellation).ConfigureAwait(false)),
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args),
@@ -64,9 +65,17 @@ internal static class McpToolExecutor
 
     // ── 1. get_launcher_status ────────────────────────────────────────────
 
+    private static async Task<JsonObject> GetLocalHardwareAsync(CancellationToken cancellation)
+    {
+        var load = McpMachineLoad.ReadAsync(cancellation);
+        var hardware = await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false);
+        hardware["livePerformance"] = await load.ConfigureAwait(false);
+        return hardware;
+    }
+
     private static async Task<McpToolResult> GetLauncherStatusAsync(CancellationToken cancellation)
     {
-        var hardware = await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false);
+        var hardware = await GetLocalHardwareAsync(cancellation).ConfigureAwait(false);
         var settings = LauncherSettingsStore.Reload();
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
@@ -89,6 +98,7 @@ internal static class McpToolExecutor
         {
             ["ok"] = true,
             ["hardwareSummary"] = LocalHardwareReader.Summarize(hardware),
+            ["livePerformance"] = hardware["livePerformance"]?.DeepClone(),
             ["launcherVersion"] = LauncherBuildInfo.DisplayVersion,
             ["fileVersion"] = LauncherBuildInfo.Version,
             ["os"] = new JsonObject
@@ -120,6 +130,10 @@ internal static class McpToolExecutor
                 ["gameDir"] = settings.GameDir,
                 ["gameReady"] = LauncherRuntime.GameReady(),
                 ["savesDir"] = LauncherSaves.ResolveSavesDir(settings),
+                ["effectiveSavesDir"] = LauncherSaves.ResolveSavesDir(settings),
+                ["effectiveSaveBackupDir"] = LauncherSaves.BackupDirOf(settings),
+                ["savesDirOverride"] = settings.Saves.Dir,
+                ["saveBackupDirOverride"] = settings.Saves.BackupDir,
                 ["saveBackupDir"] = LauncherSaves.BackupDirOf(settings),
                 ["logDir"] = LauncherPaths.LogDir
             },
@@ -159,6 +173,7 @@ internal static class McpToolExecutor
         {
             ["ok"] = true,
             ["language"] = settings.Ui.Language,
+            ["uiLabels"] = AppearanceUiLabels(appearance, settings.Ui.Language),
             ["appearance"] = new JsonObject
             {
                 ["theme"] = appearance.Theme.ToString(),
@@ -199,6 +214,10 @@ internal static class McpToolExecutor
                 ["shaderRoot"] = settings.ShaderRoot,
                 ["effectiveShaderDir"] = settings.EffectiveShaderDir,
                 ["savesDir"] = settings.Saves.Dir,
+                ["effectiveSavesDir"] = LauncherSaves.ResolveSavesDir(settings),
+                ["effectiveSaveBackupDir"] = LauncherSaves.BackupDirOf(settings),
+                ["savesDirOverride"] = settings.Saves.Dir,
+                ["saveBackupDirOverride"] = settings.Saves.BackupDir,
                 ["saveBackupDir"] = settings.Saves.BackupDir
             },
             ["precompile"] = new JsonObject
@@ -234,6 +253,8 @@ internal static class McpToolExecutor
                 ["intervalMinutes"] = settings.Updates.IntervalMinutes,
                 ["autoApply"] = settings.Updates.AutoApply,
                 ["skippedTag"] = settings.Updates.SkippedTag,
+                ["skippedTags"] = string.IsNullOrWhiteSpace(settings.Updates.SkippedTag)
+                    ? new JsonArray() : new JsonArray(settings.Updates.SkippedTag),
                 ["notesRepo"] = settings.Updates.NotesRepo,
                 ["autoProbeSource"] = settings.Updates.AutoProbeSource,
                 ["preferredSource"] = settings.Updates.PreferredSource,
@@ -271,15 +292,53 @@ internal static class McpToolExecutor
         return McpToolResult.Ok(result);
     }
 
+    private static JsonObject AppearanceUiLabels(LauncherAppearanceSettings appearance, string language)
+    {
+        // Use the same embedded resources, language override and accent lookup as SettingsPane.
+        var text = new LauncherText(CultureInfo.CurrentUICulture, language);
+        string? Label(string key)
+        {
+            string value = text.Get(key);
+            return string.IsNullOrWhiteSpace(value) || value == key ? null : value;
+        }
+        string? accent = appearance.LauncherAccentId;
+        return new JsonObject
+        {
+            ["language"] = text.Language,
+            ["theme"] = Label("appearance" + appearance.Theme),
+            ["launcherAccentId"] = string.IsNullOrEmpty(accent) ? Label("launcherAccentFollowCurrent") :
+                LauncherPalette.IsValidAccentPreset(accent) ? Label(LauncherPreferenceLabels.Color(accent)) : null,
+            ["material"] = Label("appearance" + appearance.Material),
+            ["effectiveMaterial"] = Label("appearance" + appearance.EffectiveMaterial),
+            ["motionEffects"] = Label("appearanceMotion" + appearance.MotionEffects),
+            ["scaleMode"] = Label("appearance" + appearance.ScaleMode),
+            ["windowStyle"] = appearance.WindowStyle switch
+            {
+                AppearanceWindowStyle.Windows10 => "Windows 10", AppearanceWindowStyle.Windows11 => "Windows 11", _ => null
+            },
+            ["windowRatio"] = appearance.WindowRatio switch
+            {
+                AppearanceAspectRatio.Ratio16x9 => "16:9", AppearanceAspectRatio.Ratio16x10 => "16:10",
+                AppearanceAspectRatio.Free => Label("appearanceWindowRatioFree"), _ => null
+            }
+        };
+    }
+
     // ── 3. list_repositories ──────────────────────────────────────────────
 
     private static async Task<McpToolResult> ListRepositoriesAsync(JsonObject args, CancellationToken cancellation)
     {
         TryGetString(args, "repoId", out string filter);
         filter = filter.Trim();
+        bool allBrands = true;
+        int offset = 0, limit = filter.Length > 0 ? 20 : 3;
+        if (args.ContainsKey("includeAllBrands") && !TryGetBool(args, "includeAllBrands", out allBrands) ||
+            args.ContainsKey("versionOffset") && (!TryGetInt(args, "versionOffset", out offset) || offset is < 0 or > 100000) ||
+            args.ContainsKey("versionLimit") && (!TryGetInt(args, "versionLimit", out limit) || limit is < 1 or > 50))
+            return McpToolResult.Fail("invalid_arguments", "Expected includeAllBrands boolean, versionOffset 0–100000, versionLimit 1–50.");
         bool performance = TryGetBool(args, "includePerformance", out bool include) && include;
         var refresh = await McpRepositoryCatalog.RefreshAsync(cancellation).ConfigureAwait(false);
-        var hardware = performance && refresh.Catalog is not null
+        var hardware = performance
             ? await HardwareReader.ReadAsync(cancellation).ConfigureAwait(false)
             : null;
         cancellation.ThrowIfCancellationRequested();
@@ -337,7 +396,7 @@ internal static class McpToolExecutor
         }
 
         return McpRepositoryCatalog.Describe(refresh, settings.Ui.Language, settings.Ui.SelectedRepo,
-            allInstalledKeys, installedArray, filter, hardware);
+            allInstalledKeys, installedArray, filter, hardware, allBrands, offset, limit);
     }
 
     // ── 4. get_diagnostics ────────────────────────────────────────────────
@@ -351,9 +410,9 @@ internal static class McpToolExecutor
         var settings = LauncherSettingsStore.Reload();
         string Sanitize(string line) => LauncherDiagnostics.SanitizeText(line, settings.GameDir);
 
-        var launcherLogTail = new JsonArray();
-        foreach (string line in McpToolHelpers.ReadTailLines(LauncherPaths.LogFile, logLines))
-            launcherLogTail.Add(Sanitize(line));
+        if (!McpDiagnosticLog.TryParse(args, out var query))
+            return McpToolResult.Fail("invalid_log_filter", "Check keyword, offset and the since/until time range.");
+        var launcherLogTail = query.Read(LauncherPaths.LogFile, logLines, Sanitize, out var launcherPage);
 
         // Check watchdog.log or update-helper.log
         string watchdogPath = Path.Combine(LauncherPaths.LogDir, "watchdog.log");
@@ -368,9 +427,7 @@ internal static class McpToolExecutor
             }
         }
 
-        var watchdogLogTail = new JsonArray();
-        foreach (string line in McpToolHelpers.ReadTailLines(watchdogPath, logLines))
-            watchdogLogTail.Add(Sanitize(line));
+        var watchdogLogTail = query.Read(watchdogPath, logLines, Sanitize, out var watchdogPage);
 
         // Crash dumps & crash receipts (filenames only)
         var crashFiles = new JsonArray();
@@ -408,9 +465,8 @@ internal static class McpToolExecutor
         // Shader cache breakdown
         var shaderRoots = new JsonArray();
         long totalShaderBytes = 0;
-        foreach (string root in LauncherPrecompile.ManagedShaderCacheRoots(settings))
+        foreach (var (root, bytes) in LauncherShaderCleanup.MeasureRoots(LauncherPrecompile.ManagedShaderCacheRoots(settings)))
         {
-            long bytes = LauncherPaths.DirSize(root, maxEntries: 50_000);
             totalShaderBytes += bytes;
             shaderRoots.Add(new JsonObject
             {
@@ -425,6 +481,7 @@ internal static class McpToolExecutor
             ["ok"] = true,
             ["launcherLogTail"] = launcherLogTail,
             ["watchdogLogTail"] = watchdogLogTail,
+            ["logPages"] = new JsonObject { ["launcher"] = launcherPage, ["watchdog"] = watchdogPage },
             ["crashArtifacts"] = crashFiles,
             ["shaderCache"] = new JsonObject
             {
@@ -484,12 +541,18 @@ internal static class McpToolExecutor
         var backupsArray = new JsonArray();
         foreach (var (file, name, bytes, at) in LauncherSaves.ListBackups(backupDir))
         {
+            var info = LauncherSaves.InspectBackup(file);
             backupsArray.Add(new JsonObject
             {
                 ["name"] = name,
                 ["path"] = file,
                 ["sizeBytes"] = bytes,
                 ["sizeFormatted"] = LauncherPaths.FormatBytes(bytes),
+                ["fileCount"] = info.FileCount,
+                ["slotCount"] = info.SlotCount,
+                ["totalUncompressedBytes"] = info.TotalUncompressedBytes,
+                ["status"] = info.Status,
+                ["suspiciouslyEmpty"] = info.SuspiciouslyEmpty,
                 ["createdUtc"] = at.ToString("o", CultureInfo.InvariantCulture)
             });
         }
@@ -1054,6 +1117,16 @@ internal static class McpToolExecutor
         {
             if (updNode is not JsonObject updObj)
                 return McpToolResult.Fail("invalid_updates", "'updates' must be an object.");
+            if (updObj.ContainsKey("skippedTags"))
+            {
+                if (updObj["skippedTags"] is not JsonArray tags || tags.Count > 1 ||
+                    (tags.Count == 1 && (tags[0] is not JsonValue tag || !tag.TryGetValue<string>(out var name) ||
+                        name.Length > 80 || !LauncherProtocol.IsSafeValue(name) || name.Trim() != name)))
+                    return McpToolResult.Fail("invalid_skipped_tags", "Use [] to clear the skipped release or supply a single release tag.");
+                settings.Updates.SkippedTag = tags.Count == 0 ? string.Empty : tags[0]!.GetValue<string>();
+                settingsChanged = true;
+                updatedFields.Add("updates.skippedTags");
+            }
             if (TryGetBool(updObj, "autoCheck", out bool ac))
             {
                 settings.Updates.AutoCheck = ac;
@@ -1419,19 +1492,19 @@ internal static class McpToolExecutor
         }
 
         var managedRoots = LauncherPrecompile.ManagedShaderCacheRoots(settings);
+        string DisplayPath(string path) => LauncherDiagnostics.SanitizeText(path, settings.GameDir);
         string[] protectedPaths = [settings.GameDir, LauncherPaths.SaveBackupDir];
 
         if (action == "inspect")
         {
             var rootsArr = new JsonArray();
             long totalBytes = 0;
-            foreach (string root in managedRoots)
+            foreach (var (root, size) in LauncherShaderCleanup.MeasureRoots(managedRoots))
             {
-                long size = LauncherPaths.DirSize(root, maxEntries: 50_000);
                 totalBytes += size;
                 rootsArr.Add(new JsonObject
                 {
-                    ["path"] = root,
+                    ["path"] = DisplayPath(root),
                     ["sizeBytes"] = size,
                     ["sizeFormatted"] = LauncherPaths.FormatBytes(size)
                 });
@@ -1440,6 +1513,7 @@ internal static class McpToolExecutor
             {
                 ["ok"] = true,
                 ["action"] = "inspect",
+                ["sizeScope"] = "exclusive_per_root_including_non_prunable_files",
                 ["totalBytes"] = totalBytes,
                 ["totalFormatted"] = LauncherPaths.FormatBytes(totalBytes),
                 ["autoPruneCache"] = settings.Precompile.AutoPruneCache,
@@ -1458,7 +1532,13 @@ internal static class McpToolExecutor
                 maxGb = reqMaxGb;
             }
             long maxBytes = maxGb * 1024L * 1024L * 1024L;
-            long currentBytes = managedRoots.Sum(r => LauncherPaths.DirSize(r, maxEntries: 50_000));
+            var affected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pruneRes = LauncherShaderCleanup.PruneOldest(managedRoots, maxBytes, protectedPaths,
+                preview: dryRun, affectedDirectories: affected);
+            long currentBytes = pruneRes.TotalBeforeBytes;
+            var directories = new JsonArray();
+            foreach (var directory in affected.Order(StringComparer.OrdinalIgnoreCase).Take(100))
+                directories.Add(DisplayPath(directory));
 
             if (dryRun)
             {
@@ -1472,15 +1552,20 @@ internal static class McpToolExecutor
                     ["currentBytes"] = currentBytes,
                     ["currentFormatted"] = LauncherPaths.FormatBytes(currentBytes),
                     ["wouldPrune"] = currentBytes > maxBytes,
+                    ["targets"] = directories,
+                    ["targetsTruncated"] = affected.Count > directories.Count,
+                    ["estimatedFreedBytes"] = pruneRes.FreedBytes,
+                    ["estimatedFiles"] = pruneRes.Files,
                     ["estimatedExcessBytes"] = estimatedExcess,
                     ["rootsCount"] = managedRoots.Count
                 });
             }
 
-            var pruneRes = LauncherShaderCleanup.PruneOldest(managedRoots, maxBytes, protectedPaths);
             return CleanupResult(new JsonObject
             {
                 ["action"] = "prune_old",
+                ["targets"] = directories,
+                ["targetsTruncated"] = affected.Count > directories.Count,
                 ["dryRun"] = false,
                 ["maxGb"] = maxGb,
                 ["totalBeforeBytes"] = pruneRes.TotalBeforeBytes,
@@ -1501,17 +1586,22 @@ internal static class McpToolExecutor
                 return McpToolResult.Fail("invalid_repo_id", "A valid repoId (owner/name) is required for clear_repo.");
 
             string cacheDir = LauncherPrecompile.PortCacheDir(settings, repoId);
-            long size = Directory.Exists(cacheDir) ? LauncherPaths.DirSize(cacheDir, maxEntries: 50_000) : 0;
-
             if (dryRun)
             {
+                long size;
+                try { size = LauncherShaderCleanup.PreviewClear(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repoId), protectedPaths).Bytes; }
+                catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    return McpToolResult.Fail("cache_unavailable", "The cache directory is unavailable or protected.");
+                }
                 return McpToolResult.Ok(new JsonObject
                 {
                     ["ok"] = true,
                     ["action"] = "clear_repo",
                     ["dryRun"] = true,
                     ["repoId"] = repoId,
-                    ["targetDir"] = cacheDir,
+                    ["targetDir"] = DisplayPath(cacheDir),
+                    ["targets"] = new JsonArray(DisplayPath(cacheDir)),
                     ["exists"] = Directory.Exists(cacheDir),
                     ["estimatedBytes"] = size,
                     ["estimatedFormatted"] = LauncherPaths.FormatBytes(size)
@@ -1533,7 +1623,8 @@ internal static class McpToolExecutor
                 ["action"] = "clear_repo",
                 ["dryRun"] = false,
                 ["repoId"] = repoId,
-                ["targetDir"] = cacheDir,
+                ["targetDir"] = DisplayPath(cacheDir),
+                ["targets"] = new JsonArray(DisplayPath(cacheDir)),
                 ["deletedFiles"] = cleared.Files,
                 ["freedBytes"] = cleared.Bytes,
                 ["freedFormatted"] = LauncherPaths.FormatBytes(cleared.Bytes),
@@ -1548,11 +1639,17 @@ internal static class McpToolExecutor
             long totalBytes = 0;
             foreach (string root in managedRoots)
             {
-                long size = LauncherPaths.DirSize(root, maxEntries: 50_000);
+                long size;
+                try { size = LauncherShaderCleanup.PreviewClear(root, larp: true, protectedPaths).Bytes; }
+                catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    targets.Add(new JsonObject { ["path"] = DisplayPath(root), ["reason"] = "cache_unavailable" });
+                    continue;
+                }
                 totalBytes += size;
                 targets.Add(new JsonObject
                 {
-                    ["path"] = root,
+                    ["path"] = DisplayPath(root),
                     ["sizeBytes"] = size,
                     ["sizeFormatted"] = LauncherPaths.FormatBytes(size)
                 });
@@ -1843,8 +1940,11 @@ internal static class McpToolExecutor
             ["res"] = p.Res,
             ["dlss"] = p.Dlss,
             ["framegen"] = p.Framegen,
+            ["frameGenerationEnabled"] = p.Framegen > 0,
+            ["fgTypeApplies"] = p.Framegen > 0,
             ["fgType"] = p.FgType,
             ["fps"] = p.Fps,
+            ["fpsUnlimited"] = p.Fps is <= 0 or >= 1000,
             ["rayTracing"] = p.RayTracing,
             ["textureQuality"] = p.TextureQuality,
             ["vsync"] = p.VSync,

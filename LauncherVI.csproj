@@ -62,6 +62,9 @@
     <Page Remove="InfoHost/**/*.xaml" />
     <None Update="assets/launcher-vi.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="assets/themeplayer/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- WinUI 和 .NET SDK 都把鲸尾 PNG 归为 Content，前面的 None 规则覆盖不到它。 -->
+    <Content Remove="assets/themeplayer/ai/danmaku-whale-level-2.png" />
+    <Content Include="assets/themeplayer/ai/danmaku-whale-level-2.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- 插件是可拖入的：plugins/ 下的一切随 exe 一起发布。源码目录和构建残留不属于插件。 -->
     <None Include="plugins/**/*"
           Exclude="plugins/**/src/**;plugins/**/tests/**;plugins/**/bin/**;plugins/**/obj/**;plugins/**/runtimes/**;plugins/**/win-x64/**;plugins/**/*.pri;plugins/**/*.pdb;plugins/**/Microsoft.Web.WebView2.*;plugins/**/Microsoft.Windows.SDK.NET.dll;plugins/**/WinRT.Runtime.dll"

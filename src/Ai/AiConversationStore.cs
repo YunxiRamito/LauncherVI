@@ -60,7 +60,7 @@ internal sealed class AiConversationStore(string directory)
         if (history[^1] is not { Role: "assistant", ToolCalls: null, ToolCallId: null, ToolName: null } assistant)
             return [];
 
-        string displayReply = StripLauncherActionPayload(assistant.Content);
+        string displayReply = AiReplyPresentation.StripActions(assistant.Content, out _);
         for (int i = turnStart + 1; i < history.Count - 1; i++)
         {
             AiChatMessage intermediate = history[i];
@@ -233,20 +233,6 @@ internal sealed class AiConversationStore(string directory)
             && m.Role == (i % 2 == 0 ? AiSavedChatRole.User : AiSavedChatRole.Assistant)).All(valid => valid)
         && messages.Sum(m => m.Text.Length) <= MaxCharsPerSession;
 
-    private static string StripLauncherActionPayload(string text)
-    {
-        const string open = "[[launcher-actions]]";
-        const string close = "[[/launcher-actions]]";
-        while (text.IndexOf(open, StringComparison.Ordinal) is int start && start >= 0)
-        {
-            int end = text.IndexOf(close, start + open.Length, StringComparison.Ordinal);
-            if (end < 0)
-                return text[..start];
-            text = text.Remove(start, end + close.Length - start);
-        }
-        return text;
-    }
-
     private static string RedactVerbatimToolPayload(string text, string payload)
     {
         // Keep final answers, while omitting raw results or arguments copied verbatim into them.
@@ -255,7 +241,7 @@ internal sealed class AiConversationStore(string directory)
         return text;
     }
 
-    private static string Scrub(string text, string? knownApiKey)
+    internal static string Scrub(string text, string? knownApiKey)
     {
         // A manually pasted, unrecognizable secret may still be present. Keep all saved text protected at rest.
         if (!string.IsNullOrEmpty(knownApiKey))

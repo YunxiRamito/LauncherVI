@@ -832,7 +832,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
             var result = LauncherSaves.Backup(settings, SavesDirNow());
             if (result.Ok)
             {
-                LauncherSaves.PruneBackups(LauncherSaves.BackupDirOf(settings), settings.Saves.KeepBackups);
                 RefreshSaves();
                 ShowSavesNotice("savesBackupDone");
             }

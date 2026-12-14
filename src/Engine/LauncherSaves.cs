@@ -233,7 +233,7 @@ internal static class LauncherSaves
 
         string blob = Path.Combine(version.Value.Dir, "0");
         var info = new FileInfo(blob);
-        if (!info.Exists)
+        if (!info.Exists || info.Length == 0)
             return null;
 
         var manifest = ReadManifest(Path.Combine(version.Value.Dir, "manifest"));
@@ -499,56 +499,172 @@ internal static class LauncherSaves
         return configured.Length > 0 ? configured : LauncherPaths.SaveBackupDir;
     }
 
-    private static string Stamp(DateTime when) =>
-        when.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+    // Recognize legacy second-resolution names as well as the current millisecond format.
+    private static readonly Regex BackupNamePattern = new(
+        @"^saves-[0-9]{8}-[0-9]{6}(?:[0-9]{3}-[a-f0-9]{4,32})?(?:-.+)?\.zip\z", RegexOptions.IgnoreCase);
 
     /// <summary>毫秒 + 短随机后缀：同一秒内两次备份不会再撞到同一个文件名。</summary>
     private static string UniqueStamp(DateTime when) =>
         when.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture)
-        + "-" + Guid.NewGuid().ToString("N")[..4];
+        + "-" + Guid.NewGuid().ToString("N")[..12];
 
-    /// <summary>Zip a whole directory (used for backups and exports).</summary>
-    internal static SaveOperationResult ZipDirectory(string sourceDir, string file)
+    internal sealed record BackupInfo(int FileCount, int SlotCount, long TotalUncompressedBytes, string Status)
+    {
+        internal bool SuspiciouslyEmpty => Status is "empty" or "no_save_slots";
+    }
+
+    // Directory metadata only. A Player or SettingsProfileSettings container is not game progress.
+    internal static BackupInfo InspectBackup(string file)
     {
         try
         {
-            LauncherPaths.EnsureDir(Path.GetDirectoryName(file) ?? LauncherPaths.SaveBackupDir);
-            if (File.Exists(file))
-                File.Delete(file);
-            ZipFile.CreateFromDirectory(sourceDir, file, CompressionLevel.Optimal, includeBaseDirectory: false);
-            return new SaveOperationResult { Ok = true, File = file, Bytes = new FileInfo(file).Length };
+            using var zip = ZipFile.OpenRead(file);
+            if (zip.Entries.Count > LauncherArchive.MaxEntries) return new(0, 0, 0, "invalid_zip");
+            int files = 0;
+            long bytes = 0;
+            var versions = new Dictionary<string, (int Version, bool HasData)>(StringComparer.OrdinalIgnoreCase);
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in zip.Entries)
+            {
+                string name = entry.FullName.Replace('\\', '/');
+                bool folder = name.EndsWith('/');
+                string[] parts = name.Split('/');
+                if (name.StartsWith('/') || name.Contains(':') || parts.Contains("..") ||
+                    (!folder && !paths.Add(name))) return new(0, 0, 0, "invalid_zip");
+                if (!folder)
+                {
+                    files++;
+                    bytes = checked(bytes + entry.Length);
+                    if (bytes > LauncherArchive.MaxExpandedBytes) return new(0, 0, 0, "invalid_zip");
+                }
+                if (parts.Length < 5 || !ProviderPattern.IsMatch(parts[^5]) || parts[^4].Length == 0 ||
+                    !IsSafeSlotId(parts[^3]) || VersionPattern.Match(parts[^2]) is not { Success: true } match ||
+                    !int.TryParse(match.Groups[1].Value, out int version)) continue;
+                string slot = string.Join('/', parts, 0, parts.Length - 2);
+                bool progress = parts[^1] == "0" && entry.Length > 0;
+                if (!versions.TryGetValue(slot, out var previous) || version > previous.Version ||
+                    (version == previous.Version && progress))
+                    versions[slot] = (version, progress);
+            }
+            int slots = versions.Values.Count(v => v.HasData);
+            return new(files, slots, bytes, bytes == 0 ? "empty" : slots == 0 ? "no_save_slots" : "ok");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception error) when (error is InvalidDataException or OverflowException or NotSupportedException)
         {
-            return SaveOperationResult.Fail($"压缩失败：{error.Message}");
+            return new(0, 0, 0, "invalid_zip");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new(0, 0, 0, "unreadable");
         }
     }
 
-    /// <summary>Back up the current saves. Never fails for a missing folder.</summary>
-    internal static SaveOperationResult Backup(LauncherSettings settings, string? savesDir = null, string label = "")
+    // Only invoked during an automatic backup, never by listing. Metadata alone is
+    // insufficient: same-size progress can change even within a single second.
+    private static bool SameBackupContent(string candidate, string existing)
+    {
+        try
+        {
+            using var current = ZipFile.OpenRead(candidate);
+            using var previous = ZipFile.OpenRead(existing);
+            if (current.Entries.Count != previous.Entries.Count) return false;
+            var left = new byte[65536];
+            var right = new byte[left.Length];
+            foreach (var entry in current.Entries)
+            {
+                var other = previous.GetEntry(entry.FullName);
+                if (other is null || entry.Length != other.Length || entry.Crc32 != other.Crc32) return false;
+                using var a = entry.Open();
+                using var b = other.Open();
+                int read;
+                while ((read = a.Read(left)) != 0)
+                {
+                    b.ReadExactly(right, 0, read);
+                    if (!left.AsSpan(0, read).SequenceEqual(right.AsSpan(0, read))) return false;
+                }
+                if (b.ReadByte() != -1) return false;
+            }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly object BackupGate = new();
+
+    /// <summary>Stage a complete archive beside its destination before replacing an export or publishing a backup.</summary>
+    private static SaveOperationResult ZipDirectory(string sourceDir, string file, bool backup = false, bool automatic = false)
+    {
+        string? temporary = null;
+        try
+        {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(file))!;
+            LauncherPaths.EnsureDir(dir);
+            string staging = Path.Combine(dir, $".vi-save-{Guid.NewGuid():N}.tmp");
+            using (var output = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                temporary = staging;
+                ZipFile.CreateFromDirectory(sourceDir, output, CompressionLevel.Optimal, includeBaseDirectory: false);
+            }
+            var info = InspectBackup(staging);
+            if (info.SlotCount == 0)
+                return SaveOperationResult.Fail(info.SuspiciouslyEmpty ? "没有找到包含游戏进度的存档槽，未生成备份。" : "无法验证存档压缩包，未保存。");
+            if (automatic)
+            {
+                var now = DateTime.UtcNow;
+                foreach (var prior in ListBackups(dir))
+                {
+                    if (prior.At < now.AddMinutes(-1)) break;
+                    if (prior.At > now || !BackupNamePattern.IsMatch(prior.Name)) continue;
+                    if (SameBackupContent(staging, prior.File))
+                        return new SaveOperationResult { Ok = true, File = prior.File, Bytes = prior.Bytes };
+                }
+            }
+            File.Move(staging, file, overwrite: !backup);
+            temporary = null;
+            return new SaveOperationResult { Ok = true, File = file, Bytes = new FileInfo(file).Length };
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return SaveOperationResult.Fail($"压缩失败：{error.Message}");
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    internal static SaveOperationResult Backup(LauncherSettings settings, string? savesDir = null, string label = "",
+        bool automatic = false, string? preserveArchive = null)
     {
         string source = savesDir ?? ResolveSavesDir(settings);
         if (source.Length == 0 || !Directory.Exists(source))
             return SaveOperationResult.Fail("没有找到存档目录，请先选择游戏存档位置");
 
         string dir = BackupDirOf(settings);
-        string name = $"saves-{UniqueStamp(DateTime.Now)}{(label.Length > 0 ? $"-{label}" : string.Empty)}.zip";
-        var result = ZipDirectory(source, Path.Combine(dir, name));
-        if (!result.Ok)
-            return result;
-
-        var removed = PruneBackups(dir, settings.Saves.KeepBackups);
-        return new SaveOperationResult
+        if (label.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return SaveOperationResult.Fail("备份标签含有无效字符");
+        lock (BackupGate)
         {
-            Ok = true,
-            File = result.File,
-            Bytes = result.Bytes,
-            SavesDir = source,
-            Removed = removed,
-        };
+            string name = $"saves-{UniqueStamp(DateTime.Now)}{(label.Length > 0 ? $"-{label}" : string.Empty)}.zip";
+            string target = Path.Combine(dir, name);
+            var result = ZipDirectory(source, target, backup: true, automatic: automatic);
+            if (!result.Ok) return result;
+            return new SaveOperationResult
+            {
+                Ok = true, File = result.File, Bytes = result.Bytes, SavesDir = source,
+                Removed = result.File == target ? PruneBackups(dir, settings.Saves.KeepBackups, target, preserveArchive) : []
+            };
+        }
     }
 
-    internal static List<string> PruneBackups(string dir, int keep)
+    private static List<string> PruneBackups(string dir, int keep, string latest, string? preserveArchive)
     {
         int limit = Math.Max(1, keep);
         var removed = new List<string>();
@@ -557,8 +673,10 @@ internal static class LauncherSaves
         {
             if (!Directory.Exists(dir))
                 return removed;
-            files = new DirectoryInfo(dir).GetFiles("*.zip")
-                .OrderByDescending(file => file.LastWriteTimeUtc).ToList();
+            files = new DirectoryInfo(dir).GetFiles("saves-*.zip")
+                .Where(file => BackupNamePattern.IsMatch(file.Name) && !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                .OrderByDescending(file => file.FullName.Equals(Path.GetFullPath(latest), StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(file => file.LastWriteTimeUtc).ToList();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -567,6 +685,8 @@ internal static class LauncherSaves
 
         foreach (var file in files.Skip(limit))
         {
+            if (preserveArchive is not null && file.FullName.Equals(Path.GetFullPath(preserveArchive), StringComparison.OrdinalIgnoreCase))
+                continue;
             try
             {
                 file.Delete();
@@ -586,6 +706,7 @@ internal static class LauncherSaves
             if (!Directory.Exists(dir))
                 return [];
             return new DirectoryInfo(dir).GetFiles("*.zip")
+                .Where(file => !file.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 .OrderByDescending(file => file.LastWriteTimeUtc)
                 .Select(file => (file.FullName, file.Name, file.Length, file.LastWriteTimeUtc))
                 .ToList();
@@ -672,7 +793,7 @@ internal static class LauncherSaves
             if (settings.Saves.AutoBackup && Directory.Exists(target) && ListSlots(target).Count > 0)
             {
                 onProgress?.Invoke("正在备份当前存档…");
-                var backup = Backup(settings, target, "before-import");
+                var backup = Backup(settings, target, "before-import", automatic: true, preserveArchive: archive);
                 if (!backup.Ok)
                     return backup;
             }
@@ -740,7 +861,7 @@ internal static class LauncherSaves
         string file = destination.Length > 0
             ? destination
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads",
-                $"VI-saves-{Stamp(DateTime.Now)}.zip");
+                $"VI-saves-{UniqueStamp(DateTime.Now)}.zip");
 
         if (slotIds is null || slotIds.Count == 0)
         {
@@ -845,7 +966,7 @@ internal static class LauncherSaves
         if (!string.Equals(CanonicalPath(source), CanonicalPath(targetSavesDir), StringComparison.OrdinalIgnoreCase)
             && ListSlots(targetSavesDir).Any(candidate => string.Equals(candidate.Id, slot, StringComparison.OrdinalIgnoreCase)))
         {
-            var backup = Backup(settings, targetSavesDir, "before-activate");
+            var backup = Backup(settings, targetSavesDir, "before-activate", automatic: true);
             if (!backup.Ok)
                 return backup;
         }
@@ -1010,6 +1131,39 @@ internal static class LauncherSaves
         }
     }
 
+    // ZipArchive on .NET 8 does not verify payload checksums. Only a requested restore
+    // reads the staged files. Listing backups always stays metadata-only.
+    private static async Task VerifyRestoreAsync(string archive, string work, CancellationToken cancellation)
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            uint value = i;
+            for (int bit = 0; bit < 8; bit++)
+                value = (value >> 1) ^ ((value & 1) != 0 ? 0xEDB88320u : 0u);
+            table[i] = value;
+        }
+        using var zip = ZipFile.OpenRead(archive);
+        byte[] buffer = new byte[65536];
+        foreach (var entry in zip.Entries)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string relative = entry.FullName.Replace('\\', '/');
+            if (relative.EndsWith('/')) continue;
+            string file = Path.GetFullPath(Path.Combine(work, relative));
+            if (!LauncherPaths.IsInside(work, file))
+                throw new InvalidDataException("备份中包含无效路径。");
+            using var input = File.OpenRead(file);
+            if (input.Length != entry.Length) throw new InvalidDataException("备份内容不完整。");
+            uint crc = uint.MaxValue;
+            int count;
+            while ((count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
+                for (int i = 0; i < count; i++)
+                    crc = table[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
+            if (~crc != entry.Crc32) throw new InvalidDataException("备份内容损坏，未改动当前存档。");
+        }
+    }
+
     /// <summary>Restore a backup zip over the current saves, backing the current ones up first.</summary>
     internal static async Task<SaveOperationResult> RestoreBackupAsync(LauncherSettings settings, string archive,
         string? savesDir, Action<string>? onProgress, CancellationToken cancellation)
@@ -1021,14 +1175,10 @@ internal static class LauncherSaves
         if (target.Length == 0)
             return SaveOperationResult.Fail("还没有存档目录");
 
-        onProgress?.Invoke("正在备份当前存档…");
-        if (Directory.Exists(target) && ListSlots(target).Count > 0)
-        {
-            // 这行自动备份是"覆盖当前存档"唯一的护栏：备份没成就不能往下走。
-            var safety = Backup(settings, target, "before-restore");
-            if (!safety.Ok)
-                return SaveOperationResult.Fail($"恢复前自动备份失败，已中止（当前存档未改动）：{safety.Error}");
-        }
+        var info = InspectBackup(archive);
+        if (info.Status != "ok")
+            return SaveOperationResult.Fail(info.SuspiciouslyEmpty
+                ? "这份备份没有游戏进度，无法还原。" : "备份文件损坏或无法读取。");
 
         string workRoot = Path.Combine(Path.GetDirectoryName(target) ?? LauncherPaths.DataDir, ".vi-launcher-saves");
         string work = Path.Combine(workRoot, $"restore-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}");
@@ -1039,8 +1189,9 @@ internal static class LauncherSaves
             try
             {
                 await LauncherArchive.ExtractAsync(archive, work, null, cancellation).ConfigureAwait(false);
+                await VerifyRestoreAsync(archive, work, cancellation).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
                                               or NotSupportedException or OperationCanceledException)
             {
                 return SaveOperationResult.Fail($"解压失败：{error.Message}");
@@ -1054,6 +1205,18 @@ internal static class LauncherSaves
             if (slots.Count == 0)
                 return SaveOperationResult.Fail("备份里没有可识别的存档槽");
 
+            // Validate the incoming data before rotating anything. Keep the selected
+            // restore source even if the retention limit is a single backup.
+            if (cancellation.IsCancellationRequested) return SaveOperationResult.Fail("已取消还原存档。");
+            if (Directory.Exists(target) && ListSlots(target).Count > 0)
+            {
+                onProgress?.Invoke("正在备份当前存档…");
+                var safety = Backup(settings, target, "before-restore", automatic: true, preserveArchive: archive);
+                if (!safety.Ok)
+                    return SaveOperationResult.Fail($"恢复前自动备份失败，已中止（当前存档未改动）：{safety.Error}");
+            }
+
+            if (cancellation.IsCancellationRequested) return SaveOperationResult.Fail("已取消还原存档。");
             try
             {
                 LauncherPaths.ReplaceDirectory(source, target);

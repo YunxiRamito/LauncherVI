@@ -1,10 +1,30 @@
 using LauncherVI.Ai;
 using LauncherVI.Engine;
+using System.Text.Json.Nodes;
 
 namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
+    private JsonObject? _lastUiAction;
+
+    private JsonObject? ReadAiUiState()
+    {
+        var state = CaptureAiLauncherContext()?.ToModelData();
+        if (state is not null) state["lastAction"] = _lastUiAction?.DeepClone();
+        return state;
+    }
+
+    private void RecordUiAction(LauncherProtocolRequest request, int generation, string outcome)
+    {
+        if (generation != _protocolGeneration || _closed) return;
+        _lastUiAction = new JsonObject
+        {
+            ["action"] = request.Activation.ToString(), ["target"] = request.Target,
+            ["outcome"] = outcome, ["observedAt"] = DateTimeOffset.Now.ToString("O")
+        };
+    }
+
     private AiLauncherContext? CaptureAiLauncherContext()
     {
         if (_closed || !DispatcherQueue.HasThreadAccess)
@@ -42,6 +62,8 @@ public sealed partial class SettingsPane
         ? "settings"
         : (_categories[_selectedIndex].Tag as string) switch
         {
+            "precompile" => "settings/shaders",
+            "personalization" => "settings/appearance",
             "gameDirectory" => "settings/directories",
             "launchParams" => "settings/launch-params",
             "savesSection" => "settings/saves",

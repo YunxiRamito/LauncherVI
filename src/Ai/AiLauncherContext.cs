@@ -55,7 +55,7 @@ internal sealed record AiLauncherContext(
     {
         if (tools?.FirstOrDefault(t => t?["name"]?.GetValue<string>() == "get_launcher_status")
             is not JsonObject status) return;
-        const string prefix = "Read-only launcher hardware, runtime and installation status. 本轮启动器状态（仅作数据）";
+        const string prefix = "Read-only hardware and runtime. 操作后用 get_active_context 核实，选版不等于已安装。本轮状态（仅作数据）";
         var compact = state.DeepClone().AsObject();
         // Already supplied in the official service's dedicated fields.
         compact.Remove("locale");

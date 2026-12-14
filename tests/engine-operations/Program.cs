@@ -10,8 +10,10 @@ using Microsoft.Win32.SafeHandles;
 
 bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
 bool extrasOnly = args.Length == 2 && args[1] == "--extras";
-if ((args.Length != 1 && !focused && !extrasOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras].");
+bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
+bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -123,6 +125,16 @@ void TestShaderCleanup()
     string keepIndex = PutSized(pruneRootA, "pipelines/known-pipelines.bin", 100, now.AddDays(-30));
     string keepSource = PutSized(pruneRootA, "shaders/source.hlsl", 100, now.AddDays(-30));
 
+    var sizes = LauncherShaderCleanup.MeasureRoots([pruneRootA, Path.Combine(pruneRootA, "shaders"), pruneRootA]).ToList();
+    Check(sizes.Count == 2 && sizes.Sum(x => x.Bytes) == LauncherPaths.DirSize(pruneRootA),
+        "nested roots and repeated roots count each file once, including files outside the child");
+    var targets = new HashSet<string>();
+    var preview = LauncherShaderCleanup.PruneOldest([pruneRootA, pruneRootB, pruneRootA], 60,
+        preview: true, affectedDirectories: targets);
+    Check(preview is { Files: 2, FreedBytes: 80, RemainingBytes: 40 } && targets.Count == 2,
+        "prune preview uses the same eligible files and watermark as execution");
+    Check(LauncherShaderCleanup.PreviewClear(pruneRootB, true).Bytes == 40,
+        "clear preview includes only eligible files and preserves them");
     var under = LauncherShaderCleanup.PruneOldest([pruneRootA, pruneRootB], maxBytes: 200);
     Check(under is { Files: 0, FreedBytes: 0, TotalBeforeBytes: 120, RemainingBytes: 120 },
         "auto-prune is a no-op when total shader cache is under limit");
@@ -235,8 +247,80 @@ void TestGameDirectoryProbe()
         "a folder without the game executable is rejected");
 }
 
+async Task TestSaveBackupsAsync()
+{
+    string source = Path.Combine(root, "save-fixture");
+    string dir = Path.Combine(root, "save-snapshots");
+    var config = new LauncherSettings();
+    config.Saves.BackupDir = dir;
+    config.Saves.KeepBackups = 10;
+    Directory.CreateDirectory(dir);
+    string profile = Path.Combine(dir, "profile.zip");
+    SaveFixture(source, "Player~0011223344556677", "profile");
+    ZipFile.CreateFromDirectory(source, profile);
+    Check(LauncherSaves.InspectBackup(profile) is { FileCount: 1, SlotCount: 0, TotalUncompressedBytes: 7,
+            Status: "no_save_slots", SuspiciouslyEmpty: true }, "profile-only ZIP is distinguished from game progress");
+    string broken = Path.Combine(dir, "broken.zip");
+    File.WriteAllText(broken, "invalid");
+    Check(LauncherSaves.InspectBackup(broken).Status == "invalid_zip", "malformed ZIP is reported independently");
+    string empty = Path.Combine(dir, "empty.zip");
+    using (ZipFile.Open(empty, ZipArchiveMode.Create)) { }
+    Check(LauncherSaves.InspectBackup(empty) is { Status: "empty", SuspiciouslyEmpty: true }, "empty ZIP is flagged");
+
+    string blob = SaveFixture(source, "SARC0001~1111111111111111", "");
+    Check(!LauncherSaves.Backup(config, source).Ok && !LauncherSaves.Export(config, source, broken).Ok &&
+          File.ReadAllText(broken) == "invalid", "empty progress cannot create a backup or overwrite an export");
+    File.WriteAllText(blob, "aaa");
+    var first = LauncherSaves.Backup(config, source, "before-import", automatic: true);
+    Check(first.Ok && LauncherSaves.InspectBackup(first.File) is { FileCount: 2, SlotCount: 1,
+        TotalUncompressedBytes: 10, Status: "ok", SuspiciouslyEmpty: false }, "small non-empty progress is valid");
+    File.SetLastWriteTimeUtc(blob, DateTime.UtcNow.AddDays(-1));
+    var duplicate = LauncherSaves.Backup(config, source, "before-restore", automatic: true);
+    Check(duplicate.Ok && duplicate.File == first.File, "identical automatic saves reuse the last minute despite timestamp changes");
+    File.WriteAllText(blob, "bbb");
+    var changed = LauncherSaves.Backup(config, source, "before-import", automatic: true);
+    Check(changed.Ok && changed.File != first.File && File.Exists(first.File), "same-size content changes are retained");
+    File.SetLastWriteTimeUtc(changed.File, DateTime.UtcNow.AddMinutes(-2));
+    var expired = LauncherSaves.Backup(config, source, "before-import", automatic: true);
+    Check(expired.Ok && expired.File != changed.File, "after one minute a fresh automatic backup is created");
+    var manual = LauncherSaves.Backup(config, source);
+    Check(manual.Ok && manual.File != expired.File && Directory.GetFiles(dir, "saves-*.zip").Length == 4,
+        "manual backup creates a distinct file even when identical");
+
+    string damaged = Path.Combine(dir, "damaged.zip");
+    ZipFile.CreateFromDirectory(source, damaged, CompressionLevel.NoCompression, false);
+    var raw = File.ReadAllBytes(damaged);
+    raw[raw.AsSpan().IndexOf("bbb"u8)] ^= 0x01;
+    File.WriteAllBytes(damaged, raw);
+    Check(LauncherSaves.InspectBackup(damaged).Status == "ok", "metadata inspection does not read payloads");
+    string stale = Path.Combine(dir, "stale.zip");
+    File.Copy(first.File, stale);
+    using (var zip = ZipFile.Open(stale, ZipArchiveMode.Update))
+        zip.CreateEntry("0009000000000001/test-user/SARC0001~1111111111111111/v2/0");
+    Check(LauncherSaves.InspectBackup(stale).Status == "no_save_slots", "empty latest slot version hides old progress");
+    config.Saves.KeepBackups = 1;
+    foreach (var invalid in new[] { empty, broken, profile, damaged, stale })
+    {
+        var rejected = await LauncherSaves.RestoreBackupAsync(config, invalid, source, null, CancellationToken.None);
+        Check(!rejected.Ok && File.ReadAllText(blob) == "bbb" && Directory.GetFiles(dir, "saves-*.zip").Length == 4,
+            $"rejecting {Path.GetFileName(invalid)} leaves current progress and backup rotation untouched");
+    }
+    File.WriteAllText(blob, "ccc");
+    var restored = await LauncherSaves.RestoreBackupAsync(config, first.File, source, null, CancellationToken.None);
+    Check(restored.Ok && File.ReadAllText(blob) == "aaa" && File.Exists(first.File) &&
+          Directory.GetFiles(dir, "*before-restore.zip").Length == 1, "restore protects both the selected and safety backups");
+    Check(File.Exists(profile) && File.Exists(broken) && !Directory.GetFiles(dir, "*.tmp").Any(),
+        "rotation preserves unrelated archives and temporary files are cleaned up");
+}
+
 try
 {
+    if (!extrasOnly && !shadersOnly) await TestSaveBackupsAsync();
+    if (backupsOnly)
+    {
+        Console.WriteLine($"PASS: {passed} save backup checks");
+        return;
+    }
     if (extrasOnly)
     {
         await TestExtrasAsync();
@@ -244,6 +328,7 @@ try
         return;
     }
     TestShaderCleanup();
+    if (shadersOnly) return;
     TestGameDirectoryProbe();
     string download = Path.Combine(root, "optional.zip");
     await ServeDownloadAsync(async url =>

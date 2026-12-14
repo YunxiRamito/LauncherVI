@@ -19,6 +19,10 @@
         <x:String x:Key="aiActivityError.zh-Hant">遇到問題</x:String>
         <x:String x:Key="aiActivityError.en">Something went wrong</x:String>
         <x:String x:Key="aiActivityError.ja">問題が発生しました</x:String>
+        <x:String x:Key="aiGatewayTimeout.zh-CN">等待回复超时了。如果刚才有操作，先看看结果再试。</x:String>
+        <x:String x:Key="aiGatewayTimeout.zh-Hant">等候回覆逾時了。如果剛才有操作，請先確認結果再試。</x:String>
+        <x:String x:Key="aiGatewayTimeout.en">The reply timed out. Check any action you requested before trying again.</x:String>
+        <x:String x:Key="aiGatewayTimeout.ja">応答がタイムアウトしました。操作を依頼した場合は、結果を確認してから再試行してください。</x:String>
         <x:String x:Key="aiActivityThinking.zh-CN">哦鲸鲸思考中…</x:String>
         <x:String x:Key="aiActivityThinking.zh-Hant">哦鯨鯨思考中…</x:String>
         <x:String x:Key="aiActivityThinking.en">Ohjingjing is thinking…</x:String>
@@ -35,10 +39,18 @@
         <x:String x:Key="aiActivityWriting.zh-Hant">輸出中</x:String>
         <x:String x:Key="aiActivityWriting.en">Writing</x:String>
         <x:String x:Key="aiActivityWriting.ja">出力中</x:String>
-        <x:String x:Key="aiActivityWaiting.zh-CN">呼叫模型…</x:String>
-        <x:String x:Key="aiActivityWaiting.zh-Hant">呼叫模型…</x:String>
-        <x:String x:Key="aiActivityWaiting.en">Calling the model…</x:String>
-        <x:String x:Key="aiActivityWaiting.ja">モデルを呼び出し中…</x:String>
+        <x:String x:Key="aiListSkills.zh-CN">查看本地技能</x:String>
+        <x:String x:Key="aiListSkills.zh-Hant">查看本機技能</x:String>
+        <x:String x:Key="aiListSkills.en">List local skills</x:String>
+        <x:String x:Key="aiListSkills.ja">ローカルスキルを確認</x:String>
+        <x:String x:Key="aiReadSkill.zh-CN">读取技能说明</x:String>
+        <x:String x:Key="aiReadSkill.zh-Hant">讀取技能說明</x:String>
+        <x:String x:Key="aiReadSkill.en">Read skill instructions</x:String>
+        <x:String x:Key="aiReadSkill.ja">スキルの説明を読む</x:String>
+        <x:String x:Key="aiOtherTool.zh-CN">调用工具</x:String>
+        <x:String x:Key="aiOtherTool.zh-Hant">呼叫工具</x:String>
+        <x:String x:Key="aiOtherTool.en">Tool call</x:String>
+        <x:String x:Key="aiOtherTool.ja">ツールの呼び出し</x:String>
         <x:String x:Key="aiActivityCheck.zh-CN">让我看看“工具”</x:String>
         <x:String x:Key="aiActivityCheck.zh-Hant">讓我看看“工具”</x:String>
         <x:String x:Key="aiActivityCheck.en">Let me check the “tool”</x:String>
@@ -185,6 +197,27 @@
 
                 <!-- Inline Status / Quota / Auth / Ban InfoBar -->
                 <StackPanel x:Name="ChatAlerts" Grid.Row="1" Spacing="6" Margin="12,0">
+                    <Grid x:Name="ModerationStrip" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,3,4,3"
+                          ColumnSpacing="8" Background="{StaticResource AiCardBrush}" CornerRadius="8"
+                          BorderBrush="{StaticResource AiLineBrush}" BorderThickness="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon x:Name="ModerationWarningIcon" Glyph="&#xE7BA;" FontSize="14"
+                                  Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        <FontIcon x:Name="ModerationLockIcon" Glyph="&#xE72E;" FontSize="14"
+                                  Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                        <TextBlock x:Name="ModerationText" Grid.Column="1" FontSize="12.5" TextWrapping="Wrap"
+                                   VerticalAlignment="Center" Foreground="{StaticResource AiTextBrush}"
+                                   AutomationProperties.LiveSetting="Polite" />
+                        <Button x:Name="ModerationCloseButton" Grid.Column="2" Style="{StaticResource AiHeaderIconBtnStyle}"
+                                IsTabStop="False" Click="ModerationCloseButton_Click"
+                                AutomationProperties.AutomationId="AiDrawerModerationCloseButton">
+                            <FontIcon Glyph="&#xE8BB;" FontSize="11" />
+                        </Button>
+                    </Grid>
                     <InfoBar x:Name="InlineStatusInfoBar" AutomationProperties.LiveSetting="Polite" IsOpen="False" IsClosable="True" Severity="Warning">
                         <InfoBar.ActionButton>
                             <Button x:Name="InlineStatusActionButton" Click="InlineStatusActionButton_Click"

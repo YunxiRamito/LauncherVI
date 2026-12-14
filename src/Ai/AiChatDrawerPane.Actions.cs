@@ -1,9 +1,9 @@
 using System.Text.Json;
+using LauncherVI.Ai;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -14,12 +14,11 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class AiChatDrawerPane
 {
-    private const string AiActionsOpenMarker = "[[launcher-actions]]";
-    private const string AiActionsCloseMarker = "[[/launcher-actions]]";
-    private const int AiActionsPayloadLimit = 4096;
+    internal Func<Task>? CheckUpdateRequested { get; set; }
+    internal Func<Task>? RefreshRepositoriesRequested { get; set; }
     private const int AiActionsCountLimit = 4;
 
-    private enum AiSuggestionKind { Page, Folder }
+    private enum AiSuggestionKind { Page, Folder, Command }
     private sealed record AiSuggestion(AiSuggestionKind Kind, string Target, string LabelKey, string Fallback);
 
     private static readonly IReadOnlyDictionary<string, (string Path, string LabelKey, string Fallback)> AiKnownFolders =
@@ -38,63 +37,51 @@ public sealed partial class AiChatDrawerPane
     /// validated suggestions into <paramref name="actionPanel"/>. The caller owns the panel's
     /// placement (typically directly below the assistant bubble).
     /// </summary>
-    internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel)
+    internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel, string? prompt = null)
     {
         ArgumentNullException.ThrowIfNull(actionPanel);
         string text = finalizedAssistantText ?? string.Empty;
-        int markerStart = text.IndexOf(AiActionsOpenMarker, StringComparison.Ordinal);
-        if (markerStart < 0)
-        {
-            actionPanel.Children.Clear();
-            return text;
-        }
-
-        int payloadStart = markerStart + AiActionsOpenMarker.Length;
-        int markerEnd = text.IndexOf(AiActionsCloseMarker, payloadStart, StringComparison.Ordinal);
-        string cleaned = markerEnd < 0
-            ? text[..markerStart].TrimEnd()
-            : (text[..markerStart] + text[(markerEnd + AiActionsCloseMarker.Length)..]).Trim();
-
         actionPanel.Children.Clear();
-        if (markerEnd < 0 || markerEnd - payloadStart is <= 0 or > AiActionsPayloadLimit)
-            return cleaned;
-
-        IReadOnlyList<AiSuggestion> suggestions = ParseAiSuggestions(text[payloadStart..markerEnd]);
+        string cleaned = AiReplyPresentation.StripActions(text, out string? payload);
+        var suggestions = new List<AiSuggestion>();
+        if (payload is not null) suggestions.AddRange(ParseAiSuggestions(payload));
+        if (!_settings.AllowLauncherTools)
+            suggestions.RemoveAll(s => s.Kind == AiSuggestionKind.Command && s.Target != "report-issue");
+        if (prompt is not null && AiReplyPresentation.RequestsIssue(prompt) && suggestions.All(s => s.Target != "report-issue"))
+            suggestions.Insert(0, new(AiSuggestionKind.Command, "report-issue", "aiReportIssue", "上报问题"));
         if (suggestions.Count == 0)
             return cleaned;
 
-        var row = new StackPanel
+        var row = new Grid { ColumnSpacing = 6, RowSpacing = 5, Margin = new Thickness(0, 6, 0, 0) };
+        int columns = Math.Min(suggestions.Count, 2);
+        for (int i = 0; i < columns; ++i) row.ColumnDefinitions.Add(new ColumnDefinition());
+        foreach (AiSuggestion suggestion in suggestions.Take(AiActionsCountLimit))
         {
-            Orientation = Orientation.Vertical,
-            Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        foreach (AiSuggestion suggestion in suggestions)
-        {
+            string label = ResolveActionText(suggestion.LabelKey, suggestion.Fallback);
             var button = new Button
             {
-                Content = ResolveActionText(suggestion.LabelKey, suggestion.Fallback),
-                MinHeight = 32,
-                Padding = new Thickness(12, 5, 12, 5),
+                Content = new TextBlock { Text = label, FontSize = 12.5, TextWrapping = TextWrapping.Wrap },
+                MinHeight = 30, HorizontalAlignment = columns == 1 ? HorizontalAlignment.Left : HorizontalAlignment.Stretch,
+                Padding = new Thickness(9, 4, 9, 4),
                 Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentSoftBrush"],
                 Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiOnAccentSoftBrush"],
-                Margin = new Thickness(0, 6, 0, 0),
                 CornerRadius = ComposerBar.CornerRadius,
                 Tag = suggestion
             };
-            AutomationProperties.SetName(button, ResolveActionText(suggestion.LabelKey, suggestion.Fallback));
+            AutomationProperties.SetName(button, label);
             AutomationProperties.SetAutomationId(button, "AiSuggestedAction_" + suggestion.Kind + "_" + suggestion.Target.Replace('/', '_'));
-            button.Click += SuggestedAction_Click;
+            if (suggestion.Target == "report-issue")
+                button.Click += async (_, _) => await ShowIssueDraftAsync(cleaned);
+            else button.Click += SuggestedAction_Click;
+            int index = row.Children.Count;
+            if (index % columns == 0) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(button, index / columns);
+            Grid.SetColumn(button, index % columns);
             row.Children.Add(button);
         }
 
         actionPanel.Children.Add(row);
-        var entrance = new Storyboard();
-        var opacity = new DoubleAnimation { From = 0, To = 1, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-        Storyboard.SetTarget(opacity, row);
-        Storyboard.SetTargetProperty(opacity, "Opacity");
-        entrance.Children.Add(opacity);
-        entrance.Begin();
+        AnimateMessageEntry(row);
         return cleaned;
     }
 
@@ -131,6 +118,16 @@ public sealed partial class AiChatDrawerPane
                          AiKnownFolders.TryGetValue(target, out var folder))
                 {
                     suggestion = new(AiSuggestionKind.Folder, target.ToLowerInvariant(), folder.LabelKey, folder.Fallback);
+                }
+                else if (type == "command" && HasExactProperties(action, "type", "target") && AiReplyPresentation.KnownCommand(target))
+                {
+                    suggestion = target switch
+                    {
+                        "check-launcher-update" => new(AiSuggestionKind.Command, target, "aiCheckUpdate", "检查更新"),
+                        "refresh-repositories" => new(AiSuggestionKind.Command, target, "aiRefreshRepos", "刷新仓库"),
+                        "report-issue" => new(AiSuggestionKind.Command, target, "aiReportIssue", "上报问题"),
+                        _ => null
+                    };
                 }
 
                 if (suggestion is not null && seen.Add(suggestion.Kind + ":" + suggestion.Target))
@@ -183,7 +180,7 @@ public sealed partial class AiChatDrawerPane
         return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal) ? fallback : value;
     }
 
-    private void SuggestedAction_Click(object sender, RoutedEventArgs args)
+    private async void SuggestedAction_Click(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { Tag: AiSuggestion suggestion } || _isClosing || !_isOpen)
             return;
@@ -196,7 +193,30 @@ public sealed partial class AiChatDrawerPane
             return;
         }
 
-        if (AiKnownFolders.TryGetValue(suggestion.Target, out var folder))
+        if (suggestion.Kind == AiSuggestionKind.Command)
+        {
+            if (!_settings.AllowLauncherTools || _isStreaming || sender is not Button button) return;
+            button.IsEnabled = false;
+            try
+            {
+                if (suggestion.Target == "check-launcher-update" && CheckUpdateRequested is { } check)
+                {
+                    _orchestrator.LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/updates"));
+                    await check();
+                }
+                else if (suggestion.Target == "refresh-repositories" && RefreshRepositoriesRequested is { } refresh)
+                {
+                    await refresh();
+                    if (_isOpen && !_isClosing)
+                        _orchestrator.LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "repository-picker"));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception) { ShowErrorInfoBar("action", T("aiActionFailed", "操作未完成，请重试"), null); }
+            finally { button.IsEnabled = true; }
+            return;
+        }
+        if (suggestion.Kind == AiSuggestionKind.Folder && AiKnownFolders.TryGetValue(suggestion.Target, out var folder))
             LauncherPaths.RevealInExplorer(folder.Path);
     }
 }

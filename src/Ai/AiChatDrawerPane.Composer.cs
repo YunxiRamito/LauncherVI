@@ -16,7 +16,6 @@ public sealed partial class AiChatDrawerPane
     private string? _reasoningEffort;
     private readonly TextBlock _group = new(), _shortWindow = new(), _week = new();
     private readonly TextBlock _groupLabel = new(), _shortLabel = new(), _weekLabel = new();
-    private readonly Grid _weekRow = new();
     private readonly TextBlock _usageLegend = new() { FontSize = 11, Opacity = .7, HorizontalAlignment = HorizontalAlignment.Right };
     private const string MissingMetric = "—";
 
@@ -41,7 +40,7 @@ public sealed partial class AiChatDrawerPane
         usage.Children.Add(new Border { Height = 1, Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiLineBrush"] });
         usage.Children.Add(_usageLegend);
         AddMetric(new Grid(), _shortLabel, _shortWindow);
-        AddMetric(_weekRow, _weekLabel, _week);
+        AddMetric(new Grid(), _weekLabel, _week);
         var flyout = new Flyout { Content = usage };
         ComposerQuotaButton.Flyout = flyout;
         var timer = DispatcherQueue.CreateTimer();
@@ -64,19 +63,18 @@ public sealed partial class AiChatDrawerPane
             if (!quota.IsUnlimited) timer.Start();
         };
         flyout.Closed += (_, _) => timer.Stop();
-        Unloaded += (_, _) => timer.Stop();
+        Unloaded += (_, _) => { timer.Stop(); CancelReasoningLookup(); };
     }
 
     private DateTimeOffset _refreshQuotaAfter;
     private void UpdateQuotaRows(AiQuotaStatus quota)
     {
         var now = DateTimeOffset.UtcNow;
-        bool dual = quota.HasRollingLimits || quota.IsUnlimited;
         bool timed = false;
         void Display(TextBlock value, string title, double? remaining, DateTimeOffset? reset)
         {
-            string label = QuotaLeft(quota, remaining);
-            string compact = remaining.HasValue && !quota.IsUnlimited ? Percent(remaining.Value) : label;
+            string label = quota.FormatRemaining(remaining, T);
+            string compact = remaining.HasValue && !quota.IsUnlimited ? AiQuotaStatus.FormatPercent(remaining.Value) : label;
             if (!quota.IsUnlimited && remaining is < 100 && reset is { } at && at > now)
             {
                 compact += " · " + AiQuotaStatus.TimeLeft(at - now);
@@ -87,55 +85,34 @@ public sealed partial class AiChatDrawerPane
             AutomationProperties.SetName(value, title + " · " + label);
             ToolTipService.SetToolTip(value, label);
         }
-        DateTimeOffset? daily = DateTimeOffset.TryParse(quota.ResetAt, out var date) ? date : null;
-        Display(_shortWindow, _shortLabel.Text, dual ? quota.FiveHourPercent : quota.LimitingPercent, dual ? quota.FiveHourResetAt : daily);
-        if (dual) Display(_week, _weekLabel.Text, quota.WeeklyPercent, quota.WeeklyResetAt);
+        Display(_shortWindow, _shortLabel.Text, quota.FiveHourPercent, quota.FiveHourResetAt);
+        Display(_week, _weekLabel.Text, quota.WeeklyPercent, quota.WeeklyResetAt);
         _usageLegend.Text = T("aiQuotaLegend", "剩余 · 恢复时间");
         _usageLegend.Visibility = timed ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    internal static string Percent(double value) =>
-        value is > 0 and < 1 ? "<1%" : value is > 99 and < 100 ? ">99%" : $"{Math.Clamp(value, 0, 100):0}%";
-
-    private string QuotaLeft(AiQuotaStatus quota, double? percent) => quota.IsUnlimited
-        ? T("aiNoCap", "不限额")
-        : percent is double value ? string.Format(CultureInfo.CurrentCulture,
-            T("aiQuotaPercentLeft", "还剩 {0}"), Percent(value)) : MissingMetric;
-
-    private string QuotaSummary(AiQuotaStatus quota) => quota.HasRollingLimits || quota.IsUnlimited
-        ? $"{T("aiQuotaFiveHours", "5 小时额度")} {QuotaLeft(quota, quota.FiveHourPercent)} · {T("aiQuotaSevenDays", "7 天额度")} {QuotaLeft(quota, quota.WeeklyPercent)}"
-        : $"{T("aiQuotaDay", "今日额度")} {QuotaLeft(quota, quota.LimitingPercent)}";
 
     private void UpdateComposerStatus()
     {
         bool official = _settings.Mode == AiServiceMode.Official;
         var quota = official ? _lastQuota : null;
-        ComposerReasoningButton.Visibility = quota?.SupportsReasoningEffort == true ? Visibility.Visible : Visibility.Collapsed;
-        ComposerReasoningButton.IsEnabled = !_isStreaming;
-        ComposerReasoningButton.Content = ReasoningLabel(_reasoningEffort);
-        if (ComposerReasoningButton.Visibility == Visibility.Visible)
-        {
-            var flyout = new MenuFlyout();
-            foreach (string? effort in new string?[] { null, "none", "low", "high", "max" })
-            {
-                var choice = new ToggleMenuFlyoutItem { Text = ReasoningLabel(effort), IsChecked = _reasoningEffort == effort };
-                choice.Click += (_, _) => { _reasoningEffort = effort; UpdateComposerStatus(); };
-                flyout.Items.Add(choice);
-            }
-            ComposerReasoningButton.Flyout = flyout;
-        }
-        string context = _promptTokens is long used && quota?.ContextWindow is > 0
-            ? Percent(used * 100d / quota.ContextWindow.Value)
+        UpdateReasoningSelector();
+        long? window = official ? Math.Min(quota?.ContextWindow ?? AiConversationLimits.OfficialTokens, AiConversationLimits.OfficialTokens) : null;
+        string Compact(long n) => n < 1000 ? $"{n}" : $"{n / 1000d:0.#}k";
+        string context = window is > 0
+            ? $"{(_promptTokens is long used ? Compact(used) : MissingMetric)}/{Compact(window.Value)}"
             : _promptTokens is long count ? $"{count:N0} tok" : MissingMetric;
         string rate = _outputSpeed is double speed && double.IsFinite(speed) ? $"{speed:0} tok/s" : MissingMetric;
-        ComposerMetrics.Text = $"{context} · {rate}";
-        string contextDetails = _promptTokens is long tokens && quota?.ContextWindow is > 0
-            ? $"{tokens:N0} / {quota.ContextWindow.Value:N0}" : context;
+        string percent = _promptTokens is long usedTokens && window is > 0
+            ? AiQuotaStatus.FormatPercent(usedTokens * 100d / window.Value) : "";
+        ComposerMetrics.Text = context + (percent.Length == 0 ? "" : $" · {percent}") +
+            (_outputSpeed.HasValue ? $" · {rate}" : "");
+        string contextDetails = window is > 0
+            ? $"{(_promptTokens?.ToString("N0") ?? MissingMetric)} / {window.Value:N0} {percent}" : context;
         string details = string.Format(CultureInfo.CurrentCulture, T("aiComposerMetrics", "已用上下文 {0} · 输出 {1}"), contextDetails, rate);
         ToolTipService.SetToolTip(ContextStats, details);
         AutomationProperties.SetName(ComposerMetrics, details);
         bool hasQuota = quota is { HasQuotaDetails: true };
-        ContextStats.Visibility = hasQuota || _promptTokens.HasValue || _outputSpeed.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        ContextStats.Visibility = window is > 0 || hasQuota || _promptTokens.HasValue || _outputSpeed.HasValue ? Visibility.Visible : Visibility.Collapsed;
         ComposerStatsRow.Visibility = ContextStats.Visibility == Visibility.Visible ||
             ComposerReasoningButton.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         ComposerQuotaButton.Visibility = hasQuota ? Visibility.Visible : Visibility.Collapsed;
@@ -157,24 +134,103 @@ public sealed partial class AiChatDrawerPane
             null when !quota.IsUnlimited => T("aiGroupFree", "免费"),
             _ => MissingMetric
         };
-        bool dual = quota.HasRollingLimits || quota.IsUnlimited;
-        _shortLabel.Text = dual ? T("aiQuotaFiveHours", "5 小时额度") : T("aiQuotaDay", "今日额度");
-        _weekRow.Visibility = dual ? Visibility.Visible : Visibility.Collapsed;
+        _shortLabel.Text = T("aiQuotaFiveHours", "5 小时额度");
         _weekLabel.Text = T("aiQuotaSevenDays", "7 天额度");
         UpdateQuotaRows(quota);
         _refreshQuotaAfter = DateTimeOffset.UtcNow.AddMinutes(1);
         foreach (var next in new[] { quota.FiveHourResetAt, quota.WeeklyResetAt })
             if (next is { } at && at > DateTimeOffset.UtcNow && at < _refreshQuotaAfter) _refreshQuotaAfter = at;
-        string label = QuotaSummary(quota);
+        string label = quota.FormatSummary(T);
         AutomationProperties.SetName(ComposerQuotaButton, label);
         ToolTipService.SetToolTip(ComposerQuotaButton, label);
+    }
+
+    private LauncherAiSettings? _reasoningProvider;
+    private AiReasoningCapabilities _reasoningCapabilities = AiReasoningCapabilities.Empty;
+    private CancellationTokenSource? _reasoningLookup;
+    private DateTimeOffset _reasoningRefreshAfter;
+
+    private void CancelReasoningLookup()
+    {
+        _reasoningLookup?.Cancel();
+        _reasoningLookup = null;
+        _reasoningRefreshAfter = default;
+    }
+
+    private void UpdateReasoningSelector()
+    {
+        var settings = _settings;
+        if (_reasoningProvider is not { } owner || !owner.SameConversationOwner(settings, null, null)
+            || owner.CustomModel != settings.CustomModel)
+        {
+            CancelReasoningLookup();
+            _reasoningProvider = settings;
+            _reasoningCapabilities = AiReasoningCapabilities.Empty;
+            _reasoningEffort = null;
+            ComposerReasoningButton.Flyout?.Hide();
+            ComposerReasoningButton.Flyout = null;
+        }
+        if (settings.Mode != AiServiceMode.Custom || string.IsNullOrWhiteSpace(settings.CustomModel) ||
+            string.IsNullOrWhiteSpace(settings.CustomBaseUrl))
+        {
+            ComposerReasoningButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_isOpen && !_isClosing && !_isStreaming && _reasoningLookup is null && DateTimeOffset.UtcNow >= _reasoningRefreshAfter)
+            _ = LoadReasoningOptionsAsync(settings);
+
+        var metadata = _reasoningCapabilities;
+        var choices = AiReasoningPolicy.Choices(settings.CustomProtocol, settings.CustomModel, metadata.HasMetadata ? metadata.Levels : null);
+        if (_reasoningEffort is not null && !choices.Contains(_reasoningEffort)) _reasoningEffort = null;
+        ComposerReasoningButton.Visibility = choices.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ComposerReasoningButton.IsEnabled = !_isStreaming;
+        string siteDefault = T("aiReasoningSite", "跟随站点");
+        if (metadata.DefaultLevel is { } level && choices.Contains(level)) siteDefault += " · " + ReasoningLabel(level);
+        ComposerReasoningButton.Content = _reasoningEffort is null ? siteDefault : ReasoningLabel(_reasoningEffort);
+        var flyout = new MenuFlyout();
+        foreach (string? effort in choices.Prepend<string?>(null))
+        {
+            var choice = new ToggleMenuFlyoutItem
+            {
+                Text = effort is null ? siteDefault : ReasoningLabel(effort),
+                IsChecked = _reasoningEffort == effort
+            };
+            choice.Click += (_, _) =>
+            {
+                if (_isStreaming || _settings.Mode != AiServiceMode.Custom || ComposerReasoningButton.Flyout != flyout) return;
+                _reasoningEffort = effort;
+                UpdateComposerStatus();
+            };
+            flyout.Items.Add(choice);
+        }
+        ComposerReasoningButton.Flyout = flyout;
+        ToolTipService.SetToolTip(ComposerReasoningButton, metadata.HasMetadata
+            ? T("aiReasoningListed", "可用强度由当前站点提供")
+            : T("aiReasoningManual", "站点未提供档位。手动选择前请确认模型支持。"));
+    }
+
+    private async Task LoadReasoningOptionsAsync(LauncherAiSettings settings)
+    {
+        using var lookup = new CancellationTokenSource();
+        _reasoningLookup = lookup;
+        AiReasoningCapabilities capabilities;
+        try { capabilities = await AiProtocolClient.FetchReasoningCapabilitiesAsync(settings, lookup.Token); }
+        catch (Exception) { capabilities = AiReasoningCapabilities.Empty; }
+        if (_reasoningLookup != lookup || lookup.IsCancellationRequested) return;
+        _reasoningLookup = null;
+        _reasoningRefreshAfter = DateTimeOffset.UtcNow.AddMinutes(5);
+        _reasoningCapabilities = capabilities;
+        if (_isOpen && !_isClosing) UpdateComposerStatus();
     }
 
     private string ReasoningLabel(string? effort) => effort switch
     {
         "none" => T("aiReasoningNone", "关闭思考"),
+        "minimal" => T("aiReasoningMinimal", "最低"),
         "low" => T("aiReasoningLow", "低"),
+        "medium" => T("aiReasoningMedium", "中等"),
         "high" => T("aiReasoningHigh", "深入思考"),
+        "xhigh" => T("aiReasoningXHigh", "极高"),
         "max" => T("aiReasoningMax", "最大思考"),
         _ => T("aiReasoningDefault", "默认思考")
     };

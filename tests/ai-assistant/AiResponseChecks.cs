@@ -104,8 +104,17 @@ internal static class AiResponseChecks
         }, default);
         check(requests == 2 && executed.SequenceEqual(["read_a{\"n\":42}", "read_b{}"]), "Each JSON tool runs once with its parameters");
 
+        var extended = new AiChatOrchestrator();
+        for (int i = 0; i < 5; i++)
+        {
+            await extended.SendUserMessageCoreAsync(new string('测', 90_000), LauncherAiSettings.Defaults, new(),
+                (_, _, emit, _) => { emit(new(AiStreamEventKind.Delta, DeltaText: "ok")); return Task.CompletedTask; }, null, default);
+            if (i == 2) check(extended.History.Count == 6, "Official window retains more than 128 KiB across turns");
+        }
+        check(extended.History.Count == 8 && extended.History[0].Role == "user" &&
+            AiConversationLimits.OfficialTokens == 400_000, "Official context trims whole turns and reserves output space");
         for (int i = 0; i < 40; i++)
-            await chat.SendUserMessageCoreAsync($"turn{i}", LauncherAiSettings.Defaults, new(), (history, _, emit, _) =>
+            await chat.SendUserMessageCoreAsync($"turn{i}", LauncherAiSettings.Defaults with { Mode = AiServiceMode.Custom }, new(), (history, _, emit, _) =>
             {
                 if (history.Count(m => m.Role == "user") > AiConversationLimits.MaxTurns
                     || history[0].Role != "user" || history.Sum(m => m.ToolCalls?.Count ?? 0) != history.Count(m => m.Role == "tool"))

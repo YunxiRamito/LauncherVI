@@ -103,6 +103,10 @@ public sealed partial class MainWindow
     private void StartProtocolRequest(LauncherProtocolRequest request)
     {
         int generation = Interlocked.Increment(ref _protocolGeneration);
+        if (request.Activation is LauncherProtocolActivation.OpenPage or LauncherProtocolActivation.DownloadRepo
+            or LauncherProtocolActivation.DeleteRepo or LauncherProtocolActivation.ReloadSettings)
+            RecordUiAction(request, generation, "pending");
+        else _lastUiAction = null;
         var requestCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var previousCts = Interlocked.Exchange(ref _protocolRequestCts, requestCts);
         if (previousCts is not null)
@@ -155,15 +159,23 @@ public sealed partial class MainWindow
                     return;
                 case LauncherProtocolActivation.OpenPage:
                     await HandleOpenPageProtocolAsync(request.Target ?? "home");
+                    string? page = CaptureAiLauncherContext()?.Page;
+                    bool opened = page == request.Target || page == "settings/" + request.Target ||
+                        (request.Target == "settings" && page == "settings/general");
+                    RecordUiAction(request, generation, opened ? "page_opened" : "unverified");
                     return;
                 case LauncherProtocolActivation.DownloadRepo:
                     await HandleDownloadRepoProtocolAsync(request);
+                    bool displayed = RepositoryPicker.IsOpen && string.Equals(RepositoryPickerPanel.AiViewingRepository,
+                        request.Target, StringComparison.OrdinalIgnoreCase);
+                    RecordUiAction(request, generation, displayed ? "picker_opened" : "unverified");
                     return;
                 case LauncherProtocolActivation.DeleteRepo:
-                    await HandleDeleteRepoProtocolAsync(request, generation);
+                    string outcome = await HandleDeleteRepoProtocolAsync(request, generation);
+                    RecordUiAction(request, generation, outcome);
                     return;
                 case LauncherProtocolActivation.ReloadSettings:
-                    ReloadSettingsFromDisk();
+                    RecordUiAction(request, generation, ReloadSettingsFromDisk() ? "reloaded" : "failed");
                     return;
             }
         }
@@ -173,6 +185,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
+            if (_lastUiAction is not null) RecordUiAction(request, generation, "failed");
             LauncherLog.Write("protocol", $"处理协议激活失败 ({request.Activation} {request.Target ?? "(none)"}): {error}");
         }
         finally
@@ -432,21 +445,21 @@ public sealed partial class MainWindow
         await OpenRepositoryPickerForAsync(repoId, request.Version);
     }
 
-    private async Task HandleDeleteRepoProtocolAsync(LauncherProtocolRequest request, int generation)
+    private async Task<string> HandleDeleteRepoProtocolAsync(LauncherProtocolRequest request, int generation)
     {
         if (_closed || generation != _protocolGeneration)
-            return;
+            return "cancelled";
         string repoId = request.Target ?? string.Empty;
         if (string.IsNullOrWhiteSpace(repoId))
-            return;
+            return "invalid_repo_id";
         OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
-        await PreferencesPane.RequestRepositoryUninstallAsync(repoId);
+        return await PreferencesPane.RequestRepositoryUninstallAsync(repoId);
     }
 
-    private void ReloadSettingsFromDisk()
+    private bool ReloadSettingsFromDisk()
     {
         if (_closed)
-            return;
+            return false;
         try
         {
             var settings = LauncherSettingsStore.Reload();
@@ -470,10 +483,12 @@ public sealed partial class MainWindow
             RefreshRepositoryList(deferPanelLoad: false, useSavedSelection: true);
             RefreshPortUpdatePanel();
             LauncherLog.Write("protocol", "已从磁盘热重载设置（MCP reload-settings）");
+            return true;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             LauncherLog.Write("protocol", $"热重载设置失败：{error.Message}");
+            return false;
         }
     }
 

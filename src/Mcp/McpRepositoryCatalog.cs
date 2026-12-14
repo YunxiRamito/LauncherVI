@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using LauncherVI.Engine;
 
@@ -22,16 +21,18 @@ internal static class McpRepositoryCatalog
     }
 
     internal static McpToolResult Describe(CatalogRefreshResult refresh, string language, string active,
-        HashSet<string> installedKeys, JsonArray installed, string filter, JsonObject? hardware)
+        HashSet<string> installedKeys, JsonArray installed, string filter, JsonObject? hardware,
+        bool allBrands, int offset, int limit)
     {
         var catalog = refresh.Catalog;
         bool live = !refresh.UsedFallback && catalog is not null;
         bool fromMemory = !live && catalog?.ContentHash is not null;
         var brands = LauncherRepositoryFilterStore.SelectedBrands;
         var adapters = LauncherGpuInventory.Detect();
-        var repos = (catalog?.Repositories ?? [])
+        var candidates = (catalog?.Repositories ?? [])
             .Where(r => filter.Length == 0 || LauncherRepositoryInstall.Same(filter, r.Repo))
             .DistinctBy(r => r.Repo, StringComparer.OrdinalIgnoreCase).ToList();
+        var repos = allBrands ? candidates : candidates.Where(r => MatchesFilter(r, brands)).ToList();
         int downloadable = repos.Count(r => r.Versions.Any(Deployable));
         string source = catalog is null ? "unavailable" : live ? "live" : fromMemory ? "memory" : "offline";
         string status = catalog is null ? "unavailable" : fromMemory ? "stale" : !live ? "offline"
@@ -44,6 +45,10 @@ internal static class McpRepositoryCatalog
             ["catalogSource"] = source,
             ["catalogStatus"] = status,
             ["catalogCount"] = repos.Count,
+            ["allBrandCount"] = candidates.Count,
+            ["includeAllBrands"] = allBrands,
+            ["versionOffset"] = offset,
+            ["versionLimit"] = limit,
             ["matchingBrandCount"] = repos.Count(r => MatchesFilter(r, brands)),
             ["brandFilter"] = Strings(brands),
             ["downloadableCount"] = live ? downloadable : null,
@@ -61,7 +66,8 @@ internal static class McpRepositoryCatalog
         else if (!live)
             result["warning"] = "Catalog refresh failed. Current downloads are unverified. Retired versions are launch-only.";
 
-        var samples = hardware is null ? null : ReadSamples(hardware, result);
+        var samples = hardware is null ? null : McpStarScoutSamples.Read(
+            Path.Combine(LauncherPaths.DataDir, "portwatch-cache", "site-stats.json"), hardware, result);
         // The official API truncates a tool message at 24k characters. Keep whole, valid JSON
         // rows and reserve space for counts and fallback information even for very large installs.
         int remaining = 22_000 - result.ToJsonString().Length;
@@ -86,22 +92,25 @@ internal static class McpRepositoryCatalog
             };
             var listed = new JsonArray();
             row["availableVersions"] = listed;
-            // Include a matching version even if the newest packages target another GPU.
-            var picks = versions.Take(filter.Length > 0 ? 20 : 3).ToList();
-            if (versions.FirstOrDefault(v => RepositoryBuildMatcher.IsVersionCompatible(v, adapters)) is { } best
-                && !picks.Contains(best))
-                picks.Add(best);
-            foreach (var version in picks)
+            // Report compatible older builds separately so every page obeys the requested limit.
+            row["bestMatchingVersion"] = versions.FirstOrDefault(v =>
+                v.Builds.Any(b => b.Asset.IsUsable && RepositoryBuildMatcher.IsCompatible(b, adapters)))?.Name;
+            foreach (var version in versions.Skip(offset).Take(limit))
             {
-                var match = RepositoryBuildMatcher.Select(version.Builds, adapters);
+                var usable = version.Builds.Where(b => b.Asset.IsUsable).ToArray();
+                var match = RepositoryBuildMatcher.Select(usable, adapters);
+                var fallback = usable.Length == 1 ? usable[0] : null;
                 var entry = new JsonObject
                 {
                     ["name"] = version.Name,
                     ["label"] = version.DisplayName,
                     ["builtAt"] = version.BuiltAt,
+                    ["downloadable"] = live ? true : null,
+                    ["availableBuildCount"] = usable.Length,
                     ["gpuMatch"] = match?.Reason ?? (adapters.Count == 0 ? "unknown" : "no_match"),
                     ["buildId"] = match?.Build.Id,
-                    ["downloadBytes"] = match?.Build.Asset.SizeBytes
+                    ["downloadBytes"] = (match?.Build ?? fallback)?.Asset.SizeBytes,
+                    ["downloadSizeSource"] = match is not null ? "matching_build" : fallback is not null ? "only_build" : "varies_by_build"
                 };
                 if (filter.Length > 0 && listed.Count == 0)
                 {
@@ -110,9 +119,16 @@ internal static class McpRepositoryCatalog
                 }
                 listed.Add(entry);
             }
+            row["nextVersionOffset"] = offset + listed.Count < versions.Count ? offset + listed.Count : null;
             if (samples is not null)
-                row["performance"] = samples.GetValueOrDefault(repo.Repo);
+                row["performance"] = samples.ForRepo(repo.Repo);
             int length = row.ToJsonString().Length + 1;
+            while (length > remaining && listed.Count > 1)
+            {
+                listed.RemoveAt(listed.Count - 1);
+                row["nextVersionOffset"] = offset + listed.Count;
+                length = row.ToJsonString().Length + 1;
+            }
             if (length > remaining)
             {
                 result["catalogTruncated"] = true;
@@ -133,57 +149,4 @@ internal static class McpRepositoryCatalog
 
     private static JsonArray Strings(IEnumerable<string> values) =>
         new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
-
-    // The widget may estimate by GPU tier or global average. Only report observations
-    // for an exact repository and GPU here, retaining Laptop/Ti/Super distinctions.
-    private static Dictionary<string, JsonObject>? ReadSamples(JsonObject hardware, JsonObject result)
-    {
-        var models = (hardware["gpus"] as JsonArray ?? []).Select(g => g?["model"]?.GetValue<string>())
-            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-        result["performanceSource"] = models.Count == 0 ? "gpu_unknown" : "unavailable";
-        if (models.Count == 0)
-            return null;
-        try
-        {
-            string path = Path.Combine(LauncherPaths.DataDir, "portwatch-cache", "site-stats.json");
-            using var file = File.OpenRead(path);
-            if (file.Length > 4 * 1024 * 1024)
-                return null;
-            using var data = JsonDocument.Parse(file);
-            if (!data.RootElement.TryGetProperty("repos", out var repos) || repos.ValueKind != JsonValueKind.Array)
-                return null;
-            var samples = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
-            foreach (var repo in repos.EnumerateArray())
-            {
-                if (repo.ValueKind != JsonValueKind.Object || !repo.TryGetProperty("repo", out var id) ||
-                    id.ValueKind != JsonValueKind.String || id.GetString() is not { } key ||
-                    !repo.TryGetProperty("topGpus", out var gpus) || gpus.ValueKind != JsonValueKind.Array)
-                    continue;
-                foreach (var row in gpus.EnumerateArray())
-                {
-                    if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("gpu", out var gpu) ||
-                        gpu.ValueKind != JsonValueKind.String || gpu.GetString() is not { } model ||
-                        !models.Contains(model) || !row.TryGetProperty("fpsSamples", out var count) ||
-                        count.ValueKind != JsonValueKind.Number ||
-                        !count.TryGetInt32(out int n) || n <= 0 || !row.TryGetProperty("avgFps", out var fps) ||
-                        fps.ValueKind != JsonValueKind.Number ||
-                        !fps.TryGetDouble(out double avg) || avg is not (> 0 and <= 400))
-                        continue;
-                    samples[key] = new JsonObject
-                    {
-                        ["gpu"] = model, ["fpsSamples"] = n, ["avgFps"] = avg, ["smallSample"] = n < 3
-                    };
-                    break;
-                }
-            }
-            result["performanceSource"] = "star_scout_cache";
-            result["performanceCachedAtUtc"] = File.GetLastWriteTimeUtc(path);
-            result["performanceScope"] = "Same GPU, mixed versions/settings. Missing means insufficient data. Do not predict FPS.";
-            return samples;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        {
-            return null;
-        }
-    }
 }

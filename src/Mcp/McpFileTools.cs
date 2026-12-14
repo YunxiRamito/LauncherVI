@@ -9,7 +9,7 @@ internal static class McpFileTools
     internal const int MaxTextBytes = 64 * 1024;
     private const int MaxCopyBytes = 16 * 1024 * 1024;
     private const int MaxEntries = 100;
-    private const int MaxExaminedEntries = 512;
+    private const int MaxExaminedEntries = 4096;
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static bool TryGetOperation(string name, out McpFileOperation operation)
@@ -56,7 +56,11 @@ internal static class McpFileTools
         if (session.Mode == McpFileAccessMode.ReadOnly && !list && operation != McpFileOperation.Read)
             throw new McpFileFault("read_only", "The current session permits only listing and reading.");
 
-        if (args.Count != (twoPaths || writing ? 2 : 1)) throw InvalidArguments();
+        bool append = false;
+        if (writing && args.TryGetPropertyValue("append", out var appendNode) &&
+            (appendNode is not JsonValue flag || !flag.TryGetValue(out append))) throw InvalidArguments();
+        if (list ? args.Any(p => p.Key is not ("path" or "depth" or "offset" or "keyword")) :
+            args.Count != (writing && args.ContainsKey("append") ? 3 : twoPaths || writing ? 2 : 1)) throw InvalidArguments();
         McpLocalPath first = McpLocalPath.Parse(GetString(args, twoPaths ? "source" : "path"));
         McpLocalPath? second = twoPaths ? McpLocalPath.Parse(GetString(args, "destination")) : null;
         byte[]? bytes = writing ? Encode(GetString(args, "text")) : null;
@@ -87,7 +91,7 @@ internal static class McpFileTools
             _ => null
         };
         using var existing = operation is McpFileOperation.Write or McpFileOperation.Copy or McpFileOperation.Move
-            ? Open(output.Directory, output.Path.Leaf, remove: true, missingOk: true)
+            ? Open(output.Directory, output.Path.Leaf, read: append, remove: true, missingOk: true)
             : null;
         if (source?.IsDirectory == true && operation is not McpFileOperation.Delete)
             throw new McpFileFault("wrong_type", "Copy and move support ordinary files only.");
@@ -103,7 +107,7 @@ internal static class McpFileTools
             session.Remember(paths.Where(path => externalScopes.Contains(path.ApprovalTarget)).Select(path => path.Grant(operation)));
         cancellation.ThrowIfCancellationRequested();
 
-        if (list) return List(target, policy, cancellation);
+        if (list) return List(target, policy, args, session.Mode, cancellation);
         if (operation == McpFileOperation.CreateDirectory)
         {
             using var created = Create(target.Directory, first.Leaf, directory: true);
@@ -128,6 +132,14 @@ internal static class McpFileTools
         }
         if (existing is not null)
             await ApproveDestructiveAsync(operation, session, paths, McpFileDestructiveAction.Overwrite, cancellation).ConfigureAwait(false);
+        if (append && existing is not null)
+        {
+            byte[] original = ReadBytes(existing, 1024 * 1024 - bytes!.Length, cancellation);
+            try { _ = Utf8.GetCharCount(original); }
+            catch (DecoderFallbackException) { throw new McpFileFault("invalid_utf8", "Append requires a UTF-8 text file."); }
+            if (original.Contains((byte)0)) throw new McpFileFault("invalid_utf8", "Append requires text.");
+            bytes = [.. original, .. bytes];
+        }
         cancellation.ThrowIfCancellationRequested();
         if (moving)
         {
@@ -157,28 +169,78 @@ internal static class McpFileTools
         return Success(operation, new JsonObject { ["bytes"] = bytes.Length, ["backupRetained"] = backupRetained });
     }
 
-    private static McpToolResult List(BoundPath target, McpFilePolicy policy, CancellationToken cancellation)
+    private static McpToolResult List(BoundPath target, McpFilePolicy policy, JsonObject args, McpFileAccessMode mode, CancellationToken cancellation)
     {
+        int IntOption(string key, int min, int max) => !args.ContainsKey(key) ? min :
+            args[key] is JsonValue value && value.TryGetValue<int>(out int number) && number >= min && number <= max
+                ? number : throw InvalidArguments();
+        int depth = IntOption("depth", 1, 4), skip = IntOption("offset", 0, MaxExaminedEntries - 1);
+        string keyword = args.ContainsKey("keyword") ? GetString(args, "keyword") : "";
+        if (keyword.Length > 128 || keyword.Contains('\n') || keyword.Contains('\r')) throw InvalidArguments();
+        bool extended = depth > 1 || keyword.Length > 0;
+        if (extended && mode != McpFileAccessMode.FullAccess &&
+            !policy.IsTrusted(target.Path, McpFileOperation.Read, McpFileTargetRole.Target))
+            throw new McpFileFault("access_denied", "Recursive listing and content search require a trusted launcher directory.");
         var entries = new JsonArray();
-        var (names, truncated) = Enumerate(target.Directory, MaxExaminedEntries, cancellation);
-        foreach (string name in names)
+        int examined = 0, matched = 0, budget = 2 * 1024 * 1024;
+        bool limited = false, more = false;
+        void Visit(Node directory, string prefix, int levels)
         {
-            cancellation.ThrowIfCancellationRequested();
-            if (!McpLocalPath.SafeName(name)) continue;
-            string path = target.Path.Value + "\\" + name;
-            if (path.Length > McpLocalPath.MaxLength || target.Path.Parts.Length >= 32 || policy.Blocks(McpLocalPath.Parse(path))) continue;
-            try
+            if (examined >= MaxExaminedEntries) { limited = true; return; }
+            var (names, cut) = Enumerate(directory, MaxExaminedEntries - examined, cancellation);
+            limited |= cut;
+            foreach (string name in names)
             {
-                using var child = Open(target.Directory, name);
-                if (child is null) continue;
-                if (entries.Count >= MaxEntries) { truncated = true; break; }
-                var item = new JsonObject { ["name"] = name, ["type"] = child.IsDirectory ? "directory" : "file" };
-                if (!child.IsDirectory) item["bytes"] = child.Length;
-                entries.Add(item);
+                if (more) return;
+                cancellation.ThrowIfCancellationRequested();
+                if (++examined > MaxExaminedEntries) { limited = true; return; }
+                if (!McpLocalPath.SafeName(name)) continue;
+                string relative = prefix + name;
+                string path = target.Path.Value + "\\" + relative;
+                if (path.Length > McpLocalPath.MaxLength) continue;
+                try
+                {
+                    var parsed = McpLocalPath.Parse(path);
+                    if (policy.Blocks(parsed)) continue;
+                    using var child = Open(directory, name);
+                    if (child is null) continue;
+                    var item = new JsonObject { ["name"] = relative, ["type"] = child.IsDirectory ? "directory" : "file" };
+                    if (!child.IsDirectory)
+                    {
+                        item["bytes"] = child.Length;
+                        if (keyword.Length > 0)
+                        {
+                            if (child.Length > MaxTextBytes || child.Length > budget) { limited = true; continue; }
+                            using var file = Open(directory, name, read: true)!;
+                            byte[] data = ReadBytes(file, Math.Min(budget, MaxTextBytes), cancellation);
+                            budget -= data.Length;
+                            if (data.Contains((byte)0)) continue;
+                            string text = Utf8.GetString(data);
+                            int index = text.IndexOf(keyword, StringComparison.OrdinalIgnoreCase);
+                            if (index < 0) continue;
+                            item["firstMatchingLine"] = 1 + text.AsSpan(0, index).Count('\n');
+                        }
+                    }
+                    if ((!child.IsDirectory || keyword.Length == 0) && matched++ >= skip)
+                    {
+                        if (entries.Count >= MaxEntries) { more = true; return; }
+                        entries.Add(item);
+                    }
+                    if (child.IsDirectory && levels > 1)
+                    {
+                        using var nested = Open(directory, name, directoryOnly: true)!;
+                        Visit(nested, relative + "\\", levels - 1);
+                    }
+                }
+                catch (DecoderFallbackException) { }
+                catch (McpFileFault) { limited = true; }
             }
-            catch (McpFileFault) { /* Skip unverified, protected or busy children. */ }
         }
-        return Success(McpFileOperation.List, new JsonObject { ["entries"] = entries, ["truncated"] = truncated });
+        Visit(target.Directory, "", depth);
+        return Success(McpFileOperation.List, new JsonObject
+        {
+            ["entries"] = entries, ["truncated"] = limited || more, ["nextOffset"] = more ? skip + entries.Count : null
+        });
     }
 
     private static bool Install(Node source, Node? existing, BoundPath output)

@@ -51,6 +51,10 @@ $runtimeConfig = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $appDir
 if (-not $runtimeConfig.runtimeOptions.includedFrameworks) {
     throw "LauncherVI.runtimeconfig.json 没有 includedFrameworks：这次发布是框架依赖的，不能当自包含包发。"
 }
+$whaleSprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
+if (-not (Test-Path -LiteralPath (Join-Path $appDir $whaleSprite) -PathType Leaf)) {
+    throw "发布产物缺少 AI 思考动画资源 $whaleSprite"
+}
 $appFiles = Get-ChildItem $appDir -Recurse -File
 Write-Host ("   产物：{0} 个文件 / {1:N1} MB（自包含 ✓）" -f $appFiles.Count, (($appFiles | Measure-Object Length -Sum).Sum / 1MB))
 
@@ -96,6 +100,7 @@ $forbiddenInZip = @(
     'Microsoft.ui.xaml.dll', 'Microsoft.Windows.SDK.NET.dll', 'onnxruntime.dll', 'DirectML.dll'
 )
 $requiredInZip = @(
+    $whaleSprite,
     'licenses/fluentui-system-icons.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',

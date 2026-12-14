@@ -73,6 +73,10 @@ internal sealed class LocalHardwareReader
         ["collectionStatus"] = status,
         ["sampledAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
         ["cacheMaxAgeSeconds"] = 60,
+        ["primaryGpu"] = null,
+        ["primaryGpuDedicatedGib"] = null,
+        ["primaryGpuReason"] = "hardware_" + status,
+        ["partialReasons"] = new JsonArray(JsonValue.Create("hardware_" + status)),
         ["gpus"] = new JsonArray(),
         ["cpu"] = new JsonObject { ["processors"] = new JsonArray(), ["physicalCores"] = null, ["logicalThreads"] = null },
         ["memory"] = new JsonObject { ["totalBytes"] = null },
@@ -113,11 +117,25 @@ internal sealed class LocalHardwareReader
                 ["dedicatedMemoryBytes"] = vram,
                 ["dedicatedMemoryGiB"] = vram is null ? null : Math.Round(vram.Value / 1073741824d, 2),
                 ["memorySource"] = vram is null ? "unavailable" : "driver_registry_qword",
-                ["wmiReportedAdapterRamBytes"] = Positive(item?["reportedAdapterRamBytes"])
+                // The 32-bit WMI value can wrap or clamp. Never present it as a second VRAM estimate.
+                ["wmiAdapterRamReliable"] = false,
+                ["memoryReason"] = vram is null ? "dedicated_memory_unknown_wmi_32bit_unreliable" : null
             });
             if (vram is null) warnings.Add("gpu_dedicated_memory_unavailable");
         }
         if (gpus.Count == 0) warnings.Add("gpu_unavailable");
+        var primary = gpus.OfType<JsonObject>()
+            .Where(g => !Regex.IsMatch(g["model"]!.GetValue<string>(),
+                @"(?i)virtual|remote|basic (?:display|render)|indirect display|parsec|spacedesk|iddcx|gameviewer|sunshine"))
+            .OrderByDescending(g => Regex.IsMatch(g["model"]!.GetValue<string>(),
+                @"(?i)\b(?:geforce|rtx|gtx|quadro|radeon\s+(?:rx|pro)\s*\d|arc(?:\(tm\))?\s+[ab]\d)"))
+            .ThenByDescending(g => g["dedicatedMemoryBytes"]?.GetValue<long>() ?? 0)
+            .FirstOrDefault();
+        result["primaryGpu"] = primary?.DeepClone();
+        result["primaryGpuDedicatedGib"] = primary?["dedicatedMemoryGiB"]?.DeepClone();
+        result["primaryGpuReason"] = primary is null ? "no_physical_adapter" :
+            gpus.Count == 1 ? "only_adapter" : "preferred_discrete_then_vram_not_verified_game_adapter";
+        if (primary is null && gpus.Count > 0) warnings.Add("physical_gpu_unavailable");
 
         var processors = new JsonArray();
         foreach (var item in (raw["processors"] as JsonArray ?? new JsonArray()).Take(64))
@@ -150,6 +168,8 @@ internal sealed class LocalHardwareReader
         if (ram is null) warnings.Add("memory_unavailable");
         // Never propagate arbitrary provider fields (PNP IDs, serials, users, paths, tokens, errors).
         result["warnings"] = warnings;
+        result["partialReasons"] = new JsonArray(warnings.DistinctBy(n => n?.ToString())
+            .Select(n => n?.DeepClone()).ToArray());
         result["collectionStatus"] = warnings.Count == 0 ? "complete" : "partial";
         return result;
     }
@@ -170,6 +190,10 @@ internal sealed class LocalHardwareReader
     {
         ["collectionStatus"] = hardware["collectionStatus"]?.DeepClone(),
         ["sampledAtUtc"] = hardware["sampledAtUtc"]?.DeepClone(),
+        ["primaryGpu"] = hardware["primaryGpu"]?.DeepClone(),
+        ["primaryGpuDedicatedGib"] = hardware["primaryGpuDedicatedGib"]?.DeepClone(),
+        ["primaryGpuReason"] = hardware["primaryGpuReason"]?.DeepClone(),
+        ["partialReasons"] = hardware["partialReasons"]?.DeepClone(),
         ["gpus"] = hardware["gpus"]?.DeepClone(),
         ["cpu"] = hardware["cpu"]?.DeepClone(),
         ["memory"] = hardware["memory"]?.DeepClone(),

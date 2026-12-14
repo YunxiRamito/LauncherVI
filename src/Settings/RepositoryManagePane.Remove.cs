@@ -25,10 +25,10 @@ public sealed partial class RepositoryManagePane
     /// 协议激活入口（<c>ramirinkovi://action/delete-repo?repo=...</c>）：定位目标仓库并弹出原生卸载确认弹窗，
     /// 由用户在界面上亲自确认是否删除文件或取消。绝不绕过确认直接删除磁盘文件。
     /// </summary>
-    internal async Task RequestUninstallByRepoAsync(string repoId)
+    internal async Task<string> RequestUninstallByRepoAsync(string repoId)
     {
         if (string.IsNullOrWhiteSpace(repoId) || _busy || _uninstallDialogOpen)
-            return;
+            return "unavailable";
 
         Reload();
         // 等待本轮目录扫描把已装仓库列表填好（最多 2 秒），避免冷启动时列表尚未就绪。
@@ -43,11 +43,11 @@ public sealed partial class RepositoryManagePane
         }
 
         if (repository is null || XamlRoot is null)
-            return;
+            return "unavailable";
 
         _focusRepo = repository.Repo;
         RefreshDetail();
-        await UninstallCoreAsync(repository, targetVersion: null);
+        return await UninstallCoreAsync(repository, targetVersion: null);
     }
 
     private async void UninstallRepo_Click(object sender, RoutedEventArgs args)
@@ -63,10 +63,10 @@ public sealed partial class RepositoryManagePane
     private Task UninstallVersionAsync(LocalRepository repository, LocalVersion version) =>
         UninstallCoreAsync(repository, targetVersion: version);
 
-    private async Task UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion)
+    private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion)
     {
         if (_busy || _uninstallDialogOpen || XamlRoot is null)
-            return;
+            return "unavailable";
 
         var settings = LauncherRuntime.Settings;
         bool perPort = settings.Precompile.CacheMode == "perPort";
@@ -134,7 +134,7 @@ public sealed partial class RepositoryManagePane
             _uninstallDialogOpen = false;
         }
         if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
-            return;
+            return "cancelled";
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && deleteShadersRequested;
@@ -188,13 +188,14 @@ public sealed partial class RepositoryManagePane
             {
                 Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), outcome.Error));
                 Reload();
-                return;
+                return "failed";
             }
 
             var registryOutcome = CommitRepositoryRemoval(repository, plan);
             Notice(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
             Reload();
             RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+            return deleteFiles ? "removed" : "unregistered";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or InvalidOperationException or ObjectDisposedException)
@@ -203,6 +204,7 @@ public sealed partial class RepositoryManagePane
             LauncherLog.Write("repo", $"卸载 {repository.Repo}{(targetVersion is null ? string.Empty : $" ({targetVersion.Version})")} 失败：{error.Message}");
             Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
             Reload();
+            return "failed";
         }
         finally
         {

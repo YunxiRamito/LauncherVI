@@ -1,0 +1,135 @@
+using LauncherVI.Ai;
+using LauncherVI.Mcp;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace LauncherVI;
+
+public sealed partial class AiChatDrawerPane
+{
+    private bool _issueDialogOpen;
+
+    private async Task ShowIssueDraftAsync(string cleaned)
+    {
+        if (_issueDialogOpen || !_isOpen || _isClosing || XamlRoot is not { } root) return;
+        _issueDialogOpen = true;
+        int generation = _conversationGeneration;
+        try
+        {
+            string Sanitize(string value) => AiConversationStore.Scrub(value,
+                _settings.Mode == AiServiceMode.Custom ? _settings.GetDecryptedApiKey() : null);
+            string summary = AiReplyPresentation.Draft(Sanitize(cleaned));
+            string heading = summary.Split('\n', 2)[0].Trim(' ', '#', '-', '\r');
+            string version = $"Launcher VI {LauncherBuildInfo.DisplayVersion}";
+            var title = new TextBox
+            {
+                Header = T("aiIssueTitle", "标题"),
+                MaxLength = AiReplyPresentation.TitleLimit,
+                Text = AiReplyPresentation.Limit(heading, AiReplyPresentation.TitleLimit)
+            };
+            var body = new TextBox
+            {
+                Header = T("aiIssueBody", "问题描述"),
+                AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                MaxLength = AiReplyPresentation.BodyLimit,
+                Text = AiReplyPresentation.Limit(version + "\n" + summary, AiReplyPresentation.BodyLimit),
+                MinHeight = 104, MaxHeight = 224
+            };
+            ScrollViewer.SetVerticalScrollBarVisibility(body, ScrollBarVisibility.Auto);
+            var content = new StackPanel { Spacing = 10 };
+            content.Children.Add(new TextBlock
+            {
+                Text = T("aiIssueNotice", "发布后内容将公开。请核对 AI 草稿并移除隐私信息，选择渠道后在网页上确认提交。"),
+                TextWrapping = TextWrapping.Wrap
+            });
+            content.Children.Add(title);
+            content.Children.Add(body);
+            var export = new Button { Content = T("aiExportSummary", "另存脱敏诊断包") };
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed };
+            AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+            if (_settings.AllowLauncherTools)
+            {
+                content.Children.Add(export);
+                content.Children.Add(status);
+            }
+            var dialog = new ContentDialog
+            {
+                XamlRoot = root, RequestedTheme = ActualTheme, Title = T("aiReportIssue", "上报问题"),
+                Content = new ScrollViewer { Content = content, MaxHeight = Math.Max(180, root.Size.Height - 225) },
+                PrimaryButtonText = "GitHub", SecondaryButtonText = T("aiIssueQA", "官网 QA"),
+                CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
+            };
+            AutomationProperties.SetAutomationId(dialog, "AiIssueDraft");
+            void Validate()
+            {
+                bool ready = export.IsEnabled && title.Text.Trim().Length >= 3 && !string.IsNullOrWhiteSpace(body.Text) &&
+                    body.Text.Trim() != version;
+                dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = ready;
+            }
+            title.TextChanged += (_, _) => Validate();
+            body.TextChanged += (_, _) => Validate();
+            using var cancellation = new CancellationTokenSource();
+            dialog.Closed += (_, _) => cancellation.Cancel();
+            export.Click += async (_, _) =>
+            {
+                if (!_settings.AllowLauncherTools || generation != _conversationGeneration) return;
+                export.IsEnabled = false;
+                Validate();
+                try
+                {
+                    var picker = new Windows.Storage.Pickers.FileSavePicker
+                    {
+                        SuggestedFileName = $"LauncherVI-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}"
+                    };
+                    picker.FileTypeChoices.Add("JSON", [".json"]);
+                    WinRT.Interop.InitializeWithWindow.Initialize(picker, App.MainWindowHandle());
+                    var file = await picker.PickSaveFileAsync();
+                    if (file is null || !_settings.AllowLauncherTools || generation != _conversationGeneration) return;
+                    var token = cancellation.Token;
+                    string report = await Task.Run(() => BuildDiagnosticReportAsync(token), token);
+                    if (token.IsCancellationRequested || generation != _conversationGeneration || !_settings.AllowLauncherTools) return;
+                    await Windows.Storage.FileIO.WriteTextAsync(file, report);
+                    status.Text = T("aiSummarySaved", "已保存到本地。分享前请再检查内容。");
+                    status.Visibility = Visibility.Visible;
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception)
+                {
+                    status.Text = T("aiActionFailed", "操作未完成，请重试");
+                    status.Visibility = Visibility.Visible;
+                }
+                finally { export.IsEnabled = true; Validate(); }
+            };
+            Validate();
+            ContentDialogResult result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.None || !_isOpen || _isClosing || generation != _conversationGeneration) return;
+            // The two destinations only prefill a form. Submission happens in the browser.
+            var uri = AiReplyPresentation.IssueUri(result == ContentDialogResult.Primary, Sanitize(title.Text), Sanitize(body.Text));
+            if (await Windows.System.Launcher.LaunchUriAsync(uri)) return;
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception) { /* Never log draft text or the pre-filled URI. */ }
+        finally { _issueDialogOpen = false; }
+        if (_isOpen && !_isClosing)
+            ShowErrorInfoBar("action", T("aiIssueOpenFailed", "无法打开上报页面，请重试"), null);
+    }
+
+    // No credentials, raw settings, custom arguments, user identifiers or memory dumps.
+    private static async Task<string> BuildDiagnosticReportAsync(CancellationToken token)
+    {
+        var session = new McpFileSession(McpFileAccessMode.ReadOnly);
+        async Task<JsonNode> Read(string tool, JsonObject args)
+        {
+            var result = await McpToolExecutor.ExecuteAsync(tool, args, session, token);
+            token.ThrowIfCancellationRequested();
+            if (result.IsError) throw new InvalidOperationException();
+            return result.Payload;
+        }
+        var hardware = await Read("get_local_hardware", new());
+        var diagnostics = await Read("get_diagnostics", new() { ["logLines"] = 40 });
+        var settings = await Read("get_all_settings", new());
+        return AiDiagnosticReport.Compose(hardware, diagnostics, settings, LauncherBuildInfo.DisplayVersion);
+    }
+}
