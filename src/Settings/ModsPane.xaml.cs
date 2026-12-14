@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Numerics;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 using Windows.UI;
@@ -706,7 +708,11 @@ public sealed partial class ModsPane : UserControl
             Spacing = 6,
             HorizontalAlignment = HorizontalAlignment.Right,
             Visibility = Visibility.Collapsed,
+            Opacity = 1,
         };
+        var expandedMotion = new TranslateTransform();
+        expandedActions.RenderTransform = expandedMotion;
+        Storyboard? expansionStoryboard = null;
 
         var dangerBrush = Application.Current.Resources.TryGetValue("SystemFillColorCriticalBrush", out object? danger)
                           && danger is Brush dangerColor
@@ -816,9 +822,6 @@ public sealed partial class ModsPane : UserControl
             FontSize = 11,
             Foreground = _textBrush,
         };
-        var expandTransform = new CompositeTransform();
-        expandIcon.RenderTransformOrigin = new Point(0.5, 0.5);
-        expandIcon.RenderTransform = expandTransform;
         var expandButton = new Button
         {
             Content = expandIcon,
@@ -833,20 +836,21 @@ public sealed partial class ModsPane : UserControl
         // 悬停：放大一点 + 变成主题色，让这个箭头看起来「可以点」。
         expandButton.PointerEntered += (_, _) =>
         {
-            ScaleIcon(expandTransform, 1.25);
+            AnimateIconScale(expandIcon, 1.25f);
             expandIcon.Foreground = _accentBrush;
         };
         expandButton.PointerExited += (_, _) =>
         {
-            ScaleIcon(expandTransform, 1.0);
+            AnimateIconScale(expandIcon, 1.0f);
             expandIcon.Foreground = _textBrush;
         };
         expandButton.Click += (_, _) =>
         {
             expanded = !expanded;
-            expandedActions.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            expansionStoryboard?.Stop();
+            expansionStoryboard = AnimateExpandedContent(expandedActions, expandedMotion, expanded);
             // 用旋转代替换字形：展开转 180°，收起转回 0°，箭头本身就有动画。
-            RotateIcon(expandTransform, expanded ? 180 : 0);
+            AnimateIconRotation(expandIcon, expanded ? 180f : 0f);
             AutomationProperties.SetName(expandButton,
                 T(expanded ? "modsLocalCollapseActions" : "modsLocalExpandActions",
                     expanded ? "收起 Mod 操作" : "展开 Mod 操作"));
@@ -1010,20 +1014,74 @@ public sealed partial class ModsPane : UserControl
         storyboard.Begin();
     }
 
-    /// <summary>展开/收起箭头旋转 180°，带缓动。</summary>
-    private static void RotateIcon(CompositeTransform transform, double rotation)
+    /// <summary>
+    /// 箭头旋转走合成器（Composition）而不是 UI 线程 Storyboard：
+    /// 背景模糊/主题画布再忙，这段旋转也能稳稳跑在合成线程上。
+    /// </summary>
+    private static void AnimateIconRotation(FrameworkElement element, float degrees)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        var compositor = visual.Compositor;
+        visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
+        var animation = compositor.CreateScalarKeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(300);
+        animation.InsertKeyFrame(1f, degrees,
+            compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
+        visual.StartAnimation("RotationInDegrees", animation);
+    }
+
+    /// <summary>悬停缩放同样走合成器，跟旋转共用 CenterPoint。</summary>
+    private static void AnimateIconScale(FrameworkElement element, float scale)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        var compositor = visual.Compositor;
+        visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
+        var animation = compositor.CreateVector3KeyFrameAnimation();
+        animation.Duration = TimeSpan.FromMilliseconds(140);
+        animation.InsertKeyFrame(1f, new Vector3(scale, scale, 1f),
+            compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
+        visual.StartAnimation("Scale", animation);
+    }
+
+    /// <summary>
+    /// 展开内容淡入 + 轻微下滑；收起时先淡出再隐藏，避免布局突然跳变。
+    /// 返回的 Storyboard 交给调用方保存，快速连点时先 Stop 掉上一段。
+    /// </summary>
+    private static Storyboard AnimateExpandedContent(UIElement element, TranslateTransform motion, bool show)
     {
         var storyboard = new Storyboard();
-        var animation = new DoubleAnimation
+        if (show)
         {
-            To = rotation,
-            Duration = TimeSpan.FromMilliseconds(180),
+            element.Visibility = Visibility.Visible;
+            element.Opacity = 0;
+            motion.Y = -6;
+        }
+
+        var opacity = new DoubleAnimation
+        {
+            To = show ? 1 : 0,
+            Duration = TimeSpan.FromMilliseconds(show ? 200 : 140),
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         };
-        Storyboard.SetTarget(animation, transform);
-        Storyboard.SetTargetProperty(animation, "Rotation");
-        storyboard.Children.Add(animation);
+        Storyboard.SetTarget(opacity, element);
+        Storyboard.SetTargetProperty(opacity, "Opacity");
+
+        var slide = new DoubleAnimation
+        {
+            From = show ? -6 : 0,
+            To = show ? 0 : -6,
+            Duration = TimeSpan.FromMilliseconds(show ? 220 : 140),
+            EasingFunction = new QuarticEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(slide, motion);
+        Storyboard.SetTargetProperty(slide, "Y");
+
+        storyboard.Children.Add(opacity);
+        storyboard.Children.Add(slide);
+        if (!show)
+            storyboard.Completed += (_, _) => element.Visibility = Visibility.Collapsed;
         storyboard.Begin();
+        return storyboard;
     }
 
     /// <summary>点击垃圾桶先进这段摇晃，动画结束再弹确认条 / 执行卸载。</summary>
