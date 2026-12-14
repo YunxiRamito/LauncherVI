@@ -7,7 +7,7 @@ namespace LauncherVI;
 /// 直接放在 <c>mods/</c> 文件夹里的本地 Mod 的文件级管理。
 ///
 /// Mod 页「当前 mods 文件夹内容」以前只列文件名：从创意工坊安装的 Mod 有启用/禁用开关和
-/// 台账卸载，手动放进来的 <c>.dll</c> 却一项管理操作都没有。这里补上同样两件事 ——
+/// 台账卸载，手动放进来的 <c>.dll</c> / <c>.asi</c> 却一项管理操作都没有。这里补上同样两件事 ——
 /// <c>x.dll</c> ↔ <c>x.dll.disabled</c> 改名、删除单个文件/文件夹 —— 且全程只动
 /// 调用方给定的 mods 根目录之内的条目，拒绝符号链接。
 /// </summary>
@@ -23,27 +23,30 @@ internal static class LauncherLocalMods
         !string.IsNullOrWhiteSpace(name) &&
         name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>这个条目能不能在启用/禁用之间切换：只有 <c>.dll</c> 文件可以。</summary>
+    /// <summary>这个条目能不能在启用/禁用之间切换：<c>.dll</c> 与 <c>.asi</c> 两种插件文件可以。</summary>
     internal static bool CanToggle(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return false;
-        string name = Path.GetFileName(path);
-        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-               || name.EndsWith(".dll" + DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+        return IsToggleableName(Path.GetFileName(path));
     }
 
+    /// <summary><c>.dll</c> / <c>.asi</c> 及其 <c>.disabled</c> 形态都算可开关的插件文件。</summary>
+    private static bool IsToggleableName(string name) =>
+        name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".dll" + DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".asi" + DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// 文件名算不算「Mod 条目」：可切换的 <c>.dll</c> / <c>.dll.disabled</c>，
+    /// 文件名算不算「Mod 条目」：可切换的 <c>.dll</c> / <c>.asi</c>（含 <c>.disabled</c>），
     /// 以及 <c>.zip</c> 形态的 Mod 包。<c>.ini</c>、日志、说明文件都不算，界面上不列。
     /// </summary>
     internal static bool IsModFileName(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
             return false;
-        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-               || name.EndsWith(".dll" + DisabledSuffix, StringComparison.OrdinalIgnoreCase)
-               || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        return IsToggleableName(name) || IsArchiveFileName(name);
     }
 
     /// <summary>是不是 <c>.zip</c> 形态的 Mod 包（不能开关，只能卸载或导入）。</summary>
@@ -51,8 +54,8 @@ internal static class LauncherLocalMods
         !string.IsNullOrWhiteSpace(name) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 启用或禁用一个本地 <c>.dll</c>：禁用改成 <c>name.dll.disabled</c>，启用改回来。
-    /// 不改文件内容；重新启用即可完全恢复。
+    /// 启用或禁用一个本地 <c>.dll</c> / <c>.asi</c>：禁用改成 <c>name.dll.disabled</c> /
+    /// <c>name.asi.disabled</c>，启用改回来。不改文件内容；重新启用即可完全恢复。
     /// </summary>
     internal static Result SetEnabled(string modsRoot, string entryPath, bool enable, string language = "zh-CN",
         Func<string, string?>? runningProcessChecker = null)
@@ -63,10 +66,10 @@ internal static class LauncherLocalMods
         if (Directory.Exists(full) || !CanToggle(full))
         {
             return Fail(Loc(language,
-                "只有 .dll 文件支持启用/禁用切换；文件夹和其他文件请直接卸载。",
-                "只有 .dll 檔案支援啟用/停用切換；資料夾和其他檔案請直接解除安裝。",
-                "Only .dll files can be enabled/disabled; uninstall folders and other files instead.",
-                ".dll ファイルのみ有効化/無効化できます。フォルダーなどはアンインストールしてください。"), full);
+                "只有 .dll / .asi 文件支持启用/禁用切换；文件夹和其他文件请直接卸载。",
+                "只有 .dll / .asi 檔案支援啟用/停用切換；資料夾和其他檔案請直接解除安裝。",
+                "Only .dll / .asi files can be enabled/disabled; uninstall folders and other files instead.",
+                ".dll / .asi ファイルのみ有効化/無効化できます。フォルダーなどはアンインストールしてください。"), full);
         }
 
         string name = Path.GetFileName(full);
@@ -178,8 +181,8 @@ internal static class LauncherLocalMods
     internal readonly record struct BatchResult(bool Ok, int Changed, int Failed, string Message);
 
     /// <summary>
-    /// 把当前 mods 文件夹里所有可切换的 <c>.dll</c> 一次禁用（<paramref name="enable"/> = false）
-    /// 或一次启用（true）；非 <c>.dll</c> 条目原样不动。
+    /// 把当前 mods 文件夹里所有可切换的 <c>.dll</c> / <c>.asi</c> 一次禁用（<paramref name="enable"/> = false）
+    /// 或一次启用（true）；其他条目原样不动。
     /// 单个文件失败不中断整批，最后汇总「成功几个 / 失败几个」。
     /// </summary>
     internal static BatchResult SetAllEnabled(string modsRoot, bool enable, string language = "zh-CN",
@@ -219,10 +222,10 @@ internal static class LauncherLocalMods
         if (targets.Count == 0)
         {
             return new BatchResult(true, 0, 0, enable
-                ? Loc(language, "没有需要启用的 .dll。", "沒有需要啟用的 .dll。", "No .dll files need enabling.",
-                    "有効化が必要な .dll はありません。")
-                : Loc(language, "没有需要禁用的 .dll。", "沒有需要停用的 .dll。", "No .dll files need disabling.",
-                    "無効化が必要な .dll はありません。"));
+                ? Loc(language, "没有需要启用的 .dll / .asi。", "沒有需要啟用的 .dll / .asi。",
+                    "No .dll / .asi files need enabling.", "有効化が必要な .dll / .asi はありません。")
+                : Loc(language, "没有需要禁用的 .dll / .asi。", "沒有需要停用的 .dll / .asi。",
+                    "No .dll / .asi files need disabling.", "無効化が必要な .dll / .asi はありません。"));
         }
 
         int changed = 0;

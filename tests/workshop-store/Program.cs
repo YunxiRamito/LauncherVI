@@ -796,7 +796,7 @@ try
         Assert(File.ReadAllBytes(dll).SequenceEqual(new byte[] { 1, 2, 3 }), "dll content must be untouched");
     });
 
-    Check("local mods: only .dll toggles, and paths outside the mods folder are refused", () =>
+    Check("local mods: .dll and .asi toggle; other files and outside paths are refused", () =>
     {
         string mods = Path.Combine(testRoot, "local-mods-guard");
         Directory.CreateDirectory(mods);
@@ -804,6 +804,13 @@ try
         File.WriteAllText(ini, "x");
         var nonDll = LauncherLocalMods.SetEnabled(mods, ini, false, runningProcessChecker: _ => null);
         Assert(!nonDll.Ok, "ini must not toggle");
+
+        string asi = Path.Combine(mods, "script.asi");
+        File.WriteAllBytes(asi, [5]);
+        var asiDisable = LauncherLocalMods.SetEnabled(mods, asi, false, runningProcessChecker: _ => null);
+        Assert(asiDisable.Ok && File.Exists(asi + ".disabled"), "asi must rename to .asi.disabled");
+        var asiEnable = LauncherLocalMods.SetEnabled(mods, asi + ".disabled", true, runningProcessChecker: _ => null);
+        Assert(asiEnable.Ok && File.Exists(asi) && !File.Exists(asi + ".disabled"), "asi must restore its name");
 
         string outside = Path.Combine(testRoot, "outside.dll");
         File.WriteAllBytes(outside, [0]);
@@ -818,16 +825,18 @@ try
         Assert(Directory.Exists(mods), "mods root must still exist");
     });
 
-    Check("local mods: only .dll/.dll.disabled/.zip count as list entries", () =>
+    Check("local mods: only .dll/.asi/.zip count as list entries", () =>
     {
         Assert(LauncherLocalMods.IsModFileName("a.dll"), "dll must be listed");
         Assert(LauncherLocalMods.IsModFileName("a.dll.disabled"), "disabled dll must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.asi"), "asi plugin must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.asi.disabled"), "disabled asi must be listed");
         Assert(LauncherLocalMods.IsModFileName("pack.zip"), "zip mod package must be listed");
         foreach (string hidden in new[] { "a.ini", "a.log", "a.dll.enbak", "readme.md", "a.txt" })
             Assert(!LauncherLocalMods.IsModFileName(hidden), $"{hidden} must be hidden from the mod list");
     });
 
-    Check("local mods: disable-all/enable-all flips every .dll and leaves other entries", () =>
+    Check("local mods: disable-all/enable-all flips every .dll/.asi and leaves other entries", () =>
     {
         string mods = Path.Combine(testRoot, "local-mods-batch");
         Directory.CreateDirectory(mods);
