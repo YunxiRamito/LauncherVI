@@ -355,13 +355,16 @@ public sealed partial class ModsPane : UserControl
             // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
             nameText.Foreground = desired ? _textBrush : _mutedBrush;
             metaText.Text = DescribeModMeta(mod, desired, isLocal);
-            // 只更新这条记录登记的文件：上面的开关关了，下面跟它关联的 .dll/.asi 一起关，
-            // 同目录里不属于它的 Mod 一个都不动。
-            foreach (string rel in mod.Files)
+            // 先把下面的「目标 mods 文件夹」切到这条记录所在的那层（下拉里有的话），
+            // 用户才能当场看到联动；切不了时再按路径精确更新当前列表里能对上的行。
+            if (!TrySelectFolderFor(mod))
             {
-                string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
-                if (_localModRows.TryGetValue(absolute, out var applyState))
-                    applyState(desired);
+                foreach (string rel in mod.Files)
+                {
+                    string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (_localModRows.TryGetValue(absolute, out var applyState))
+                        applyState(desired);
+                }
             }
             ModsChanged?.Invoke(this, EventArgs.Empty);
         };
@@ -921,6 +924,37 @@ public sealed partial class ModsPane : UserControl
         row.Children.Add(header);
         row.Children.Add(expandedActions);
         return row;
+    }
+
+    /// <summary>
+    /// 把「目标 mods 文件夹」切到记录所在的那层。返回 true 表示选中项变了（列表已按磁盘重建）；
+    /// 同目录或下拉里没有该目录时返回 false，由调用方按文件路径原地更新。
+    /// </summary>
+    private bool TrySelectFolderFor(WorkshopInstalledRecord mod)
+    {
+        if (string.IsNullOrWhiteSpace(mod.InstalledPath))
+            return false;
+        string modsDir = Path.Combine(mod.InstalledPath, "mods");
+        string target = Directory.Exists(modsDir) ? modsDir : mod.InstalledPath;
+        for (int index = 0; index < _folders.Count; index++)
+        {
+            if (!LauncherWorkshopRegistry.SameNormalizedPath(_folders[index].Path, target))
+                continue;
+            if (FolderComboBox.SelectedIndex == index)
+                return false;
+            _syncingCombo = true;
+            try
+            {
+                FolderComboBox.SelectedIndex = index;
+            }
+            finally
+            {
+                _syncingCombo = false;
+            }
+            RenderLocalFiles();
+            return true;
+        }
+        return false;
     }
 
     /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
