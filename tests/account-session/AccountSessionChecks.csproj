@@ -9,6 +9,9 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="AccountSessionTestShims.cs" />
+    <Compile Include="SignInCallbackChecks.cs" />
+    <Compile Include="..\..\src\Shared\LauncherSignInCallback.cs" Link="LauncherSignInCallback.cs" />
+    <None Include="..\..\launcher-strings.json" Link="launcher-strings.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\..\src\Shared\LauncherAccountSession.cs" Link="LauncherAccountSession.cs" />
     <Compile Include="..\..\src\Shared\LauncherUninstallRegistry.cs" Link="LauncherUninstallRegistry.cs" />
   </ItemGroup>
