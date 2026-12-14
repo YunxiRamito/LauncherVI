@@ -46,6 +46,19 @@ public static class Program
         if (duplicateExit >= 0)
             return duplicateExit;
 
+        // App.InitializeComponent already reads XBF/PRI files. Wait before bootstrapping
+        // WinUI, except for the health probe whose parent owns the installation lock.
+        bool healthProbe = args.Length > 0 && args[0] == HealthProbeArgument;
+        if (!healthProbe && Updates.UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDir)
+        {
+            if (!Updates.UpdateWatchdog.WaitForInstallLockRelease(installDir, TimeSpan.FromSeconds(15)))
+            {
+                LauncherLog.Warn("update", "检测到自更新事务仍在进行，本次启动已让位退出。");
+                return 0;
+            }
+            Updates.UpdateWatchdog.CleanupReplacedArtifacts(installDir);
+        }
+
 #if !LAUNCHER_SELF_CONTAINED
         // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
         // 这时候还去 Bootstrap 等于问系统再要一份并不需要的，系统没有就白弹一个「缺运行时」。
@@ -58,16 +71,16 @@ public static class Program
                         Microsoft.WindowsAppSDK.Release.VersionTag,
                         new PackageVersion(Microsoft.WindowsAppSDK.Runtime.Version.UInt64),
                         Bootstrap.InitializeOptions.None, out int error))
-                    return ReportMissingRuntime($"0x{error:X8}");
+                    return healthProbe ? 2 : ReportMissingRuntime($"0x{error:X8}");
             }
             catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
             {
-                return ReportMissingRuntime(error.Message);
+                return healthProbe ? 2 : ReportMissingRuntime(error.Message);
             }
         }
 #endif
 
-        return RunApp();
+        return RunApp(healthProbe);
     }
 
     /// <summary>
@@ -107,8 +120,9 @@ public static class Program
 
     // Keep WinUI type resolution out of Main until the framework is on the package graph.
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static int RunApp()
+    private static int RunApp(bool healthProbe)
     {
+        Exception? startupError = null;
         try
         {
             WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -119,16 +133,57 @@ public static class Program
                 // RPC_E_WRONG_THREAD（0x8001010E），界面会整片黑掉。
                 var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
                 SynchronizationContext.SetSynchronizationContext(context);
-                new App();
+                try { new App(); }
+                catch (Exception error) when (LauncherStartupRepair.IsMissingResource(error))
+                {
+                    // Keep the original exception if the WinRT callback wraps it.
+                    startupError = error;
+                    throw;
+                }
             });
-            return 0;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            if (App.HandleUnhandledCrash("appdomain", error, triggerRollbackIfPending: true))
-                return 1;
-            ShowMessage($"启动器启动失败：{error.Message}\n\n若反复出现，可先安装/修复 Windows App Runtime 1.8。", "Launcher VI", 0x10);
+            startupError ??= error;
+        }
+
+        // No XAML or Application.Current dependency in the recovery prompt.
+        startupError = App.StartupResourceError ?? startupError;
+        if (startupError is null)
+            return 0;
+        bool missingResource = LauncherStartupRepair.IsMissingResource(startupError);
+        if (App.HandleUnhandledCrash(missingResource ? "xaml" : "appdomain", startupError, triggerRollbackIfPending: true)
+            || healthProbe)
             return 1;
+        if (missingResource)
+            OfferInstallerRepair();
+        else
+            ShowMessage($"启动器启动失败：{startupError.Message}", "Launcher VI", 0x10);
+        return 1;
+    }
+
+    private static void OfferInstallerRepair()
+    {
+        string language = System.Globalization.CultureInfo.CurrentUICulture.Name;
+        try
+        {
+            if (LauncherRuntime.Settings.Ui.Language is { Length: > 0 } selected)
+                language = selected;
+        }
+        catch
+        {
+            // The settings store may be unavailable during early startup.
+        }
+        const uint yesNoWarningDefaultNo = 0x04 | 0x30 | 0x100;
+        if (ShowMessage(LauncherStartupRepair.Prompt(language), "Launcher VI", yesNoWarningDefaultNo) != 6)
+            return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(LauncherStartupRepair.DownloadPage) { UseShellExecute = true });
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            ShowMessage(LauncherStartupRepair.DownloadPage, "Launcher VI", 0x40);
         }
     }
 

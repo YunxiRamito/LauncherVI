@@ -11,10 +11,18 @@ public partial class App : Application
     private Window? _window;
 
     internal static bool HasUnhandledCrashOccurred => Volatile.Read(ref _unhandledCrashOccurred) != 0;
+    internal static Exception? StartupResourceError { get; private set; }
 
     public App()
     {
-        InitializeComponent();
+        try { InitializeComponent(); }
+        catch (Exception error) when (LauncherStartupRepair.IsMissingResource(error))
+        {
+            // Finish constructing the Application so OnLaunched can exit the native
+            // message loop without launching a window or signaling a healthy update.
+            StartupResourceError = error;
+            return;
+        }
         UnhandledException += (_, args) =>
         {
             HandleUnhandledCrash("xaml", args.Exception, triggerRollbackIfPending: true);
@@ -171,6 +179,23 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (StartupResourceError is null)
+        {
+            try
+            {
+                LaunchWindow(args);
+                return;
+            }
+            catch (Exception error) when (LauncherStartupRepair.IsMissingResource(error))
+            {
+                StartupResourceError = error;
+            }
+        }
+        Exit();
+    }
+
+    private void LaunchWindow(LaunchActivatedEventArgs args)
+    {
         Engine.LauncherRuntime.Start();
         // 设置收根 · 步 2：把旧位置的 UI 设置（外观 / 连接 / 卡片 / 托盘）搬进数据目录。
         // 幂等：状态文件读到 settingsLayout=2 就直接返回；失败不写状态，下次启动重试。
@@ -178,23 +203,6 @@ public partial class App : Application
         bool isProtocol = LauncherProtocol.TryGetRequest(args.Arguments, Environment.GetCommandLineArgs(), out var protocolRequest);
         // 单实例判定（含「第二个实例提示后退出」）已经在 Program.Main 里做完：能走到
         // OnLaunched 的进程一定已经持有窗口宿主互斥体，这里不再重复竞争。
-
-        // 若 UpdateHelper 正在向安装目录覆盖或回滚文件，先等待锁释放，
-        // 避免用户在更新中途双击启动读到新旧混杂的 DLL / XBF 导致 XamlParseException。
-        if (!MainWindow.IsUpdateHealthProbeActive())
-        {
-            string? installDir = Updates.UpdateWatchdog.TryGetCurrentInstallDirectory();
-            if (installDir is not null)
-            {
-                if (!Updates.UpdateWatchdog.WaitForInstallLockRelease(installDir, TimeSpan.FromSeconds(15)))
-                {
-                    Engine.LauncherLog.Warn("update", "检测到自更新事务仍在进行，本次启动已让位退出。");
-                    Exit();
-                    return;
-                }
-                Updates.UpdateWatchdog.CleanupReplacedArtifacts(installDir);
-            }
-        }
 
         // 启动观察期检查：跳过自更新首次 --launchervi-health-v1 探测本身，
         // 仅在后续正常启动发现前几次未达稳定观察期便退出/崩溃超限时立即触发自动回退。

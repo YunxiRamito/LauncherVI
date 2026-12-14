@@ -45,6 +45,10 @@ jobs:
           }
           Write-Host 'PASS: all Resources/compiled/*.gz payloads match their JSON sources.'
 
+      - name: Verify startup resource error handling
+        shell: pwsh
+        run: dotnet run --project tests/startup-repair/StartupRepairChecks.csproj -c Debug
+
       - name: Build LauncherVI (0 warnings / 0 errors)
         shell: pwsh
         run: dotnet build LauncherVI.csproj -c Debug -r win-x64 -warnaserror

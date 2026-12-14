@@ -75,7 +75,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private bool _heightSyncQueued;
     private int _heightSyncGeneration;
     private bool _isGroupedView;
-    private readonly LauncherOverlayBlur _overlayBlur;
+    private readonly LauncherOverlayBlur? _overlayBlur;
+    private readonly bool _useManualPicker;
 
     /// <summary>遮罩可见时的不透明度。半透明观感由背板画刷自身提供。</summary>
     private const double ScrimTargetOpacity = 1.0;
@@ -133,9 +134,43 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// <summary>跟随启动器的窗口风格（Windows 11 = 圆角，其他 = 直角）。</summary>
     internal bool RoundedCorners { get; private set; } = true;
 
-    public LauncherRepositoryPickerPanel()
+    internal static LauncherRepositoryPickerPanel CreateForShell(bool healthProbe)
     {
+        try
+        {
+            return new LauncherRepositoryPickerPanel();
+        }
+        catch (Exception error) when (!healthProbe && error is Microsoft.UI.Xaml.Markup.XamlParseException
+            or System.Runtime.InteropServices.COMException or InvalidOperationException or ArgumentException
+            or IOException)
+        {
+            // Preserve the updater's failure path during observation. A broken update
+            // must not be promoted because the manual picker happens to work.
+            string? install = Updates.UpdateWatchdog.TryGetCurrentInstallDirectory();
+            if (install is not null &&
+                Updates.UpdateWatchdog.TryReadPendingUpdateForVersion(install, LauncherBuildInfo.Version) is not null)
+                throw;
+            LauncherLog.Warn("repository", $"仓库面板加载失败，改用手动选择：{error.GetType().Name} (0x{error.HResult:X8})");
+            // Never attach a half-initialized control. Its generated XAML loader cannot be retried.
+            return new LauncherRepositoryPickerPanel(useManualPicker: true);
+        }
+    }
+
+    public LauncherRepositoryPickerPanel() : this(useManualPicker: false) { }
+
+    private LauncherRepositoryPickerPanel(bool useManualPicker)
+    {
+        _useManualPicker = useManualPicker;
+        if (useManualPicker)
+        {
+            Visibility = Visibility.Collapsed;
+            IsTabStop = false;
+            return;
+        }
         InitializeComponent();
+        if (Sheet is null || HomeBlur is null || Scrim is null || SearchBox is null || List is null
+            || SearchToggle is null || BrandCombo is null || RefreshButton is null || CustomRepositoryButton is null)
+            throw new InvalidOperationException("Incomplete repository picker XAML.");
         _overlayBlur = new LauncherOverlayBlur(HomeBlur, Scrim, "Repository");
         HomeBlur.Unloaded += (_, _) => _overlayBlur.Release();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
@@ -170,6 +205,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     internal void ApplyLocalization(LauncherText text)
     {
         _text = text;
+        if (_useManualPicker) return;
         SearchBox.PlaceholderText = _text.Get("repositoryPickerSearch");
         AutomationProperties.SetName(SearchBox, SearchBox.PlaceholderText);
         AutomationProperties.SetName(SearchToggle, SearchBox.PlaceholderText);
@@ -186,6 +222,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Brush? backdrop = null, bool isDark = true, bool highContrast = false,
         Brush? deployableStatus = null, Brush? installedStatus = null, Brush? newBadge = null)
     {
+        if (_useManualPicker) return;
         Tint("PanelSurfaceBrush", surface);
         Tint("PanelLineBrush", line);
         Tint("PanelTextBrush", text);
@@ -289,6 +326,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     internal void SetMotionEffects(AppearanceMotionEffects effects)
     {
+        if (_useManualPicker) return;
         _motionEffects = effects;
         ApplySurfaceEffects();
     }
@@ -307,13 +345,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (!ReferenceEquals(Sheet.Background, SheetSurfaceBrush))
             Sheet.Background = SheetSurfaceBrush;
 
-        _overlayBlur.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
+        _overlayBlur?.Update(_motionEffects == AppearanceMotionEffects.Full && !_highContrast && Visibility == Visibility.Visible,
             _elevatedColor);
     }
 
     /// <summary>跟随启动器的圆角 / 直角设置：面板、搜索框、下拉、行与状态标签一起换。</summary>
     internal void ApplyCornerStyle(bool rounded)
     {
+        if (_useManualPicker) return;
         RoundedCorners = rounded;
         Sheet.CornerRadius = SheetCorner;
         SearchBox.CornerRadius = FieldCorner;
@@ -340,6 +379,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (preferredVersion is not null)
             SelectedVersion = preferredVersion;
 
+        if (_useManualPicker) return;
         _level = Level.Repositories;
         _versionRepo = string.Empty;
         _expandedSummaryKeys.Clear();
@@ -355,6 +395,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     internal void Show(string? preferredRepo)
     {
+        if (_useManualPicker)
+        {
+            CustomRepositoryRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         // 已经打开时只重载数据，不重放整套打开动画，否则连点按钮会闪。
         bool alreadyOpen = Visibility == Visibility.Visible && !_closing;
         _closing = false;
@@ -406,6 +451,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// </summary>
     internal void ShowVersion(string repo, string version)
     {
+        if (_useManualPicker)
+        {
+            Show(repo);
+            return;
+        }
         _pendingFocus = (repo, version);
         Show(repo);
         ApplyPendingFocus();
@@ -2012,6 +2062,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     internal void SetDockAnchor(double width, double rightMargin, double bottomGap = 0)
     {
+        if (_useManualPicker) return;
         if (width > 0)
             _anchorWidth = width;
         if (rightMargin >= 0)
