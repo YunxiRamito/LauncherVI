@@ -35,6 +35,7 @@ internal static class WorkshopModDialogs
         string installLayout,
         string? backupNoticeText,
         Func<string, string, string> loc,
+        string language,
         Action<string>? sound = null)
     {
         var mutedBrush = new SolidColorBrush(theme.Muted);
@@ -146,7 +147,7 @@ internal static class WorkshopModDialogs
             rootPanel.Children.Add(tipBorder);
         }
 
-        var entries = new List<(ModTargetBuild Build, WorkshopInstalledRecord? Existing, CheckBox Box)>();
+        var entries = new List<(ModTargetBuild Build, WorkshopInstalledRecord? Existing, CheckBox Box, bool CanInstall)>();
         var listContainer = new StackPanel { Spacing = 8 };
 
         Border BuildRepoRow(ModTargetBuild build, bool isRecommended)
@@ -175,6 +176,20 @@ internal static class WorkshopModDialogs
             }
 
             var mode = LauncherWorkshopStore.ResolveDeployMode(installLayout, build.Repo, build.Directory);
+            bool canInstall = true;
+            if (mode == ResolvedModDeployMode.VisePlugins)
+            {
+                string? prefix = LauncherWorkshopStore.VisePrefix(build.Directory);
+                canInstall = prefix is not null;
+                metaParts.Add(canInstall ? $"VISE · {prefix}plugins/" : language switch
+                {
+                    "en" => "VISE requires one vise_core.dll in the build root or bin.",
+                    "ja" => "ルートか bin の一方にだけ vise_core.dll が必要です。",
+                    "zh-Hant" or "zh-TW" => "請在根目錄或 bin 目錄中僅保留一份 vise_core.dll。",
+                    _ => "请在根目录或 bin 目录中仅保留一份 vise_core.dll。",
+                });
+                if (!canInstall) defaultChecked = alreadyInstalled;
+            }
             if (mode == ResolvedModDeployMode.ProxyRoot)
                 metaParts.Add(loc("workshopModProxyModeTag", "代理模式（winmm.dll，保护第三方文件）"));
             else if (mode == ResolvedModDeployMode.DllLoaderDir)
@@ -204,6 +219,7 @@ internal static class WorkshopModDialogs
             {
                 Content = textStack,
                 IsChecked = defaultChecked,
+                IsEnabled = canInstall || alreadyInstalled,
                 MinWidth = 0,
                 MinHeight = 0,
                 Padding = new Thickness(8, 2, 0, 2),
@@ -214,7 +230,7 @@ internal static class WorkshopModDialogs
             AutomationProperties.SetAutomationId(box, "ModTargetRepo_" + LauncherPaths.SafeSegment(build.Repo));
             AutomationProperties.SetName(box, build.Repo);
 
-            entries.Add((build, existing, box));
+            entries.Add((build, existing, box, canInstall));
             return new Border
             {
                 Background = itemBackground,
@@ -298,17 +314,18 @@ internal static class WorkshopModDialogs
             var toInstall = new List<ModTargetBuild>();
             var toRemove = new List<WorkshopInstalledRecord>();
             var stillCheckedRecords = new HashSet<WorkshopInstalledRecord>(ReferenceEqualityComparer.Instance);
-            foreach (var (build, existing, box) in entries)
+            foreach (var (build, existing, box, _) in entries)
             {
                 if (box.IsChecked == true && existing is not null)
                     stillCheckedRecords.Add(existing);
             }
             var seenRemove = new HashSet<WorkshopInstalledRecord>(ReferenceEqualityComparer.Instance);
-            foreach (var (build, existing, box) in entries)
+            foreach (var (build, existing, box, canInstall) in entries)
             {
                 bool isChecked = box.IsChecked == true;
                 if (isChecked)
                 {
+                    if (!canInstall) continue;
                     if (existing is null)
                     {
                         toInstall.Add(build);
@@ -352,7 +369,7 @@ internal static class WorkshopModDialogs
             }
         }
 
-        foreach (var (_, _, box) in entries)
+        foreach (var (_, _, box, _) in entries)
         {
             box.Checked += (_, _) => { sound?.Invoke("toggle"); UpdatePrimaryButton(); };
             box.Unchecked += (_, _) => { sound?.Invoke("toggle"); UpdatePrimaryButton(); };

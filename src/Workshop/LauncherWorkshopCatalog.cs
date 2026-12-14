@@ -123,6 +123,7 @@ internal static class LauncherWorkshopCatalogParser
     internal const string LayoutAutoLarp = "auto-larp";
     internal const string LayoutProxyRoot = "proxy-root";
     internal const string LayoutAppDataMods = "appdata-mods";
+    internal const string LayoutVisePlugins = "vise-plugins";
 
     private const int MaxProxyFiles = 8;
     private const int MaxProxyMarkerLength = 128;
@@ -139,6 +140,7 @@ internal static class LauncherWorkshopCatalogParser
         LayoutAutoLarp,
         LayoutProxyRoot,
         LayoutAppDataMods,
+        LayoutVisePlugins,
     };
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
@@ -458,7 +460,10 @@ internal static class LauncherWorkshopCatalogParser
                 string? pkgUrl = null;
                 string? pkgSha = null;
                 long sizeBytes = 0;
-                if (item.TryGetProperty("package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
+                string installLayout = NormalizeInstallLayout(ReadString(item, "installLayout", LayoutModsDir));
+                // Earlier clients default unknown layouts to mods/. Never expose VISE archives as generic packages.
+                bool vise = kind == "mod" && installLayout == LayoutVisePlugins;
+                if (item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
                 {
                     if (IsAllowedPackageUrl(ReadString(pkg, "url"), out var validUri))
                         pkgUrl = validUri!.AbsoluteUri;
@@ -469,13 +474,15 @@ internal static class LauncherWorkshopCatalogParser
                         sizeEl.TryGetInt64(out sizeBytes);
                 }
 
+                if (vise && (pkgSha is null || !pkgSha.All(Uri.IsHexDigit) || sizeBytes <= 0))
+                    pkgUrl = null;
+
                 int downloads = 0;
                 if (item.TryGetProperty("downloads", out var dlEl) && dlEl.ValueKind == JsonValueKind.Number)
                     dlEl.TryGetInt32(out downloads);
 
                 bool featured = item.TryGetProperty("featured", out var featEl) && featEl.ValueKind == JsonValueKind.True;
 
-                string installLayout = NormalizeInstallLayout(ReadString(item, "installLayout", LayoutModsDir));
                 var proxyFiles = ReadSafeFlatFileNames(item, "proxyFiles", MaxProxyFiles);
                 string rawProxyMarker = ReadString(item, "proxyMarker").Trim();
                 string proxyMarker = rawProxyMarker.Length > MaxProxyMarkerLength
@@ -492,7 +499,7 @@ internal static class LauncherWorkshopCatalogParser
                     Kind: kind,
                     PackageMode: ReadString(item, "packageMode", kind == "plugin" ? "code-plugin" : "mod-extra"),
                     Version: ReadString(item, "version", "1.0.0"),
-                    MinLauncherVersion: ReadString(item, "minLauncherVersion", "0.2.4"),
+                    MinLauncherVersion: LauncherVersionRequirement.Read(item),
                     Author: ReadString(item, "author", "Community"),
                     Titles: ReadLocalizedMap(item, "title"),
                     Descriptions: ReadLocalizedMap(item, "description"),
@@ -559,7 +566,7 @@ internal static class LauncherWorkshopCatalogParser
                     Kind: "theme",
                     PackageMode: "theme-pack",
                     Version: pack.Version,
-                    MinLauncherVersion: "0.2.4",
+                    MinLauncherVersion: pack.MinLauncherVersion,
                     Author: pack.Author,
                     Titles: titles,
                     Descriptions: descriptions,

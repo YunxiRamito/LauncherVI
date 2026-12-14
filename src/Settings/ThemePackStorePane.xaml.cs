@@ -282,6 +282,17 @@ public sealed partial class ThemePackStorePane : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
 
+        bool compatible = LauncherVersionRequirement.Allows(entry.MinLauncherVersion);
+        if (!string.IsNullOrWhiteSpace(entry.MinLauncherVersion))
+        {
+            content.Children.Add(new TextBlock
+            {
+                Text = LauncherVersionRequirement.Label(entry.MinLauncherVersion, _text?.Language ?? "zh-CN"),
+                FontSize = 12,
+                Foreground = compatible ? _mutedBrush : _accentBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
         string? description = entry.Label(_text?.Language ?? "zh-CN");
         if (!string.IsNullOrWhiteSpace(description))
         {
@@ -332,7 +343,7 @@ public sealed partial class ThemePackStorePane : UserControl
         action.Click += (_, _) => _ = InstallAsync(entry);
         cancel.Click += (_, _) => CancelDownload(entry.Id);
         active.Click += (_, _) => SetActiveRequested?.Invoke(entry.Id);
-        action.IsEnabled = !downloading && _store is not null;
+        action.IsEnabled = compatible && !downloading && _store is not null;
         actions.Children.Add(action);
         actions.Children.Add(cancel);
         actions.Children.Add(active);
@@ -417,6 +428,8 @@ public sealed partial class ThemePackStorePane : UserControl
 
     private async Task InstallAsync(LauncherThemeCatalogEntry entry)
     {
+        if (!LauncherVersionRequirement.Allows(entry.MinLauncherVersion))
+            return;
         if (_client is null)
         {
             SetMessage(entry.Id, _loc("themeStoreUnavailable"), error: true);

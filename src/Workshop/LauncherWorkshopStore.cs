@@ -15,6 +15,7 @@ internal enum ResolvedModDeployMode
     DllLoaderDir,
     ProxyRoot,
     AppDataMods,
+    VisePlugins,
 }
 
 internal enum WorkshopInstallState
@@ -625,6 +626,8 @@ internal static partial class LauncherWorkshopStore
     internal static ResolvedModDeployMode ResolveDeployMode(string? installLayout, string? targetRepo, string? buildDir)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
+        if (layout == LauncherWorkshopCatalogParser.LayoutVisePlugins)
+            return ResolvedModDeployMode.VisePlugins;
         if (string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase))
             return ResolvedModDeployMode.AppDataMods;
         if (string.Equals(layout, LauncherWorkshopCatalogParser.LayoutProxyRoot, StringComparison.OrdinalIgnoreCase))
@@ -885,6 +888,10 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (installTargets.Count > 0 && !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+            return new ModBatchOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language),
+                0, 0, installTargets.Count, []);
+
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         bool wasPreviouslyInstalled = reg.FindAll("mod", item.Id).Any(IsRecordPresentOnDisk);
         var details = new List<ModRepoOperationDetail>();
@@ -1084,7 +1091,7 @@ internal static partial class LauncherWorkshopStore
         string displayName = string.IsNullOrWhiteSpace(displayNameOverride) ? stem : displayNameOverride.Trim();
         string fileName = Path.GetFileName(sourceFilePath);
 
-        // Detect if local zip carries proxy/ entries (auto-larp) or standard mods-dir.
+        // Use the ASI entry points, not a versioned ZIP filename, as the local VISE identity.
         string layout = LauncherWorkshopCatalogParser.LayoutModsDir;
         List<string> detectedProxyFiles = [];
         if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase))
@@ -1092,6 +1099,13 @@ internal static partial class LauncherWorkshopStore
             try
             {
                 using var archive = ZipFile.OpenRead(sourceFilePath);
+                var plugins = ViseEntries(archive);
+                if (plugins.Length > 0)
+                {
+                    layout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
+                    var identity = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n", plugins)));
+                    id = "local.vise-" + Convert.ToHexString(identity)[..24].ToLowerInvariant();
+                }
                 foreach (var entry in archive.Entries)
                 {
                     if (string.IsNullOrEmpty(entry.Name))
@@ -1166,6 +1180,9 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+            return new WorkshopOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
+
         if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out var uri))
             return new WorkshopOperationResult(false, Loc(language,
                 "该扩展没有可信下载地址。",
@@ -1317,6 +1334,21 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
+            if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins)
+            {
+                foreach (string rel in record.Files.Where(IsToggleablePlugin))
+                {
+                    string source = record.Enabled ? rel : rel + DisabledSuffix;
+                    string other = record.Enabled ? rel + DisabledSuffix : rel;
+                    if (!ViseFileMatches(record, rel, source) || Path.Exists(Path.Combine(rootFull, other)))
+                        return new WorkshopOperationResult(false, Loc(language,
+                            $"VISE 文件已更改、缺失或同名文件冲突，未切换状态：{rel}",
+                            $"VISE 檔案已變更、遺失或同名檔案衝突，未切換狀態：{rel}",
+                            $"No changes made. A VISE file is missing, modified or conflicts with an existing file: {rel}",
+                            $"VISE ファイルの変更、欠落、重複があるため切り替えませんでした：{rel}"), rootFull, record);
+                }
+            }
+
             if (!enable)
             {
                 var disabledList = new List<string>();
@@ -1346,7 +1378,7 @@ internal static partial class LauncherWorkshopStore
                             }
                         }
 
-                        File.Move(src, dst, overwrite: true);
+                        File.Move(src, dst, overwrite: record.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins);
                         moved.Add((src, dst));
                         disabledList.Add(disabledRel);
                     }
@@ -1404,7 +1436,7 @@ internal static partial class LauncherWorkshopStore
                         }
                     }
 
-                    File.Move(src, dst, overwrite: true);
+                    File.Move(src, dst, overwrite: record.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins);
                     moved.Add((src, dst));
                 }
 

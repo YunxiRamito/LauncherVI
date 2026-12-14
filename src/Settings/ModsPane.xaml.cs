@@ -1493,9 +1493,11 @@ public sealed partial class ModsPane : UserControl
             recommendedRepos: [],
             existingRecords: [],
             targetVersion: null,
-            installLayout: LauncherWorkshopCatalogParser.LayoutModsDir,
+            installLayout: await Task.Run(() => LauncherWorkshopStore.IsLocalViseZip(filePath)).ConfigureAwait(true)
+                ? LauncherWorkshopCatalogParser.LayoutVisePlugins : LauncherWorkshopCatalogParser.LayoutModsDir,
             backupNoticeText: null,
             T,
+            _language,
             s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
 
         if (picker.GoToRepoPicker)

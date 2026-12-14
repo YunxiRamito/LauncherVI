@@ -513,6 +513,18 @@ public sealed partial class WorkshopPane : UserControl
         topGrid.Children.Add(kindBadge);
         root.Children.Add(topGrid);
 
+        bool compatible = LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        if (!string.IsNullOrWhiteSpace(item.MinLauncherVersion))
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
+                FontSize = 11.5,
+                Foreground = compatible ? _mutedBrush : _accentBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+
         // Description
         string desc = item.LocalizedDescription(_language);
         if (!string.IsNullOrWhiteSpace(desc))
@@ -637,7 +649,7 @@ public sealed partial class WorkshopPane : UserControl
         else if (isMod && !string.IsNullOrWhiteSpace(item.PackageUrl))
         {
             string primaryLabel;
-            if (modSummary is { HasUpdate: true })
+            if (compatible && modSummary is { HasUpdate: true })
             {
                 primaryLabel = string.Format(CultureInfo.CurrentCulture,
                     T("workshopModUpdateRepos", "更新 ({0} 仓)"), modSummary.OutdatedRepoCount);
@@ -652,7 +664,8 @@ public sealed partial class WorkshopPane : UserControl
                 primaryLabel = T("workshopInstall", "安装");
             }
 
-            var modBtn = CreateActionButton(primaryLabel, primary: true, enabled: !busy, $"WorkshopInstall_mod_{item.Id}");
+            var modBtn = CreateActionButton(primaryLabel, primary: true,
+                enabled: !busy && (compatible || modSummary is { InstalledRepoCount: > 0 }), $"WorkshopInstall_mod_{item.Id}");
             modBtn.Click += (_, _) => _ = ManageModAsync(item);
             actions.Children.Add(modBtn);
 
@@ -704,7 +717,7 @@ public sealed partial class WorkshopPane : UserControl
             string label = state == WorkshopInstallState.UpdateAvailable
                 ? T("workshopUpdate", "更新")
                 : T("workshopInstall", "安装");
-            var installBtn = CreateActionButton(label, primary: true, enabled: !busy, $"WorkshopInstall_{item.Kind}_{item.Id}");
+            var installBtn = CreateActionButton(label, primary: true, enabled: !busy && compatible, $"WorkshopInstall_{item.Kind}_{item.Id}");
             installBtn.Click += (_, _) => _ = InstallItemAsync(item);
             actions.Children.Add(installBtn);
 
@@ -801,6 +814,16 @@ public sealed partial class WorkshopPane : UserControl
         ReloadLocalState();
         var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
+        bool compatible = LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        if (!compatible)
+        {
+            // The picker normally schedules updates for every checked outdated build.
+            // Permit removal only, including when several outdated builds are checked.
+            if (modSummary.InstalledRepoCount == 0)
+                return;
+            deployedBuilds = deployedBuilds.Where(build => modSummary.ActiveRecords.Any(
+                record => LauncherWorkshopStore.MatchesTargetBuild(record, build))).ToArray();
+        }
         var dialogTheme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
 
         string title = modSummary.InstalledRepoCount > 0
@@ -819,14 +842,15 @@ public sealed partial class WorkshopPane : UserControl
             XamlRoot,
             dialogTheme,
             title,
-            intro,
+            compatible ? intro : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
             deployedBuilds,
-            item.TargetRepos,
+            compatible ? item.TargetRepos : [],
             modSummary.ActiveRecords,
-            item.Version,
+            compatible ? item.Version : null,
             item.InstallLayout,
             backupNotice,
             T,
+            _language,
             s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
 
         if (picker.GoToRepoPicker)
@@ -843,6 +867,19 @@ public sealed partial class WorkshopPane : UserControl
         {
             var installedIds = ComputeInstalledExtensionIdsForTargets(picker.InstallTargets);
             var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, _items, installedIds);
+            // Check the entire plan before downloading or installing any earlier dependency.
+            var incompatible = depPlan.MissingDependencies.FirstOrDefault(
+                dep => !LauncherVersionRequirement.Allows(dep.MinLauncherVersion));
+            if (incompatible is not null)
+            {
+                state.IsError = true;
+                state.Message = string.Format(CultureInfo.CurrentCulture,
+                    T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), incompatible.LocalizedTitle(_language),
+                    LauncherVersionRequirement.Label(incompatible.MinLauncherVersion, _language));
+                _states[key] = state;
+                RenderList();
+                return;
+            }
             if (depPlan.MissingDependencies.Count > 0 || depPlan.UnresolvedDependencyIds.Count > 0)
             {
                 bool proceed = await WorkshopModDialogs.ShowDependencyConfirmDialogAsync(
@@ -1095,6 +1132,8 @@ public sealed partial class WorkshopPane : UserControl
 
     private async Task InstallItemAsync(WorkshopItem item)
     {
+        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+            return;
         SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();

@@ -5,6 +5,56 @@ using System.Text.Json;
 
 namespace LauncherVI;
 
+/// <summary>Shared by the stand-alone theme store and the workshop, including dependency downloads.</summary>
+internal static class LauncherVersionRequirement
+{
+    private static readonly Version Current = typeof(LauncherVersionRequirement).Assembly.GetName().Version ?? new Version(0, 0, 0, 0);
+
+    internal static string Read(JsonElement item)
+    {
+        if (!item.TryGetProperty("minLauncherVersion", out var field))
+            return string.Empty;
+        // Preserve malformed declarations as blocked instead of silently dropping a requirement.
+        if (field.ValueKind != JsonValueKind.String) return "?";
+        string version = field.GetString()!.Trim();
+        return version.Length > 1 && (version[0] is 'v' or 'V') && char.IsAsciiDigit(version[1])
+            ? version[1..] : version;
+    }
+
+    private static Version Normalize(Version value) =>
+        new(value.Major, value.Minor, Math.Max(0, value.Build), Math.Max(0, value.Revision));
+
+    private static Version? Parse(string value) =>
+        value.Length <= 32 && value.All(c => c == '.' || char.IsAsciiDigit(c)) &&
+        Version.TryParse(value, out var parsed) ? Normalize(parsed) : null;
+
+    internal static bool Allows(string minimum, Version? current = null) =>
+        string.IsNullOrWhiteSpace(minimum) ||
+        (Parse(minimum) is { } required && Normalize(current ?? Current) >= required);
+
+    internal static string Label(string minimum, string language)
+    {
+        if (string.IsNullOrWhiteSpace(minimum))
+            return string.Empty;
+        if (Parse(minimum) is null)
+            return language switch
+            {
+                "en" => "Invalid minimum Launcher VI version. Installation blocked.",
+                "ja" => "Launcher VI の最低バージョンが不正なため、インストールできません。",
+                "zh-Hant" or "zh-TW" => "最低啟動器版本格式錯誤，無法安裝。",
+                _ => "最低启动器版本格式错误，无法安装。",
+            };
+        bool supported = Allows(minimum);
+        return language switch
+        {
+            "en" => supported ? $"Requires Launcher VI {minimum}+" : $"Update Launcher VI to {minimum} or later to install. Current version {Current}.",
+            "ja" => supported ? $"Launcher VI {minimum} 以上が必要" : $"インストールには Launcher VI {minimum} 以上が必要です。現在は {Current} です。",
+            "zh-Hant" or "zh-TW" => supported ? $"需要 Launcher VI {minimum} 或更新版本" : $"安裝前請將 Launcher VI 更新至 {minimum} 或更新版本。目前版本為 {Current}。",
+            _ => supported ? $"需要 Launcher VI {minimum} 或更高版本" : $"安装前请将 Launcher VI 更新至 {minimum} 或更高版本。当前版本为 {Current}。",
+        };
+    }
+}
+
 /// <summary>
 /// One downloadable theme pack listed in the remote catalogue
 /// (<c>https://dl.ramirinko.top/theme-packs/themes.json</c>).
@@ -21,7 +71,8 @@ internal sealed class LauncherThemeCatalogEntry
         Uri url,
         string? previewImage,
         IReadOnlyDictionary<string, string> description,
-        string author = "Launcher VI")
+        string author = "Launcher VI",
+        string minLauncherVersion = "")
     {
         Id = id;
         DisplayName = displayName;
@@ -33,6 +84,7 @@ internal sealed class LauncherThemeCatalogEntry
         PreviewImage = previewImage;
         Description = description;
         Author = string.IsNullOrWhiteSpace(author) ? "Launcher VI" : author;
+        MinLauncherVersion = minLauncherVersion;
     }
 
     internal string Id { get; }
@@ -43,6 +95,7 @@ internal sealed class LauncherThemeCatalogEntry
     internal string Sha256 { get; }
     internal Uri Url { get; }
     internal string Author { get; }
+    internal string MinLauncherVersion { get; }
 
     /// <summary>Optional preview artwork; parsed for forward compatibility, not fetched by the launcher.</summary>
     internal string? PreviewImage { get; }
@@ -222,7 +275,7 @@ internal sealed class LauncherThemeCatalog
             : "Launcher VI";
 
         return new LauncherThemeCatalogEntry(id, displayName, gameVariant, version, sizeBytes,
-            sha256.ToLowerInvariant(), url, previewImage, ReadDescription(item), author);
+            sha256.ToLowerInvariant(), url, previewImage, ReadDescription(item), author, LauncherVersionRequirement.Read(item));
     }
 
     private static IReadOnlyDictionary<string, string> ReadDescription(JsonElement item)
@@ -392,6 +445,7 @@ internal enum LauncherThemeDownloadFailure
     SizeMismatch,
     HashMismatch,
     Storage,
+    IncompatibleLauncher,
 }
 
 /// <summary>A download failed after the catalogue entry was accepted.</summary>
@@ -512,6 +566,9 @@ internal sealed class LauncherThemeCatalogClient
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         cancellation.ThrowIfCancellationRequested();
+        if (!LauncherVersionRequirement.Allows(entry.MinLauncherVersion))
+            throw new LauncherThemeDownloadException(LauncherThemeDownloadFailure.IncompatibleLauncher,
+                LauncherVersionRequirement.Label(entry.MinLauncherVersion, "en"));
 
         string directoryPath;
         try

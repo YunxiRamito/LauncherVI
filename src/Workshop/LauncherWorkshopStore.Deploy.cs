@@ -11,6 +11,54 @@ namespace LauncherVI;
 /// <summary>把 Mod 包部署到目标构建目录（纯搬迁自 LauncherWorkshopStore.cs）。</summary>
 internal static partial class LauncherWorkshopStore
 {
+    private static bool IsViseEntry(string path) =>
+        path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
+        path.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) &&
+        path.Length > "plugins/.asi".Length && path.LastIndexOf('/') == "plugins".Length;
+
+    private static string[] ViseEntries(ZipArchive archive)
+    {
+        var entries = archive.Entries.Where(e => e.Name.Length > 0)
+            .Select(e => e.FullName.Replace('\\', '/')).ToArray();
+        if (entries.Any(n => n.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)
+            || n.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase))) return [];
+        return entries.Where(IsViseEntry).Select(n => n.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    internal static bool IsLocalViseZip(string path)
+    {
+        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            if (new FileInfo(path).Length > MaxPackageBytes) return false;
+            using var archive = ZipFile.OpenRead(path);
+            return ViseEntries(archive).Length > 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false; // Import will report the archive error.
+        }
+    }
+
+    // Only consider the two documented loader locations within the selected build.
+    internal static string? VisePrefix(string root)
+    {
+        bool direct = LauncherPaths.TryResolveFileInside(root, "vise_core.dll", out _);
+        bool nested = LauncherPaths.TryResolveFileInside(root, "bin/vise_core.dll", out _);
+        return direct == nested ? null : nested ? "bin/" : "";
+    }
+
+    private static bool SafeVisePath(string path) =>
+        path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
+        !path.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) &&
+        path.Split('/').All(segment => segment.Length > 0 && !segment.EndsWith('.') && !segment.EndsWith(' ')
+            && segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+
+    private static bool ViseFileMatches(WorkshopInstalledRecord record, string relative, string fullPath) =>
+        record.FileHashes.TryGetValue(relative, out string? hash) &&
+        LauncherPaths.TryResolveFileInside(record.InstalledPath, fullPath, out string path) &&
+        string.Equals(hash, ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase);
+
     private static WorkshopOperationResult DeployModPackageToTarget(
         string packagePath,
         string packageFileName,
@@ -49,6 +97,14 @@ internal static partial class LauncherWorkshopStore
         string baseFull = Path.GetFullPath(baseDir);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
         bool useProxy = deployMode == ResolvedModDeployMode.ProxyRoot;
+        bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
+        string? visePrefix = vise ? VisePrefix(baseFull) : null;
+        if (vise && (visePrefix is null || !packageFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+            return new WorkshopOperationResult(false, Loc(language,
+                "请先安装 VISE，并确认仓库根目录和 bin 目录中只有一处包含 vise_core.dll。请选择插件 ZIP 包。",
+                "請先安裝 VISE，並確認儲存庫根目錄和 bin 目錄中只有一處包含 vise_core.dll。請選擇外掛 ZIP 檔。",
+                "Install VISE first. Keep vise_core.dll in either the build root or bin, not both. Select a plugin ZIP.",
+                "VISE を導入し、ルートか bin のどちらか一方に vise_core.dll を置いて、プラグインの ZIP を選択してください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
         var proxySet = new HashSet<string>(proxyFiles, StringComparer.OrdinalIgnoreCase);
 
@@ -56,6 +112,9 @@ internal static partial class LauncherWorkshopStore
         string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
         string tempStage = Path.Combine(stagingDir, $"stage-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempStage);
+        var backups = new List<(string Original, string Backup)>();
+        var created = new List<string>();
+        bool committed = false;
 
         try
         {
@@ -67,6 +126,7 @@ internal static partial class LauncherWorkshopStore
                     packagePath,
                     tempStage,
                     deployMode,
+                    visePrefix,
                     proxySet,
                     plannedFiles);
             }
@@ -98,6 +158,23 @@ internal static partial class LauncherWorkshopStore
                     "このリポジトリ配置に適用できる Mod ファイルがアーカイブ内にありません。"));
             }
 
+            var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (vise && previous is not null)
+            {
+                if (previous.InstallLayout != layout)
+                    throw new InvalidDataException("VISE layout conflict.");
+                foreach (string rel in previous.Files)
+                {
+                    string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
+                        ? rel + DisabledSuffix : rel;
+                    if (!SafeVisePath(rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? rel[4..] : rel) ||
+                        !LauncherPaths.TryResolveInside(baseFull, actual, out string path))
+                        throw new InvalidDataException("Invalid VISE ledger path.");
+                    if (File.Exists(path) && ViseFileMatches(previous, rel, path))
+                        owned.Add(path);
+                }
+            }
+
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
             {
@@ -106,6 +183,17 @@ internal static partial class LauncherWorkshopStore
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
                     return new WorkshopOperationResult(false, $"目标目录包含不安全的符号链接：{pf.TargetRel}");
 
+                if (vise)
+                {
+                    bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
+                        (File.Exists(path) && !owned.Contains(path));
+                    if (Conflict(resolvedDest) || (IsToggleablePlugin(pf.TargetRel) && Conflict(resolvedDest + DisabledSuffix)))
+                        return new WorkshopOperationResult(false, Loc(language,
+                            $"保留已有或已修改的文件，安装已取消：{pf.TargetRel}",
+                            $"保留已有或已修改的檔案，安裝已取消：{pf.TargetRel}",
+                            $"Installation stopped to preserve an existing or modified file: {pf.TargetRel}",
+                            $"既存または変更済みのファイルを保護するため、導入を中止しました：{pf.TargetRel}"));
+                }
                 if (pf.IsProxy && File.Exists(resolvedDest))
                 {
                     string? trackedSha = null;
@@ -121,7 +209,16 @@ internal static partial class LauncherWorkshopStore
 
             // Clean up previously tracked files for this exact target build (safe proxy check inside CleanupTrackedModFiles).
             bool preserveDisabledState = previous is not null && !previous.Enabled;
-            if (previous is not null)
+            if (vise)
+            {
+                foreach (string path in owned)
+                {
+                    string backup = Path.Combine(tempStage, $"prior-{backups.Count}");
+                    File.Move(path, backup);
+                    backups.Add((path, backup));
+                }
+            }
+            else if (previous is not null)
                 CleanupTrackedModFiles(previous);
 
             // Commit staged files atomically per file.
@@ -138,7 +235,8 @@ internal static partial class LauncherWorkshopStore
                 string? destParent = Path.GetDirectoryName(destFull);
                 if (!string.IsNullOrEmpty(destParent))
                     Directory.CreateDirectory(destParent);
-                File.Copy(pf.StagedPath, destFull, overwrite: true);
+                File.Copy(pf.StagedPath, destFull, overwrite: !vise);
+                if (vise) created.Add(destFull);
 
                 trackedRelFiles.Add(pf.TargetRel);
                 if (writeDisabled)
@@ -179,6 +277,7 @@ internal static partial class LauncherWorkshopStore
                 registry.ReplaceRecord(previous, modRecord);
             else
                 registry.Upsert(modRecord);
+            committed = true;
 
             LauncherLog.Write("workshop",
                 $"Deployed mod {id} ({version}, layout={layout}, proxy={useProxy}, {trackedRelFiles.Count} files) -> {target.Repo} ({baseFull})");
@@ -200,7 +299,25 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            LauncherPaths.DeleteTree(tempStage);
+            if (vise && !committed)
+            {
+                bool restored = true;
+                foreach (string file in created)
+                {
+                    try { File.Delete(file); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
+                }
+                foreach (var (original, backup) in backups)
+                {
+                    try { File.Move(backup, original); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
+                }
+                if (!restored)
+                    LauncherLog.Write("workshop", $"VISE rollback incomplete, retained staged backups at {tempStage}");
+                else
+                    LauncherPaths.DeleteTree(tempStage);
+            }
+            else LauncherPaths.DeleteTree(tempStage);
         }
     }
 
@@ -208,6 +325,7 @@ internal static partial class LauncherWorkshopStore
         string zipPath,
         string tempStage,
         ResolvedModDeployMode deployMode,
+        string? visePrefix,
         HashSet<string> proxySet,
         List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles)
     {
@@ -228,6 +346,9 @@ internal static partial class LauncherWorkshopStore
             validEntries.Add((entry, norm));
         }
 
+        bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
+        if (vise && !validEntries.Any(e => IsViseEntry(e.NormName)))
+            throw new InvalidDataException("VISE ZIP: plugins/*.asi missing.");
         bool hasModsFolder = validEntries.Any(e => e.NormName.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
         bool hasProxyFolder = validEntries.Any(e => e.NormName.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase));
 
@@ -241,6 +362,13 @@ internal static partial class LauncherWorkshopStore
 
             switch (deployMode)
             {
+                case ResolvedModDeployMode.VisePlugins:
+                    if (!norm.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!SafeVisePath(norm) || entry.FullName[0] is '/' or '\\' ||
+                        ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
+                        throw new InvalidDataException($"Invalid VISE entry: {norm}");
+                    targetRel = visePrefix + norm;
+                    break;
                 case ResolvedModDeployMode.AppDataMods:
                 {
                     if (norm.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase))
@@ -343,7 +471,10 @@ internal static partial class LauncherWorkshopStore
 
             string cleanRel = targetRel.Replace('\\', '/').TrimStart('/');
             if (cleanRel.Length == 0 || !seenRel.Add(cleanRel))
+            {
+                if (vise) throw new InvalidDataException($"Duplicate VISE entry: {cleanRel}");
                 continue;
+            }
 
             string stagedFile = Path.Combine(tempStage, $"{stageIdx++}-{Path.GetFileName(cleanRel)}");
             if (!LauncherPaths.TryResolveInside(tempStage, stagedFile, out string resolvedStage))
@@ -487,6 +618,12 @@ internal static partial class LauncherWorkshopStore
             string canonicalRel = rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase)
                 ? rel[..^DisabledSuffix.Length]
                 : rel;
+
+            if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+                (!ViseFileMatches(record, canonicalRel, resolved) ||
+                 rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
+                 record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)))
+                continue;
 
             // Never delete a third-party proxy DLL (e.g. if user replaced winmm.dll with MFG Unlocker).
             if (IsProxyRelativePath(canonicalRel, record.ProxyFiles))

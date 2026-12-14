@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="MinimumChecks.cs" />
     <Compile Include="WorkshopTestShims.cs" />
     <Compile Include="..\..\src\Engine\LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="..\..\src\Engine\LauncherInstalledBuilds.cs" Link="LauncherInstalledBuilds.cs" />
