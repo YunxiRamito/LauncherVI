@@ -119,16 +119,31 @@ public sealed partial class MainWindow
         var timer = DispatcherQueue.CreateTimer();
         timer.IsRepeating = false;
         timer.Interval = delay;
-        timer.Tick += (_, _) =>
+        timer.Tick += async (_, _) =>
         {
             if (_closed || App.HasUnhandledCrashOccurred)
                 return;
 
-            if (UpdateWatchdog.TryPromotePendingUpdate(installDir, LauncherBuildInfo.Version))
+            // A successful promotion may reclaim many files. Keep that I/O off the UI thread.
+            try
             {
-                LauncherLog.Write("update", "新版本已稳定运行并通过启动观察期");
+                bool promoted = await Task.Run(() => !App.HasUnhandledCrashOccurred &&
+                    UpdateWatchdog.TryPromotePendingUpdate(installDir, LauncherBuildInfo.Version,
+                        message => LauncherLog.Warn("update", message)));
+                if (promoted)
+                {
+                    LauncherLog.Write("update", "新版本已稳定运行并通过启动观察期");
+                    return;
+                }
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Warn("update", $"启动观察期转正失败：{error.GetType().Name}");
                 return;
             }
+
+            if (_closed || App.HasUnhandledCrashOccurred || timer != _pendingUpdatePromotionTimer)
+                return;
 
             // 首次 --launchervi-health-v1 进程可能在 UpdateHelper 写完 pending-update.json 之前起表；
             // 若观察期极短（如冒烟测试）尚未见到文件，补等 500ms 再检查一次。

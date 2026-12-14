@@ -9,8 +9,9 @@ using LauncherVI.Engine;
 using Microsoft.Win32.SafeHandles;
 
 bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
-if ((args.Length != 1 && !focused) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves].");
+bool extrasOnly = args.Length == 2 && args[1] == "--extras";
+if ((args.Length != 1 && !focused && !extrasOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -236,6 +237,12 @@ void TestGameDirectoryProbe()
 
 try
 {
+    if (extrasOnly)
+    {
+        await TestExtrasAsync();
+        Console.WriteLine($"PASS: {passed} extras checks");
+        return;
+    }
     TestShaderCleanup();
     TestGameDirectoryProbe();
     string download = Path.Combine(root, "optional.zip");
@@ -600,6 +607,17 @@ try
           && noRegistration.Kept.Any(item => item.Version == "20261207_1"),
         "without any registration the newest version is still kept");
 
+    await TestExtrasAsync();
+    TestInterruptedReplacementRecovery();
+    Console.WriteLine($"PASS: {passed} engine operation checks");
+}
+finally
+{
+    LauncherPaths.DeleteTree(root);
+}
+
+async Task TestExtrasAsync()
+{
     // ------------------------------------------------------------------ extras P0-1 & P0-2（目录 marker + 同分卷硬链接）
     string extrasRoot = Path.Combine(root, "extras-p0");
     string verADir = Path.Combine(extrasRoot, "20261208_1");
@@ -696,6 +714,18 @@ try
           && File.Exists(Path.Combine(verCDir, "shader-replace", "heap-2097152", "b.dxil")),
         "version C hardlinks intact files and falls back to normal extraction for missing entries");
 
+    // A/B/C 共享的文件被同长度改写。重装 C 时必须以 zip 内容修复，并与 A/B 分离。
+    string fileC = Path.Combine(verCDir, "shader-replace", "a.compute.dxil");
+    byte[] original = File.ReadAllBytes(fileA);
+    byte[] damaged = (byte[])original.Clone();
+    damaged[^1] ^= 1;
+    File.WriteAllBytes(fileA, damaged);
+    var repair = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verCDir,
+        (_, _) => { }, CancellationToken.None, "gamingwithhomie/larp", "20261208_3", zipSha);
+    Check(repair.Ok && File.ReadAllBytes(fileC).SequenceEqual(original)
+          && !SharesSameNtfsFile(fileA, fileC, out _) && File.ReadAllBytes(fileA).SequenceEqual(damaged),
+        "same-length corruption falls back to archive bytes without overwriting the old hardlink");
+
     // UrlCandidates: only GitHub hosts receive ghproxy prefixes; custom CDN stays direct.
     var ghCandidates = RepositoryExtras.UrlCandidates(
         "https://github.com/org/repo/releases/download/v1/dlss.zip",
@@ -754,13 +784,71 @@ try
           == RepositoryExtras.ExtraReadiness.Ready,
         "extra readiness reports Ready once marker exists");
 
-    TestInterruptedReplacementRecovery();
+    string filesDir = Path.Combine(root, "files");
+    string destination = Path.Combine(filesDir, "lib", "sample.dll");
+    string sha = Convert.ToHexString(SHA256.HashData("abcd"u8));
+    RepositoryExtra FilesExtra(string url, string hash, bool missingSecond = false)
+    {
+        var files = new List<RepositoryExtraFile> { new() { Name = "sample.dll", Url = url, Sha256 = hash } };
+        if (missingSecond)
+            files.Add(new RepositoryExtraFile { Name = "other.dll", Url = url });
+        return new RepositoryExtra
+        {
+            Id = "files", Target = "{installDir}", Marker = "lib/sample.dll",
+            Source = new RepositoryExtraSource { Kind = "files", Dir = "lib", Files = files },
+        };
+    }
+    Task<RepositoryExtraInstallOutcome> InstallAsync(RepositoryExtra item) =>
+        RepositoryExtras.EnsureAsync(item, filesDir, "", "", new Dictionary<string, string>(),
+            (_, _) => { }, (_, _) => { }, CancellationToken.None);
+    RepositoryExtras.ExtraReadiness Readiness(RepositoryExtra item, string state) =>
+        RepositoryExtras.CheckExtraReadiness(new RepositoryVersion { Name = "test", Extras = [item] },
+            new VersionContractContext { InstallDir = filesDir },
+            new Dictionary<string, string> { ["extra.files"] = state }, "files");
 
-Console.WriteLine($"PASS: {passed} engine operation checks");
-}
-finally
-{
-    LauncherPaths.DeleteTree(root);
+    Environment.SetEnvironmentVariable("LAUNCHER_ALLOW_UNVERIFIED_EXTRAS", null);
+    const string unused = "http://127.0.0.1:1/unused";
+    var invalid = FilesExtra(unused, "");
+    foreach (var item in new[] { invalid, FilesExtra(unused, sha, true), FilesExtra(unused, "  "), FilesExtra(unused, "12") })
+    {
+        var rejected = await InstallAsync(item);
+        Check(!rejected.Ok && rejected.Message.Contains("sha256") && !Directory.Exists(filesDir),
+            "missing or invalid hashes anywhere in a batch are rejected before installation starts");
+    }
+    Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+    File.WriteAllText(destination, "old!");
+    Check(!await RepositoryExtras.VerifyCommandFilesAsync(FilesExtra(unused, sha).Source!, filesDir,
+        (_, _) => { }, CancellationToken.None), "command fallback cannot reuse a stale marker after a failed download");
+    Check(Readiness(invalid, RepositoryExtras.DoneState) == RepositoryExtras.ExtraReadiness.PendingDownload
+        && Readiness(invalid, RepositoryExtras.InstalledState(invalid, filesDir)) == RepositoryExtras.ExtraReadiness.PendingDownload,
+        "leftover marker and old or debug success state cannot bless unhashed files");
+    const string response = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd";
+    await ServeDownloadAsync(async url =>
+    {
+        var item = FilesExtra(url, new string('a', 64));
+        var result = await InstallAsync(item);
+        Check(!result.Ok && File.ReadAllText(destination) == "old!" && !File.Exists(destination + ".part")
+            && Readiness(item, "") == RepositoryExtras.ExtraReadiness.PendingDownload,
+            "hash mismatch preserves previous destination, removes temporary bytes and stays pending");
+    }, response);
+    await ServeDownloadAsync(async url =>
+    {
+        var item = FilesExtra(url, sha);
+        var result = await InstallAsync(item);
+        string done = RepositoryExtras.InstalledState(item, filesDir);
+        Check(result.Ok && File.ReadAllText(destination) == "abcd"
+              && Readiness(item, done) == RepositoryExtras.ExtraReadiness.Ready,
+            "verified file and matching installation record report ready");
+        Check(await RepositoryExtras.VerifyCommandFilesAsync(item.Source!, filesDir, (_, _) => { }, CancellationToken.None),
+            "command fallback accepts the same verified content as the built-in downloader");
+        Check(Readiness(item, RepositoryExtras.DoneState) == RepositoryExtras.ExtraReadiness.PendingDownload
+              && Readiness(item, RepositoryExtras.InstalledState(item, verADir)) == RepositoryExtras.ExtraReadiness.PendingDownload
+              && Readiness(FilesExtra(url, new string('b', 64)), done) == RepositoryExtras.ExtraReadiness.PendingDownload,
+            "plain done, another target or a changed manifest does not qualify as a verified install");
+        File.Delete(destination);
+        Check(Readiness(item, done) == RepositoryExtras.ExtraReadiness.PendingDownload,
+            "deleted verified file is no longer ready");
+    }, response);
 }
 
 static async Task ServeDownloadAsync(Func<string, Task> download, string response,

@@ -1842,11 +1842,11 @@ public sealed partial class MainWindow
     }
 
     /// <summary>清除某仓库的所有 <c>extra.*</c> 结算状态（保留用户启动配置），供重装/切版或清理旧版永久跳过标记使用。</summary>
-    private static void ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
+    private static bool ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
     {
         var current = settings.LaunchProfileFor(repo);
         if (current.Count == 0)
-            return;
+            return true;
 
         HashSet<string>? targetKeys = onlyIds is null
             ? null
@@ -1864,9 +1864,12 @@ public sealed partial class MainWindow
                 kept[entry.Key] = entry.Value;
         }
         if (!removed)
-            return;
+            return true;
         settings.SaveLaunchProfile(repo, kept);
-        LauncherRuntime.Save();
+        if (LauncherSettingsStore.Save(settings))
+            return true;
+        settings.SaveLaunchProfile(repo, current);
+        return false;
     }
 
     /// <summary>日志里写清楚这条 extras 走哪条路装，省得用户以为又在让端口裸连。</summary>
@@ -1952,20 +1955,11 @@ public sealed partial class MainWindow
 
             string state = ExtraState(settings, repo, extra.Id);
             bool isSeedExtra = RepositoryExtras.IsPipelineSeedExtra(extra);
-            if (isSeedExtra)
+            if (RepositoryExtras.IsInstalled(state, target, extra))
             {
-                if (RepositoryExtras.IsSeedSettled(state, target, extra))
-                {
-                    job.Log($"可选文件 {extra.Id}：预置管线种子已合并（{target} 里有 {extra.Marker}）", "debug");
-                    continue;
-                }
-            }
-            else if (RepositoryExtras.MarkerPresent(target, extra.Marker))
-            {
-                // 文件已经在就算结算过；顺手补一条 done，下次连目录都不用扫。
-                // 记 debug 级：每次启动都写一行 info 太吵，但排查"到底检没检查"需要它。
-                job.Log($"可选文件 {extra.Id}：已就绪（{target} 里有 {extra.Marker}）", "debug");
-                if (!RepositoryExtras.IsSettledState(state, target, extra.Marker))
+                job.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
+                if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
+                    && !RepositoryExtras.IsSettledState(state, target, extra.Marker))
                     detectedDone.Add((extra.Id, RepositoryExtras.DoneState));
                 continue;
             }
@@ -1978,9 +1972,6 @@ public sealed partial class MainWindow
                 staleLegacySkips.Add(extra.Id);
                 job.Log($"可选文件 {extra.Id}：已清除旧版跳过/失败退避标记，重新加入本次组件勾选清单", "info");
             }
-
-            if (!isSeedExtra && RepositoryExtras.IsSettledState(state, target, extra.Marker))
-                continue;
 
             if (_extrasTempSkippedInLaunch.Contains(TempExtraSkipKey(repo, extra.Id)))
             {
@@ -2098,7 +2089,6 @@ public sealed partial class MainWindow
             PendingRepositoryExtra item = toInstall[index];
             RepositoryExtra extra = item.Extra;
             string target = item.Target;
-            bool isSeedExtra = item.IsSeedExtra;
 
             string baseCaption = Localized(extra.Downloading, _text.Get("extraDownloading"));
             string batchPrefix = toInstall.Count > 1 ? $"({index + 1}/{toInstall.Count}) " : string.Empty;
@@ -2106,9 +2096,13 @@ public sealed partial class MainWindow
             StartStage(caption);
             SetGameLaunchLoadingStatus(caption, null);
 
-            job.Log($"可选文件 {extra.Id}：{target} 里还没有 {extra.Marker}，开始安装 —— {DescribeExtra(extra)}");
+            job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {DescribeExtra(extra)}");
 
-            var outcome = await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
+            // Reinstallation may be cancelled or leave rejected command output at the old paths.
+            // Invalidate an earlier success before any of those files can be replaced.
+            var outcome = extra.Source is { Files.Count: > 0 } && !ClearExtraStates(settings, repo, [extra.Id])
+                ? new RepositoryExtraInstallOutcome(false, "无法清除旧的组件安装记录")
+                : await RepositoryExtras.EnsureAsync(extra, target, exe, installed.PortDir,
                 contractEnvironment,
                 (line, level) => job.Log(line, level),
                 (text, percent) => DispatcherQueue.TryEnqueue(() =>
@@ -2134,8 +2128,7 @@ public sealed partial class MainWindow
 
             if (outcome.Ok)
             {
-                MarkExtraState(settings, repo, extra.Id,
-                    isSeedExtra ? RepositoryExtras.SeedDoneState(extra) : RepositoryExtras.DoneState);
+                MarkExtraState(settings, repo, extra.Id, RepositoryExtras.InstalledState(extra, target));
                 job.Log($"可选文件 {extra.Id}：装好了 —— {outcome.Message}");
                 continue;
             }

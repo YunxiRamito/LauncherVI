@@ -9,11 +9,12 @@ using LauncherVI.Updates;
 
 Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
 Uri mirror = new("https://mirror.invalid/api/launcher/updates/stable/latest");
-string root = Path.Combine(Path.GetFullPath(args.Single()), Guid.NewGuid().ToString("N"));
+bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
+string root = Path.Combine(Path.GetFullPath(watchdogOnly ? args[0] : args.Single()), Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try
 {
-    if (OperatingSystem.IsWindows())
+    if (!watchdogOnly && OperatingSystem.IsWindows())
     {
         string runtime = Directory.CreateDirectory(Path.Combine(root, "runtime-check")).FullName;
         foreach (string name in new[] { "coreclr.dll", "Microsoft.UI.Xaml.dll", "Microsoft.Windows.SDK.NET.dll" })
@@ -44,11 +45,18 @@ try
     }
     using RSA rsa = RSA.Create(2048);
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
+    using var handler = new FakeHandler();
+    using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
+    if (watchdogOnly)
+    {
+        await CheckPendingUpdateWatchdogAndRollbackAsync(root, client, Sign);
+        if (args.Length == 3)
+            await CheckStagedRollbackHelperAsync(root, args[2]);
+        return;
+    }
     byte[] zip = Archive("LauncherVI.exe");
 byte[] envelope = Sign(zip, version: "0.1.1.1");
 byte[] stale = Sign(zip, version: "0.1.0.9");
-    using var handler = new FakeHandler();
-    using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
     handler.Reply = uri => uri == primary ? Response(stale) : Response(envelope);
     Assert((await client.CheckAsync("0.1.1.0"))!.FeedUri == mirror, "stale primary must fall back");
     handler.Reply = uri => uri == primary ? Response(Sign(zip, channel: "preview")) : Response(envelope);
@@ -438,11 +446,23 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     Assert(UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out var b3, out bool ex3)
         && b3!.BootAttempts == 3 && ex3, "boot attempt 3/2 must exceed limit and request rollback");
 
-    // 3. Promotion deletes pending-update.json when version matches.
-    Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.2.0"),
-        "promotion must not delete pending record for a different version");
-    Assert(UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1") && !File.Exists(pendingPath),
-        "promotion must delete pending-update.json for matching version");
+    // 3. A competing or unrelated installation must not invalidate rollback.
+    string other = Directory.CreateDirectory(Path.Combine(work, "other")).FullName;
+    File.WriteAllText(Path.Combine(other, "LauncherVI.exe"), "v0.3.3.1-exe");
+    Assert(UpdateWatchdog.TryReadPendingUpdateForVersion(other, "0.3.3.1") is null
+        && !UpdateWatchdog.TryRecordStartupAttempt(other, "0.3.3.1", out _, out _)
+        && UpdateWatchdog.TryReadPendingUpdate(install)?.BootAttempts == 3,
+        "a same-version sibling must not be eligible for crash rollback or increment the owner's counter");
+    Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.2.0")
+        && !UpdateWatchdog.TryPromotePendingUpdate(other, "0.3.3.1")
+        && File.Exists(pendingPath) && Directory.Exists(backup),
+        "a different version or sibling installation must not promote the pending update");
+    using (var wrongLock = File.Create(Path.Combine(other, UpdateInstallTransaction.LockFileName)))
+        await Reject<InvalidOperationException>(() =>
+        {
+            UpdateWatchdog.ExecutePendingRollback(pendingPath, wrongLock, null);
+            return Task.CompletedTask;
+        });
 
     // 4. Re-write pending-update.json with a pruned directory present in backup + fake helper log containing PII,
     //    then execute pending rollback and verify full restore + rollback-state.json + redacted crash receipt.
@@ -460,11 +480,21 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
         BootAttempts = 3,
     });
 
-    PendingRollbackResult rbResult = UpdateWatchdog.ExecutePendingRollback(
-        pendingPath,
-        reason: @"xaml: fail at C:\Users\AliceSecret\file.txt Authorization: Bearer topsecret_token_999",
-        pass1RetryDelaysMs: [10, 20],
-        pass2RetryDelaysMs: [10, 20]);
+    PendingRollbackResult rbResult;
+    string lockPath = Path.Combine(work, UpdateInstallTransaction.LockFileName);
+    using (var installLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+    {
+        Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1")
+            && !UpdateWatchdog.TryRecordStartupAttempt(install, "0.3.3.1", out _, out _)
+            && File.Exists(pendingPath) && Directory.Exists(backup),
+            "an active rollback must exclude promotion and startup record writes");
+        rbResult = UpdateWatchdog.ExecutePendingRollback(
+            pendingPath, installLock,
+            reason: @"xaml: fail at C:\Users\AliceSecret\file.txt Authorization: Bearer topsecret_token_999",
+            pass1RetryDelaysMs: [10, 20],
+            pass2RetryDelaysMs: [10, 20]);
+        Assert(installLock.CanWrite, "the helper must still own the lock after restoration");
+    }
 
     Assert(rbResult.FromVersion == "0.3.3.1" && rbResult.ToVersion == "0.3.2.0", "rollback result versions must match");
     Assert(File.ReadAllText(Path.Combine(install, "LauncherVI.exe")) == "v0.3.2.0-exe", "pending rollback must restore LauncherVI.exe");
@@ -523,7 +553,74 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
         UpdateWatchdog.ValidateBackupDirectory(Path.Combine(work, "not-a-rollback-dir"), work);
         return Task.CompletedTask;
     });
+    // 7. A separate successful update must release only its own backup after promotion.
+    string untouched = Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"))).FullName;
+    string healthyBackup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) => Task.FromResult(true));
+    Assert(File.Exists(Path.Combine(healthyBackup, "src", "pane.xbf")), "healthy update fixture must include a nested backup");
+    if (OperatingSystem.IsWindows())
+    {
+        using var blockDelete = File.Open(pendingPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1")
+            && File.Exists(pendingPath) && File.Exists(Path.Combine(healthyBackup, "LauncherVI.exe")),
+            "a failed pending-state deletion must leave rollback files available");
+    }
+    Assert(UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1")
+        && !File.Exists(pendingPath) && !Directory.Exists(healthyBackup) && Directory.Exists(untouched)
+        && File.ReadAllText(Path.Combine(install, "LauncherVI.exe")) == "v0.3.3.1-exe",
+        "promotion must reclaim only this update's backup and preserve the installed version");
+    Assert(!UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1"), "a completed promotion must not run twice");
+
+    string legacy = Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-manual")).FullName;
+    UpdateWatchdog.WritePendingUpdate(install, pending! with { BackupDirectory = legacy, InstallDirectory = null });
+    Assert(UpdateWatchdog.TryReadPendingUpdateForVersion(other, "0.3.3.1") is null
+        && UpdateWatchdog.TryReadPendingUpdateForVersion(install, "0.3.3.1") is not null,
+        "legacy records must use the same installation resolution as rollback");
+    Assert(UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1") && Directory.Exists(legacy),
+        "promotion must never recursively remove a legacy or manually named directory");
+    if (OperatingSystem.IsWindows())
+    {
+        string held = Path.Combine(untouched, "locked.dll");
+        using var locked = File.Create(held);
+        UpdateWatchdog.WritePendingUpdate(install, pending! with { BackupDirectory = untouched });
+        var warnings = new List<string>();
+        Assert(UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1", warnings.Add)
+            && !File.Exists(pendingPath) && File.Exists(held) && warnings.Count == 1,
+            "a locked backup must be reported without undoing promotion");
+    }
     Console.WriteLine("PASS: post-update watchdog pending-update.json, boot counter, promotion, ExecutePendingRollback, rollback-state suppression, and redacted rollback receipt");
+}
+
+// Optional Windows integration check: pass the built UpdateHelper output directory after --watchdog-only.
+static async Task CheckStagedRollbackHelperAsync(string root, string helperOutput)
+{
+    string work = Path.Combine(root, "watchdog-helper");
+    string install = Directory.CreateDirectory(Path.Combine(work, "app")).FullName;
+    string backup = Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"))).FullName;
+    string runtimeRoot = UpdateHelperStaging.GetRuntimeRoot(install);
+    string stage = UpdateHelperStaging.CreateUniqueDirectory(Path.Combine(runtimeRoot, "staging"), "helper-");
+    foreach (string file in Directory.EnumerateFiles(helperOutput))
+        File.Copy(file, Path.Combine(stage, Path.GetFileName(file)));
+    UpdateHelperStaging.CreateActiveLockFile(stage).Dispose();
+    string exe = Path.Combine(install, "LauncherVI.exe");
+    File.WriteAllText(exe, "new");
+    File.WriteAllText(Path.Combine(backup, "LauncherVI.exe"), "old");
+    File.WriteAllText(Path.Combine(install, "added.dll"), "added");
+    UpdateWatchdog.WritePendingUpdate(install, new PendingUpdateRecord(1, "0.3.3.1", "0.3.2.0", backup,
+        ["added.dll"], [], DateTimeOffset.UtcNow.ToString("O"), 3, 2, install));
+    string pending = UpdateWatchdog.GetPendingUpdatePath(install);
+    var start = new ProcessStartInfo(Path.Combine(stage, UpdateHelperStaging.HelperExecutableFileName))
+    {
+        UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work,
+        ArgumentList = { "--rollback-pending", pending, "--parent-pid", "2147483647", "--parent-start-utc-ticks", "1" },
+        Environment = { ["LAUNCHER_VI_NO_RELAUNCH"] = "1" },
+    };
+    using var helper = Process.Start(start)!;
+    await helper.WaitForExitAsync();
+    Assert(helper.ExitCode == 0 && File.ReadAllText(exe) == "old"
+        && !File.Exists(Path.Combine(install, "added.dll")) && !File.Exists(pending)
+        && UpdateWatchdog.TryReadRollbackState(install)?.BlockedVersion == "0.3.3.1",
+        $"staged UpdateHelper --rollback-pending must restore files and clear pending (exit={helper.ExitCode})");
+    Console.WriteLine("PASS: staged UpdateHelper --rollback-pending with an isolated installation");
 }
 
 static async Task CheckHealthReporterOffUiThreadAsync()
