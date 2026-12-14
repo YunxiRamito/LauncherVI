@@ -374,7 +374,10 @@ public sealed partial class PrecompilePane : UserControl
         if (contractPlan is null && (adapter is null || !LauncherPrecompile.Support(adapter).Supported))
         {
             if (contractError.Length > 0)
+            {
+                MainWindow.ReportLaunchFailure("precompile", contractError, repo: repo, operation: "Manual");
                 RunStatus.Text = contractError;
+            }
             return;
         }
 
@@ -398,17 +401,25 @@ public sealed partial class PrecompilePane : UserControl
             RunStatus.Text = detail.Length > 0 ? $"{progress.Percent}% · {detail}" : _loc("precompileRunning");
         });
 
+        var token = _cancellation.Token;
         bool completed = false;
+        bool reported = false;
         try
         {
             var (ok, error, cacheDir, exitCode) = contractPlan is not null
-                ? await LauncherPrecompile.RunPlanAsync(job, contractPlan, _cancellation.Token,
+                ? await LauncherPrecompile.RunPlanAsync(job, contractPlan, token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true)
                 : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
-                    LauncherRuntime.GameExePath(), _cancellation.Token,
+                    LauncherRuntime.GameExePath(), token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true);
             // 面板上没有日志页，但失败排查全靠这一行：写进日志文件，别只留在界面上。
             LauncherLog.Write("precompile", $"预编译进程退出码 {exitCode.ToString(CultureInfo.InvariantCulture)}（缓存 {cacheDir}）");
+            if (!ok && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
+            {
+                reported = true;
+                MainWindow.ReportLaunchFailure("precompile", error, exitCode: exitCode, repo: repo, operation: "Manual",
+                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+            }
             completed = ok;
             if (ReferenceEquals(_job, job))
             {
@@ -429,8 +440,12 @@ public sealed partial class PrecompilePane : UserControl
             if (ReferenceEquals(_job, job))
                 RunStatus.Text = _loc("precompileCancelled");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+                                          or ArgumentException or System.ComponentModel.Win32Exception or InvalidDataException)
         {
+            if (!reported && !completed && ReferenceEquals(_job, job) && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled)
+                MainWindow.ReportLaunchFailure("precompile", error: error, repo: repo, operation: "Manual",
+                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
             if (ReferenceEquals(_job, job))
                 RunStatus.Text = error.Message;
         }

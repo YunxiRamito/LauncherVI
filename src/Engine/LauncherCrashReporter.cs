@@ -162,7 +162,8 @@ internal static class LauncherCrashReporter
         string? updateHelperLogPath = null,
         string? queueDirectory = null,
         IEnumerable<string>? extraPrivateRoots = null,
-        DateTimeOffset? timestampUtc = null)
+        DateTimeOffset? timestampUtc = null,
+        bool includeLauncherLog = true)
     {
         try
         {
@@ -172,10 +173,10 @@ internal static class LauncherCrashReporter
             Directory.CreateDirectory(targetQueueDir);
             PruneQueueDirectory(targetQueueDir);
 
-            string resolvedLauncherLog = string.IsNullOrWhiteSpace(launcherLogPath)
+            string resolvedLauncherLog = includeLauncherLog && string.IsNullOrWhiteSpace(launcherLogPath)
                 ? LauncherPaths.LogFile
-                : launcherLogPath;
-            string logTail = ReadLogTail(resolvedLauncherLog, DefaultLogTailLines, 12 * 1024);
+                : launcherLogPath ?? string.Empty;
+            string logTail = includeLauncherLog ? ReadLogTail(resolvedLauncherLog, DefaultLogTailLines, 12 * 1024) : string.Empty;
             // Use the existing bounded, redacted tail. Keep volatile UI state out of the fingerprint.
             string context = LauncherCrashContext.Describe(exception);
             if (context.Length != 0) logTail += "\n" + context;

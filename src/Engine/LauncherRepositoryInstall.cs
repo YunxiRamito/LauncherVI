@@ -21,6 +21,8 @@ internal sealed record RepositoryInstallResult(
     InstalledBuild? Build = null,
     int RetryAfterSeconds = 0)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Exception? Cause { get; init; }
     internal bool Ok => Failure == RepositoryInstallFailure.None && Build is not null;
 }
 
@@ -133,11 +135,11 @@ internal static class LauncherRepositoryInstall
         catch (RepositoryQuotaException error)
         {
             return new RepositoryInstallResult(RepositoryInstallFailure.Quota, error.Message,
-                RetryAfterSeconds: error.RetryAfterSeconds);
+                RetryAfterSeconds: error.RetryAfterSeconds) { Cause = error };
         }
-        catch (RepositoryAuthorizationException)
+        catch (RepositoryAuthorizationException error)
         {
-            return new RepositoryInstallResult(RepositoryInstallFailure.Authorization, "启动器授权已失效");
+            return new RepositoryInstallResult(RepositoryInstallFailure.Authorization, "启动器授权已失效") { Cause = error };
         }
         catch (OperationCanceledException)
         {
@@ -146,7 +148,7 @@ internal static class LauncherRepositoryInstall
         catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
                                           or UnauthorizedAccessException)
         {
-            return new RepositoryInstallResult(RepositoryInstallFailure.Network, error.Message);
+            return new RepositoryInstallResult(RepositoryInstallFailure.Network, error.Message) { Cause = error };
         }
     }
 }
