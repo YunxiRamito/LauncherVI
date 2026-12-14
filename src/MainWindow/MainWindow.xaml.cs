@@ -53,6 +53,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _infoWindowClient.Attach(DispatcherQueue, _text, NoticeStyle, () => _account?.Uid ?? 0);
         SmoothVisualEdges(Root);
         Title = $"Launcher VI · v{LauncherBuildInfo.DisplayVersion}";
         VersionBadgeText.Text = "v" + LauncherBuildInfo.DisplayVersion;
@@ -494,6 +495,12 @@ public sealed partial class MainWindow : Window
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();
+
+        if (LauncherSingleInstance.NotificationProbe)
+        {
+            DispatcherQueue.TryEnqueue(() => OpenSettingsCategory(PreferencesPane.SelectNotificationsCategory, initialCategory: "notifications"));
+            return;
+        }
 
         // 非首屏所需的网络/更新检查与图标预热放到首帧绘制之后，避免抢占启动首屏渲染。
         bool healthProbeActive = IsUpdateHealthProbeActive();

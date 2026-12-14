@@ -111,6 +111,7 @@ internal static partial class LauncherProtocol
         ["ai"] = "settings/ai",
         ["about"] = "settings/about",
         ["settings"] = "settings",
+        ["settings/notifications"] = "settings/notifications",
         ["settings/general"] = "settings/general",
         ["settings/account"] = "settings/account",
         ["settings/appearance"] = "settings/appearance",

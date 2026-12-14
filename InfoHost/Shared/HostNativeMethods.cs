@@ -10,6 +10,9 @@ internal static class Constants
 internal static class NativeMethods
 {
     internal const int GWL_STYLE = -16;
+    internal const int GWL_EXSTYLE = -20;
+    internal const long WS_EX_NOACTIVATE = 0x08000000;
+    internal const long WS_EX_TOOLWINDOW = 0x00000080;
     internal const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     internal const int DWMWCP_ROUND = 2;
     internal const int DWMWA_BORDER_COLOR = 34;
@@ -21,6 +24,16 @@ internal static class NativeMethods
     internal const uint SWP_NOACTIVATE = 16;
     internal const uint SWP_FRAMECHANGED = 32;
     internal const uint SWP_SHOWWINDOW = 64;
+
+    internal delegate nint SubclassProc(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+    [DllImport("comctl32.dll")]
+    internal static extern bool SetWindowSubclass(nint hwnd, SubclassProc callback, nuint id, nuint data);
+    [DllImport("comctl32.dll")]
+    internal static extern bool RemoveWindowSubclass(nint hwnd, SubclassProc callback, nuint id);
+    [DllImport("comctl32.dll")]
+    internal static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern uint RegisterWindowMessageW(string name);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     internal static extern IntPtr GetWindowLongPtr(IntPtr handle, int index);

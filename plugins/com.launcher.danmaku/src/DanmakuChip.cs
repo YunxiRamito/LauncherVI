@@ -119,6 +119,7 @@ internal static class DanmakuChip
         /// <summary>宿主的身份标签工厂：给了就用主界面那枚（带动效），没给才退回自绘。</summary>
         internal IRankBadgeService? Badges { get; init; }
         internal bool ShowLikes { get; init; }
+        internal IReadOnlyDictionary<string, DanmakuReceipt>? Receipts { get; init; }
         internal string Origin { get; init; }
         internal string Language { get; init; }
         internal Action<string>? Note { get; init; }
@@ -183,6 +184,7 @@ internal static class DanmakuChip
 
         private DanmakuTheme.CardAppearance _appearance;
         private bool _pointerOver;
+        internal TextBlock? ReceiptLine { get; init; }
 
         internal ChipVisual(
             Border card,
@@ -342,6 +344,8 @@ internal static class DanmakuChip
 
             if (_timeText is not null)
                 _timeText.Foreground = new SolidColorBrush(next.TimeInk);
+            if (ReceiptLine is not null)
+                ReceiptLine.Foreground = new SolidColorBrush(next.TimeInk);
 
             if (_quoteButton is not null)
             {
@@ -370,6 +374,34 @@ internal static class DanmakuChip
             _thinking?.ApplyTheme(next, square);
             if (_likeCount is not null)
                 PaintLikes();
+        }
+
+        internal void UpdateReceipt(DanmakuReceipt? snapshot, string lang)
+        {
+            if (ReceiptLine is not { } line) return;
+            if (snapshot is null)
+            {
+                line.Text = string.Empty;
+                if (line.Parent is Viewbox box) box.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var (_, received, deferred) = snapshot.Value;
+            string text = DanmakuLocale.Pick(lang,
+                $"{received} 人已收到   ·   {deferred} 人已延后",
+                $"{received} 人已收到   ·   {deferred} 人已延後",
+                $"{received} received   ·   {deferred} deferred",
+                $"{received} 人に配信済み   ·   {deferred} 人は保留中");
+            if (line.Text == text) return;
+            line.Text = text;
+            if (!line.IsLoaded || !DanmakuWhaleAnimation.MotionEnabled || !DanmakuWhaleAnimation.SystemAnimationsEnabled)
+                return;
+            var visual = ElementCompositionPreview.GetElementVisual(line);
+            var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(0f, 0.48f);
+            fade.InsertKeyFrame(1f, 1f, visual.Compositor.CreateCubicBezierEasingFunction(
+                new Vector2(0.16f, 1f), new Vector2(0.3f, 1f)));
+            fade.Duration = TimeSpan.FromMilliseconds(170);
+            visual.StartAnimation("Opacity", fade);
         }
 
         internal void UpdateLike(int count, bool liked)
@@ -530,6 +562,31 @@ internal static class DanmakuChip
         Grid.SetRow(body, row++);
         rows.Children.Add(body);
 
+        TextBlock? receiptLine = null;
+        if (message.MentionAll && style.Receipts is not null)
+        {
+            // Reserve one line before measuring live flights. Counts change in place without shifting lanes.
+            receiptLine = new TextBlock
+            {
+                FontSize = Math.Max(10, style.QuoteFont),
+                Foreground = new SolidColorBrush(appearance.TimeInk),
+                Text = "—   ·   —",
+                MinWidth = 180 * style.Zoom,
+            };
+            AutomationProperties.SetAutomationId(receiptLine, "DanmakuReceiptCounts");
+            var box = new Viewbox
+            {
+                Child = receiptLine,
+                StretchDirection = StretchDirection.DownOnly,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Height = Math.Ceiling(receiptLine.FontSize * 1.5),
+                IsHitTestVisible = false,
+            };
+            rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(box, row++);
+            rows.Children.Add(box);
+        }
+
         // —— AI 回答链接行 ——
         if (message.IsAi && (message.Page.Length > 0 || message.Citations.Count > 0) &&
             BuildAnswerLinksRow(message, style, appearance, answerPills) is { } answerLinks)
@@ -603,7 +660,7 @@ internal static class DanmakuChip
             card.MaxWidth = maxWidth;
         AutomationProperties.SetName(card, $"{DisplayName(message, style.Language)}: {message.Text}");
 
-        return new ChipVisual(
+        var visual = new ChipVisual(
             card,
             stripe,
             headParts.AvatarFrame,
@@ -632,7 +689,10 @@ internal static class DanmakuChip
             message.Likes,
             headParts.AvatarKind,
             headParts.BadgeText,
-            quoteText);
+            quoteText) { ReceiptLine = receiptLine };
+        if (receiptLine is not null && style.Receipts!.TryGetValue(message.Id, out var receipt))
+            visual.UpdateReceipt(receipt, style.Language);
+        return visual;
     }
 
     private readonly record struct HeadParts(

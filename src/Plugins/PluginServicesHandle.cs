@@ -18,6 +18,8 @@ internal static class PluginServiceBindings
         (typeof(ILauncherEvents), facade => facade.Events, null),
         (typeof(IRankBadgeService), facade => facade.Badges, null),
         (typeof(IFilePickerService), facade => facade.Files, null),
+        (typeof(IPluginNotifications), facade => facade.Notifications, null),
+        (typeof(IDanmakuNotifications), facade => facade.Manifest.Id == "com.launcher.danmaku" ? LauncherInfoWindowClient.Current : null, null),
         (typeof(IPluginBus), facade => facade.Bus, null),
         (typeof(IHostWindowState), facade => facade.Window, null),
         (typeof(IPluginAccount), facade => facade.Account, null),

@@ -41,6 +41,7 @@ public sealed partial class MainWindow
         }
         if (_account is not null)
         {
+            _infoWindowClient.ResetAccount();
             _account = null;
             _rememberedAccount = null;
             _wornRankTags = null;
@@ -51,8 +52,6 @@ public sealed partial class MainWindow
             _accountStatus = null;
             ApplyAppearance();
             UpdateAccountDisplay();
-            if (!_closed)
-                ShowLauncherNotice(_text.Get("accountSignOut"), _text.Get("guest"));
             return;
         }
 
@@ -96,15 +95,15 @@ public sealed partial class MainWindow
                 }
             }
             await ApplyAccountAsync(account, signInToken).ConfigureAwait(true);
-            var nickname = string.IsNullOrWhiteSpace(account.Nickname) ? _text.Get("accountNoNickname") : account.Nickname;
+            var nickname = string.IsNullOrWhiteSpace(account.Nickname) ? account.Username : account.Nickname;
             if (!_closed)
-                ShowLauncherNotice(_text.Get("account"), $"{_text.Get("accountNickname")}: {nickname}");
+                ShowLauncherNotice("account.welcome", _text.Get("noticeAccount"), string.Format(_text.Get("noticeWelcome"), nickname));
         }
         catch (LauncherAuthorizationDeniedException)
         {
             _accountStatus = "accountDenied";
             if (!_closed)
-                ShowLauncherNotice(_text.Get("account"), _text.Get("accountDenied"));
+                ShowLauncherNotice("account.denied", _text.Get("noticeAccount"), _text.Get("noticeDenied"));
         }
         catch (OperationCanceledException)
         {
@@ -112,7 +111,7 @@ public sealed partial class MainWindow
             _accountStatus = timeout.IsCancellationRequested && !attempt.IsCancellationRequested ? "accountTimedOut" : null;
             if (timeout.IsCancellationRequested && !attempt.IsCancellationRequested)
                 if (!_closed)
-                    ShowLauncherNotice(_text.Get("account"), _text.Get("accountTimedOut"));
+                    ShowLauncherNotice("account.timeout", _text.Get("noticeAccount"), _text.Get("noticeTimeout"));
         }
         catch (Exception error) when (error is LauncherAuthorizationFailedException or LauncherAuthorizationUnavailableException
             or HttpRequestException or IOException or SocketException or JsonException or InvalidDataException
@@ -120,7 +119,8 @@ public sealed partial class MainWindow
         {
             _accountStatus = error is TimeoutException ? "accountTimedOut" : "accountUnavailable";
             if (!_closed)
-                ShowLauncherNotice(_text.Get("account"), _text.Get(_accountStatus));
+                ShowLauncherNotice(error is TimeoutException ? "account.timeout" : "account.failure", _text.Get("noticeAccount"),
+                    _text.Get(error is TimeoutException ? "noticeTimeout" : "noticeFailure"));
         }
         finally
         {
@@ -181,13 +181,13 @@ public sealed partial class MainWindow
         {
             Uri uri = await LauncherAccountClient.GetPersonalCenterUriAsync(_text.Language, _lifetime.Token);
             if (!_closed && _account?.Uid == account.Uid && !await LauncherAccountClient.OpenAuthorizationPageAsync(uri) && !_closed)
-                ShowLauncherNotice(_text.Get("accountMenuPersonalCenter"), _text.Get("accountOpenFailed"));
+                ShowLauncherNotice("account.center", _text.Get("noticeAccount"), _text.Get("noticeCenter"));
         }
         catch (OperationCanceledException) when (_closed) { }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or UnauthorizedAccessException or COMException or OperationCanceledException)
         {
             if (!_closed)
-                ShowLauncherNotice(_text.Get("accountMenuPersonalCenter"), _text.Get("accountOpenFailed"));
+                ShowLauncherNotice("account.center", _text.Get("noticeAccount"), _text.Get("noticeCenter"));
         }
         finally
         {
@@ -345,6 +345,7 @@ public sealed partial class MainWindow
         _accountAvatarPng = pictures.Details is null ? null : png;
         _accountAvatarSampleSize = sampleSize;
         (_greetingAvatarSource, _accountAvatar) = pictures;
+        if (_account?.Uid != account.Uid) _infoWindowClient.ResetAccount();
         _account = account;
         _rememberedAccount = null;
         _wornRankTags = null;
@@ -454,6 +455,7 @@ public sealed partial class MainWindow
         _rememberedAccount = account;
         if (_account?.Uid == account.Uid)
         {
+            _infoWindowClient.ResetAccount();
             _account = null;
             _wornRankTags = null;
         }

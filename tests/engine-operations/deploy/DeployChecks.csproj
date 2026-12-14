@@ -21,6 +21,7 @@
     <Compile Include="../../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
     <Compile Include="../../../src/Engine/LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
     <Compile Include="../../../src/Engine/LauncherProcess.cs" Link="LauncherProcess.cs" />
+    <Compile Include="../../../src/Engine/NotificationSettings.cs" Link="NotificationSettings.cs" />
     <Compile Include="../../../src/Engine/LauncherSettings.cs" Link="LauncherSettings.cs" />
   </ItemGroup>
 </Project>

@@ -26,7 +26,12 @@ internal sealed record InfoMessage(
     string Theme = "System",
     string Material = "Mica",
     string WindowStyle = "Windows11",
-    string Accent = "#0078D7");
+    string Accent = "#0078D7",
+    string Sound = "none",
+    int Volume = 50,
+    bool SoundOnly = false,
+    bool PlainText = true,
+    bool ReduceMotion = false);
 
 internal static class Program
 {
@@ -37,11 +42,14 @@ internal static class Program
     private static void Main(string[] args)
     {
         bool isStarScoutReport = args.Any(a => string.Equals(a, "--star-scout-report", StringComparison.OrdinalIgnoreCase));
+#if DEBUG
         bool isStarScoutDemo = args.Any(a => string.Equals(a, "--star-scout-demo", StringComparison.OrdinalIgnoreCase));
+#else
+        bool isStarScoutDemo = false;
+#endif
         if (isStarScoutReport || isStarScoutDemo)
         {
             string sTheme = GetOption(args, "--theme=", "Dark");
-            bool isDark = !string.Equals(sTheme, "Light", StringComparison.OrdinalIgnoreCase);
             try
             {
                 WinRT.ComWrappersSupport.InitializeComWrappers();
@@ -49,8 +57,14 @@ internal static class Program
                 {
                     var dispatcher = DispatcherQueue.GetForCurrentThread();
                     SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(dispatcher));
-                    _application = new InfoApplication(string.Empty, sTheme, "Mica", "Windows11", "#D65BFF",
-                        starScoutMode: isStarScoutDemo ? StarScoutHostMode.Demo : StarScoutHostMode.Stdin);
+                    _application = new InfoApplication(string.Empty, sTheme,
+                        GetOption(args, "--material=", "Mica"), GetOption(args, "--window-style=", "Windows11"),
+                        GetOption(args, "--accent=", "#D65BFF"),
+                        starScoutMode: isStarScoutDemo ? StarScoutHostMode.Demo : StarScoutHostMode.Stdin,
+                        resultOnly: args.Contains("--result-only"),
+                        reduceMotion: args.Contains("--reduce-motion"),
+                        scoutTitle: GetOption(args, "--title=", "星探飞船收集中"),
+                        scoutDetail: GetOption(args, "--detail=", "收集零碎的帧数碎片..."));
                 });
             }
             catch (Exception error)
@@ -102,7 +116,11 @@ internal sealed record StarScoutProgressMessage(
     double Percent = 0,
     string Text = "",
     bool Done = false,
-    bool Ok = true);
+    bool Ok = false,
+    string Sound = "none",
+    int Volume = 50,
+    bool SilentClose = false,
+    string Title = "");
 
 public sealed partial class InfoApplication : Application
 {
@@ -112,11 +130,16 @@ public sealed partial class InfoApplication : Application
     private readonly string _windowStyle;
     private readonly string _accent;
     private readonly StarScoutHostMode _starScoutMode;
+    private readonly bool _resultOnly;
+    private readonly bool _reduceMotion;
+    private readonly string _scoutTitle;
+    private readonly string _scoutDetail;
     private InfoWindow? _window;
     private DispatcherQueueTimer? _closeMonitor;
 
     internal InfoApplication(string session, string theme, string material, string windowStyle, string accent,
-        StarScoutHostMode starScoutMode = StarScoutHostMode.None)
+        StarScoutHostMode starScoutMode = StarScoutHostMode.None, bool resultOnly = false,
+        bool reduceMotion = false, string scoutTitle = "", string scoutDetail = "")
     {
         InitializeComponent();
         _session = session;
@@ -125,14 +148,34 @@ public sealed partial class InfoApplication : Application
         _windowStyle = windowStyle;
         _accent = accent;
         _starScoutMode = starScoutMode;
+        _resultOnly = resultOnly;
+        _reduceMotion = reduceMotion;
+        _scoutTitle = scoutTitle;
+        _scoutDetail = scoutDetail;
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (_starScoutMode == StarScoutHostMode.None)
+        {
+            _ = ReceiveAsync();
+            return;
+        }
         ApplyAppearance(_theme, _material, _windowStyle, _accent);
-        var window = new InfoWindow(DispatcherQueue.GetForCurrentThread());
+        var window = CreateWindow(_reduceMotion);
+        if (!_resultOnly)
+        {
+            window.ShowStarScout(_scoutTitle, _scoutDetail, _starScoutMode == StarScoutHostMode.Demo ? 16 : 5);
+            window.Show();
+        }
+        _ = _starScoutMode == StarScoutHostMode.Demo
+            ? RunStarScoutDemoAsync(window) : ReadStarScoutStdinAsync(window);
+    }
+
+    private InfoWindow CreateWindow(bool reduceMotion)
+    {
+        var window = new InfoWindow(DispatcherQueue.GetForCurrentThread(), reduceMotion);
         _window = window;
-        window.NoticeAction += (_, _) => window.Close();
         _closeMonitor = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _closeMonitor.Interval = TimeSpan.FromMilliseconds(100);
         _closeMonitor.Tick += (_, _) =>
@@ -144,23 +187,7 @@ public sealed partial class InfoApplication : Application
             }
         };
         _closeMonitor.Start();
-
-        if (_starScoutMode == StarScoutHostMode.Demo)
-        {
-            window.ShowStarScout("星探飞船收集中", "收集零碎的帧数碎片...", 16);
-            window.Show();
-            _ = RunStarScoutDemoAsync(window);
-            return;
-        }
-        if (_starScoutMode == StarScoutHostMode.Stdin)
-        {
-            window.ShowStarScout("星探飞船收集中", "收集零碎的帧数碎片...", 5);
-            window.Show();
-            _ = ReadStarScoutStdinAsync(window);
-            return;
-        }
-
-        _ = ReceiveAsync();
+        return window;
     }
 
     private async Task ReceiveAsync()
@@ -172,20 +199,46 @@ public sealed partial class InfoApplication : Application
             await pipe.ConnectAsync(timeout.Token);
             using var reader = new StreamReader(pipe, Encoding.UTF8);
             string? line = await reader.ReadLineAsync(timeout.Token);
-            if (line is null || line.Length > 8192)
+            if (line is null || line.Length > 32768)
                 throw new InvalidDataException("Invalid notification payload.");
 
             var message = JsonSerializer.Deserialize<InfoMessage>(line);
+            if (message is { Command: "Notice", SoundOnly: true })
+            {
+#if DEBUG
+                await NoticeSound.PlayAsync(message.Sound, message.Volume);
+#else
+                if (message.Sound == "message") await NoticeSound.PlayAsync("message", message.Volume);
+#endif
+                Exit();
+                return;
+            }
             if (message is not { Command: "Notice" } || string.IsNullOrWhiteSpace(message.NoticeId) ||
                 string.IsNullOrWhiteSpace(message.Title) || message.Detail is null || message.Title.Length > 256 ||
                 message.Detail.Length > 4096 || message.NoticeId.Length > 128 || message.Accent is null ||
                 message.Accent.Length != 7 || (message.Buttons?.Length ?? 0) > 2)
                 throw new InvalidDataException("Invalid notification message.");
 
+            var firstFrame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startAnimation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var audio = NoticeSound.PlayAsync(message.Sound == "message" ? message.Sound : "none", message.Volume,
+                firstFrame.Task, startAnimation, () => _window?.IsClosing == true);
             ApplyAppearance(message.Theme, message.Material, message.WindowStyle, message.Accent);
-            _window!.Show();
-            _window.ShowNotice(message.NoticeId, message.Title, message.Detail, message.PublishedAt,
-                message.Buttons ?? Array.Empty<string>(), message.IsLocal, message.AutoDismiss);
+            var window = CreateWindow(message.ReduceMotion);
+            window.PendingAudio = audio;
+            window.AudioReady = startAnimation.Task;
+            window.FirstFrame = firstFrame;
+            window.NoticeDisplayed += _ =>
+            {
+                try
+                {
+                    Console.Out.WriteLine("visible");
+                    Console.Out.Flush();
+                }
+                catch (IOException) { }
+            };
+            window.ShowNotice(message.NoticeId, message.Title, message.Detail, message.PlainText);
+            window.Show();
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or JsonException or InvalidDataException)
         {
@@ -211,7 +264,7 @@ public sealed partial class InfoApplication : Application
         catch { }
     }
 
-    private static async Task ReadStarScoutStdinAsync(InfoWindow window)
+    private async Task ReadStarScoutStdinAsync(InfoWindow window)
     {
         var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         bool completed = false;
@@ -219,7 +272,7 @@ public sealed partial class InfoApplication : Application
         try
         {
             using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-            while (!window.IsClosed)
+            while (!window.IsClosing)
             {
                 string? line = await reader.ReadLineAsync();
                 if (line is null)
@@ -228,31 +281,40 @@ public sealed partial class InfoApplication : Application
                     continue;
                 var msg = JsonSerializer.Deserialize<StarScoutProgressMessage>(line, opts);
                 if (msg is null) continue;
+                if (msg.SilentClose)
+                {
+                    window.Close();
+                    return;
+                }
+                if (_resultOnly && !msg.Done) continue;
 
                 long elapsed = Environment.TickCount64 - lastStepTick;
                 int minGap = msg.Done ? 240 : 180;
                 if (elapsed < minGap)
                     await Task.Delay((int)(minGap - elapsed));
-                if (window.IsClosed)
+                if (window.IsClosing)
                     break;
                 lastStepTick = Environment.TickCount64;
 
                 if (msg.Done)
                 {
                     completed = true;
-                    window.CompleteStarScout(msg.Ok, msg.Ok ? "星探数据已送达总部" : "总部信号微弱", msg.Text);
+                    window.CompleteStarScout(msg.Ok, msg.Title, msg.Text);
+                    if (_resultOnly) window.Show();
+                    if (msg.Ok) window.PendingAudio = NoticeSound.PlayAsync(msg.Sound, msg.Volume);
                     break;
                 }
                 string stageDetail = string.IsNullOrWhiteSpace(msg.Text)
-                    ? "收集零碎的帧数碎片..."
+                    ? _scoutDetail
                     : msg.Text.Trim();
-                window.ShowStarScout("星探飞船收集中", stageDetail, msg.Percent);
+                window.ShowStarScout(string.IsNullOrWhiteSpace(msg.Title) ? _scoutTitle : msg.Title, stageDetail, msg.Percent);
             }
         }
         catch { }
 
-        if (!completed && !window.IsClosed)
-            window.CompleteStarScout(ok: true, "星探数据已送达总部", "已送达总部，感谢星探贡献！");
+        // EOF, a cancelled upload or a malformed frame do not constitute a successful submission.
+        if (!completed && !window.IsClosing)
+            window.Close();
     }
 
     private static void ApplyAppearance(string theme, string material, string windowStyle, string accent)

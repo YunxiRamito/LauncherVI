@@ -143,7 +143,7 @@ public sealed partial class MainWindow
             {
                 LauncherLog.Write("launch", "用户已通过 UAC 应用 NVIDIA 着色器缓存配置");
                 job?.Log("已应用 NVIDIA 着色器缓存配置（本次及后续启动生效）");
-                ShowLauncherNotice(_text.Get("nvidiaProfileTitle"), _text.Get("nvidiaProfileAppliedNotice"));
+                ShowLauncherNotice("nvidia.success", _text.Get("nvidiaProfileTitle"), _text.Get("nvidiaProfileAppliedNotice"));
             }
             else if (outcome.Canceled)
             {
@@ -153,7 +153,7 @@ public sealed partial class MainWindow
             else
             {
                 LauncherLog.Write("launch", $"NVIDIA 着色器缓存配置应用失败：{outcome.Detail}");
-                ShowLauncherNotice(_text.Get("nvidiaProfileTitle"),
+                ShowLauncherNotice("nvidia.failure", _text.Get("nvidiaProfileTitle"),
                     string.Format(CultureInfo.CurrentCulture, _text.Get("nvidiaProfileFailedFormat"), outcome.Detail));
             }
         }

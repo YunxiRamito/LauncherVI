@@ -76,7 +76,7 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)
         {
-            ShowLauncherNotice(_text.Get("launchFailedTitle"), error.Message);
+            ShowLauncherNotice("game.retry", _text.Get("launchFailedTitle"), error.Message);
             SetLaunchHint(null);
         }
         await Task.CompletedTask;

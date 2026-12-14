@@ -228,6 +228,7 @@ internal static class LauncherAccountClient
         DateTimeOffset? expiresAt = exchangeResult.AccessToken is null ? null : ResolveExpiry(exchangeResult.ExpiresIn);
         SetToken(exchangeResult.AccessToken, expiresAt);
         LauncherAccountSession.Save(exchangeResult.AccessToken, signedIn, expiresAt);
+        MentionSoundSync.Pair(state);
         return signedIn;
     }
 

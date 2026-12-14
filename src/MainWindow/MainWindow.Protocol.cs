@@ -383,6 +383,9 @@ public sealed partial class MainWindow
             case "settings/general":
                 OpenSettingsCategory(PreferencesPane.SelectGeneralCategory, initialCategory: "general");
                 return;
+            case "settings/notifications":
+                OpenSettingsCategory(PreferencesPane.SelectNotificationsCategory, initialCategory: "notifications");
+                return;
             case "settings/account":
                 OpenSettingsCategory(PreferencesPane.SelectAccountCategory, initialCategory: "account");
                 return;

@@ -33,7 +33,12 @@ internal static class LauncherSingleInstance
     private const int RetryIntervalMilliseconds = 80;
 
     // 固定名：同一会话只允许一个启动器，不区分安装目录 / 调试副本。
-    private const string PipeNameValue = "LauncherVI.Activation.Singleton";
+    // Isolated UI checks must not activate the user's installed launcher or receive its deep links.
+    internal static readonly bool NotificationProbe =
+        Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE") == "notifications" &&
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA"));
+    private static readonly string PipeNameValue = NotificationProbe
+        ? $"LauncherVI.NotificationProbe.{Environment.ProcessId}" : "LauncherVI.Activation.Singleton";
 
     private static Mutex? s_owner;
 

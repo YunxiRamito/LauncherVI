@@ -324,6 +324,8 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     private readonly Dictionary<string, IPluginSettings> _settings;
     private readonly LauncherPluginHost _owner;
 
+    private PluginNotifications? _notifications;
+    internal PluginNotifications Notifications => _notifications ??= new(Manifest);
     private PluginThemeService? _theme;
     private PluginWindowService? _window;
     private PluginStorageService? _storage;
@@ -349,7 +351,7 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 
     public IHttpAccess Http => _owner.Http;
 
-    public IHostWindowState Window => _window ??= new PluginWindowService(Bridge, _owner.Window);
+    public IHostWindowState Window => _window ??= new PluginWindowService(Bridge, _owner.Window, Notifications);
 
     public IPluginAccount Account => _owner.Account;
 
@@ -387,7 +389,7 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     internal CapabilityGrants OwnerGrants => _owner.CurrentGrants;
 
     public void ShowNotice(string title, string detail) =>
-        Bridge.ShowNotice(title ?? string.Empty, detail ?? string.Empty);
+        Notifications.Show("general", title, detail);
 
     public void CopyToClipboard(string text) => Bridge.CopyText(text ?? string.Empty);
 

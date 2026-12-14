@@ -282,7 +282,7 @@ public sealed partial class MainWindow
             if (!_closed && interactive)
             {
                 resultActivity = UpdateUiActivity.Failed;
-                ShowLauncherNotice(_text.Get("updates"), _text.Get("updateFailed"));
+                ShowLauncherNotice("launcher.check", _text.Get("updates"), _text.Get("updateFailed"));
             }
         }
         finally
@@ -475,7 +475,7 @@ public sealed partial class MainWindow
             {
                 // 自更新 zip 不带运行时：这次发版的运行时和本机装的不一样，只能走安装包。
                 LauncherLog.Write("update", $"更新需要重新安装（本机 {error.Installed} / 清单 {error.Required}）");
-                ShowLauncherNotice(_text.Get("updates"), _text.Get("updateRequiresReinstall"));
+                ShowLauncherNotice("launcher.reinstall", _text.Get("updates"), _text.Get("updateRequiresReinstall"));
             }
             catch (OperationCanceledException)
             {
@@ -486,7 +486,7 @@ public sealed partial class MainWindow
                 or ArgumentException or UnauthorizedAccessException or SecurityException or Win32Exception)
             {
                 LauncherLog.Write("update", $"更新下载失败：{error.Message}");
-                ShowLauncherNotice(_text.Get("updates"), _text.Get("updateFailed") + "\n" + error.Message);
+                ShowLauncherNotice("launcher.failure", _text.Get("updates"), _text.Get("updateFailed") + "\n" + error.Message);
             }
             finally
             {

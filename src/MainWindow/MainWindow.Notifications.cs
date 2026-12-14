@@ -13,14 +13,14 @@ public sealed partial class MainWindow
     private readonly LauncherInfoWindowClient _infoWindowClient = new();
     private bool _errorDialogOpen;
 
-    private void ShowLauncherNotice(string title, string detail)
+    private void ShowLauncherNotice(string id, string title, string detail) =>
+        _infoWindowClient.Enqueue(id, title, detail);
+
+    private NoticeAppearance NoticeStyle()
     {
-        string theme = _appearance.Theme.ToString();
-        string material = _appearance.Material.ToString();
-        string windowStyle = _appearance.WindowStyle.ToString();
         Color accent = _palette.AccentStrong;
-        string accentHex = $"#{accent.R:X2}{accent.G:X2}{accent.B:X2}";
-        _infoWindowClient.Show(title, detail, theme, material, windowStyle, accentHex);
+        return new(_appearance.Theme.ToString(), _appearance.Material.ToString(), _appearance.WindowStyle.ToString(),
+            $"#{accent.R:X2}{accent.G:X2}{accent.B:X2}", _reduceMotion);
     }
 
     /// <summary>

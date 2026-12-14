@@ -1466,6 +1466,7 @@ internal sealed class LoadedPlugin
             // A failing Shutdown must not block unloading.
         }
 
+        PluginNotifications.Unregister(Manifest.Id);
         Instance = null;
         SurfaceProvider = null;
         OverlayProvider = null;

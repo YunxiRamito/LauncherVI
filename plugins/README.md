@@ -449,7 +449,7 @@ if (host.Badges.Create("vice-city") is { } badge)
 ## 5.6 通知与剪贴板（契约 v6）
 
 插件想让玩家知道一件事时，别去自己弹窗口：`host.ShowNotice` 弹的是启动器自己的通知窗，
-样式一致，而且游戏跑起来之后它仍然在最上面。`host.CopyToClipboard` 用来给玩家一份能粘出去的
+通知置顶显示且不抢焦点，默认在退出全屏后显示。`host.CopyToClipboard` 用来给玩家一份能粘出去的
 文本（日志、配置片段、诊断信息）。
 
 ```csharp
@@ -458,6 +458,18 @@ host.CopyToClipboard(string.Join(Environment.NewLine, lines));
 ```
 
 两个调用都由宿主封送到 UI 线程，插件在工作线程里直接调也安全。
+
+### 分项通知（契约 v9）
+
+在插件初始化时注册子项。启动器在「设置 → 通知」下按插件分组，用户可以分别开关。标识符在插件内唯一，使用 1 到 72 个英文字母、数字、下划线或连字符。升级时保持标识符不变，保留用户的选择。
+
+```csharp
+var notifications = host.Services.Get<IPluginNotifications>();
+notifications.Register("sync_done", "同步完成", "同步结束时提醒我");
+notifications.Show("sync_done", "存档同步", "已同步 3 份存档");
+```
+
+可传入 `names` 和 `descriptions` 语言字典。设置 `defaultEnabled: false` 可让用户主动开启该项。旧接口 `ShowNotice` 归在本插件的通用通知下。
 
 ## 5.7 文件与文件夹选择（契约 v6）
 

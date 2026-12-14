@@ -1,0 +1,228 @@
+using LauncherVI.Engine;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+
+namespace LauncherVI;
+
+public sealed partial class SettingsPane
+{
+    private readonly List<Control> _noticeControls = [];
+    private readonly HashSet<string> _noticeExpanded = [];
+    private readonly List<Action> _noticeAvailability = [];
+
+    private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled &&
+        c.ActualHeight > 0 && c.Visibility == Visibility.Visible).ToArray();
+
+    private void RefreshNotifications() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (NotificationsScrollViewer.Visibility == Visibility.Visible) BuildNotifications();
+    });
+
+    private void BuildNotifications()
+    {
+        foreach (var button in _noticeControls.OfType<Button>()) _focusFrost.Detach(button);
+        _noticeControls.Clear();
+        _noticeAvailability.Clear();
+        NotificationsContent.Children.Clear();
+        var preferences = LauncherRuntime.Settings.Notifications;
+        var client = LauncherInfoWindowClient.Current;
+        string lang = _launcherText?.Language ?? "zh-CN";
+        void Save()
+        {
+            LauncherRuntime.Save();
+            foreach (var update in _noticeAvailability) update();
+            client?.Pump();
+        }
+        void Heading(string key) => NotificationsContent.Children.Add(new TextBlock
+        {
+            Text = _text(key), Style = (Style)Resources["AppearanceLabelStyle"], FontSize = 17,
+            Margin = new Thickness(2, NotificationsContent.Children.Count == 0 ? 0 : 8, 0, 0)
+        });
+
+        StackPanel Card()
+        {
+            var panel = new StackPanel { Spacing = 8 };
+            NotificationsContent.Children.Add(new Border { Style = (Style)Resources["AppearanceCardStyle"], Child = panel });
+            return panel;
+        }
+        Button ActionButton(string label, Action action)
+        {
+            var button = new Button { Content = label, Style = (Style)Resources["PreviewActionStyle"] };
+            AutomationProperties.SetName(button, label);
+            button.Click += (_, _) => action();
+            _focusFrost.Attach(button);
+            _noticeControls.Add(button);
+            return button;
+        }
+        Grid Row(Panel parent, string label, string help = "")
+        {
+            var row = new Grid { ColumnSpacing = 8, MinHeight = 36 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            labels.Children.Add(new TextBlock { Text = label, Style = (Style)Resources["AppearanceLabelStyle"] });
+            if (help.Length != 0) labels.Children.Add(new TextBlock { Text = help, Style = (Style)Resources["PreviewLocationValueStyle"] });
+            row.Children.Add(labels);
+            parent.Children.Add(row);
+            return row;
+        }
+        ToggleSwitch Toggle(Grid row, string key, string label, bool initial, Action<bool> set, Func<bool>? enabled = null)
+        {
+            var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = initial,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            Grid.SetColumn(toggle, 2);
+            AutomationProperties.SetName(toggle, label);
+            AutomationProperties.SetAutomationId(toggle, "Notice." + key);
+            row.Children.Add(toggle);
+            _noticeControls.Add(toggle);
+            toggle.Toggled += (_, _) => { set(toggle.IsOn); Save(); };
+            if (enabled != null) _noticeAvailability.Add(() => toggle.IsEnabled = enabled());
+            return toggle;
+        }
+        void Option(Panel panel, string key, bool initial, Action<bool> set, string? help = null, Func<bool>? enabled = null)
+            => Toggle(Row(panel, _text(key), help == null ? "" : _text(help)), key, _text(key), initial, set, enabled);
+
+        StackPanel Expand(Panel panel, string key, string label, bool group)
+        {
+            var children = new StackPanel { Spacing = 5, Margin = new Thickness(12, 2, 0, 2),
+                Visibility = _noticeExpanded.Contains(key) ? Visibility.Visible : Visibility.Collapsed };
+            var row = Row(panel, "");
+            row.Children.Clear();
+            var caret = new FontIcon { Glyph = _noticeExpanded.Contains(key) ? "\uE70E" : "\uE70D", FontSize = 12,
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), VerticalAlignment = VerticalAlignment.Center };
+            var button = ActionButton(label, async () =>
+            {
+                bool show = !_noticeExpanded.Contains(key);
+                if (show) _noticeExpanded.Add(key); else _noticeExpanded.Remove(key);
+                caret.Glyph = show ? "\uE70E" : "\uE70D";
+                if (show) children.Visibility = Visibility.Visible;
+                if (!_reduceMotion)
+                {
+                    var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
+                    var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
+                    animation.InsertKeyFrame(0, show ? 0 : 1);
+                    animation.InsertKeyFrame(1, show ? 1 : 0, visual.Compositor.CreateCubicBezierEasingFunction(
+                        new(.2f, .7f), new(.25f, 1)));
+                    animation.Duration = TimeSpan.FromMilliseconds(145);
+                    visual.StartAnimation("Opacity", animation);
+                    if (!show) await Task.Delay(150);
+                }
+                if (!_noticeExpanded.Contains(key)) children.Visibility = Visibility.Collapsed;
+            });
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+            button.Background = (Brush)Resources["TransparentBrush"];
+            button.Foreground = (Brush)Resources["TextBrush"];
+            button.Padding = new Thickness(0, 4, 4, 4);
+            button.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Children =
+                { caret, new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center } } };
+            AutomationProperties.SetAutomationId(button, "Notice.Expand." + key);
+            row.Children.Add(button);
+            if (group) Toggle(row, key, label, preferences.Switches.GetValueOrDefault(key, true),
+                value => preferences.Switches[key] = value, () => preferences.Enabled);
+            panel.Children.Add(children);
+            return children;
+        }
+
+        Heading("noticeQuiet");
+        var quiet = Card();
+        Option(quiet, "noticeQuietMode", preferences.Quiet, v => preferences.Quiet = v, "noticeQuietHelp");
+        Option(quiet, "noticeFullscreen", preferences.AvoidFullscreen, v => preferences.AvoidFullscreen = v, "noticeFullscreenHelp");
+        Option(quiet, "noticeFullscreenSound", preferences.FullscreenMentions, v => preferences.FullscreenMentions = v,
+            enabled: () => preferences.AvoidFullscreen && preferences.MentionSound);
+        Option(quiet, "noticePrivate", preferences.PrivateMentions, v => preferences.PrivateMentions = v);
+
+        Heading("noticeRingtones");
+        var sound = Card();
+        var volume = Row(sound, _text("noticeVolume"));
+        var percent = new TextBlock { Text = preferences.Volume + "%", Style = (Style)Resources["AppearanceLabelStyle"] };
+        Grid.SetColumn(percent, 2);
+        volume.Children.Add(percent);
+        var slider = new Slider { Minimum = 0, Maximum = 100, Value = preferences.Volume, StepFrequency = 1 };
+        AutomationProperties.SetName(slider, _text("noticeVolume"));
+        AutomationProperties.SetAutomationId(slider, "Notice.Volume");
+        var saveVolume = DispatcherQueue.CreateTimer();
+        saveVolume.Interval = TimeSpan.FromMilliseconds(240);
+        saveVolume.IsRepeating = false;
+        saveVolume.Tick += (_, _) => LauncherRuntime.Save();
+        slider.Unloaded += (_, _) => { if (saveVolume.IsRunning) { saveVolume.Stop(); LauncherRuntime.Save(); } };
+        slider.ValueChanged += (_, e) =>
+        {
+            preferences.Volume = (int)e.NewValue;
+            percent.Text = preferences.Volume + "%";
+            saveVolume.Stop();
+            saveVolume.Start();
+        };
+        _noticeControls.Add(slider);
+        sound.Children.Add(slider);
+        void Sound(string key, string tone, bool initial, Action<bool> set)
+        {
+            var row = Row(sound, _text(key));
+#if !DEBUG
+            if (tone != "scout")
+#endif
+            {
+                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone));
+                AutomationProperties.SetName(play, _text(key) + " · " + _text("noticePreview"));
+                Grid.SetColumn(play, 1);
+                row.Children.Add(play);
+            }
+            Toggle(row, key, _text(key), initial, set);
+        }
+        Sound("noticeSound", "message", preferences.MessageSound, v => preferences.MessageSound = v);
+        Sound("noticeMentionSound", "message", preferences.MentionSound, v => preferences.MentionSound = v);
+        Sound("noticeScoutSound", "scout", preferences.ScoutSound, v => preferences.ScoutSound = v);
+#if DEBUG
+        var tracks = Expand(sound, "tracks", _text("noticeTracks"), false);
+        for (int i = 1; i <= 10; i++)
+        {
+            string tone = "track" + i;
+            string rarity = i <= 5 ? "noticeCommon" : i <= 8 ? "noticeRare" : "noticeUltra";
+            string rate = i <= 5 ? "19%" : i <= 8 ? "≈1.33%" : "0.5%";
+            string label = string.Format(_text("noticeTrack"), i, _text(rarity)) + " · " + rate;
+            var row = Row(tracks, label);
+            var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone));
+            AutomationProperties.SetName(play, label);
+            Grid.SetColumn(play, 2);
+            row.Children.Add(play);
+        }
+#endif
+        Heading("notifications");
+        var master = Card();
+        Option(master, "noticeEnabled", preferences.Enabled, v => preferences.Enabled = v);
+#if DEBUG
+        var test = ActionButton(_text("noticeTest"), () =>
+            client?.Enqueue("test.general", _text("notifications"), _text("noticeTestText")));
+        AutomationProperties.SetAutomationId(test, "Notice.Test");
+        _noticeAvailability.Add(() => test.IsEnabled = preferences.Enabled && !preferences.Quiet);
+        master.Children.Add(test);
+#endif
+
+        void Child(StackPanel panel, string group, string key, string label, bool defaultOn, string help = "") =>
+            Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
+                value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
+
+        foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),
+            ("directory","missing exe ambiguous archives"), ("game","retry"), ("nvidia","success failure"),
+            ("ports","available check failure done"), ("launcher","check reinstall failure"), ("scout","progress success failure") })
+        {
+            var panel = Expand(Card(), group, _text(group == "account" ? "noticeAccount" : "notice." + group), true);
+            foreach (string id in keys.Split(' '))
+                Child(panel, group, group + "." + id, _text("notice." + group + "." + id), true);
+        }
+        foreach (var group in PluginNotifications.Snapshot().GroupBy(pair => pair.Key[..pair.Key.LastIndexOf('.')]))
+        {
+            var panel = Expand(Card(), group.Key, group.First().Value.Group, true);
+            foreach (var (key, entry) in group)
+                Child(panel, group.Key, key, entry.Names?.GetValueOrDefault(lang) ??
+                    (entry.Name.Length == 0 ? _text("noticeGeneral") : entry.Name), entry.Enabled,
+                    entry.Descriptions?.GetValueOrDefault(lang) ?? entry.Description);
+        }
+        foreach (var update in _noticeAvailability) update();
+        LauncherCornerStyle.Sweep(NotificationsContent);
+    }
+}
