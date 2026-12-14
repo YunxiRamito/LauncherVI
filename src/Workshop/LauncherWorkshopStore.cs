@@ -1322,7 +1322,7 @@ internal static partial class LauncherWorkshopStore
                 var disabledList = new List<string>();
                 foreach (string rel in record.Files)
                 {
-                    if (!IsToggleableDll(rel))
+                    if (!IsToggleablePlugin(rel))
                         continue;
                     if (!LauncherPaths.TryResolveInside(rootFull, rel.Replace('/', Path.DirectorySeparatorChar), out string src) ||
                         LauncherPaths.HasReparsePoint(rootFull, src))
@@ -1376,7 +1376,7 @@ internal static partial class LauncherWorkshopStore
                 }
                 foreach (string rel in record.Files)
                 {
-                    if (IsToggleableDll(rel))
+                    if (IsToggleablePlugin(rel))
                         candidates.Add(rel + DisabledSuffix);
                 }
 

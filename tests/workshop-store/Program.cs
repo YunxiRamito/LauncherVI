@@ -778,6 +778,107 @@ try
         Assert(!File.Exists(Path.Combine(expectedAppDataDir, "shared-hud.dll")), "appdata-mods dll must be removed on uninstall");
         Assert(reg.FindAll("mod", "community.appdata-hud").Count == 0, "appdata-mods ledger record must be removed");
     });
+
+    Check("local mods: .dll can be disabled/renamed and re-enabled without touching content", () =>
+    {
+        string mods = Path.Combine(testRoot, "local-mods-toggle");
+        Directory.CreateDirectory(mods);
+        string dll = Path.Combine(mods, "trainer.dll");
+        File.WriteAllBytes(dll, [1, 2, 3]);
+
+        var disable = LauncherLocalMods.SetEnabled(mods, dll, false, runningProcessChecker: _ => null);
+        Assert(disable.Ok, $"disable failed: {disable.Message}");
+        Assert(!File.Exists(dll) && File.Exists(dll + ".disabled"), "disabling renames the dll");
+
+        var enable = LauncherLocalMods.SetEnabled(mods, dll + ".disabled", true, runningProcessChecker: _ => null);
+        Assert(enable.Ok, $"enable failed: {enable.Message}");
+        Assert(File.Exists(dll) && !File.Exists(dll + ".disabled"), "enabling restores the original name");
+        Assert(File.ReadAllBytes(dll).SequenceEqual(new byte[] { 1, 2, 3 }), "dll content must be untouched");
+    });
+
+    Check("local mods: .dll and .asi toggle; other files and outside paths are refused", () =>
+    {
+        string mods = Path.Combine(testRoot, "local-mods-guard");
+        Directory.CreateDirectory(mods);
+        string ini = Path.Combine(mods, "trainer.ini");
+        File.WriteAllText(ini, "x");
+        var nonDll = LauncherLocalMods.SetEnabled(mods, ini, false, runningProcessChecker: _ => null);
+        Assert(!nonDll.Ok, "ini must not toggle");
+
+        string asi = Path.Combine(mods, "script.asi");
+        File.WriteAllBytes(asi, [5]);
+        var asiDisable = LauncherLocalMods.SetEnabled(mods, asi, false, runningProcessChecker: _ => null);
+        Assert(asiDisable.Ok && File.Exists(asi + ".disabled"), "asi must rename to .asi.disabled");
+        var asiEnable = LauncherLocalMods.SetEnabled(mods, asi + ".disabled", true, runningProcessChecker: _ => null);
+        Assert(asiEnable.Ok && File.Exists(asi) && !File.Exists(asi + ".disabled"), "asi must restore its name");
+
+        string outside = Path.Combine(testRoot, "outside.dll");
+        File.WriteAllBytes(outside, [0]);
+        var escape = LauncherLocalMods.SetEnabled(mods, outside, false, runningProcessChecker: _ => null);
+        Assert(!escape.Ok, "path outside the mods root must be refused");
+
+        var missing = LauncherLocalMods.Remove(mods, Path.Combine(mods, "nope.dll"), runningProcessChecker: _ => null);
+        Assert(!missing.Ok, "missing target must be refused");
+
+        var rootItself = LauncherLocalMods.Remove(mods, mods, runningProcessChecker: _ => null);
+        Assert(!rootItself.Ok, "the mods root itself must not be deleted");
+        Assert(Directory.Exists(mods), "mods root must still exist");
+    });
+
+    Check("local mods: only .dll/.asi/.zip count as list entries", () =>
+    {
+        Assert(LauncherLocalMods.IsModFileName("a.dll"), "dll must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.dll.disabled"), "disabled dll must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.asi"), "asi plugin must be listed");
+        Assert(LauncherLocalMods.IsModFileName("a.asi.disabled"), "disabled asi must be listed");
+        Assert(LauncherLocalMods.IsModFileName("pack.zip"), "zip mod package must be listed");
+        foreach (string hidden in new[] { "a.ini", "a.log", "a.dll.enbak", "readme.md", "a.txt" })
+            Assert(!LauncherLocalMods.IsModFileName(hidden), $"{hidden} must be hidden from the mod list");
+    });
+
+    Check("local mods: disable-all/enable-all flips every .dll/.asi and leaves other entries", () =>
+    {
+        string mods = Path.Combine(testRoot, "local-mods-batch");
+        Directory.CreateDirectory(mods);
+        File.WriteAllBytes(Path.Combine(mods, "a.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(mods, "b.dll"), [2]);
+        File.WriteAllBytes(Path.Combine(mods, "c.ini"), [3]);
+        File.WriteAllBytes(Path.Combine(mods, "d.dll.disabled"), [4]);
+
+        var disable = LauncherLocalMods.SetAllEnabled(mods, false, runningProcessChecker: _ => null);
+        Assert(disable.Ok && disable.Changed == 2, $"batch disable: {disable.Message}");
+        Assert(File.Exists(Path.Combine(mods, "a.dll.disabled")) && File.Exists(Path.Combine(mods, "b.dll.disabled")),
+            "every enabled dll must be renamed");
+        Assert(File.Exists(Path.Combine(mods, "d.dll.disabled")), "already-disabled dll stays as is");
+        Assert(File.Exists(Path.Combine(mods, "c.ini")), "non-dll entries must be untouched");
+
+        var enable = LauncherLocalMods.SetAllEnabled(mods, true, runningProcessChecker: _ => null);
+        Assert(enable.Ok && enable.Changed == 3, $"batch enable: {enable.Message}");
+        Assert(File.Exists(Path.Combine(mods, "a.dll")) && File.Exists(Path.Combine(mods, "b.dll"))
+               && File.Exists(Path.Combine(mods, "d.dll")), "every disabled dll must be restored");
+    });
+
+    Check("local mods: uninstall deletes files and folders; enable refuses to overwrite an existing name", () =>
+    {
+        string mods = Path.Combine(testRoot, "local-mods-remove");
+        Directory.CreateDirectory(mods);
+        string dll = Path.Combine(mods, "loop.dll");
+        File.WriteAllBytes(dll, [1]);
+        string folder = Path.Combine(mods, "SomeMod");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "readme.txt"), "x");
+
+        File.WriteAllBytes(dll + ".disabled", [2]);
+        var collision = LauncherLocalMods.SetEnabled(mods, dll + ".disabled", true, runningProcessChecker: _ => null);
+        Assert(!collision.Ok, "enabling must not overwrite an existing enabled file");
+
+        var removeFile = LauncherLocalMods.Remove(mods, dll, runningProcessChecker: _ => null);
+        Assert(removeFile.Ok && !File.Exists(dll), $"file uninstall failed: {removeFile.Message}");
+
+        var removeFolder = LauncherLocalMods.Remove(mods, folder, runningProcessChecker: _ => null);
+        Assert(removeFolder.Ok && !Directory.Exists(folder), $"folder uninstall failed: {removeFolder.Message}");
+    });
+
 }
 finally
 {

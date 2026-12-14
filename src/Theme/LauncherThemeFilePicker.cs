@@ -23,7 +23,7 @@ internal static class LauncherThemeFilePicker
             dialog.GetOptions(out uint options);
             dialog.SetOptions(options | NoChangeDirectory | ForceFileSystem | PathMustExist | FileMustExist);
             var filter = new FileTypeFilter { Name = "*.vitheme", Pattern = "*.vitheme" };
-            dialog.SetFileTypes(1, in filter);
+            dialog.SetFileTypes(1, [filter]);
             dialog.SetOkButtonLabel(commitLabel);
             RestoreFolder(dialog);
 
@@ -150,7 +150,9 @@ internal static class LauncherThemeFilePicker
     internal interface IFileDialog
     {
         [PreserveSig] int Show(IntPtr owner);
-        void SetFileTypes(uint count, in FileTypeFilter filters);
+        // COMDLG_FILTERSPEC*：必须按数组传。以前写成 `in FileTypeFilter`（单个结构体指针），
+        // count>1 时原生端会越界读取后面的元素 —— 导入 Mod（zip/dll 三种过滤器）直接 AV 崩溃。
+        void SetFileTypes(uint count, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] FileTypeFilter[] filters);
         void SetFileTypeIndex(uint index);
         void GetFileTypeIndex(out uint index);
         void Advise(IntPtr events, out uint cookie);
