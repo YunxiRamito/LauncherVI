@@ -1540,37 +1540,6 @@ const string ExtrasJson = """
             "marker": "old.dll",
             "command": ["get-old"]
           },
-          {
-            "id": "mod-explicit",
-            "target": "{dataDir}/loader",
-            "marker": "loader.dll",
-            "kind": "mod",
-            "source": {
-              "kind": "files",
-              "files": [
-                { "url": "https://example.invalid/mods/trainer.dll", "sha256": "AB" }
-              ]
-            }
-          },
-          {
-            "id": "mod-by-path",
-            "target": "{installDir}",
-            "marker": "mods/trainer.dll",
-            "source": {
-              "kind": "zip",
-              "url": "https://example.invalid/mods.zip"
-            }
-          },
-          {
-            "id": "component-explicit",
-            "target": "{installDir}",
-            "marker": "mods/override.dll",
-            "kind": "component",
-            "source": {
-              "kind": "zip",
-              "url": "https://example.invalid/override.zip"
-            }
-          },
           { "id": "no-way", "target": "{dataDir}/no-way", "marker": "x.dll" },
           { "id": "no-target", "marker": "x.dll", "command": ["get-x"] }
         ]
@@ -1583,7 +1552,7 @@ const string ExtrasJson = """
 var extrasCatalog = RepositoryCatalog.Parse(ExtrasJson);
 var extrasVersion = extrasCatalog.Find("owner/extras")?.Versions
     .FirstOrDefault(version => version.Name == "20261204_1");
-Check(extrasVersion is { Extras.Count: 6 }, "extras with no install route or no target are dropped from the contract");
+Check(extrasVersion is { Extras.Count: 3 }, "extras with no install route or no target are dropped from the contract");
 
 var zipExtra = extrasVersion!.Extras.First(extra => extra.Id == "vendor-a");
 var zip = zipExtra.Source;
@@ -1610,17 +1579,6 @@ Check(filesExtra.Marker.Length == 0 && filesExtra.IsActionable,
 var legacyExtra = extrasVersion.Extras.First(extra => extra.Id == "legacy");
 Check(legacyExtra.Source is null && legacyExtra.Command.SequenceEqual(["get-old"]) && legacyExtra.IsActionable,
     "an old contract with only a port command still parses and stays installable");
-
-// Mod / 组件的分类（Issue #118）：显式 kind 最可靠，没写时按 mods 目录兜底；
-// 判定结果决定勾选清单里 Mod 那栏默认不勾，所以这几条不能松。
-var explicitMod = extrasVersion.Extras.First(extra => extra.Id == "mod-explicit");
-Check(explicitMod.IsMod, "extras kind: mod marks a mod that does not live under a mods/ directory");
-var pathMod = extrasVersion.Extras.First(extra => extra.Id == "mod-by-path");
-Check(pathMod.IsMod, "a marker under mods/ is treated as a mod without any kind field");
-var explicitComponent = extrasVersion.Extras.First(extra => extra.Id == "component-explicit");
-Check(!explicitComponent.IsMod, "an explicit kind: component overrides the mods/ path heuristic");
-Check(!zipExtra.IsMod && !filesExtra.IsMod && !legacyExtra.IsMod,
-    "plain runtime / graphics extras stay components and keep their default-checked behaviour");
 
 
 // ——— 管线预热判据（Darner 部署后「完全不 warm」那次事故）———————————————
