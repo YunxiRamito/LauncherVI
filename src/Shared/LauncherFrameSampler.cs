@@ -1547,13 +1547,18 @@ internal sealed class PlayerActivityGate : IDisposable
             return;
         _disposed = true;
         try { _cts.Cancel(); } catch { }
+        bool workerStopped = false;
         try
         {
             if (_worker.IsAlive)
-                _worker.Join(300);
+                workerStopped = _worker.Join(300);
         }
         catch { }
-        _cts.Dispose();
+        // 线程还活着就别释放 CTS：它下一轮会访问 _cts.Token.WaitHandle，
+        // 提前释放只会把「正常退出」变成 ObjectDisposedException —— 而后台线程上的
+        // 未捕获异常会终止整个进程。没释放的 CTS 交给 GC（每个启动只建一个）。
+        if (workerStopped)
+            _cts.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)]

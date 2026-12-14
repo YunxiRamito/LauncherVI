@@ -238,32 +238,6 @@
                                 <Setter Property="FocusVisualPrimaryThickness" Value="1" />
                                 <Setter Property="FocusVisualSecondaryThickness" Value="0" />
                                 <Setter Property="FocusVisualMargin" Value="0" />
-                                <Setter Property="Template">
-                                    <Setter.Value>
-                                        <ControlTemplate TargetType="ListViewItem">
-                                            <ListViewItemPresenter x:Name="Root"
-                                                ContentTransitions="{TemplateBinding ContentTransitions}"
-                                                Control.IsTemplateFocusTarget="True"
-                                                FocusVisualMargin="{TemplateBinding FocusVisualMargin}"
-                                                FocusVisualPrimaryBrush="{TemplateBinding FocusVisualPrimaryBrush}"
-                                                FocusVisualPrimaryThickness="{TemplateBinding FocusVisualPrimaryThickness}"
-                                                FocusVisualSecondaryBrush="{TemplateBinding FocusVisualSecondaryBrush}"
-                                                FocusVisualSecondaryThickness="{TemplateBinding FocusVisualSecondaryThickness}"
-                                                SelectionCheckMarkVisualEnabled="False"
-                                                SelectionIndicatorVisualEnabled="False"
-                                                ContentMargin="0"
-                                                CornerRadius="{TemplateBinding CornerRadius}"
-                                                PointerOverBackground="Transparent"
-                                                PressedBackground="Transparent"
-                                                SelectedBackground="Transparent"
-                                                SelectedPointerOverBackground="Transparent"
-                                                SelectedPressedBackground="Transparent"
-                                                DisabledOpacity="{ThemeResource ListViewItemDisabledThemeOpacity}"
-                                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
-                                        </ControlTemplate>
-                                    </Setter.Value>
-                                </Setter>
                             </Style>
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>

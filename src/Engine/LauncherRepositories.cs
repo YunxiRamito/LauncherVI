@@ -200,6 +200,9 @@ internal sealed class RepositoryExtra
     internal IReadOnlyDictionary<string, string> Bodies { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Downloading { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>是否属于会改变游戏行为的 Mod（修改器、内容解锁等）；缺省时可由 mods/ 路径推断。</summary>
+    internal bool IsMod { get; init; }
+
     /// <summary>文件要落在哪（占位符展开后是绝对路径）。</summary>
     internal string Target { get; init; } = string.Empty;
 
@@ -593,6 +596,7 @@ internal sealed class RepositoryCatalog
                 continue;
             string id = Text(item["id"]);
             string target = Text(item["target"]);
+            string marker = Text(item["marker"]);
             IReadOnlyList<string> command = Strings(item["command"]);
             RepositoryExtraSource? source = ParseExtraSource(item["source"]);
             if (id.Length == 0 || target.Length == 0 || (command.Count == 0 && source is not { IsUsable: true }))
@@ -604,8 +608,9 @@ internal sealed class RepositoryCatalog
                 Titles = LocaleMap(item["title"]),
                 Bodies = LocaleMap(item["body"]),
                 Downloading = LocaleMap(item["downloading"]),
+                IsMod = ParseExtraIsMod(item["kind"], target, marker),
                 Target = target,
-                Marker = Text(item["marker"]),
+                Marker = marker,
                 Command = command,
                 Source = source,
                 SettingKey = Text(item["settingKey"]),
@@ -614,6 +619,29 @@ internal sealed class RepositoryCatalog
         }
         return extras;
     }
+
+    /// <summary>
+    /// <c>extras[].kind</c>：<c>mod</c> = 修改器 / 游戏行为扩展，<c>component</c> = 运行库 / 图形组件。
+    /// 未知或缺省时按 target / marker 中是否包含独立的 mods 路径段兜底，兼容 WorldSmith 等旧目录。
+    /// </summary>
+    private static bool ParseExtraIsMod(JsonNode? node, string target, string marker)
+    {
+        string kind = Text(node).Trim();
+        if (kind.Equals("mod", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("mods", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("trainer", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("cheat", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (kind.Equals("component", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("runtime", StringComparison.OrdinalIgnoreCase)
+            || kind.Equals("graphics", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return HasModsSegment(target) || HasModsSegment(marker);
+    }
+
+    private static bool HasModsSegment(string path) =>
+        path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment.Equals("mods", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// <c>extras[].source</c>：启动器代下的声明。写成"认得就收、认不得就当没写"，

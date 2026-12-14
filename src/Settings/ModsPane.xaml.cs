@@ -62,6 +62,9 @@ public sealed partial class ModsPane : UserControl
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
         WorkshopSectionTitle.Text = T("modsWorkshopTitle", "已安装 Mod（按仓库分组）");
         LocalFilesSectionTitle.Text = T("modsLocalFilesTitle", "当前 mods 文件夹内容");
+        ExtrasSectionTitle.Text = T("modsExtrasTitle", "扩展组件");
+        ExtrasHintText.Text = T("modsExtrasHint",
+            "启动时勾过「记住我的选择」的仓库会列在这里。点「恢复询问」清掉记忆，下次启动重新弹窗。");
         AutomationProperties.SetName(ImportLocalButton, ImportLocalButtonText.Text);
         AutomationProperties.SetName(OpenWorkshopButton, OpenWorkshopButtonText.Text);
         AutomationProperties.SetName(OpenFolderButton, OpenFolderButtonText.Text);
@@ -89,6 +92,7 @@ public sealed partial class ModsPane : UserControl
 
         LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         LauncherCornerStyle.Apply(LocalFilesCard, Border.CornerRadiusProperty, cardDesign, _rounded);
+        LauncherCornerStyle.Apply(ExtrasCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         foreach (var button in new[] { ImportLocalButton, OpenWorkshopButton, RefreshButton, OpenFolderButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         foreach (var button in _dynamicButtons)
@@ -120,7 +124,79 @@ public sealed partial class ModsPane : UserControl
     {
         RebuildFolderOptions();
         RenderWorkshopMods();
+        RenderRememberedExtras();
         RenderLocalFiles();
+    }
+
+    /// <summary>
+    /// 「扩展组件」卡片：列出勾过「记住我的选择」的仓库，每个仓库一个「恢复询问」。
+    /// 点一下就清掉 remember / chosen / unchosen 三个标记，下次启动重新弹清单。
+    /// </summary>
+    private void RenderRememberedExtras()
+    {
+        ExtrasHost.Children.Clear();
+        var settings = LauncherRuntime.Settings;
+
+        var remembered = settings.Ui.LaunchProfiles
+            .Where(entry => entry.Value.TryGetValue(RepositoryExtras.RememberKey, out string? flag)
+                            && string.Equals(flag, "1", StringComparison.OrdinalIgnoreCase))
+            .Select(entry => entry.Key)
+            .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (remembered.Count == 0)
+        {
+            ExtrasHost.Children.Add(new TextBlock
+            {
+                Text = T("modsExtrasEmpty", "还没有记住的组件选择。"),
+                FontSize = 12,
+                Foreground = _mutedBrush,
+                TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+
+        foreach (string repo in remembered)
+        {
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var name = new TextBlock
+            {
+                Text = repo,
+                FontSize = 12,
+                Foreground = _textBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            Grid.SetColumn(name, 0);
+            row.Children.Add(name);
+
+            var restore = CreateActionButton(T("modsExtrasRestore", "恢复询问"), "ModsExtrasRestore_" + repo);
+            restore.Click += (_, _) => RestoreExtraPrompt(repo);
+            Grid.SetColumn(restore, 1);
+            row.Children.Add(restore);
+
+            ExtrasHost.Children.Add(row);
+        }
+    }
+
+    private void RestoreExtraPrompt(string repo)
+    {
+        var settings = LauncherRuntime.Settings;
+        if (repo.Length == 0)
+            return;
+
+        var kept = settings.LaunchProfileFor(repo)
+            .Where(entry => !string.Equals(entry.Key, RepositoryExtras.RememberKey, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(entry.Key, RepositoryExtras.ChosenKey, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(entry.Key, RepositoryExtras.UnchosenKey, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+        settings.SaveLaunchProfile(repo, kept);
+        LauncherRuntime.Save();
+        SoundRequested?.Invoke(this, "click");
+        RenderRememberedExtras();
     }
 
     private string T(string key, string fallback)

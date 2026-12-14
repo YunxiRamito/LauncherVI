@@ -280,6 +280,30 @@
                             AutomationProperties.AutomationId="ModsLocalFilesList" />
             </Border>
 
+            <TextBlock x:Name="ExtrasSectionTitle"
+                       Text="扩展组件"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="{StaticResource ModsTextBrush}"
+                       Margin="4,6,4,0" />
+            <Border x:Name="ExtrasCard"
+                    Background="{StaticResource ModsCardBrush}"
+                    BorderBrush="{StaticResource ModsLineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,12">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="ExtrasHintText"
+                               FontSize="11.5"
+                               Foreground="{StaticResource ModsMutedBrush}"
+                               TextWrapping="Wrap"
+                               LineHeight="16" />
+                    <StackPanel x:Name="ExtrasHost"
+                                Spacing="6"
+                                AutomationProperties.AutomationId="ModsExtrasList" />
+                </StackPanel>
+            </Border>
+
             <TextBlock x:Name="StatusText"
                        FontSize="12"
                        Foreground="{StaticResource ModsMutedBrush}"

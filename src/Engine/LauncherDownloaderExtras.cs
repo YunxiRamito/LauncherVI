@@ -40,6 +40,20 @@ internal static class RepositoryExtras
     /// <summary>设置里每条 extras 的结算状态键前缀；后面直接接契约里的 id。</summary>
     internal const string StateKeyPrefix = "extra.";
 
+    /// <summary>「记住我的选择」标记：值为 <c>1</c> 时下次启动不再弹清单，直接按上次的勾选处理。</summary>
+    internal const string RememberKey = StateKeyPrefix + "remember";
+
+    /// <summary>上次勾选的 extras id（逗号分隔），与 <see cref="RememberKey"/> 配套。</summary>
+    internal const string ChosenKey = StateKeyPrefix + "chosen";
+
+    /// <summary>上次明确取消勾选的 extras id（逗号分隔）；新出现的条目则按类别默认处理。</summary>
+    internal const string UnchosenKey = StateKeyPrefix + "unchosen";
+
+    /// <summary>把逗号分隔的 id 串解析成集合（空串得到空集合）。</summary>
+    internal static HashSet<string> ParseIdList(string? value) =>
+        new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            StringComparer.OrdinalIgnoreCase);
+
     /// <summary>结算状态：用户跳过，永不再自动装。</summary>
     internal const string SkipState = "skip";
 
