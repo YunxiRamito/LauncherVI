@@ -268,7 +268,7 @@ public sealed partial class MainWindow
         SetControlsEnabled(ControlPanel, enabled);
         SetControlsEnabled(GreetingProfileRow, enabled);
         if (AiAssistantButton is not null)
-            AiAssistantButton.IsEnabled = enabled;
+            AiAssistantButton.IsEnabled = AiTitleButton.IsEnabled = enabled;
     }
 
     private static void SetControlsEnabled(DependencyObject root, bool enabled)

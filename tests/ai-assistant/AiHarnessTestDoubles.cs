@@ -46,8 +46,9 @@ namespace LauncherVI.Ai
         internal static Task StreamCustomChatAsync(LauncherAiSettings settings, string key, string systemPrompt,
             IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null) =>
             (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+        internal static IReadOnlyList<AiWebsiteToolDef> WebsiteTools { get; set; } = [];
         internal static Task<IReadOnlyList<AiWebsiteToolDef>> ListWebsiteMcpToolsAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<AiWebsiteToolDef>>([]);
+            Task.FromResult(WebsiteTools);
         internal static Task<string> CallWebsiteMcpAsync(string name, JsonObject args, CancellationToken ct) =>
             throw new InvalidOperationException("Unexpected website MCP request in a snapshot test.");
     }

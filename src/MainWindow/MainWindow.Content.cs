@@ -25,6 +25,8 @@ public sealed partial class MainWindow
             aiLabel = "AI 助手";
         AutomationProperties.SetName(AiAssistantButton, aiLabel);
         ToolTipService.SetToolTip(AiAssistantButton, aiLabel);
+        AutomationProperties.SetName(AiTitleButton, aiLabel);
+        ToolTipService.SetToolTip(AiTitleButton, aiLabel);
         string settings = _text.Get("settings");
         AutomationProperties.SetName(SettingsButton, settings);
         ToolTipService.SetToolTip(SettingsButton, settings);

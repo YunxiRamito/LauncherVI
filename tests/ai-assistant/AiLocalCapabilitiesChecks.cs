@@ -5,6 +5,84 @@ using LauncherVI.Mcp;
 
 internal static class AiLocalCapabilitiesChecks
 {
+    private static async Task CheckLogImportAsync(Action<bool, string> check, string directory)
+    {
+        var path = Path.Combine(directory, "diagnostic.log");
+        await File.WriteAllTextAsync(path, string.Concat(Enumerable.Repeat("启动器诊断记录\n", 6000))
+            + "sample Bearer test-secret-value\nerror 42");
+        await using var writer = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        string preview = AiComposerAttachments.LogPreview(await AiComposerAttachments.ReadLogTailAsync(path));
+        check(preview.Length <= 6000 && preview.EndsWith("error 42") && !preview.Contains("test-secret-value"),
+            "Large, open UTF-8 log is bounded, scrubbed and keeps its newest lines");
+        var file = new AiComposerAttachment("diagnostic.log", "text/plain", Encoding.UTF8.GetBytes(preview), false);
+        check(AiComposerAttachments.Supports(AiServiceMode.Official, AiCustomProtocol.OpenAi, false)
+            && !AiComposerAttachments.Supports(AiServiceMode.Official, AiCustomProtocol.OpenAi, true),
+            "Official AI accepts reviewed text but not images");
+        try
+        {
+            foreach (var mode in new[] { AiServiceMode.Official, AiServiceMode.Custom })
+            {
+                var chat = new AiChatOrchestrator();
+                var settings = LauncherAiSettings.Defaults with { Mode = mode, AllowWebsiteMcp = false };
+                AiProtocolClient.StreamHandler = (history, _, onEvent, _) =>
+                {
+                    if (history.Count == 1)
+                        check(history[0].Attachments is [var log] && AiComposerAttachments.FormatTextForPrompt(log).Contains(preview),
+                            $"{mode} receives the reviewed log as a text attachment");
+                    else
+                        check(history.All(m => m.Attachments is not { Count: > 0 }), $"{mode} does not resend logs on the next turn");
+                    onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
+                    return Task.CompletedTask;
+                };
+                await chat.SendUserMessageAsync("diagnose", settings, new(), CancellationToken.None, [file]);
+                await chat.SendUserMessageAsync("next", settings, new(), CancellationToken.None);
+            }
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+        string binary = Path.Combine(directory, "binary.txt");
+        await File.WriteAllBytesAsync(binary, [65, 0, 66]);
+        try { await AiComposerAttachments.ReadLogTailAsync(binary); check(false, "Reject binary log"); }
+        catch (InvalidDataException) { check(true, "Reject binary log"); }
+    }
+
+    private static async Task CheckToolLimitsAsync(Action<bool, string> check)
+    {
+        AiProtocolClient.WebsiteTools = Enumerable.Range(0, 40)
+            .Select(i => new AiWebsiteToolDef($"site_tool_{i}", $"tool_{i}", "test", new() { ["type"] = "object" }))
+            .ToArray();
+        try
+        {
+            async Task<JsonArray?> CaptureAsync(LauncherAiSettings settings)
+            {
+                JsonArray? sent = null;
+                AiProtocolClient.StreamHandler = (_, tools, onEvent, _) =>
+                {
+                    sent = tools;
+                    onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
+                    return Task.CompletedTask;
+                };
+                await new AiChatOrchestrator().SendUserMessageAsync("test", settings, new(), CancellationToken.None);
+                return sent;
+            }
+
+            var defaults = LauncherAiSettings.Defaults;
+            var official = await CaptureAsync(defaults);
+            check(official?.Count == 24, "Official chat caps combined local, Skill and website definitions at 24");
+            var names = official!.Select(t => t!["function"]!["name"]!.GetValue<string>()).ToHashSet();
+            check(names.Contains("get_diagnostics") && names.Contains("read_local_skill") && names.Contains("site_tool_0"),
+                "Official chat keeps local tools, Skills and the first available website tool");
+            check((await CaptureAsync(defaults with { AllowLauncherTools = false }))?.Count == 24,
+                "Website-only official chat respects the same limit");
+            check((await CaptureAsync(defaults with { Mode = AiServiceMode.Custom }))?.Count == 32,
+                "Custom chat keeps its separate tool budget");
+        }
+        finally
+        {
+            AiProtocolClient.WebsiteTools = [];
+            AiProtocolClient.StreamHandler = null;
+        }
+    }
+
     private static async Task CheckReadOnlySessionAsync(Action<bool, string> check)
     {
         string[] writes = ["update_settings", "update_repo_config", "backup_saves", "download_repository",
@@ -195,6 +273,8 @@ internal static class AiLocalCapabilitiesChecks
         string liveFile = Path.Combine(liveDir, "SKILL.md");
         try
         {
+            await CheckLogImportAsync(check, liveDir);
+            await CheckToolLimitsAsync(check);
             await CheckReadOnlySessionAsync(check);
             File.WriteAllText(liveFile, "live-v1");
             var sharedV1 = await AiChatOrchestrator.ReloadLocalCapabilitiesAsync();

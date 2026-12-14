@@ -14,7 +14,7 @@ SETTINGS_XAML = (ROOT / 'src/Settings/AiIntegrationPane.xaml').read_text('utf-8'
 ORCHESTRATOR = (ROOT / 'src/Ai/AiChatOrchestrator.cs').read_text('utf-8')
 STRINGS = json.loads((ROOT / 'launcher-strings.json').read_text('utf-8'))
 LOCALES = ('zh-CN', 'zh-Hant', 'en', 'ja')
-NEW_KEYS = ('aiOfficialConversationNotice', 'aiReloadLocalCapabilities', 'aiLocalCapabilitiesReloadHint',
+NEW_KEYS = ('aiNoticeTitle', 'aiNoticeAccept', 'aiOfficialConversationNotice', 'aiReloadLocalCapabilities', 'aiLocalCapabilitiesReloadHint',
             'aiLocalCapabilitiesReloading', 'aiLocalCapabilitiesReloadCancelled', 'aiLocalCapabilitiesReloadFailed',
             'aiLocalCapabilitiesReloaded', 'aiLocalSkillsDirectoryMissing', 'aiLocalSkillsSkipped')
 
@@ -59,19 +59,29 @@ class AiNoticeReloadContracts(unittest.TestCase):
     def test_compressed_resource_is_in_sync(self):
         self.assertEqual(json.loads(gzip.decompress((ROOT / 'Resources/compiled/launcher-strings.json.gz').read_bytes())), STRINGS)
 
-    def test_announcement_is_copyable_and_first(self):
-        body = DRAWER[DRAWER.index('    private void SynchronizeOfficialDisclosure()'):DRAWER.index('    private void QuickPrompt_Click')]
-        self.assertIn('_settings.Mode != AiServiceMode.Official', body)
-        self.assertIn('MessagesPanel.Children.Remove(_officialDisclosureMessage)', body)
-        self.assertIn('MessagesPanel.Children.Insert(0, _officialDisclosureMessage)', body)
-        self.assertIn('IsTextSelectionEnabled = true', body)
-        self.assertIn('Resources["AiMutedBrush"]', body)
-        self.assertIn('AiOfficialDisclosureMessage', body)
+    def test_official_notice_blocks_chat_until_acknowledged(self):
+        self.assertIn('NeedsAcknowledgement => _settings.Mode == AiServiceMode.Official && !_officialAcknowledged', DRAWER)
+        self.assertNotIn('_officialAcknowledged = false;', DRAWER)
+        self.assertIn('_officialAcknowledged = NoticeStore.HasAccepted(uid);', DRAWER)
+        self.assertIn('NoticeStore.TryAccept(uid)', DRAWER)
+        self.assertIn('ChatAlerts.Visibility = ChatScrollViewer.Visibility = ChatFooter.Visibility', DRAWER)
+        self.assertIn('Click="AcceptNoticeButton_Click"', XAML)
+        self.assertIn('IsTextSelectionEnabled="True"', XAML)
+        self.assertEqual(STRINGS['zh-CN']['aiNoticeAccept'], '我已知晓')
+        self.assertNotIn('MessagesPanel.Children.Insert(0, _officialDisclosureMessage)', DRAWER)
+        self.assertEqual(DRAWER.count('_officialAcknowledged = true;'), 1)
 
-    def test_first_send_inserts_notice_before_user(self):
+    def test_manual_and_diagnostic_sends_are_guarded(self):
         body = DRAWER[DRAWER.index('    private async Task SendCurrentInputAsync('):DRAWER.index('    private void ShowErrorInfoBar')]
-        self.assertLess(body.index('SynchronizeOfficialDisclosure();'), body.index('AppendUserBubble(transcriptText);'))
+        self.assertLess(body.index('if (NeedsAcknowledgement) return;'), body.index('AppendUserBubble(transcriptText);'))
+        self.assertIn('if (NeedsAcknowledgement || !ready)', DRAWER)
         self.assertIn('turnGeneration != _conversationGeneration', body)
+
+    def test_conversation_switch_releases_fade_and_uses_final_reply(self):
+        fade = DRAWER[DRAWER.index('private async Task FadeAndClearMessagesAsync'):]
+        self.assertLess(fade.index('storyboard.Stop();'), fade.index('MessagesPanel.Opacity = 1;'))
+        self.assertIn('_orchestrator.History.Skip(turnStart)', DRAWER)
+        self.assertIn('string.IsNullOrWhiteSpace(assistantBubbleText.Text)', DRAWER)
 
     def test_new_conversation_and_diagnosis_use_the_same_reset(self):
         self.assertIn('await ResetConversationAsync()', DRAWER[DRAWER.index('private async void NewChatButton_Click'):DRAWER.index('private async Task ResetConversationAsync')])
@@ -79,7 +89,6 @@ class AiNoticeReloadContracts(unittest.TestCase):
         self.assertLess(error_entry.index('await ResetConversationAsync()'), error_entry.index('await SendCurrentInputAsync('))
         reset = DRAWER[DRAWER.index('private async Task ResetConversationAsync'):DRAWER.index('private void SynchronizeOfficialDisclosure')]
         self.assertLess(reset.index('await completion.Task'), reset.index('ActivateConversationSession(session)'))
-        self.assertIn('_officialDisclosureMessage = null', reset)
         self.assertIn('SynchronizeOfficialDisclosure();', reset)
 
     def test_language_change_updates_notice_and_settings(self):

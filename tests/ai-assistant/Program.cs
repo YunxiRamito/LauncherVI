@@ -136,6 +136,15 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
 
     var authEx = AiProtocolParsers.ParseErrorPayload(401, """{"ok":false,"code":"auth_required","message":"请先登录"}""");
     Check(authEx.StatusCode == 401 && authEx.ErrorCode == "auth_required", "401 auth_required parsed");
+    var rejected = AiProtocolParsers.ParseErrorPayload(400, """{"ok":false,"code":"invalid_request","error":"请求格式错误"}""");
+    Check(rejected is { StatusCode: 400, ErrorCode: "invalid_request", Message: "请求格式错误" },
+        "Official string error is visible on HTTP 400");
+    Check(AiProtocolParsers.ParseQuotaJson("""{"ok":false,"error":"请先登录"}""", 401).ErrorMessage == "请先登录",
+        "Official quota string error is visible");
+    Check(AiProtocolParsers.ParseOfficialSseEvent("error", """{"error":"请求失败"}""")?.ErrorMessage == "请求失败",
+        "Official SSE string error is visible");
+    Check(AiProtocolParsers.ParseErrorPayload(400, """{"error":{"code":"invalid_model","message":"Unknown model"}}""")
+        is { ErrorCode: "invalid_model", Message: "Unknown model" }, "Nested provider errors still work");
 
     // #40: Distinct 403 ai_ip_banned & ai_abuse_banned handling + sessionId format
     var ipBanEx = AiProtocolParsers.ParseErrorPayload(403, """{"ok":false,"code":"ai_ip_banned","message":"当前 IP 已被封禁"}""");
@@ -236,6 +245,20 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
     var done = AiProtocolParsers.ParseOfficialSseEvent("done", """{"finishReason":"stop","usage":{"promptTokens":50,"completionTokens":10}}""");
     Check(done?.Kind == AiStreamEventKind.Done && done.PromptTokens == 50 && done.CompletionTokens == 10,
         "Official done event reports trusted token usage");
+}
+
+{
+    var acc = new Dictionary<int, AiToolCallAccumulator>();
+    var full = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"message":{"content":"完整回复"},"finish_reason":"stop"}]}""", acc);
+    Check(full.First().DeltaText == "完整回复", "OpenAI full message returned despite stream flag");
+    var parts = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{"content":[{"type":"text","text":"A"},{"type":"reasoning","text":"hidden"},{"type":"output_text","text":"B"}]}}]}""", acc);
+    Check(parts.Single().DeltaText == "AB", "OpenAI content parts include only visible text");
+    var refusal = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{"content":null,"refusal":"unavailable"}}]}""", acc);
+    Check(refusal.Single().DeltaText == "unavailable", "OpenAI refusal is visible");
+    var fullAnthropic = AiProtocolParsers.ParseAnthropicSseEvent("", """{"type":"message","content":[{"type":"text","text":"reply"}]}""", acc);
+    Check(fullAnthropic.First().DeltaText == "reply", "Anthropic complete message text");
+    var first = AiProtocolParsers.ParseAnthropicSseEvent("content_block_start", """{"content_block":{"type":"text","text":"start"}}""", acc);
+    Check(first.Single().DeltaText == "start", "Anthropic block initial text");
 }
 
 // 3. OpenAI-compatible SSE chunked text + chunked tool_calls accumulation

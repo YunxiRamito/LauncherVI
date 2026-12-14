@@ -1,6 +1,7 @@
 using System.Globalization;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
 
@@ -8,10 +9,31 @@ public sealed partial class MainWindow
 {
     private void ConsoleButton_Click(object sender, RoutedEventArgs args) => OpenConsolePane();
 
+    private bool _showAiQuickButton;
+    private Button AiEntry => _appearance.EnableSettingsRail ? AiAssistantButton : AiTitleButton;
+
     private void ApplyAiQuickButtonVisibility(bool visible)
     {
-        if (AiAssistantButton is not null)
-            AiAssistantButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        _showAiQuickButton = visible;
+        UpdateAiEntryLayout();
+    }
+
+    private void UpdateAiEntryLayout()
+    {
+        bool rail = _appearance.EnableSettingsRail;
+        bool dock = rail && _showAiQuickButton;
+        AiAssistantButton.Visibility = dock ? Visibility.Visible : Visibility.Collapsed;
+        AiTitleButton.Visibility = !rail && _showAiQuickButton ? Visibility.Visible : Visibility.Collapsed;
+        bool gear = !rail || dock;
+        SettingsButton.Visibility = gear ? Visibility.Visible : Visibility.Collapsed;
+        ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 100 : gear ? 60 : 0);
+        ControlPanel.MaxWidth = dock ? 486 : 384;
+        ControlPanel.Width = _compactLayout ? double.NaN : ControlPanel.MaxWidth;
+        Grid.SetColumn(RepositoryPicker, gear ? 1 : 0);
+        Grid.SetColumnSpan(RepositoryPicker, gear ? 2 : 3);
+        Grid.SetColumn(LaunchActionHost, gear ? 1 : 0);
+        Grid.SetColumnSpan(LaunchActionHost, gear ? 1 : 2);
+        _spatialCentersValid = false;
     }
 
     private void AiAssistantButton_Click(object sender, RoutedEventArgs args)
@@ -20,7 +42,7 @@ public sealed partial class MainWindow
             return;
         if (ParamsFlyout.IsOpen)
             ParamsFlyout.Dismiss();
-        AiChatDrawer.Toggle(AiAssistantButton, _reduceMotion);
+        AiChatDrawer.Toggle(AiEntry, _reduceMotion);
     }
 
     private void ParamsButton_Click(object sender, RoutedEventArgs args)

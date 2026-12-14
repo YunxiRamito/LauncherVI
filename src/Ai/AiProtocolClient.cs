@@ -423,7 +423,7 @@ internal static class AiProtocolClient
         {
             foreach (var ev in AiProtocolParsers.ParseOpenAiSseData(data, accumulators, reasoning))
                 onEvent(ev);
-        }, ct).ConfigureAwait(false);
+        }, ct, allowJson: true).ConfigureAwait(false);
     }
 
     private static async Task StreamAnthropicAsync(
@@ -466,7 +466,7 @@ internal static class AiProtocolClient
         {
             foreach (var ev in AiProtocolParsers.ParseAnthropicSseEvent(evtName, data, accumulators))
                 onEvent(ev);
-        }, ct).ConfigureAwait(false);
+        }, ct, allowJson: true).ConfigureAwait(false);
     }
 
     private static async Task StreamGeminiAsync(
@@ -510,7 +510,7 @@ internal static class AiProtocolClient
         {
             foreach (var ev in AiProtocolParsers.ParseGeminiSseData(data, ref callCounter))
                 onEvent(ev);
-        }, ct).ConfigureAwait(false);
+        }, ct, allowJson: true).ConfigureAwait(false);
     }
 
     internal static async Task<IReadOnlyList<string>> FetchModelsAsync(
@@ -913,7 +913,7 @@ internal static class AiProtocolClient
     private static async Task ReadSseStreamAsync(
         HttpResponseMessage response,
         Action<string, string> onEvent,
-        CancellationToken ct)
+        CancellationToken ct, bool allowJson = false)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -940,6 +940,13 @@ internal static class AiProtocolClient
                 }
                 currentEvent = string.Empty;
                 continue;
+            }
+
+            // Detect by body, as some gateways label SSE as JSON and vice versa.
+            if (allowJson && dataLines.Length == 0 && line.TrimStart().StartsWith('{'))
+            {
+                onEvent(string.Empty, line + "\n" + await reader.ReadToEndAsync(ct).ConfigureAwait(false));
+                return;
             }
 
             if (line.StartsWith(':'))

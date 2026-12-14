@@ -73,6 +73,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private bool _isDark = true;
     private Windows.UI.Color _elevatedColor = Windows.UI.Color.FromArgb(0xFF, 0x21, 0x1B, 0x27);
     private bool _heightSyncQueued;
+    private bool _animateQueuedHeight;
     private int _heightSyncGeneration;
     private bool _isGroupedView;
     private readonly LauncherOverlayBlur _overlayBlur;
@@ -664,7 +665,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// <summary>点开某个仓库（进版本页）= 已读：指纹当场写回快照，标记随即消失。</summary>
     private void MarkRepositoryRead(string repo)
     {
-        if (repo.Length == 0)
+        if (repo.Length == 0 || !_unreadRepos.Contains(repo))
             return;
         var record = _repositories.FirstOrDefault(item => Same(item.Repo, repo));
         if (record is not null)
@@ -673,7 +674,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             LauncherLog.Write("repository", $"仓库已读：{repo}");
     }
 
-    private void Rebuild()
+    private Func<string, string, bool>? _installedSnapshot;
+
+    private void Rebuild(bool switchingLevel = false)
     {
         if (_text is null)
             return;
@@ -681,7 +684,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         var nextItems = new List<LauncherRepositoryPickerItem>();
-        var isInstalled = LauncherInstalledBuilds.CaptureInstalledVersions();
+        // 切层只改变视图，沿用上次刷新时的部署快照，避免在点击处理里探测磁盘。
+        if (!switchingLevel || _installedSnapshot is null)
+            _installedSnapshot = LauncherInstalledBuilds.CaptureInstalledVersions();
+        var isInstalled = _installedSnapshot;
         RepositoryRecord? activeVersionRepo = null;
         if (_level == Level.Versions)
         {
@@ -750,7 +756,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         SyncSelectedItemState();
         UpdateFooter();
-        ScheduleSheetHeightSync(animate: Visibility == Visibility.Visible && !_closing);
+        // 切层已有合成线程位移和淡入，避免再逐帧改变虚拟列表的视口高度。
+        ScheduleSheetHeightSync(animate: !switchingLevel && Visibility == Visibility.Visible && !_closing);
     }
 
     private List<LauncherRepositoryPickerGroup> BuildRepositoryGroups(IReadOnlyList<LauncherRepositoryPickerItem> items)
@@ -1572,7 +1579,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _level = level;
         _expandedNotesKeys.Clear();
         ApplyLevelChrome();
-        Rebuild();
+        Rebuild(switchingLevel: true);
         FocusList();
         AnimateLevel(forward);
         // 换层：进版本列表是「按下」（selected），退回来是「返回」（back）。
@@ -2074,9 +2081,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             AnimateSheetHeight(targetNow, animate);
             return;
         }
-        int generation = ++_heightSyncGeneration;
+        _animateQueuedHeight = animate;
         if (_heightSyncQueued)
             return;
+        int generation = ++_heightSyncGeneration;
         _heightSyncQueued = true;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
@@ -2085,11 +2093,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 return;
             if (generation != _heightSyncGeneration)
             {
-                ScheduleSheetHeightSync(animate);
+                ScheduleSheetHeightSync(_animateQueuedHeight);
                 return;
             }
             double targetHeight = MeasureDesiredSheetHeight(0);
-            AnimateSheetHeight(targetHeight, animate);
+            AnimateSheetHeight(targetHeight, _animateQueuedHeight);
         });
     }
 

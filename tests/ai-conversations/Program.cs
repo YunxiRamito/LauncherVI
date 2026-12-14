@@ -5,6 +5,13 @@ if (args is not [string directory] || !Directory.Exists(directory) || Directory.
     throw new ArgumentException("Pass the path to an existing, empty directory on the project's disk.");
 
 const string configuredKey = "configured-key-value";
+const string excerpt = "private diagnostic example";
+var logTurn = AiConversationStore.ProjectTurn([
+    new() { Role = "user", Content = "diagnose", Attachments = [new("sample.log", "text/plain", Encoding.UTF8.GetBytes(excerpt), false)] },
+    new() { Role = "assistant", Content = "Result: " + excerpt }
+], 0, null);
+Require(logTurn.Length == 2 && logTurn[0].Text.Contains("sample.log") && logTurn.All(m => !m.Text.Contains(excerpt)),
+    "chat history stores a log reference but omits the attachment and verbatim echo");
 AiSavedChatMessage[] turn = AiConversationStore.ProjectTurn([
     new() { Role = "user", Content = $"Please help with {configuredKey}\nBearer paste-example-token" },
     new() { Role = "assistant", Content = "intermediate thought", ToolCalls = [new("id", "read", "{raw-arguments}")] },
@@ -68,7 +75,15 @@ reopened.Delete(AiServiceMode.Custom, customId);
 Require(!File.Exists(customPath), "deleting the last session removes its mode's file");
 Require(Directory.EnumerateFiles(directory).Select(Path.GetFileName).SequenceEqual(new[] { "official.dat" }),
     "save and delete leave no staging or backup files");
-Console.WriteLine("Conversation history checks passed.");
+var noticePath = Path.Combine(directory, "notices");
+var notices = new AiNoticeStore(noticePath);
+Require(!notices.HasAccepted(null) && !notices.TryAccept(0) && !notices.HasAccepted(101), "no implicit guest or account acknowledgement");
+Require(notices.TryAccept(101) && notices.TryAccept(101), "repeated acknowledgement is idempotent");
+var afterRestart = new AiNoticeStore(noticePath);
+Require(afterRestart.HasAccepted(101) && !afterRestart.HasAccepted(202), "acknowledgement persists only for the original account");
+Require(afterRestart.TryAccept(202) && notices.HasAccepted(101) && notices.HasAccepted(202), "switching accounts retains both acknowledgements");
+Require(!new AiNoticeStore(officialPath).TryAccept(101), "unwritable notice store fails gracefully");
+Console.WriteLine("Conversation history and notice checks passed.");
 
 static void Require(bool condition, string label)
 {

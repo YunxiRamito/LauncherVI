@@ -90,8 +90,17 @@ internal static class AiProtocolParsers
             ExemptReason = GetString(obj, "exemptReason"),
             ResetAt = GetString(obj, "resetAt"),
             ErrorCode = code,
-            ErrorMessage = GetString(obj, "message")
+            ErrorMessage = ErrorText(obj)
         };
+    }
+
+    // Launcher endpoints use { code, error: "…" }. Other providers also use
+    // { message: "…" } and { error: { code, message } }.
+    private static string? ErrorText(JsonObject obj)
+    {
+        if (GetString(obj, "message") is { Length: > 0 } message) return message;
+        if (GetString(obj, "error") is { Length: > 0 } error) return error;
+        return obj["error"] is JsonObject nested ? GetString(nested, "message") : null;
     }
 
     internal static AiApiException ParseErrorPayload(int statusCode, string body)
@@ -113,16 +122,14 @@ internal static class AiProtocolParsers
             {
                 if (GetString(obj, "code") is { Length: > 0 } c)
                     code = c;
-                if (GetString(obj, "message") is { Length: > 0 } m)
+                if (ErrorText(obj) is { Length: > 0 } m)
                     message = m;
-                else if (obj["error"] is JsonObject errObj)
+                if (obj["error"] is JsonObject errObj && string.IsNullOrEmpty(GetString(obj, "code")))
                 {
                     if (GetString(errObj, "code") is { Length: > 0 } ec)
                         code = ec;
                     else if (GetString(errObj, "type") is { Length: > 0 } et)
                         code = et;
-                    if (GetString(errObj, "message") is { Length: > 0 } em)
-                        message = em;
                 }
 
                 if (code is "daily_quota_exceeded" or "ai_quota_abuse_banned" or "ai_ip_banned" or "ai_abuse_banned" or "ai_machine_banned" or "ai_abuse_silenced" or "auth_required")
@@ -205,7 +212,7 @@ internal static class AiProtocolParsers
             return new AiStreamEvent(
                 AiStreamEventKind.Error,
                 ErrorCode: GetString(obj, "code") ?? "stream_error",
-                ErrorMessage: GetString(obj, "message") ?? "Stream error");
+                ErrorMessage: ErrorText(obj) ?? "Stream error");
         }
 
         return null;
@@ -261,10 +268,16 @@ internal static class AiProtocolParsers
         if (obj["choices"] is not JsonArray choices || choices.Count == 0 || choices[0] is not JsonObject choice)
             return events;
 
-        if (choice["delta"] is JsonObject delta)
+        // Compatible endpoints may return a complete message despite stream=true.
+        if ((choice["delta"] ?? choice["message"]) is JsonObject delta)
         {
             if (GetString(delta, "reasoning_content") is { Length: > 0 } thought) reasoningContent?.Append(thought);
             string? content = GetString(delta, "content");
+            if (delta["content"] is JsonArray parts)
+                content = string.Concat(parts.OfType<JsonObject>()
+                    .Where(part => GetString(part, "type") is null or "text" or "output_text")
+                    .Select(part => GetString(part, "text")));
+            if (string.IsNullOrEmpty(content)) content = GetString(delta, "refusal");
             if (!string.IsNullOrEmpty(content))
                 events.Add(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: content));
 
@@ -292,6 +305,9 @@ internal static class AiProtocolParsers
                 }
             }
         }
+
+        else if (GetString(choice, "text") is { Length: > 0 } completionText)
+            events.Add(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: completionText));
 
         string? finishReason = GetString(choice, "finish_reason");
         if (!string.IsNullOrEmpty(finishReason))
@@ -331,9 +347,22 @@ internal static class AiProtocolParsers
 
         switch (type)
         {
+            case "message" when obj["content"] is JsonArray blocks:
+            {
+                foreach (var part in blocks.OfType<JsonObject>())
+                {
+                    if (GetString(part, "type") == "text" && GetString(part, "text") is { Length: > 0 } text)
+                        events.Add(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: text));
+                }
+                events.Add(new AiStreamEvent(AiStreamEventKind.Done, FinishReason: GetString(obj, "stop_reason")));
+                break;
+            }
             case "content_block_start":
             {
                 int idx = GetInt(obj, "index", 0);
+                if (obj["content_block"] is JsonObject first && GetString(first, "type") == "text"
+                    && GetString(first, "text") is { Length: > 0 } initial)
+                    events.Add(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: initial));
                 if (obj["content_block"] is JsonObject block &&
                     string.Equals(GetString(block, "type"), "tool_use", StringComparison.Ordinal))
                 {

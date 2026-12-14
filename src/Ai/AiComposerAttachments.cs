@@ -33,11 +33,50 @@ internal static class AiComposerAttachments
     };
 
     internal static AiAttachmentCapability CapabilityFor(AiServiceMode mode, AiCustomProtocol protocol) =>
-        mode != AiServiceMode.Custom ? AiAttachmentCapability.None : AiAttachmentCapability.TextAndImage;
+        mode == AiServiceMode.Official ? AiAttachmentCapability.Text : AiAttachmentCapability.TextAndImage;
 
     internal static bool Supports(AiServiceMode mode, AiCustomProtocol protocol, bool hasImage) =>
         hasImage ? CapabilityFor(mode, protocol) == AiAttachmentCapability.TextAndImage
             : CapabilityFor(mode, protocol) is AiAttachmentCapability.Text or AiAttachmentCapability.TextAndImage;
+
+    internal const int MaxLogChars = 6000;
+
+    internal static bool IsLog(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".log" or ".txt";
+
+    // Take a bounded snapshot even while LauncherLog is still appending lines.
+    internal static async Task<string> ReadLogTailAsync(string path, CancellationToken ct = default)
+    {
+        if (!IsLog(path)) throw new InvalidDataException();
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 16384, useAsync: true);
+        long length = stream.Length;
+        int count = (int)Math.Min(length, MaxTextFileBytes);
+        stream.Position = length - count;
+        byte[] bytes = new byte[count];
+        await stream.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+        int start = 0;
+        if (length > count)
+        {
+            // Drop the first partial line, including any incomplete UTF-8 sequence.
+            int newline = Array.IndexOf(bytes, (byte)'\n');
+            if (newline < 0 || newline == count - 1) throw new InvalidDataException();
+            start = newline + 1;
+        }
+        var text = new UTF8Encoding(false, true).GetString(bytes, start, count - start).TrimStart('\uFEFF');
+        if (string.IsNullOrWhiteSpace(text) || text.Contains('\0')) throw new InvalidDataException();
+        return AiErrorContextFormatter.SanitizeText(text, MaxTextFileBytes);
+    }
+
+    internal static string LogPreview(string sanitized)
+    {
+        if (sanitized.Length <= MaxLogChars) return sanitized;
+        int start = sanitized.Length - MaxLogChars;
+        int nextLine = sanitized.IndexOf('\n', start);
+        if (nextLine >= 0 && nextLine < sanitized.Length - 1) start = nextLine + 1;
+        if (char.IsLowSurrogate(sanitized[start])) start++;
+        return sanitized[start..];
+    }
 
     /// <summary>Loads only an explicitly chosen file; the path is not retained in the result.</summary>
     internal static async Task<AiComposerAttachment> LoadPickedFileAsync(string path, CancellationToken ct = default)

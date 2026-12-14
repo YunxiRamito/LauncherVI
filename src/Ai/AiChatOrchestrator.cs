@@ -30,6 +30,9 @@ internal sealed record AiTurnCallbacks
 internal sealed class AiChatOrchestrator
 {
     internal const int MaxToolCallRounds = 6;
+    // /api/launcher-ai/chat rejects the entire request above 24 definitions.
+    private const int OfficialToolLimit = 24;
+    private const int CustomToolLimit = 32;
 
     // Shared with the settings pane. Publication is atomic; a turn retains its original snapshot.
     internal static Task<AiLocalCapabilitiesSnapshot> ReloadLocalCapabilitiesAsync(CancellationToken ct = default) =>
@@ -110,6 +113,19 @@ internal sealed class AiChatOrchestrator
         if (trimmed.Length == 0)
             return 0;
 
+        if (attachments is { Count: > 0 })
+            AiComposerAttachments.ValidateBatch(attachments, supportsImages: settings.Mode == AiServiceMode.Custom);
+
+        // A reviewed log is for this turn (including tool continuations) only.
+        // Retain the text of the conversation, not the log, on subsequent turns.
+        for (int i = _history.Count - 1; i >= 0; i--)
+        {
+            if (_history[i].Role != "user") continue;
+            if (_history[i].Attachments is { Count: > 0 } previous && previous.Any(a => AiComposerAttachments.IsLog(a.FileName)))
+                _history[i] = _history[i] with { Attachments = previous.Where(a => !AiComposerAttachments.IsLog(a.FileName)).ToArray() };
+            break;
+        }
+
         _history.Add(new AiChatMessage
         {
             Role = "user",
@@ -138,7 +154,12 @@ internal sealed class AiChatOrchestrator
                     ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject(), ["additionalProperties"] = false }
                 });
             }
-            if (settings.AllowWebsiteMcp)
+            // Keep local tools and skills first. Count the optional meme tool too,
+            // and only register website calls that will be advertised this turn.
+            int limit = settings.Mode == AiServiceMode.Official ? OfficialToolLimit : CustomToolLimit;
+            while (combinedTools is not null && combinedTools.Count > limit)
+                combinedTools.RemoveAt(combinedTools.Count - 1);
+            if (settings.AllowWebsiteMcp && (combinedTools?.Count ?? 0) < limit)
             {
                 try
                 {
@@ -149,7 +170,7 @@ internal sealed class AiChatOrchestrator
                         combinedTools ??= new JsonArray();
                         foreach (var wt in webTools)
                         {
-                            if (combinedTools.Count >= 32) break;
+                            if (combinedTools.Count >= limit) break;
                             websiteToolMap[wt.Name] = wt.RemoteName;
                             combinedTools.Add(new JsonObject
                             {

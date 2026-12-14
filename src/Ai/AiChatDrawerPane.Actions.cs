@@ -76,6 +76,10 @@ public sealed partial class AiChatDrawerPane
                 Content = ResolveActionText(suggestion.LabelKey, suggestion.Fallback),
                 MinHeight = 32,
                 Padding = new Thickness(12, 5, 12, 5),
+                Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentSoftBrush"],
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiOnAccentSoftBrush"],
+                Margin = new Thickness(0, 6, 0, 0),
+                CornerRadius = ComposerBar.CornerRadius,
                 Tag = suggestion
             };
             AutomationProperties.SetName(button, ResolveActionText(suggestion.LabelKey, suggestion.Fallback));

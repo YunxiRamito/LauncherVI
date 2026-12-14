@@ -143,12 +143,7 @@ public sealed partial class MainWindow
         SettingsRailButton.Foreground = railForeground;
         SettingsRailButton.FocusVisualPrimaryBrush = focusPrimary;
         SettingsRailButton.FocusVisualSecondaryBrush = focusSecondary;
-        SettingsButton.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
-        ControlPanel.ColumnDefinitions[0].Width = new GridLength(enabled ? 0 : 60);
-        Grid.SetColumn(RepositoryPicker, enabled ? 0 : 1);
-        Grid.SetColumnSpan(RepositoryPicker, enabled ? 3 : 2);
-        Grid.SetColumn(LaunchActionHost, enabled ? 0 : 1);
-        Grid.SetColumnSpan(LaunchActionHost, enabled ? 2 : 1);
+        UpdateAiEntryLayout();
         if (ContentViewport.ActualWidth > 0)
             UpdateLayoutWidth(ScaledContent.Width);
         SyncRepositoryPickerAnchor();

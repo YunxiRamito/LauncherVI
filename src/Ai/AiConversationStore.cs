@@ -77,6 +77,9 @@ internal sealed class AiConversationStore(string directory)
         string userText = Scrub(user.Content, knownApiKey);
         if (user.Attachments is { Count: > 0 })
         {
+            foreach (var file in user.Attachments)
+                if (!file.IsImage && AiComposerAttachments.IsLog(file.FileName))
+                    displayReply = RedactVerbatimToolPayload(displayReply, file.Text);
             string names = string.Join(", ", user.Attachments.Select(item => Clip(item.FileName, 100)));
             userText += "\n[附件原件未保存在聊天记录；需要继续分析时请重新附加：" + names + "]";
         }

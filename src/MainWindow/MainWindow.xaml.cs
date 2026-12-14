@@ -51,6 +51,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        SmoothVisualEdges(Root);
         Title = $"Launcher VI · v{LauncherBuildInfo.DisplayVersion}";
         VersionBadgeText.Text = "v" + LauncherBuildInfo.DisplayVersion;
         ConfigureNativeTitleBar();
@@ -78,8 +79,8 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.BindProtocolDispatch(HandleProtocolRequest);
         AiChatDrawer.OpenAiSettingsRequested += (_, _) =>
-            OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiAssistantButton, initialCategory: "aiIntegration");
-        AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiAssistantButton);
+            OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiEntry, initialCategory: "aiIntegration");
+        AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiEntry);
         ApplyAiQuickButtonVisibility(Ai.LauncherAiSettingsStore.Load().ShowHomeQuickButton);
         Ai.LauncherAiSettingsStore.SettingsChanged += (_, aiSettings) =>
             DispatcherQueue.TryEnqueue(() => ApplyAiQuickButtonVisibility(aiSettings.ShowHomeQuickButton));
@@ -380,8 +381,7 @@ public sealed partial class MainWindow : Window
         // WinUI already follows the monitor DPI. An explicit percentage replaces
         // that factor rather than multiplying it (125% on a 150% monitor is 125%).
         double scale = _appearance.UiScale is int percent ? percent / 100d : 1d;
-        // Enable crisp pixel snapping at 100% while preserving smooth Viewbox scaling at non-100% ratios.
-        ScaledContent.UseLayoutRounding = Math.Abs(scale - 1d) < 0.001;
+
         ScaledContent.Width = width / scale;
         ScaledContent.Height = height / scale;
         UpdateLayoutWidth(ScaledContent.Width);
@@ -732,7 +732,7 @@ public sealed partial class MainWindow : Window
         _spatialControls.AddRange(new Control[]
         {
             GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, SettingsButton, LaunchButton, ForceStopButton,
-            ParamsButton, ConsoleButton, UpdateChip
+            ParamsButton, AiTitleButton, ConsoleButton, UpdateChip
         });
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
@@ -741,6 +741,7 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(LaunchButton, isPrimaryAccent: true);
         _mainFocusFrost.Attach(ForceStopButton);
         _mainFocusFrost.Attach(ParamsButton);
+        _mainFocusFrost.Attach(AiTitleButton);
         _mainFocusFrost.Attach(ConsoleButton);
         _mainFocusFrost.Attach(UpdateChip);
         _mainFocusFrost.Attach(SettingsRailButton);
@@ -843,15 +844,13 @@ public sealed partial class MainWindow : Window
                     : null;
             if (direction == FocusNavigationDirection.Right)
             {
-                if (!_appearance.EnableSettingsRail && SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
+                if (SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
                     return SettingsButton;
                 return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
             }
             return null;
         }
 
-        // With the rail off, Settings is the middle link between AI and Launch.
-        // With the rail on it is collapsed, so AI and Launch stay adjacent.
         if (ReferenceEquals(source, SettingsButton))
         {
             if (direction == FocusNavigationDirection.Left)
@@ -866,7 +865,7 @@ public sealed partial class MainWindow : Window
 
         if (ReferenceEquals(source, LaunchButton) && direction == FocusNavigationDirection.Left)
         {
-            if (!_appearance.EnableSettingsRail && SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
+            if (SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
                 return SettingsButton;
             if (IsAiAssistantReachable)
                 return AiAssistantButton;

@@ -112,8 +112,8 @@ public sealed partial class AiIntegrationPane : UserControl
         TestConnectionButton.Content = T("aiTestConnection", "测试连接");
 
         GuardrailsCardTitle.Text = T("aiGuardrailsTitle", "助手开关与安全护栏");
-        ShowQuickButtonLabel.Text = T("aiShowQuickButtonLabel", "在主界面显示 AI 助手快捷按钮（设置齿轮左侧）");
-        ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "开启后可在主界面一键呼出右侧亚克力 AI 对话抽屉。");
+        ShowQuickButtonLabel.Text = T("aiShowQuickButtonLabel", "在主界面显示 AI 助手");
+        ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "开启侧边栏时，入口在底部设置齿轮左侧。关闭侧边栏时，入口在顶栏运行日志左侧。");
         AllowToolsLabel.Text = T("aiAllowToolsLabel", "允许 AI 调用启动器工具");
         AllowToolsHint.Text = T("aiAllowToolsHint", "复用内置 13 个 MCP 工具；修改设置自动创建 .bak 备份，删除仓库强制弹出原生确认窗。");
         AllowWebsiteMcpLabel.Text = T("aiAllowWebsiteMcpLabel", "允许 AI 查询官网公开资料（FPS / 排障 / 工坊）");
