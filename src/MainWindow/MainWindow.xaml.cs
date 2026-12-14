@@ -48,11 +48,19 @@ public sealed partial class MainWindow : Window
     private bool _themePlaybackHidesCaption;
     private bool _customTitleBarRegistered;
 
+    private readonly LauncherRepositoryPickerPanel RepositoryPickerPanel;
+
     public MainWindow()
     {
         InitializeComponent();
         Title = $"Launcher VI · v{LauncherBuildInfo.DisplayVersion}";
         VersionBadgeText.Text = "v" + LauncherBuildInfo.DisplayVersion;
+        // Load this optional XBF outside MainWindow's XAML factory. A failed child
+        // must not invalidate the entire shell or hide the underlying exception.
+        RepositoryPickerPanel = LauncherRepositoryPickerPanel.CreateForShell(IsUpdateHealthProbeActive());
+        RepositoryPickerPanel.Name = nameof(RepositoryPickerPanel);
+        Canvas.SetZIndex(RepositoryPickerPanel, 8);
+        ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(ParamsFlyout), RepositoryPickerPanel);
         ConfigureNativeTitleBar();
         ConfigureSpatialNavigation();
         InitializeLabels();

@@ -471,7 +471,7 @@
                 </Grid>
             </Grid>
               </Grid>
-              <local:LauncherRepositoryPickerPanel x:Name="RepositoryPickerPanel" Canvas.ZIndex="8" />
+              <!-- The optional repository picker is created after the shell has loaded. -->
               <!-- 画面参数浮层贴在启动按钮一侧，层级高于主页但低于设置/日志。 -->
               <local:LaunchParamsFlyoutPane x:Name="ParamsFlyout" Canvas.ZIndex="7" />
               <local:SettingsPane x:Name="PreferencesPane" Canvas.ZIndex="9" />
