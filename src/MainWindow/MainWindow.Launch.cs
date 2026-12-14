@@ -1204,14 +1204,19 @@ public sealed partial class MainWindow
             bool showConsole = settings.Ui.LogMode;
             if (showConsole)
                 job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
+            int scoutEpoch = Volatile.Read(ref _scoutEpoch);
+            bool CanSampleRun() => scoutEpoch == Volatile.Read(ref _scoutEpoch)
+                && string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase);
             var benchmarkFpsObserver = new FallbackFpsCollector();
+            // stdout may arrive synchronously before TrackGameRunAsync installs the real gate.
+            benchmarkFpsObserver.AttachActivityGate(static () => false);
             DateTimeOffset runStartedAt = DateTimeOffset.UtcNow;
             benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
                 {
                     larpOutput?.Observe(line);
-                    benchmarkFpsObserver.ObserveText(line);
+                    if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
                     gameJob.Log(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line);
@@ -1222,8 +1227,7 @@ public sealed partial class MainWindow
                 repo,
                 installed.Version,
                 LauncherLaunch.DescribeArgv(plan.Args),
-                () => LauncherAccountClient.CurrentAccessToken,
-                () => string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase),
+                CanSampleRun,
                 _lifetime.Token,
                 benchmarkFpsObserver,
                 plan.Env,
@@ -1244,7 +1248,7 @@ public sealed partial class MainWindow
             token.ThrowIfCancellationRequested();
             if (_gameProcess is null)
             {
-                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, _forceStoppedByUser, string.Empty));
+                benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));
                 return;
             }
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1258,7 +1262,7 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
-            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, true, string.Empty));
+            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, true, string.Empty));
             job.Finish(LauncherJobState.Cancelled);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get(_forceStoppedByUser ? "launchForceStopped" : "launchCancelled"));
@@ -1270,7 +1274,7 @@ public sealed partial class MainWindow
             if (job.State != LauncherJobState.Done)
                 ReportLaunchJobFailure(job, error is OperationCanceledException ? "deploy-download" : failureStage,
                     error: error, operation: error is OperationCanceledException ? "Timeout" : null);
-            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(0, _forceStoppedByUser, string.Empty));
+            benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));
             job.Finish(LauncherJobState.Failed, null, error.Message);
             await FailAsync(_text.Get("launchFailedTitle"), error.Message).ConfigureAwait(true);
         }
@@ -2303,6 +2307,7 @@ public sealed partial class MainWindow
         bool forceStopped = false;
         int code = 0;
         bool outcomeReported = false;
+        bool exitCodeKnown = false;
         double? processSeconds = null;
         bool knownStart = true;
         // 标题自己写的转储只有「本次运行之后」的才算数，先把起点记下来。
@@ -2325,6 +2330,7 @@ public sealed partial class MainWindow
                 // Read the exit code before disposing: Process throws
                 // "No process is associated with this object" once it has been disposed.
                 code = process.ExitCode;
+                exitCodeKnown = true;
                 if (knownStart && code != 0)
                 {
                     // ExitTime avoids counting UI delay and the transition out of the loading screen.
@@ -2537,7 +2543,7 @@ public sealed partial class MainWindow
             if (!outcomeReported)
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
-                    code,
+                    exitCodeKnown ? code : null,
                     forceStopped,
                     !forceStopped && code != 0
                         ? BuildTelemetryCrashSummary(code, larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None, larpOutput?.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)

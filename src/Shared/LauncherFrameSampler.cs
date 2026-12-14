@@ -30,11 +30,21 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     private readonly Func<bool>? _isInWorld;
     private readonly double[] _frameTimesMs = new double[MaxStoredFrames];
     private readonly object _gate = new();
+    private readonly ScoutSampleWindow _segments = new();
 
     private ulong _sessionHandle;
     private ulong _traceHandle = InvalidTraceHandle;
     private Thread? _worker;
     private EventRecordCallbackDelegate? _callbackPin;
+    private long _firstFrameTick = -1;
+    public long? FirstFrameTick
+    {
+        get
+        {
+            long tick = Interlocked.Read(ref _firstFrameTick);
+            return tick >= 0 ? tick : null;
+        }
+    }
     private long _firstTimestamp;
     private long _lastTimestamp;
     private int _writeIndex;
@@ -198,6 +208,9 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         lock (_gate)
         {
+            // First observed Present is startup timing only. It never bypasses gameplay gating.
+            if (_firstFrameTick < 0)
+                _firstFrameTick = Environment.TickCount64;
             // 若挂了玩家操作门控、当前切屏到后台，或端口日志表明当前处于菜单/加载画面（draws/frame < 500），
             // 暂停记帧并清空 _lastTimestamp，避免恢复首帧带入一段巨大的等待间隔。
             if ((_isRecordingActive is not null && !_isRecordingActive())
@@ -233,6 +246,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
                     return;
             }
 
+            _segments.Record(deltaMs, 1000.0 / deltaMs);
             _frameTimesMs[_writeIndex] = deltaMs;
             _writeIndex = (_writeIndex + 1) % MaxStoredFrames;
             if (_storedCount < MaxStoredFrames)
@@ -247,6 +261,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         double[] snapshot;
         int totalFrames;
+        ScoutFpsSegments segments;
         lock (_gate)
         {
             if (_storedCount < 30)
@@ -254,6 +269,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
             snapshot = new double[_storedCount];
             Array.Copy(_frameTimesMs, 0, snapshot, 0, _storedCount);
             totalFrames = _totalValidFrames;
+            segments = _segments.Read();
         }
 
         double totalMs = 0;
@@ -280,7 +296,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
             stutterCount++;
         double stutterPct = Math.Round(stutterCount * 100.0 / snapshot.Length, 2);
 
-        return new BenchmarkFrameStats(avgFps, low1, low01, totalFrames, stutterPct);
+        return new BenchmarkFrameStats(avgFps, low1, low01, totalFrames, stutterPct, segments);
     }
 
     private static double? ComputeSlowestPercentileFps(double[] sortedAscMs, double fraction)
@@ -530,11 +546,12 @@ internal sealed partial class FallbackFpsCollector
     private const double WarmupSeconds = 15.0;
 
     private readonly object _gate = new();
+    private readonly ScoutSampleWindow _segments = new();
     private readonly List<(double ElapsedSec, double Fps)> _samples = new(128);
     private readonly List<double> _p99FrameTimeMsSamples = new(128);
     private readonly List<double> _gpuBusyPctSamples = new(128);
     private readonly long _startedTick = Environment.TickCount64;
-    private Func<bool>? _isRecordingActive;
+    private volatile Func<bool>? _isRecordingActive;
     private long _lastRecordedTick;
     private volatile string _detectedUpscaler = string.Empty;
     private volatile string _detectedRenderResolution = string.Empty;
@@ -547,7 +564,9 @@ internal sealed partial class FallbackFpsCollector
     private volatile int _detectedFpsCap;
     private volatile int _detectedPeakVramMb;
     private volatile int _detectedPeakSharedVramMb;
-    private volatile bool _detectedVramStreamPressure;
+    private int _vramSignal; // 0 unavailable, 1 monitored with zero refusals, 2 refusals observed
+    private long _firstWorldTick = -1;
+    private long _firstFrameTick = -1;
     private volatile bool _hasDrawCountSignal;
     private volatile bool _inWorld = true;
     private volatile int _pipelinesBeingMade;
@@ -564,7 +583,17 @@ internal sealed partial class FallbackFpsCollector
     internal int? DetectedFpsCap => _detectedFpsCap > 0 ? _detectedFpsCap : null;
     internal long DetectedPeakVramBytes => _detectedPeakVramMb > 0 ? (long)_detectedPeakVramMb * 1024L * 1024L : 0;
     internal long DetectedPeakSharedVramBytes => _detectedPeakSharedVramMb > 0 ? (long)_detectedPeakSharedVramMb * 1024L * 1024L : 0;
-    internal bool? DetectedVramStreamPressure => _detectedVramStreamPressure ? true : null;
+    internal bool? DetectedVramStreamPressure => Volatile.Read(ref _vramSignal) switch { 1 => false, 2 => true, _ => null };
+    internal bool? EnteredWorld => _hasDrawCountSignal ? Interlocked.Read(ref _firstWorldTick) >= 0 : null;
+    internal int? TimeToGameplaySec => ElapsedSeconds(Interlocked.Read(ref _firstWorldTick));
+
+    internal int? FirstFrameSeconds(long? presentTick)
+    {
+        long fallback = Interlocked.Read(ref _firstFrameTick);
+        return ElapsedSeconds(presentTick is long present && (fallback < 0 || present < fallback) ? present : fallback);
+    }
+
+    private int? ElapsedSeconds(long tick) => tick < 0 ? null : (int)Math.Max(0, (tick - _startedTick) / 1000);
     internal string DetectedErrorSummary => _detectedErrorSummary;
     /// <summary>当端口输出 draws/frame 时，&lt; 500 或后台仍有大量管线在编译（&gt; 50）代表加载/菜单/编译期；无该信号时默认 true。</summary>
     internal bool IsInWorld => (!_hasDrawCountSignal || _inWorld) && _pipelinesBeingMade <= 50;
@@ -597,26 +626,31 @@ internal sealed partial class FallbackFpsCollector
         ObserveGraphicsHints(text);
         ObserveErrorHints(text);
 
-        if (_isRecordingActive is not null && !_isRecordingActive())
-            return;
+        bool hasFps = TryExtractFps(text, out double fps);
+        long now = Environment.TickCount64;
+        if (hasFps)
+            Interlocked.CompareExchange(ref _firstFrameTick, now, -1);
 
-        // 端口明确汇报 draws/frame < 500（菜单/读条/黑屏）或后台仍在大量编译管线时不记录该行帧率。
-        if (!IsInWorld)
+        // A first FPS signal is startup timing only. Do not count menu/background frames.
+        if ((_isRecordingActive is not null && !_isRecordingActive()) || !IsInWorld)
+        {
+            lock (_gate) _lastRecordedTick = 0;
             return;
+        }
 
         ObserveInWorldMetrics(text);
+        if (!hasFps) return;
 
-        if (!TryExtractFps(text, out double fps))
-            return;
-
-        long now = Environment.TickCount64;
         lock (_gate)
         {
-            if (_samples.Count >= MaxSamples)
-                return;
-            if (_lastRecordedTick != 0 && now - _lastRecordedTick < MinSampleIntervalMs)
-                return;
+            if (_lastRecordedTick != 0)
+            {
+                if (now - _lastRecordedTick < MinSampleIntervalMs) return;
+                // Continue the rolling tail even after the bounded percentile sample list fills up.
+                _segments.Record(now - _lastRecordedTick, fps);
+            }
             _lastRecordedTick = now;
+            if (_samples.Count >= MaxSamples) return;
             double elapsedSec = (now - _startedTick) / 1000.0;
             _samples.Add((elapsedSec, fps));
         }
@@ -625,11 +659,13 @@ internal sealed partial class FallbackFpsCollector
     internal BenchmarkFrameStats? TryFinalize()
     {
         List<double> values;
+        ScoutFpsSegments segments;
         lock (_gate)
         {
             if (_samples.Count < 3)
                 return null;
 
+            segments = _segments.Read();
             values = new List<double>(_samples.Count);
             bool gatedByInput = _isRecordingActive is not null;
             foreach (var (elapsedSec, fps) in _samples)
@@ -684,7 +720,7 @@ internal sealed partial class FallbackFpsCollector
         if (low1Fps > avgFps)
             low1Fps = avgFps;
 
-        return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count);
+        return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count, Segments: segments);
     }
 
     private void ObserveInWorldMetrics(string text)
@@ -911,13 +947,15 @@ internal sealed partial class FallbackFpsCollector
             var drawMatch = DrawsPerFrameRegex().Match(text);
             if (drawMatch.Success && int.TryParse(drawMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int draws))
             {
-                _hasDrawCountSignal = true;
                 _inWorld = draws >= 500;
+                _hasDrawCountSignal = true;
             }
 
             var pipeMatch = PipelinesBeingMadeRegex().Match(text);
             if (pipeMatch.Success && int.TryParse(pipeMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int making))
                 _pipelinesBeingMade = making;
+            if (IsConfirmedInWorld)
+                Interlocked.CompareExchange(ref _firstWorldTick, Environment.TickCount64, -1);
         }
 
         // larp_gpu::host 每 5 秒和 larp_gpu::sessionwatch 每分钟打印独立显存与共享内存占用（MB）
@@ -939,11 +977,14 @@ internal sealed partial class FallbackFpsCollector
         }
 
         // larp_gpu::pager 流式显存拒绝计数（爆显存导致贴图/模型降级）
-        if (!_detectedVramStreamPressure && text.Contains("streamed memory:", StringComparison.OrdinalIgnoreCase))
+        if (Volatile.Read(ref _vramSignal) != 2 && text.Contains("streamed memory:", StringComparison.OrdinalIgnoreCase))
         {
             var refMatch = StreamedRefusalsRegex().Match(text);
-            if (refMatch.Success && long.TryParse(refMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long refusals) && refusals > 0)
-                _detectedVramStreamPressure = true;
+            if (refMatch.Success && long.TryParse(refMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long refusals))
+            {
+                if (refusals > 0) Interlocked.Exchange(ref _vramSignal, 2);
+                else Interlocked.CompareExchange(ref _vramSignal, 1, 0);
+            }
         }
 
         // larp_gpu::sessionwatch 每分钟打印光线追踪池和帧生成池大小（MB）。

@@ -353,11 +353,7 @@ public sealed partial class MainWindow
         ApplyAppearance();
         UpdateAccountDisplay();
         RefreshAccountPreferences(force: true);
-        if (string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase) &&
-            !LauncherRuntime.Settings.Telemetry.StarScoutSynced)
-        {
-            _ = SyncHardwareTelemetryAsync();
-        }
+        _ = SyncStarScoutAsync();
     }
 
     /// <summary>

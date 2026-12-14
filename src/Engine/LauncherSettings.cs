@@ -336,6 +336,10 @@ internal sealed class TelemetrySettings
     public string ConsentState { get; set; } = "unset";
     public int ConsentVersion { get; set; } = 0;
     public bool StarScoutSynced { get; set; } = false;
+    // Local only. Never attach an account identifier to hardware or benchmark uploads.
+    public long StarScoutSyncUid { get; set; }
+    public bool StarScoutChoicePending { get; set; }
+    public bool StarScoutHardwareV2Sent { get; set; }
 }
 
 /// <summary>

@@ -206,6 +206,7 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AccountActionButton);
         _focusFrost.Attach(OpenAuthorizationButton, isPrimaryAccent: true);
         _focusFrost.Attach(AccountPreferencesSaveButton);
+        _focusFrost.Attach(StarScoutAdviceButton);
         _focusFrost.Attach(PortCheckNowButton);
         _focusFrost.Attach(PortUpdateAllButton, isPrimaryAccent: true);
         _focusFrost.Attach(AboutLinkWebsiteButton);
@@ -266,6 +267,7 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? AccountPreferencesSignOutRequested;
     internal event EventHandler<LauncherAccountPreferenceSelection>? AccountPreferencesSaveRequested;
     internal event EventHandler<bool>? StarScoutConsentChanged;
+    internal event EventHandler? StarScoutAdviceRequested;
     public event EventHandler? AuthorizationPageRequested;
     public event EventHandler? UpdateCheckRequested;
     public event EventHandler? UpdateInstallRequested;
@@ -310,13 +312,16 @@ public sealed partial class SettingsPane : UserControl
         }
     }
 
+    private int _scoutDeviceCount = -1;
+
     internal void SetStarScoutCount(int count)
     {
+        _scoutDeviceCount = count;
         if (StarScoutCountText is null)
             return;
         if (count >= 0)
         {
-            StarScoutCountText.Text = $"已有 {count:N0} 人加入星探计划";
+            StarScoutCountText.Text = string.Format(_text("scoutDevices"), count);
             StarScoutCountText.Visibility = Visibility.Visible;
         }
         else
@@ -324,6 +329,12 @@ public sealed partial class SettingsPane : UserControl
             StarScoutCountText.Text = string.Empty;
             StarScoutCountText.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private void StarScoutAdviceButton_Click(object sender, RoutedEventArgs args)
+    {
+        EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
+        StarScoutAdviceRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private void StarScoutTelemetryToggle_Toggled(object sender, RoutedEventArgs args)
@@ -432,6 +443,12 @@ public sealed partial class SettingsPane : UserControl
         _highContrast = highContrast;
         _text = text.Get;
         _launcherText = text;
+        StarScoutAdviceText.Text = text.Get("scoutAdvice");
+        AutomationProperties.SetName(StarScoutAdviceButton, StarScoutAdviceText.Text);
+        StarScoutTelemetryTitle.Text = text.Get("scoutTitle");
+        StarScoutTelemetrySubtitle.Text = text.Get("scoutSettings");
+        AutomationProperties.SetName(StarScoutTelemetryToggle, StarScoutTelemetryTitle.Text);
+        SetStarScoutCount(_scoutDeviceCount);
         ConnectionSettingsControl.ApplyLocalization(text);
         GameDirectoryControl.ApplyLocalization(text);
         LaunchParamsControl.ApplyLocalization(text);
@@ -1171,7 +1188,7 @@ public sealed partial class SettingsPane : UserControl
         LauncherCornerStyle.Apply(AboutVersionBadge, Border.CornerRadiusProperty, new CornerRadius(6), rounded);
         LauncherCornerStyle.Apply(AboutChannelBadge, Border.CornerRadiusProperty, badgeDesign, rounded);
         foreach (var button in new[] { BackButton, AccountActionButton, OpenAuthorizationButton,
-                     AccountPreferencesSaveButton, PortCheckNowButton, PortUpdateAllButton,
+                     AccountPreferencesSaveButton, StarScoutAdviceButton, PortCheckNowButton, PortUpdateAllButton,
                      AboutLinkWebsiteButton, AboutLinkGitHubButton, AboutLinkGtaHubButton, AboutLinkChangelogButton })
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, rounded);
         UpdateControl.ApplyCornerRadius(control);
@@ -2278,7 +2295,8 @@ public sealed partial class SettingsPane : UserControl
         ReferenceEquals(control, AccountLauncherAccentComboBox) || ReferenceEquals(control, AccountColorComboBox) ||
         ReferenceEquals(control, AccountTitleModeComboBox) || ReferenceEquals(control, AccountTitleListView) ||
         ReferenceEquals(control, AccountPreferencesSaveButton) || ReferenceEquals(control, OpenAuthorizationButton) ||
-        ReferenceEquals(control, AccountActionButton);
+        ReferenceEquals(control, AccountActionButton) || ReferenceEquals(control, StarScoutAdviceButton) ||
+        ReferenceEquals(control, StarScoutTelemetryToggle);
 
     private Control[] AccountPreferenceStops()
     {
@@ -2287,7 +2305,7 @@ public sealed partial class SettingsPane : UserControl
             stops.Add(AccountLauncherAccentComboBox);
         if (_accountPreferencesReady && AccountPreferencesCard.Visibility == Visibility.Visible)
             stops.AddRange([AccountColorComboBox, AccountTitleModeComboBox, AccountTitleListView, AccountPreferencesSaveButton]);
-        stops.AddRange([OpenAuthorizationButton, AccountActionButton]);
+        stops.AddRange([OpenAuthorizationButton, AccountActionButton, StarScoutAdviceButton, StarScoutTelemetryToggle]);
         return stops.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled).ToArray();
     }
 
