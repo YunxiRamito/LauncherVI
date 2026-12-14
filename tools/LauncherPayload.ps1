@@ -136,6 +136,7 @@ function Get-LauncherPayloadClass {
     $relative = $RelativePath.Replace('/', '\')
     $name = Split-Path -Path $relative -Leaf
 
+    if ($relative -eq 'licenses\fluentui-system-icons.txt') { return 'app' }
     if ($script:AppFileNames -contains $name) { return 'app' }
     foreach ($prefix in $script:AppNamePrefixes) {
         if ($name.StartsWith($prefix, [StringComparison]::Ordinal)) { return 'app' }
