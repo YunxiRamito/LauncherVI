@@ -32,9 +32,8 @@ public sealed partial class AiChatDrawerPane : UserControl
     private string _activityLanguage = "zh-CN";
     private readonly DispatcherQueueTimer _activityTimer;
     private int _tailFrame;
-    private int _activityCopyIndex;
     private int _activityTicks;
-    private string _activityPhase = "thinking";
+    private readonly LinearGradientBrush _statusSweep = new() { StartPoint = new(0, 0), EndPoint = new(1, 0) };
     private bool _activityActive;
     private Storyboard? _activityStoryboard;
     private int _activityAnimationGeneration;
@@ -63,6 +62,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private TaskCompletionSource? _activeTurnCompletion;
 
 
+    internal event EventHandler? Opened;
     internal event EventHandler? Dismissed;
     internal event EventHandler? OpenAiSettingsRequested;
     internal event EventHandler? OpenAccountSettingsRequested;
@@ -80,7 +80,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         _orchestrator.FileApproval = RequestFileApprovalAsync;
         SizeChanged += (_, _) => UpdateAdaptiveWidth();
         UpdateAdaptiveWidth();
-        PaneTranslation.X = _paneWidth;
         _activityTimer = DispatcherQueue.CreateTimer();
         _activityTimer.Interval = TimeSpan.FromMilliseconds(42);
         _activityTimer.Tick += (_, _) => AdvanceActivity();
@@ -152,7 +151,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
 
         DrawerTitle.Text = T("aiAssistantButton", "AI 助手");
-        GuardrailText.Text = T("aiGuardNote", "删除仓库等操作需要在启动器中确认。");
         WelcomeTitleText.Text = T("aiWelcomePrompt", "需要我帮你做什么？");
         WelcomeSubtitleText.Text = T("aiDrawerWelcomeSubtitle", "可直接诊断启动报错、检查着色器缓存、调整启动器设置或查询官网公开资料。");
         QuickPrompt1.Content = T("aiQuickPromptDiagnose", "诊断启动报错/掉帧");
@@ -259,6 +257,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             _ = ResetConversationAsync();
         UpdateAdaptiveWidth();
         AnimateDrawer(show: true);
+        Opened?.Invoke(this, EventArgs.Empty);
         DeferFocus(NeedsAcknowledgement ? AcceptNoticeButton : InputBox);
         if (_settings.Mode == AiServiceMode.Official && !NeedsAcknowledgement)
             _ = RefreshHeaderQuotaAsync();
@@ -367,8 +366,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         double avail = ActualWidth;
         _paneWidth = avail > 0 ? Math.Min(Math.Max(0, avail - 28), Math.Clamp(avail * 0.395, 386, 448)) : DefaultPaneWidth;
         PaneSurface.Width = _paneWidth;
-        if (!_isOpen)
-            PaneTranslation.X = _paneWidth;
     }
 
     private void ApplySurfaceTint()
@@ -389,55 +386,72 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void AnimateDrawer(bool show)
     {
         int gen = ++_animationGeneration;
+        // Capture the presented pose before stopping, so rapid toggles can reverse in place.
+        bool reversing = _activeStoryboard is not null;
+        double scale = PaneTransform.ScaleX, x = PaneTransform.TranslateX, y = PaneTransform.TranslateY;
+        double opacity = OverlayRoot.Opacity;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
-
         if (_reduceMotion)
         {
-            OverlayRoot.Opacity = show ? 1 : 0;
-            PaneTranslation.X = show ? 0 : _paneWidth;
             FinishDrawerAnimation(show, gen);
             return;
         }
 
+        // The caption lives outside ScaledViewport. Transform its actual centre into
+        // overlay DIPs only after the newly visible panel has completed layout.
+        UpdateLayout();
+        double width = PaneSurface.ActualWidth, height = PaneSurface.ActualHeight;
+        var margin = PaneSurface.Margin;
+        double cx = OverlayRoot.ActualWidth - margin.Right - width / 2;
+        double cy = margin.Top + height / 2;
+        var origin = new Windows.Foundation.Point(cx, margin.Top);
+        if (_returnFocus is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0 } entry
+            && entry != this && entry.XamlRoot == XamlRoot)
+        {
+            origin = entry.TransformToVisual(OverlayRoot).TransformPoint(
+                new Windows.Foundation.Point(entry.ActualWidth / 2, entry.ActualHeight / 2));
+        }
+        double dx = origin.X - cx, dy = origin.Y - cy;
+        double small = Math.Clamp(32 / Math.Max(1, Math.Max(width, height)), .035, .12);
+        if (!reversing && show) (scale, x, y, opacity) = (small, dx, dy, 0);
         var sb = new Storyboard();
-        var fade = new DoubleAnimation
+        int duration = show ? 320 : 230;
+        void Tween(DependencyObject target, string property, double start, double end, int ms)
         {
-            To = show ? 1 : 0,
-            Duration = TimeSpan.FromMilliseconds(show ? 180 : 140),
-            EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn }
-        };
-        Storyboard.SetTarget(fade, OverlayRoot);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-        sb.Children.Add(fade);
-        var slide = new DoubleAnimation
-        {
-            To = show ? 0 : _paneWidth,
-            Duration = TimeSpan.FromMilliseconds(show ? 220 : 170),
-            EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn }
-        };
-        Storyboard.SetTarget(slide, PaneTranslation);
-        Storyboard.SetTargetProperty(slide, "X");
-        sb.Children.Add(slide);
-
-        sb.Completed += (_, _) =>
-        {
-            if (gen == _animationGeneration)
-                FinishDrawerAnimation(show, gen);
-        };
+            var animation = new DoubleAnimationUsingKeyFrames();
+            animation.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = start });
+            animation.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(ms), Value = end,
+                KeySpline = new KeySpline
+                {
+                    ControlPoint1 = show ? new Windows.Foundation.Point(.18, .82) : new Windows.Foundation.Point(.4, 0),
+                    ControlPoint2 = show ? new Windows.Foundation.Point(.25, 1) : new Windows.Foundation.Point(.78, .3)
+                }
+            });
+            Storyboard.SetTarget(animation, target);
+            Storyboard.SetTargetProperty(animation, property);
+            sb.Children.Add(animation);
+        }
+        Tween(PaneTransform, "ScaleX", scale, show ? 1 : small, duration);
+        Tween(PaneTransform, "ScaleY", scale, show ? 1 : small, duration);
+        Tween(PaneTransform, "TranslateX", x, show ? 0 : dx, duration);
+        Tween(PaneTransform, "TranslateY", y, show ? 0 : dy, duration);
+        Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, show ? 175 : duration);
+        sb.Completed += (_, _) => FinishDrawerAnimation(show, gen);
         _activeStoryboard = sb;
         sb.Begin();
     }
 
     private void FinishDrawerAnimation(bool show, int gen)
     {
-        if (gen != _animationGeneration)
-            return;
-        // Release the completed animation before a later open or motion-mode change.
+        if (gen != _animationGeneration) return;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
         OverlayRoot.Opacity = show ? 1 : 0;
-        PaneTranslation.X = show ? 0 : _paneWidth;
+        PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
+        PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
         if (!show)
         {
             _isOpen = false;
@@ -478,6 +492,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void UpdateHeaderBadges()
     {
+        string quotaHint = string.Empty;
         ToolsBadgeText.Text = string.Empty;
         ToolTipService.SetToolTip(ModeBadgeText, null);
         FullAccessBadge.Visibility = _settings.AllowLauncherTools && _settings.FileAccessMode == LauncherVI.Mcp.McpFileAccessMode.FullAccess
@@ -496,8 +511,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaLockedBadge", "🔒 {0} · 官方 AI（登录后解锁）"), persona);
-                QuotaBadgeText.Text = T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型，或切换自定义 API");
-                QuotaBadgeText.Visibility = Visibility.Visible;
+                quotaHint = T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型，或切换自定义 API");
                 InputBox.IsEnabled = false;
                 SendOrStopButton.IsEnabled = false;
                 return;
@@ -511,37 +525,32 @@ public sealed partial class AiChatDrawerPane : UserControl
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaSilencedBadge", "🔇 {0} · 已自动静默"), persona);
                 string until = string.IsNullOrWhiteSpace(_lastQuota.SilencedUntil) ? T("aiQuotaThreeDays", "3 天后") : _lastQuota.SilencedUntil;
-                QuotaBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                quotaHint = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaSilencedUntil", "自动静默至 {0} · 可切换自定义 API"), until);
-                QuotaBadgeText.Visibility = Visibility.Visible;
             }
             else if (_lastQuota is { Ok: true, IsUnlimited: true })
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture, T("aiQuotaPersonaBadge", "{0} · {1}"), persona, GetUnlimitedBadge(_lastQuota));
-                QuotaBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                quotaHint = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaUnlimitedUsage", "今日已用 {0:N0} tokens · {1}"), _lastQuota.UsedTokens, GetUnlimitedBadge(_lastQuota));
-                QuotaBadgeText.Visibility = Visibility.Visible;
             }
             else if (_lastQuota is { Ok: true })
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaOfficialBadge", "{0} · 官方 AI"), persona);
-                QuotaBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                quotaHint = _lastQuota.HasRollingLimits ? QuotaSummary(_lastQuota) : string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaRemaining", "今日剩余 {0:N0} / {1:N0} tokens"), _lastQuota.RemainingTokens, _lastQuota.DailyTokenLimit);
-                QuotaBadgeText.Visibility = Visibility.Visible;
             }
             else if (_lastQuota is { Banned: true })
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaPausedBadge", "{0} · 官方 AI（已暂停）"), persona);
-                QuotaBadgeText.Text = T("aiQuotaPaused", "官方 AI 已暂停 · 可切换自定义 API");
-                QuotaBadgeText.Visibility = Visibility.Visible;
+                quotaHint = T("aiQuotaPaused", "官方 AI 已暂停 · 可切换自定义 API");
             }
             else
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaOfficialBadge", "{0} · 官方 AI"), persona);
-                QuotaBadgeText.Visibility = Visibility.Collapsed;
             }
         }
         else
@@ -551,8 +560,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             string model = string.IsNullOrWhiteSpace(_settings.CustomModel) ? T("aiQuotaNoModelText", "未配置模型") : _settings.CustomModel;
             ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                 T("aiQuotaCustomBadge", "自定义 AI · {0}"), model);
-            QuotaBadgeText.Text = $"{_settings.CustomProtocol} · {T("aiQuotaCustomUnlimited", "BYOK 无官方限额")}";
-            QuotaBadgeText.Visibility = Visibility.Visible;
+            quotaHint = $"{_settings.CustomProtocol} · {T("aiQuotaCustomUnlimited", "BYOK 无官方限额")}";
         }
 
         if (_settings.Mode == AiServiceMode.Custom || _lastQuota is { Ok: true, Silenced: false, Banned: false })
@@ -567,7 +575,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             }
         }
         ToolTipService.SetToolTip(ModeBadgeText, ModeBadgeText.Text + ToolsBadgeText.Text
-            + (QuotaBadgeText.Visibility == Visibility.Visible ? "\n" + QuotaBadgeText.Text : ""));
+            + (quotaHint.Length == 0 ? "" : "\n" + quotaHint));
     }
 
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs e)
@@ -640,7 +648,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                     {
                         var (reply, _, actions) = AppendAssistantBubblePlaceholder();
                         var memeReply = memes.ParseAssistantReply(_conversationMode, message.Content);
-                        reply.Text = CleanAssistantTextAndRenderActions(memeReply.Text, actions);
+                        RenderAnswer(reply, CleanAssistantTextAndRenderActions(memeReply.Text, actions));
                         await RenderOfficialMemesAsync(memeReply.Memes, actions, _conversationGeneration, CancellationToken.None);
                         if (actions.Children.Count > 0 && actions.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
                     }
@@ -792,6 +800,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         var turnSettings = _settings;
         var reasoning = _lastQuota?.SupportsReasoningEffort == true ? _reasoningEffort : null;
         _suppressActivityTerminal = false;
+        _outputSpeed = null;
         bool turnEnded = false;
         var timeline = new TurnTimeline(this, toolStack);
         StartActivity("thinking");
@@ -808,6 +817,10 @@ public sealed partial class AiChatDrawerPane : UserControl
         {
             var callbacks = new AiTurnCallbacks
             {
+                OnContextTrimmed = () => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (turnGeneration == _conversationGeneration) timeline.Trimmed();
+                }),
                 OnUsage = (prompt, speed) => DispatcherQueue.TryEnqueue(() =>
                 {
                     if (turnGeneration != _conversationGeneration) return;
@@ -846,6 +859,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 OnQuotaUpdated = quota => DispatcherQueue.TryEnqueue(() =>
                 {
                     if (turnGeneration != _conversationGeneration) return;
+                    ++_quotaGeneration;
                     _lastQuota = quota;
                     UpdateHeaderBadges();
                 }),
@@ -854,6 +868,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                     if (turnGeneration != _conversationGeneration) return;
                     if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
                     {
+                        ++_quotaGeneration;
                         _lastQuota = (_lastQuota ?? new AiQuotaStatus()) with
                         {
                             Silenced = true,
@@ -896,7 +911,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (finalText.Length != 0)
             {
                 var reply = memes.ParseAssistantReply(turnMode, finalText);
-                assistantBubbleText.Text = CleanAssistantTextAndRenderActions(reply.Text, actionStack);
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
@@ -920,6 +935,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             ShowActivityTerminal("error");
             if (apiEx.QuotaStatus is not null)
             {
+                ++_quotaGeneration;
                 _lastQuota = apiEx.QuotaStatus;
                 UpdateHeaderBadges();
             }
@@ -1011,6 +1027,14 @@ public sealed partial class AiChatDrawerPane : UserControl
             string until = quota?.BannedUntil is { Length: > 0 } u ? $"（至 {u}）" : string.Empty;
             InlineStatusInfoBar.Message = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                 T("aiBannedUntilMessage", "{0} {1} 可切换自定义 API。"), message, until);
+            InlineStatusActionButton.Content = T("aiQuotaSwitchCustom", "去配置自定义 API");
+        }
+        else if (code is "five_hour_quota_exceeded" or "weekly_quota_exceeded")
+        {
+            _statusActionKind = "settings";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
+            InlineStatusInfoBar.Title = code == "five_hour_quota_exceeded" ? T("aiQuotaFiveHours", "5 小时额度") : T("aiQuotaSevenDays", "7 天额度");
+            InlineStatusInfoBar.Message = message;
             InlineStatusActionButton.Content = T("aiQuotaSwitchCustom", "去配置自定义 API");
         }
         else if (code == "daily_quota_exceeded")
@@ -1106,24 +1130,29 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void StartActivity(string phase)
     {
         _activityActive = true;
-        _activityPhase = phase;
-        _activityCopyIndex = 0;
         _activityTicks = 0;
         _tailFrame = 0;
         bool entering = ActivityRow.Visibility != Visibility.Visible;
         ActivityRow.Visibility = Visibility.Visible;
         if (entering)
             AnimateActivityRow(show: true);
-        ActivitySweep.Opacity = !_reduceMotion && !_highContrast ? 1 : 0;
         ActivityLabel.Text = ActivityText(phase switch
         {
             "tool" => "aiActivityTool", "skill" => "aiActivitySkill", _ => "aiActivityThinking"
         });
-        ActivityDetail.Text = ActivityText(phase switch
+        ActivityDetail.Text = ActivityLabel.Text;
+        var muted = (SolidColorBrush)Resources["AiMutedBrush"];
+        ActivityDetail.Foreground = muted;
+        if (!_reduceMotion && !_highContrast && _motionEffects == AppearanceMotionEffects.Full)
         {
-            "tool" => "aiActivityCheck", "skill" => "aiActivitySkill", _ => "aiActivityWaiting"
-        });
-        AutomationProperties.SetName(ActivityRow, ActivityLabel.Text + "，" + ActivityDetail.Text);
+            var stops = _statusSweep.GradientStops;
+            stops.Clear();
+            stops.Add(new GradientStop { Color = muted.Color, Offset = 0 });
+            stops.Add(new GradientStop { Color = ((SolidColorBrush)Resources["AiTitleBrush"]).Color, Offset = 0 });
+            stops.Add(new GradientStop { Color = Color.FromArgb(45, muted.Color.R, muted.Color.G, muted.Color.B), Offset = .15 });
+            ActivityDetail.Foreground = _statusSweep;
+        }
+        AutomationProperties.SetName(ActivityRow, ActivityLabel.Text);
         UpdateActivityMotion();
     }
 
@@ -1132,7 +1161,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_suppressActivityTerminal) return;
         _activityActive = false;
         _activityTimer.Stop();
-        ActivitySweep.Opacity = 0;
+        ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
         ActivityLabel.Text = ActivityText(state switch
         {
             "done" => "aiActivityDone", "stopped" => "aiActivityStopped",
@@ -1146,7 +1175,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         _activityActive = false;
         _activityTimer.Stop();
-        ActivitySweep.Opacity = 0;
+        ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
         if (_reduceMotion || ActivityRow.Visibility != Visibility.Visible)
         {
             ActivityRow.Visibility = Visibility.Collapsed;
@@ -1223,23 +1252,14 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
         _tailFrame = (_tailFrame + 1) % 24;
         TailOffset.X = -(_tailFrame % 6) * 25;
-        double sweep = (_activityTicks % 45) / 44d;
-        SweepCenter.Offset = sweep;
-        SweepStart.Offset = Math.Max(0, sweep - .18);
-        SweepEnd.Offset = Math.Min(1, sweep + .18);
         TailOffset.Y = -(_tailFrame / 6) * 20;
-        if (++_activityTicks % 64 != 0)
-            return;
-
-        _activityCopyIndex++;
-        if (_activityPhase == "thinking")
-        {
-            string[] copies = ["aiActivityThink1", "aiActivityThink2", "aiActivityThink3", "aiActivityThink4"];
-            ActivityDetail.Text = ActivityText(copies[_activityCopyIndex % copies.Length]);
-        }
-        else
-            ActivityDetail.Text = ActivityText(_activityPhase == "skill" ? "aiActivitySkill" : "aiActivityCheck");
-        AutomationProperties.SetName(ActivityRow, ActivityLabel.Text + "，" + ActivityDetail.Text);
+        if (_activityTicks >= 15 || _statusSweep.GradientStops.Count != 3) return;
+        double sweep = ++_activityTicks / 15d;
+        var stops = _statusSweep.GradientStops;
+        stops[2].Offset = Math.Min(1, sweep + .16);
+        stops[1].Offset = sweep;
+        stops[0].Offset = Math.Max(0, sweep - .19);
+        if (_activityTicks == 15) ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
     }
 
     private void Drawer_PreviewKeyDown(object sender, KeyRoutedEventArgs e)

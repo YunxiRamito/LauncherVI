@@ -10,6 +10,33 @@ internal sealed record AiQuotaStatus
     public string Model { get; init; } = string.Empty;
     public string Day { get; init; } = string.Empty;
     public string Timezone { get; init; } = "Asia/Shanghai";
+    public string? QuotaGroup { get; init; }
+    public long? FiveHourTokenLimit { get; init; }
+    public long? WeeklyTokenLimit { get; init; }
+    public long? FiveHourRemainingTokens { get; init; }
+    public long? WeeklyRemainingTokens { get; init; }
+    public DateTimeOffset? FiveHourResetAt { get; init; }
+    public DateTimeOffset? WeeklyResetAt { get; init; }
+    public bool Rolling { get; init; }
+
+    internal static string TimeLeft(TimeSpan span)
+    {
+        if (span <= TimeSpan.Zero) return "";
+        if (span.TotalMinutes < 1) return "<1m";
+        var t = TimeSpan.FromMinutes(Math.Ceiling(span.TotalMinutes));
+        if (t.Days > 0) return t.Hours == 0 ? $"{t.Days}d" : $"{t.Days}d {t.Hours}h";
+        if (t.Hours > 0) return t.Minutes == 0 ? $"{t.Hours}h" : $"{t.Hours}h {t.Minutes}m";
+        return $"{t.Minutes}m";
+    }
+    internal bool HasRollingLimits => Rolling || (FiveHourTokenLimit > 0 && WeeklyTokenLimit > 0);
+    internal bool HasQuotaDetails => Ok || ErrorCode is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "daily_quota_exceeded";
+    internal static double? RemainingPercent(long? count, long? limit) =>
+        count >= 0 && limit > 0 ? Math.Clamp(count.Value * 100d / limit.Value, 0, 100) : null;
+    internal double? FiveHourPercent => RemainingPercent(FiveHourRemainingTokens, FiveHourTokenLimit);
+    internal double? WeeklyPercent => RemainingPercent(WeeklyRemainingTokens, WeeklyTokenLimit);
+    internal double? LimitingPercent => IsUnlimited ? 100 : !HasRollingLimits
+        ? RemainingPercent(RemainingTokens, DailyTokenLimit)
+        : FiveHourPercent is double h && WeeklyPercent is double w ? Math.Min(h, w) : null;
     public long? WeeklyUsedTokens { get; init; }
     public long? ContextWindow { get; init; }
     public string ModelLabel { get; init; } = string.Empty;

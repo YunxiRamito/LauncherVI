@@ -40,12 +40,20 @@ namespace LauncherVI.Ai
     internal static class AiProtocolClient
     {
         internal static AiChatOrchestrator.StreamTurnDelegate? StreamHandler { get; set; }
+        internal static JsonObject? SentContext { get; private set; }
+        internal static string? SentPrompt { get; private set; }
         internal static Task StreamOfficialChatAsync(IReadOnlyList<AiChatMessage> messages, JsonArray? tools,
-            JsonObject? context, string? sessionId, Action<AiStreamEvent> callback, CancellationToken ct, string? reasoningEffort = null) =>
-            (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+            JsonObject? context, string? sessionId, Action<AiStreamEvent> callback, CancellationToken ct, string? reasoningEffort = null)
+        {
+            SentContext = context;
+            return (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+        }
         internal static Task StreamCustomChatAsync(LauncherAiSettings settings, string key, string systemPrompt,
-            IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null) =>
-            (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+            IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null)
+        {
+            SentPrompt = systemPrompt;
+            return (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+        }
         internal static IReadOnlyList<AiWebsiteToolDef> WebsiteTools { get; set; } = [];
         internal static Task<IReadOnlyList<AiWebsiteToolDef>> ListWebsiteMcpToolsAsync(CancellationToken ct) =>
             Task.FromResult(WebsiteTools);

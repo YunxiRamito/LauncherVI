@@ -24,6 +24,7 @@ public sealed partial class MainWindow
         bool dock = rail && _showAiQuickButton;
         AiAssistantButton.Visibility = dock ? Visibility.Visible : Visibility.Collapsed;
         AiTitleButton.Visibility = !rail && _showAiQuickButton ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAiEntrySweep();
         bool gear = !rail || dock;
         SettingsButton.Visibility = gear ? Visibility.Visible : Visibility.Collapsed;
         ControlPanel.ColumnDefinitions[0].Width = new GridLength(dock ? 100 : gear ? 60 : 0);

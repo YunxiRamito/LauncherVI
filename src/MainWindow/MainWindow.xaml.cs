@@ -86,6 +86,10 @@ public sealed partial class MainWindow : Window
         ParamsFlyout.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.BindProtocolDispatch(HandleProtocolRequest);
+        AiChatDrawer.BindLauncherContext(CaptureAiLauncherContext);
+        AiChatDrawer.Opened += (_, _) => MarkAiEntrySeen();
+        AiTitleButton.Loaded += (_, _) => UpdateAiEntrySweep();
+        AiTitleButton.Unloaded += (_, _) => StopAiEntrySweep();
         AiChatDrawer.OpenAiSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiEntry, initialCategory: "aiIntegration");
         AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiEntry);
@@ -377,6 +381,9 @@ public sealed partial class MainWindow : Window
         }
 
         CaptionInset.Width = new GridLength(inset);
+        // Equal centre spacing across the two app commands and three native caption buttons.
+        double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
+        AiTitleButton.Width = ConsoleButton.Width = slot;
     }
 
     private void ResizeScaledContent(double width, double height)
