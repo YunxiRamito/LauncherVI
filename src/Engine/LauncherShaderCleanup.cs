@@ -17,13 +17,26 @@ internal static class LauncherShaderCleanup
 
     private readonly record struct PruneCandidate(string Path, string RootDir, long Size, DateTime LastWriteUtc);
 
+    internal static IEnumerable<(string Path, long Bytes)> MeasureRoots(IEnumerable<string> roots)
+    {
+        var set = roots.Where(Path.IsPathFullyQualified)
+            .Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string root in set)
+        {
+            if (LauncherPaths.HasReparsePoint(Path.GetPathRoot(root)!, root)) continue;
+            yield return (root, LauncherPaths.DirSize(root, separateRoots: set));
+        }
+    }
+
     /// <param name="shouldStop">
     /// Polled while deleting: pruning a multi-GB cache can take a while, and the player may start
     /// the game halfway through. The caller returns true to stop early (files already deleted stay
     /// deleted; the result reports what actually happened).
     /// </param>
     internal static PruneResult PruneOldest(IEnumerable<string> cacheRoots, long maxBytes,
-        IReadOnlyList<string>? protectedPaths = null, Func<bool>? shouldStop = null)
+        IReadOnlyList<string>? protectedPaths = null, Func<bool>? shouldStop = null,
+        bool preview = false, ISet<string>? affectedDirectories = null)
     {
         if (maxBytes <= 0 || cacheRoots is null)
             return default;
@@ -127,13 +140,16 @@ internal static class LauncherShaderCleanup
             {
                 if ((File.GetAttributes(item.Path) & FileAttributes.ReparsePoint) != 0)
                     continue;
-                File.Delete(item.Path);
+                if (!preview) File.Delete(item.Path);
                 files++;
                 freed += item.Size;
                 remaining = Math.Max(0, remaining - item.Size);
                 string? parent = Path.GetDirectoryName(item.Path);
                 if (!string.IsNullOrEmpty(parent))
-                    touchedDirs[parent] = item.RootDir;
+                {
+                    affectedDirectories?.Add(parent);
+                    if (!preview) touchedDirs[parent] = item.RootDir;
+                }
             }
             catch (FileNotFoundException)
             {
@@ -224,7 +240,13 @@ internal static class LauncherShaderCleanup
         }
     }
 
-    internal static Result Clear(string directory, bool larp, params string[] protectedPaths)
+    internal static Result Clear(string directory, bool larp, params string[] protectedPaths) =>
+        ClearCore(directory, larp, protectedPaths, preview: false);
+
+    internal static Result PreviewClear(string directory, bool larp, params string[] protectedPaths) =>
+        ClearCore(directory, larp, protectedPaths, preview: true);
+
+    private static Result ClearCore(string directory, bool larp, string[] protectedPaths, bool preview)
     {
         if (!Path.IsPathFullyQualified(directory) || directory.Split('/', '\\').Any(segment => segment is "." or ".."))
             throw new InvalidOperationException();
@@ -272,7 +294,7 @@ internal static class LauncherShaderCleanup
             try
             {
                 long size = target is FileInfo file ? file.Length : 0;
-                target.Delete(); // Children first; non-recursive deletion fails if new files appeared.
+                if (!preview) target.Delete(); // Children first; non-recursive deletion fails if new files appeared.
                 if (target is FileInfo) { files++; bytes += size; }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed++; }

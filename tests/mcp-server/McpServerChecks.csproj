@@ -10,7 +10,11 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="LocalHardwareChecks.cs" />
+    <Compile Include="../../src/Mcp/McpStarScoutSamples.cs" Link="McpStarScoutSamples.cs" />
+    <Compile Include="../../src/Mcp/McpMachineLoad.cs" Link="McpMachineLoad.cs" />
+    <Compile Include="../../src/Plugins/SystemMonitor.cs" Link="SystemMonitor.cs" />
     <Compile Include="LocalFileChecks.cs" />
+    <Compile Include="../../src/Mcp/McpDiagnosticLog.cs" Link="McpDiagnosticLog.cs" />
     <Compile Include="../../src/Mcp/LocalHardwareReader.cs" Link="LocalHardwareReader.cs" />
     <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />

@@ -272,6 +272,9 @@ internal sealed class LauncherJobManager
 
     internal LauncherJob? Get(string id) => _jobs.TryGetValue(id, out var job) ? job : null;
 
+    internal IEnumerable<LauncherJob> Recent() =>
+        _jobs.Values.OrderByDescending(job => job.StartedAt).Take(8);
+
     internal LauncherJob? ForRepo(string repo) =>
         _byRepo.TryGetValue(repo, out var job) && job.IsRunning ? job : null;
 

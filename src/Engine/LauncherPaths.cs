@@ -562,7 +562,7 @@ internal static class LauncherPaths
     }
 
     /// <summary>Directory size with a hard entry cap so a runaway tree cannot hang the UI.</summary>
-    internal static long DirSize(string dir, int maxEntries = 200_000)
+    internal static long DirSize(string dir, int maxEntries = 200_000, IReadOnlySet<string>? separateRoots = null)
     {
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             return 0;
@@ -587,7 +587,7 @@ internal static class LauncherPaths
                 }
                 foreach (var child in info.EnumerateDirectories())
                 {
-                    if (child.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    if (child.Attributes.HasFlag(FileAttributes.ReparsePoint) || separateRoots?.Contains(child.FullName) == true)
                         continue;
                     stack.Push(child.FullName);
                 }

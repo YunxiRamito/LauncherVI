@@ -352,6 +352,30 @@ public sealed partial class AiChatDrawerPane
         AutomationProperties.SetAutomationId(delete, "AiDrawerSessionDelete");
         delete.Click += async (_, _) => await DeleteConversationSessionAsync(session.Mode, session.Id);
         menu.Items.Add(pin);
+        if (!current && session.Messages.Length >= 2)
+        {
+            var quote = new MenuFlyoutItem
+            {
+                Text = T("aiQuoteRecent", "引用最近一轮"),
+                Icon = SessionIcon("\uE8C8"),
+                IsEnabled = !_isStreaming && InputBox.IsEnabled
+            };
+            AutomationProperties.SetAutomationId(quote, "AiDrawerSessionQuote");
+            quote.Click += (_, _) =>
+            {
+                if (!CanUseConversationSessions(session.Mode) || _isStreaming || !InputBox.IsEnabled) return;
+                string excerpt = string.Join(Environment.NewLine, session.Messages.TakeLast(2)
+                    .Select(message => AiReplyPresentation.Limit(AiReplyPresentation.Draft(message.Text), 600))
+                    .Where(text => text.Length != 0)
+                    .Select(text => "> " + text.ReplaceLineEndings(Environment.NewLine + "> ")));
+                if (excerpt.Length == 0) return;
+                InputBox.Text = excerpt + Environment.NewLine + InputBox.Text;
+                InputBox.SelectionStart = InputBox.Text.Length;
+                HideSessions(false);
+                DeferFocus(InputBox);
+            };
+            menu.Items.Add(quote);
+        }
         menu.Items.Add(delete);
         more.Flyout = menu;
         menu.Opened += (_, _) => _sessionMenuOpen = true;

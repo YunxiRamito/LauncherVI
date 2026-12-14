@@ -87,6 +87,9 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.BindProtocolDispatch(HandleProtocolRequest);
         AiChatDrawer.BindLauncherContext(CaptureAiLauncherContext);
+        AiChatDrawer.BindLiveState(ReadAiUiState);
+        AiChatDrawer.CheckUpdateRequested = () => CheckForUpdatesAsync(interactive: true);
+        AiChatDrawer.RefreshRepositoriesRequested = RefreshCloudArchiveAsync;
         AiChatDrawer.Opened += (_, _) => MarkAiEntrySeen();
         AiTitleButton.Loaded += (_, _) => UpdateAiEntrySweep();
         AiTitleButton.Unloaded += (_, _) => StopAiEntrySweep();

@@ -22,7 +22,6 @@ internal sealed record AiQuotaStatus
     internal static string TimeLeft(TimeSpan span)
     {
         if (span <= TimeSpan.Zero) return "";
-        if (span.TotalMinutes < 1) return "<1m";
         var t = TimeSpan.FromMinutes(Math.Ceiling(span.TotalMinutes));
         if (t.Days > 0) return t.Hours == 0 ? $"{t.Days}d" : $"{t.Days}d {t.Hours}h";
         if (t.Hours > 0) return t.Minutes == 0 ? $"{t.Hours}h" : $"{t.Hours}h {t.Minutes}m";
@@ -34,9 +33,27 @@ internal sealed record AiQuotaStatus
         count >= 0 && limit > 0 ? Math.Clamp(count.Value * 100d / limit.Value, 0, 100) : null;
     internal double? FiveHourPercent => RemainingPercent(FiveHourRemainingTokens, FiveHourTokenLimit);
     internal double? WeeklyPercent => RemainingPercent(WeeklyRemainingTokens, WeeklyTokenLimit);
-    internal double? LimitingPercent => IsUnlimited ? 100 : !HasRollingLimits
-        ? RemainingPercent(RemainingTokens, DailyTokenLimit)
+    internal double? LimitingPercent => IsUnlimited ? 100
         : FiveHourPercent is double h && WeeklyPercent is double w ? Math.Min(h, w) : null;
+
+    internal static string FormatPercent(double value)
+    {
+        if (!double.IsFinite(value)) return "—";
+        if (value <= 0) return "0%";
+        if (value >= 100) return "100%";
+        // Reserve 0% and 100% for the actual endpoints, even for very large windows.
+        return value is < 1 or > 99 ? $"{Math.Clamp(value, .01, 99.99):0.##}%" : $"{value:0.#}%";
+    }
+
+    internal string FormatRemaining(double? percent, Func<string, string, string> t) => IsUnlimited
+        ? t("aiNoCap", "不限额")
+        : percent is double value ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
+            t("aiQuotaPercentLeft", "还剩 {0}"), FormatPercent(value)) : "—";
+
+    internal string FormatSummary(Func<string, string, string> t) =>
+        $"{t("aiQuotaFiveHours", "5 小时额度")} {FormatRemaining(FiveHourPercent, t)}\n" +
+        $"{t("aiQuotaSevenDays", "7 天额度")} {FormatRemaining(WeeklyPercent, t)}";
+
     public long? WeeklyUsedTokens { get; init; }
     public long? ContextWindow { get; init; }
     public string ModelLabel { get; init; } = string.Empty;
@@ -98,10 +115,50 @@ internal static class AiOfficialAccessPolicy
 
 internal sealed record AiToolCall(string Id, string Name, string ArgumentsJson);
 
+// Display only a coarse topic or a verified tool event, never model reasoning or user-provided text.
+internal static class AiActivityTopic
+{
+    internal static string ForPrompt(string prompt, IReadOnlyList<AiChatMessage>? history = null)
+    {
+        static bool FollowUp(string text) => text.Length <= 30 &&
+            text.Trim().TrimEnd('？', '?', '。', '！', '!', '.').ToLowerInvariant() is
+                "还有吗" or "還有嗎" or "还有呢" or "還有呢" or "还有什么问题" or "還有什麼問題" or
+                "继续" or "繼續" or "然后呢" or "然後呢" or "anything else" or "go on" or "continue" or "他には" or "続けて";
+        if (FollowUp(prompt))
+        {
+            var last = history?.Reverse().FirstOrDefault(m => m.Role == "user" && !FollowUp(m.Content));
+            string topic = last is null ? "aiTopicGeneral" : ForPrompt(last.Content);
+            return topic == "aiTopicGeneral" ? "aiTopicContinue" : topic;
+        }
+        bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
+        if (Has("上报", "上報", "issue", "report a bug", "不具合を報告")) return "aiTopicIssue";
+        if (Has("额度", "額度", "限额", "限額", "上下文", "quota", "context window", "利用枠")) return "aiTopicQuota";
+        if (Has("存档", "存檔", "备份", "備份", "save game", "backup", "セーブ")) return "aiTopicSaves";
+        if (Has("着色器", "著色器", "缓存", "快取", "shader", "cache", "シェーダ")) return "aiTopicShader";
+        if (Has("闪退", "閃退", "报错", "報錯", "崩溃", "错误", "找不到文件", "启动失败", "啟動失敗", "crash", "error", "エラー")) return "aiTopicError";
+        if (Has("仓库", "倉庫", "移植", "repo", "リポジトリ")) return "aiTopicRepo";
+        if (Has("帧", "幀", "性能", "显卡", "顯卡", "fps", "gpu", "フレーム")) return "aiTopicFps";
+        if (Has("工具", "tool", "ツール")) return "aiTopicTools";
+        return "aiTopicGeneral";
+    }
+}
+
 internal static class AiConversationLimits
 {
     internal const int MaxTurns = 16;
     internal const int MaxContextChars = 128 * 1024;
+    internal const int OfficialTokens = 400_000;
+    internal const int OfficialMessages = 128;
+    internal const int OfficialRequestBytes = 4 * 1024 * 1024;
+
+    // Estimate only for local history eviction. The provider's prompt_tokens drives the UI.
+    internal static int Estimate(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        int ascii = 0;
+        foreach (char c in text) if (c < 128) ascii++;
+        return (ascii + 2) / 3 + text.Length - ascii;
+    }
 }
 
 internal sealed record AiChatMessage

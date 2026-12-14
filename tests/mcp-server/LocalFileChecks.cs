@@ -60,6 +60,33 @@ internal static class LocalFileChecks
         await Ok(readOnly, McpFileOperation.Read, other);
         await Error(readOnly, McpFileOperation.Delete, other, "read_only");
 
+        var approveOnce = new McpFileSession(McpFileAccessMode.Ask, (request, _) =>
+            ValueTask.FromResult(request.Kind == McpFileApprovalKind.Destructive ? McpFileApprovalDecision.AllowOnce : McpFileApprovalDecision.Deny));
+        var append = new JsonObject { ["path"] = note, ["text"] = "\nsecond", ["append"] = true };
+        var denied = await McpFileTools.ExecuteAsync(McpFileOperation.Write, append, noUi, Policy, default);
+        check(denied.IsError && File.ReadAllText(note) == "base", "append retains overwrite approval");
+        var added = await McpFileTools.ExecuteAsync(McpFileOperation.Write, append, approveOnce, Policy, default);
+        check(!added.IsError && File.ReadAllText(note) == "base\nsecond", "approved UTF-8 append preserves the prefix");
+        File.WriteAllText(note, "base");
+        var search = new JsonObject { ["path"] = external, ["keyword"] = "CHILD", ["depth"] = 2 };
+        var found = await McpFileTools.ExecuteAsync(McpFileOperation.List, search, full, Policy, default);
+        check(found.Payload["entries"]?[0]?["firstMatchingLine"]?.GetValue<int>() == 1,
+            "bounded literal search finds the first matching line in a child");
+        check((await McpFileTools.ExecuteAsync(McpFileOperation.List, search, readOnly, Policy, default)).IsError,
+            "a single external listing approval does not authorize searching its tree");
+        var log = Path.Combine(workspace, "fixture.log");
+        File.WriteAllLines(log, Enumerable.Range(0, 10).Select(n => $"2026-12-14 12:01:0{n}.000 [ERROR] sample {n}"));
+        check(McpDiagnosticLog.TryParse(new() { ["keyword"] = "error", ["offset"] = 2, ["until"] = "2026-12-14T12:01:06" }, out var query),
+            "diagnostic filters are supported");
+        var lines = query.Read(log, 2, value => value.Replace("sample", "safe"), out var page);
+        check(lines.Count == 2 && lines[0]!.ToString().EndsWith("safe 3") && lines[1]!.ToString().EndsWith("safe 4") &&
+            page["nextOffset"]!.GetValue<int>() == 4, "diagnostic time range and offsets apply to sanitized lines");
+        check(!McpDiagnosticLog.TryParse(new() { ["offset"] = -1 }, out _), "invalid offset is rejected");
+        File.WriteAllText(log, "2026-12-15 00:41:00.123 +08:00 [pid=7] update");
+        McpDiagnosticLog.TryParse(new() { ["since"] = "2026-12-14T16:40:59Z", ["until"] = "2026-12-14T16:41:01Z" }, out var utcQuery);
+        check(utcQuery.Read(log, 2, text => text, out _).Single()?.ToString() == "2026-12-14T16:41:00.123Z [pid=7] update",
+            "update helper explicit offset is respected for filtering and UTC output");
+
         replies.Enqueue(McpFileApprovalDecision.AllowForSession);
         await Ok(ask, McpFileOperation.Read, other);
         await Ok(ask, McpFileOperation.Read, other);

@@ -5,6 +5,16 @@ using System.Text.Json.Nodes;
 using LauncherVI;
 using LauncherVI.Mcp;
 
+if (args is ["--hardware-only"])
+{
+    await LocalHardwareChecks.RunAsync((ok, description) =>
+    {
+        if (!ok) throw new InvalidOperationException($"CHECK FAILED: {description}");
+        Console.WriteLine("[PASS] " + description);
+    });
+    return 0;
+}
+
 if (args is ["--files-only", var fileTemp] && Path.IsPathFullyQualified(fileTemp))
 {
     string fixture = Directory.CreateDirectory(Path.Combine(fileTemp, $"mcp-files-{Guid.NewGuid():N}")).FullName;
@@ -222,10 +232,10 @@ try
     var pingResp = await SendAsync(new { jsonrpc = "2.0", id = 3, method = "ping" });
     Check(pingResp["id"]?.GetValue<int>() == 3 && pingResp["result"] is JsonObject, "ping returns empty result with id=3");
 
-    // 2e. tools/list -> exact 21 tools
+    // 2e. tools/list -> exact 22 tools
     var listResp = await SendAsync(new { jsonrpc = "2.0", id = 4, method = "tools/list" });
     var tools = listResp["result"]?["tools"] as JsonArray;
-    Check(tools is not null && tools.Count == 21, $"tools/list returns 21 tools (got {tools?.Count})");
+    Check(tools is not null && tools.Count == 22, $"tools/list returns 22 tools (got {tools?.Count})");
     var writableSettings = tools!.Single(t => t?["name"]?.GetValue<string>() == "update_settings")!["inputSchema"]!["properties"]!.AsObject();
     Check(!writableSettings.ContainsKey("telemetry"), "Consent is not advertised as a writable setting");
 

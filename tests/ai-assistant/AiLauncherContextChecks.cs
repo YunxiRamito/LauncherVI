@@ -6,6 +6,26 @@ internal static class AiLauncherContextChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         await CheckTrimNoticeAsync(check);
+        static JsonObject Effort(AiCustomProtocol protocol, string model, string? level)
+        {
+            var payload = new JsonObject();
+            AiReasoningPolicy.ApplyCustom(payload, protocol, model, level);
+            return payload;
+        }
+        check(Effort(AiCustomProtocol.OpenAi, "custom", null).Count == 0 &&
+              Effort(AiCustomProtocol.Anthropic, "custom", "invalid").Count == 0 &&
+              Effort(AiCustomProtocol.Gemini, "gemini-2.5-pro", "none").Count == 0,
+            "Default and unsupported efforts never add provider parameters");
+        check(AiReasoningPolicy.Choices(AiCustomProtocol.OpenAi, "gateway", ["low", "high", "bogus"]).SequenceEqual(["low", "high"]) &&
+              AiReasoningPolicy.Choices(AiCustomProtocol.OpenAi, "gateway", []).Length == 0 &&
+              AiReasoningPolicy.Choices(AiCustomProtocol.OpenAi, "gateway", null).Contains("medium"),
+            "Only published known efforts are offered, while missing metadata keeps manual options");
+        check(Effort(AiCustomProtocol.OpenAi, "custom", "xhigh")["reasoning_effort"]?.ToString() == "xhigh" &&
+              Effort(AiCustomProtocol.OpenAi, "deepseek-v4", "none")["thinking"]?["type"]?.ToString() == "disabled" &&
+              Effort(AiCustomProtocol.Anthropic, "claude", "high")["output_config"]?["effort"]?.ToString() == "high" &&
+              Effort(AiCustomProtocol.Gemini, "gemini-2.5-flash", "low")["generationConfig"]?["thinkingConfig"]?["thinkingBudget"]?.GetValue<int>() == 1024 &&
+              Effort(AiCustomProtocol.Gemini, "gemini-3-flash", "medium")["generationConfig"]?["thinkingConfig"]?["thinkingLevel"]?.ToString() == "MEDIUM",
+            "Custom providers receive protocol-specific effort fields");
         static AiToolExecutionUpdate Catalog(string json) =>
             AiToolExecutionUpdate.Completed("list_repositories", "read", true, "ok", json);
         check(Catalog("""{"catalogStatus":"ready","catalogCount":11,"matchingBrandCount":9}""") is
@@ -60,7 +80,9 @@ internal static class AiLauncherContextChecks
                     else send(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
                     return Task.CompletedTask;
                 };
-                await chat.SendUserMessageAsync("recommend", settings, new(), CancellationToken.None);
+                await chat.SendUserMessageAsync("recommend", settings, new(), CancellationToken.None, reasoningEffort: "high");
+                check(AiProtocolClient.SentEffort == (mode == AiServiceMode.Official ? "low" : "high"),
+                    $"{mode} applies the correct effort throughout tool continuation");
                 check(captures == 1 && prompts.Count == 2 && prompts.Distinct().Count() == 1 &&
                     new[] { "repository-picker", "other/repo", "v2.0", "precompile", "list_repositories", "includePerformance=true" }
                         .All(prompts[0].Contains) && !prompts[0].Contains("private"),
@@ -76,6 +98,8 @@ internal static class AiLauncherContextChecks
                     $"{mode} reports queued UI requests separately from verified outcomes");
                 accept = false;
                 await chat.SendUserMessageAsync("next", settings, new(), CancellationToken.None);
+                check(AiProtocolClient.SentEffort == (mode == AiServiceMode.Official ? "low" : null),
+                    $"{mode} uses the correct default without carrying over the last turn");
                 check(captures == 2 && prompts.Last().Contains("home") && !prompts.Last().Contains("other/repo") &&
                     chat.History.Where(m => m.Role == "tool").TakeLast(3).All(m => m.ToolFailed),
                     $"{mode} refreshes state next turn and reports rejected UI dispatch");
@@ -114,7 +138,7 @@ internal static class AiLauncherContextChecks
         int notices = 0;
         var callbacks = new AiTurnCallbacks { OnContextTrimmed = () => notices++ };
         var chat = new AiChatOrchestrator();
-        var settings = LauncherAiSettings.Defaults;
+        var settings = LauncherAiSettings.Defaults with { Mode = AiServiceMode.Custom };
         await chat.SendUserMessageCoreAsync("short", settings, callbacks, (_, _, emit, _) =>
         {
             emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));

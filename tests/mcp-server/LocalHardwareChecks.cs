@@ -14,7 +14,9 @@ internal static class LocalHardwareChecks
             "hardware contains OS version and architecture");
         check(hardware["runtime"]?["dotnet"] is JsonValue && hardware["runtime"]?["launcherVersion"] is JsonValue
             && hardware["runtime"]?["launcherFileVersion"] is JsonValue, "hardware contains .NET and Launcher versions");
-        string[] keys = ["ok", "collectionStatus", "sampledAtUtc", "cacheMaxAgeSeconds", "gpus", "cpu", "memory", "os", "runtime", "warnings"];
+        string[] keys = ["ok", "collectionStatus", "sampledAtUtc", "cacheMaxAgeSeconds", "gpus", "cpu", "memory", "os", "runtime", "warnings",
+            "primaryGpu", "primaryGpuDedicatedGib", "primaryGpuReason", "partialReasons"];
+        if (hardware.ContainsKey("livePerformance")) keys = [.. keys, "livePerformance"];
         check(hardware.Select(p => p.Key).ToHashSet().SetEquals(keys), "hardware root uses strict field allowlist");
     }
 
@@ -50,6 +52,50 @@ internal static class LocalHardwareChecks
         var summary = LocalHardwareReader.Summarize(cached);
         summary["gpus"]!.AsArray().Clear();
         check(cached["gpus"]!.AsArray().Count == 2 && summary["os"] is null, "compact summary clones facts and omits redundant runtime");
+        var hybrid = reader.Normalize("""
+            {"gpus":[{"model":"Intel(R) UHD Graphics","reportedAdapterRamBytes":4294967295},
+                     {"model":"NVIDIA GeForce RTX 3070 Laptop GPU","dedicatedMemoryBytes":8589934592},
+                     {"model":"Virtual GPU","dedicatedMemoryBytes":17179869184}]}
+            """);
+        check(hybrid["primaryGpu"]?["dedicatedMemoryGiB"]?.GetValue<double>() == 8 &&
+              hybrid["primaryGpuDedicatedGib"]?.GetValue<double>() == 8 &&
+              hybrid["gpus"]?[0]?["dedicatedMemoryGiB"] is null && !hybrid.ToJsonString().Contains("4294967295") &&
+              hybrid["partialReasons"]!.AsArray().Count > 0, "Prefer discrete GPU, discard unreliable WMI RAM and explain partial data");
+        var load = McpMachineLoad.Describe(new LauncherVI.SystemLoad(30, -1, 60));
+        check(load["cpuPercent"]?.GetValue<double>() == 30 && load["gpuPercent"] is null && load["gameFps"] is null &&
+              load["gameFpsReason"] is not null, "System counters never imply measured game FPS");
+        string cache = Path.Combine(Path.GetTempPath(), $"scout-{Guid.NewGuid():N}.json");
+        try
+        {
+            var missing = McpStarScoutSamples.Read(cache, hybrid, new());
+            check(missing.ForRepo("x")["reason"]?.GetValue<string>() == "offline_no_cache", "Offline cache has an explicit reason");
+            await File.WriteAllTextAsync(cache, """
+                {"repos":[
+                  {"repo":"port","topGpus":[{"gpu":"RTX 3070","fpsSamples":500,"avgFps":60},
+                      {"gpu":"RTX3070 Mobile","fpsSamples":7,"avgFps":27.5,"low1Fps":19,"fpsRange":[24,32]}]},
+                  {"repo":"incomplete","topGpus":[{"gpu":"RTX3070 Mobile","fpsSamples":4,"avgFps":21}]},
+                  {"repo":"other","topGpus":[{"gpu":"RTX 3070 Ti Laptop","fpsSamples":42,"avgFps":31}]},
+                  {"repo":"tiny","topGpus":[{"gpu":"RTX 3070 Laptop","fpsSamples":1,"avgFps":18}]},
+                  {"repo":"zero","topGpus":[{"gpu":"RTX 3070 Laptop","fpsSamples":0}]}
+                ]}
+                """);
+            var stats = McpStarScoutSamples.Read(cache, hybrid, new());
+            check(stats.ForRepo("PORT")["matchedGpuKey"]?.GetValue<string>() == "RTX3070 Mobile" &&
+                  stats.ForRepo("PORT")["avgFps"]?.GetValue<double>() == 27.5 &&
+                  stats.ForRepo("other")["reason"]?.GetValue<string>() == "gpu_not_in_sample",
+                  "Normalized mobile GPU matches without conflating desktop or Ti data");
+            var statsRow = stats.ForRepo("port");
+            check(statsRow["medianFps"]!.GetValue<double>() == 27.5 && statsRow["low1Fps"]!.GetValue<double>() == 19 &&
+                  statsRow["fpsRange"]![1]!.GetValue<double>() == 32 && statsRow["rangeType"]!.GetValue<string>() == "p25_p75",
+                  "Cached median, 1% low and quartile interval are preserved");
+            var absent = stats.ForRepo("incomplete");
+            check(absent["low1Fps"] is null && absent["fpsRange"] is null && absent["missingMetricsReason"] is not null,
+                  "No fabricated quartiles or 1% low when the source only reports the median");
+            check(stats.ForRepo("tiny")["reason"]?.GetValue<string>() == "insufficient_samples" &&
+                  stats.ForRepo("tiny")["avgFps"] is null && stats.ForRepo("zero")["reason"]?.GetValue<string>() == "no_fps_samples",
+                  "Zero and insufficient samples are distinguished without guessing FPS");
+        }
+        finally { File.Delete(cache); }
         var malformed = reader.Normalize("""
             {"gpus":[{"model":"C:\\Users\\SECRET_USER\\gpu"},{"model":"Bearer SECRET_TOKEN"},
                       {"model":"Test GPU","dedicatedMemoryBytes":-2,"reportedAdapterRamBytes":4294967295}],
@@ -104,7 +150,7 @@ internal static class LocalHardwareChecks
         inFlight.SetResult(fixture);
         check((await second)["gpus"]!.AsArray().Count == 2 && concurrentCalls == 1, "concurrent requests share one query, cancellation does not poison others");
         var definitions = McpToolDefinitions.BuildToolsArray();
-        check(definitions.Count == 21 && McpToolDefinitions.IsKnownTool("get_local_hardware"), "definitions include the hardware tool among 21 local tools");
+        check(definitions.Count == 22 && McpToolDefinitions.IsKnownTool("get_local_hardware"), "definitions include the hardware tool among 22 local tools");
         var definition = definitions.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == "get_local_hardware");
         check(definition["inputSchema"]?["additionalProperties"]?.GetValue<bool>() == false,
             "hardware tool accepts no arbitrary provider queries");

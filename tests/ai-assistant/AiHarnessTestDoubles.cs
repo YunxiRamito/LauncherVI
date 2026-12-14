@@ -41,16 +41,19 @@ namespace LauncherVI.Ai
     {
         internal static AiChatOrchestrator.StreamTurnDelegate? StreamHandler { get; set; }
         internal static JsonObject? SentContext { get; private set; }
+        internal static string? SentEffort { get; private set; }
         internal static string? SentPrompt { get; private set; }
         internal static Task StreamOfficialChatAsync(IReadOnlyList<AiChatMessage> messages, JsonArray? tools,
             JsonObject? context, string? sessionId, Action<AiStreamEvent> callback, CancellationToken ct, string? reasoningEffort = null)
         {
+            SentEffort = reasoningEffort;
             SentContext = context;
             return (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
         }
         internal static Task StreamCustomChatAsync(LauncherAiSettings settings, string key, string systemPrompt,
-            IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null)
+            IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null, string? reasoningEffort = null)
         {
+            SentEffort = reasoningEffort;
             SentPrompt = systemPrompt;
             return (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
         }

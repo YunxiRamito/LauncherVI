@@ -23,6 +23,17 @@ void Check(bool condition, string name)
     }
 }
 
+if (!args.Contains("--presentation-only") && !args.Contains("--managed-only"))
+{
+    await AiReasoningCapabilitiesChecks.RunAsync(Check);
+    if (args.Contains("--capabilities-only")) return failed == 0 ? 0 : 1;
+}
+
+AiReplyPresentationChecks.Run(Check);
+if (args.Contains("--presentation-only")) return failed == 0 ? 0 : 1;
+await AiManagedActionChecks.RunAsync(Check);
+if (args.Contains("--managed-only")) return failed == 0 ? 0 : 1;
+
 // Official credentials may only reach HTTPS origins, except HTTP loopback for local development.
 Check(AiOfficialOriginPolicy.IsAllowed(new Uri("https://vi.ramirinko.top")), "Official origin policy accepts HTTPS");
 Check(AiOfficialOriginPolicy.IsAllowed(new Uri("http://127.0.0.1:8787")), "Official origin policy permits HTTP loopback development");
@@ -121,7 +132,7 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
 
     Check(AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(72)) == "1h 12m" &&
         AiQuotaStatus.TimeLeft(TimeSpan.FromHours(52)) == "2d 4h" &&
-        AiQuotaStatus.TimeLeft(TimeSpan.FromSeconds(17)) == "<1m" &&
+        AiQuotaStatus.TimeLeft(TimeSpan.FromSeconds(17)) == "1m" &&
         AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(4)) == "4m" &&
         AiQuotaStatus.TimeLeft(TimeSpan.Zero) == "", "Compact rolling refill countdown");
     var rolling = AiProtocolParsers.ParseOfficialSseEvent("quota", """
@@ -135,9 +146,21 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
       "fiveHourRemainingTokens":0,"weeklyTokenLimit":9000,"weeklyRemainingTokens":8000}
     """);
     Check(capped.QuotaStatus is { HasQuotaDetails: true, LimitingPercent: 0 }, "429 retains a zero allowance");
-    Check(new AiQuotaStatus { Rolling = true }.LimitingPercent is null &&
-        new AiQuotaStatus { Unlimited = true, Rolling = true }.LimitingPercent == 100 && q.LimitingPercent == 75,
-        "Unavailable, exempt and daily limits stay distinct");
+    static string QuotaFallback(string key, string fallback) => fallback;
+    Check(q.DailyTokenLimit == 50000 && q.LimitingPercent is null &&
+        q.FormatSummary(QuotaFallback) == "5 小时额度 —\n7 天额度 —",
+        "Daily fields remain readable but never stand in for a rolling window");
+    var partialWindow = q with { FiveHourTokenLimit = 500000, FiveHourRemainingTokens = 195000 };
+    Check(partialWindow.LimitingPercent is null &&
+        partialWindow.FormatSummary(QuotaFallback) == "5 小时额度 还剩 39%\n7 天额度 —",
+        "One available allowance does not invent the missing window or ring value");
+    var noCap = new AiQuotaStatus { Unlimited = true };
+    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "5 小时额度 不限额\n7 天额度 不限额",
+        "Both exempt windows remain unlimited");
+    Check(AiQuotaStatus.FormatPercent(0) == "0%" && AiQuotaStatus.FormatPercent(100) == "100%" &&
+        AiQuotaStatus.FormatPercent(.0001) == $"{.01:0.##}%" && AiQuotaStatus.FormatPercent(.45) == $"{.45:0.##}%" &&
+        AiQuotaStatus.FormatPercent(99.9999) == $"{99.99:0.##}%" && AiQuotaStatus.FormatPercent(39) == "39%",
+        "Context and quota percentages use compact decimals without inequalities or false endpoints");
 
     var quotaEvt = AiProtocolParsers.ParseOfficialSseEvent("quota", """{"ok":true,"usedTokens":15000,"dailyTokenLimit":50000,"remainingTokens":35000}""");
     Check(quotaEvt is { Kind: AiStreamEventKind.Quota, Quota.UsedTokens: 15000 }, "Official SSE quota update parsed");

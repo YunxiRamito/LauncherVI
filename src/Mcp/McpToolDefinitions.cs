@@ -7,6 +7,7 @@ internal static class McpToolDefinitions
     private static readonly HashSet<string> KnownTools = new(StringComparer.Ordinal)
     {
         "get_launcher_status",
+        "get_active_context",
         "get_local_hardware",
         "get_all_settings",
         "list_repositories",
@@ -29,7 +30,7 @@ internal static class McpToolDefinitions
     // A model can still request tools from an earlier turn after permissions change.
     internal static bool IsReadOnlyCall(string name, JsonObject? args = null) => name switch
     {
-        "get_launcher_status" or "get_local_hardware" or "get_all_settings" or "list_repositories"
+        "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_all_settings" or "list_repositories"
             or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
             or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
@@ -75,13 +76,22 @@ internal static class McpToolDefinitions
                 Obj()),
 
             Tool(
+                "get_active_context",
+                "Read the current launcher selection, installed version, launch parameter source, local time and recent jobs. In-app also verifies the visible page and latest UI action. A picker is not an installation. Pass a returned jobId and waitMs (0–5000) to wait briefly for that job only. Never repeat a destructive action to check it.",
+                Obj(new JsonObject
+                {
+                    ["jobId"] = new JsonObject { ["type"] = "string", ["maxLength"] = 96 },
+                    ["waitMs"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 5000 }
+                }), readOnly: true),
+
+            Tool(
                 "get_local_hardware",
                 "Read-only sanitized local hardware: GPU model and dedicated VRAM (unknown when not reliably available), CPU model/physical cores/logical threads, total RAM, Windows version/architecture and .NET/Launcher runtime versions. Bounded collection with partial/timeout fallback; no serials, user names, personal paths or credentials. Use for hardware questions, performance advice and compatibility troubleshooting.",
                 Obj(), readOnly: true),
 
-            FileTool("file_list", "List ordinary entries in a local directory (at most 100).", readOnly: true),
+            FileTool("file_list", "List up to 100 entries per page. Continue with nextOffset. Trusted trees allow depth 1-4 and a literal keyword to find UTF-8 files and first matching lines (64 KiB per file, 2 MiB total, 4096 entries).", readOnly: true),
             FileTool("file_read", "Read a local ordinary UTF-8 text file up to 64 KiB.", readOnly: true),
-            FileTool("file_write", "Create or overwrite an ordinary local file with UTF-8 text up to 64 KiB.", text: true),
+            FileTool("file_write", "Create or overwrite UTF-8 text up to 64 KiB. Optional append=true adds text atomically (1 MiB total); existing files require overwrite approval.", text: true),
             FileTool("file_create_directory", "Create a single directory. Its parent must already exist."),
             FileTool("file_copy", "Copy an ordinary local file up to 16 MiB. A destination directory is not accepted.", twoPaths: true),
             FileTool("file_move", "Move or rename an ordinary local file on the same volume. A destination directory is not accepted.", twoPaths: true),
@@ -89,23 +99,30 @@ internal static class McpToolDefinitions
 
             Tool(
                 "get_all_settings",
-                "Read-only sanitized snapshot of all Launcher VI settings (language, appearance, connection/proxy, directories, precompile/shader auto-prune, telemetry, build, updates, launch, saves, active repo & launch params). Never exposes tokens or passwords.",
+                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, build, updates, launch, saves, active repo & launch params). For appearance questions quote localized uiLabels, not internal IDs. Never exposes tokens or passwords.",
                 Obj()),
 
             Tool(
                 "list_repositories",
-                "Discover and recommend ports from the launcher's repository picker. Set includePerformance=true for cached Star Scout FPS samples on the same GPU. Check catalogStatus, downloadable and gpuMatch before recommending. Brand filters do not prove compatibility. Stale or offline data cannot confirm current availability. Prefer repoId for details.",
+                "Discover ports. Use includeAllBrands=true to compare beyond the picker filter and includePerformance=true for cached same-GPU statistics. Downloadability is independent of GPU compatibility. A missing download size does not mean the resource is absent. Stale data cannot confirm availability. For more versions pass repoId and the returned nextVersionOffset as versionOffset.",
                 Obj(new JsonObject
                 {
                     ["repoId"] = new JsonObject { ["type"] = "string", ["description"] = "Optional exact owner/repo. Includes additional versions and latest notes." },
-                    ["includePerformance"] = new JsonObject { ["type"] = "boolean", ["description"] = "Include measured FPS sample counts and averages when matched. Never infer missing FPS." }
+                    ["includePerformance"] = new JsonObject { ["type"] = "boolean", ["description"] = "Include observed FPS sample counts and available median, 1% low and interquartile range. Never infer missing FPS." },
+                    ["includeAllBrands"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default true. False limits catalog rows to the current brand filter. Does not change launcher settings." },
+                    ["versionOffset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 100000, ["description"] = "Zero-based offset within each repository's newest-first deployable versions." },
+                    ["versionLimit"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 50, ["description"] = "Versions per repository. Default 3, or 20 for repoId." }
                 }), readOnly: true),
 
             Tool(
                 "get_diagnostics",
-                "Read-only sanitized diagnostics: tail of launcher.log & watchdog/update-helper logs, crash dump/receipt filenames, shader cache breakdown by root, and VC++/WebView2/Windows App Runtime health.",
+                "Read-only diagnostics: sanitized logs (latest 8 MiB per source), crash artifacts, shader cache, runtime health. Literal keyword, ISO since/until on timestamped lines. Offset counts matching lines from newest per source. Use logPages for pagination.",
                 Obj(new JsonObject
                 {
+                    ["keyword"] = new JsonObject { ["type"] = "string", ["maxLength"] = 128 },
+                    ["offset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 50000 },
+                    ["since"] = new JsonObject { ["type"] = "string" },
+                    ["until"] = new JsonObject { ["type"] = "string" },
                     ["logLines"] = new JsonObject
                     {
                         ["type"] = "integer",
@@ -172,7 +189,7 @@ internal static class McpToolDefinitions
                     ["updates"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|GitHub)."
+                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|GitHub), skippedTags (one release tag or [] to clear the skipped release)."
                     },
                     ["launch"] = new JsonObject
                     {
@@ -330,6 +347,13 @@ internal static class McpToolDefinitions
                 ["maxLength"] = key == "text" ? McpFileTools.MaxTextBytes : McpLocalPath.MaxLength,
                 ["description"] = key == "text" ? "UTF-8 text to write." : "Absolute local drive path with backslashes."
             };
+        if (name == "file_list")
+        {
+            properties["depth"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 4 };
+            properties["offset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 4095 };
+            properties["keyword"] = new JsonObject { ["type"] = "string", ["maxLength"] = 128 };
+        }
+        if (text) properties["append"] = new JsonObject { ["type"] = "boolean" };
         return Tool(name, description + " Access is restricted to verified local NTFS paths and the launcher's file permission mode.",
             Obj(properties, required), readOnly);
     }

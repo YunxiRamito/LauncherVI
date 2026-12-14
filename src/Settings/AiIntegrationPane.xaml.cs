@@ -280,112 +280,46 @@ public sealed partial class AiIntegrationPane : UserControl
         OfficialModelLockIcon.Glyph = "\uE785"; // Unlock
         OfficialModelRow.Opacity = 1.0;
 
-        if (q.IsUnlimited && q.Ok)
-        {
-            string badge = GetUnlimitedBadge(q);
-            OfficialModelTitleText.Text = string.IsNullOrWhiteSpace(q.Model)
-                ? F("aiOfficialModel", "官方模型 · {0}", q.PersonaName)
-                : F("aiOfficialModelNamed", "官方模型 · {0} ({1})", q.PersonaName, q.Model);
-            OfficialModelStatusText.Text = F("aiUnlimitedStatus", "已解锁 · {0}（无每日上限）", badge);
-            OfficialModelBadgeText.Text = badge;
-
-            OfficialQuotaSummaryText.Text = F("aiQuotaUnlimitedSummary", "{0} · 今日已用 {1:N0} tokens（{2}）", q.PersonaName, q.UsedTokens, badge);
-            OfficialModelMetaText.Text = string.IsNullOrWhiteSpace(q.Model)
-                ? F("aiStatus", "状态：{0}", q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "管理员暂未开放"))
-                : F("aiModelStatus", "当前模型：{0} · {1}", q.Model, q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "暂未开放"));
-            OfficialQuotaProgress.Visibility = Visibility.Collapsed;
-            OfficialResetText.Text = F("aiDayZone", "今日用量按 {0} 统计", q.Timezone);
-            return;
-        }
-
+        var restriction = AiModerationNotice.Restriction(q, T);
         OfficialModelTitleText.Text = string.IsNullOrWhiteSpace(q.Model)
             ? F("aiOfficialModel", "官方模型 · {0}", q.PersonaName)
             : F("aiOfficialModelNamed", "官方模型 · {0} ({1})", q.PersonaName, q.Model);
-        OfficialModelStatusText.Text = q.Banned ? T("aiPaused", "已暂停") : q.HasRollingLimits ? T("aiUnlocked", "已解锁") : T("aiDaily", "已登录，每天可用免费额度");
-        OfficialModelBadgeText.Text = q.Banned ? T("aiPaused", "已暂停") : T("aiUnlocked", "已解锁");
+        OfficialModelStatusText.Text = restriction is not null ? T("aiPaused", "已暂停") : T("aiUnlocked", "已解锁");
+        OfficialModelBadgeText.Text = q.IsUnlimited && q.Ok && restriction is null
+            ? GetUnlimitedBadge(q) : OfficialModelStatusText.Text;
 
-        if (string.Equals(q.ErrorCode, "ai_machine_banned", StringComparison.Ordinal))
+        if (restriction is not null)
         {
-            OfficialBannedInfoBar.Title = T("aiMachineBan", "此设备无法使用官方 AI");
-            OfficialBannedInfoBar.Message = string.IsNullOrWhiteSpace(q.ErrorMessage)
-                ? T("aiBanDetails", "限制仅针对官方 AI，不影响登录或其他功能。可切换自定义 API。")
-                : q.ErrorMessage;
+            OfficialModelLockIcon.Glyph = "\uE72E";
+            OfficialBannedInfoBar.Title = restriction;
+            OfficialBannedInfoBar.Message = string.Empty;
             OfficialBannedInfoBar.IsOpen = true;
         }
-        else if (string.Equals(q.ErrorCode, "ai_ip_banned", StringComparison.Ordinal))
+        else if (q.AbuseWarnCount > 0 && !q.IsUnlimited)
         {
-            OfficialBannedInfoBar.Title = T("aiIpBan", "此 IP 无法使用官方 AI");
-            OfficialBannedInfoBar.Message = string.IsNullOrWhiteSpace(q.ErrorMessage)
-                ? T("aiBanDetails", "限制仅针对官方 AI，不影响登录或其他功能。可切换自定义 API。")
-                : q.ErrorMessage;
-            OfficialBannedInfoBar.IsOpen = true;
-        }
-        else if (string.Equals(q.ErrorCode, "ai_abuse_banned", StringComparison.Ordinal))
-        {
-            OfficialBannedInfoBar.Title = T("aiAccountBan", "此账号无法使用官方 AI");
-            OfficialBannedInfoBar.Message = string.IsNullOrWhiteSpace(q.ErrorMessage)
-                ? T("aiBanDetails", "限制仅针对官方 AI，不影响登录或其他功能。可切换自定义 API。")
-                : q.ErrorMessage;
-            OfficialBannedInfoBar.IsOpen = true;
-        }
-        else if (q.Silenced || string.Equals(q.ErrorCode, "ai_abuse_silenced", StringComparison.Ordinal))
-        {
-            OfficialBannedInfoBar.Title = T("aiQuotaSilencedTitle", "官方 AI 已禁言");
-            string until = string.IsNullOrWhiteSpace(q.SilencedUntil) ? T("aiQuotaThreeDays", "3 天后") : q.SilencedUntil;
-            string reasonPart = string.IsNullOrWhiteSpace(q.LastAbuseReason) ? string.Empty : F("aiReason", "原因：{0}", q.LastAbuseReason);
-            OfficialBannedInfoBar.Message = F("aiMuteDetails", "因重复滥用，官方 AI 已禁言 {0} 天。可切换自定义 API。", 3) + " " + (reasonPart.Length == 0 ? string.Empty : reasonPart + " ") + F("aiUntil", "解除时间：{0}", until);
-            OfficialBannedInfoBar.IsOpen = true;
-        }
-        else if (q.Banned || string.Equals(q.ErrorCode, "ai_quota_abuse_banned", StringComparison.Ordinal))
-        {
-            OfficialBannedInfoBar.Title = T("aiQuotaBannedTitle", "官方 AI 已暂时停用");
-            string until = string.IsNullOrWhiteSpace(q.BannedUntil) ? F("aiDaysLater", "{0} 天后", q.BanDurationDays) : q.BannedUntil;
-            OfficialBannedInfoBar.Message = F("aiQuotaBanUntil", "连续 {0} 天用完额度，官方 AI 暂停至 {1}。可切换自定义 API。", q.BanThresholdDays, until);
-            OfficialBannedInfoBar.IsOpen = true;
-        }
-        else if (q.AbuseWarnCount > 0 && !q.Exempt)
-        {
-            string reasonPart = string.IsNullOrWhiteSpace(q.LastAbuseReason) ? string.Empty : $"（{q.LastAbuseReason}）";
             OfficialStreakInfoBar.Title = F("aiWarningCount", "官方 AI 使用警告（第 {0} 次）", q.AbuseWarnCount);
-            OfficialStreakInfoBar.Message = F("aiWarningText", "再次检测到滥用将禁言 {0} 天。", 3) + reasonPart;
-            OfficialStreakInfoBar.IsOpen = true;
-        }
-        else if (!q.HasRollingLimits && q.ConsecutiveCapDays > 0 && !q.Exempt)
-        {
-            OfficialStreakInfoBar.Title = F("aiStreak", "连续用完额度（{0}/{1} 天）", q.ConsecutiveCapDays, q.BanThresholdDays);
-            OfficialStreakInfoBar.Message = F("aiQuotaRule", "连续 {0} 天用完每日额度将暂停官方 AI {1} 天。", q.BanThresholdDays, q.BanDurationDays);
+            OfficialStreakInfoBar.Message = T("aiWarning", "再次违规将暂时禁言。");
             OfficialStreakInfoBar.IsOpen = true;
         }
 
-        if (!q.Ok && !q.Banned)
+        if (!q.HasQuotaDetails)
         {
-            OfficialQuotaSummaryText.Text = string.IsNullOrWhiteSpace(q.ErrorMessage) ? T("aiQuotaFailed", "暂时无法获取官方 AI 额度。") : q.ErrorMessage;
+            OfficialQuotaSummaryText.Text = restriction is not null ? string.Empty :
+                string.IsNullOrWhiteSpace(q.ErrorMessage) ? T("aiQuotaFailed", "暂时无法获取官方 AI 额度。") : q.ErrorMessage;
             OfficialQuotaProgress.Visibility = Visibility.Collapsed;
             OfficialQuotaProgress.Value = 0;
             return;
         }
 
-        if (q.HasRollingLimits)
-        {
-            string left(double? percent) => percent is double n ? F("aiQuotaPercentLeft", "还剩 {0}", AiChatDrawerPane.Percent(n)) : "—";
-            OfficialQuotaProgress.Visibility = q.LimitingPercent.HasValue ? Visibility.Visible : Visibility.Collapsed;
-            OfficialQuotaProgress.Value = q.LimitingPercent ?? 0;
-            OfficialQuotaSummaryText.Text = $"{T("aiQuotaFiveHours", "5 小时额度")} {left(q.FiveHourPercent)} · {T("aiQuotaSevenDays", "7 天额度")} {left(q.WeeklyPercent)}";
-            OfficialModelMetaText.Text = q.Model;
-            OfficialResetText.Text = T("aiQuotaRolling", "额度按最近 5 小时和 7 天的用量滚动恢复。");
-            return;
-        }
-        long limit = Math.Max(1, q.DailyTokenLimit);
-        double pct = Math.Clamp((double)q.UsedTokens / limit * 100.0, 0, 100);
-        OfficialQuotaProgress.Visibility = Visibility.Visible;
-        OfficialQuotaProgress.Value = pct;
-        OfficialQuotaSummaryText.Text = F("aiQuotaUsage", "今日已用 {0:N0} / {1:N0} tokens，剩余 {2:N0}", q.UsedTokens, q.DailyTokenLimit, q.RemainingTokens);
+        OfficialQuotaProgress.Visibility = !q.IsUnlimited && q.LimitingPercent.HasValue
+            ? Visibility.Visible : Visibility.Collapsed;
+        OfficialQuotaProgress.Value = q.LimitingPercent ?? 0;
+        OfficialQuotaSummaryText.Text = q.FormatSummary(T);
         OfficialModelMetaText.Text = string.IsNullOrWhiteSpace(q.Model)
             ? F("aiStatus", "状态：{0}", q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "管理员暂未开放"))
             : F("aiModelStatus", "当前模型：{0} · {1}", q.Model, q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "暂未开放"));
-        OfficialResetText.Text = string.IsNullOrWhiteSpace(q.ResetAt)
-            ? F("aiResetDaily", "每日按 {0} 零点重置", q.Timezone)
-            : F("aiResetAt", "下次重置：{0}（{1}）", q.ResetAt, q.Timezone);
+        OfficialResetText.Text = !q.IsUnlimited && q.HasRollingLimits
+            ? T("aiQuotaRolling", "额度按最近 5 小时和 7 天的用量滚动恢复。") : string.Empty;
     }
 
     private void ModeRadio_Checked(object sender, RoutedEventArgs e)

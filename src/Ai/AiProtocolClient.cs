@@ -249,8 +249,7 @@ internal static class AiProtocolClient
             ["messages"] = BuildOpenAiMessages(systemPrompt: null, messages),
             ["stream"] = true
         };
-        if (reasoningEffort is "none" or "low" or "high" or "max")
-            payload["reasoningEffort"] = reasoningEffort;
+        payload["reasoningEffort"] = AiReasoningPolicy.Official;
         if (!string.IsNullOrWhiteSpace(sessionId))
             payload["sessionId"] = sessionId;
         if (openAiTools is { Count: > 0 })
@@ -258,7 +257,12 @@ internal static class AiProtocolClient
         if (launcherContext is not null)
             payload["launcherContext"] = launcherContext.DeepClone();
 
-        string jsonBody = payload.ToJsonString();
+        string jsonBody = payload.ToJsonString(new JsonSerializerOptions(JsonSerializerOptions.Default)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
+        if (Encoding.UTF8.GetByteCount(jsonBody) > AiConversationLimits.OfficialRequestBytes)
+            throw new AiApiException(413, "context_too_large", "本轮内容过长，请精简后重试。");
         var client = GetHttpClient();
         Exception? lastNetworkError = null;
         bool renewedOnce = false;
@@ -275,6 +279,7 @@ internal static class AiProtocolClient
                     };
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
+                    req.Headers.TryAddWithoutValidation("X-Launcher-Context", AiConversationLimits.OfficialTokens.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -361,7 +366,8 @@ internal static class AiProtocolClient
         JsonArray? mcpTools,
         Action<AiStreamEvent> onEvent,
         CancellationToken ct,
-        IReadOnlyList<AiComposerAttachment>? attachments = null)
+        IReadOnlyList<AiComposerAttachment>? attachments = null,
+        string? reasoningEffort = null)
     {
         string baseUrl = ValidateCustomBaseUrl(settings.CustomBaseUrl);
         string model = settings.CustomModel.Trim();
@@ -373,13 +379,13 @@ internal static class AiProtocolClient
         switch (settings.CustomProtocol)
         {
             case AiCustomProtocol.Anthropic:
-                await StreamAnthropicAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments).ConfigureAwait(false);
+                await StreamAnthropicAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
                 break;
             case AiCustomProtocol.Gemini:
-                await StreamGeminiAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments).ConfigureAwait(false);
+                await StreamGeminiAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
                 break;
             default:
-                await StreamOpenAiAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments).ConfigureAwait(false);
+                await StreamOpenAiAsync(baseUrl, apiKey, model, systemPrompt, messages, mcpTools, onEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
                 break;
         }
     }
@@ -388,7 +394,7 @@ internal static class AiProtocolClient
         string baseUrl, string apiKey, string model, string systemPrompt,
         IReadOnlyList<AiChatMessage> messages, JsonArray? mcpTools,
         Action<AiStreamEvent> onEvent, CancellationToken ct,
-        IReadOnlyList<AiComposerAttachment>? attachments)
+        IReadOnlyList<AiComposerAttachment>? attachments, string? reasoningEffort)
     {
         string url = BuildOpenAiEndpoint(baseUrl, "chat/completions");
         var payload = new JsonObject
@@ -400,6 +406,7 @@ internal static class AiProtocolClient
         };
         if (mcpTools is { Count: > 0 })
             payload["tools"] = AiProtocolParsers.ConvertMcpToolsToOpenAi(mcpTools);
+        AiReasoningPolicy.ApplyCustom(payload, AiCustomProtocol.OpenAi, model, reasoningEffort);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -430,7 +437,7 @@ internal static class AiProtocolClient
         string baseUrl, string apiKey, string model, string systemPrompt,
         IReadOnlyList<AiChatMessage> messages, JsonArray? mcpTools,
         Action<AiStreamEvent> onEvent, CancellationToken ct,
-        IReadOnlyList<AiComposerAttachment>? attachments)
+        IReadOnlyList<AiComposerAttachment>? attachments, string? reasoningEffort)
     {
         string url = BuildAnthropicEndpoint(baseUrl, "messages");
         var payload = new JsonObject
@@ -443,6 +450,7 @@ internal static class AiProtocolClient
         };
         if (mcpTools is { Count: > 0 })
             payload["tools"] = AiProtocolParsers.ConvertMcpToolsToAnthropic(mcpTools);
+        AiReasoningPolicy.ApplyCustom(payload, AiCustomProtocol.Anthropic, model, reasoningEffort);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -473,7 +481,7 @@ internal static class AiProtocolClient
         string baseUrl, string apiKey, string model, string systemPrompt,
         IReadOnlyList<AiChatMessage> messages, JsonArray? mcpTools,
         Action<AiStreamEvent> onEvent, CancellationToken ct,
-        IReadOnlyList<AiComposerAttachment>? attachments)
+        IReadOnlyList<AiComposerAttachment>? attachments, string? reasoningEffort)
     {
         string cleanModel = model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
             ? model["models/".Length..]
@@ -490,6 +498,7 @@ internal static class AiProtocolClient
         };
         if (mcpTools is { Count: > 0 })
             payload["tools"] = AiProtocolParsers.ConvertMcpToolsToGemini(mcpTools);
+        AiReasoningPolicy.ApplyCustom(payload, AiCustomProtocol.Gemini, model, reasoningEffort);
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
@@ -513,7 +522,17 @@ internal static class AiProtocolClient
         }, ct, allowJson: true).ConfigureAwait(false);
     }
 
-    internal static async Task<IReadOnlyList<string>> FetchModelsAsync(
+    private static readonly AiModelCatalogClient CustomModels = new(RequestModelsAsync);
+
+    internal static Task<AiReasoningCapabilities> FetchReasoningCapabilitiesAsync(
+        LauncherAiSettings settings, CancellationToken ct) =>
+        CustomModels.FetchReasoningCapabilitiesAsync(settings, ct);
+
+    internal static Task<IReadOnlyList<string>> FetchModelsAsync(
+        LauncherAiSettings settings, string apiKey, CancellationToken ct) =>
+        CustomModels.FetchModelsAsync(settings, apiKey, ct);
+
+    private static async Task<string> RequestModelsAsync(
         LauncherAiSettings settings,
         string apiKey,
         CancellationToken ct)
@@ -553,31 +572,7 @@ internal static class AiProtocolClient
         if (!resp.IsSuccessStatusCode)
             throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, body);
 
-        var models = new List<string>();
-        if (JsonNode.Parse(body) is JsonObject root)
-        {
-            if (root["data"] is JsonArray dataArr)
-            {
-                foreach (var item in dataArr)
-                {
-                    if (item is JsonObject m && m["id"] is JsonValue idv && idv.TryGetValue(out string? id) && !string.IsNullOrWhiteSpace(id))
-                        models.Add(id);
-                }
-            }
-            else if (root["models"] is JsonArray gemArr)
-            {
-                foreach (var item in gemArr)
-                {
-                    if (item is JsonObject m && m["name"] is JsonValue nv && nv.TryGetValue(out string? name) && !string.IsNullOrWhiteSpace(name))
-                    {
-                        string clean = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase) ? name["models/".Length..] : name;
-                        models.Add(clean);
-                    }
-                }
-            }
-        }
-
-        return models.Distinct(StringComparer.Ordinal).OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToArray();
+        return body;
     }
 
     internal static async Task<AiConnectionTestResult> TestConnectionAsync(
