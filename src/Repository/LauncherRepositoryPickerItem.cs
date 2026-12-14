@@ -26,7 +26,7 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    // 展开状态与选中胶囊跟随数据项，避免 ListView 复用容器时把状态带到别的行。
+    // 展开状态与选中底纹跟随数据项，避免 ListView 复用容器时把状态带到别的行。
     private bool _summaryExpanded;
     private bool _notesExpanded;
     private bool _isSelected;
@@ -40,7 +40,6 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
             if (_isSelected == value)
                 return;
             _isSelected = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SelectedPillVisibility)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBackground)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderBrush)));
         }
@@ -73,10 +72,6 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
     internal Brush? CardBorderBrush => _isSelected || _isHovered
         ? SelectedCardBorderBrush ?? NormalCardBorderBrush
         : NormalCardBorderBrush;
-
-    internal Visibility SelectedPillVisibility => _isSelected ? Visibility.Visible : Visibility.Collapsed;
-    internal CornerRadius PillCornerRadius =>
-        ChipCornerRadius.TopLeft > 0 ? new CornerRadius(1.5) : new CornerRadius(0);
 
     internal bool IsVersionItem { get; init; }
     internal bool Retired { get; init; }

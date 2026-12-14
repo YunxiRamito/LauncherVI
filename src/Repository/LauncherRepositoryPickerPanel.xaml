@@ -224,9 +224,6 @@
                             </GroupStyle>
                         </ListView.GroupStyle>
                         <ListView.ItemContainerStyle>
-                            <!-- 继承 DefaultListViewItemStyle 并微调 ListViewItemPresenter：
-                                 选中态底纹改由轻卡片自身整张抬升（避免 WinUI 内置 4px 内缩暗缝），
-                                 键盘焦点框使用克制中性 1px 细边，搭配左侧固定 3×18px 强调色胶囊，视觉清爽无套框。 -->
                             <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                                 <Setter Property="MinHeight" Value="0" />
                                 <Setter Property="Padding" Value="0" />
@@ -252,12 +249,6 @@
                                             PointerEntered="Card_PointerEntered"
                                             PointerExited="Card_PointerExited">
                                         <Grid>
-                                            <!-- 固定 3×18 主题强调色胶囊：始终锚定标题区，展开简介时不被拉长。 -->
-                                            <Border Width="3" Height="18" HorizontalAlignment="Left" VerticalAlignment="Top"
-                                                    Margin="2,13,0,0" IsHitTestVisible="False"
-                                                    CornerRadius="{x:Bind PillCornerRadius, Mode=OneTime}"
-                                                    Background="{StaticResource PanelAccentBrush}"
-                                                    Visibility="{x:Bind SelectedPillVisibility, Mode=OneWay}" />
                                             <Grid Padding="13,7,10,7" ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="32" />
@@ -371,11 +362,6 @@
                                             PointerEntered="Card_PointerEntered"
                                             PointerExited="Card_PointerExited">
                                         <Grid>
-                                            <Border Width="3" Height="18" HorizontalAlignment="Left" VerticalAlignment="Top"
-                                                    Margin="2,9,0,0" IsHitTestVisible="False"
-                                                    CornerRadius="{x:Bind PillCornerRadius, Mode=OneTime}"
-                                                    Background="{StaticResource PanelAccentBrush}"
-                                                    Visibility="{x:Bind SelectedPillVisibility, Mode=OneWay}" />
                                             <StackPanel Spacing="0" Padding="13,7,10,7">
                                             <!-- 第 1 行：版本号（已下架紧跟其后，非绿色暖琥珀）+ 右侧无遮罩纯云/磁盘图标 -->
                                             <Grid ColumnSpacing="8">
