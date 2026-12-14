@@ -84,6 +84,8 @@
     "modsLocalArchiveTag": "压缩包",
     "modsLocalHiddenHint": "仅显示 .dll / .asi（含 .disabled）与 .zip；.ini、日志与文件夹等已隐藏。",
     "modsLocalConfirmUninstall": "真的要卸载这个 mod 吗？",
+    "modsLocalLinkedElsewhere": "该 Mod 的文件在另一个 mods 文件夹：{0}",
+    "modsLocalBatchSummary": "已{0} {1} 个 Mod（跨 {2} 个目录）。",
     "modsLocalUninstallTitle": "卸载本地 Mod",
     "modsLocalUninstallBody": "将从 mods 文件夹删除「{0}」：\n{1}\n\n删除后无法恢复。",
     "modsLocalUninstallConfirm": "删除",
@@ -1177,7 +1179,9 @@
     "keybindsUnsupportedKeyFormat": "暂不支持将该按键写入 {0}，请改按其他按键。",
     "keybindsFilterEmpty": "没有匹配的按键绑定。",
     "keybindsPrimarySlot": "主键",
-    "keybindsSecondarySlot": "副键"
+    "keybindsSecondarySlot": "副键",
+    "modsLocalBatchRecordsSummary": "已{0} {1} 条 Mod 记录、{2} 个本地文件。",
+    "modsLocalBatchFailed": "部分 Mod 未能切换，请查看日志。"
   },
   "en": {
     "pluginsBuiltIn": "Built-in module",
@@ -1264,6 +1268,8 @@
     "modsLocalArchiveTag": "Archive",
     "modsLocalHiddenHint": "Only .dll / .asi (including .disabled) and .zip are listed; .ini files, logs and folders are hidden.",
     "modsLocalConfirmUninstall": "Really uninstall this mod?",
+    "modsLocalLinkedElsewhere": "This mod's files are in another mods folder: {0}",
+    "modsLocalBatchSummary": "{1} mod(s) {0} across {2} folder(s).",
     "modsLocalUninstallTitle": "Uninstall local mod",
     "modsLocalUninstallBody": "This deletes \"{0}\" from the mods folder:\n{1}\n\nThis cannot be undone.",
     "modsLocalUninstallConfirm": "Delete",
@@ -2357,7 +2363,9 @@
     "keybindsUnsupportedKeyFormat": "This key is not supported by {0}. Please press another key.",
     "keybindsFilterEmpty": "No matching key bindings.",
     "keybindsPrimarySlot": "Primary",
-    "keybindsSecondarySlot": "Secondary"
+    "keybindsSecondarySlot": "Secondary",
+    "modsLocalBatchRecordsSummary": "{0} {1} mod record(s) and {2} local file(s).",
+    "modsLocalBatchFailed": "Some mods could not be switched; check the log."
   },
   "ja": {
     "pluginsBuiltIn": "内蔵モジュール",
@@ -2444,6 +2452,8 @@
     "modsLocalArchiveTag": "アーカイブ",
     "modsLocalHiddenHint": ".dll / .asi（.disabled 版を含む）と .zip のみ表示しています。.ini・ログ・フォルダーなどは非表示です。",
     "modsLocalConfirmUninstall": "この Mod を本当にアンインストールしますか？",
+    "modsLocalLinkedElsewhere": "この Mod のファイルは別の mods フォルダーにあります：{0}",
+    "modsLocalBatchSummary": "{2} 個のフォルダーにまたがり {1} 個の Mod を{0}しました。",
     "modsLocalUninstallTitle": "ローカル Mod をアンインストール",
     "modsLocalUninstallBody": "mods フォルダーから「{0}」を削除します：\n{1}\n\n削除すると元に戻せません。",
     "modsLocalUninstallConfirm": "削除",
@@ -3537,7 +3547,9 @@
     "keybindsUnsupportedKeyFormat": "このキーは {0} では使用できません。別のキーを押してください。",
     "keybindsFilterEmpty": "一致するキー割り当てがありません。",
     "keybindsPrimarySlot": "メイン",
-    "keybindsSecondarySlot": "サブ"
+    "keybindsSecondarySlot": "サブ",
+    "modsLocalBatchRecordsSummary": "{1} 件の Mod 記録と {2} 個のローカルファイルを{0}しました。",
+    "modsLocalBatchFailed": "一部の Mod を切り替えられませんでした。ログを確認してください。"
   },
   "zh-Hant": {
     "pluginsBuiltIn": "內建模組",
@@ -3624,6 +3636,8 @@
     "modsLocalArchiveTag": "壓縮檔",
     "modsLocalHiddenHint": "僅顯示 .dll / .asi（含 .disabled）與 .zip；.ini、日誌與資料夾等已隱藏。",
     "modsLocalConfirmUninstall": "真的要解除安裝這個 Mod 嗎？",
+    "modsLocalLinkedElsewhere": "此 Mod 的檔案在另一個 mods 資料夾：{0}",
+    "modsLocalBatchSummary": "已{0} {1} 個 Mod（跨 {2} 個目錄）。",
     "modsLocalUninstallTitle": "解除安裝本機 Mod",
     "modsLocalUninstallBody": "將從 mods 資料夾刪除「{0}」：\n{1}\n\n刪除後無法復原。",
     "modsLocalUninstallConfirm": "刪除",
@@ -4717,6 +4731,8 @@
     "keybindsUnsupportedKeyFormat": "暫不支援將此按鍵寫入 {0}，請改按其他按鍵。",
     "keybindsFilterEmpty": "沒有符合的按鍵綁定。",
     "keybindsPrimarySlot": "主鍵",
-    "keybindsSecondarySlot": "副鍵"
+    "keybindsSecondarySlot": "副鍵",
+    "modsLocalBatchRecordsSummary": "已{0} {1} 筆 Mod 記錄、{2} 個本機檔案。",
+    "modsLocalBatchFailed": "部分 Mod 未能切換，請查看日誌。"
   }
 }

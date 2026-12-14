@@ -355,16 +355,22 @@ public sealed partial class ModsPane : UserControl
             // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
             nameText.Foreground = desired ? _textBrush : _mutedBrush;
             metaText.Text = DescribeModMeta(mod, desired, isLocal);
-            // 先把下面的「目标 mods 文件夹」切到这条记录所在的那层（下拉里有的话），
-            // 用户才能当场看到联动；切不了时再按路径精确更新当前列表里能对上的行。
-            if (!TrySelectFolderFor(mod))
+            // 不切「目标 mods 文件夹」：保持用户正在看的那层不动，只把当前列表里能对上的
+            // 关联文件原地更新。记录装在别的版本目录时，下方提示它的实际位置。
+            bool updated = false;
+            foreach (string rel in mod.Files)
             {
-                foreach (string rel in mod.Files)
+                string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
+                if (_localModRows.TryGetValue(absolute, out var applyState))
                 {
-                    string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
-                    if (_localModRows.TryGetValue(absolute, out var applyState))
-                        applyState(desired);
+                    applyState(desired);
+                    updated = true;
                 }
+            }
+            if (!updated && TryDescribeRecordFolder(mod) is { Length: > 0 } recordFolder)
+            {
+                StatusText.Text = string.Format(CultureInfo.CurrentCulture,
+                    T("modsLocalLinkedElsewhere", "该 Mod 的文件在另一个 mods 文件夹：{0}"), recordFolder);
             }
             ModsChanged?.Invoke(this, EventArgs.Empty);
         };
@@ -469,34 +475,17 @@ public sealed partial class ModsPane : UserControl
             return;
 
         FolderPathText.Text = folder.Path;
-        if (!Directory.Exists(folder.Path))
-        {
-            LocalFilesHost.Children.Add(new TextBlock
-            {
-                Text = T("modsFolderMissing", "该 mods 文件夹尚未创建，点击「打开 mods 文件夹」将自动创建并打开。"),
-                FontSize = 12,
-                Foreground = _mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            return;
-        }
-
         try
         {
-            // 只列真正的 Mod 条目：.dll / .dll.disabled / .zip。同目录的 .ini、日志、说明文件
-            // 和文件夹是 Mod 的配套数据，混在列表里既吵又容易误点卸载。
-            var entries = Directory.EnumerateFileSystemEntries(folder.Path)
-                .Where(entry => !Directory.Exists(entry) &&
-                                LauncherLocalMods.IsModFileName(Path.GetFileName(entry)))
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-                .Take(200)
-                .ToList();
+            // 当前选中目录里的独立 Mod + 全部已安装记录登记的插件文件一起显示：
+            // 记录装在别的版本目录（例如 0.0.2）时也要能在这里看到并联动。
+            var entries = CollectAllLocalModEntries(folder.Path);
             if (entries.Count == 0)
             {
                 LocalFilesHost.Children.Add(new TextBlock
                 {
                     Text = T("modsFolderEmpty",
-                        "当前 mods 文件夹里没有可管理的 Mod（.dll / .dll.disabled / .zip）。.ini、日志和文件夹等已隐藏。"),
+                        "当前没有可管理的 Mod（.dll / .dll.disabled / .asi / .zip）。.ini、日志和文件夹等已隐藏。"),
                     FontSize = 12,
                     Foreground = _mutedBrush,
                     TextWrapping = TextWrapping.Wrap,
@@ -504,15 +493,14 @@ public sealed partial class ModsPane : UserControl
                 return;
             }
 
-            UpdateLocalBatchButton(entries);
+            UpdateLocalBatchButton(entries.Select(entry => entry.Path).ToList());
 
-            foreach (string entry in entries)
-                LocalFilesHost.Children.Add(BuildLocalFileRow(folder.Path, entry));
+            foreach (var entry in entries)
+                LocalFilesHost.Children.Add(BuildLocalFileRow(entry.Root, entry.Path));
 
-            // 说清楚为什么列表变短了：ini / 日志 / 文件夹是 Mod 的配套数据，不再列出来。
             LocalFilesHost.Children.Add(new TextBlock
             {
-                Text = T("modsLocalHiddenHint", "仅显示 .dll / .dll.disabled / .zip；.ini、日志与文件夹等已隐藏。"),
+                Text = T("modsLocalHiddenHint", "仅显示 .dll / .asi（含 .disabled）与 .zip；.ini、日志与文件夹等已隐藏。"),
                 FontSize = 11,
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -532,6 +520,108 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>
+    /// 找出某个本地文件属于哪条已安装记录；不属于任何记录时返回 null。
+    /// 反向联动用：底行关掉时改走记录级开关，上方卡片才会同步。
+    /// </summary>
+    private static WorkshopInstalledRecord? FindOwnerRecord(string filePath)
+    {
+        string target = NormalizeTogglePath(filePath);
+        foreach (var record in LauncherWorkshopRegistry.Default().Load())
+        {
+            if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(record.InstalledPath))
+                continue;
+            foreach (string relative in record.Files.Concat(record.DisabledFiles))
+            {
+                if (string.IsNullOrWhiteSpace(relative))
+                    continue;
+                string full = Path.Combine(record.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (string.Equals(NormalizeTogglePath(full), target, StringComparison.OrdinalIgnoreCase))
+                    return record;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>用来比较的规范化路径：全路径、去掉 .disabled 后缀。</summary>
+    private static string NormalizeTogglePath(string path)
+    {
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            full = path;
+        }
+        return full.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+            ? full[..^LauncherLocalMods.DisabledSuffix.Length]
+            : full;
+    }
+
+    /// <summary>
+    /// 汇总当前下拉目录 + 所有已安装 Mod 记录的实际插件文件。
+    /// 记录里的路径优先于当前目录：例如选中 v26.12.12 时，0.0.2 里的 WorldSmith 也会出现在列表里。
+    /// </summary>
+    private static List<(string Root, string Path)> CollectAllLocalModEntries(string selectedFolder)
+    {
+        var result = new List<(string Root, string Path)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(string root, string path)
+        {
+            if (!File.Exists(path) || !LauncherLocalMods.IsModFileName(Path.GetFileName(path)))
+                return;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (seen.Add(full))
+                    result.Add((root, full));
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // 坏路径忽略，别因为它把整个列表藏起来。
+            }
+        }
+
+        if (Directory.Exists(selectedFolder))
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries(selectedFolder)
+                         .Where(path => !Directory.Exists(path) &&
+                                        LauncherLocalMods.IsModFileName(Path.GetFileName(path))))
+                Add(selectedFolder, entry);
+        }
+
+        foreach (var record in LauncherWorkshopRegistry.Default().Load()
+                     .Where(record => string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (string.IsNullOrWhiteSpace(record.InstalledPath) || !Directory.Exists(record.InstalledPath))
+                continue;
+            string root = record.InstalledPath;
+            foreach (string relative in record.Files.Concat(record.DisabledFiles).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(relative))
+                    continue;
+                string candidate = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                if (!LauncherPaths.TryResolveInside(root, candidate, out string full)
+                    || LauncherPaths.HasReparsePoint(root, full))
+                    continue;
+                // 行根目录取文件真正所在的文件夹（通常是 ...\universal\mods）：
+                // 批量开关按根目录扫描，用 InstalledPath 会扫不到 mods/ 里的文件。
+                string fileRoot = Path.GetDirectoryName(full) ?? root;
+                if (File.Exists(full))
+                    Add(fileRoot, full);
+                else if (!full.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+                         && File.Exists(full + LauncherLocalMods.DisabledSuffix))
+                    Add(fileRoot, full + LauncherLocalMods.DisabledSuffix);
+            }
+        }
+
+        return result.OrderBy(entry => entry.Path, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
     /// 整组开关的文案：还有启用的 .dll 就是「全部禁用」，只剩禁用项时变成「全部启用」，
     /// 没有可切换的 .dll 时整个按钮藏起来。
     /// </summary>
@@ -545,9 +635,17 @@ public sealed partial class ModsPane : UserControl
                 continue;
             string name = Path.GetFileName(entry);
             if (LauncherLocalMods.IsDisabledName(name))
-                disabledDlls++;
-            else if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                string baseName = name[..^LauncherLocalMods.DisabledSuffix.Length];
+                if (baseName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    || baseName.EndsWith(".asi", StringComparison.OrdinalIgnoreCase))
+                    disabledDlls++;
+            }
+            else if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                     || name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase))
+            {
                 enabledDlls++;
+            }
         }
 
         _localBatchEnable = enabledDlls > 0 ? false : disabledDlls > 0 ? true : null;
@@ -572,10 +670,40 @@ public sealed partial class ModsPane : UserControl
         LocalFilesBatchButton.IsEnabled = false;
         try
         {
-            var result = await Task.Run(() =>
+            // 「全部」要连记录一起切：只改文件的话，上方卡片仍会显示已启用。
+            var records = LauncherWorkshopRegistry.Default().Load()
+                .Where(record => string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
+                                 && Directory.Exists(record.InstalledPath))
+                .ToList();
+            var recordResults = await Task.Run(() => records
+                .Select(record => LauncherWorkshopStore.SetModEnabled(record, enable, language: _language))
+                .ToList()).ConfigureAwait(true);
+
+            // 当前目录里不属于任何记录的独立 Mod 文件再批量处理一次。
+            var folderResult = await Task.Run(() =>
                 LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language)).ConfigureAwait(true);
-            StatusText.Text = result.Message;
-            SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
+
+            bool ok = folderResult.Ok && recordResults.All(result => result.Ok);
+            if (!ok)
+            {
+                var failed = recordResults.FirstOrDefault(result => !result.Ok);
+                StatusText.Text = !folderResult.Ok
+                    ? folderResult.Message
+                    : failed?.Message ?? T("modsLocalBatchFailed", "部分 Mod 未能切换，请查看日志。");
+            }
+            else if (records.Count == 0)
+            {
+                StatusText.Text = folderResult.Message;
+            }
+            else
+            {
+                StatusText.Text = string.Format(CultureInfo.CurrentCulture,
+                    T("modsLocalBatchRecordsSummary", "已{0} {1} 条 Mod 记录、{2} 个本地文件。"),
+                    enable ? T("modsLocalEnable", "启用") : T("modsLocalDisable", "禁用"),
+                    records.Count, folderResult.Changed);
+            }
+            SoundRequested?.Invoke(this, ok ? "toggle" : "back");
+            RenderWorkshopMods();
             RenderLocalFiles();
         }
         finally
@@ -729,6 +857,28 @@ public sealed partial class ModsPane : UserControl
                 toggling = true;
                 try
                 {
+                    // 这一行属于某条已安装记录时，走记录级开关：一次关掉/启用整条 Mod，
+                    // 并重建上方卡片，上方开关与下方文件就不会各说各话。
+                    var owner = await Task.Run(() => FindOwnerRecord(currentPath)).ConfigureAwait(true);
+                    if (owner is not null)
+                    {
+                        var recordResult = await Task.Run(() =>
+                            LauncherWorkshopStore.SetModEnabled(owner, desired, language: _language)).ConfigureAwait(true);
+                        StatusText.Text = recordResult.Message;
+                        if (!recordResult.Ok)
+                        {
+                            syncingToggle = true;
+                            createdToggle.IsOn = !desired;
+                            syncingToggle = false;
+                            SoundRequested?.Invoke(this, "back");
+                            return;
+                        }
+                        SoundRequested?.Invoke(this, "toggle");
+                        RenderWorkshopMods();
+                        RenderLocalFiles();
+                        return;
+                    }
+
                     // 改名和「游戏是否在运行」的进程扫描都别放 UI 线程：
                     // 那一下同步 IO 正是点开关时界面顿住的来源。
                     var result = await Task.Run(() =>
@@ -926,35 +1076,13 @@ public sealed partial class ModsPane : UserControl
         return row;
     }
 
-    /// <summary>
-    /// 把「目标 mods 文件夹」切到记录所在的那层。返回 true 表示选中项变了（列表已按磁盘重建）；
-    /// 同目录或下拉里没有该目录时返回 false，由调用方按文件路径原地更新。
-    /// </summary>
-    private bool TrySelectFolderFor(WorkshopInstalledRecord mod)
+    /// <summary>记录真正所在的那层 mods 文件夹（只用于提示，不切目录）。</summary>
+    private static string TryDescribeRecordFolder(WorkshopInstalledRecord mod)
     {
         if (string.IsNullOrWhiteSpace(mod.InstalledPath))
-            return false;
+            return string.Empty;
         string modsDir = Path.Combine(mod.InstalledPath, "mods");
-        string target = Directory.Exists(modsDir) ? modsDir : mod.InstalledPath;
-        for (int index = 0; index < _folders.Count; index++)
-        {
-            if (!LauncherWorkshopRegistry.SameNormalizedPath(_folders[index].Path, target))
-                continue;
-            if (FolderComboBox.SelectedIndex == index)
-                return false;
-            _syncingCombo = true;
-            try
-            {
-                FolderComboBox.SelectedIndex = index;
-            }
-            finally
-            {
-                _syncingCombo = false;
-            }
-            RenderLocalFiles();
-            return true;
-        }
-        return false;
+        return Directory.Exists(modsDir) ? modsDir : mod.InstalledPath;
     }
 
     /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
@@ -1101,32 +1229,57 @@ public sealed partial class ModsPane : UserControl
     }
 
     /// <summary>
-    /// 箭头旋转走合成器（Composition）而不是 UI 线程 Storyboard：
-    /// 背景模糊/主题画布再忙，这段旋转也能稳稳跑在合成线程上。
+    /// 箭头旋转走合成器（Composition）而不是 UI 线程 Storyboard。
+    /// 注意属性名是 <c>RotationAngleInDegrees</c>；写成 <c>RotationInDegrees</c> 会抛
+    /// ArgumentException（The specified property was not found or cannot be animated），
+    /// 事件处理器里没人接就直接崩进程，所以这里再兜一层。
     /// </summary>
     private static void AnimateIconRotation(FrameworkElement element, float degrees)
     {
-        var visual = ElementCompositionPreview.GetElementVisual(element);
-        var compositor = visual.Compositor;
-        visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
-        var animation = compositor.CreateScalarKeyFrameAnimation();
-        animation.Duration = TimeSpan.FromMilliseconds(300);
-        animation.InsertKeyFrame(1f, degrees,
-            compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
-        visual.StartAnimation("RotationInDegrees", animation);
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var compositor = visual.Compositor;
+            visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
+            var animation = compositor.CreateScalarKeyFrameAnimation();
+            animation.Duration = TimeSpan.FromMilliseconds(300);
+            animation.InsertKeyFrame(1f, degrees,
+                compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
+            visual.StartAnimation("RotationAngleInDegrees", animation);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            try
+            {
+                ElementCompositionPreview.GetElementVisual(element).RotationAngleInDegrees = degrees;
+            }
+            catch
+            {
+                // 兜底也失败就保持原状，至少不能让一个装饰动画带崩启动器。
+            }
+        }
     }
 
     /// <summary>悬停缩放同样走合成器，跟旋转共用 CenterPoint。</summary>
     private static void AnimateIconScale(FrameworkElement element, float scale)
     {
-        var visual = ElementCompositionPreview.GetElementVisual(element);
-        var compositor = visual.Compositor;
-        visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
-        var animation = compositor.CreateVector3KeyFrameAnimation();
-        animation.Duration = TimeSpan.FromMilliseconds(140);
-        animation.InsertKeyFrame(1f, new Vector3(scale, scale, 1f),
-            compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
-        visual.StartAnimation("Scale", animation);
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var compositor = visual.Compositor;
+            visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
+            var animation = compositor.CreateVector3KeyFrameAnimation();
+            animation.Duration = TimeSpan.FromMilliseconds(140);
+            animation.InsertKeyFrame(1f, new Vector3(scale, scale, 1f),
+                compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 0.84f), new Vector2(0.3f, 1f)));
+            visual.StartAnimation("Scale", animation);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException
+                                          or System.Runtime.InteropServices.COMException)
+        {
+            // 合成器不可用时忽略悬停缩放，功能不受影响。
+        }
     }
 
     /// <summary>
