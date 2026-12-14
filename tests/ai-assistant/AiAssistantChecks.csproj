@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="AiLocalCapabilitiesChecks.cs" />
+    <Compile Include="AiHarnessTestDoubles.cs" />
+    <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
+    <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
+    <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
+    <Compile Include="../../src/Ai/AiChatOrchestrator.cs" Link="AiChatOrchestrator.cs" />
+    <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />
+    <Compile Include="../mcp-server/LauncherLogShim.cs" Link="LauncherLogShim.cs" />
+    <Compile Include="../../src/Shared/LauncherProtocol.cs" Link="LauncherProtocol.cs" />
+    <Compile Include="../../src/Ai/LauncherAiSecretStore.cs" Link="LauncherAiSecretStore.cs" />
+    <Compile Include="../../src/Ai/LauncherAiSettings.cs" Link="LauncherAiSettings.cs" />
+    <Compile Include="../../src/Ai/AiModels.cs" Link="AiModels.cs" />
+    <Compile Include="../../src/Ai/AiProtocolParsers.cs" Link="AiProtocolParsers.cs" />
+    <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
+    <Compile Include="../../src/Ai/LauncherAiMachineId.cs" Link="LauncherAiMachineId.cs" />
+    <Compile Include="../../src/Engine/LauncherAuth.cs" Link="LauncherAuth.cs" />
+  </ItemGroup>
+</Project>

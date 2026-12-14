@@ -33,6 +33,11 @@ public static class Program
         if (ConsoleHostMode.IsRequest(args))
             return ConsoleHostMode.Run(args);
 
+        // 纯 stdio JSON-RPC 2.0 MCP 服务分流：零端口、零 WinUI/XAML 初始化，
+        // 让任何 MCP 客户端都能通过 LauncherVI.exe --mcp 直接交互。
+        if (Mcp.McpServerMode.IsRequest(args))
+            return Mcp.McpServerMode.Run(args);
+
 #if !LAUNCHER_SELF_CONTAINED
         // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
         // 这时候还去 Bootstrap 等于问系统再要一份并不需要的，系统没有就白弹一个「缺运行时」。

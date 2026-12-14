@@ -137,6 +137,11 @@ internal static class LauncherAccountClient
 
     internal static bool CanEditPreferences => Volatile.Read(ref _accessToken) is not null;
 
+    static LauncherAccountClient()
+    {
+        LauncherAuth.TokenProvider = static () => CurrentAccessToken;
+    }
+
     /// <summary>宿主内部读当前令牌（绝不暴露给插件、绝不写日志），用于并发 401 去重。</summary>
     internal static string? CurrentAccessToken => Volatile.Read(ref _accessToken);
 
@@ -247,6 +252,7 @@ internal static class LauncherAccountClient
         {
             Volatile.Write(ref _accessToken, string.IsNullOrWhiteSpace(token) ? null : token);
             _expiresAt = string.IsNullOrWhiteSpace(token) ? null : expiresAt;
+            LauncherAuth.TokenProvider = static () => CurrentAccessToken;
         }
     }
 

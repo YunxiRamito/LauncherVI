@@ -1125,7 +1125,7 @@ internal static class LauncherSettingsStore
         }
     }
 
-    internal static LauncherSettings Load()
+    internal static LauncherSettings Load(bool persistMigration = true)
     {
         try
         {
@@ -1140,7 +1140,7 @@ internal static class LauncherSettingsStore
                     // 只要中间任何一次 Save 失败，用户就永久回到「每次启动重新编译着色器」。
                     int defaultsVersionBefore = parsed.Precompile.DefaultsVersion;
                     var settings = parsed.Normalize();
-                    if (settings.Precompile.DefaultsVersion != defaultsVersionBefore
+                    if (persistMigration && settings.Precompile.DefaultsVersion != defaultsVersionBefore
                         && LauncherSettingsStore.Save(settings))
                     {
                         LauncherLog.Write("settings",
@@ -1190,10 +1190,10 @@ internal static class LauncherSettingsStore
         lock (Gate)
         {
             settings.Normalize();
-            _cached = settings;
             try
             {
                 LauncherPaths.WriteAllTextAtomic(LauncherPaths.SettingsFile, JsonSerializer.Serialize(settings, Json));
+                _cached = settings;
                 return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)

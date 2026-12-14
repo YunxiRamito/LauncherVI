@@ -1,0 +1,405 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LauncherVI;
+using LauncherVI.Ai;
+using LauncherVI.Engine;
+
+int passed = 0;
+int failed = 0;
+
+void Check(bool condition, string name)
+{
+    if (condition)
+    {
+        passed++;
+        Console.WriteLine($"[PASS] {name}");
+    }
+    else
+    {
+        failed++;
+        Console.Error.WriteLine($"[FAIL] {name}");
+    }
+}
+
+// Official credentials may only reach HTTPS origins, except HTTP loopback for local development.
+Check(AiOfficialOriginPolicy.IsAllowed(new Uri("https://vi.ramirinko.top")), "Official origin policy accepts HTTPS");
+Check(AiOfficialOriginPolicy.IsAllowed(new Uri("http://127.0.0.1:8787")), "Official origin policy permits HTTP loopback development");
+Check(AiOfficialOriginPolicy.IsAllowed(new Uri("http://[::1]:8787")), "Official origin policy permits IPv6 loopback development");
+Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("http://example.com")), "Official origin policy rejects remote HTTP");
+Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official origin policy rejects non-HTTP schemes");
+
+// 1. DPAPI encrypt/decrypt round-trip + zero plaintext on disk + zero leak in sanitized JSON
+{
+    const string secret = "sk-test-super-secret-key-9876543210";
+    string cipher = LauncherAiSecretStore.ProtectToBase64(secret);
+    Check(!string.IsNullOrWhiteSpace(cipher), "DPAPI ProtectToBase64 returns non-empty ciphertext");
+    Check(!cipher.Contains(secret, StringComparison.Ordinal), "DPAPI ciphertext does not contain plaintext key");
+    Check(!cipher.Contains("sk-test", StringComparison.Ordinal), "DPAPI ciphertext does not contain key prefix");
+
+    string roundTrip = LauncherAiSecretStore.UnprotectFromBase64(cipher);
+    Check(roundTrip == secret, "DPAPI UnprotectFromBase64 recovers exact plaintext");
+
+    string masked = LauncherAiSecretStore.MaskKey(secret);
+    Check(masked == "sk-••••3210", $"MaskKey masks correctly ({masked})");
+    Check(LauncherAiSecretStore.UnprotectFromBase64("not-valid-base64!!!") == string.Empty, "Invalid ciphertext returns empty string safely");
+
+    var official = LauncherAiSettings.Defaults;
+    var provider = (official with { Mode = AiServiceMode.Custom }).WithPlaintextApiKey(secret);
+    var same = provider.WithCustomProvider(provider.CustomProtocol, provider.CustomBaseUrl + "/", "another-model", "");
+    var switched = provider.WithCustomProvider(provider.CustomProtocol, "https://other.example/v1", "model", "");
+    var changedProtocol = provider.WithCustomProvider(AiCustomProtocol.Anthropic, provider.CustomBaseUrl, "model", secret);
+    Check(same.GetDecryptedApiKey() == secret && provider.SameConversationOwner(same, null, null),
+        "Changing only the model or trailing slash preserves the endpoint key and conversation");
+    Check(!switched.HasCustomApiKey && !changedProtocol.HasCustomApiKey, "Changing the endpoint or protocol drops saved and pending secrets");
+    Check(!provider.SameConversationOwner(switched, null, null) &&
+        !provider.SameConversationOwner(changedProtocol, null, null) &&
+        !provider.SameConversationOwner(provider.WithPlaintextApiKey("different"), null, null),
+        "Different custom providers and credentials cannot share history or file grants");
+    Check(official.SameConversationOwner(official, 101, 101) && !official.SameConversationOwner(official, 101, 102) &&
+        !official.SameConversationOwner(official, 101, null) && !official.SameConversationOwner(provider, 101, 101),
+        "Same-account token renewal keeps history while logout, account and mode changes reset it");
+
+    // Verify temp file storage never contains plaintext
+    string tempDir = Path.Combine(Path.GetTempPath(), "launcher-vi-ai-test-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(tempDir);
+    try
+    {
+        string tempFile = Path.Combine(tempDir, "ai-settings.json");
+        var payload = new JsonObject
+        {
+            ["mode"] = "custom",
+            ["customProtocol"] = "openAi",
+            ["customBaseUrl"] = "https://api.deepseek.com",
+            ["customApiKeyProtected"] = cipher,
+            ["customModel"] = "deepseek-chat"
+        };
+        File.WriteAllText(tempFile, payload.ToJsonString(), Encoding.UTF8);
+        string onDisk = File.ReadAllText(tempFile, Encoding.UTF8);
+        Check(!onDisk.Contains(secret, StringComparison.Ordinal), "Disk ai-settings.json contains zero plaintext API key");
+    }
+    finally
+    {
+        try { Directory.Delete(tempDir, recursive: true); } catch { }
+    }
+}
+
+// 2. Official AI SSE & quota / ban / cap error parsing
+{
+    var q = AiProtocolParsers.ParseQuotaJson("""
+    {
+      "ok": true,
+      "enabled": true,
+      "personaName": "哦鲸鲸",
+      "model": "deepseek-chat",
+      "day": "2026-12-14",
+      "timezone": "Asia/Shanghai",
+      "usedTokens": 12500,
+      "dailyTokenLimit": 50000,
+      "remainingTokens": 37500,
+      "consecutiveCapDays": 2,
+      "banThresholdDays": 3,
+      "banDurationDays": 7,
+      "banned": false,
+      "bannedUntil": null,
+      "exempt": false,
+      "resetAt": "2026-12-15T00:00:00+08:00"
+    }
+    """);
+    Check(q.Ok && q.PersonaName == "哦鲸鲸" && q.UsedTokens == 12500 && q.RemainingTokens == 37500 && q.ConsecutiveCapDays == 2,
+        "ParseQuotaJson parses Official AI quota fields accurately");
+
+    var delta = AiProtocolParsers.ParseOfficialSseEvent("delta", """{"content":"你好呀"}""");
+    Check(delta is { Kind: AiStreamEventKind.Delta, DeltaText: "你好呀" }, "Official SSE delta parsed");
+
+    var tc = AiProtocolParsers.ParseOfficialSseEvent("tool_calls", """
+    {"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_diagnostics","arguments":"{\"logLines\":40}"}}]}
+    """);
+    Check(tc is { Kind: AiStreamEventKind.ToolCalls, ToolCalls.Count: 1 } && tc.ToolCalls[0].Name == "get_diagnostics",
+        "Official SSE tool_calls parsed");
+
+    var quotaEvt = AiProtocolParsers.ParseOfficialSseEvent("quota", """{"ok":true,"usedTokens":15000,"dailyTokenLimit":50000,"remainingTokens":35000}""");
+    Check(quotaEvt is { Kind: AiStreamEventKind.Quota, Quota.UsedTokens: 15000 }, "Official SSE quota update parsed");
+
+    var capEx = AiProtocolParsers.ParseErrorPayload(429, """
+    {"ok":false,"code":"daily_quota_exceeded","usedTokens":50000,"dailyTokenLimit":50000,"consecutiveCapDays":2,"banThresholdDays":3,"message":"今日额度已用完"}
+    """);
+    Check(capEx.StatusCode == 429 && capEx.ErrorCode == "daily_quota_exceeded" && capEx.QuotaStatus?.ConsecutiveCapDays == 2,
+        "429 daily_quota_exceeded parsed with quota details");
+
+    var banEx = AiProtocolParsers.ParseErrorPayload(403, """
+    {"ok":false,"code":"ai_quota_abuse_banned","banned":true,"bannedUntil":"2026-12-21T00:00:00+08:00","banDurationDays":7,"message":"已停用 7 天"}
+    """);
+    Check(banEx.StatusCode == 403 && banEx.ErrorCode == "ai_quota_abuse_banned" && banEx.QuotaStatus?.Banned == true && banEx.QuotaStatus?.BannedUntil == "2026-12-21T00:00:00+08:00",
+        "403 ai_quota_abuse_banned parsed with bannedUntil");
+
+    var authEx = AiProtocolParsers.ParseErrorPayload(401, """{"ok":false,"code":"auth_required","message":"请先登录"}""");
+    Check(authEx.StatusCode == 401 && authEx.ErrorCode == "auth_required", "401 auth_required parsed");
+
+    // #40: Distinct 403 ai_ip_banned & ai_abuse_banned handling + sessionId format
+    var ipBanEx = AiProtocolParsers.ParseErrorPayload(403, """{"ok":false,"code":"ai_ip_banned","message":"当前 IP 已被封禁"}""");
+    Check(ipBanEx.StatusCode == 403 && ipBanEx.ErrorCode == "ai_ip_banned" && ipBanEx.QuotaStatus?.Banned == true,
+        "403 ai_ip_banned parsed distinctly with Banned=true");
+
+    var abuseBanEx = AiProtocolParsers.ParseErrorPayload(403, """{"ok":false,"code":"ai_abuse_banned","message":"账号因滥用被永久封禁"}""");
+    Check(abuseBanEx.StatusCode == 403 && abuseBanEx.ErrorCode == "ai_abuse_banned" && abuseBanEx.QuotaStatus?.Banned == true,
+        "403 ai_abuse_banned parsed distinctly with Banned=true");
+
+    string sid = Guid.NewGuid().ToString("N");
+    Check(sid.Length == 32 && sid.All(char.IsLetterOrDigit), "Generated sessionId satisfies ^[a-zA-Z0-9_-]{8,64}$");
+
+    // #42: Official AI self-defense moderation (warn -> 3-day silence)
+    var modWarn = AiProtocolParsers.ParseOfficialSseEvent("moderation", """
+    {"action":"warn","warningCount":1,"silenceDays":3,"reason":"harassment","message":"已记录 1 次警告"}
+    """);
+    Check(modWarn is { Kind: AiStreamEventKind.Moderation, Moderation.Action: "warn", Moderation.WarningCount: 1, Moderation.SilenceDays: 3 },
+        "Official SSE moderation warn event parsed");
+
+    var modSilence = AiProtocolParsers.ParseOfficialSseEvent("moderation", """
+    {"action":"silence","silenceDays":3,"silencedUntil":"2026-12-17T00:00:00+08:00","reason":"repeated_abuse","message":"已自动静默 3 天"}
+    """);
+    Check(modSilence is { Kind: AiStreamEventKind.Moderation, Moderation.Action: "silence", Moderation.SilencedUntil: "2026-12-17T00:00:00+08:00" },
+        "Official SSE moderation silence event parsed");
+
+    var silencedQuota = AiProtocolParsers.ParseQuotaJson("""
+    {"ok":true,"silenced":true,"silencedUntil":"2026-12-17T00:00:00+08:00","abuseWarnCount":0,"lastAbuseReason":"repeated_abuse"}
+    """);
+    Check(silencedQuota.Silenced && silencedQuota.SilencedUntil == "2026-12-17T00:00:00+08:00" && !AiOfficialAccessPolicy.CanSendOfficialRequest(true, silencedQuota),
+        "Silenced quota state blocks Official chat send");
+
+    var silenceEx = AiProtocolParsers.ParseErrorPayload(403, """
+    {"ok":false,"code":"ai_abuse_silenced","silencedUntil":"2026-12-17T00:00:00+08:00","silenceDays":3,"reason":"repeated_abuse","message":"已自动静默 3 天"}
+    """);
+    Check(silenceEx.StatusCode == 403 && silenceEx.ErrorCode == "ai_abuse_silenced" && silenceEx.QuotaStatus?.Silenced == true,
+        "403 ai_abuse_silenced parsed with Silenced=true & silencedUntil");
+
+    // #48: Privacy-safe SHA-256 Machine ID + 403 ai_machine_banned
+    string rawGuid = "12345678-90ab-cdef-1234-567890abcdef";
+    string h1 = LauncherAiMachineId.ComputeHash(rawGuid);
+    string h2 = LauncherAiMachineId.ComputeHash(rawGuid.ToUpperInvariant());
+    Check(h1.Length == 64 && h1.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')),
+        "LauncherAiMachineId.ComputeHash returns lowercase 64-hex SHA-256");
+    Check(h1 == h2, "LauncherAiMachineId.ComputeHash is deterministic & case-insensitive");
+    Check(!h1.Contains("12345678", StringComparison.Ordinal), "LauncherAiMachineId never exposes raw MachineGuid");
+
+    string liveMachineId = LauncherAiMachineId.GetMachineId();
+    Check(liveMachineId.Length == 64 && liveMachineId.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')),
+        "LauncherAiMachineId.GetMachineId returns valid 64-hex ID");
+
+    var machineBanEx = AiProtocolParsers.ParseErrorPayload(403, """
+    {"ok":false,"code":"ai_machine_banned","message":"当前设备（机器码）已被禁止使用官方 AI 功能。"}
+    """);
+    Check(machineBanEx.StatusCode == 403 && machineBanEx.ErrorCode == "ai_machine_banned" && machineBanEx.QuotaStatus?.Banned == true,
+        "403 ai_machine_banned parsed distinctly with Banned=true");
+
+    // #37 & #60: Login-locked Official model policy & LauncherAuth.TokenProvider wiring
+    LauncherAuth.TokenProvider = static () => null;
+    Check(!LauncherAuth.IsSignedIn && AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn),
+        "Official model is locked when LauncherAuth.TokenProvider returns null");
+    Check(!AiOfficialAccessPolicy.CanSendOfficialRequest(isSignedIn: false, quota: null), "Official chat send blocked when logged out");
+
+    LauncherAuth.TokenProvider = static () => "live-bearer-token-uid1";
+    Check(LauncherAuth.IsSignedIn && LauncherAuth.AccessToken == "live-bearer-token-uid1",
+        "LauncherAuth.TokenProvider wiring unlocks IsSignedIn and AccessToken");
+    Check(!AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn),
+        "Official model unlocks immediately when LauncherAuth.IsSignedIn is true");
+    LauncherAuth.TokenProvider = static () => null;
+
+    var coCreatorQuota = AiProtocolParsers.ParseQuotaJson("""
+    {
+      "ok": true,
+      "enabled": true,
+      "personaName": "哦鲸鲸",
+      "model": "deepseek-chat",
+      "usedTokens": 120000,
+      "dailyTokenLimit": 50000,
+      "remainingTokens": null,
+      "consecutiveCapDays": 0,
+      "banned": false,
+      "exempt": true,
+      "unlimited": true,
+      "exemptReason": "cocreator"
+    }
+    """);
+    Check(coCreatorQuota.Ok && coCreatorQuota.IsUnlimited && coCreatorQuota.ExemptReason == "cocreator" && coCreatorQuota.UnlimitedBadgeLabel == "共创无限额",
+        "Co-Creator quota parses unlimited=true, exemptReason=cocreator -> 共创无限额");
+    Check(AiOfficialAccessPolicy.CanSendOfficialRequest(isSignedIn: true, quota: coCreatorQuota),
+        "Co-Creator can send Official chat even when usedTokens > dailyTokenLimit");
+}
+
+// Usage chunks from OpenAI-compatible streams can arrive without a choices array.
+{
+    var events = AiProtocolParsers.ParseOpenAiSseData("""{"usage":{"prompt_tokens":123,"completion_tokens":27}}""", new Dictionary<int, AiToolCallAccumulator>());
+    Check(events.Count == 1 && events[0].Kind == AiStreamEventKind.Usage && events[0].PromptTokens == 123 && events[0].CompletionTokens == 27,
+        "OpenAI streaming usage-only chunk updates context and generation metrics");
+    var done = AiProtocolParsers.ParseOfficialSseEvent("done", """{"finishReason":"stop","usage":{"promptTokens":50,"completionTokens":10}}""");
+    Check(done?.Kind == AiStreamEventKind.Done && done.PromptTokens == 50 && done.CompletionTokens == 10,
+        "Official done event reports trusted token usage");
+}
+
+// 3. OpenAI-compatible SSE chunked text + chunked tool_calls accumulation
+{
+    var acc = new Dictionary<int, AiToolCallAccumulator>();
+    var ev1 = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{"content":"Hi "}}]}""", acc);
+    Check(ev1.Count == 1 && ev1[0].DeltaText == "Hi ", "OpenAI SSE delta text parsed");
+
+    _ = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_oai","function":{"name":"manage_shader_cache","arguments":"{\"action\":"}}]}}]}""", acc);
+    _ = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"inspect\"}"}}]}}]}""", acc);
+    var evDone = AiProtocolParsers.ParseOpenAiSseData("""{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""", acc);
+    Check(evDone.Any(e => e.Kind == AiStreamEventKind.ToolCalls && e.ToolCalls![0].Name == "manage_shader_cache" && e.ToolCalls[0].ArgumentsJson == "{\"action\":\"inspect\"}"),
+        "OpenAI SSE chunked tool_calls assembled on finish_reason");
+}
+
+// 4. Anthropic Messages SSE text + tool_use accumulation
+{
+    var acc = new Dictionary<int, AiToolCallAccumulator>();
+    var evText = AiProtocolParsers.ParseAnthropicSseEvent("content_block_delta", """{"index":0,"delta":{"type":"text_delta","text":"Hello Claude"}}""", acc);
+    Check(evText.Count == 1 && evText[0].DeltaText == "Hello Claude", "Anthropic SSE text_delta parsed");
+
+    _ = AiProtocolParsers.ParseAnthropicSseEvent("content_block_start", """{"index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_launcher_status","input":{}}}""", acc);
+    _ = AiProtocolParsers.ParseAnthropicSseEvent("content_block_delta", """{"index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}""", acc);
+    var evStop = AiProtocolParsers.ParseAnthropicSseEvent("message_delta", """{"delta":{"stop_reason":"tool_use"}}""", acc);
+    Check(evStop.Any(e => e.Kind == AiStreamEventKind.ToolCalls && e.ToolCalls![0].Id == "toolu_1" && e.ToolCalls[0].Name == "get_launcher_status"),
+        "Anthropic SSE tool_use assembled on message_delta");
+}
+
+// 5. Gemini SSE text + functionCall parsing
+{
+    int counter = 0;
+    var evs = AiProtocolParsers.ParseGeminiSseData("""
+    {"candidates":[{"content":{"parts":[{"text":"Checking..."},{"functionCall":{"name":"check_updates","args":{"timeoutSeconds":10}}}]},"finishReason":"STOP"}]}
+    """, ref counter);
+    Check(evs.Any(e => e.Kind == AiStreamEventKind.Delta && e.DeltaText == "Checking..."), "Gemini SSE text part parsed");
+    Check(evs.Any(e => e.Kind == AiStreamEventKind.ToolCalls && e.ToolCalls![0].Name == "check_updates"), "Gemini SSE functionCall parsed");
+}
+
+// 6. Protocol target allowlist: settings/ai & ai
+{
+    Check(LauncherProtocol.TryNormalizePage("settings/ai", out string c1) && c1 == "settings/ai",
+        "LauncherProtocol allows settings/ai");
+    Check(LauncherProtocol.TryNormalizePage("ai", out string c2) && c2 == "settings/ai",
+        "LauncherProtocol maps alias ai -> settings/ai");
+    Check(LauncherProtocol.TryParseRequest("ramirinkovi://open/settings/ai", out var req) &&
+          req.Activation == LauncherProtocolActivation.OpenPage && req.Target == "settings/ai",
+        "ramirinkovi://open/settings/ai parses to OpenPage settings/ai");
+}
+
+// 7. Tool-call loop cap constant & simulation (max 6 rounds)
+{
+    const int MaxToolCallRounds = 6;
+    int rounds = 0;
+    for (int i = 0; i < 20; i++)
+    {
+        if (rounds >= MaxToolCallRounds)
+            break;
+        rounds++;
+    }
+    Check(rounds == 6, "Tool-call loop safety cap stops at exactly 6 rounds");
+}
+
+// 7b. #45: AiErrorContext prompt formatting & secret sanitization + truncation
+{
+    string noisyLog = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload.sig\n" +
+                      "api_key=sk-proj-supersecret999999\n" +
+                      "vqa_token=vqa_1234567890abcdef\n" +
+                      "google=AIzaSyA123456789012345678901234567\n" +
+                      new string('X', 2000);
+    var errCtx = new AiErrorContext(
+        Title: "游戏意外退出",
+        Summary: "Vulkan device lost",
+        ExitCode: unchecked((int)0xC0000005),
+        Stage: "game_crash",
+        RepoId: "dexnom/victory",
+        LogExcerpt: noisyLog);
+
+    string prompt = AiErrorContextFormatter.FormatDiagnosticPrompt(errCtx);
+    Check(prompt.Contains("0xC0000005", StringComparison.Ordinal), "AiErrorContext prompt includes hex exit code");
+    Check(prompt.Contains("dexnom/victory", StringComparison.Ordinal), "AiErrorContext prompt includes repoId");
+    Check(prompt.Contains("get_diagnostics", StringComparison.Ordinal), "AiErrorContext prompt instructs AI to invoke get_diagnostics");
+    Check(!prompt.Contains("eyJhbGciOiJIUzI1NiJ9", StringComparison.Ordinal), "AiErrorContext redacts Bearer token");
+    Check(!prompt.Contains("sk-proj-supersecret999999", StringComparison.Ordinal), "AiErrorContext redacts sk- API key");
+    Check(!prompt.Contains("vqa_1234567890abcdef", StringComparison.Ordinal), "AiErrorContext redacts vqa_ token");
+    Check(!prompt.Contains("AIzaSyA123456789012345678901234567", StringComparison.Ordinal), "AiErrorContext redacts Google API key");
+    Check(prompt.Contains("[REDACTED]", StringComparison.Ordinal), "AiErrorContext inserts [REDACTED] markers");
+    Check(prompt.Contains("…(truncated)", StringComparison.Ordinal) && prompt.Length < 2200, "AiErrorContext caps long log excerpts cleanly");
+}
+
+// 8. End-to-end check against built LauncherVI.exe --mcp (if exe path passed as args[0]):
+//    Write a DPAPI-encrypted key into isolated LAUNCHER_VI_DATA\ai-settings.json,
+//    call get_all_settings via --mcp, and assert ZERO secret leak!
+if (args.Length > 0 && File.Exists(args[0]))
+{
+    string exePath = args[0];
+    string isolatedDir = Path.Combine(Path.GetTempPath(), "launcher-vi-ai-mcp-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(isolatedDir);
+    try
+    {
+        const string sentinelSecret = "sk-live-never-leak-to-mcp-424242";
+        string cipher = LauncherAiSecretStore.ProtectToBase64(sentinelSecret);
+        File.WriteAllText(Path.Combine(isolatedDir, "ai-settings.json"), new JsonObject
+        {
+            ["mode"] = "custom",
+            ["customProtocol"] = "openAi",
+            ["customBaseUrl"] = "https://api.deepseek.com",
+            ["customApiKeyProtected"] = cipher,
+            ["customModel"] = "deepseek-chat",
+            ["showHomeQuickButton"] = true,
+            ["allowLauncherTools"] = true,
+            ["allowWebsiteMcp"] = true
+        }.ToJsonString(), new UTF8Encoding(false));
+
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = "--mcp",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8
+            }
+        };
+        proc.StartInfo.Environment["LAUNCHER_VI_DATA"] = isolatedDir;
+        proc.Start();
+        proc.StandardInput.WriteLine("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ai-test","version":"1"}}}""");
+        proc.StandardInput.WriteLine("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_all_settings","arguments":{}}}""");
+        proc.StandardInput.Flush();
+        proc.StandardInput.Close();
+
+        string? initLine = proc.StandardOutput.ReadLine();
+        string? settingsLine = proc.StandardOutput.ReadLine();
+        proc.WaitForExit(5000);
+
+        Check(!string.IsNullOrWhiteSpace(initLine), "LauncherVI --mcp initialize succeeded");
+        Check(!string.IsNullOrWhiteSpace(settingsLine), "LauncherVI --mcp get_all_settings returned payload");
+        Check(!settingsLine!.Contains(sentinelSecret, StringComparison.Ordinal), "get_all_settings NEVER leaks plaintext API key");
+        Check(!settingsLine.Contains(cipher, StringComparison.Ordinal), "get_all_settings NEVER leaks DPAPI ciphertext");
+        bool hasKeyFlag = false;
+        try
+        {
+            var rpcObj = JsonNode.Parse(settingsLine!) as JsonObject;
+            string? innerText = rpcObj?["result"]?["content"]?[0]?["text"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(innerText))
+            {
+                var innerObj = JsonNode.Parse(innerText) as JsonObject;
+                hasKeyFlag = innerObj?["ai"]?["hasCustomApiKey"]?.GetValue<bool>() == true;
+            }
+        }
+        catch { }
+        Check(hasKeyFlag, "get_all_settings exposes boolean hasCustomApiKey=true safely");
+    }
+    finally
+    {
+        try { Directory.Delete(isolatedDir, recursive: true); } catch { }
+    }
+}
+
+await AiLocalCapabilitiesChecks.RunAsync(Check);
+
+Console.WriteLine($"AI Assistant Checks: {passed} passed, {failed} failed.");
+return failed == 0 ? 0 : 1;

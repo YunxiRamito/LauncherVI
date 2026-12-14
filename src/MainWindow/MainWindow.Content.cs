@@ -18,7 +18,13 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.ApplyLocalization(_text);
         ConsolePane.ApplyLocalization(_text);
         ParamsFlyout.ApplyLocalization(_text);
+        AiChatDrawer.ApplyLocalization(_text);
         ApplyDashboardShortcutLocalization();
+        string aiLabel = _text.Get("aiAssistantButton");
+        if (string.IsNullOrEmpty(aiLabel) || aiLabel == "aiAssistantButton")
+            aiLabel = "AI 助手";
+        AutomationProperties.SetName(AiAssistantButton, aiLabel);
+        ToolTipService.SetToolTip(AiAssistantButton, aiLabel);
         string settings = _text.Get("settings");
         AutomationProperties.SetName(SettingsButton, settings);
         ToolTipService.SetToolTip(SettingsButton, settings);

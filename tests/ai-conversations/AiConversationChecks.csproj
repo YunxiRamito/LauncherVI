@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
+    <Compile Include="../../src/Ai/AiModels.cs" Link="AiModels.cs" />
+    <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
+    <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
+    <Compile Include="../../src/Ai/LauncherAiSecretStore.cs" Link="LauncherAiSecretStore.cs" />
+    <Compile Include="../../src/Ai/LauncherAiSettings.cs" Link="LauncherAiSettings.cs" />
+    <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
+  </ItemGroup>
+</Project>

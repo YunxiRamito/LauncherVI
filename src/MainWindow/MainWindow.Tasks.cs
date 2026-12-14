@@ -8,6 +8,21 @@ public sealed partial class MainWindow
 {
     private void ConsoleButton_Click(object sender, RoutedEventArgs args) => OpenConsolePane();
 
+    private void ApplyAiQuickButtonVisibility(bool visible)
+    {
+        if (AiAssistantButton is not null)
+            AiAssistantButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void AiAssistantButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (_launchLoadingScreenOpen)
+            return;
+        if (ParamsFlyout.IsOpen)
+            ParamsFlyout.Dismiss();
+        AiChatDrawer.Toggle(AiAssistantButton, _reduceMotion);
+    }
+
     private void ParamsButton_Click(object sender, RoutedEventArgs args)
     {
         if (ParamsFlyout.IsOpen || _launchLoadingScreenOpen)

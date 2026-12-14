@@ -281,6 +281,15 @@ public sealed partial class MainWindow
             new SolidColorBrush(_palette.Background), _palette.IsDark, _highContrast,
             new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
         ParamsFlyout.SetReduceMotion(_reduceMotion);
+        AiChatDrawer.ApplyPalette(
+            new SolidColorBrush(_palette.Surface), new SolidColorBrush(_palette.Line),
+            new SolidColorBrush(_palette.Text), new SolidColorBrush(_palette.Text),
+            new SolidColorBrush(_palette.Muted), new SolidColorBrush(_palette.Accent),
+            new SolidColorBrush(_palette.AccentSoft), new SolidColorBrush(_palette.AccentText),
+            _palette.IsDark, _highContrast,
+            new SolidColorBrush(_palette.AccentStrong), new SolidColorBrush(_palette.OnAccentSoft));
+        AiChatDrawer.SetReduceMotion(_reduceMotion);
+        AiChatDrawer.ApplyCornerStyle(_appearance.WindowStyle == AppearanceWindowStyle.Windows11);
     }
 
     /// <summary>
@@ -295,6 +304,7 @@ public sealed partial class MainWindow
         var effects = _appearance.MotionEffects;
         ConsolePane.SetMotionEffects(effects);
         ParamsFlyout.SetMotionEffects(effects);
+        AiChatDrawer.SetMotionEffects(effects);
         RepositoryPickerPanel.SetMotionEffects(effects);
         _mainFocusFrost.SetMotionEffects(effects);
 

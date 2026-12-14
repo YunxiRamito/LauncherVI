@@ -41,6 +41,11 @@ public sealed partial class MainWindow
             {
                 if (_closed)
                     return;
+                if (request.Activation == LauncherProtocolActivation.ReloadSettings)
+                {
+                    HandleProtocolRequest(request);
+                    return;
+                }
                 ShowFromTray();
                 HandleProtocolRequest(request);
                 Activate();
@@ -59,7 +64,9 @@ public sealed partial class MainWindow
 
         string key = ProtocolRequestKey(request);
         long now = Environment.TickCount64;
-        if (string.Equals(key, _lastProtocolKey, StringComparison.OrdinalIgnoreCase) &&
+        // Identical reload requests can represent distinct writes in the same tool round.
+        if (request.Activation != LauncherProtocolActivation.ReloadSettings &&
+            string.Equals(key, _lastProtocolKey, StringComparison.OrdinalIgnoreCase) &&
             now - _lastProtocolTick < ProtocolDedupeWindowMs)
         {
             LauncherLog.Write("protocol", $"忽略重复协议激活：{request.Activation} target={request.Target ?? "(none)"}");
@@ -145,6 +152,18 @@ public sealed partial class MainWindow
                     return;
                 case LauncherProtocolActivation.Mod:
                     OpenWorkshopProtocolTarget("mod", request.Target ?? string.Empty);
+                    return;
+                case LauncherProtocolActivation.OpenPage:
+                    await HandleOpenPageProtocolAsync(request.Target ?? "home");
+                    return;
+                case LauncherProtocolActivation.DownloadRepo:
+                    await HandleDownloadRepoProtocolAsync(request);
+                    return;
+                case LauncherProtocolActivation.DeleteRepo:
+                    await HandleDeleteRepoProtocolAsync(request, generation);
+                    return;
+                case LauncherProtocolActivation.ReloadSettings:
+                    ReloadSettingsFromDisk();
                     return;
             }
         }
@@ -318,7 +337,145 @@ public sealed partial class MainWindow
     }
 
     private static string ProtocolRequestKey(LauncherProtocolRequest request) =>
-        $"{request.Activation}|{request.Target ?? string.Empty}|{request.Version ?? string.Empty}|{request.Build ?? string.Empty}|{request.Repo ?? string.Empty}";
+        $"{request.Activation}|{request.Target ?? string.Empty}|{request.Version ?? string.Empty}|{request.Build ?? string.Empty}|{request.Repo ?? string.Empty}|{request.Source ?? string.Empty}";
+
+    private async Task HandleOpenPageProtocolAsync(string page)
+    {
+        if (_closed)
+            return;
+
+        switch (page.ToLowerInvariant())
+        {
+            case "home":
+                RepositoryPickerPanel.Dismiss();
+                if (PreferencesPane.IsOpen)
+                    await PreferencesPane.DismissAsync();
+                if (ConsolePane.IsOpen)
+                    ConsolePane.Dismiss();
+                if (ParamsFlyout.IsOpen)
+                    ParamsFlyout.Dismiss();
+                if (AiChatDrawer.IsOpen)
+                    AiChatDrawer.Dismiss();
+                return;
+            case "repository-picker":
+                await OpenRepositoryPickerForAsync(null);
+                return;
+            case "diagnostics":
+                RepositoryPickerPanel.Dismiss();
+                if (PreferencesPane.IsOpen)
+                    await PreferencesPane.DismissAsync();
+                OpenConsolePane();
+                return;
+            case "settings":
+            case "settings/general":
+                OpenSettingsCategory(PreferencesPane.SelectGeneralCategory, initialCategory: "general");
+                return;
+            case "settings/account":
+                OpenSettingsCategory(PreferencesPane.SelectAccountCategory, initialCategory: "account");
+                return;
+            case "settings/appearance":
+                OpenSettingsCategory(PreferencesPane.SelectPersonalizationCategory, initialCategory: "personalization");
+                return;
+            case "settings/widgets":
+                OpenSettingsCategory(PreferencesPane.SelectWidgetsCategory, initialCategory: "widgets");
+                return;
+            case "settings/connection":
+                OpenSettingsCategory(PreferencesPane.SelectConnectionCategory, initialCategory: "connection");
+                return;
+            case "settings/directories":
+                OpenSettingsCategory(PreferencesPane.SelectGameDirectoryCategory, initialCategory: "gameDirectory");
+                return;
+            case "launch-params":
+            case "settings/launch-params":
+                OpenSettingsCategory(PreferencesPane.SelectLaunchParamsCategory, initialCategory: "launchParams");
+                return;
+            case "saves":
+            case "settings/saves":
+                OpenSettingsCategory(PreferencesPane.SelectSavesCategory, initialCategory: "savesSection");
+                return;
+            case "repositories":
+            case "settings/repositories":
+                OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
+                return;
+            case "settings/shaders":
+                OpenSettingsCategory(PreferencesPane.SelectPrecompileCategory, initialCategory: "precompile");
+                return;
+            case "mods":
+            case "settings/mods":
+                OpenSettingsCategory(PreferencesPane.SelectModsCategory, initialCategory: "modsSection");
+                return;
+            case "settings/updates":
+                OpenSettingsCategory(PreferencesPane.SelectUpdatesCategory, initialCategory: "updates");
+                return;
+            case "workshop":
+            case "settings/workshop":
+                OpenSettingsCategory(PreferencesPane.SelectWorkshopCategory, initialCategory: "workshopSection");
+                return;
+            case "plugins":
+            case "settings/plugins":
+                OpenSettingsCategory(PreferencesPane.SelectPluginsCategory, initialCategory: "pluginsSection");
+                return;
+            case "settings/ai":
+                OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, initialCategory: "aiIntegration");
+                return;
+            case "settings/about":
+                OpenSettingsCategory(PreferencesPane.SelectAboutCategory, initialCategory: "about");
+                return;
+        }
+    }
+
+    private async Task HandleDownloadRepoProtocolAsync(LauncherProtocolRequest request)
+    {
+        if (_closed)
+            return;
+        string repoId = request.Target ?? string.Empty;
+        await OpenRepositoryPickerForAsync(repoId, request.Version);
+    }
+
+    private async Task HandleDeleteRepoProtocolAsync(LauncherProtocolRequest request, int generation)
+    {
+        if (_closed || generation != _protocolGeneration)
+            return;
+        string repoId = request.Target ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(repoId))
+            return;
+        OpenSettingsCategory(PreferencesPane.SelectRepositoryCategory, initialCategory: "repositorySection");
+        await PreferencesPane.RequestRepositoryUninstallAsync(repoId);
+    }
+
+    private void ReloadSettingsFromDisk()
+    {
+        if (_closed)
+            return;
+        try
+        {
+            var settings = LauncherSettingsStore.Reload();
+            LauncherConnectionRuntime.Apply(LauncherConnectionFile.Load());
+            var loadedAppearance = LauncherAppearanceFile.Load();
+            bool ratioChanged = loadedAppearance.WindowRatio != _appearance.WindowRatio;
+            _appearance = loadedAppearance;
+            if (ratioChanged)
+                ApplyWindowRatio();
+
+            if (_text.SetLanguage(settings.Ui.Language))
+            {
+                ThemePlayback.CaptionLanguage = _text.Language;
+                InitializeLabels();
+                ApplyConfiguration(_configuration);
+                _pluginHost?.Events.RaiseLanguageChanged(_text.Language);
+                _widgetsSurface?.SetLanguage(_text.Language);
+            }
+
+            ApplyAppearance();
+            RefreshRepositoryList(deferPanelLoad: false, useSavedSelection: true);
+            RefreshPortUpdatePanel();
+            LauncherLog.Write("protocol", "已从磁盘热重载设置（MCP reload-settings）");
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            LauncherLog.Write("protocol", $"热重载设置失败：{error.Message}");
+        }
+    }
 
     private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
     {

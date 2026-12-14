@@ -263,19 +263,7 @@ internal static class LauncherSingleInstance
             return "open";
         if (request.Activation == LauncherProtocolActivation.Account)
             return "account";
-        string kind = request.Activation.ToString().ToLowerInvariant();
-        string target = request.Target ?? string.Empty;
-        var sb = new StringBuilder("uri ramirinkovi://").Append(kind).Append('/').Append(target);
-        var query = new List<string>(3);
-        if (!string.IsNullOrEmpty(request.Version))
-            query.Add("version=" + Uri.EscapeDataString(request.Version));
-        if (!string.IsNullOrEmpty(request.Build))
-            query.Add("build=" + Uri.EscapeDataString(request.Build));
-        if (!string.IsNullOrEmpty(request.Repo))
-            query.Add("repo=" + Uri.EscapeDataString(request.Repo));
-        if (query.Count > 0)
-            sb.Append('?').Append(string.Join('&', query));
-        return sb.ToString();
+        return "uri " + LauncherProtocol.BuildUri(request);
     }
 
     private const uint DaclSecurityInformation = 0x00000004;

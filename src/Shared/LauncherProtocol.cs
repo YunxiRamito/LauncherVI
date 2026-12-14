@@ -13,7 +13,11 @@ internal enum LauncherProtocolActivation
     Repo,
     Theme,
     Plugin,
-    Mod
+    Mod,
+    OpenPage,
+    DownloadRepo,
+    DeleteRepo,
+    ReloadSettings
 }
 
 internal sealed record LauncherProtocolRequest(
@@ -21,7 +25,8 @@ internal sealed record LauncherProtocolRequest(
     string? Target = null,
     string? Version = null,
     string? Build = null,
-    string? Repo = null)
+    string? Repo = null,
+    string? Source = null)
 {
     internal static readonly LauncherProtocolRequest Open = new(LauncherProtocolActivation.Open);
 }
@@ -88,6 +93,75 @@ internal static partial class LauncherProtocol
     private static readonly Regex s_segmentPattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", RegexOptions.Compiled);
     private static readonly Regex s_repoPattern = new(@"^[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,64}$", RegexOptions.Compiled);
     private static readonly Regex s_valuePattern = new(@"^[A-Za-z0-9._+\- ]{1,80}$", RegexOptions.Compiled);
+
+    private static readonly Dictionary<string, string> s_allowedPages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["home"] = "home",
+        ["repositories"] = "repositories",
+        ["repository-picker"] = "repository-picker",
+        ["launch-params"] = "launch-params",
+        ["mods"] = "mods",
+        ["saves"] = "saves",
+        ["workshop"] = "workshop",
+        ["plugins"] = "plugins",
+        ["diagnostics"] = "diagnostics",
+        ["console"] = "diagnostics",
+        ["account"] = "settings/account",
+        ["updates"] = "settings/updates",
+        ["ai"] = "settings/ai",
+        ["about"] = "settings/about",
+        ["settings"] = "settings",
+        ["settings/general"] = "settings/general",
+        ["settings/account"] = "settings/account",
+        ["settings/appearance"] = "settings/appearance",
+        ["settings/personalization"] = "settings/appearance",
+        ["settings/widgets"] = "settings/widgets",
+        ["settings/connection"] = "settings/connection",
+        ["settings/directories"] = "settings/directories",
+        ["settings/game-directory"] = "settings/directories",
+        ["settings/launch-params"] = "settings/launch-params",
+        ["settings/saves"] = "settings/saves",
+        ["settings/repositories"] = "settings/repositories",
+        ["settings/shaders"] = "settings/shaders",
+        ["settings/precompile"] = "settings/shaders",
+        ["settings/mods"] = "settings/mods",
+        ["settings/updates"] = "settings/updates",
+        ["settings/workshop"] = "settings/workshop",
+        ["settings/plugins"] = "settings/plugins",
+        ["settings/ai"] = "settings/ai",
+        ["settings/about"] = "settings/about",
+    };
+
+    private static readonly HashSet<string> s_allowedSources = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "auto", "github", "ghproxynet", "ghproxycom", "ghfast", "jsdelivr", "r2", "vi", "vix"
+    };
+
+    internal static IReadOnlyList<string> CanonicalPages { get; } = s_allowedPages.Values
+        .Distinct(StringComparer.Ordinal)
+        .OrderBy(p => p, StringComparer.Ordinal)
+        .ToArray();
+
+    internal static bool TryNormalizePage(string? raw, out string canonical)
+    {
+        canonical = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        string trimmed = raw.Trim();
+        if (trimmed.Length > 64 || trimmed.Contains('\\') || trimmed.Contains("..", StringComparison.Ordinal) ||
+            trimmed.Any(ch => char.IsControl(ch) || ch is '?' or '#' or '&' or ' '))
+            return false;
+        string normalized = trimmed.Trim('/');
+        if (normalized.Length == 0)
+            return false;
+        return s_allowedPages.TryGetValue(normalized, out canonical!);
+    }
+
+    internal static bool IsSafeValue(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && s_valuePattern.IsMatch(value.Trim());
+
+    internal static bool IsSafeSource(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && s_allowedSources.Contains(value.Trim());
 
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int SwRestore = 9;
@@ -264,8 +338,12 @@ internal static partial class LauncherProtocol
     internal static bool TryParseRequest(string? value, out LauncherProtocolRequest request)
     {
         request = LauncherProtocolRequest.Open;
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 2048 ||
-            !Uri.TryCreate(value.Trim().Trim('"'), UriKind.Absolute, out var uri) ||
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 2048 || value.Any(char.IsControl))
+            return false;
+        string trimmedInput = value.Trim().Trim('"');
+        if (trimmedInput.Contains('\\') || trimmedInput.Contains("..", StringComparison.Ordinal))
+            return false;
+        if (!Uri.TryCreate(trimmedInput, UriKind.Absolute, out var uri) ||
             !uri.Scheme.Equals(Scheme, StringComparison.OrdinalIgnoreCase) ||
             uri.Fragment.Length != 0 || uri.UserInfo.Length != 0 || uri.Port != -1)
             return false;
@@ -279,11 +357,27 @@ internal static partial class LauncherProtocol
             return true;
         }
 
-        if (host is "open" or "launcher")
+        if (host == "launcher")
         {
             if (rawPath.Length != 0 || uri.Query.Length != 0)
                 return false;
             request = LauncherProtocolRequest.Open;
+            return true;
+        }
+
+        if (host == "open")
+        {
+            if (uri.Query.Length != 0)
+                return false;
+            if (rawPath.Length == 0)
+            {
+                request = LauncherProtocolRequest.Open;
+                return true;
+            }
+            string decodedPage = Uri.UnescapeDataString(rawPath);
+            if (!TryNormalizePage(decodedPage, out string canonicalPage))
+                return false;
+            request = new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: canonicalPage);
             return true;
         }
 
@@ -295,7 +389,68 @@ internal static partial class LauncherProtocol
             return true;
         }
 
-        if (!TryParseQuery(uri.Query, out var query))
+        if (host == "action")
+        {
+            string decodedAction = Uri.UnescapeDataString(rawPath).ToLowerInvariant();
+            if (decodedAction.Length == 0 || decodedAction.Contains('/') || decodedAction.Contains('\\'))
+                return false;
+
+            if (decodedAction == "reload-settings")
+            {
+                if (uri.Query.Length != 0)
+                    return false;
+                request = new LauncherProtocolRequest(LauncherProtocolActivation.ReloadSettings);
+                return true;
+            }
+
+            if (!TryParseQuery(uri.Query, out var actionQuery, strict: true))
+                return false;
+
+            if (decodedAction == "download-repo")
+            {
+                if (!actionQuery.TryGetValue("repo", out string? repo) || !IsSafeRepoId(repo))
+                    return false;
+                string? version = null;
+                if (actionQuery.TryGetValue("version", out string? v))
+                {
+                    if (!IsSafeValue(v))
+                        return false;
+                    version = v.Trim();
+                }
+                string? source = null;
+                if (actionQuery.TryGetValue("source", out string? s))
+                {
+                    if (!IsSafeSource(s))
+                        return false;
+                    source = s.Trim().ToLowerInvariant();
+                }
+                foreach (string key in actionQuery.Keys)
+                {
+                    if (!key.Equals("repo", StringComparison.OrdinalIgnoreCase) &&
+                        !key.Equals("version", StringComparison.OrdinalIgnoreCase) &&
+                        !key.Equals("source", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+                request = new LauncherProtocolRequest(
+                    LauncherProtocolActivation.DownloadRepo,
+                    Target: repo,
+                    Version: version,
+                    Source: source);
+                return true;
+            }
+
+            if (decodedAction == "delete-repo")
+            {
+                if (actionQuery.Count != 1 || !actionQuery.TryGetValue("repo", out string? repo) || !IsSafeRepoId(repo))
+                    return false;
+                request = new LauncherProtocolRequest(LauncherProtocolActivation.DeleteRepo, Target: repo);
+                return true;
+            }
+
+            return false;
+        }
+
+        if (!TryParseQuery(uri.Query, out var query, strict: false))
             return false;
 
         if (host == "repo")
@@ -334,15 +489,56 @@ internal static partial class LauncherProtocol
         return false;
     }
 
-    private static bool IsSafeRepoId(string value)
+    internal static string BuildUri(LauncherProtocolRequest request)
     {
-        if (!s_repoPattern.IsMatch(value))
+        switch (request.Activation)
+        {
+            case LauncherProtocolActivation.Open:
+                return ReturnLink;
+            case LauncherProtocolActivation.Account:
+                return Scheme + "://account";
+            case LauncherProtocolActivation.OpenPage:
+                return Scheme + "://open/" + (request.Target ?? "home");
+            case LauncherProtocolActivation.ReloadSettings:
+                return Scheme + "://action/reload-settings";
+            case LauncherProtocolActivation.DownloadRepo:
+            {
+                var q = new List<string>(3) { "repo=" + Uri.EscapeDataString(request.Target ?? string.Empty) };
+                if (!string.IsNullOrEmpty(request.Version))
+                    q.Add("version=" + Uri.EscapeDataString(request.Version));
+                if (!string.IsNullOrEmpty(request.Source))
+                    q.Add("source=" + Uri.EscapeDataString(request.Source));
+                return Scheme + "://action/download-repo?" + string.Join('&', q);
+            }
+            case LauncherProtocolActivation.DeleteRepo:
+                return Scheme + "://action/delete-repo?repo=" + Uri.EscapeDataString(request.Target ?? string.Empty);
+            default:
+            {
+                string kind = request.Activation.ToString().ToLowerInvariant();
+                string target = request.Target ?? string.Empty;
+                var q = new List<string>(3);
+                if (!string.IsNullOrEmpty(request.Version))
+                    q.Add("version=" + Uri.EscapeDataString(request.Version));
+                if (!string.IsNullOrEmpty(request.Build))
+                    q.Add("build=" + Uri.EscapeDataString(request.Build));
+                if (!string.IsNullOrEmpty(request.Repo))
+                    q.Add("repo=" + Uri.EscapeDataString(request.Repo));
+                return q.Count > 0
+                    ? $"{Scheme}://{kind}/{target}?{string.Join('&', q)}"
+                    : $"{Scheme}://{kind}/{target}";
+            }
+        }
+    }
+
+    internal static bool IsSafeRepoId(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !s_repoPattern.IsMatch(value))
             return false;
         string[] parts = value.Split('/');
         return parts.Length == 2 && parts[0] is not ("." or "..") && parts[1] is not ("." or "..");
     }
 
-    private static bool TryParseQuery(string rawQuery, out Dictionary<string, string> result)
+    private static bool TryParseQuery(string rawQuery, out Dictionary<string, string> result, bool strict)
     {
         result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrEmpty(rawQuery))
@@ -354,13 +550,23 @@ internal static partial class LauncherProtocol
         {
             int eq = pair.IndexOf('=');
             if (eq <= 0)
+            {
+                if (strict)
+                    return false;
                 continue;
+            }
             string key = Uri.UnescapeDataString(pair[..eq]).Trim();
             string val = Uri.UnescapeDataString(pair[(eq + 1)..]).Trim();
-            if (key.Length == 0 || val.Length == 0 || val.Length > 128)
+            if (key.Length == 0 || val.Length == 0 || val.Length > 128 || val.Any(char.IsControl))
+            {
+                if (strict)
+                    return false;
                 continue;
-            if (key is "version" or "build" or "repo")
+            }
+            if (key is "version" or "build" or "repo" or "source")
                 result[key] = val;
+            else if (strict)
+                return false;
         }
         return true;
     }
