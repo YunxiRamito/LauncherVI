@@ -176,21 +176,8 @@ public partial class App : Application
         // 幂等：状态文件读到 settingsLayout=2 就直接返回；失败不写状态，下次启动重试。
         Engine.SettingsLayoutMigrator.EnsureCurrentLayout();
         bool isProtocol = LauncherProtocol.TryGetRequest(args.Arguments, Environment.GetCommandLineArgs(), out var protocolRequest);
-        // 互斥体在每次启动时都要争取，不能只在带协议参数时争：窗口宿主必须是「持有互斥体
-        // 的那个进程」，否则普通启动的实例不持有它，后到的 ramirinkovi://account 会误判
-        // 没有实例在跑，照样开出第二个主窗口、两套进程内登录态。
-        if (!LauncherSingleInstance.TryBecomeOwner())
-        {
-            // 已有实例持有窗口：把激活交给它。没有协议参数时按「打开窗口」处理，
-            // 这样重复双击启动器也只会前置原窗口，不会出现两个主界面。
-            var requested = isProtocol ? protocolRequest : LauncherProtocolRequest.Open;
-            if (!LauncherSingleInstance.TrySendRequest(requested))
-                Engine.LauncherLog.Write("protocol", "已有实例在运行，但激活投递超时。");
-            else
-                LauncherProtocol.TryReturnToRunningWindow();
-            Exit();
-            return;
-        }
+        // 单实例判定（含「第二个实例提示后退出」）已经在 Program.Main 里做完：能走到
+        // OnLaunched 的进程一定已经持有窗口宿主互斥体，这里不再重复竞争。
 
         // 若 UpdateHelper 正在向安装目录覆盖或回滚文件，先等待锁释放，
         // 避免用户在更新中途双击启动读到新旧混杂的 DLL / XBF 导致 XamlParseException。
