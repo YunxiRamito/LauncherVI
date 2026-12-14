@@ -2288,7 +2288,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         // 列表容器和它里面的 ListViewItemPresenter 都是 ListView 动态生成的，主树遍历抓不到，
         // 必须两边同时按设计值登记圆角，选中底纹与焦点框才会跟着变成 8px 圆角（Win10 直角档归零）。
-        ApplyRowContainerCorners(args.ItemContainer);
+        ApplyRowContainerStyle(args.ItemContainer);
         if (args.Item is LauncherRepositoryPickerItem item)
         {
             AutomationProperties.SetAutomationId(args.ItemContainer, item.AutomationId);
@@ -2330,11 +2330,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
     }
 
-    private static void ApplyRowContainerCorners(SelectorItem container)
+    private void ApplyRowContainerStyle(SelectorItem container)
     {
         var design = new CornerRadius(RowDesignCornerRadius);
         LauncherCornerStyle.Apply(container, Control.CornerRadiusProperty, design);
-        if (!ApplyPresenterCorners(container, design))
+        if (!ApplyPresenterStyle(container, design))
         {
             RoutedEventHandler? onLoaded = null;
             onLoaded = (s, _) =>
@@ -2342,14 +2342,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 if (s is SelectorItem loaded)
                 {
                     loaded.Loaded -= onLoaded;
-                    ApplyPresenterCorners(loaded, design);
+                    ApplyPresenterStyle(loaded, design);
                 }
             };
             container.Loaded += onLoaded;
         }
     }
 
-    private static bool ApplyPresenterCorners(SelectorItem container, CornerRadius design)
+    private bool ApplyPresenterStyle(SelectorItem container, CornerRadius design)
     {
         int count = VisualTreeHelper.GetChildrenCount(container);
         bool found = false;
@@ -2358,6 +2358,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             if (VisualTreeHelper.GetChild(container, index) is ListViewItemPresenter presenter)
             {
                 LauncherCornerStyle.Apply(presenter, ContentPresenter.CornerRadiusProperty, design);
+                // 沿用原生长条，复用 Tint 就地更新的主题画刷，列表复用时也保持同步。
+                var accent = (Brush)Resources["PanelAccentBrush"];
+                presenter.SelectionIndicatorBrush = accent;
+                presenter.SelectionIndicatorPointerOverBrush = accent;
+                presenter.SelectionIndicatorPressedBrush = accent;
                 found = true;
             }
         }
