@@ -94,8 +94,12 @@ internal static class McpToolDefinitions
 
             Tool(
                 "list_repositories",
-                "Read-only list of installed local port repositories (with path, disk size, active state) plus cached/built-in catalog repositories and available versions (offline-safe).",
-                Obj()),
+                "Discover and recommend ports from the launcher's repository picker. Set includePerformance=true for cached Star Scout FPS samples on the same GPU. Check catalogStatus, downloadable and gpuMatch before recommending. Brand filters do not prove compatibility. Stale or offline data cannot confirm current availability. Prefer repoId for details.",
+                Obj(new JsonObject
+                {
+                    ["repoId"] = new JsonObject { ["type"] = "string", ["description"] = "Optional exact owner/repo. Includes additional versions and latest notes." },
+                    ["includePerformance"] = new JsonObject { ["type"] = "boolean", ["description"] = "Include measured FPS sample counts and averages when matched. Never infer missing FPS." }
+                }), readOnly: true),
 
             Tool(
                 "get_diagnostics",
@@ -118,7 +122,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "check_updates",
-                "Read-only check for Launcher VI self-updates and installed repository updates using configured update/mirror sources with a bounded timeout.",
+                "Check for updates to the launcher and already installed repositories only. For available ports, versions, compatibility and recommendations use list_repositories. Zero updates does not imply an empty catalog.",
                 Obj(new JsonObject
                 {
                     ["timeoutSeconds"] = new JsonObject
@@ -132,7 +136,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "update_settings",
-                "Update Launcher VI settings (language, appearance, connection/proxy/mirror, directories with safety guards, version isolation, shader auto-prune, precompile, build, updates, launch, saves, UI flags). Creates .bak backups before writing and notifies a running GUI to reload.",
+                "Update Launcher VI settings (language, appearance, connection/proxy/mirror, directories with safety guards, version isolation, shader auto-prune, precompile, build, updates, launch, saves, UI flags). Reports verified persisted fields. GUI reload is requested, not verified.",
                 Obj(new JsonObject
                 {
                     ["language"] = new JsonObject
@@ -268,7 +272,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "download_repository",
-                "Validate repoId (and optional version/source) and wake/launch Launcher VI via single-instance protocol IPC to open the native repository download UI.",
+                "Request the native download UI for a repository. A successful dispatch does not verify the page opened or that a download or installation completed.",
                 Obj(new JsonObject
                 {
                     ["repoId"] = new JsonObject
@@ -290,7 +294,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "delete_repository",
-                "Validate an installed repository and open Launcher VI's native WinUI ContentDialog so the user can physically confirm deletion. NEVER deletes repository files directly from MCP.",
+                "Request Launcher VI's native confirmation dialog. The user must confirm in Launcher VI. Dispatch does not verify the dialog appeared. MCP NEVER deletes repository files directly.",
                 Obj(new JsonObject
                 {
                     ["repoId"] = new JsonObject
@@ -302,7 +306,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "open_launcher_page",
-                "Wake or launch Launcher VI via single-instance protocol IPC and jump directly to an allowlisted page or settings section for manual user action.",
+                "Request navigation to an allowlisted page or settings section. Successful dispatch alone does not confirm which page is displayed.",
                 Obj(new JsonObject
                 {
                     ["page"] = new JsonObject

@@ -62,6 +62,8 @@ jobs:
           $tmp = Join-Path $env:RUNNER_TEMP 'vi-mcp'
           dotnet run --project tests/ai-assistant/AiAssistantChecks.csproj -c Debug -- $launcher
           dotnet run --project tests/mcp-server/McpServerChecks.csproj -c Debug -- $tmp $launcher
+          python -X utf8 tests/mcp-server/catalog_checks.py $launcher
+          dotnet run --project tests/account-session/AccountSessionChecks.csproj -c Debug -- --callback-only
           python -X utf8 tests/ai-assistant/notice_reload_checks.py
           python -X utf8 tests/ai-assistant/whale_activity_checks.py
           $conversationTmp = Join-Path $env:RUNNER_TEMP 'ai-conversations'

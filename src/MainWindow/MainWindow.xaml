@@ -209,24 +209,40 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
-                <StackPanel x:Name="TitleBarRight" Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                <StackPanel x:Name="TitleBarRight" Grid.Column="1" Orientation="Horizontal" Spacing="0"
                             VerticalAlignment="Center">
-                    <Button x:Name="AiTitleButton" Width="32" Height="32" Padding="0" Background="{StaticResource BadgeBrush}"
+                    <Button x:Name="AiTitleButton" Width="48" Height="36" Padding="0" Background="Transparent"
                             VerticalAlignment="Center" Visibility="Collapsed"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            BorderThickness="1" BorderBrush="{StaticResource SurfaceHoverBorderBrush}" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="7"
+                            BorderThickness="0" Foreground="{StaticResource BadgeLabelBrush}" CornerRadius="6"
+                            Template="{StaticResource RailButtonTemplate}"
                             FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                             AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
                             Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                        <Viewbox Width="16" Height="16"><PathIcon Width="24" Height="24" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M9 6 L8 9 L5 10 L8 11 L9 14 L10 11 L13 10 L10 9 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" /></Viewbox>
+                        <Viewbox Width="17" Height="17">
+                            <Grid Width="24" Height="24">
+                                <Path Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" Fill="{StaticResource BadgeLabelBrush}" />
+                                <Path x:Name="AiSweep" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" IsHitTestVisible="False" Opacity="0">
+                                    <Path.Fill>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.32">
+                                            <LinearGradientBrush.RelativeTransform>
+                                                <TranslateTransform x:Name="AiSweepOffset" X="-1" />
+                                            </LinearGradientBrush.RelativeTransform>
+                                            <GradientStop Color="#00FFFFFF" Offset="0.24" />
+                                            <GradientStop Color="#FFFFFFFF" Offset="0.50" />
+                                            <GradientStop Color="#00FFFFFF" Offset="0.76" />
+                                        </LinearGradientBrush>
+                                    </Path.Fill>
+                                </Path>
+                            </Grid>
+                        </Viewbox>
                     </Button>
                     <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
                          藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
-                    <Button x:Name="ConsoleButton" Width="34" Height="34" Padding="0" Background="Transparent"
+                    <Button x:Name="ConsoleButton" Width="48" Height="36" Padding="0" Background="Transparent"
                             BorderThickness="0" Foreground="{StaticResource MutedBrush}" CornerRadius="6"
                             Template="{StaticResource RailButtonTemplate}"
-                            Margin="0,0,6,0"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                             FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
                             AutomationProperties.AutomationId="ConsoleButton" Click="ConsoleButton_Click"

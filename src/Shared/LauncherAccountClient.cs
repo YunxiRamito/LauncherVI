@@ -7,7 +7,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
@@ -38,8 +37,6 @@ internal sealed record LauncherDanmakuStyle(string Id, string Accent, bool Limit
         (Id != "vice-city-pink" || Limited && Accent.Equals("#F4A1C0", StringComparison.OrdinalIgnoreCase));
 }
 
-internal sealed class LauncherAuthorizationDeniedException : Exception { }
-internal sealed class LauncherAuthorizationFailedException : Exception { }
 internal sealed class LauncherAuthorizationUnavailableException : Exception { }
 
 
@@ -81,8 +78,6 @@ internal enum LauncherRenewalOutcome
 
 internal static class LauncherAccountClient
 {
-    private const string CallbackPath = "/launcher/callback";
-    private const int MaxRequestBytes = 8192;
 
     /// <summary>
     /// 站点 <c>api/_danmaku-appearance.js</c> 的 <c>accents</c> 表。<c>GET /api/launcher/preferences</c> 只回
@@ -133,7 +128,6 @@ internal static class LauncherAccountClient
     private static DateTimeOffset? _expiresAt;
     // 令牌与到期时刻要成对读写（续期会同时换掉两者），改动都在这把锁里。
     private static readonly object SessionLock = new();
-    private static readonly Regex AuthorizationValue = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
 
     internal static bool CanEditPreferences => Volatile.Read(ref _accessToken) is not null;
 
@@ -174,7 +168,7 @@ internal static class LauncherAccountClient
     internal static string DescribeMissingTokenLog(string? clearedReason) =>
         LauncherAccountSession.DescribeMissingTokenLog(clearedReason);
 
-    internal static async Task<LauncherAccount> SignInAsync(string language, string returnText, string returnLinkText, CancellationToken cancellation,
+    internal static async Task<LauncherAccount> SignInAsync(LauncherSignInCallback callback, CancellationToken cancellation,
         Action<Uri> authorizationPageReady)
     {
         var origin = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top");
@@ -187,16 +181,16 @@ internal static class LauncherAccountClient
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start(backlog: 4);
         var authority = $"127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
-        var redirectUri = $"http://{authority}{CallbackPath}";
+        var redirectUri = $"http://{authority}{LauncherSignInCallback.CallbackPath}";
         var url = new Uri(origin, $"/launcher/authorize?redirect_uri={Uri.EscapeDataString(redirectUri)}" +
-            $"&state={state}&code_challenge={challenge}&lang={Uri.EscapeDataString(language)}");
+            $"&state={state}&code_challenge={challenge}&lang={Uri.EscapeDataString(callback.Language)}");
         // Bind the loopback listener before the desktop shows the URL or launches the browser.
         authorizationPageReady(url);
 
         string code;
         try
         {
-            code = await WaitForBrowserAsync(listener, authority, state, returnText, returnLinkText, language, cancellation).ConfigureAwait(false);
+            code = await callback.WaitForBrowserAsync(listener, authority, state, cancellation).ConfigureAwait(false);
         }
         finally
         {
@@ -271,7 +265,7 @@ internal static class LauncherAccountClient
             request.Content = JsonContent.Create(new { lang = language });
             byte[] payload = await LauncherData.RequestAsync(request, 1024, timeout.Token).ConfigureAwait(false);
             var result = JsonSerializer.Deserialize<BrowserTicketResponse>(payload, LauncherData.Json);
-            if (result?.Ticket is { } ticket && AuthorizationValue.IsMatch(ticket))
+            if (result?.Ticket is { } ticket && LauncherSignInCallback.AuthorizationValue.IsMatch(ticket))
             {
                 // Fixed host and path; only the disposable ticket may cross into the browser (in a fragment, never a query).
                 return new Uri(origin, $"/launcher/personal#ticket={ticket}&lang={Uri.EscapeDataString(language)}");
@@ -370,116 +364,6 @@ internal static class LauncherAccountClient
         return await Windows.System.Launcher.LaunchUriAsync(uri);
     }
 
-    private static async Task<string> WaitForBrowserAsync(TcpListener listener, string authority, string state,
-        string returnText, string returnLinkText, string language, CancellationToken cancellation)
-    {
-        while (true)
-        {
-            using var client = await listener.AcceptTcpClientAsync(cancellation).ConfigureAwait(false);
-            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            attempt.CancelAfter(TimeSpan.FromSeconds(2));
-            using NetworkStream stream = client.GetStream();
-
-            (bool Valid, string? Code, bool Denied) callback;
-            try
-            {
-                var headers = await ReadHeadersAsync(stream, attempt.Token).ConfigureAwait(false);
-                callback = ParseCallback(headers, authority, state);
-            }
-            catch (IOException) { continue; }
-            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { continue; }
-
-            try
-            {
-                await ReplyAsync(stream, callback.Valid, callback.Code is not null, returnText, returnLinkText, language, attempt.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (IOException) { /* The browser may close the tab after delivering the callback. */ }
-            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { }
-
-            if (!callback.Valid)
-                continue;
-            if (callback.Denied)
-                throw new LauncherAuthorizationDeniedException();
-            if (callback.Code is not null)
-                return callback.Code;
-            throw new LauncherAuthorizationFailedException();
-        }
-    }
-
-    private static async Task<string> ReadHeadersAsync(NetworkStream stream, CancellationToken cancellation)
-    {
-        byte[] buffer = new byte[MaxRequestBytes];
-        int total = 0;
-        while (total < buffer.Length)
-        {
-            int count = await stream.ReadAsync(buffer.AsMemory(total), cancellation).ConfigureAwait(false);
-            if (count == 0)
-                break;
-            int end = buffer.AsSpan(0, total += count).IndexOf("\r\n\r\n"u8);
-            if (end >= 0)
-                return Encoding.ASCII.GetString(buffer, 0, end);
-        }
-        return "";
-    }
-
-    private static (bool Valid, string? Code, bool Denied) ParseCallback(string headers, string authority, string state)
-    {
-        var lines = headers.Split("\r\n", StringSplitOptions.None);
-        const string requestStart = "GET " + CallbackPath + "?";
-        const string requestEnd = " HTTP/1.1";
-        if (!lines[0].StartsWith(requestStart, StringComparison.Ordinal) ||
-            !lines[0].EndsWith(requestEnd, StringComparison.Ordinal))
-            return default;
-
-        var host = lines.Skip(1).Where(line => line.StartsWith("Host:", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (host.Length != 1 || !host[0][5..].Trim().Equals(authority, StringComparison.Ordinal))
-            return default;
-
-        var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var pair in lines[0][requestStart.Length..^requestEnd.Length].Split('&'))
-        {
-            int separator = pair.IndexOf('=');
-            if (separator <= 0 || !parameters.TryAdd(pair[..separator], pair[(separator + 1)..]))
-                return default;
-        }
-        if (parameters.Count != 2 || !parameters.TryGetValue("state", out string? receivedState) ||
-            !AuthorizationValue.IsMatch(receivedState) || !CryptographicOperations.FixedTimeEquals(
-                Encoding.ASCII.GetBytes(state), Encoding.ASCII.GetBytes(receivedState)))
-            return default;
-
-        if (parameters.TryGetValue("code", out string? code) && AuthorizationValue.IsMatch(code))
-            return (true, code, false);
-        if (parameters.TryGetValue("error", out string? error) && error is
-            "access_denied" or "invalid_request" or "unauthorized_client" or "unsupported_response_type" or
-            "invalid_scope" or "server_error" or "temporarily_unavailable")
-            return (true, null, error == "access_denied");
-        return default;
-    }
-
-    private static async Task ReplyAsync(NetworkStream stream, bool valid, bool approved, string returnText,
-        string returnLinkText, string language, CancellationToken cancellation)
-    {
-        string status = valid ? "200 OK" : "400 Bad Request";
-        string nonce = Base64Url(RandomNumberGenerator.GetBytes(16));
-        string label = WebUtility.HtmlEncode(valid ? returnText : "Invalid Launcher VI callback.");
-        string stateClass = approved ? "success" : valid ? "pending" : "error";
-        string icon = approved ? "✓" : valid ? "…" : "!";
-        // The scheme only brings the launcher to the foreground. No callback data goes in the link.
-        string link = valid ? $"<a class=\"action\" href=\"{LauncherProtocol.ReturnLink}\">{WebUtility.HtmlEncode(returnLinkText)}</a>" : string.Empty;
-        string script = approved ? $"<script nonce=\"{nonce}\">window.location.replace('{LauncherProtocol.ReturnLink}');</script>" : string.Empty;
-        string style = ":root{color-scheme:dark;font-family:Segoe UI,system-ui,sans-serif;background:#090d16;color:#f7f8fc}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(circle at 15% 10%,#1f3158 0,#111a2c 34%,#090d16 72%)}main{width:min(100%,480px);position:relative;overflow:hidden;border:1px solid #34415b;border-radius:22px;background:rgba(18,25,41,.94);box-shadow:0 24px 70px #0008;animation:rise .5s cubic-bezier(.2,.8,.2,1)}main:before{content:\"\";display:block;height:5px;background:linear-gradient(90deg,#76b8ff,#b58cff,#ef8fb4)}.inner{padding:38px 36px 34px;text-align:center}.brand{display:inline-flex;align-items:center;gap:10px;color:#dbe6ff;font-weight:700;letter-spacing:.08em;font-size:14px;text-transform:uppercase}.mark{width:34px;height:34px;display:grid;place-items:center;border-radius:11px;background:linear-gradient(135deg,#78baff,#967cff);color:white;font-weight:800;box-shadow:0 8px 24px #6f9dff55}.status{width:72px;height:72px;margin:28px auto 20px;display:grid;place-items:center;border-radius:50%;font-size:40px;font-weight:700;color:#fff;background:#34415b}.success .status{background:#2c9b7a}.pending .status{background:#b97938}.error .status{background:#b24c65}h1{margin:0;font-size:25px;line-height:1.25;letter-spacing:-.02em}p{margin:14px 0 0;color:#b8c2d6;line-height:1.65;font-size:15px}.action{display:inline-flex;align-items:center;justify-content:center;margin-top:28px;min-height:46px;padding:0 22px;border-radius:13px;color:white;text-decoration:none;font-weight:700;background:linear-gradient(110deg,#5e9fff,#9576ef);box-shadow:0 10px 26px #628fff3d;transition:transform .2s ease,box-shadow .2s ease,filter .2s ease}.action:hover,.action:focus-visible{transform:translateY(-2px);filter:brightness(1.08);box-shadow:0 14px 32px #628fff66}.action:focus-visible{outline:3px solid #c7d8ff;outline-offset:3px}.hint{margin-top:18px;color:#7f8da8;font-size:12px}@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}@media(max-width:520px){body{padding:16px}.inner{padding:32px 24px 28px}main{border-radius:18px}}@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}";
-        string bodyHtml = $"<!doctype html><html lang=\"{WebUtility.HtmlEncode(language)}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>Launcher VI</title><style nonce=\"{nonce}\">{style}</style></head><body><main class=\"{stateClass}\" aria-live=\"polite\"><div class=\"inner\"><div class=\"brand\"><span class=\"mark\">VI</span><span>Launcher VI</span></div><div class=\"status\" aria-hidden=\"true\">{icon}</div><h1>{label}</h1>{link}</div></main>{script}</body></html>";
-        byte[] body = Encoding.UTF8.GetBytes(bodyHtml);
-        string scriptPolicy = approved ? $"script-src 'nonce-{nonce}'; " : string.Empty;
-        string csp = $"default-src 'none'; style-src 'nonce-{nonce}'; {scriptPolicy}frame-ancestors 'none'";
-        byte[] header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n" +
-            $"Content-Length: {body.Length}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
-            $"Content-Security-Policy: {csp}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(header, cancellation).ConfigureAwait(false);
-        await stream.WriteAsync(body, cancellation).ConfigureAwait(false);
-    }
-
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     private sealed record ProfileResponse(LauncherAccount Profile, string? AccessToken, long? ExpiresIn);
@@ -556,7 +440,7 @@ internal static class LauncherAccountClient
             return LauncherRenewalOutcome.TransientFailure;
         }
 
-        if (renewed?.AccessToken is not { Length: > 0 and <= 64 } fresh || !AuthorizationValue.IsMatch(fresh))
+        if (renewed?.AccessToken is not { Length: > 0 and <= 64 } fresh || !LauncherSignInCallback.AuthorizationValue.IsMatch(fresh))
         {
             LauncherLog.Write("account", "续期响应无法识别，保留现有登录状态");
             return LauncherRenewalOutcome.TransientFailure;

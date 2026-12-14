@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LauncherVI.Engine;
 using Microsoft.Win32;
@@ -14,7 +16,7 @@ internal static class McpToolHelpers
     internal static bool IsSafeLabel(string? label) =>
         !string.IsNullOrWhiteSpace(label) && SafeLabelPattern.IsMatch(label.Trim());
 
-    internal static bool IsLauncherGuiRunning()
+    internal static bool IsLauncherGuiRunning(bool includeSelf = false)
     {
         try
         {
@@ -27,7 +29,7 @@ internal static class McpToolHelpers
                 {
                     try
                     {
-                        if (candidate.Id == current.Id || candidate.SessionId != current.SessionId)
+                        if ((!includeSelf && candidate.Id == current.Id) || candidate.SessionId != current.SessionId)
                             continue;
                         if (candidate.MainWindowHandle == IntPtr.Zero)
                             continue;
@@ -204,10 +206,57 @@ internal static class McpToolHelpers
         return true;
     }
 
+    private static readonly JsonSerializerOptions SettingsJson = new(JsonSerializerDefaults.Web) { MaxDepth = 32 };
+    private static readonly JsonSerializerOptions UiSettingsJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false, namingPolicy: null) }
+    };
+
+    // Read the live file directly. Load() may silently fall back to defaults or a .bak,
+    // and comparing to the settings singleton would only verify our own in-memory write.
+    private static bool MatchesSavedFile<T>(string path, T expected, JsonSerializerOptions json, bool smallFile = false)
+    {
+        try
+        {
+            using var input = File.OpenRead(path);
+            if (smallFile && input.Length > 4096)
+                return false; // Appearance and connection readers reject larger files.
+            return JsonNode.DeepEquals(JsonNode.Parse(input), JsonSerializer.SerializeToNode(expected, json));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     internal static bool SaveSettingsWithBackup(LauncherSettings settings)
     {
         LauncherSettingsPaths.RollBeforeWrite("settings.json");
-        return LauncherSettingsStore.Save(settings);
+        return LauncherSettingsStore.Save(settings)
+            && MatchesSavedFile(LauncherPaths.SettingsFile, settings, SettingsJson);
+    }
+
+    internal static bool SaveAppearanceVerified(LauncherAppearanceSettings appearance) =>
+        LauncherAppearanceFile.Save(appearance) &&
+        MatchesSavedFile(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_APPEARANCE_DIR"))
+                ? LauncherSettingsPaths.Current("appearance.json") : LauncherAppearanceFile.FilePath(),
+            appearance, UiSettingsJson, smallFile: true);
+
+    internal static bool SaveConnectionVerified(LauncherConnectionSettings connection)
+    {
+        string? directory = Environment.GetEnvironmentVariable("LAUNCHER_CONNECTION_DIR");
+        string path = string.IsNullOrEmpty(directory)
+            ? LauncherSettingsPaths.Current("connection.json") : Path.Combine(directory, "connection.json");
+        return LauncherConnectionRuntime.Apply(connection)
+            && MatchesSavedFile(path, connection.Normalize(), UiSettingsJson, smallFile: true);
+    }
+
+    internal static string? ExistingBackup(string fileName, string? overrideVariable = null)
+    {
+        if (overrideVariable is not null && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(overrideVariable)))
+            return null; // Explicit directory overrides skip the rolling backup.
+        string backup = LauncherSettingsPaths.Backup(fileName);
+        return File.Exists(backup) ? backup : null;
     }
 
     internal static bool NotifyRunningGuiReloadSettings()
@@ -221,7 +270,7 @@ internal static class McpToolHelpers
             budgetMilliseconds: 600);
     }
 
-    internal static (bool UiOpened, string Delivery, string Uri) DeliverProtocolToUi(LauncherProtocolRequest request)
+    internal static (bool Dispatched, string Delivery, string Uri) DeliverProtocolToUi(LauncherProtocolRequest request)
     {
         string uri = LauncherProtocol.BuildUri(request);
         if (string.Equals(Environment.GetEnvironmentVariable("LAUNCHER_MCP_NO_GUI_LAUNCH"), "1", StringComparison.Ordinal))

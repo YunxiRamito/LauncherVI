@@ -241,6 +241,8 @@ try
     Check(string.Equals(statusPayload["directories"]?["dataDir"]?.GetValue<string>(), dataDir, StringComparison.OrdinalIgnoreCase),
         "get_launcher_status uses isolated temp dataDir");
     Check(statusPayload["installedPortsCount"]?.GetValue<int>() >= 1, "get_launcher_status sees seeded port");
+    Check(statusPayload["activeRepository"]?["selectedEntryPresent"]?.GetValue<bool>() == true,
+        "get_launcher_status verifies the selected executable exists");
 
     Check(statusPayload["hardwareSummary"]?["gpus"] is JsonArray && statusPayload["hardwareSummary"]?["cpu"] is JsonObject,
         "get_launcher_status includes GPU/CPU hardwareSummary even on collection failure");
@@ -323,8 +325,14 @@ try
             }
         }
     }), out bool updErr);
-    Check(!updErr && updatePayload["ok"]?.GetValue<bool>() == true, "update_settings succeeds");
+    Check(!updErr && updatePayload["ok"]?.GetValue<bool>() == true &&
+        updatePayload["persistedVerified"]?.GetValue<bool>() == true &&
+        updatePayload["verifiedFiles"]?.AsArray().Count == 3 &&
+        updatePayload["guiReloadVerified"]?.GetValue<bool>() == false,
+        "update_settings verifies all three files without claiming the GUI reloaded");
     Check(File.Exists(Path.Combine(dataDir, "settings.json.bak")), "update_settings created settings.json.bak");
+    Check(updatePayload["appearanceBackupPath"] is null && updatePayload["connectionBackupPath"] is null,
+        "Overridden UI paths do not claim nonexistent backups");
 
     var settingsAfter = UnwrapToolResult(await SendAsync(new
     {
@@ -391,9 +399,17 @@ try
             }
         }
     }), out bool repoCfgErr);
-    Check(!repoCfgErr && repoCfgPayload["effectiveParams"]?["res"]?.GetValue<string>() == "4k" &&
+    Check(!repoCfgErr && repoCfgPayload["persistedVerified"]?.GetValue<bool>() == true &&
+          repoCfgPayload["effectiveParams"]?["res"]?.GetValue<string>() == "4k" &&
           repoCfgPayload["effectiveParams"]?["fps"]?.GetValue<int>() == 120,
         "update_repo_config persists launchParams");
+    var wrongRepo = UnwrapToolResult(await SendAsync(new
+    {
+        jsonrpc = "2.0", id = 71, method = "tools/call",
+        @params = new { name = "update_repo_config", arguments = new { repoId = "test-owner/other", selectedVersion = "wrong" } }
+    }), out bool wrongRepoErr);
+    Check(wrongRepoErr && wrongRepo["error"]?.GetValue<string>() == "inactive_repository",
+        "An inactive repository cannot silently change the selected repository's version");
 
     // Invalid launchParam rejected
     var badRepoCfg = UnwrapToolResult(await SendAsync(new
@@ -429,6 +445,18 @@ try
     Check(!shaderDryErr && shaderDryRun["dryRun"]?.GetValue<bool>() == true && File.Exists(fakeShaderFile),
         "manage_shader_cache defaults to dryRun=true and does not delete file");
 
+    using (File.Open(fakeShaderFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+    {
+        var partial = UnwrapToolResult(await SendAsync(new
+        {
+            jsonrpc = "2.0", id = 72, method = "tools/call",
+            @params = new { name = "manage_shader_cache", arguments = new { action = "clear_all", dryRun = false } }
+        }), out bool partialError);
+        Check(partialError && partial["error"]?.GetValue<string>() == "cleanup_incomplete" &&
+            partial["details"]?["failedRoots"]?.GetValue<int>() >= 1 && File.Exists(fakeShaderFile),
+            "A locked cache file produces partial cleanup counts instead of false success");
+    }
+
     // 2k. delete_repository: ZERO direct deletion + strict validation
     var delMissing = UnwrapToolResult(await SendAsync(new
     {
@@ -446,12 +474,13 @@ try
         method = "tools/call",
         @params = new { name = "delete_repository", arguments = new { repoId = "test-owner/test-port" } }
     }), out bool delInstalledErr);
-    Check(!delInstalledErr &&
-          delInstalled["status"]?.GetValue<string>() == "awaiting_user_confirmation" &&
-          delInstalled["estimatedBytes"]?.GetValue<long>() >= 4096 &&
+    Check(delInstalledErr &&
+          delInstalled["error"]?.GetValue<string>() == "ui_dispatch_failed" &&
+          delInstalled["details"]?["estimatedBytes"]?.GetValue<long>() >= 4096 &&
+          delInstalled["details"]?["deletionVerified"]?.GetValue<bool>() == false &&
           Directory.Exists(fakeRepoDir) &&
           File.Exists(fakeExePath),
-        "delete_repository returns awaiting_user_confirmation and NEVER deletes files directly");
+        "Suppressed confirmation does not claim an open dialog and NEVER deletes files directly");
 
     // 2l. open_launcher_page allowlist & traversal rejection
     var pageOk = UnwrapToolResult(await SendAsync(new
@@ -461,7 +490,18 @@ try
         method = "tools/call",
         @params = new { name = "open_launcher_page", arguments = new { page = "settings/shaders" } }
     }), out bool pageOkErr);
-    Check(!pageOkErr && pageOk["uri"]?.GetValue<string>() == "ramirinkovi://open/settings/shaders", "open_launcher_page accepts allowlisted page");
+    Check(pageOkErr && pageOk["error"]?.GetValue<string>() == "ui_dispatch_failed" &&
+        pageOk["details"]?["uri"]?.GetValue<string>() == "ramirinkovi://open/settings/shaders" &&
+        pageOk["details"]?["dispatched"]?.GetValue<bool>() == false,
+        "Allowlisted navigation reports suppressed dispatch without claiming the page opened");
+    var download = UnwrapToolResult(await SendAsync(new
+    {
+        jsonrpc = "2.0", id = 73, method = "tools/call",
+        @params = new { name = "download_repository", arguments = new { repoId = "test-owner/other" } }
+    }), out bool downloadError);
+    Check(downloadError && download["error"]?.GetValue<string>() == "ui_dispatch_failed" &&
+        download["details"]?["installationVerified"]?.GetValue<bool>() == false,
+        "Suppressed download requests never claim an installation");
 
     var pageBad = UnwrapToolResult(await SendAsync(new
     {

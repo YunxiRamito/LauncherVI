@@ -66,8 +66,9 @@ public sealed partial class MainWindow
         UpdateAccountDisplay();
         try
         {
-            var account = await LauncherAccountClient.SignInAsync(_text.Language, _text.Get("accountReturn"),
-                _text.Get("accountReturnOpen"), signInToken, uri =>
+            var callback = new LauncherSignInCallback(_text.Language, _text.Get("accountReturn"),
+                _text.Get("accountDenied"), _text.Get("accountUnavailable"));
+            var account = await LauncherAccountClient.SignInAsync(callback, signInToken, uri =>
             {
                 // The network continuation can run off-thread; the page and WinRT launcher cannot.
                 if (!dispatcher.TryEnqueue(() =>
@@ -84,6 +85,16 @@ public sealed partial class MainWindow
             });
             signInToken.ThrowIfCancellationRequested();
 
+            // The browser no longer needs to launch a second process via a custom URI.
+            // Only return to this window after the authorization code was actually exchanged.
+            if (!_closed)
+            {
+                try { ShowFromTray(); }
+                catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+                {
+                    LauncherLog.Write("account", "登录后无法前置窗口，继续刷新账号资料。");
+                }
+            }
             await ApplyAccountAsync(account, signInToken).ConfigureAwait(true);
             var nickname = string.IsNullOrWhiteSpace(account.Nickname) ? _text.Get("accountNoNickname") : account.Nickname;
             if (!_closed)

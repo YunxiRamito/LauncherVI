@@ -128,7 +128,7 @@ internal static class LauncherMarkdown
     }
 
     /// <summary>拆出 **粗体** 与 `代码` 片段（位置相对整段纯文本）。</summary>
-    private static void SplitInline(string line, int lineStart,
+    internal static void SplitInline(string line, int lineStart,
         List<(int Start, int Length, bool Bold, bool Monospace)> spans)
     {
         int index = 0;

@@ -16,7 +16,8 @@ STRINGS = json.loads((ROOT / 'launcher-strings.json').read_text('utf-8'))
 LOCALES = ('zh-CN', 'zh-Hant', 'en', 'ja')
 NEW_KEYS = ('aiNoticeTitle', 'aiNoticeAccept', 'aiOfficialConversationNotice', 'aiReloadLocalCapabilities', 'aiLocalCapabilitiesReloadHint',
             'aiLocalCapabilitiesReloading', 'aiLocalCapabilitiesReloadCancelled', 'aiLocalCapabilitiesReloadFailed',
-            'aiLocalCapabilitiesReloaded', 'aiLocalSkillsDirectoryMissing', 'aiLocalSkillsSkipped')
+            'aiLocalCapabilitiesReloaded', 'aiLocalSkillsDirectoryMissing', 'aiLocalSkillsSkipped',
+            'aiSessionsRecent', 'aiSessionsCollapse', 'aiDrawerNewChat')
 
 
 def method(source, name):
@@ -36,6 +37,25 @@ class AiNoticeReloadContracts(unittest.TestCase):
     def test_xaml_parses(self):
         ET.fromstring(XAML)
         ET.fromstring(SETTINGS_XAML)
+
+    def test_session_navigation_is_separate_from_the_chat_header(self):
+        root = ET.fromstring(XAML)
+        name = '{http://schemas.microsoft.com/winfx/2006/xaml}Name'
+        nodes = {node.get(name): node for node in root.iter() if node.get(name)}
+        rail = list(nodes['SessionRail'].iter())
+        self.assertIn(nodes['NewChatButton'], rail)
+        self.assertLess(rail.index(nodes['NewChatButton']), rail.index(nodes['SessionsScroll']))
+        self.assertNotIn(nodes['ConversationSessionsButton'], rail)
+        self.assertIn(nodes['ConversationSessionsButton'], list(nodes['PaneSurface'].iter()))
+        self.assertEqual(nodes['SessionRail'].get('Visibility'), 'Collapsed')
+
+    def test_reopening_an_unchanged_scope_keeps_the_active_conversation(self):
+        opening = method(DRAWER, 'internal void Open')
+        closing = method(DRAWER, 'internal void Dismiss')
+        self.assertEqual(opening.count('ResetConversationAsync('), 1)
+        self.assertRegex(opening, r'if \(_activeConversationScope != ConversationScope\(_settings\)\)\s+_ = ResetConversationAsync\(\)')
+        self.assertNotIn('ResetConversationAsync', closing)
+        self.assertNotIn('CancelActiveTurn', closing)
 
     def test_no_fixed_or_stale_banner(self):
         self.assertNotIn('OfficialDisclosureBanner', XAML + DRAWER)

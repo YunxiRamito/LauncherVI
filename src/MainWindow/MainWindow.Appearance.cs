@@ -305,6 +305,7 @@ public sealed partial class MainWindow
         ConsolePane.SetMotionEffects(effects);
         ParamsFlyout.SetMotionEffects(effects);
         AiChatDrawer.SetMotionEffects(effects);
+        UpdateAiEntrySweep();
         RepositoryPickerPanel.SetMotionEffects(effects);
         _mainFocusFrost.SetMotionEffects(effects);
 

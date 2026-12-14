@@ -27,6 +27,8 @@ Require(AiConversationStore.ProjectTurn([new() { Role = "user", Content = "unfin
     "unfinished turns are skipped");
 
 var store = new AiConversationStore(directory);
+Require(store.List(AiServiceMode.Official).Count == 0 && store.List(AiServiceMode.Custom).Count == 0 &&
+    !Directory.EnumerateFileSystemEntries(directory).Any(), "opening an empty sidebar leaves no files");
 Guid officialId = Guid.NewGuid();
 Guid otherOfficialId = Guid.NewGuid();
 Guid customId = Guid.NewGuid();
@@ -37,6 +39,26 @@ var reopened = new AiConversationStore(directory);
 Require(reopened.List(AiServiceMode.Official).Count == 2 && reopened.List(AiServiceMode.Custom).Single().Id == customId,
     "modes remain isolated after reopening");
 Require(reopened.Find(AiServiceMode.Custom, officialId) is null, "official ID cannot resolve in custom mode");
+
+// A fresh launch starts with an unsaved ID. Opening the list or looking up that ID must not
+// implicitly resume yesterday's conversation. Only an explicitly selected ID receives new turns.
+Guid unsaved = Guid.NewGuid();
+Require(reopened.Find(AiServiceMode.Official, unsaved) is null && reopened.List(AiServiceMode.Official).Count == 2,
+    "a new blank session neither resumes a saved session nor consumes a history slot");
+var differentAccount = new AiConversationStore(Path.Combine(directory, "official-202"));
+Require(differentAccount.Find(AiServiceMode.Official, officialId) is null &&
+    !Directory.Exists(Path.Combine(directory, "official-202")), "another account cannot open this conversation");
+AiSavedChatMessage[] followup = AiConversationStore.ProjectTurn([
+    new() { Role = "user", Content = "private diagnostic prompt" },
+    new() { Role = "assistant", Content = "private diagnostic response" },
+    new() { Role = "user", Content = "follow-up question" },
+    new() { Role = "assistant", Content = "follow-up answer" }
+], 2, null);
+Require(reopened.AppendTurn(AiServiceMode.Official, otherOfficialId, followup) &&
+    store.Find(AiServiceMode.Official, otherOfficialId)?.Messages.SequenceEqual(turn.Concat(followup)) == true &&
+    store.Find(AiServiceMode.Official, officialId)?.Messages.SequenceEqual(turn) == true &&
+    store.List(AiServiceMode.Official).Count == 2 && followup[0].Text == "follow-up question",
+    "continuing a selected session adds one pair without copying the preceding diagnostic or changing other sessions");
 
 string officialPath = Path.Combine(directory, "official.dat");
 string customPath = Path.Combine(directory, "custom.dat");

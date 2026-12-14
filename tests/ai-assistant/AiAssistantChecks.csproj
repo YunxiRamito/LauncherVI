@@ -17,6 +17,8 @@
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
     <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
     <Compile Include="../../src/Ai/AiChatOrchestrator.cs" Link="AiChatOrchestrator.cs" />
+    <Compile Include="../../src/Ai/AiLauncherContext.cs" Link="AiLauncherContext.cs" />
+    <Compile Include="AiLauncherContextChecks.cs" />
     <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />
     <Compile Include="../mcp-server/LauncherLogShim.cs" Link="LauncherLogShim.cs" />
     <Compile Include="../../src/Shared/LauncherProtocol.cs" Link="LauncherProtocol.cs" />

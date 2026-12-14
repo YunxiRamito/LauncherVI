@@ -817,7 +817,8 @@ public sealed partial class LaunchParamsFlyoutPane
         {
             var numberBox = new NumberBox
             {
-                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+                // Inline steppers scroll and clip with the field, including inside a scaled flyout.
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 PlaceholderText = option.Placeholder(locale),
             };

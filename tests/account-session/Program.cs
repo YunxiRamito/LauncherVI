@@ -26,6 +26,11 @@ void Assert(bool condition, string message)
         throw new InvalidOperationException(message);
 }
 
+Check("Loopback authorization responds once with a close-only page and preserves refusal/invalid handling",
+    () => SignInCallbackChecks.RunAsync().GetAwaiter().GetResult());
+if (args.Contains("--callback-only"))
+    return failed == 0 ? 0 : 1;
+
 var sampleProfile = new LauncherAccount("ramito", "Love Eliene 4Ever", "", ["vice-city"]) { Uid = 5261314 };
 string tempRoot = Path.Combine(Path.GetTempPath(), "lvi-account-session-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(tempRoot);

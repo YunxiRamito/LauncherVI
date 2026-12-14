@@ -89,7 +89,7 @@ internal static class AiLocalCapabilitiesChecks
             "delete_repository", "file_write", "file_create_directory", "file_move", "file_copy", "file_delete"];
         var chat = new AiChatOrchestrator();
         int dispatched = 0;
-        chat.LocalProtocolDispatch = _ => dispatched++;
+        chat.LocalProtocolDispatch = _ => { dispatched++; return true; };
         AiProtocolClient.StreamHandler = (history, tools, onEvent, _) =>
         {
             if (history.Last().Role == "user")
@@ -275,6 +275,7 @@ internal static class AiLocalCapabilitiesChecks
         {
             await CheckLogImportAsync(check, liveDir);
             await CheckToolLimitsAsync(check);
+            await AiLauncherContextChecks.RunAsync(check);
             await CheckReadOnlySessionAsync(check);
             File.WriteAllText(liveFile, "live-v1");
             var sharedV1 = await AiChatOrchestrator.ReloadLocalCapabilitiesAsync();

@@ -119,6 +119,26 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
     Check(tc is { Kind: AiStreamEventKind.ToolCalls, ToolCalls.Count: 1 } && tc.ToolCalls[0].Name == "get_diagnostics",
         "Official SSE tool_calls parsed");
 
+    Check(AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(72)) == "1h 12m" &&
+        AiQuotaStatus.TimeLeft(TimeSpan.FromHours(52)) == "2d 4h" &&
+        AiQuotaStatus.TimeLeft(TimeSpan.FromSeconds(17)) == "<1m" &&
+        AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(4)) == "4m" &&
+        AiQuotaStatus.TimeLeft(TimeSpan.Zero) == "", "Compact rolling refill countdown");
+    var rolling = AiProtocolParsers.ParseOfficialSseEvent("quota", """
+    {"ok":true,"quotaGroup":"free","quotaMode":"rolling","fiveHourTokenLimit":1000,"fiveHourRemainingTokens":750,
+      "weeklyTokenLimit":2000,"weeklyRemainingTokens":600}
+    """)?.Quota;
+    Check(rolling is { QuotaGroup: "free", FiveHourPercent: 75, WeeklyPercent: 30, LimitingPercent: 30 },
+        "Usage ring reflects the more restrictive rolling window");
+    var capped = AiProtocolParsers.ParseErrorPayload(429, """
+    {"ok":false,"code":"five_hour_quota_exceeded","quotaMode":"rolling","fiveHourTokenLimit":1000,
+      "fiveHourRemainingTokens":0,"weeklyTokenLimit":9000,"weeklyRemainingTokens":8000}
+    """);
+    Check(capped.QuotaStatus is { HasQuotaDetails: true, LimitingPercent: 0 }, "429 retains a zero allowance");
+    Check(new AiQuotaStatus { Rolling = true }.LimitingPercent is null &&
+        new AiQuotaStatus { Unlimited = true, Rolling = true }.LimitingPercent == 100 && q.LimitingPercent == 75,
+        "Unavailable, exempt and daily limits stay distinct");
+
     var quotaEvt = AiProtocolParsers.ParseOfficialSseEvent("quota", """{"ok":true,"usedTokens":15000,"dailyTokenLimit":50000,"remainingTokens":35000}""");
     Check(quotaEvt is { Kind: AiStreamEventKind.Quota, Quota.UsedTokens: 15000 }, "Official SSE quota update parsed");
 

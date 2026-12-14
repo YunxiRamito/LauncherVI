@@ -301,7 +301,7 @@ public sealed partial class AiIntegrationPane : UserControl
         OfficialModelTitleText.Text = string.IsNullOrWhiteSpace(q.Model)
             ? F("aiOfficialModel", "官方模型 · {0}", q.PersonaName)
             : F("aiOfficialModelNamed", "官方模型 · {0} ({1})", q.PersonaName, q.Model);
-        OfficialModelStatusText.Text = q.Banned ? T("aiPaused", "已暂停") : T("aiDaily", "已登录，每天可用免费额度");
+        OfficialModelStatusText.Text = q.Banned ? T("aiPaused", "已暂停") : q.HasRollingLimits ? T("aiUnlocked", "已解锁") : T("aiDaily", "已登录，每天可用免费额度");
         OfficialModelBadgeText.Text = q.Banned ? T("aiPaused", "已暂停") : T("aiUnlocked", "已解锁");
 
         if (string.Equals(q.ErrorCode, "ai_machine_banned", StringComparison.Ordinal))
@@ -350,7 +350,7 @@ public sealed partial class AiIntegrationPane : UserControl
             OfficialStreakInfoBar.Message = F("aiWarningText", "再次检测到滥用将禁言 {0} 天。", 3) + reasonPart;
             OfficialStreakInfoBar.IsOpen = true;
         }
-        else if (q.ConsecutiveCapDays > 0 && !q.Exempt)
+        else if (!q.HasRollingLimits && q.ConsecutiveCapDays > 0 && !q.Exempt)
         {
             OfficialStreakInfoBar.Title = F("aiStreak", "连续用完额度（{0}/{1} 天）", q.ConsecutiveCapDays, q.BanThresholdDays);
             OfficialStreakInfoBar.Message = F("aiQuotaRule", "连续 {0} 天用完每日额度将暂停官方 AI {1} 天。", q.BanThresholdDays, q.BanDurationDays);
@@ -365,6 +365,16 @@ public sealed partial class AiIntegrationPane : UserControl
             return;
         }
 
+        if (q.HasRollingLimits)
+        {
+            string left(double? percent) => percent is double n ? F("aiQuotaPercentLeft", "还剩 {0}", AiChatDrawerPane.Percent(n)) : "—";
+            OfficialQuotaProgress.Visibility = q.LimitingPercent.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            OfficialQuotaProgress.Value = q.LimitingPercent ?? 0;
+            OfficialQuotaSummaryText.Text = $"{T("aiQuotaFiveHours", "5 小时额度")} {left(q.FiveHourPercent)} · {T("aiQuotaSevenDays", "7 天额度")} {left(q.WeeklyPercent)}";
+            OfficialModelMetaText.Text = q.Model;
+            OfficialResetText.Text = T("aiQuotaRolling", "额度按最近 5 小时和 7 天的用量滚动恢复。");
+            return;
+        }
         long limit = Math.Max(1, q.DailyTokenLimit);
         double pct = Math.Clamp((double)q.UsedTokens / limit * 100.0, 0, 100);
         OfficialQuotaProgress.Visibility = Visibility.Visible;
