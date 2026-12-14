@@ -176,6 +176,9 @@ internal static class LauncherCrashReporter
                 ? LauncherPaths.LogFile
                 : launcherLogPath;
             string logTail = ReadLogTail(resolvedLauncherLog, DefaultLogTailLines, 12 * 1024);
+            // Use the existing bounded, redacted tail. Keep volatile UI state out of the fingerprint.
+            string context = LauncherCrashContext.Describe(exception);
+            if (context.Length != 0) logTail += "\n" + context;
             string helperTail = string.IsNullOrWhiteSpace(updateHelperLogPath)
                 ? string.Empty
                 : ReadLogTail(updateHelperLogPath, DefaultLogTailLines, 6 * 1024);

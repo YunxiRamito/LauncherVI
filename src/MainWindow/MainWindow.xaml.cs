@@ -52,7 +52,13 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        LauncherCrashContext.StartWindow();
         InitializeComponent();
+        Root.GotFocus += (_, e) => LauncherCrashContext.Record(LauncherCrashContext.Action.Focus, e.OriginalSource?.GetType().Name);
+        Root.AddHandler(UIElement.TappedEvent, new TappedEventHandler((_, e) =>
+            LauncherCrashContext.Record(LauncherCrashContext.Action.Tap, e.OriginalSource?.GetType().Name)), true);
+        Activated += (_, e) => LauncherCrashContext.Record(e.WindowActivationState == WindowActivationState.Deactivated
+            ? LauncherCrashContext.Action.Deactivated : LauncherCrashContext.Action.Activated);
         SmoothVisualEdges(Root);
         Title = $"Launcher VI · v{LauncherBuildInfo.DisplayVersion}";
         VersionBadgeText.Text = "v" + LauncherBuildInfo.DisplayVersion;
@@ -191,6 +197,7 @@ public sealed partial class MainWindow : Window
         _accountTimer.Start();
         Closed += (_, _) =>
         {
+            LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
             // 关窗时游戏可能还在跑（或启动流程被杀在中间）：给插件一个明确的结束。
             EndPluginSessionIfOpen();
