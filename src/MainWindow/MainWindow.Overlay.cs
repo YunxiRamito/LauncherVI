@@ -76,6 +76,9 @@ public sealed partial class MainWindow
 
     private void OnOverlayPanelVisibilityChanged(DependencyObject sender, DependencyProperty property)
     {
+        if (sender is FrameworkElement panel)
+            Engine.LauncherCrashContext.Record(panel.Visibility == Visibility.Visible
+                ? Engine.LauncherCrashContext.Action.Open : Engine.LauncherCrashContext.Action.Close, panel.GetType().Name);
         bool open = PreferencesPane.Visibility == Visibility.Visible
             || ConsolePane.Visibility == Visibility.Visible
             || ParamsFlyout.Visibility == Visibility.Visible

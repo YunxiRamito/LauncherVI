@@ -282,23 +282,27 @@ public sealed partial class MainWindow
         };
         AttachDialogBackSound(dialog);
 
+        LauncherCrashDecoy? decoy = null;
         _errorDialogOpen = true;
-        // 截图排除 + 诱饵：先抓底图、支好诱饵、再申请排除，然后才弹 —— 截图里从一开始就看不到
-        // 弹窗本体，露出的是「启动器 + 诱饵」。老系统上返回 null（静默降级），这里什么都不用改。
-        LauncherCrashDecoy? decoy = decoys
-            ? await LauncherCrashDecoy.TryShowAsync(this, new LauncherCrashDecoyContent(
-                _text.Get("gameCrashDecoyTitle"),
-                _text.Get("gameCrashDecoyShout"),
-                _text.Get("gameCrashDecoyNotice"),
-                _text.Get("gameCrashDecoyAdvicePrefix"),
-                _text.Get("gameCrashDecoyAdviceStrong"),
-                _text.Get("gameCrashDecoyAdviceSuffix"),
-                _text.Get("gameCrashViewLog"),
-                _text.Get("gameCrashCopyReport"),
-                _text.Get("gameCrashOk")), _palette, theme.Rounded).ConfigureAwait(true)
-            : null;
         try
         {
+            // 诱饵是可选效果，初始化期间也要保证能释放弹窗占用标记。
+            if (decoys)
+            {
+                decoy = await LauncherCrashDecoy.TryShowAsync(this, new LauncherCrashDecoyContent(
+                    _text.Get("gameCrashDecoyTitle"),
+                    _text.Get("gameCrashDecoyShout"),
+                    _text.Get("gameCrashDecoyNotice"),
+                    _text.Get("gameCrashDecoyAdvicePrefix"),
+                    _text.Get("gameCrashDecoyAdviceStrong"),
+                    _text.Get("gameCrashDecoyAdviceSuffix"),
+                    _text.Get("gameCrashViewLog"),
+                    _text.Get("gameCrashCopyReport"),
+                    _text.Get("gameCrashOk")), _palette, theme.Rounded).ConfigureAwait(true);
+                if (_closed || Root.XamlRoot is null)
+                    return;
+            }
+
             var result = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
             if (crashAskAiContext is null)
             {
@@ -318,11 +322,11 @@ public sealed partial class MainWindow
         {
             // 无论怎么退出这段（正常关窗、ShowAsync 抛异常、窗口已经被关掉），
             // 都要把 WDA_NONE 恢复回去并收掉诱饵，否则启动器以后所有截图里都没有它。
-            decoy?.Dispose();
             _errorDialogOpen = false;
-            if (crashAskAiContext is not null)
+            decoy?.Dispose();
+            if (!_closed && crashAskAiContext is not null)
                 _ = AiChatDrawer.OpenWithErrorContextAsync(crashAskAiContext, LaunchButton, _reduceMotion);
-            else
+            else if (!_closed && LaunchButton.XamlRoot is not null)
                 LaunchButton.Focus(FocusState.Keyboard);
         }
     }

@@ -82,19 +82,20 @@ internal sealed class LauncherCrashDecoy : IDisposable
     internal static async Task<LauncherCrashDecoy?> TryShowAsync(Window owner, LauncherCrashDecoyContent content,
         LauncherPalette palette, bool rounded)
     {
-        nint ownerHwnd = LauncherCrashWindowInterop.HandleOf(owner);
-        if (ownerHwnd == 0)
-            return null;
-
-        // 底图必须在排除生效之前抓：之后自己这张窗口就进不了截图了。
-        ImageSource? backdrop = await LauncherCrashWindowInterop.TrySnapshotClientAreaAsync(ownerHwnd);
-
         Window? decoy = null;
         LauncherCrashDecoy? instance = null;
         try
         {
+            nint ownerHwnd = LauncherCrashWindowInterop.HandleOf(owner);
+            if (ownerHwnd == 0)
+                return null;
+
+            // 底图必须在排除生效之前抓。抓图期间主窗口可能已经关闭。
+            ImageSource? backdrop = await LauncherCrashWindowInterop.TrySnapshotClientAreaAsync(ownerHwnd);
+            if (LauncherCrashWindowInterop.HandleOf(owner) != ownerHwnd)
+                return null;
+
             decoy = new Window();
-            decoy.AppWindow.IsShownInSwitchers = false;
             if (decoy.AppWindow.Presenter is OverlappedPresenter presenter)
             {
                 presenter.SetBorderAndTitleBar(false, false);
@@ -131,7 +132,8 @@ internal sealed class LauncherCrashDecoy : IDisposable
             return instance;
         }
         catch (Exception error) when (error is InvalidOperationException or COMException or ArgumentException
-                                          or InvalidCastException or OutOfMemoryException)
+                                          or InvalidCastException or OutOfMemoryException or NotImplementedException
+                                          or NotSupportedException or UnauthorizedAccessException or OperationCanceledException)
         {
             Engine.LauncherLog.Write("ui", $"截图诱饵没能建起来，弹窗照常显示：{error.Message}");
             if (instance is not null)
@@ -139,7 +141,7 @@ internal sealed class LauncherCrashDecoy : IDisposable
             else if (decoy is not null)
             {
                 try { decoy.Close(); }
-                catch (Exception closeError) when (closeError is COMException or InvalidOperationException) { }
+                catch (Exception closeError) when (IsWindowUnavailable(closeError)) { }
             }
             return null;
         }
@@ -194,27 +196,31 @@ internal sealed class LauncherCrashDecoy : IDisposable
 
     private void Owner_Closed(object sender, WindowEventArgs args) => Dispose();
 
+    private static bool IsWindowUnavailable(Exception error) =>
+        error is COMException or InvalidOperationException or NotImplementedException or NotSupportedException;
+
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
 
-        _syncTimer.Stop();
-        try { _owner.AppWindow.Changed -= Owner_Changed; }
-        catch (Exception error) when (error is ObjectDisposedException or COMException) { }
-        try { _owner.VisibilityChanged -= Owner_VisibilityChanged; }
-        catch (Exception error) when (error is ObjectDisposedException or COMException) { }
-        try { _owner.Closed -= Owner_Closed; }
-        catch (Exception error) when (error is ObjectDisposedException or COMException) { }
-
-        // 恢复在前：即使下面关诱饵抛了，主窗口也一定重新回到截图里。
+        // 无论窗口还支不支持其余清理调用，先恢复主窗口截图。
         LauncherCrashWindowInterop.RestoreCapture(_ownerHwnd);
+        try { _syncTimer.Stop(); }
+        catch (Exception error) when (IsWindowUnavailable(error)) { }
+        try { _owner.AppWindow.Changed -= Owner_Changed; }
+        catch (Exception error) when (IsWindowUnavailable(error)) { }
+        try { _owner.VisibilityChanged -= Owner_VisibilityChanged; }
+        catch (Exception error) when (IsWindowUnavailable(error)) { }
+        try { _owner.Closed -= Owner_Closed; }
+        catch (Exception error) when (IsWindowUnavailable(error)) { }
+
         if (_armed)
             Engine.LauncherLog.Write("ui", "崩溃弹窗已关闭，启动器恢复正常参与截图。");
 
         try { _window.Close(); }
-        catch (Exception error) when (error is COMException or InvalidOperationException)
+        catch (Exception error) when (IsWindowUnavailable(error))
         {
             Engine.LauncherLog.Write("ui", $"诱饵窗口关闭失败：{error.Message}");
         }

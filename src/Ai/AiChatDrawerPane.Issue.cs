@@ -20,21 +20,22 @@ public sealed partial class AiChatDrawerPane
         {
             string Sanitize(string value) => AiConversationStore.Scrub(value,
                 _settings.Mode == AiServiceMode.Custom ? _settings.GetDecryptedApiKey() : null);
-            string summary = AiReplyPresentation.Draft(Sanitize(cleaned));
-            string heading = summary.Split('\n', 2)[0].Trim(' ', '#', '-', '\r');
             string version = $"Launcher VI {LauncherBuildInfo.DisplayVersion}";
+            var drafts = AiIssueDraft.Parse(Sanitize(cleaned), version);
+            int selected = 0;
             var title = new TextBox
             {
                 Header = T("aiIssueTitle", "标题"),
+                PlaceholderText = T("aiIssueTitleHint", "请简述遇到的问题"),
                 MaxLength = AiReplyPresentation.TitleLimit,
-                Text = AiReplyPresentation.Limit(heading, AiReplyPresentation.TitleLimit)
+                Text = drafts[selected].Title
             };
             var body = new TextBox
             {
                 Header = T("aiIssueBody", "问题描述"),
                 AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
                 MaxLength = AiReplyPresentation.BodyLimit,
-                Text = AiReplyPresentation.Limit(version + "\n" + summary, AiReplyPresentation.BodyLimit),
+                Text = drafts[selected].Body,
                 MinHeight = 104, MaxHeight = 224
             };
             ScrollViewer.SetVerticalScrollBarVisibility(body, ScrollBarVisibility.Auto);
@@ -44,6 +45,28 @@ public sealed partial class AiChatDrawerPane
                 Text = T("aiIssueNotice", "发布后内容将公开。请核对 AI 草稿并移除隐私信息，选择渠道后在网页上确认提交。"),
                 TextWrapping = TextWrapping.Wrap
             });
+            if (drafts.Count > 1)
+            {
+                var picker = new ComboBox
+                {
+                    Header = T("aiIssueSelect", "选择要上报的问题"),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    ItemsSource = drafts.Select((draft, i) => $"{i + 1}. {draft.Preview}").ToArray(),
+                    SelectedIndex = selected
+                };
+                AutomationProperties.SetAutomationId(picker, "AiIssueSelector");
+                picker.SelectionChanged += (_, _) =>
+                {
+                    int next = picker.SelectedIndex;
+                    if (next < 0 || next >= drafts.Count || next == selected) return;
+                    drafts[selected].Title = title.Text;
+                    drafts[selected].Body = body.Text;
+                    selected = next;
+                    title.Text = drafts[selected].Title;
+                    body.Text = drafts[selected].Body;
+                };
+                content.Children.Add(picker);
+            }
             content.Children.Add(title);
             content.Children.Add(body);
             var export = new Button { Content = T("aiExportSummary", "另存脱敏诊断包") };
@@ -103,7 +126,7 @@ public sealed partial class AiChatDrawerPane
                 finally { export.IsEnabled = true; Validate(); }
             };
             Validate();
-            ContentDialogResult result = await dialog.ShowAsync();
+            ContentDialogResult result = await ShowAiDialogAsync(dialog);
             if (result == ContentDialogResult.None || !_isOpen || _isClosing || generation != _conversationGeneration) return;
             // The two destinations only prefill a form. Submission happens in the browser.
             var uri = AiReplyPresentation.IssueUri(result == ContentDialogResult.Primary, Sanitize(title.Text), Sanitize(body.Text));

@@ -1596,6 +1596,7 @@ public sealed partial class SettingsPane : UserControl
     {
         if (generation != _pageTransitionGeneration)
             return;
+        LauncherCrashContext.Record(LauncherCrashContext.Action.Ready);
         DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         var storyboard = _pageStoryboard;
         _pageStoryboard = null;
@@ -1632,6 +1633,8 @@ public sealed partial class SettingsPane : UserControl
     /// </summary>
     private void UpdateCategoryVisibility()
     {
+        LauncherCrashContext.Record(LauncherCrashContext.Action.Settings,
+            _selectedIndex >= 0 && _selectedIndex < _categories.Length ? _categories[_selectedIndex].Name : "Categories");
         bool Is(Button category) => _selectedIndex == Array.IndexOf(_categories, category);
         bool account = Is(AccountButton);
         bool general = Is(GeneralButton);

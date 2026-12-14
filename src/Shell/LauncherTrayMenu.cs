@@ -48,6 +48,7 @@ internal sealed class LauncherTrayMenu : IDisposable
     private const long WsExClientEdge = 0x00000200;
     private const long WsExStaticEdge = 0x00020000;
     private const long WsExToolWindow = 0x00000080;
+    private const long WsExAppWindow = 0x00040000;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoZOrder = 0x0004;
@@ -101,9 +102,6 @@ internal sealed class LauncherTrayMenu : IDisposable
             presenter.IsMinimizable = false;
             presenter.IsAlwaysOnTop = true;
         }
-
-        // 只是个弹出菜单，不进任务栏也不进 Alt+Tab。
-        _appWindow.IsShownInSwitchers = false;
 
         // AppWindow 的 SetBorderAndTitleBar 在 Win10 上并不去掉 WS_CAPTION，窗口还留着 6px 的
         // 非客户区——那圈白框就是它。这里直接把样式位撕掉，让客户区等于整个窗口。
@@ -343,7 +341,8 @@ internal sealed class LauncherTrayMenu : IDisposable
         _ = SetWindowLongPtr(_hwnd, GwlStyle, (nint)style);
 
         long exStyle = GetWindowLongPtr(_hwnd, GwlExStyle).ToInt64();
-        exStyle &= ~(WsExWindowEdge | WsExClientEdge | WsExStaticEdge);
+        // 首次显示前隐藏任务栏和 Alt+Tab 入口，兼容不支持 IsShownInSwitchers 的系统。
+        exStyle &= ~(WsExWindowEdge | WsExClientEdge | WsExStaticEdge | WsExAppWindow);
         exStyle |= WsExToolWindow;
         _ = SetWindowLongPtr(_hwnd, GwlExStyle, (nint)exStyle);
 

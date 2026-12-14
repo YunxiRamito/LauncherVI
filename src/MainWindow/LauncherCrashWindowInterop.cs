@@ -28,6 +28,7 @@ internal static class LauncherCrashWindowInterop
 
     private const long WsExTransparent = 0x00000020;
     private const long WsExToolWindow = 0x00000080;
+    private const long WsExAppWindow = 0x00040000;
     private const long WsExNoActivate = 0x08000000;
 
     private const uint SwpNoActivate = 0x0010;
@@ -83,7 +84,8 @@ internal static class LauncherCrashWindowInterop
         if (hwnd == 0)
             return;
         long style = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-        SetWindowLongPtr(hwnd, GwlExStyle, (nint)(style | WsExNoActivate | WsExToolWindow | WsExTransparent));
+        // 部分系统的 AppWindow.IsShownInSwitchers 返回 E_NOTIMPL。首次显示前直接设置工具窗口样式。
+        SetWindowLongPtr(hwnd, GwlExStyle, (nint)((style & ~WsExAppWindow) | WsExNoActivate | WsExToolWindow | WsExTransparent));
     }
 
     /// <summary>把 <paramref name="hwnd"/> 摆到指定矩形，并塞进 <paramref name="below"/> 的正下层。</summary>

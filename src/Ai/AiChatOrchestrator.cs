@@ -53,6 +53,7 @@ internal sealed record AiToolExecutionUpdate(
 
 internal sealed record AiTurnCallbacks
 {
+    internal AiTurnMemory? Memory { get; init; }
     public Action? OnContextTrimmed { get; init; }
     public Action<long?, double?>? OnUsage { get; init; }
     public Action<string>? OnTextDelta { get; init; }
@@ -249,6 +250,8 @@ internal sealed class AiChatOrchestrator
         JsonArray? combinedTools = null;
         var managedAttempts = new HashSet<AiManagedAction>();
         Dictionary<string, string>? websiteToolMap = null;
+        bool allowProposal = settings.AllowLauncherTools && callbacks.Memory is { HasRoom: true }
+            && attachments is not { Count: > 0 };
         bool useMemes = settings.Mode == AiServiceMode.Official && memes is { Count: > 0 };
         // Snapshot the UI once before any asynchronous provider/tool discovery. Never persist it
         // in chat history or re-read controls from a tool continuation on the thread pool.
@@ -257,6 +260,8 @@ internal sealed class AiChatOrchestrator
         if (streamOverride is null)
         {
             combinedTools = await BuildActiveToolsAsync(settings, localCapabilities, ct).ConfigureAwait(false);
+            if (allowProposal && combinedTools is not null)
+                combinedTools.Insert(0, AiTurnMemory.Definition());
             if (combinedTools is not null && ListSettingsBackups is not null)
                 combinedTools.Add(new JsonObject
                 {
@@ -347,6 +352,7 @@ internal sealed class AiChatOrchestrator
                         callbacks.OnQuotaUpdated?.Invoke(ev.Quota);
                         break;
                     case AiStreamEventKind.Moderation when ev.Moderation is not null:
+                        callbacks.Memory?.Discard();
                         callbacks.OnModeration?.Invoke(ev.Moderation);
                         break;
                     case AiStreamEventKind.Usage:
@@ -364,21 +370,22 @@ internal sealed class AiChatOrchestrator
                 }
             }
 
+            var requestHistory = callbacks.Memory?.ForRequest(_history, LastTurnStart, official) ?? _history;
             if (streamOverride is not null)
             {
-                await streamOverride(_history, combinedTools, HandleEvent, ct).ConfigureAwait(false);
+                await streamOverride(requestHistory, combinedTools, HandleEvent, ct).ConfigureAwait(false);
             }
             else if (settings.Mode == AiServiceMode.Official)
             {
                 JsonArray? openAiTools = combinedTools is { Count: > 0 }
                     ? AiProtocolParsers.ConvertMcpToolsToOpenAi(combinedTools)
                     : null;
-                await AiProtocolClient.StreamOfficialChatAsync(_history, openAiTools, launcherContext, SessionId, HandleEvent, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
+                await AiProtocolClient.StreamOfficialChatAsync(requestHistory, openAiTools, launcherContext, SessionId, HandleEvent, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
             }
             else
             {
                 await AiProtocolClient.StreamCustomChatAsync(
-                    settings, decryptedKey, systemPrompt, _history, combinedTools, HandleEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
+                    settings, decryptedKey, systemPrompt, requestHistory, combinedTools, HandleEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
             }
 
             ct.ThrowIfCancellationRequested();
@@ -387,6 +394,7 @@ internal sealed class AiChatOrchestrator
 
             if (pendingToolCalls.Count > 0 && toolRounds >= MaxToolCallRounds)
             {
+                callbacks.Memory?.Discard();
                 string capNotice = $"\n\n[已达到单轮工具调用上限 ({MaxToolCallRounds} 轮)，已停止继续调用以防止异常消耗。]";
                 callbacks.OnTextDelta?.Invoke(capNotice);
                 assistantText.Append(capNotice);
@@ -419,7 +427,13 @@ internal sealed class AiChatOrchestrator
                     bool ok;
                     string resultJson;
                     string summary;
-                    if (useMemes && call.Name == "list_official_memes")
+                    if (call.Name == AiTurnMemory.Tool)
+                    {
+                        ok = allowProposal && callbacks.Memory!.Propose(_history[LastTurnStart], parsedArgs, decryptedKey);
+                        resultJson = ok ? """{"ok":true,"status":"pending"}""" : """{"ok":false,"reason":"not_eligible"}""";
+                        summary = ok ? "pending" : "not_eligible";
+                    }
+                    else if (useMemes && call.Name == "list_official_memes")
                         (ok, resultJson, summary) = (true, memes!.GetPromptCatalogJson(settings.Mode), "OK");
                     else if (toolOverride is not null)
                         (ok, resultJson, summary) = await toolOverride(call.Name, parsedArgs, ct).ConfigureAwait(false);
@@ -697,7 +711,7 @@ internal sealed class AiChatOrchestrator
 internal sealed class AiLocalCapabilitiesSnapshot
 {
     private readonly string _toolsJson;
-    internal sealed record Skill(string Content, DateTime UpdatedAt);
+    internal sealed record Skill(string Content, DateTime UpdatedAt, int ByteLength);
     private readonly IReadOnlyDictionary<string, Skill> _skills;
     private readonly string[] _partialReasons;
     private const string Troubleshooting = "launcher-vi-troubleshoot";
@@ -854,9 +868,11 @@ internal sealed class AiLocalCapabilitiesSnapshot
 
 internal static class AiLocalCapabilities
 {
+    // Shared with the official bundle installer. The ZIP download limit applies
+    // to compressed data; even a full valid bundle must fit the decoded catalog.
     internal const int MaxSkillCount = 32;
-    internal const int MaxSkillBytes = 32_768;
-    internal const int MaxTotalSkillBytes = 192_000;
+    internal const int MaxSkillBytes = 48_000;
+    internal const int MaxTotalSkillBytes = MaxSkillCount * MaxSkillBytes;
     private const int MaxScannedDirectories = 128;
     private static readonly object Gate = new();
     private static AiLocalCapabilitiesSnapshot? _current;
@@ -949,11 +965,11 @@ internal static class AiLocalCapabilities
                             length += read;
                         }
                         if (length > MaxSkillBytes) { Skip("file_too_large"); continue; }
-                        int replaced = skills.TryGetValue(id, out var previous) ? Encoding.UTF8.GetByteCount(previous.Content) : 0;
+                        int replaced = skills.TryGetValue(id, out var previous) ? previous.ByteLength : 0;
                         if (totalBytes - replaced + length > MaxTotalSkillBytes) { Skip("byte_limit"); continue; }
                         string content = new UTF8Encoding(false, true).GetString(bytes, 0, length).TrimStart('\uFEFF');
                         if (string.IsNullOrWhiteSpace(content)) { Skip("empty"); continue; }
-                        skills[id] = new(content, File.GetLastWriteTimeUtc(stream.SafeFileHandle));
+                        skills[id] = new(content, File.GetLastWriteTimeUtc(stream.SafeFileHandle), length);
                         totalBytes += length - replaced;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or DecoderFallbackException)
@@ -1005,7 +1021,8 @@ internal static class AiHarnessReplyContract
         When useful, end with one block outside code, e.g. [[launcher-actions]]{"actions":[{"type":"page","target":"repository-picker"}]}[[/launcher-actions]].
         Prefer one or two buttons. Use page with a Launcher VI page slug (e.g. launch-params, settings/shaders),
         folder with data, logs, cache, downloads, save-backups or ports, or command with check-launcher-update, refresh-repositories or report-issue.
-        For issue reports, draft only the observed behavior, steps and expected result. Omit identifying details.
+        For each issue, use separate lines labeled Title, Observed, Steps and Expected in the user's language
+        (中文用“标题、现象、复现、预期”). Give each issue a specific, concise title. Omit identifying details and unknowns.
         The user must click, edit and choose GitHub or the official QA site, then submit there. Never claim a button has run.
         """;
 }

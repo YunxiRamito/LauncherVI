@@ -95,7 +95,7 @@ public sealed partial class AiChatDrawerPane
         };
         using (cancellation.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide())))
         {
-            if (!CanProceed() || await dialog.ShowAsync() != ContentDialogResult.Primary || !CanProceed()) return "cancelled";
+            if (!CanProceed() || await ShowAiDialogAsync(dialog) != ContentDialogResult.Primary || !CanProceed()) return "cancelled";
         }
         settings = LauncherRuntime.Settings;
         if (Running(settings)) return "game_running";
