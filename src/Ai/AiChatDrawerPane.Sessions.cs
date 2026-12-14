@@ -65,6 +65,8 @@ public sealed partial class AiChatDrawerPane
         ToolTipService.SetToolTip(CollapseSessionsButton, collapse);
         AutomationProperties.SetName(CollapseSessionsButton, collapse);
         NewChatLabel.Text = T("aiDrawerNewChat", "新建会话");
+        MemoryLabel.Text = T("aiMemoryTitle", "记忆");
+        AutomationProperties.SetName(MemoryButton, MemoryLabel.Text);
         AutomationProperties.SetHelpText(SessionRail, T("aiSessionsRetention", "近期聊天文本加密保存在此设备上。"));
         if (IsConversationSessionsOpen)
             BuildSessionList();
@@ -165,6 +167,7 @@ public sealed partial class AiChatDrawerPane
     {
         HideSessions(false);
         _deleteConversationDialog?.Hide();
+        _memoryDialog?.Hide();
     }
 
     // The caller has already canceled and awaited the old turn. A fresh transport session also resets file grants.
@@ -210,31 +213,30 @@ public sealed partial class AiChatDrawerPane
             AiLocalCapabilities.ReloadFromCachedSkills();
     }
 
-    private void PersistConversationTurn(AiServiceMode turnMode, int turnStart)
+    private bool PersistConversationTurn(AiServiceMode turnMode, int turnStart)
     {
         if (turnMode != _activeLocalConversationMode || turnMode != _settings.Mode || ConversationScopeChanged(_settings))
-            return;
+            return false;
         try
         {
             string? apiKey = turnMode == AiServiceMode.Custom ? _settings.GetDecryptedApiKey() : null;
             AiSavedChatMessage[] turn = AiConversationStore.ProjectTurn(_orchestrator.History, turnStart, apiKey);
             if (turn.Length == 0)
-                return;
+                return false;
             if (ConversationStore.AppendTurn(turnMode, _activeLocalConversationId, turn))
             {
                 _localConversationSaved = true;
                 _conversationStorageNotice = null;
                 if (IsConversationSessionsOpen && !_sessionMenuOpen) BuildSessionList();
+                return true;
             }
-            else
-            {
-                SetConversationStorageNotice(T("aiSessionsStorageFull", "此模式的本地记录已满。删除一条记录后，可保存当前对话的新消息。"));
-            }
+            SetConversationStorageNotice(T("aiSessionsStorageFull", "此模式的本地记录已满。删除一条记录后，可保存当前对话的新消息。"));
         }
         catch (Exception ex) when (IsConversationStorageError(ex))
         {
             SetConversationStorageNotice(T("aiSessionsSaveFailed", "这轮消息未能保存到本机。"));
         }
+        return false;
     }
 
     private void BuildSessionList(Guid? focusId = null)
@@ -300,6 +302,7 @@ public sealed partial class AiChatDrawerPane
             content.Children.Add(row);
             if (session.Id == focusId) requestedFocus = openButton;
         }
+        UpdateMemoryButton();
         LauncherCornerStyle.Sweep(content);
         if (requestedFocus is { } focus)
             DeferFocus(focus);
@@ -441,16 +444,22 @@ public sealed partial class AiChatDrawerPane
 
     private async Task DeleteConversationSessionAsync(AiServiceMode mode, Guid id)
     {
-        if (!CanUseConversationSessions(mode) || XamlRoot is not { } root || _deleteConversationDialog is not null || _fileApprovalDialog is not null)
+        if (!CanUseConversationSessions(mode) || XamlRoot is not { } root || _deleteConversationDialog is not null ||
+            _fileApprovalDialog is not null || _memoryDialog is not null)
             return;
         HideSessions(false);
+        var scope = _activeConversationScope;
+        var memory = MemoryStore;
+        string body = T("aiSessionsDeleteBody", "此操作会从这台设备的启动器中移除此聊天记录，无法在启动器内恢复。已发送给 AI 服务的消息仍受该服务的保留政策约束。");
+        if (memory.List().Any(entry => entry.SessionId == id))
+            body += "\n\n" + T("aiMemorySessionDelete", "这次聊天中自动记住的偏好也会一并删除。");
         var dialog = new ContentDialog
         {
-            XamlRoot = root,
+            XamlRoot = root, RequestedTheme = ActualTheme,
             Title = T("aiSessionsDeleteConfirm", "删除此聊天的本地记录？"),
             Content = new TextBlock
             {
-                Text = T("aiSessionsDeleteBody", "此操作会从这台设备的启动器中移除此聊天记录，无法在启动器内恢复。已发送给 AI 服务的消息仍受该服务的保留政策约束。"),
+                Text = body,
                 TextWrapping = TextWrapping.Wrap
             },
             PrimaryButtonText = T("aiSessionsDelete", "删除本地记录"),
@@ -462,7 +471,7 @@ public sealed partial class AiChatDrawerPane
         try
         {
             _deleteConversationDialog = dialog;
-            result = await dialog.ShowAsync();
+            result = await ShowAiDialogAsync(dialog);
         }
         catch (InvalidOperationException)
         {
@@ -473,8 +482,14 @@ public sealed partial class AiChatDrawerPane
             _deleteConversationDialog = null;
         }
 
-        if (result != ContentDialogResult.Primary || !CanUseConversationSessions(mode))
+        if (result != ContentDialogResult.Primary || !CanUseConversationSessions(mode) || scope != _activeConversationScope)
             return;
+        if (!memory.DeleteForSession(id))
+        {
+            SetConversationStorageNotice(T("aiMemoryStorageError", "无法更新本机记忆，请稍后重试。"));
+            ShowSessions();
+            return;
+        }
         try { ConversationStore.Delete(mode, id); }
         catch (Exception ex) when (IsConversationStorageError(ex))
         {

@@ -41,7 +41,7 @@ public sealed partial class AiChatDrawerPane
                     return;
                 }
                 _fileApprovalDialog = dialog;
-                var choice = await dialog.ShowAsync();
+                var choice = await ShowAiDialogAsync(dialog);
                 var decision = choice switch
                 {
                     ContentDialogResult.Primary => McpFileApprovalDecision.AllowOnce,

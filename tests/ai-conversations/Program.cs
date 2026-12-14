@@ -1,6 +1,13 @@
 using System.Text;
 using LauncherVI.Ai;
 
+if (args is [string memoryRoot, "--memory-only"] && Directory.Exists(memoryRoot) &&
+    !Directory.EnumerateFileSystemEntries(memoryRoot).Any())
+{
+    AiMemoryChecks.Run(memoryRoot);
+    return;
+}
+
 if (args is not [string directory] || !Directory.Exists(directory) || Directory.EnumerateFileSystemEntries(directory).Any())
     throw new ArgumentException("Pass the path to an existing, empty directory on the project's disk.");
 
@@ -106,6 +113,7 @@ Require(afterRestart.HasAccepted(101) && !afterRestart.HasAccepted(202), "acknow
 Require(afterRestart.TryAccept(202) && notices.HasAccepted(101) && notices.HasAccepted(202), "switching accounts retains both acknowledgements");
 Require(!new AiNoticeStore(officialPath).TryAccept(101), "unwritable notice store fails gracefully");
 Console.WriteLine("Conversation history and notice checks passed.");
+AiMemoryChecks.Run(directory);
 
 static void Require(bool condition, string label)
 {

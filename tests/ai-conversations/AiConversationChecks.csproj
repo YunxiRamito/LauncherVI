@@ -10,6 +10,7 @@
     <Compile Include="../../src/Ai/AiReplyPresentation.cs" Link="AiReplyPresentation.cs" />
     <Compile Include="../../src/Ai/AiNoticeStore.cs" Link="AiNoticeStore.cs" />
     <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
+    <Compile Include="../../src/Ai/AiMemoryStore.cs" Link="AiMemoryStore.cs" />
     <Compile Include="../../src/Ai/AiModels.cs" Link="AiModels.cs" />
     <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
     <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />

@@ -391,6 +391,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid Margin="3,0,0,0">
                     <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
@@ -421,6 +422,15 @@
                               IsTabStop="False" AutomationProperties.AutomationId="AiDrawerSessionsList">
                     <StackPanel x:Name="SessionRows" Spacing="2" />
                 </ScrollViewer>
+                <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{StaticResource AiLineBrush}" Padding="0,8,0,0">
+                    <Button x:Name="MemoryButton" Style="{StaticResource AiQuickChipStyle}" Click="MemoryButton_Click"
+                            Background="Transparent" BorderThickness="0" AutomationProperties.AutomationId="AiDrawerMemoryButton">
+                        <StackPanel Orientation="Horizontal" Spacing="9">
+                            <FontIcon Glyph="&#xE82D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                            <TextBlock x:Name="MemoryLabel" FontSize="13" />
+                        </StackPanel>
+                    </Button>
+                </Border>
             </Grid>
         </Border>
     </Grid>

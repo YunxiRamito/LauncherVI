@@ -5,6 +5,7 @@ internal static class AiReplyPresentationChecks
 {
     internal static void Run(Action<bool, string> check)
     {
+        AiIssueDraftChecks.Run(check);
         check(AiActivityTopic.ForPrompt("还有吗？", [new() { Content = "存档备份" }, new() { Role = "assistant", Content = "工具" },
             new() { Content = "继续" }]) == "aiTopicSaves" && AiActivityTopic.ForPrompt("还有吗") == "aiTopicContinue" &&
             AiActivityTopic.ForPrompt("帮我上报问题") == "aiTopicIssue", "Short follow-ups keep the last user topic in the same conversation");

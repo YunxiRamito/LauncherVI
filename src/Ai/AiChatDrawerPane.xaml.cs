@@ -194,6 +194,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool isDark, bool highContrast, Brush? accentStrong = null, Brush? onAccentSoft = null)
     {
         _highContrast = highContrast;
+        _dialogTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
+        if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
         SetBrush("AiCardBrush", surface);
         if (!highContrast && surface is SolidColorBrush card)
@@ -849,8 +851,12 @@ public sealed partial class AiChatDrawerPane : UserControl
 
         try
         {
+            var memory = persistConversation && CanUseMemory() &&
+                MemoryStore.TryRead(out bool enabled, out var preferences) && enabled
+                ? new AiTurnMemory(preferences) : null;
             var callbacks = new AiTurnCallbacks
             {
+                Memory = memory,
                 OnContextTrimmed = () => DispatcherQueue.TryEnqueue(() =>
                 {
                     if (turnGeneration == _conversationGeneration) timeline.Trimmed();
@@ -920,7 +926,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             var memes = await LoadMemeCatalogAsync(turnMode, ct);
             await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
 
-            if (turnGeneration != _conversationGeneration) return;
+            if (turnGeneration != _conversationGeneration || ct.IsCancellationRequested) return;
             // The last UI delta can still be queued when the HTTP task completes.
             // Only assistant text from this turn belongs in the reply, never tool payloads.
             turnEnded = true;
@@ -935,7 +941,21 @@ public sealed partial class AiChatDrawerPane : UserControl
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
-            if (persistConversation) PersistConversationTurn(turnMode, turnStart);
+            if (turnGeneration != _conversationGeneration || ct.IsCancellationRequested) return;
+            if (persistConversation && PersistConversationTurn(turnMode, turnStart) &&
+                memory?.Candidate is { } candidate && !string.IsNullOrWhiteSpace(finalText) &&
+                CanUseMemory() && !ConversationScopeChanged(LauncherAiSettingsStore.Load()) &&
+                MemoryStore.TryAddProposal(_activeLocalConversationId, _orchestrator.History[turnStart], candidate,
+                    turnMode == AiServiceMode.Custom ? turnSettings.GetDecryptedApiKey() : null))
+            {
+                var saved = new HyperlinkButton
+                {
+                    Content = T("aiMemorySaved", "已记住一条偏好 · 管理"),
+                    FontSize = 12, Padding = new Thickness(0, 2, 0, 2)
+                };
+                saved.Click += async (_, _) => await ShowMemoryDialogAsync();
+                actionStack.Children.Add(saved);
+            }
             if (string.IsNullOrWhiteSpace(assistantBubbleText.Text) && actionStack.Children.Count == 0)
                 assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。" );
             ShowActivityTerminal("done");
@@ -1338,6 +1358,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void SetStreamingState(bool streaming)
     {
         _isStreaming = streaming;
+        if (IsConversationSessionsOpen) UpdateMemoryButton();
         UpdateAttachmentButton();
         UpdateComposerStatus();
         SendOrStopIcon.Glyph = streaming ? "\uE71A" : "\uE724";
