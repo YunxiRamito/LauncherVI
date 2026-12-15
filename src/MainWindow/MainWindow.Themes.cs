@@ -137,7 +137,7 @@ public sealed partial class MainWindow
             if (_closed)
                 return;
 
-            RefreshInstalledThemePacks();
+            ApplyThemePackStoreChange();
             if (!_themeStoreUnavailable)
                 PreferencesPane.SetThemePackStatus(string.Format(_text.Get("themePackInstalledFormat"), installed.DisplayName));
         }
@@ -305,10 +305,34 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
+        ApplyThemePackStoreChange();
+    }
+
+    /// <summary>
+    /// One refresh path for every store entry (local import, online list, workshop and plugins).
+    /// Updates keep the active theme and its preferences; if the active theme is no longer
+    /// installed, clear only the active selection and its dependent switches.
+    /// </summary>
+    private void ApplyThemePackStoreChange()
+    {
+        string? activeId = _appearance.ActiveThemePackId;
         RefreshInstalledThemePacks();
+        // A failed enumeration does not mean that an active theme was uninstalled.
+        if (!_themeStoreUnavailable && _themePackStore is not null && !string.IsNullOrEmpty(activeId) &&
+            !_installedThemePacks.Any(pack => string.Equals(pack.Id, activeId, StringComparison.Ordinal)))
+        {
+            _appearance = _appearance with
+            {
+                ActiveThemePackId = null,
+                UseLauncherIntro = false,
+                UseThemeColorOverride = false,
+                UseGameLoadingScreen = false
+            };
+            _ = LauncherAppearanceFile.Save(_appearance);
+            PreferencesPane.SetThemePacks(_installedThemePacks);
+        }
         ApplyAppearance();
-        // 在线列表装完会直接设为当前；这条路径走的是 ApplyAppearance，不发 AppearanceChanged。
-        RequestLauncherThemeRendererSync("在线主题包安装完成");
+        RequestLauncherThemeRendererSync("主题包存储变更");
     }
 
     private async Task UninstallThemePackAsync(string id)
@@ -328,25 +352,10 @@ public sealed partial class MainWindow
             return;
         try
         {
-            bool wasActive = _appearance.ActiveThemePackId == id;
             if (!store.Uninstall(id))
                 return;
 
-            if (wasActive)
-            {
-                _appearance = _appearance with
-                {
-                    ActiveThemePackId = null,
-                    UseLauncherIntro = false,
-                    UseThemeColorOverride = false,
-                    UseGameLoadingScreen = false
-                };
-                _ = LauncherAppearanceFile.Save(_appearance);
-            }
-            RefreshInstalledThemePacks();
-            ApplyAppearance();
-            // 卸掉的正是当前包时这里已经变成「无主题」：那条 launcher 渲染器得跟着收掉。
-            RequestLauncherThemeRendererSync("卸载主题包");
+            ApplyThemePackStoreChange();
             PreferencesPane.SetThemePackStatus(_text.Get("themePackRemoved"));
         }
         catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException)

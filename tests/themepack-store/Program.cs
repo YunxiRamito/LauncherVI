@@ -197,10 +197,122 @@ internal static class Program
             Assert(Directory.Exists(swapBackup) && File.Exists(Path.Combine(swapBackup, "old.txt")),
                 "failed restore keeps the old theme in the backup directory");
 
+            // Only a caller that selected an upgrade may replace an installed theme.
+            var unified = Path.Combine(testRoot, "unified.vitheme");
+            CreatePackage(unified, "store-space-test", "Store Space Test v3", "intro3.webp", "loop3.webp");
+            var unifiedPack = await store.UpgradeArchiveAsync(unified, "store-space-test");
+            Assert(unifiedPack.DisplayName == "Store Space Test v3" &&
+                   File.Exists(Path.Combine(storeTheme, "intro3.webp")),
+                "install-or-upgrade replaces an existing theme without uninstalling first");
+            AssertNoStagingDirectories(storePath, "unified replacement leaves no staging folders");
+
+            // Two store instances importing the same ID share one root gate and cannot corrupt each other.
+            var raceRoot = Path.Combine(testRoot, "race-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", raceRoot);
+            var raceA = new LauncherThemePackStore();
+            var raceB = new LauncherThemePackStore();
+            var raceOne = Path.Combine(testRoot, "race-one.vitheme");
+            var raceTwo = Path.Combine(testRoot, "race-two.vitheme");
+            CreatePackage(raceOne, "race-theme", "Race One", "race1.webp", "race-loop.webp");
+            CreatePackage(raceTwo, "race-theme", "Race Two", "race2.webp", "race-loop.webp");
+            await Task.WhenAll(
+                raceA.UpgradeArchiveAsync(raceOne, "race-theme"),
+                raceB.UpgradeArchiveAsync(raceTwo, "race-theme"));
+            var raceInstalled = raceA.LoadInstalled();
+            Assert(raceInstalled.Count == 1 && raceInstalled[0].Id == "race-theme",
+                "concurrent imports leave one complete theme");
+            AssertNoStagingDirectories(raceRoot, "concurrent imports clean all transactional folders");
+
+            // A validated old backup is restored and uncommitted staging is left untouched.
+            var recoveryRoot = Path.Combine(testRoot, "recovery-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", recoveryRoot);
+            CreateThemeDirectory(Path.Combine(recoveryRoot, ".staging-backup-" + Guid.NewGuid().ToString("N")),
+                "recovery-theme", "Recovered Old", "old-intro.webp", "old-loop.webp");
+            CreateThemeDirectory(Path.Combine(recoveryRoot, ".staging-" + Guid.NewGuid().ToString("N")),
+                "recovery-theme", "Uncommitted New", "new-intro.webp", "new-loop.webp");
+            var recoveryStore = new LauncherThemePackStore();
+            var recovered = recoveryStore.LoadInstalled();
+            Assert(recovered.Count == 1 && recovered[0].DisplayName == "Recovered Old" &&
+                   File.Exists(Path.Combine(recoveryRoot, "recovery-theme", "old-intro.webp")),
+                "interrupted upgrade restores the verified previous theme");
+            Assert(Directory.EnumerateFileSystemEntries(recoveryRoot)
+                    .Any(path => Path.GetFileName(path).StartsWith(".staging-", StringComparison.Ordinal) &&
+                        !Path.GetFileName(path).StartsWith(".staging-backup-", StringComparison.Ordinal)),
+                "ordinary staging directories are left untouched by recovery");
+
+            // A lone ordinary staging directory is never promoted into an installed theme.
+            var loneFresh = Path.Combine(recoveryRoot, ".staging-" + Guid.NewGuid().ToString("N"));
+            CreateThemeDirectory(loneFresh,
+                "recovered-new", "Recovered New", "recovered-intro.webp", "recovered-loop.webp");
+            var recoveredNew = recoveryStore.LoadInstalled();
+            Assert(!recoveredNew.Any(pack => pack.Id == "recovered-new") &&
+                   !Directory.Exists(Path.Combine(recoveryRoot, "recovered-new")) &&
+                   Directory.Exists(loneFresh),
+                "uncommitted staging is neither promoted nor deleted by name");
+
+            // A damaged live directory never causes a preserved backup to be deleted.
+            var blockedRoot = Path.Combine(testRoot, "blocked-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", blockedRoot);
+            CreateThemeDirectory(Path.Combine(blockedRoot, "blocked-theme"),
+                "blocked-theme", "Blocked", "blocked-intro.webp", "blocked-loop.webp");
+            var blockedBackup = Path.Combine(blockedRoot, ".staging-backup-" + Guid.NewGuid().ToString("N"));
+            CreateThemeDirectory(blockedBackup, "blocked-theme", "Blocked Old", "blocked-old.webp", "blocked-loop.webp");
+            File.WriteAllText(Path.Combine(blockedRoot, "blocked-theme", "theme.json"), "{broken");
+            var blockedStore = new LauncherThemePackStore();
+            AssertThrows<LauncherThemePackValidationException>(
+                () => blockedStore.LoadInstalled(),
+                "damaged live theme cannot be overwritten by recovery");
+            Assert(Directory.Exists(blockedBackup) &&
+                   File.Exists(Path.Combine(blockedBackup, "blocked-old.webp")),
+                "preserved backup is not cleaned when the destination is damaged");
+
+            // A redundant validated backup is removed only when the live destination validates.
+            var redundantRoot = Path.Combine(testRoot, "redundant-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", redundantRoot);
+            CreateThemeDirectory(Path.Combine(redundantRoot, "redundant-theme"),
+                "redundant-theme", "Current", "current.webp", "loop.webp");
+            CreateThemeDirectory(Path.Combine(redundantRoot, ".staging-backup-" + Guid.NewGuid().ToString("N")),
+                "redundant-theme", "Previous", "previous.webp", "loop.webp");
+            Assert(new LauncherThemePackStore().LoadInstalled().Single().DisplayName == "Current",
+                "valid live theme stays authoritative over its backup");
+            AssertNoStagingDirectories(redundantRoot, "redundant verified backup is reclaimed");
+
+            var ambiguous = new[] { "First", "Second" }.Select(label =>
+            {
+                var path = Path.Combine(redundantRoot, ".staging-backup-" + Guid.NewGuid().ToString("N"));
+                CreateThemeDirectory(path, "redundant-theme", label, "previous.webp", "loop.webp");
+                return path;
+            }).ToArray();
+            Assert(new LauncherThemePackStore().LoadInstalled().Single().DisplayName == "Current"
+                && ambiguous.All(Directory.Exists), "competing backups are not automatically discarded");
+
+            // Uninstall removes its verified stale backups so a later load cannot resurrect them.
+            var uninstallRoot = Path.Combine(testRoot, "uninstall-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", uninstallRoot);
+            CreateThemeDirectory(Path.Combine(uninstallRoot, "gone-theme"),
+                "gone-theme", "Current", "current.webp", "loop.webp");
+            var staleBackup = Path.Combine(uninstallRoot, ".staging-backup-" + Guid.NewGuid().ToString("N"));
+            CreateThemeDirectory(staleBackup, "gone-theme", "Older", "older.webp", "loop.webp");
+            var uninstallStore = new LauncherThemePackStore();
+            Assert(uninstallStore.Uninstall("gone-theme"), "theme with stale backup uninstalls");
+            Assert(!Directory.Exists(staleBackup) && !Directory.Exists(Path.Combine(uninstallRoot, "gone-theme")),
+                "uninstall removes the stale exchange backup with the live theme");
+            Assert(uninstallStore.LoadInstalled().Count == 0, "uninstall cannot resurrect the old backup");
+
+            var orphanRoot = Path.Combine(testRoot, "orphan-store");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", orphanRoot);
+            var orphanBackup = Path.Combine(orphanRoot, ".staging-backup-" + Guid.NewGuid().ToString("N"));
+            CreateThemeDirectory(orphanBackup, "orphan-theme", "Preserved", "preserved.webp", "loop.webp");
+            var orphanStore = new LauncherThemePackStore();
+            Assert(!orphanStore.Uninstall("orphan-theme") && Directory.Exists(orphanBackup),
+                "uninstall of a missing live theme preserves its backup");
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", storePath);
+
             Assert(store.Uninstall(installed.Id), "installed package uninstalls");
             Console.WriteLine("PASS exact HRESULT classification and transient move policy");
             Console.WriteLine("PASS capacity boundary and small-package install/reload/uninstall");
             Console.WriteLine("PASS transactional theme upgrade, ID/resource validation and swap recovery");
+            Console.WriteLine("PASS unified entry, concurrent imports and interrupted-operation recovery");
             return 0;
         }
         finally
@@ -261,6 +373,27 @@ internal static class Program
             writer.Write(JsonSerializer.Serialize(manifest));
         using (var loop = archive.CreateEntry("loop.webp").Open())
             loop.WriteByte(0x00);
+    }
+
+    private static void CreateThemeDirectory(string directory, string id, string displayName,
+        string introFrame, string loopFrame)
+    {
+        Directory.CreateDirectory(directory);
+        var manifest = new
+        {
+            schemaVersion = 1,
+            id,
+            displayName,
+            gameVariant = "vi",
+            loadingTextLayout = "VI",
+            frameDurationMilliseconds = 100,
+            buttonSounds = Array.Empty<object>(),
+            launcherIntroFrames = new[] { introFrame },
+            gameLaunchLoopFrames = new[] { loopFrame }
+        };
+        File.WriteAllText(Path.Combine(directory, "theme.json"), JsonSerializer.Serialize(manifest));
+        File.WriteAllBytes(Path.Combine(directory, introFrame), [0]);
+        File.WriteAllBytes(Path.Combine(directory, loopFrame), [0]);
     }
 
     private static void AssertNoStagingDirectories(string storePath, string name)
