@@ -310,6 +310,17 @@
                                         </Grid>
                                     </StackPanel>
                                 </Border>
+                                <Border x:Name="MemoryCleanupCard" Style="{StaticResource AppearanceCardStyle}">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock x:Name="MemoryCleanupLabel" Style="{StaticResource AppearanceLabelStyle}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="MemoryCleanupDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="MemoryCleanupToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                      Toggled="MemoryCleanupToggle_Toggled" AutomationProperties.AutomationId="MemoryCleanupToggle"/>
+                                    </Grid>
+                                </Border>
                                 <Border x:Name="ScaleCard" Style="{StaticResource AppearanceCardStyle}">
                                     <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>

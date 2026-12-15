@@ -204,7 +204,6 @@ public sealed partial class MainWindow
 
     internal void SetGameLaunchLoadingStatus(string? information, double? percentage = null)
     {
-        var layout = _activeThemePack?.LoadingTextLayout ?? LauncherThemeLoadingTextLayout.Vi;
         if (_launchLoadingScreenOpen)
         {
             ThemePlayback.SetLoadingStatus(information, percentage);
@@ -212,12 +211,8 @@ public sealed partial class MainWindow
         }
         if (_inlineLaunchLoading)
         {
-            string caption = LauncherThemePlayback.FormatLoadingStatus(layout, information, percentage, _text.Get);
-            SetLaunchHint(string.IsNullOrWhiteSpace(information) ? null : caption);
-            LaunchProgressBar.IsIndeterminate = percentage is null;
-            if (percentage is { } value)
-                LaunchProgressBar.Value = Math.Clamp(value, 0, 100);
-            LaunchProgressBar.Visibility = Visibility.Visible;
+            UpdateInlineLaunchProgress(information, percentage,
+                elapsed: _stageCaption.Length == 0 ? null : DateTime.UtcNow - _stageStartedAt);
         }
     }
 
@@ -242,6 +237,7 @@ public sealed partial class MainWindow
             // No playback layer could be attached. Keep the inline launch state cancellable.
             _launchLoadingScreenOpen = false;
             _inlineLaunchLoading = true;
+            BeginInlineLaunchProgress();
         }
     }
 
@@ -258,9 +254,12 @@ public sealed partial class MainWindow
         if (starting)
         {
             SetLaunchHint(null);
+            if (_inlineLaunchLoading && !_launchLoadingScreenOpen)
+                BeginInlineLaunchProgress();
         }
         else
         {
+            EndInlineLaunchProgress();
             UpdateLaunchHint();
             // 取消 / 失败 / 正常结束都按真实状态重算文案，避免停在「启动游戏」。
             UpdateLaunchAvailability();

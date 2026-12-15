@@ -34,6 +34,7 @@ internal sealed class LauncherWidgetsSurface : Grid
     private const double CardGap = 12;
 
     private readonly Canvas _stage = new();
+    internal IEnumerable<FrameworkElement> Cards => _stage.Children.OfType<FrameworkElement>();
     private readonly Border _playabilityCard;
     private readonly Border _fpsCard;
     private readonly StackPanel _playabilityBody = new() { Spacing = 8 };

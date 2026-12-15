@@ -1,0 +1,121 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+
+namespace LauncherVI.Engine;
+
+internal enum MemoryCleanupResult { Disabled, Completed, Declined, Unavailable, TimedOut }
+
+/// <summary>One best-effort request at the game process boundary. Never elevate the game or its launch plan.</summary>
+internal static class LauncherMemoryCleanup
+{
+    internal const string Switch = "--purge-low-priority-standby";
+    private static string EventName(Guid ticket) => $@"Local\LauncherVI.Memory.{ticket:N}";
+
+    internal static async Task<MemoryCleanupResult> BeforeGameAsync(bool enabled, CancellationToken token,
+        Func<CancellationToken, Task<int>>? start = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!enabled) return MemoryCleanupResult.Disabled;
+        MemoryCleanupResult result;
+        try
+        {
+            int exit = start != null ? await start(token).ConfigureAwait(false)
+                : await Task.Run(() => OperatingSystem.IsWindows()
+                    ? RequestAsync(token) : Task.FromResult(-1), token).ConfigureAwait(false);
+            result = exit == 0 ? MemoryCleanupResult.Completed : MemoryCleanupResult.Unavailable;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // Declining the UAC prompt cancels only this optional action.
+            result = MemoryCleanupResult.Declined;
+        }
+        catch (TimeoutException) { result = MemoryCleanupResult.TimedOut; }
+        catch (Exception) { result = MemoryCleanupResult.Unavailable; }
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<int> RequestAsync(CancellationToken token)
+    {
+        string? host = Environment.ProcessPath;
+        if (host is null || !string.Equals(Path.GetFileName(host), "LauncherVI.exe", StringComparison.OrdinalIgnoreCase))
+            return -1;
+        // If the launch was cancelled while consent.exe was open, late approval must do nothing.
+        Guid ticket = Guid.NewGuid();
+        using var gate = new EventWaitHandle(true, EventResetMode.AutoReset, EventName(ticket), out bool created);
+        if (!created) return -1;
+        using var stop = token.Register(() => gate.Reset());
+        token.ThrowIfCancellationRequested();
+        using var helper = Process.Start(new ProcessStartInfo
+        {
+            FileName = host, WorkingDirectory = AppContext.BaseDirectory,
+            Arguments = $"{Switch} {ticket:N}", Verb = "runas", UseShellExecute = true,
+        });
+        if (helper == null) return -1;
+        // Allow the user to decide at their pace. Bound only the helper, after the prompt.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try { await helper.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException(); }
+        return helper.ExitCode;
+    }
+
+    // Dispatched before single-instance, settings, plugins and XAML. Accept no paths, PIDs or commands.
+    internal static int RunHelper(string[] args, Func<bool>? purge = null)
+    {
+        if (!OperatingSystem.IsWindows() || args.Length != 2 || args[0] != Switch ||
+            !Guid.TryParseExact(args[1], "N", out var ticket) || ticket == Guid.Empty) return 2;
+        try
+        {
+            using var gate = EventWaitHandle.OpenExisting(EventName(ticket));
+            if (!gate.WaitOne(0)) return 2;
+            return (purge?.Invoke() ?? PurgeLowPriorityStandby()) ? 0 : 1;
+        }
+        catch (Exception) { return 1; }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TokenPrivileges
+    {
+        internal uint Count;
+        internal uint Low;
+        internal int High;
+        internal uint Attributes;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool PurgeLowPriorityStandby()
+    {
+        const uint AdjustPrivileges = 0x20, Enabled = 2;
+        if (!OpenProcessToken(new IntPtr(-1), AdjustPrivileges, out var token)) return false;
+        using (token)
+        {
+            if (!LookupPrivilegeValueW(null, "SeProfileSingleProcessPrivilege", out long luid)) return false;
+            var privilege = new TokenPrivileges
+            {
+                Count = 1, Low = unchecked((uint)luid), High = (int)(luid >> 32), Attributes = Enabled,
+            };
+            if (!AdjustTokenPrivileges(token, false, ref privilege, 0, IntPtr.Zero, IntPtr.Zero) ||
+                Marshal.GetLastPInvokeError() != 0) return false;
+            // Optional NT operation. Never fall back to trimming running apps or dropping all standby pages.
+            const int SystemMemoryListInformation = 80;
+            int purgeLowPriorityStandbyList = 5;
+            return NtSetSystemInformation(SystemMemoryListInformation, ref purgeLowPriorityStandbyList, sizeof(int)) == 0;
+        }
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool LookupPrivilegeValueW(string? system, string name, out long luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(SafeAccessTokenHandle token, bool disableAll,
+        ref TokenPrivileges state, int size, IntPtr previous, IntPtr required);
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetSystemInformation(int informationClass, ref int command, int length);
+}

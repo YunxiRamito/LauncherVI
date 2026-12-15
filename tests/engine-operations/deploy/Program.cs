@@ -16,6 +16,7 @@ void Check(bool condition, string message)
 }
 
 const string repo = "owner/port";
+await MemoryCleanupChecks.RunAsync(Check);
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
     && !LauncherPipelineWarmup.IsLarpRepo("owner/vodka-other")

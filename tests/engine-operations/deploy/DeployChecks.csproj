@@ -11,6 +11,7 @@
     <Compile Include="../../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
     <Compile Include="../../../src/Engine/LauncherConsoleMirror.cs" Link="LauncherConsoleMirror.cs" />
     <Compile Include="../../../src/Engine/LauncherDeploy.cs" Link="LauncherDeploy.cs" />
+    <Compile Include="../../../src/Engine/LauncherMemoryCleanup.cs" Link="LauncherMemoryCleanup.cs" />
     <Compile Include="../../../src/Engine/LauncherExe.cs" Link="LauncherExe.cs" />
     <Compile Include="../../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
     <Compile Include="../../../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />

@@ -20,6 +20,17 @@ internal static class AiResponseChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        var timeoutEvent = AiProtocolParsers.ParseOfficialSseEvent("error", """{"code":"timeout","message":"官方 AI 响应中断"}""");
+        check(timeoutEvent is { Kind: AiStreamEventKind.Error, ErrorCode: "timeout" },
+            "Official SSE error keeps its machine-readable timeout code");
+        check(AiErrorGuidance.ForOfficialStreamCode("timeout")?.Key == "aiOfficialTimeout" &&
+              AiErrorGuidance.ForOfficialStreamCode("response_truncated")?.Key == "aiOfficialResponseTruncated" &&
+              AiErrorGuidance.ForOfficialStreamCode("stream_incomplete")?.Key == "aiOfficialStreamIncomplete" &&
+              AiErrorGuidance.ForOfficialStreamCode("upstream_failed")?.Key == "aiOfficialUpstreamFailed" &&
+              AiErrorGuidance.ForOfficialStreamCode("upstream_rate_limited")?.Key == "aiOfficialUpstreamUnavailable" &&
+              AiErrorGuidance.ForOfficialStreamCode("invalid_tool_call")?.Key == "aiOfficialInvalidToolCall" &&
+              AiErrorGuidance.ForOfficialStreamCode("unrecognized") == null,
+            "Official stream error codes map to actionable localized guidance");
         await CheckOfficialStreamAsync(check);
         async Task Reject(HttpContent content, bool stream, string name)
         {
@@ -211,6 +222,24 @@ internal static class AiResponseChecks
             catch (AiApiException e) when (e.ErrorCode == code) { rejected = true; }
             check(rejected && attempts == 1, $"Official {wire.Split('\n')[0]} cannot replay on {code} (stall={stall})");
         }
+        attempts = 0;
+        bool usageThenError = false;
+        var observed = new List<AiStreamEvent>();
+        try
+        {
+            await AiResponseReader.RunOfficialAsync(origins, async (_, emit) =>
+            {
+                attempts++;
+                using var body = Body(
+                    "event: usage\ndata: {\"usage\":{\"promptTokens\":9,\"completionTokens\":3}}\n\n" +
+                    "event: error\ndata: {\"code\":\"response_truncated\",\"message\":\"truncated\"}\n\n", 2, false);
+                await AiResponseReader.ReadOfficialEventsAsync(body, emit, default, TimeSpan.FromMilliseconds(100));
+            }, observed.Add, default);
+        }
+        catch (AiApiException e) when (e.ErrorCode == "response_truncated") { usageThenError = true; }
+        check(usageThenError && attempts == 1 &&
+              observed.Any(e => e.Kind == AiStreamEventKind.Usage && e.PromptTokens == 9 && e.CompletionTokens == 3),
+            "Official usage event before an error is delivered once without replay");
         attempts = 0;
         bool disconnected = false;
         try
