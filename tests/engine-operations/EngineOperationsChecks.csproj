@@ -9,6 +9,7 @@
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
     <Compile Include="FlyoutIniChecks.cs" />
     <Compile Include="../../src/Settings/LaunchParamsFlyoutPane.Ini.cs" Link="LaunchParamsFlyoutPane.Ini.cs" />

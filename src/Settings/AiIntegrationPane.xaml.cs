@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -18,6 +19,7 @@ public sealed partial class AiIntegrationPane : UserControl
     private Func<string, string> _text = static key => key;
     private bool _syncing;
     private CancellationTokenSource? _opCts;
+    private CancellationTokenSource? _pageLifetime;
     private AiLocalCapabilitiesSnapshot? _lastReloadSnapshot;
     private string _localReloadState = string.Empty;
     private DateTimeOffset? _localReloadCompletedAt;
@@ -29,20 +31,59 @@ public sealed partial class AiIntegrationPane : UserControl
     public AiIntegrationPane()
     {
         InitializeComponent();
+        foreach (var control in new Control[] { PresetDeepSeekButton, PresetOpenAiButton, PresetAnthropicButton,
+            PresetGeminiButton, PresetOllamaButton, CopyRemotePrimaryButton, CopyRemoteMirrorButton,
+            RemoteMcpPrimaryBox, RemoteMcpMirrorBox, SkillsDirBox })
+            AutomationProperties.SetAutomationId(control, "Ai" + control.Name);
         RefreshLocalMcpAndSkillsPaths();
+        Loaded += (_, _) =>
+        {
+            if (Visibility == Visibility.Visible) Refresh();
+        };
+        Unloaded += (_, _) => Deactivate();
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
+        {
+            if (Visibility != Visibility.Visible) Deactivate();
+        });
     }
+
+    internal void Deactivate()
+    {
+        var lifetime = _pageLifetime;
+        _pageLifetime = null;
+        CancelPendingOp();
+        if (lifetime is null) return;
+        try { lifetime.Cancel(); }
+        finally { lifetime.Dispose(); }
+        if (_localReloadState == "loading") _localReloadState = "cancelled";
+    }
+
+    private bool Current(CancellationToken ct) =>
+        !ct.IsCancellationRequested && _pageLifetime is not null && IsLoaded && Visibility == Visibility.Visible;
 
     internal ComboBox? OpenComboBox => new[] { ProtocolComboBox, ModelComboBox }
         .FirstOrDefault(combo => combo.IsDropDownOpen);
 
-    internal Control[] FocusStops() =>
-    [
-        OfficialModeRadio, CustomModeRadio,
-        RefreshQuotaButton, GoLoginButton,
-        ProtocolComboBox, BaseUrlBox, ApiKeyBox, ModelComboBox, FetchModelsButton, SaveCustomButton, TestConnectionButton,
-        ShowQuickButtonToggle, AllowToolsToggle, AllowWebsiteMcpToggle, FileAccessButton,
-        CopyLocalMcpButton, TestLocalMcpButton, OpenSkillsDirButton, OpenOfficialMemePacksButton, ReloadLocalCapabilitiesButton
-    ];
+    internal Control[] FocusStops()
+    {
+        if (!IsLoaded || Visibility != Visibility.Visible) return [];
+        List<Control> stops = [OfficialModeRadio, CustomModeRadio];
+        if (OfficialPanel.Visibility == Visibility.Visible)
+        {
+            if (OfficialAuthInfoBar.IsOpen) stops.Add(GoLoginButton);
+            if (OfficialBannedInfoBar.IsOpen) stops.Add(SwitchToCustomFromBanButton);
+            stops.Add(RefreshQuotaButton);
+        }
+        if (CustomPanel.Visibility == Visibility.Visible)
+            stops.AddRange([PresetDeepSeekButton, PresetOpenAiButton, PresetAnthropicButton, PresetGeminiButton,
+                PresetOllamaButton, ProtocolComboBox, BaseUrlBox, ApiKeyBox, ClearApiKeyButton, ModelComboBox,
+                FetchModelsButton, SaveCustomButton, TestConnectionButton]);
+        stops.AddRange([ShowQuickButtonToggle, AllowToolsToggle, AllowWebsiteMcpToggle, FileAccessButton,
+            LocalMcpJsonBox, CopyLocalMcpButton, TestLocalMcpButton, RemoteMcpPrimaryBox, CopyRemotePrimaryButton,
+            RemoteMcpMirrorBox, CopyRemoteMirrorButton, SkillsDirBox, OpenSkillsDirButton,
+            OpenOfficialMemePacksButton, ReloadLocalCapabilitiesButton]);
+        return stops.Where(c => c.IsLoaded && c.Visibility == Visibility.Visible && c.IsEnabled && c.IsTabStop).ToArray();
+    }
 
     internal void ApplyPalette(
         Brush card, Brush line, Brush text, Brush muted,
@@ -127,6 +168,8 @@ public sealed partial class AiIntegrationPane : UserControl
         RemoteMcpLabel.Text = T("aiRemoteMcpLabel", "官网公开只读 Remote MCP");
         CopyRemotePrimaryButton.Content = T("aiCopyUrl", "复制");
         CopyRemoteMirrorButton.Content = T("aiCopyUrl", "复制");
+        AutomationProperties.SetName(CopyRemotePrimaryButton, $"{CopyRemotePrimaryButton.Content} {RemoteMcpPrimaryBox.Text}");
+        AutomationProperties.SetName(CopyRemoteMirrorButton, $"{CopyRemoteMirrorButton.Content} {RemoteMcpMirrorBox.Text}");
         SkillsDirLabel.Text = T("aiSkillsDirLabel", "内置 Skill 目录");
         OpenSkillsDirButton.Content = T("aiOpenDir", "打开目录");
         RenderSkillBundleVersion();
@@ -151,6 +194,16 @@ public sealed partial class AiIntegrationPane : UserControl
 
     internal void Refresh()
     {
+        if (!IsLoaded || Visibility != Visibility.Visible) return;
+        if (_pageLifetime is null)
+        {
+            _pageLifetime = new CancellationTokenSource();
+            TestLocalMcpButton.IsEnabled = ReloadLocalCapabilitiesButton.IsEnabled = true;
+            McpHandshakeStatusText.Visibility = CustomStatusText.Visibility = Visibility.Collapsed;
+            RenderLocalReloadStatus();
+        }
+        CancelPendingOp();
+        RefreshQuotaButton.IsEnabled = FetchModelsButton.IsEnabled = TestConnectionButton.IsEnabled = true;
         _settings = LauncherAiSettingsStore.Load();
         SyncControlsFromSettings();
         RefreshLocalMcpAndSkillsPaths();
@@ -161,7 +214,7 @@ public sealed partial class AiIntegrationPane : UserControl
     internal void NotifyAccountStateChanged()
     {
         _settings = LauncherAiSettingsStore.Load();
-        if (Visibility == Visibility.Visible && _settings.Mode == AiServiceMode.Official)
+        if (_pageLifetime is not null && _settings.Mode == AiServiceMode.Official)
             _ = RefreshOfficialQuotaAsync();
     }
 
@@ -228,6 +281,7 @@ public sealed partial class AiIntegrationPane : UserControl
 
     private async Task RefreshOfficialQuotaAsync()
     {
+        if (_pageLifetime is null) return;
         CancelPendingOp();
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
@@ -243,16 +297,17 @@ public sealed partial class AiIntegrationPane : UserControl
         try
         {
             AiQuotaStatus status = await AiProtocolClient.GetOfficialQuotaAsync(ct).ConfigureAwait(true);
-            if (ct.IsCancellationRequested)
+            if (!Current(ct))
                 return;
             RenderOfficialQuota(status);
         }
-        catch (OperationCanceledException)
+        catch (Exception)
         {
+            if (Current(ct)) OfficialQuotaSummaryText.Text = T("aiQuotaFailed", "暂时无法获取官方 AI 额度。");
         }
         finally
         {
-            RefreshQuotaButton.IsEnabled = true;
+            if (Current(ct)) RefreshQuotaButton.IsEnabled = true;
         }
     }
 
@@ -329,6 +384,8 @@ public sealed partial class AiIntegrationPane : UserControl
         var mode = CustomModeRadio.IsChecked == true ? AiServiceMode.Custom : AiServiceMode.Official;
         if (mode == _settings.Mode)
             return;
+        CancelPendingOp();
+        FetchModelsButton.IsEnabled = TestConnectionButton.IsEnabled = true;
         CommitSettings(_settings with { Mode = mode });
         SyncControlsFromSettings();
         if (mode == AiServiceMode.Official)
@@ -337,6 +394,7 @@ public sealed partial class AiIntegrationPane : UserControl
 
     private void SwitchToCustom_Click(object sender, RoutedEventArgs e)
     {
+        CancelPendingOp();
         CommitSettings(_settings with { Mode = AiServiceMode.Custom });
         SyncControlsFromSettings();
     }
@@ -429,18 +487,20 @@ public sealed partial class AiIntegrationPane : UserControl
 
     private async void FetchModelsButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_pageLifetime is null) return;
         SaveCustomFieldsFromUi(showStatus: false);
         CancelPendingOp();
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
 
         FetchModelsButton.IsEnabled = false;
+        TestConnectionButton.IsEnabled = true;
         ShowCustomStatus(T("aiFetching", "正在获取模型列表…"));
         try
         {
             string key = _settings.GetDecryptedApiKey();
             IReadOnlyList<string> models = await AiProtocolClient.FetchModelsAsync(_settings, key, ct).ConfigureAwait(true);
-            if (ct.IsCancellationRequested)
+            if (!Current(ct))
                 return;
 
             string current = ModelComboBox.Text;
@@ -459,39 +519,42 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         catch (Exception ex)
         {
-            ShowCustomStatus(F("aiFetchFailed", "获取模型失败：{0}", ex.Message));
+            if (Current(ct)) ShowCustomStatus(F("aiFetchFailed", "获取模型失败：{0}", ex.GetType().Name));
         }
         finally
         {
-            FetchModelsButton.IsEnabled = true;
+            if (Current(ct)) FetchModelsButton.IsEnabled = true;
         }
     }
 
     private async void TestConnectionButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_pageLifetime is null) return;
         SaveCustomFieldsFromUi(showStatus: false);
         CancelPendingOp();
         _opCts = new CancellationTokenSource();
         var ct = _opCts.Token;
 
         TestConnectionButton.IsEnabled = false;
+        FetchModelsButton.IsEnabled = true;
         ShowCustomStatus(T("aiTesting", "正在测试连接…"));
         try
         {
             string key = _settings.GetDecryptedApiKey();
             var result = await AiProtocolClient.TestConnectionAsync(_settings, key, ct).ConfigureAwait(true);
-            if (ct.IsCancellationRequested)
+            if (!Current(ct))
                 return;
             ShowCustomStatus(result.Ok
                 ? F("aiConnected", "连接成功（{0} ms）：{1}", result.LatencyMs, result.Summary)
                 : F("aiConnectFailed", "连接失败（{0} ms）：{1}", result.LatencyMs, result.Summary));
         }
-        catch (OperationCanceledException)
+        catch (Exception ex)
         {
+            if (Current(ct)) ShowCustomStatus(F("aiConnectFailed", "连接失败（{0} ms）：{1}", 0, ex.GetType().Name));
         }
         finally
         {
-            TestConnectionButton.IsEnabled = true;
+            if (Current(ct)) TestConnectionButton.IsEnabled = true;
         }
     }
 
@@ -524,25 +587,35 @@ public sealed partial class AiIntegrationPane : UserControl
 
     private async void TestLocalMcpButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_pageLifetime is null || !TestLocalMcpButton.IsEnabled) return;
+        var page = _pageLifetime.Token;
         TestLocalMcpButton.IsEnabled = false;
         ShowMcpStatus(T("aiHandshake", "正在测试 LauncherVI --mcp 握手…"));
         try
         {
             string exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "LauncherVI.exe");
-            string result = await Task.Run(() => RunMcpHandshake(exePath)).ConfigureAwait(true);
-            ShowMcpStatus(result);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(page);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            var ct = timeout.Token;
+            string? line = await Task.Run(() => RunMcpHandshakeAsync(exePath, ct), ct).ConfigureAwait(true);
+            if (Current(page)) ShowMcpStatus(FormatMcpHandshake(line));
+        }
+        catch (OperationCanceledException)
+        {
+            if (Current(page)) ShowMcpStatus(F("aiHandshakeFailed", "MCP 握手失败：{0}",
+                T("repositoryPickerRefreshFailedTimeout", "请求超时")));
         }
         catch (Exception ex)
         {
-            ShowMcpStatus(F("aiHandshakeFailed", "MCP 握手失败：{0}", ex.Message));
+            if (Current(page)) ShowMcpStatus(F("aiHandshakeFailed", "MCP 握手失败：{0}", ex.GetType().Name));
         }
         finally
         {
-            TestLocalMcpButton.IsEnabled = true;
+            if (Current(page)) TestLocalMcpButton.IsEnabled = true;
         }
     }
 
-    private string RunMcpHandshake(string exePath)
+    private static async Task<string?> RunMcpHandshakeAsync(string exePath, CancellationToken ct)
     {
         using var proc = new Process
         {
@@ -559,21 +632,61 @@ public sealed partial class AiIntegrationPane : UserControl
                 StandardInputEncoding = new UTF8Encoding(false)
             }
         };
+        ct.ThrowIfCancellationRequested();
         proc.Start();
-        proc.StandardInput.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"launcher-self-test\",\"version\":\"1.0\"}}}");
-        proc.StandardInput.Flush();
-        proc.StandardInput.Close();
-
-        string? line = proc.StandardOutput.ReadLine();
-        if (!proc.WaitForExit(4000))
+        try
         {
-            try { proc.Kill(); } catch { }
+            // A child can fill stderr before reading stdin or finish its first line
+            // and block on further stdout. Drain both from the outset, retaining no stderr.
+            var errors = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+            var reply = ReadReplyAsync();
+            await proc.StandardInput.WriteLineAsync(
+                """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"launcher-self-test","version":"1.0"}}}""".AsMemory(), ct)
+                .ConfigureAwait(false);
+            proc.StandardInput.Close();
+            await Task.WhenAll(errors, reply, proc.WaitForExitAsync(ct)).WaitAsync(ct).ConfigureAwait(false);
+            if (proc.ExitCode != 0) throw new InvalidOperationException();
+            return await reply.ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
+                or TimeoutException or NotSupportedException or AggregateException) { }
         }
 
+        async Task<string?> ReadReplyAsync()
+        {
+            var chunk = new char[1024];
+            var line = new StringBuilder();
+            bool complete = false;
+            int count;
+            while ((count = await proc.StandardOutput.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false)) > 0)
+            {
+                if (complete) continue;
+                int end = Array.IndexOf(chunk, '\n', 0, count);
+                line.Append(chunk, 0, end < 0 ? count : end);
+                if (line.Length > 16384) throw new InvalidDataException();
+                complete = end >= 0;
+            }
+            return line.ToString();
+        }
+    }
+
+    private string FormatMcpHandshake(string? line)
+    {
         if (string.IsNullOrWhiteSpace(line))
             return T("aiNoResponse", "MCP 握手无响应（标准输出为空）。");
 
-        if (JsonNode.Parse(line) is JsonObject obj && obj["result"] is JsonObject res &&
+        if (JsonNode.Parse(line) is JsonObject obj && obj["jsonrpc"]?.GetValue<string>() == "2.0"
+            && obj["id"]?.GetValue<int>() == 1 && obj["error"] is null && obj["result"] is JsonObject res &&
             res["serverInfo"] is JsonObject info)
         {
             string name = info["name"]?.GetValue<string>() ?? "launcher-vi";
@@ -586,15 +699,21 @@ public sealed partial class AiIntegrationPane : UserControl
 
     private async void ReloadLocalCapabilitiesButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!ReloadLocalCapabilitiesButton.IsEnabled) return;
+        if (_pageLifetime is null || !ReloadLocalCapabilitiesButton.IsEnabled) return;
+        var page = _pageLifetime.Token;
         ReloadLocalCapabilitiesButton.IsEnabled = false;
         _localReloadState = "loading";
         RenderLocalReloadStatus();
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(page);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             await AiOfficialSkillBundleUpdater.CheckForUpdatesAsync(timeout.Token).ConfigureAwait(true);
-            _lastReloadSnapshot = await AiChatOrchestrator.ReloadLocalCapabilitiesAsync(timeout.Token).ConfigureAwait(true);
+            timeout.Token.ThrowIfCancellationRequested();
+            var snapshot = await AiChatOrchestrator.ReloadLocalCapabilitiesAsync(timeout.Token).ConfigureAwait(true);
+            timeout.Token.ThrowIfCancellationRequested();
+            if (!Current(page)) return;
+            _lastReloadSnapshot = snapshot;
             RenderSkillBundleVersion();
             _localReloadCompletedAt = DateTimeOffset.Now;
             RefreshLocalMcpAndSkillsPaths();
@@ -603,17 +722,20 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         catch (OperationCanceledException)
         {
-            _localReloadState = "cancelled";
+            if (Current(page)) _localReloadState = "cancelled";
         }
         catch
         {
             // Do not show exception text, credentials or filesystem details in a refresh error.
-            _localReloadState = "failed";
+            if (Current(page)) _localReloadState = "failed";
         }
         finally
         {
-            ReloadLocalCapabilitiesButton.IsEnabled = true;
-            RenderLocalReloadStatus();
+            if (Current(page))
+            {
+                ReloadLocalCapabilitiesButton.IsEnabled = true;
+                RenderLocalReloadStatus();
+            }
         }
     }
 

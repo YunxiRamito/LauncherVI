@@ -67,7 +67,8 @@ public sealed partial class MainWindow
 
     private async Task<string> ClearShadersAsync()
     {
-        if (_closed || _clearingShaders || ShaderCacheInUse())
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || _closed || _clearingShaders || ShaderCacheInUse())
             return _text.Get("shaderCleanupBusy");
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;

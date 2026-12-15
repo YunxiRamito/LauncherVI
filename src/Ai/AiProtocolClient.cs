@@ -195,10 +195,10 @@ internal static class AiProtocolClient
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
 
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
-                    if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is not null)
+                    if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is { } renew)
                     {
                         renewedOnce = true;
-                        if (await TryRenewTokenAsync(ct).ConfigureAwait(false))
+                        if (await renew(ct).ConfigureAwait(false))
                         {
                             string? fresh = LauncherAuth.AccessToken;
                             if (!string.IsNullOrWhiteSpace(fresh))
@@ -282,10 +282,10 @@ internal static class AiProtocolClient
                 headers.CancelAfter(TimeSpan.FromSeconds(15));
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
                 headers.CancelAfter(Timeout.InfiniteTimeSpan);
-                if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is not null)
+                if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is { } renew)
                 {
                     renewedOnce = true;
-                    if (await TryRenewTokenAsync(ct).ConfigureAwait(false))
+                    if (await renew(ct).ConfigureAwait(false))
                     {
                         string? fresh = LauncherAuth.AccessToken;
                         if (!string.IsNullOrWhiteSpace(fresh))
