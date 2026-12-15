@@ -122,6 +122,9 @@ public sealed partial class MainWindow : Window
         // 目录刷新后记住的版本可能已经不存在，面板会清掉它；这里跟着把按钮与副标题重算一遍。
         RepositoryPickerPanel.SelectionAdjusted += (_, _) => RefreshSelectionAfterCatalog();
         RepositoryPickerPanel.CustomRepositoryRequested += async (_, _) => await ConfigureCustomRepositoryAsync();
+        RepositoryPickerPanel.RetiredVersionUninstallRequested += async (repo, version) =>
+            await PreferencesPane.RequestRetiredVersionUninstallAsync(repo, version,
+                message => ShowLauncherNotice("repository.uninstall", _text.Get("repoManageConfirmVersionTitle"), message));
         RepositoryPicker.SelectionChanged += RepositoryPicker_SelectionChanged;
         // 面板与按钮的过渡都尊重系统“减少动画”设置。
         RepositoryPicker.ReduceMotion = _reduceMotion;
@@ -151,8 +154,17 @@ public sealed partial class MainWindow : Window
         PreferencesPane.RepositoryStateChanged += (_, _) =>
         {
             var settings = LauncherRuntime.Settings;
-            RepositoryPickerPanel.AdoptSelection(settings.Ui.SelectedRepo, settings.Ui.SelectedVersion);
-            RefreshRepositoryList();
+            if (RepositoryPicker.IsOpen)
+            {
+                // 在版本页直接卸载时保留当前层级、筛选和已展开的更新日志。
+                RefreshRepositoryList(deferPanelLoad: true, useSavedSelection: true);
+                RepositoryPickerPanel.RefreshInstalledVersions();
+            }
+            else
+            {
+                RepositoryPickerPanel.AdoptSelection(settings.Ui.SelectedRepo, settings.Ui.SelectedVersion);
+                RefreshRepositoryList();
+            }
         };
         // 「仓库」页空状态里的「前往选择仓库」：收起设置面板再打开首页仓库面板
         // （面板在设置页下面，不先关掉这一层就会被挡住）。

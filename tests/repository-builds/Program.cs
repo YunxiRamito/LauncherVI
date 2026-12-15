@@ -4176,6 +4176,17 @@ async Task CheckRepositoryContractsAsync()
         "补回下架仓库不影响线上其它仓库");
 
     // 本机已卸载：不再补回。
+    var pickerRows = mergedTrimmed.Repositories.ToList();
+    LauncherRepositoryContractCache.PruneUninstalledVersions(pickerRows, (_, _) => false);
+    Check(pickerRows.Single().Versions.Single() == liveV2 && keepRepo!.Versions.Count == 2,
+        "选择器立即移除已卸载的下架版本，保留未安装的在线版本且不改原目录");
+    pickerRows = wholeGone.Repositories.ToList();
+    LauncherRepositoryContractCache.PruneUninstalledVersions(pickerRows, (_, version) => version == "v2");
+    Check(pickerRows.Single(repo => repo.Repo == "owner/keep").Versions.Single().Name == "v2",
+        "整仓已下架时只移除卸载的目标版本");
+    LauncherRepositoryContractCache.PruneUninstalledVersions(pickerRows, (_, _) => false);
+    Check(pickerRows.Single().Repo == "owner/other", "最后一个下架版本卸载后不留下空仓库");
+
     var uninstalled = LauncherRepositoryContractCache.Merge(otherLive, entries, (_, _) => false);
     Check(uninstalled.Repositories.Count == 1 && uninstalled.Find("owner/keep") is null,
         "本机已卸载的版本不会被快照补回");

@@ -118,6 +118,11 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
         !IsVersionItem && InlineVersionText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     internal Visibility RetiredVisibility =>
         IsVersionItem && InlineRetiredText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    internal bool CanUninstall => IsVersionItem && Retired && Installed;
+    internal Visibility UninstallVisibility => CanUninstall ? Visibility.Visible : Visibility.Collapsed;
+    internal string UninstallText { get; init; } = string.Empty;
+    internal string UninstallName => $"{UninstallText} · {Title}";
+    internal string UninstallId => $"RepositoryPickerUninstall_{Repo}_{Version}";
 
     internal Visibility SummaryRowVisibility =>
         !IsVersionItem && !string.IsNullOrWhiteSpace(Summary) ? Visibility.Visible : Visibility.Collapsed;

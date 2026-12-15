@@ -106,6 +106,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     internal event EventHandler<string>? RepositoryChosen;
     internal event EventHandler? Dismissed;
     internal event EventHandler? CustomRepositoryRequested;
+    internal event Action<string, string>? RetiredVersionUninstallRequested;
 
     internal void ClearSelection()
     {
@@ -608,13 +609,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         // 图标不在本地就异步补下来，回来后再重画一次（缺图标只是观感，失败不拦）。
         _ = PrefetchIconsAsync();
-        if (_level == Level.Versions && _repositories.All(repo => !Same(repo.Repo, _versionRepo)))
-        {
-            _level = Level.Repositories;
-            _versionRepo = string.Empty;
-            ApplyLevelChrome();
-        }
-
         // 记住的版本可能已经随目录更新消失（例如被重新构建后改名）；留着一个不存在的版本，
         // 启动按钮就会永远显示「切换版本」。
         if (SelectedVersion.Length > 0)
@@ -742,6 +736,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private Func<string, string, bool>? _installedSnapshot;
 
+    internal void RefreshInstalledVersions()
+    {
+        Rebuild();
+        FocusList();
+    }
+
     private void Rebuild(bool switchingLevel = false)
     {
         if (_text is null)
@@ -752,7 +752,16 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         var nextItems = new List<LauncherRepositoryPickerItem>();
         // 切层只改变视图，沿用上次刷新时的部署快照，避免在点击处理里探测磁盘。
         if (!switchingLevel || _installedSnapshot is null)
+        {
             _installedSnapshot = LauncherInstalledBuilds.CaptureInstalledVersions();
+            LauncherRepositoryContractCache.PruneUninstalledVersions(_repositories, _installedSnapshot);
+            if (_level == Level.Versions && _repositories.All(repo => !Same(repo.Repo, _versionRepo)))
+            {
+                _level = Level.Repositories;
+                _versionRepo = string.Empty;
+                ApplyLevelChrome();
+            }
+        }
         var isInstalled = _installedSnapshot;
         RepositoryRecord? activeVersionRepo = null;
         if (_level == Level.Versions)
@@ -906,6 +915,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 !string.Equals(a.CollapseText, b.CollapseText, StringComparison.Ordinal) ||
                 !string.Equals(a.NotesExpandText, b.NotesExpandText, StringComparison.Ordinal) ||
                 !string.Equals(a.NotesCollapseText, b.NotesCollapseText, StringComparison.Ordinal) ||
+                !string.Equals(a.UninstallText, b.UninstallText, StringComparison.Ordinal) ||
                 !string.Equals(a.NotesText, b.NotesText, StringComparison.Ordinal) ||
                 !string.Equals(a.InstalledVersionLabel, b.InstalledVersionLabel, StringComparison.Ordinal) ||
                 !string.Equals(a.InlineVersionText, b.InlineVersionText, StringComparison.Ordinal) ||
@@ -1098,6 +1108,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             Title = DescribeVersion(_text, version.DisplayName, version.BuiltAt),
             Summary = FormatVersionMeta(version, _text.Language),
             RetiredTagText = retiredTag,
+            UninstallText = _text.Get("workshopUninstall"),
             InlineRetiredText = retiredTag,
             VersionTagBrush = version.Retired ? _retiredBrush : _installedBrush,
             RetiredBrush = _retiredBrush,
@@ -1220,6 +1231,17 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             storyboard.Begin();
             ScheduleSheetHeightSync(animate: true, pendingDelta: collapsedHeight - startHeight);
         }
+    }
+
+    private void UninstallVersion_Click(object sender, RoutedEventArgs args)
+    {
+        if (_closing || _level != Level.Versions ||
+            sender is not Button { DataContext: LauncherRepositoryPickerItem { CanUninstall: true } item } ||
+            !_items.Contains(item))
+            return;
+
+        SoundRequested?.Invoke(this, "selected");
+        RetiredVersionUninstallRequested?.Invoke(item.Repo, item.Version);
     }
 
     private void NotesToggle_Click(object sender, RoutedEventArgs args)

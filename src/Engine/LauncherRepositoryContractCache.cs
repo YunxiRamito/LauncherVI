@@ -147,6 +147,25 @@ internal static class LauncherRepositoryContractCache
 
     // ------------------------------------------------------------------ 纯逻辑（测试直接调）
 
+    /// <summary>卸载后立即清理选择器里的旧快照，断网或目录请求仍在途中时也不再显示已卸载的下架版本。</summary>
+    internal static void PruneUninstalledVersions(List<RepositoryRecord> repositories,
+        Func<string, string, bool> isInstalled)
+    {
+        for (int index = repositories.Count - 1; index >= 0; index--)
+        {
+            var repo = repositories[index];
+            bool Removed(RepositoryVersion version) => version.Retired && !isInstalled(repo.Repo, version.Name);
+            if (!repo.Versions.Any(Removed))
+                continue;
+
+            var remaining = repo.Versions.Where(version => !Removed(version)).ToList();
+            if (remaining.Count == 0)
+                repositories.RemoveAt(index);
+            else
+                repositories[index] = repo.WithVersions(remaining);
+        }
+    }
+
     /// <summary>
     /// 清除已卸载版本的快照。在线构建仍与登记相符时更新契约，下架或同名换包时保留旧快照。
     /// </summary>
