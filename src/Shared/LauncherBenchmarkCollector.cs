@@ -389,7 +389,7 @@ internal static partial class LauncherBenchmarkCollector
             int? activeGameplaySec = ScoutCapture.Seconds(activityGate?.ActiveGameplaySeconds);
 
             var capture = ScoutCapture.Classify(activityGate?.IsActive, activeGameplaySec ?? durationSec,
-                rawAvgFps, presentedAvgFps, segments.DurationSec);
+                rawAvgFps, presentedAvgFps, segments.DurationSec, durationSec, exitCode, forceStopped);
             var payload = new BenchmarkTelemetryPayload
             {
                 RunId = runId,
