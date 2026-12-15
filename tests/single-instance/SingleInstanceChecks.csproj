@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);SINGLE_INSTANCE_CHECKS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/App/LauncherWindowStartup.cs" Link="LauncherWindowStartup.cs" />
+    <Compile Include="../../src/Shared/LauncherSingleInstance.cs" Link="LauncherSingleInstance.cs" />
+    <Compile Include="../../src/Shared/LauncherProtocol.cs" Link="LauncherProtocol.cs" />
+  </ItemGroup>
+</Project>

@@ -49,6 +49,10 @@ jobs:
         shell: pwsh
         run: dotnet run --project tests/startup-repair/StartupRepairChecks.csproj -c Debug
 
+      - name: Verify single-instance startup after an update
+        shell: pwsh
+        run: dotnet run --project tests/single-instance/SingleInstanceChecks.csproj -c Debug
+
       - name: Build LauncherVI (0 warnings / 0 errors)
         shell: pwsh
         run: dotnet build LauncherVI.csproj -c Debug -r win-x64 -warnaserror
