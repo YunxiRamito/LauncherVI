@@ -744,6 +744,7 @@ finally
 async Task TestExtrasAsync()
 {
     RequiredExtraChecks.Run(Check);
+    await LaunchCheckTests.RunAsync(root, Check);
     await TestRequiredFilesAsync();
     // ------------------------------------------------------------------ extras P0-1 & P0-2（目录 marker + 同分卷硬链接）
     string extrasRoot = Path.Combine(root, "extras-p0");

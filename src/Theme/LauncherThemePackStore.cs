@@ -208,6 +208,8 @@ internal sealed class LauncherThemePackStore
     private const int MaxFrameDurationMilliseconds = 10_000;
     private const string StagingPrefix = ".staging-";
     private const string BackupStagingPrefix = ".staging-backup-";
+    private const string StagingOwner = ".launcher-owner";
+    private const string StagingPayload = "pack";
 
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> StoreGates =
         new(StringComparer.OrdinalIgnoreCase);
@@ -254,13 +256,18 @@ internal sealed class LauncherThemePackStore
             var packs = new List<LauncherThemePack>();
             foreach (var entryPath in Directory.EnumerateFileSystemEntries(_rootPath))
             {
-                var attributes = File.GetAttributes(entryPath);
+                var directoryName = Path.GetFileName(entryPath);
+                // Another process may have just released and removed its staging lease.
+                if (!TryGetAttributes(entryPath, out var attributes))
+                {
+                    if (IsStagingDirectoryName(directoryName)) continue;
+                    throw new DirectoryNotFoundException(entryPath);
+                }
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw Validation("Reparse points and symbolic links are not allowed in the theme store.", entryPath);
                 if ((attributes & FileAttributes.Directory) == 0)
                     throw Validation("The theme store may contain only theme directories.", entryPath);
 
-                var directoryName = Path.GetFileName(entryPath);
                 if (IsStagingDirectoryName(directoryName))
                     continue;
                 packs.Add(LoadPackFromDirectory(entryPath, expectedDirectoryId: directoryName));
@@ -408,7 +415,7 @@ internal sealed class LauncherThemePackStore
 
         lock (SyncRoot)
             RecoverInterruptedOperations();
-        string? stagingPath = null;
+        FileStream? stagingLease = null;
         try
         {
             await using var archiveStream = new FileStream(
@@ -419,9 +426,11 @@ internal sealed class LauncherThemePackStore
             var entries = PreflightArchive(archive, fullArchivePath);
             cancellationToken.ThrowIfCancellationRequested();
 
-            EnsureStoreRootForInstall();
             EnsureAvailableSpace(entries, _rootPath);
-            stagingPath = CreateStagingDirectory();
+            stagingLease = CreateStagingLease();
+            var stagingPath = Path.Combine(Path.GetDirectoryName(stagingLease.Name)!, StagingPayload);
+            Directory.CreateDirectory(stagingPath);
+            EnsureOrdinaryDirectory(stagingPath, File.GetAttributes(stagingPath), "Expected a normal staging directory.");
             await ExtractArchiveAsync(entries, stagingPath, cancellationToken).ConfigureAwait(false);
 
             var stagedPack = LoadPackFromDirectory(stagingPath, expectedDirectoryId: null);
@@ -442,14 +451,12 @@ internal sealed class LauncherThemePackStore
                     _ = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
                     var backupPath = CreateReservedStagingPath(backup: true);
                     ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, Directory.Move, cancellationToken);
-                    stagingPath = null;
                     // A failed restore must leave the backup available for recovery.
                     TryDeleteStagingDirectory(backupPath);
                 }
                 else
                 {
                     MoveStagingDirectory(stagingPath, destinationPath, stagedPack.Id, cancellationToken);
-                    stagingPath = null;
                 }
             }
             return CopyWithRootPath(stagedPack, destinationPath);
@@ -468,8 +475,15 @@ internal sealed class LauncherThemePackStore
         }
         finally
         {
-            if (stagingPath is not null)
-                TryDeleteStagingDirectory(stagingPath);
+            if (stagingLease is not null)
+            {
+                lock (SyncRoot)
+                {
+                    string wrapper = Path.GetDirectoryName(stagingLease.Name)!;
+                    stagingLease.Dispose();
+                    TryReclaimExtraction(wrapper);
+                }
+            }
         }
     }
 
@@ -627,13 +641,73 @@ internal sealed class LauncherThemePackStore
     internal static bool IsTransientMoveFailure(IOException error) =>
         error.HResult is unchecked((int)0x80070005) or unchecked((int)0x80070020);
 
-    private string CreateStagingDirectory()
+    // The lease lives outside the ZIP extraction tree. Only the pack directory is
+    // published, so neither a ZIP entry nor the installed theme can supply a lease.
+    internal FileStream CreateStagingLease()
     {
+        EnsureStoreRootForInstall();
         var path = CreateReservedStagingPath();
         Directory.CreateDirectory(path);
         var attributes = File.GetAttributes(path);
         EnsureOrdinaryDirectory(path, attributes, "The staging path must be a normal directory.");
-        return path;
+        var lease = new FileStream(Path.Combine(path, StagingOwner), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            lease.Write(StagingProof(path));
+            lease.Flush(flushToDisk: true);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    private static byte[] StagingProof(string path) =>
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            "LauncherVI.ThemeExtraction.v1\n" + Path.GetFullPath(path).ToUpperInvariant()));
+
+    private void TryReclaimExtraction(string path)
+    {
+        try
+        {
+            string name = Path.GetFileName(path);
+            if (!string.Equals(Path.GetDirectoryName(path), _rootPath, StringComparison.OrdinalIgnoreCase) ||
+                !IsStagingDirectoryName(name) || name.StartsWith(BackupStagingPrefix, StringComparison.Ordinal))
+                return;
+            EnsureOrdinaryDirectory(_rootPath, File.GetAttributes(_rootPath), "Expected an ordinary store.");
+            EnsureOrdinaryDirectory(path, File.GetAttributes(path), "Expected an ordinary staging directory.");
+            string owner = Path.Combine(path, StagingOwner);
+            if (!TryGetAttributes(owner, out var attributes) ||
+                (attributes & (FileAttributes.Directory | FileAttributes.Device | FileAttributes.ReparsePoint)) != 0)
+                return;
+            using (var lease = new FileStream(owner, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var proof = StagingProof(path);
+                if (lease.Length != proof.Length) return;
+                Span<byte> actual = stackalloc byte[proof.Length];
+                lease.ReadExactly(actual);
+                if (!actual.SequenceEqual(proof)) return;
+                if (Directory.EnumerateFileSystemEntries(path)
+                    .Any(entry => Path.GetFileName(entry) is not (StagingOwner or StagingPayload)))
+                    return;
+
+                string payload = Path.Combine(path, StagingPayload);
+                if (TryGetAttributes(payload, out var payloadAttributes))
+                {
+                    EnsureOrdinaryDirectory(payload, payloadAttributes, "Expected an ordinary staging payload.");
+                    EnsureNoReparsePointsRecursively(payload);
+                    DeleteDirectoryTreeRejectingReparsePoints(payload);
+                }
+            }
+            File.Delete(owner);
+            Directory.Delete(path);
+        }
+        catch (Exception error) when (IsRecoverySkipError(error))
+        {
+            // An active lease or a blocked payload keeps its proof for the next load.
+        }
     }
 
     private string CreateReservedStagingPath(bool backup = false)
@@ -1660,7 +1734,7 @@ internal sealed class LauncherThemePackStore
     }
 
     /// <summary>
-    /// Recovers only explicitly named exchange backups after a process kill. A validated
+    /// Reclaims abandoned extractions separately from exchange backups. A validated
     /// backup returns to a missing destination; a validated live theme makes its backup
     /// redundant. Ordinary staging directories are never promoted or deleted by name,
     /// and every ambiguous or damaged case is left untouched.
@@ -1670,6 +1744,8 @@ internal sealed class LauncherThemePackStore
         if (!TryGetAttributes(_rootPath, out var rootAttributes))
             return;
         EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
+        foreach (var path in Directory.EnumerateDirectories(_rootPath, StagingPrefix + "*"))
+            TryReclaimExtraction(path);
         var staged = ScanInterruptedStaging();
         if (staged.Count == 0)
             return;

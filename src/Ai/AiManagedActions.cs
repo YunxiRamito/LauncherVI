@@ -4,9 +4,9 @@ using LauncherVI.Mcp;
 namespace LauncherVI.Ai;
 
 // GUI-only tools. A request carries identifiers, never a model-provided filesystem path.
-internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? Repo = null, string? Version = null, bool IsRollback = false)
+internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? Repo = null, string? Version = null, bool IsRollback = false, bool IsShaderCleanup = false)
 {
-    internal bool IsRestore => !IsRollback && Enabled is null;
+    internal bool IsRestore => !IsRollback && !IsShaderCleanup && Enabled is null;
     internal static bool IsKnown(string name) => name is "restore_save_backup" or "set_mod_enabled" or "restore_settings_backup";
 
     internal static bool Allowed(LauncherAiSettings settings) =>
@@ -40,6 +40,10 @@ internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? 
     {
         string? Field(string key) => args[key] is JsonValue node && node.TryGetValue<string>(out var value)
             && !string.IsNullOrWhiteSpace(value) && value.Length <= 255 && !value.Any(char.IsControl) ? value : null;
+        if (name == "manage_shader_cache" && args.Count == 3 && Field("action") == "clear_repo" &&
+            args["dryRun"] is JsonValue dry && dry.TryGetValue<bool>(out var preview) && !preview &&
+            Field("repoId") is { } repo && LauncherProtocol.IsSafeRepoId(repo))
+            return new("clear_repo", Repo: repo.ToLowerInvariant(), IsShaderCleanup: true);
         if (name == "restore_settings_backup" && args.Count == 1 && Field("scope") is { } scope && scope is "settings" or "appearance")
             return new(scope, IsRollback: true);
         if (name == "restore_save_backup" && args.Count == 1 && Field("backupName") is { } file &&
@@ -55,7 +59,7 @@ internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? 
     }
 
     internal bool Matches(string kind, string id, string repo, string version) =>
-        !IsRestore && string.Equals(kind, "mod", StringComparison.OrdinalIgnoreCase) &&
+        Enabled is not null && string.Equals(kind, "mod", StringComparison.OrdinalIgnoreCase) &&
         string.Equals(id, Id, StringComparison.OrdinalIgnoreCase) &&
         (Repo is null || string.Equals(repo, Repo, StringComparison.OrdinalIgnoreCase)) &&
         (Version is null || string.Equals(version, Version, StringComparison.OrdinalIgnoreCase));

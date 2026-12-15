@@ -133,6 +133,7 @@ public sealed partial class RepositoryManagePane : UserControl
     private bool _deleteShaders = true;
     private bool _busy;
     private int _reloadGeneration;
+    private CancellationTokenSource? _launchCheck;
 
     /// <summary>卸载 / 切换版本之后通知设置页：首页按钮与仓库选择要跟着重算。</summary>
     internal event EventHandler? RepositoryStateChanged;
@@ -149,6 +150,7 @@ public sealed partial class RepositoryManagePane : UserControl
     public RepositoryManagePane()
     {
         InitializeComponent();
+        Unloaded += (_, _) => _launchCheck?.Cancel();
         AddHandler(KeyDownEvent, new KeyEventHandler(Pane_KeyDown), true);
         SizeChanged += (_, _) => UpdateSplitLayout();
         DetailCard.SizeChanged += (_, _) => UpdateDetailResponsiveLayout();
@@ -751,6 +753,7 @@ public sealed partial class RepositoryManagePane : UserControl
     /// <summary>详情卡跟着左侧选中仓库走：仓库头、磁盘占用、着色器选项、已安装版本清单。</summary>
     private void RefreshDetail()
     {
+        _launchCheck?.Cancel();
         var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, _focusRepo));
         DetailCard.Visibility = repository is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateSplitLayout();
@@ -848,6 +851,9 @@ public sealed partial class RepositoryManagePane : UserControl
         var mutedBrush = (Brush)Resources["RepoMutedBrush"];
         var accentBrush = (Brush)Resources["RepoAccentBrush"];
 
+        var settings = LauncherRuntime.Settings;
+        var port = settings.FindInstalled(repository.Repo);
+        var record = (LauncherRuntime.RepositoryCatalog ?? _catalog)?.Find(repository.Repo);
         foreach (var (version, _) in ordered)
         {
             var card = new Border
@@ -935,6 +941,32 @@ public sealed partial class RepositoryManagePane : UserControl
                 TextWrapping = TextWrapping.Wrap,
             });
 
+            string safeId = SanitizeAutomationId($"{repository.Repo}_{version.Version}");
+            var contract = RepositoryLaunchCheck.FindVersion(record, version.Version);
+            bool registered = port is not null && version.Version.Length > 0 && Same(port.Version, version.Version);
+            string registration = registered ? _loc("repoCheckRegistered") : _loc("repoCheckNotCurrent");
+            string source = _loc(RepositoryLaunchCheck.ContractKey(contract));
+            string prefix = $"{_loc("repoCheckTitle")} · {registration} · {source}";
+            string requirements = contract switch
+            {
+                null => _loc("repoCheckExtrasUnknown"),
+                { InvalidRequiredExtras: true } => _loc("repoCheckExtrasInvalid"),
+                _ when !contract.Extras.Any(item => item.Required) => _loc("repoCheckNoExtras"),
+                _ => string.Format(CultureInfo.CurrentCulture, _loc("repoCheckExtrasDeclared"),
+                    contract.Extras.Count(item => item.Required)),
+            };
+            var checkText = new TextBlock
+            {
+                Text = $"{prefix} · {_loc("repoCheckGameUnknown")} · {requirements}",
+                FontSize = 11.5,
+                Foreground = textBrush,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            AutomationProperties.SetAutomationId(checkText, $"RepositoryVersionCheck_{safeId}");
+            body.Children.Add(checkText);
+            if (registered && contract is not null)
+                _ = RefreshLaunchCheckAsync(checkText, prefix, contract, port!.PortDir, settings.GameDir, settings.GameExe);
+
             if (version.Directory.Length > 0)
             {
                 var pathText = new TextBlock
@@ -958,8 +990,6 @@ public sealed partial class RepositoryManagePane : UserControl
                 Spacing = 6,
                 Margin = new Thickness(0, 2, 0, 0),
             };
-
-            string safeId = SanitizeAutomationId($"{repository.Repo}_{version.Version}");
 
             if (!version.Current)
             {
@@ -1011,6 +1041,42 @@ public sealed partial class RepositoryManagePane : UserControl
         }
 
         LauncherCornerStyle.Sweep(VersionsHost, _rounded);
+    }
+
+    private async Task RefreshLaunchCheckAsync(TextBlock label, string prefix, RepositoryVersion contract,
+        string portDir, string gameDir, string gameExe)
+    {
+        using var request = new CancellationTokenSource();
+        _launchCheck = request;
+        var token = request.Token;
+        try
+        {
+            // Rebuilding the list, typing in search and refreshing disk usage may all replace this card.
+            await Task.Delay(150, token);
+            var result = await Task.Run(async () =>
+            {
+                string game = RepositoryLaunchCheck.GameKey(contract, gameDir, gameExe);
+                string extras = await RepositoryLaunchCheck.RequiredKeyAsync(contract, portDir, token).ConfigureAwait(false);
+                string? runtime = await RepositoryLaunchCheck.OptionalRuntimeKeyAsync(contract, portDir, token).ConfigureAwait(false);
+                return (game, extras, runtime);
+            }, token);
+            if (!token.IsCancellationRequested && ReferenceEquals(_launchCheck, request) && label.IsLoaded)
+            {
+                string runtime = result.runtime is { } key ? $" · {_loc(key)}" : string.Empty;
+                label.Text = $"{prefix} · {_loc(result.game)} · {_loc(result.extras)}{runtime}";
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or System.Security.SecurityException or System.Runtime.InteropServices.COMException)
+        {
+            // Keep the unverified wording. This optional read must never trigger a repair or block launch.
+            LauncherLog.Write("repository", $"Preflight unavailable ({error.GetType().Name})");
+        }
+        finally
+        {
+            if (ReferenceEquals(_launchCheck, request)) _launchCheck = null;
+        }
     }
 
     private Border CreatePill(string text, bool installed, bool warning)

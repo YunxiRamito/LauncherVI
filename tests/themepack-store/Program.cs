@@ -306,6 +306,7 @@ internal static class Program
             var orphanStore = new LauncherThemePackStore();
             Assert(!orphanStore.Uninstall("orphan-theme") && Directory.Exists(orphanBackup),
                 "uninstall of a missing live theme preserves its backup");
+            CheckExtractionLeases(testRoot);
             Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", storePath);
 
             Assert(store.Uninstall(installed.Id), "installed package uninstalls");
@@ -320,6 +321,82 @@ internal static class Program
             Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", null);
             Directory.Delete(testRoot, recursive: true);
         }
+    }
+
+    private static void CheckExtractionLeases(string testRoot)
+    {
+        string root = Path.Combine(testRoot, "lease-store");
+        Directory.CreateDirectory(root);
+        Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", root);
+        var writer = new LauncherThemePackStore();
+        var reader = new LauncherThemePackStore();
+        string wrapper;
+        using (var lease = writer.CreateStagingLease())
+        {
+            wrapper = Path.GetDirectoryName(lease.Name)!;
+            string pack = Directory.CreateDirectory(Path.Combine(wrapper, "pack")).FullName;
+            File.WriteAllText(Path.Combine(pack, "partial"), "incomplete");
+            Assert(reader.LoadInstalled().Count == 0 && File.Exists(Path.Combine(pack, "partial")),
+                "a second instance leaves an active extraction alone");
+        }
+        Assert(reader.LoadInstalled().Count == 0 && !Directory.Exists(wrapper),
+            "after an interruption an unlocked partial extraction is reclaimed");
+
+        using (var lease = writer.CreateStagingLease())
+            wrapper = Path.GetDirectoryName(lease.Name)!;
+        reader.LoadInstalled();
+        Assert(!Directory.Exists(wrapper), "post-publish wrapper without a payload is reclaimed");
+
+        string owner;
+        using (var lease = writer.CreateStagingLease())
+            owner = lease.Name;
+        wrapper = Path.GetDirectoryName(owner)!;
+        string payload = Directory.CreateDirectory(Path.Combine(wrapper, "pack")).FullName;
+        string data = Path.Combine(payload, "partial");
+        File.WriteAllText(data, "keep");
+        string other = Directory.CreateDirectory(Path.Combine(root, ".staging-" + Guid.NewGuid().ToString("N"))).FullName;
+        string copied = Path.Combine(other, Path.GetFileName(owner));
+        File.Copy(owner, copied);
+        string note = Path.Combine(wrapper, "unknown.txt");
+        File.WriteAllText(note, "not ours");
+        reader.LoadInstalled();
+        Assert(File.Exists(copied) && File.Exists(note) && File.Exists(data),
+            "a copied proof and a wrapper with unrelated siblings are both preserved");
+        File.Delete(note);
+        var proof = File.ReadAllBytes(owner);
+        File.WriteAllBytes(owner, proof[..^1]);
+        reader.LoadInstalled();
+        Assert(File.Exists(data), "a truncated proof cannot authorize deletion");
+        File.WriteAllBytes(owner, proof);
+
+        string link = Path.Combine(payload, "link");
+        string outside = Directory.CreateDirectory(Path.Combine(testRoot, "external")).FullName;
+        File.WriteAllText(Path.Combine(outside, "sentinel"), "keep");
+        try
+        {
+            Directory.CreateSymbolicLink(link, outside);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            Console.WriteLine("SKIP symbolic link creation unavailable");
+        }
+        if (Directory.Exists(link))
+        {
+            reader.LoadInstalled();
+            Assert(Directory.Exists(link) && File.Exists(data) && File.Exists(owner) &&
+                File.Exists(Path.Combine(outside, "sentinel")), "a nested link prevents even partial cleanup");
+            Directory.Delete(link);
+            Console.WriteLine("PASS extraction rejects nested links");
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            using var busy = new FileStream(data, FileMode.Open, FileAccess.Read, FileShare.None);
+            reader.LoadInstalled();
+            Assert(File.Exists(data) && File.Exists(owner), "failed cleanup retains its proof");
+        }
+        reader.LoadInstalled();
+        Assert(!Directory.Exists(wrapper) && File.Exists(copied), "retry reclaims only the owned extraction");
+        Console.WriteLine("PASS interrupted extraction, exclusive lease, proof validation and retry");
     }
 
     private static void CreateSmallPackage(string path)

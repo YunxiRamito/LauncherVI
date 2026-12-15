@@ -11,6 +11,8 @@
     <Compile Include="Program.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
+    <Compile Include="LaunchCheckTests.cs" />
+    <Compile Include="../../src/Repository/RepositoryLaunchCheck.cs" Link="RepositoryLaunchCheck.cs" />
     <Compile Include="FlyoutIniChecks.cs" />
     <Compile Include="../../src/Settings/LaunchParamsFlyoutPane.Ini.cs" Link="LaunchParamsFlyoutPane.Ini.cs" />
     <Compile Include="../../src/Engine/RequiredExtraPolicy.cs" Link="RequiredExtraPolicy.cs" />

@@ -11,6 +11,7 @@ namespace LauncherVI;
 public sealed partial class AiChatDrawerPane
 {
     private bool _managedActionBusy;
+    internal Func<string, Func<bool>, Task<string>>? ConfirmShaderCleanup { get; set; }
 
     private void BindManagedActions()
     {
@@ -50,6 +51,13 @@ public sealed partial class AiChatDrawerPane
         if (!CanProceed() || XamlRoot is not { } root) return "cancelled";
         var settings = LauncherRuntime.Settings;
         if (Running(settings)) return "game_running";
+        if (request.IsShaderCleanup)
+        {
+            if (ConfirmShaderCleanup is not { } confirm || request.Repo is not { } repo) return "gui_unavailable";
+            string outcome = await confirm(repo, () => CanProceed() && !Running(LauncherRuntime.Settings));
+            LauncherLog.Write("precompile", $"AI shader cleanup confirmation: {outcome}");
+            return outcome;
+        }
 
         // Fetch the target from the same stores used by list_saves_and_mods. Nothing from the model
         // is combined into a path. A second lookup after consent protects against changed selection.

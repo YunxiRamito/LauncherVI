@@ -277,7 +277,12 @@ internal sealed class AiChatOrchestrator
                     ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject(), ["additionalProperties"] = false }
                 });
             if (combinedTools is not null && ManagedActionDispatch is not null && AiManagedAction.Allowed(settings))
+            {
+                foreach (var definition in combinedTools.OfType<JsonObject>())
+                    if (definition["name"]?.GetValue<string>() == "manage_shader_cache")
+                        definition["description"] = "Inspect or preview shader cache cleanup. Deletion requires clear_repo, the exact selected repoId, dryRun=false and native confirmation. Never retry after refusal.";
                 AiManagedAction.Advertise(combinedTools);
+            }
             if (useMemes)
             {
                 combinedTools ??= new JsonArray();
@@ -315,6 +320,7 @@ internal sealed class AiChatOrchestrator
                         }
                     }
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch
                 {
                     // Website MCP is optional; never block local chat.
@@ -554,7 +560,9 @@ internal sealed class AiChatOrchestrator
         if (fileSession.Mode == McpFileAccessMode.ReadOnly && !McpToolDefinitions.IsReadOnlyCall(toolName, args))
             return (false, "{\"ok\":false,\"error\":\"read_only\"}", "只读模式下无法执行此操作");
 
-        if (AiManagedAction.IsKnown(toolName))
+        // In the drawer, real cleanup must never fall through to the headless executor.
+        if (AiManagedAction.IsKnown(toolName) ||
+            (toolName == "manage_shader_cache" && !McpToolDefinitions.IsShaderCachePreview(args)))
         {
             if (!AiManagedAction.Allowed(settings) || ManagedActionDispatch is not { } dispatch)
                 return (false, "{\"ok\":false,\"error\":\"gui_unavailable\"}", "需要启动器内确认");
