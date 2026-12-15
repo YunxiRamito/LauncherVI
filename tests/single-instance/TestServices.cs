@@ -1,5 +1,4 @@
-// Use the real startup gate, named mutex, activation pipe and Win32 notice.
-// Replace the installer, localization and settings so no user data is touched.
+// Exercise the real startup gate, mutex and activation pipe without touching an installation.
 namespace LauncherVI.Updates
 {
     internal static class UpdateWatchdog
@@ -24,22 +23,5 @@ namespace LauncherVI.Engine
     {
         internal static void Write(string category, string message) { }
         internal static void Warn(string category, string message) { }
-    }
-
-    internal static class LauncherRuntime
-    {
-        internal static class Settings
-        {
-            internal static class Ui
-            {
-                internal const string Language = "en";
-            }
-        }
-    }
-
-    internal sealed class LauncherText
-    {
-        internal LauncherText(System.Globalization.CultureInfo culture, string language) { }
-        internal string Get(string key) => "Launcher VI check " + Environment.GetEnvironmentVariable("VI_CHECK_ID");
     }
 }

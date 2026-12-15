@@ -4,10 +4,17 @@ using LauncherVI;
 const string health = "--launchervi-health-v1";
 if (Environment.GetEnvironmentVariable("VI_CHECK_ID") is not null)
 {
-    // A failed assertion in the parent must not strand a test dialog or a blocked reader.
+    // A failed assertion in the parent must not strand a blocked reader.
     using var timeout = new Timer(_ => Environment.Exit(124), null, 30000, Timeout.Infinite);
     if (LauncherWindowStartup.Prepare(args, out bool probe) is int code)
         return code;
+
+    if (args.Contains("--no-listener"))
+    {
+        Console.WriteLine("OWNER");
+        Console.ReadLine();
+        return 0;
+    }
 
     // Keep the owning thread alive after the simulated READY handshake.
     using var stop = new CancellationTokenSource();
@@ -48,30 +55,20 @@ static void Exited(Process child, int code)
         throw new Exception($"Child {child.Id} did not exit with code {code}");
 }
 
-void DismissAndCheckExit(Process owner, Process duplicate)
-{
-    Expect(owner, "Open");
-    if (!SpinWait.SpinUntil(() =>
-    {
-        duplicate.Refresh();
-        return duplicate.MainWindowTitle == "Launcher VI check " + id && duplicate.CloseMainWindow();
-    }, 8000))
-        throw new Exception("The duplicate did not show its own dismissible notice");
-    Exited(duplicate, 0);
-}
-
 // A double click during installation must wait without reserving the window mutex.
 using var click = Start("--wait-for-update");
 Expect(click, "WAIT");
 using var updated = Start(health);
 Expect(updated, "READY");
 click.StandardInput.WriteLine("release");
-DismissAndCheckExit(updated, click);
+Expect(updated, "Open");
+Exited(click, 0);
 Console.WriteLine("PASS: a concurrent launch waits for the post-update owner");
 
 using var later = Start();
-DismissAndCheckExit(updated, later);
-Console.WriteLine("PASS: dismissing a later duplicate notice exits the second process");
+Expect(updated, "Open");
+Exited(later, 0);
+Console.WriteLine("PASS: a later launch wakes the owner and exits without user input");
 
 using var link = Start("ramirinkovi://account");
 Expect(updated, "Account");
@@ -82,9 +79,12 @@ Console.WriteLine("PASS: the post-update owner receives protocol requests and re
 
 updated.StandardInput.WriteLine("close");
 Exited(updated, 0);
-using var restart = Start();
+using var restart = Start("--no-listener");
 Expect(restart, "OWNER");
+using var unavailable = Start();
+Exited(unavailable, 0);
+if (restart.HasExited) throw new Exception("The original owner must survive a failed handoff");
 restart.StandardInput.WriteLine("close");
 Exited(restart, 0);
-Console.WriteLine("PASS: a clean restart can own the window again");
+Console.WriteLine("PASS: after restart, a duplicate exits silently even when the pipe is unavailable");
 return 0;

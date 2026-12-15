@@ -29,29 +29,21 @@ internal static class LauncherWindowStartup
 
         if (healthProbe)
         {
-            // 不能让其他进程代报健康，也不能让更新助手卡在重复启动弹窗上。
+            // 不能让其他进程代报健康，直接向更新助手报告失败。
             LauncherLog.Warn("update", "已有启动器持有主窗口，更新后的进程无法接管。");
             return 1;
         }
 
         bool isProtocol = LauncherProtocol.TryGetRequest(null, Environment.GetCommandLineArgs(), out var protocolRequest);
         var request = isProtocol ? protocolRequest : LauncherProtocolRequest.Open;
-        // 普通重复启动的激活包很小，等 6 秒才弹框太迟钝；协议回调继续给足 6 秒。
-        bool delivered = LauncherSingleInstance.TrySendRequest(request, isProtocol ? 6000 : 3000);
-        if (delivered)
-        {
-            LauncherProtocol.TryReturnToRunningWindow();
-            LauncherLog.Write("app", "已有启动器在运行：已请求它显示窗口，本实例退出。");
-        }
-        else
+        // 主窗口收到 Open 后会从托盘或最小化状态恢复并前置。只有管道未应答时
+        // 才从当前进程尝试唤起同路径窗口，避免重复抢焦点。
+        if (!LauncherSingleInstance.TrySendRequest(request, isProtocol ? 6000 : 3000))
         {
             LauncherLog.Write("protocol", "已有实例在运行，但激活投递超时。");
-            LauncherLog.Write("app", "已有启动器在运行：无法通知它前置窗口，本实例退出。");
+            if (request.Activation != LauncherProtocolActivation.ReloadSettings)
+                LauncherProtocol.TryReturnToRunningWindow();
         }
-
-        // 协议回调（浏览器点链接）静默转发即可；普通再启动一次才需要说明「为什么又退出来了」。
-        if (!isProtocol)
-            LauncherDuplicateNotice.Show(delivered);
         return 0;
     }
 }

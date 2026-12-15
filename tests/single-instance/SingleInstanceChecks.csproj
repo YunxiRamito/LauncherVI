@@ -8,7 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/App/LauncherWindowStartup.cs" Link="LauncherWindowStartup.cs" />
-    <Compile Include="../../src/App/LauncherDuplicateNotice.cs" Link="LauncherDuplicateNotice.cs" />
     <Compile Include="../../src/Shared/LauncherSingleInstance.cs" Link="LauncherSingleInstance.cs" />
     <Compile Include="../../src/Shared/LauncherProtocol.cs" Link="LauncherProtocol.cs" />
   </ItemGroup>
