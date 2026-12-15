@@ -368,6 +368,9 @@ internal sealed class RepositoryCatalog
 {
     internal IReadOnlyList<RepositoryRecord> Repositories { get; init; } = [];
 
+    // 仅供桌面仓库列表展示。查找、选版和部署始终只遍历 Repositories。
+    internal IReadOnlyList<RepositoryRecord> Previews { get; init; } = [];
+
     /// <summary>服务端响应头 ETag，用于启动前发送 If-None-Match 轻量对比云端契约。</summary>
     internal string? Etag { get; set; }
 
@@ -411,6 +414,7 @@ internal sealed class RepositoryCatalog
             throw new InvalidDataException("仓库目录缺少 repos 数组");
 
         var repositories = new List<RepositoryRecord>();
+        var previews = new List<RepositoryRecord>();
         foreach (JsonNode? node in list)
         {
             if (node is not JsonObject item)
@@ -418,6 +422,25 @@ internal sealed class RepositoryCatalog
             string repo = Text(item["repo"]);
             if (!Regex.IsMatch(repo, @"^[\w.-]+/[\w.-]+$", RegexOptions.CultureInvariant))
                 continue;
+
+            // 看原始数组，不能把解析后恰好剩零个版本的损坏契约当成预告。
+            if (item.TryGetPropertyValue("previewOnly", out var marker))
+            {
+                if (marker is not JsonValue value || !value.TryGetValue<bool>(out bool previewOnly))
+                    continue;
+                if (previewOnly)
+                {
+                    if (item["versions"] is JsonArray { Count: 0 })
+                        previews.Add(new RepositoryRecord
+                        {
+                            Repo = repo,
+                            Icon = Text(item["icon"]),
+                            Titles = LocaleMap(item["title"]),
+                            Descriptions = LocaleMap(item["description"]),
+                        });
+                    continue;
+                }
+            }
 
             var versions = new List<RepositoryVersion>();
             if (item["versions"] is JsonArray versionNodes)
@@ -489,8 +512,17 @@ internal sealed class RepositoryCatalog
                 LaunchProfileJson = RawJsonOrNull(item["launchProfile"]),
             });
         }
-        return new RepositoryCatalog { Repositories = repositories };
+        return Create(repositories, previews);
     }
+
+    // 同名有效仓库（包括本机已安装的退役版本）优先，避免预告遮住可用安装。
+    internal static RepositoryCatalog Create(IReadOnlyList<RepositoryRecord> repositories,
+        IReadOnlyList<RepositoryRecord> previews) => new()
+    {
+        Repositories = repositories,
+        Previews = previews.ExceptBy(repositories.Select(repo => repo.Repo),
+            preview => preview.Repo, StringComparer.OrdinalIgnoreCase).ToList(),
+    };
 
     private static List<RepositoryBuild> ParseBuilds(JsonObject version)
     {

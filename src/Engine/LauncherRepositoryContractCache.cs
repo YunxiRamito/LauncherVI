@@ -228,7 +228,7 @@ internal static class LauncherRepositoryContractCache
             else
                 repositories.Add(record);
         }
-        return new RepositoryCatalog { Repositories = repositories };
+        return RepositoryCatalog.Create(repositories, live.Previews);
     }
 
     // ------------------------------------------------------------------ 内部

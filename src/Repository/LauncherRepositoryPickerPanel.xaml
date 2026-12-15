@@ -345,6 +345,7 @@
 
                                             <!-- 一级页右侧：干净统一的 > 导航箭头 -->
                                             <FontIcon Grid.Column="2" Glyph="&#xE76C;"
+                                                      Visibility="{x:Bind NavigationVisibility, Mode=OneTime}"
                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                       FontSize="10.5"
                                                       Foreground="{StaticResource PanelMutedBrush}"
