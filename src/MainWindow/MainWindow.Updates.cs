@@ -482,7 +482,7 @@ public sealed partial class MainWindow
                 or ArgumentException or UnauthorizedAccessException or SecurityException or Win32Exception)
             {
                 LauncherLog.Write("update", $"更新下载失败：{error.Message}");
-                ShowLauncherNotice("launcher.failure", _text.Get("updates"), _text.Get("updateFailed") + "\n" + error.Message);
+                ShowLauncherNotice("launcher.failure", _text.Get("updates"), UpdateFailureMessage(error));
             }
             finally
             {
@@ -633,7 +633,7 @@ public sealed partial class MainWindow
                 installFailed = true;
                 PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Failed, release.Version,
                     CanInstall: true, SourceConfigured: true));
-                await ShowErrorDialogAsync(_text.Get("updates"), _text.Get("updateFailed") + "\n" + error.Message)
+                await ShowErrorDialogAsync(_text.Get("updates"), UpdateFailureMessage(error))
                     .ConfigureAwait(true);
             }
         }
@@ -646,6 +646,10 @@ public sealed partial class MainWindow
                     _availableUpdate.Version, CanInstall: true, SourceConfigured: true));
         }
     }
+
+    private string UpdateFailureMessage(Exception error) => error is UpdateHelperPathTooLongException
+        ? _text.Get("updateHelperPathTooLong")
+        : _text.Get("updateFailed") + "\n" + error.Message;
 
     /// <summary>
     /// 快照发出去之前补两样只读上下文：release 日志与「该版本不再提醒」的版本号。
