@@ -65,13 +65,28 @@ public sealed partial class MainWindow
         });
     }
 
-    private async Task<string> ClearShadersAsync()
+    private Task<string> ClearShadersAsync() => ClearShadersCoreAsync(null, null, null);
+
+    private async Task<string> ConfirmAiShaderCleanupAsync(string repo, Func<bool> allowed)
+    {
+        string outcome = "operation_failed";
+        var message = await ClearShadersCoreAsync(repo, allowed, status => outcome = status);
+        return message.Length == 0 ? "cancelled" : outcome;
+    }
+
+    private async Task<string> ClearShadersCoreAsync(string? expectedRepo, Func<bool>? allowed, Action<string>? report)
     {
         using var operation = LauncherRuntime.PortOperation.TryEnter();
-        if (operation is null || _closed || _clearingShaders || ShaderCacheInUse())
+        if (operation is null || _closed || _clearingShaders || Volatile.Read(ref _autoPruningShaders) != 0 || ShaderCacheInUse())
             return _text.Get("shaderCleanupBusy");
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
+        if (expectedRepo is not null && !string.Equals(expectedRepo, repo, StringComparison.OrdinalIgnoreCase))
+        {
+            report?.Invoke("target_changed");
+            return _text.Get("shaderCleanupBusy");
+        }
+        if (allowed is not null && !allowed()) return string.Empty;
         if (string.IsNullOrWhiteSpace(repo))
             return _text.Get("precompileNoRepo");
         if (repo == LauncherLocalRepository.Id)
@@ -97,7 +112,9 @@ public sealed partial class MainWindow
                 defaultButton: ContentDialogButton.Close);
             if (await LauncherDialog.ShowSerializedAsync(dialog, "precompile") != ContentDialogResult.Primary || _closed)
                 return string.Empty;
+            if (allowed is not null && !allowed()) return string.Empty;
             if (ShaderCacheInUse() || settings != LauncherRuntime.Settings || repo != settings.Ui.SelectedRepo ||
+                version != LauncherPrecompile.InstalledVersionOf(settings, repo) ||
                 directory != LauncherPrecompile.PortCacheDir(settings, repo))
                 return _text.Get("shaderCleanupBusy");
 
@@ -121,6 +138,7 @@ public sealed partial class MainWindow
                 return _text.Get("shaderCleanupSaveFailed");
             if (result.Failed != 0)
                 return string.Format(_text.Get("shaderCleanupPartial"), result.Failed);
+            report?.Invoke(result.Files == 0 ? "unchanged" : "completed");
             return result.Files == 0 ? _text.Get("shaderCleanupEmpty")
                 : string.Format(_text.Get("shaderCleanupDone"), result.Files, LauncherPaths.FormatBytes(result.Bytes));
         }

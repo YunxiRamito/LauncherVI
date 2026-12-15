@@ -600,14 +600,13 @@ internal static class AiProtocolClient
 
     // ── Website Public Read-Only Remote MCP (/mcp) ────────────────────────
 
-    private static IReadOnlyList<AiWebsiteToolDef>? _cachedWebsiteTools;
-    private static DateTimeOffset _websiteToolsCachedAt;
+    private static readonly AiWebsiteToolCache WebsiteTools = new();
 
-    internal static async Task<IReadOnlyList<AiWebsiteToolDef>> ListWebsiteMcpToolsAsync(CancellationToken ct)
+    internal static Task<IReadOnlyList<AiWebsiteToolDef>> ListWebsiteMcpToolsAsync(CancellationToken ct) =>
+        WebsiteTools.GetAsync(FetchWebsiteToolsAsync, ct);
+
+    private static async Task<IReadOnlyList<AiWebsiteToolDef>> FetchWebsiteToolsAsync(CancellationToken ct)
     {
-        if (_cachedWebsiteTools is not null && DateTimeOffset.UtcNow - _websiteToolsCachedAt < TimeSpan.FromMinutes(15))
-            return _cachedWebsiteTools;
-
         var rpcBody = new JsonObject
         {
             ["jsonrpc"] = "2.0",
@@ -616,9 +615,9 @@ internal static class AiProtocolClient
             ["params"] = new JsonObject()
         }.ToJsonString();
 
-        JsonObject? response = await SendWebsiteMcpRpcAsync(rpcBody, ct).ConfigureAwait(false);
+        JsonObject? response = await SendWebsiteMcpRpcAsync(rpcBody, ct, timeoutSeconds: 4).ConfigureAwait(false);
         var list = new List<AiWebsiteToolDef>();
-        if (response?["result"] is JsonObject res && res["tools"] is JsonArray arr)
+        if (response?["error"] is null && response?["result"] is JsonObject res && res["tools"] is JsonArray arr)
         {
             foreach (var node in arr)
             {
@@ -633,8 +632,6 @@ internal static class AiProtocolClient
             }
         }
 
-        _cachedWebsiteTools = list;
-        _websiteToolsCachedAt = DateTimeOffset.UtcNow;
         return list;
     }
 
@@ -667,7 +664,7 @@ internal static class AiProtocolClient
         return response.ToJsonString();
     }
 
-    private static async Task<JsonObject?> SendWebsiteMcpRpcAsync(string rpcBody, CancellationToken ct)
+    private static async Task<JsonObject?> SendWebsiteMcpRpcAsync(string rpcBody, CancellationToken ct, int timeoutSeconds = 12)
     {
         var client = GetHttpClient();
         foreach (Uri origin in ResolveOfficialOrigins())
@@ -675,7 +672,7 @@ internal static class AiProtocolClient
             try
             {
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/mcp"))
                 {

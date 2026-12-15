@@ -25,13 +25,36 @@ void Check(bool condition, string name)
 
 if (args.Contains("--response-only"))
 {
+    await WebsiteCatalogChecksAsync();
     await AiResponseChecks.RunAsync(Check);
     Console.WriteLine($"AI Response Checks: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }
 
+async Task WebsiteCatalogChecksAsync()
+{
+    var cache = new AiWebsiteToolCache();
+    AiWebsiteToolDef[] catalog = [new("site_test", "test", "read", new JsonObject())];
+    int requests = 0;
+    var loaded = new TaskCompletionSource<IReadOnlyList<AiWebsiteToolDef>>(TaskCreationOptions.RunContinuationsAsynchronously);
+    Task<IReadOnlyList<AiWebsiteToolDef>> Fetch(CancellationToken _) =>
+        ++requests == 1 ? Task.FromResult<IReadOnlyList<AiWebsiteToolDef>>([]) : loaded.Task;
+    Check((await cache.GetAsync(Fetch, default)).Count == 0, "Temporary tool discovery failure is optional");
+    var first = cache.GetAsync(Fetch, default);
+    var second = cache.GetAsync(Fetch, default);
+    using var cancelled = new CancellationTokenSource();
+    var waiter = cache.GetAsync(Fetch, cancelled.Token);
+    cancelled.Cancel();
+    try { await waiter; Check(false, "Waiting discovery should cancel"); }
+    catch (OperationCanceledException) { Check(true, "Waiting discovery cancels independently"); }
+    loaded.SetResult(catalog);
+    Check((await first).Count == 1 && (await second).Count == 1 && requests == 2,
+        "Empty discovery retries next turn and concurrent callers share success");
+}
+
 if (!args.Contains("--presentation-only") && !args.Contains("--managed-only"))
 {
+    await WebsiteCatalogChecksAsync();
     await AiReasoningCapabilitiesChecks.RunAsync(Check);
     if (args.Contains("--capabilities-only")) return failed == 0 ? 0 : 1;
 }

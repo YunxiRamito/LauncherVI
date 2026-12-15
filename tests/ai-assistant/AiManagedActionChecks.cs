@@ -65,7 +65,11 @@ internal static class AiManagedActionChecks
                         new("restore", restore, """{"backupName":"test.zip"}"""),
                         new("again", restore, """{"backupName":"test.zip"}"""),
                         new("toggle", mod, """{"modId":"test","enabled":false}"""),
-                        new("rollback", "restore_settings_backup", """{"scope":"appearance"}""")
+                        new("rollback", "restore_settings_backup", """{"scope":"appearance"}"""),
+                        new("clear", "manage_shader_cache", """{"action":"clear_repo","repoId":"demo/port","dryRun":false}"""),
+                        new("duplicate", "manage_shader_cache", """{"action":"clear_repo","repoId":"DEMO/PORT","dryRun":false}"""),
+                        new("overscope", "manage_shader_cache", """{"action":"clear_all","dryRun":false}"""),
+                        new("path", "manage_shader_cache", """{"action":"clear_repo","repoId":"demo/port","dryRun":false,"path":"untrusted"}""")
                     ] });
                 }
                 else emit(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
@@ -73,8 +77,9 @@ internal static class AiManagedActionChecks
             };
             await chat.SendUserMessageAsync("test", settings, new(), CancellationToken.None);
             var errors = chat.History.Where(m => m.Role == "tool").Select(m => JsonNode.Parse(m.Content)!["error"]?.GetValue<string>()).ToArray();
-            check(dispatched == (available ? 3 : 0) && errors.SequenceEqual(available
-                    ? [expected, "already_requested", "game_running", "game_running"] : new[] { expected, expected, expected, expected }),
+            check(dispatched == (available ? 4 : 0) && errors.SequenceEqual(available
+                    ? [expected, "already_requested", "game_running", "game_running", "game_running", "already_requested", "invalid_arguments", "invalid_arguments"]
+                    : Enumerable.Repeat(expected, 8).ToArray()),
                 "Refuse stale or duplicate requests and preserve native refusal " + expected);
         }
         try
