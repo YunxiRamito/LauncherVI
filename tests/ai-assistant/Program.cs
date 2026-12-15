@@ -23,6 +23,13 @@ void Check(bool condition, string name)
     }
 }
 
+if (args.Contains("--response-only"))
+{
+    await AiResponseChecks.RunAsync(Check);
+    Console.WriteLine($"AI Response Checks: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
+
 if (!args.Contains("--presentation-only") && !args.Contains("--managed-only"))
 {
     await AiReasoningCapabilitiesChecks.RunAsync(Check);
