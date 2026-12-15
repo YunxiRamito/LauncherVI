@@ -12,13 +12,14 @@ public sealed partial class MainWindow
     private static string FailureQueue => Path.Combine(LauncherPaths.CrashQueueDir, "operations");
 
     internal static void ReportLaunchFailure(string stage, string? detail = null, Exception? error = null,
-        int? exitCode = null, string? repo = null, string? operation = null, double? elapsedSeconds = null)
+        int? exitCode = null, string? repo = null, string? operation = null, double? elapsedSeconds = null,
+        LauncherNativeFault? nativeExit = null, string? runVersion = null)
     {
         try
         {
             var known = LauncherRuntime.RepositoryCatalog?.Repositories.FirstOrDefault(
                 r => string.Equals(r.Repo, repo, StringComparison.OrdinalIgnoreCase));
-            string? installed = known is null ? null : LauncherRuntime.InstalledFor(known.Repo)?.Version;
+            string? installed = known is null ? null : runVersion ?? LauncherRuntime.InstalledFor(known.Repo)?.Version;
             string locale = LauncherRuntime.Settings.Ui.Language ?? "";
             var report = LauncherFailureReport.Create(stage, detail, error, exitCode, known?.Repo, operation, elapsedSeconds, installed);
             if (report is null || !report.ShouldQueue(Environment.TickCount64)) return;
@@ -26,8 +27,10 @@ public sealed partial class MainWindow
             {
                 try
                 {
+                    var fault = stage == "launch-early-exit" && known is not null && nativeExit is { } identity
+                        ? await identity.FindAsync().ConfigureAwait(false) : null;
                     lock (FailureWrite)
-                        if (report.Write(LauncherBuildInfo.Version, FailureQueue, locale) is null) return;
+                        if (report.Write(LauncherBuildInfo.Version, FailureQueue, locale, fault) is null) return;
                     await FlushOperationReportsAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Operation receipt: " + ex.GetType().Name); }
