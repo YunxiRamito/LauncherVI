@@ -240,13 +240,13 @@ public sealed partial class SettingsPane : UserControl
             ThemePackOpenWorkshopButton, ThemeStatusBarScaleSlider];
         _appearanceCards = [ThemeColorCard, ThemeCard, WindowStyleCard, MotionEffectsCard, MaterialCard, ThemeSoundCard, ThemePacksCard];
         // 通用页的控件与卡片顺序与 GeneralSettingsContent 一致：
-        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 界面缩放。
+        // 语言 → 快捷栏 → 托盘行为 → 窗口比例 → 记住窗口位置 → 内存清理 → 界面缩放。
         _generalAppearanceFields = [LanguageSelector, SettingsRailToggle, TrayCloseComboBox, WindowRatioComboBox,
-            RememberWindowBoundsToggle, UiScaleModeComboBox, UiScaleNumberBox,
+            RememberWindowBoundsToggle, MemoryCleanupToggle, UiScaleModeComboBox, UiScaleNumberBox,
             RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox, RailWidgetsCheckBox,
             RailConnectionCheckBox, RailGameDirectoryCheckBox, RailLaunchParamsCheckBox, RailSavesCheckBox,
             RailPrecompileCheckBox, RailModsCheckBox, RailUpdatesCheckBox, RailWorkshopCheckBox, RailAboutCheckBox];
-        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, ScaleCard];
+        _generalAppearanceCards = [LanguageCard, SettingsRailCard, TrayBehaviorCard, WindowRatioCard, RememberWindowBoundsCard, MemoryCleanupCard, ScaleCard];
         _sliderRepeatTimer = DispatcherQueue.CreateTimer();
         _sliderRepeatTimer.Interval = TimeSpan.FromMilliseconds(50);
         _sliderRepeatTimer.Tick += (_, _) =>
@@ -964,6 +964,10 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(UiScaleNumberBox, _text("appearanceScalePercent"));
         AutomationProperties.SetLabeledBy(WindowRatioComboBox, WindowRatioLabel);
         AutomationProperties.SetName(RememberWindowBoundsToggle, RememberWindowBoundsLabel.Text);
+        MemoryCleanupLabel.Text = _text("memoryCleanupLabel");
+        MemoryCleanupDescription.Text = _text("memoryCleanupDescription");
+        AutomationProperties.SetName(MemoryCleanupToggle, MemoryCleanupLabel.Text);
+        AutomationProperties.SetHelpText(MemoryCleanupToggle, MemoryCleanupDescription.Text);
         SetItemText(ThemeComboBox, ["appearanceLight", "appearanceDark", "appearanceSystem"]);
         ApplyThemeColorOptions();
         ApplyPersonalizationDescription();
@@ -1023,6 +1027,15 @@ public sealed partial class SettingsPane : UserControl
     {
         if (_appearanceReady)
             Commit(_appearance with { EnableSettingsRail = SettingsRailToggle.IsOn });
+    }
+
+    private void MemoryCleanupToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (!_appearanceReady || MemoryCleanupToggle.IsOn == LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame)
+            return;
+        LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame = MemoryCleanupToggle.IsOn;
+        LauncherRuntime.Save();
+        NotificationSoundRequested?.Invoke(this, "toggle");
     }
 
     private void RememberWindowBoundsToggle_Toggled(object sender, RoutedEventArgs args)
@@ -1109,6 +1122,7 @@ public sealed partial class SettingsPane : UserControl
             _ => 0,
         };
         RememberWindowBoundsToggle.IsOn = _appearance.RememberWindowBounds;
+        MemoryCleanupToggle.IsOn = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
         SettingsRailToggle.IsOn = _appearance.EnableSettingsRail;
         SyncTrayCloseToggle();
         var pinned = _appearance.PinnedSettingsPages.ToHashSet(StringComparer.Ordinal);

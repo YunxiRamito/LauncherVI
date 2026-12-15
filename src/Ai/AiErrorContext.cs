@@ -11,6 +11,28 @@ internal sealed record AiErrorContext(
     string? RepoId = null,
     string? LogExcerpt = null);
 
+internal readonly record struct AiErrorGuidanceCopy(string Key, string Fallback);
+
+internal static class AiErrorGuidance
+{
+    internal static AiErrorGuidanceCopy? ForOfficialStreamCode(string? code) => code switch
+    {
+        "timeout" => new("aiOfficialTimeout",
+            "官方 AI 响应超时，模型可能仍在推理或执行工具。请稍后重试；若反复超时，可缩短输入或切换自定义 API。"),
+        "response_truncated" => new("aiOfficialResponseTruncated",
+            "官方 AI 回复达到长度上限，本次响应被截断。请缩短输入或减少工具后重试，或切换自定义 API。"),
+        "stream_incomplete" => new("aiOfficialStreamIncomplete",
+            "官方 AI 回复中断，本次响应未完成。请重试；若反复中断，可缩短输入或切换自定义 API。"),
+        "upstream_failed" => new("aiOfficialUpstreamFailed",
+            "官方 AI 上游响应异常，本次回复未完成。请稍后重试；若反复出现，可缩短输入或切换自定义 API。"),
+        "upstream_error" or "upstream_rate_limited" => new("aiOfficialUpstreamUnavailable",
+            "官方 AI 上游暂时不可用或限流，请稍后重试，或切换自定义 API。"),
+        "invalid_tool_call" => new("aiOfficialInvalidToolCall",
+            "官方 AI 返回的工具调用不完整，已停止本轮操作。请重试或缩短输入。"),
+        _ => null,
+    };
+}
+
 /// <summary>
 /// Builds a sanitized, bounded diagnostic prompt from an <see cref="AiErrorContext"/>
 /// for 1-click "询问 AI" rapid root-cause analysis.

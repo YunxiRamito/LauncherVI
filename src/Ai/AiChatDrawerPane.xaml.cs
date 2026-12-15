@@ -1041,6 +1041,9 @@ public sealed partial class AiChatDrawerPane : UserControl
                 "daily_quota_exceeded" => T("aiQuotaCap", "当前额度已用完"),
                 "response_too_large" => T("aiResponseTooLarge", apiEx.Message),
                 "context_too_large" => T("aiContextTooLarge", apiEx.Message),
+                _ when turnMode == AiServiceMode.Official &&
+                    AiErrorGuidance.ForOfficialStreamCode(apiEx.ErrorCode) is { } guidance =>
+                    T(guidance.Key, guidance.Fallback),
                 _ => apiEx.Message
             };
             ShowErrorInfoBar(apiEx.ErrorCode, message, apiEx.QuotaStatus);

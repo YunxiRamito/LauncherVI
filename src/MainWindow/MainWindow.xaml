@@ -172,7 +172,7 @@
                             </VisualState>
                             <VisualState x:Name="Disabled">
                                 <Storyboard>
-                                    <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.52" Duration="0" />
+                                    <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.82" Duration="0" />
                                 </Storyboard>
                             </VisualState>
                         </VisualStateGroup>
@@ -389,9 +389,10 @@
 
                 <Grid x:Name="ControlPanel" Grid.Row="1" Grid.Column="1" MaxWidth="384" Width="384"
                       HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                      ColumnSpacing="8" RowSpacing="8" XYFocusKeyboardNavigation="Enabled">
+                      ColumnSpacing="8" RowSpacing="0" XYFocusKeyboardNavigation="Enabled">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="46" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="54" />
                         <RowDefinition Height="74" />
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
@@ -400,13 +401,55 @@
                         <ColumnDefinition Width="44" />
                     </Grid.ColumnDefinitions>
 
-                    <local:LauncherRepositoryPicker x:Name="RepositoryPicker" Grid.Column="1" Grid.ColumnSpan="2"
+                    <!-- 无主题内联启动进度卡片：与上方仓库卡片左右齐平，独立充足宽度承载可换行副文案、真进度条与独立计时，待机时完全收起零占位。 -->
+                    <Border x:Name="LaunchProgressCard" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+                            Margin="0,0,0,8" Padding="12,10" CornerRadius="12"
+                            Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            Visibility="Collapsed" AutomationProperties.AutomationId="LaunchProgressCard">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="LaunchProgressCardTransform" />
+                        </Border.RenderTransform>
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon x:Name="LaunchProgressStageGlyph" Grid.Column="0" Glyph="&#xE768;"
+                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14"
+                                          Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                                <TextBlock x:Name="LaunchProgressStageText" Grid.Column="1" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" MaxLines="2"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="LaunchProgressStageText" />
+                                <TextBlock x:Name="LaunchProgressPercentText" Grid.Column="2" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" Visibility="Collapsed"
+                                           AutomationProperties.AutomationId="LaunchProgressPercentText" />
+                                <TextBlock x:Name="LaunchProgressElapsedText" Grid.Column="3" FontSize="11.5"
+                                           Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Visibility="Collapsed"
+                                           AutomationProperties.AutomationId="LaunchProgressElapsedText" />
+                            </Grid>
+                            <TextBlock x:Name="LaunchProgressDetailText" FontSize="12" Foreground="{StaticResource MutedBrush}"
+                                       TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
+                                       AutomationProperties.AutomationId="LaunchProgressDetailText" />
+                            <ProgressBar x:Name="LaunchCardProgressBar" Height="5" MinHeight="4" MaxHeight="5"
+                                         HorizontalAlignment="Stretch" Minimum="0" Maximum="100"
+                                         Foreground="{StaticResource AccentBrush}" Background="{StaticResource BadgeBrush}"
+                                         IsIndeterminate="True" AutomationProperties.AutomationId="LaunchCardProgressBar" />
+                        </StackPanel>
+                    </Border>
+
+                    <local:LauncherRepositoryPicker x:Name="RepositoryPicker" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                                                    Margin="0,0,0,8"
                                                     HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                                     RenderTransformOrigin="0.5,0.5">
                         <local:LauncherRepositoryPicker.RenderTransform><ScaleTransform /></local:LauncherRepositoryPicker.RenderTransform>
                     </local:LauncherRepositoryPicker>
 
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <Button x:Name="AiAssistantButton" Width="42" Height="42" Padding="0" Background="{StaticResource BadgeBrush}"
                                 VerticalAlignment="Center" Visibility="Collapsed"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -435,7 +478,7 @@
 
                     <!-- 画面参数入口：取代原来的「更多」按钮。箭头朝左指向启动按钮，
                          点击从右侧滑出画面参数调节面板；运行中任务列表已并入运行日志页。 -->
-                    <Button x:Name="ParamsButton" Grid.Row="1" Grid.Column="2" Padding="0"
+                    <Button x:Name="ParamsButton" Grid.Row="2" Grid.Column="2" Padding="0"
                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                             Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
@@ -449,7 +492,7 @@
                         <FontIcon Glyph="&#xE76B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                     </Button>
 
-                    <Grid x:Name="LaunchActionHost" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                    <Grid x:Name="LaunchActionHost" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />

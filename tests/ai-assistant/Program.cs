@@ -318,6 +318,9 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
     var done = AiProtocolParsers.ParseOfficialSseEvent("done", """{"finishReason":"stop","usage":{"promptTokens":50,"completionTokens":10}}""");
     Check(done?.Kind == AiStreamEventKind.Done && done.PromptTokens == 50 && done.CompletionTokens == 10,
         "Official done event reports trusted token usage");
+    var officialUsage = AiProtocolParsers.ParseOfficialSseEvent("usage", """{"usage":{"promptTokens":9,"completionTokens":3,"totalTokens":12}}""");
+    Check(officialUsage is { Kind: AiStreamEventKind.Usage, PromptTokens: 9, CompletionTokens: 3 },
+        "Official usage event is accepted before a terminal error");
 }
 
 {

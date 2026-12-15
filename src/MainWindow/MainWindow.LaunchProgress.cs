@@ -1,0 +1,235 @@
+using LauncherVI.Shared;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+
+namespace LauncherVI;
+
+public sealed partial class MainWindow
+{
+    private double? _inlineLaunchPercent;
+    private string? _inlineLaunchDetail;
+    private Storyboard? _launchProgressCardStoryboard;
+    private Storyboard? _launchProgressValueStoryboard;
+
+    /// <summary>
+    /// 进入无主题内联启动进度态：展开独立进度卡片，保持充足空间与清晰对比度。
+    /// 主题全屏加载页（_launchLoadingScreenOpen）不走此卡片。
+    /// </summary>
+    private void BeginInlineLaunchProgress()
+    {
+        if (LaunchProgressCard is null)
+            return;
+
+        _inlineLaunchPercent = null;
+        _inlineLaunchDetail = null;
+        _launchProgressCardStoryboard?.Stop();
+        _launchProgressCardStoryboard = null;
+        _launchProgressValueStoryboard?.Stop();
+        _launchProgressValueStoryboard = null;
+
+        // 独立进度卡片负责承载详细副文案与真进度条，避免窄启动按钮内文案被截断。
+        LaunchHint.Visibility = Visibility.Collapsed;
+        LaunchProgressBar.IsIndeterminate = false;
+        LaunchProgressBar.Value = 0;
+        LaunchProgressBar.Visibility = Visibility.Collapsed;
+
+        ApplyInlineLaunchSnapshot(LaunchProgressPresentation.Build(
+            rawStatus: null,
+            percentage: null,
+            fallbackStageTitle: _text.Get("themeLoadingInlineLabel")));
+
+        if (LaunchProgressCard.Visibility != Visibility.Visible)
+        {
+            LaunchProgressCard.Visibility = Visibility.Visible;
+            if (_reduceMotion)
+            {
+                LaunchProgressCard.Opacity = 1;
+                LaunchProgressCardTransform.Y = 0;
+            }
+            else
+            {
+                LaunchProgressCard.Opacity = 0;
+                LaunchProgressCardTransform.Y = 8;
+
+                var fade = new DoubleAnimation
+                {
+                    From = 0,
+                    To = 1,
+                    Duration = TimeSpan.FromMilliseconds(180),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                };
+                Storyboard.SetTarget(fade, LaunchProgressCard);
+                Storyboard.SetTargetProperty(fade, "Opacity");
+
+                var slide = new DoubleAnimation
+                {
+                    From = 8,
+                    To = 0,
+                    Duration = TimeSpan.FromMilliseconds(220),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                };
+                Storyboard.SetTarget(slide, LaunchProgressCardTransform);
+                Storyboard.SetTargetProperty(slide, "Y");
+
+                var storyboard = new Storyboard();
+                storyboard.Children.Add(fade);
+                storyboard.Children.Add(slide);
+                storyboard.Completed += (_, _) =>
+                {
+                    if (ReferenceEquals(_launchProgressCardStoryboard, storyboard))
+                    {
+                        LaunchProgressCard.Opacity = 1;
+                        LaunchProgressCardTransform.Y = 0;
+                    }
+                };
+                _launchProgressCardStoryboard = storyboard;
+                storyboard.Begin();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 更新无主题内联进度卡片内容。
+    /// <paramref name="preservePercentWhenNull"/> 为 true 时（例如每秒计时 Tick），
+    /// 保留当前阶段最近一次收到的真进度百分比，不再把进度条冲回不定态。
+    /// </summary>
+    private void UpdateInlineLaunchProgress(
+        string? information,
+        double? percentage,
+        bool preservePercentWhenNull = false,
+        TimeSpan? elapsed = null)
+    {
+        if (!_inlineLaunchLoading || _launchLoadingScreenOpen || LaunchProgressCard is null)
+            return;
+
+        if (LaunchProgressCard.Visibility != Visibility.Visible)
+            BeginInlineLaunchProgress();
+
+        if (percentage is { } valid && double.IsFinite(valid))
+            _inlineLaunchPercent = Math.Clamp(valid, 0, 100);
+        else if (!preservePercentWhenNull)
+            _inlineLaunchPercent = null;
+
+        if (!preservePercentWhenNull)
+            _inlineLaunchDetail = string.IsNullOrWhiteSpace(information) ? null : information;
+
+        string? effectiveStatus = preservePercentWhenNull && !string.IsNullOrWhiteSpace(_inlineLaunchDetail)
+            ? _inlineLaunchDetail
+            : information;
+
+        var snapshot = LaunchProgressPresentation.Build(
+            rawStatus: effectiveStatus,
+            percentage: _inlineLaunchPercent,
+            fallbackStageTitle: _text.Get("themeLoadingInlineLabel"),
+            fallbackElapsed: elapsed);
+
+        ApplyInlineLaunchSnapshot(snapshot);
+    }
+
+    private void ResetInlineLaunchStageProgress()
+    {
+        _inlineLaunchPercent = null;
+        _inlineLaunchDetail = null;
+    }
+
+    private void ResetInlineLaunchStageDetail()
+    {
+        _inlineLaunchDetail = null;
+    }
+
+    private void ApplyInlineLaunchSnapshot(LaunchProgressSnapshot snapshot)
+    {
+        if (LaunchProgressCard is null)
+            return;
+
+        LaunchProgressStageGlyph.Glyph = snapshot.StageGlyph;
+        if (LaunchProgressStageText.Text != snapshot.StageTitle)
+            LaunchProgressStageText.Text = snapshot.StageTitle;
+
+        if (LaunchProgressDetailText.Text != snapshot.DetailText)
+            LaunchProgressDetailText.Text = snapshot.DetailText;
+        LaunchProgressDetailText.Visibility = snapshot.DetailText.Length > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (LaunchProgressPercentText.Text != snapshot.PercentText)
+            LaunchProgressPercentText.Text = snapshot.PercentText;
+        LaunchProgressPercentText.Visibility = snapshot.PercentText.Length > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (LaunchProgressElapsedText.Text != snapshot.ElapsedText)
+            LaunchProgressElapsedText.Text = snapshot.ElapsedText;
+        LaunchProgressElapsedText.Visibility = snapshot.ElapsedText.Length > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (snapshot.IsIndeterminate)
+        {
+            _launchProgressValueStoryboard?.Stop();
+            _launchProgressValueStoryboard = null;
+            LaunchCardProgressBar.IsIndeterminate = true;
+        }
+        else if (snapshot.Percentage is { } targetValue)
+        {
+            bool wasIndeterminate = LaunchCardProgressBar.IsIndeterminate;
+            LaunchCardProgressBar.IsIndeterminate = false;
+            if (_reduceMotion || wasIndeterminate || Math.Abs(LaunchCardProgressBar.Value - targetValue) < 0.25)
+            {
+                _launchProgressValueStoryboard?.Stop();
+                _launchProgressValueStoryboard = null;
+                LaunchCardProgressBar.Value = targetValue;
+            }
+            else
+            {
+                _launchProgressValueStoryboard?.Stop();
+                var anim = new DoubleAnimation
+                {
+                    From = LaunchCardProgressBar.Value,
+                    To = targetValue,
+                    Duration = TimeSpan.FromMilliseconds(220),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                    EnableDependentAnimation = true,
+                };
+                Storyboard.SetTarget(anim, LaunchCardProgressBar);
+                Storyboard.SetTargetProperty(anim, "Value");
+                var storyboard = new Storyboard();
+                storyboard.Children.Add(anim);
+                storyboard.Completed += (_, _) =>
+                {
+                    if (ReferenceEquals(_launchProgressValueStoryboard, storyboard))
+                        LaunchCardProgressBar.Value = targetValue;
+                };
+                _launchProgressValueStoryboard = storyboard;
+                storyboard.Begin();
+            }
+        }
+
+        AutomationProperties.SetName(LaunchProgressCard, snapshot.AccessibleSummary);
+        AutomationProperties.SetHelpText(LaunchButton, snapshot.AccessibleSummary);
+    }
+
+    private void EndInlineLaunchProgress()
+    {
+        _inlineLaunchPercent = null;
+        _inlineLaunchDetail = null;
+        _launchProgressCardStoryboard?.Stop();
+        _launchProgressCardStoryboard = null;
+        _launchProgressValueStoryboard?.Stop();
+        _launchProgressValueStoryboard = null;
+
+        if (LaunchProgressCard is null)
+            return;
+
+        LaunchCardProgressBar.IsIndeterminate = false;
+        LaunchCardProgressBar.Value = 0;
+        LaunchProgressCard.Visibility = Visibility.Collapsed;
+        LaunchProgressCard.Opacity = 1;
+        LaunchProgressCardTransform.Y = 0;
+        LaunchProgressDetailText.Text = string.Empty;
+        LaunchProgressPercentText.Text = string.Empty;
+        LaunchProgressElapsedText.Text = string.Empty;
+    }
+}

@@ -30,6 +30,9 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == LauncherMemoryCleanup.Switch)
+            return LauncherMemoryCleanup.RunHelper(args);
+
         // 控制台宿主分流：镜像控制台就是本 exe 的另一个实例（--console-host），
         // 这样它用的是这份自包含运行时，发布产物里不用再塞第二份 .NET。
         // 必须放在最前面 —— 只要碰过 WinUI/XAML（Application.Start 一个进程只能来一次），

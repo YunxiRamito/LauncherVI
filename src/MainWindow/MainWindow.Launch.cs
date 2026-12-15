@@ -868,6 +868,20 @@ public sealed partial class MainWindow
             job.Log($"日志写入失败：{LauncherLog.LastWriteFailure}（本次诊断可能只剩界面上的这几行）", "error");
     }
 
+    private async Task CleanMemoryBeforeGameAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        bool enabled = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
+        if (enabled && (_inlineLaunchLoading || _launchLoadingScreenOpen))
+            StartStage(_text.Get("memoryCleanupStage"));
+        var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token);
+        token.ThrowIfCancellationRequested();
+        if (!enabled) return;
+        LauncherLog.Write("launch", $"Low-priority standby cleanup: {result}");
+        if (_inlineLaunchLoading || _launchLoadingScreenOpen)
+            StartStage(_text.Get("launchStarting"));
+    }
+
     /// <summary>
     /// 启动按钮是一条链：预检（游戏路径 / 缓存）→ 部署（未装 / 版本不一致）→ 编译着色器
     /// （开关打开且未编译）→ 启动。点击一次就跑完，界面上只看到按钮文案与进度在往前走。
@@ -1167,6 +1181,7 @@ public sealed partial class MainWindow
                 }
             }
 
+            await CleanMemoryBeforeGameAsync(token);
             // Capture the port's output so a refusal ("invalid value for --res", a missing
             // DLL) shows up in the console and the log instead of vanishing.
             failureStage = "launch-process";
@@ -2902,6 +2917,7 @@ public sealed partial class MainWindow
     {
         _stageCaption = caption;
         _stageStartedAt = DateTime.UtcNow;
+        ResetInlineLaunchStageProgress();
         _stageTimer ??= DispatcherQueue.CreateTimer();
         if (_stageTimer is not { } timer)
             return;
@@ -2926,6 +2942,7 @@ public sealed partial class MainWindow
             return;
         }
         _stageCaption = caption;
+        ResetInlineLaunchStageDetail();
         // 主题加载页：内容变了就推一次（不逐秒推，避免重置标题扫光）。
         if (_launchLoadingScreenOpen)
         {
@@ -2947,6 +2964,11 @@ public sealed partial class MainWindow
         if (_launchLoadingScreenOpen)
             return;
         TimeSpan elapsed = DateTime.UtcNow - _stageStartedAt;
+        if (_inlineLaunchLoading)
+        {
+            UpdateInlineLaunchProgress(_stageCaption, percentage: null, preservePercentWhenNull: true, elapsed: elapsed);
+            return;
+        }
         string text = $"{_stageCaption} · {(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
         SetGameLaunchLoadingStatus(text, null);
     }
