@@ -47,8 +47,58 @@ Check(ScoutCapture.Classify(true, 29, 40, null) == ("partial", "short-sample"), 
 Check(ScoutCapture.Classify(true, 30, 40, null) == ("ok", null), "valid");
 
 Check(ScoutCapture.Classify(true, 300, 35, null, 4) == ("partial", "short-sample"), "sparse capture");
+
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 1) == ("failed", "no-frames"),
+    "crashed long session is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, 42, 0, 120, exitCode: 1) == ("partial", "framegen-unresolved"),
+    "crashed long session with presented frames is classified by frames");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 1, forceStopped: true) == ("failed", "no-frames"),
+    "forced long session is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 0, forceStopped: true) == ("failed", "no-frames"),
+    "force stop alone is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 0) == ("failed", "gate-inactive"),
+    "zero exit code is not a crash");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 20) == ("partial", "short-sample"),
+    "known short session is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 600) == ("failed", "gate-inactive"),
+    "long session with zero gameplay stays gate-inactive");
+Check(ScoutCapture.Classify(true, 10, 40, null, 0, 600) == ("partial", "short-sample"),
+    "an FPS reading without 30 sampled seconds is not a complete sample even in a long session");
+Check(ScoutCapture.Classify(true, 300, 40, null, 30, 600, exitCode: 2) == ("ok", null),
+    "session outcome stays a separate field");
+Check(ScoutCapture.Classify(true, 300, 40, null, 29, 600) == ("partial", "short-sample"),
+    "long session with 29 sampled seconds remains partial");
+Check(ScoutCapture.Classify(true, 30, 40, null, 30, 30) == ("ok", null), "30 seconds is inclusive");
+
+const string larpLine = "INFO times between presents over 301 frames: shortest 8.0 ms, median 16.0, "
+    + "95th percentile 20.0, 99th percentile 39.0, longest 50.0; change from one to the next: median 1.0 ms, "
+    + "95th percentile 2.0, largest 3.0; total interval 5000000 us";
+Check(FallbackFpsCollector.TryExtractIntervalFps(larpLine, out double larpFps) &&
+    Math.Abs(larpFps - 60.2) < 0.0001, "larp interval total yields average fps");
+Check(!FallbackFpsCollector.TryExtractIntervalFps("times between presents over 50 frames: median 21.0", out _),
+    "old larp line without total interval is not used");
+Check(!FallbackFpsCollector.TryExtractIntervalFps("times between presents over 301 frames: total interval 5000000", out _),
+    "missing microsecond unit is not trusted");
+Check(!FallbackFpsCollector.TryExtractIntervalFps("times between presents over 0 frames: total interval 5000000 us", out _),
+    "zero frame count rejected");
+Check(!FallbackFpsCollector.TryExtractIntervalFps("times between presents over 301 frames: total interval 0 us", out _),
+    "zero total interval rejected");
+var larpFallback = new FallbackFpsCollector();
+larpFallback.AttachActivityGate(() => true);
+for (int i = 0; i < 3; i++)
+{
+    if (i > 0) Thread.Sleep(600);
+    larpFallback.ObserveText(larpLine);
+}
+var larpStats = larpFallback.TryFinalize();
+Check(larpStats is not null && Math.Abs(larpStats.Value.AvgFps - 60.2) < 0.1,
+    "larp interval line feeds the fallback sampler");
+
 Check(ScoutCapture.Fps(400) == 400 && ScoutCapture.Fps(401) == null && ScoutCapture.Fps(double.NaN) == null, "fps bounds");
 Check(ScoutCapture.Seconds(86_400) == 86_400 && ScoutCapture.Seconds(86_401) == null, "duration bounds");
+Check(ScoutCapture.SessionSeconds(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(29.9)) == 29
+      && ScoutCapture.SessionSeconds(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(30)) == 30,
+    "session seconds round down before the 30-second boundary");
 Check(ScoutCapture.CrashCategory("file not found /home/player/private.txt", -1) == "file not found", "fixed crash category");
 Check(ScoutCapture.CrashCategory("custom error with sensitive information", 5) ==
     "Process exited with code 0x00000005 (5)", "unknown errors reduce to exit code");

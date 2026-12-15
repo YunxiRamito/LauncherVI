@@ -237,7 +237,7 @@ internal static partial class LauncherBenchmarkCollector
             DateTimeOffset endedAt = DateTimeOffset.UtcNow;
             try { endedAt = tracked.ExitTime.ToUniversalTime(); }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            int durationSec = Math.Max(0, (int)Math.Round((endedAt - startedAt).TotalSeconds));
+            int durationSec = ScoutCapture.SessionSeconds(startedAt, endedAt);
             using var scoutToast = durationSec >= 10 ? StarScoutReportHost.TryStart() : null;
             scoutToast?.SendProgress(15, "收集零碎的帧数碎片...");
 
@@ -389,7 +389,7 @@ internal static partial class LauncherBenchmarkCollector
             int? activeGameplaySec = ScoutCapture.Seconds(activityGate?.ActiveGameplaySeconds);
 
             var capture = ScoutCapture.Classify(activityGate?.IsActive, activeGameplaySec ?? durationSec,
-                rawAvgFps, presentedAvgFps, segments.DurationSec);
+                rawAvgFps, presentedAvgFps, segments.DurationSec, durationSec, exitCode, forceStopped);
             var payload = new BenchmarkTelemetryPayload
             {
                 RunId = runId,

@@ -883,11 +883,11 @@ public sealed partial class MainWindow
         }
         if (_launchInFlight)
         {
-            // 启动前弹窗正在等用户操作：不能当成卡死强制复位。
-            if (_preLaunchDialogDepth > 0)
+            // 慢速下载、哈希复核和预编译都可能超过 60 秒。任务交还所有权前，
+            // 托盘再次请求启动也不能取消旧任务并同时改写同一目录。
+            if (_preLaunchDialogDepth > 0 || _launchJob is not null)
                 return;
-            // 上一次流程可能卡在收尾（隐藏加载动画失败等）没放开旗标：超时直接复位，
-            // 否则按钮看着能点、点下去永远没反应。
+            // 仅兜底恢复未关联任务的残留旗标。
             if (_launchFlowStartedAt is { } started && (DateTime.UtcNow - started).TotalSeconds > 60)
             {
                 LauncherLog.Write("launch", "上次启动流程超过 60 秒未收尾，强制复位");
@@ -937,6 +937,7 @@ public sealed partial class MainWindow
 
         _launchInFlight = true;
         int launchGeneration = ++_launchFlowGeneration;
+        var requiredExtras = new RequiredExtraPolicy();
         _forceStoppedByUser = false;
         _launchFlowStartedAt = DateTime.UtcNow;
         _launchHintSticky = false;   // 新的一次启动尝试：上一次的预检提示不再有效
@@ -945,9 +946,6 @@ public sealed partial class MainWindow
         Interlocked.Exchange(ref _larpPipelinePeak, 0);
         _launchCancellation = new CancellationTokenSource();
         CancellationToken token = _launchCancellation.Token;
-        UpdateForceStopButton();
-        await BeginGameLaunchLoadingAsync();
-
         var job = LauncherRuntime.Jobs.Start("launch", repo, repo);
         _launchJob = job;
         _launchFailureReported = false;
@@ -956,6 +954,9 @@ public sealed partial class MainWindow
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
         try
         {
+            UpdateForceStopButton();
+            await BeginGameLaunchLoadingAsync();
+            token.ThrowIfCancellationRequested();
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
             await EnsureRepositoryCatalogAsync(job, token).ConfigureAwait(true);
             LogLaunchDiagnostics(job, repo, requestedVersion);
@@ -995,7 +996,8 @@ public sealed partial class MainWindow
                 && (installedBefore is null || !shadersTranslated || pipelinesPending);
 
             failureStage = "deploy-install";
-            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, token).ConfigureAwait(true);
+            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, requiredExtras, token)
+                .ConfigureAwait(true);
             if (installed is null)
                 return;
 
@@ -1007,7 +1009,7 @@ public sealed partial class MainWindow
 
             // 先确保 extras 就绪再跑预编译：larp 需要 shader-replace/、D3D12/、vcrun 以及社区预置的
             // drawn-pipelines.txt 种子，Darner 也需要 mingw-runtime，缺文件时预编译会直接失败或空转。
-            if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
+            if (!await EnsureExtrasAsync(job, installed, repo, requiredExtras, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
                 SetLaunchHint(null);
@@ -1078,7 +1080,7 @@ public sealed partial class MainWindow
             }
 
             // 可选组件幂等兜底。
-            if (!await EnsureExtrasAsync(job, installed, repo, token).ConfigureAwait(true))
+            if (!await EnsureExtrasAsync(job, installed, repo, requiredExtras, token).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Cancelled);
                 SetLaunchHint(null);
@@ -1417,7 +1419,7 @@ public sealed partial class MainWindow
     /// 校验通过后登记，同时补一条旧版启动路径需要的 InstalledPort。
     /// </summary>
     private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, LauncherAdapter? adapter, string repo,
-        string wanted, CancellationToken token)
+        string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token)
     {
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
@@ -1519,11 +1521,12 @@ public sealed partial class MainWindow
         }
         LauncherRuntime.Save();
 
-        // 组件（DLSS / FidelityFX 这类）在部署阶段就装好：用户可能只部署不启动，
-        // 而放在启动链路里"缺就弹窗问一次"正是要修掉的老毛病。装失败只记日志，不判部署失败 ——
-        // 端口本身已经装好了，缺厂商文件时它会退回自带的升采样。
-        if (!await EnsureExtrasAsync(job, port, repo, token).ConfigureAwait(true))
+        // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
+        if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token).ConfigureAwait(true))
+        {
+            job.Finish(LauncherJobState.Cancelled);
             return null;
+        }
 
         // 装完就把选择对齐到实际这个版本，并落盘：否则下次打开仍然拿着旧版本名，
         // 按钮会一直显示「切换版本」。
@@ -1897,12 +1900,9 @@ public sealed partial class MainWindow
     private static void RememberExtraChoice(LauncherSettings settings, string repo,
         IReadOnlyList<PendingRepositoryExtra> selected, IReadOnlyList<PendingRepositoryExtra> unselected)
     {
-        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase)
-        {
-            [RepositoryExtras.RememberKey] = "1",
-            [RepositoryExtras.ChosenKey] = string.Join(",", selected.Select(item => item.Extra.Id)),
-            [RepositoryExtras.UnchosenKey] = string.Join(",", unselected.Select(item => item.Extra.Id)),
-        };
+        var values = new Dictionary<string, string>(settings.LaunchProfileFor(repo), StringComparer.OrdinalIgnoreCase);
+        RequiredExtraPolicy.MergeChoices(values, selected.Select(item => item.Extra.Id),
+            unselected.Select(item => item.Extra.Id));
         settings.SaveLaunchProfile(repo, values);
         LauncherRuntime.Save();
     }
@@ -1926,29 +1926,20 @@ public sealed partial class MainWindow
         LauncherRuntime.Save();
     }
 
-    /// <summary>清除某仓库的所有 <c>extra.*</c> 结算状态（保留用户启动配置），供重装/切版或清理旧版永久跳过标记使用。</summary>
+    /// <summary>
+    /// 清除某仓库的组件结算状态，供重装/切版或清理旧版永久跳过标记使用。用户点过
+    /// 「记住我的选择」的 remember / chosen / unchosen 偏好保留；恢复询问由设置页显式处理。
+    /// </summary>
     private static bool ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
     {
         var current = settings.LaunchProfileFor(repo);
         if (current.Count == 0)
             return true;
 
-        HashSet<string>? targetKeys = onlyIds is null
-            ? null
-            : new HashSet<string>(onlyIds.Select(ExtraStateKey), StringComparer.OrdinalIgnoreCase);
-
         var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        bool removed = false;
         foreach (var entry in current)
-        {
-            bool isExtraKey = entry.Key.StartsWith(RepositoryExtras.StateKeyPrefix, StringComparison.OrdinalIgnoreCase);
-            bool shouldRemove = isExtraKey && (targetKeys is null || targetKeys.Contains(entry.Key));
-            if (shouldRemove)
-                removed = true;
-            else
-                kept[entry.Key] = entry.Value;
-        }
-        if (!removed)
+            kept[entry.Key] = entry.Value;
+        if (!RepositoryExtras.RemoveExtraStates(kept, onlyIds))
             return true;
         settings.SaveLaunchProfile(repo, kept);
         if (LauncherSettingsStore.Save(settings))
@@ -1981,19 +1972,110 @@ public sealed partial class MainWindow
             : "契约没有可用的安装方式";
     }
 
-    /// <summary>
-    /// 端口的可选组件（<c>version.json</c> 的 <c>extras[]</c>）：部署完与启动前汇总本仓库所有缺失组件，
-    /// 弹出一次批量勾选清单（<see cref="RepositoryExtrasDialog"/>），避免多个组件逐一弹窗。
-    /// 清单按 <see cref="RepositoryExtra.IsMod"/> 分成「可选组件」与「Mod」两步页面：组件默认勾选，
-    /// Mod（修改器、内容解锁之类）默认不勾选，只有玩家自己勾了才装。
-    /// <para>
-    /// 结算策略：已装好记 <c>done</c>；不提供永久「不再提示」选项（防止玩家误点后无法再补装必选组件导致游戏反复报错）；
-    /// 点「暂时跳过」或本次取消勾选仅在当前启动流程内跳过，下次启动或重装仍会弹出清单供勾选；
-    /// 真实安装失败记 <c>failed@&lt;秒&gt;</c> 退避 30 分钟且不拦启动。
-    /// </para>
-    /// </summary>
     private async Task<bool> EnsureExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
+        RequiredExtraPolicy requiredExtras, CancellationToken token)
+    {
+        if (VersionFor(repo, installed.Version) is not { } version)
+            return true;
+        if (version.Extras.Count == 0 && !version.InvalidRequiredExtras)
+            return true;
+        var context = BuildContractContext(installed, version);
+        var required = version.Extras.Where(item => item.Required)
+            .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context))).ToArray();
+        if (version.InvalidRequiredExtras || (required.Length > 0 &&
+            !await RepositoryExtras.RequiredTargetsValidAsync(required, installed.PortDir, token)))
+        {
+            job.Log("必需运行库清单无效，已停止本次启动", "error");
+            using (EnterPreLaunchDialogScope())
+                await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), _text.Get("requiredExtraInvalid"));
+            return false;
+        }
+        var resolved = LauncherVersionContract.ResolveSettings(version, context);
+        var environment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
+        if (version.Extras.Any(item => !item.Required)
+            && !await EnsureOptionalExtrasAsync(job, installed, repo, version, context, resolved, environment, token))
+            return false;
+
+        // Check after optional writes. Neither a remembered opt-out nor dismissing the optional
+        // picker may suppress a required check, including before starting precompilation.
+        foreach (var (extra, target) in required)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_closed) return false;
+            string name = Localized(extra.Titles, extra.Id);
+            async Task<RepositoryExtraInstallOutcome> InstallAsync()
+            {
+                string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("requiredExtraProgress"), name);
+                StartStage(caption);
+                try
+                {
+                    SetGameLaunchLoadingStatus(caption, null);
+                    var result = await RepositoryExtras.EnsureAsync(extra, target, Path.Combine(installed.PortDir, installed.Exe),
+                        installed.PortDir, environment, (line, level) => job.Log(line, level),
+                        (_, _) => { }, token, repo, installed.Version);
+                    if (!result.Ok) job.Log($"必需运行库 {extra.Id} 安装失败：{result.Message}", "error");
+                    return result;
+                }
+                finally { StopStage(); }
+            }
+
+            var status = await requiredExtras.EnsureAsync(repo, installed.Version, extra, target,
+                installed.PortDir, InstallAsync, prompt => AskRequiredExtraAsync(name, prompt, token), token);
+            if (_closed || status == RequiredExtraResult.Cancelled)
+                return false;
+            if (status == RequiredExtraResult.ContinuedOnce)
+            {
+                job.Log($"必需运行库 {extra.Id} 未装齐，用户选择仅本次继续", "warn");
+                continue;
+            }
+            string state = RepositoryExtras.InstalledState(extra, target);
+            if (ExtraState(LauncherRuntime.Settings, repo, extra.Id) != state)
+                MarkExtraState(LauncherRuntime.Settings, repo, extra.Id, state);
+        }
+        return true;
+    }
+
+    private async Task<RequiredExtraChoice> AskRequiredExtraAsync(string name, RequiredExtraPrompt prompt,
         CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_closed || Root.XamlRoot is not { } root)
+            return RequiredExtraChoice.Cancel;
+        using var scope = EnterPreLaunchDialogScope();
+        var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        string body = string.Format(CultureInfo.CurrentCulture, _text.Get(prompt switch
+        {
+            RequiredExtraPrompt.Install => "requiredExtraInstall",
+            RequiredExtraPrompt.Retry => "requiredExtraFailed",
+            _ => "requiredExtraIntegrity",
+        }), name);
+        var dialog = LauncherDialog.Create(root, theme, _text.Get("requiredExtraTitle"),
+            LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
+            primaryButtonText: _text.Get(prompt == RequiredExtraPrompt.Install ? "updateInstall" : "themeStoreRetry"),
+            secondaryButtonText: prompt == RequiredExtraPrompt.Retry ? _text.Get("requiredExtraOnce") : null,
+            closeButtonText: _text.Get("cancel"));
+        var dispatcher = DispatcherQueue;
+        void Dismiss()
+        {
+            try { dialog.Hide(); }
+            catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+        }
+        dialog.Opened += (_, _) => { if (token.IsCancellationRequested || _closed) Dismiss(); };
+        using var registration = token.Register(() => dispatcher.TryEnqueue(Dismiss));
+        var result = await LauncherDialog.ShowSerializedAsync(dialog, "extras");
+        token.ThrowIfCancellationRequested();
+        if (_closed) return RequiredExtraChoice.Cancel;
+        return result switch
+        {
+            ContentDialogResult.Primary => RequiredExtraChoice.Install,
+            ContentDialogResult.Secondary when prompt == RequiredExtraPrompt.Retry => RequiredExtraChoice.ContinueOnce,
+            _ => RequiredExtraChoice.Cancel,
+        };
+    }
+
+    private async Task<bool> EnsureOptionalExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
+        RepositoryVersion version, VersionContractContext context, IReadOnlyDictionary<string, string> resolved,
+        IReadOnlyDictionary<string, string> contractEnvironment, CancellationToken token)
     {
         if (_extrasTempSkipGeneration != _launchFlowGeneration)
         {
@@ -2001,13 +2083,7 @@ public sealed partial class MainWindow
             _extrasTempSkippedInLaunch.Clear();
         }
 
-        if (VersionFor(repo, installed.Version) is not { Extras.Count: > 0 } version)
-            return true;
-
         var settings = LauncherRuntime.Settings;
-        var context = BuildContractContext(installed, version);
-        var resolved = LauncherVersionContract.ResolveSettings(version, context);
-        var contractEnvironment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
         string exe = Path.Combine(installed.PortDir, installed.Exe);
 
         var detectedDone = new List<(string Id, string State)>();
@@ -2018,6 +2094,7 @@ public sealed partial class MainWindow
         foreach (RepositoryExtra extra in version.Extras)
         {
             token.ThrowIfCancellationRequested();
+            if (extra.Required) continue;
 
             // 契约说这个档位用不着（dlss = off、fgType = off 之类），那就别下。
             if (extra.SettingKey.Length > 0
@@ -2910,4 +2987,3 @@ public sealed partial class MainWindow
         _stageTimer?.Stop();
     }
 }
-

@@ -114,6 +114,7 @@ internal sealed class RepositoryVersion
 
     /// <summary>首次启动可能需要补的可选文件（DLSS 之类的厂商文件）。</summary>
     internal IReadOnlyList<RepositoryExtra> Extras { get; init; } = [];
+    internal bool InvalidRequiredExtras { get; init; }
     /// <summary>version.json 的启动契约；缺失时为空契约（不可用）。</summary>
     internal RepositoryLaunchSpec Launch { get; init; } = new();
 
@@ -199,6 +200,7 @@ internal sealed class RepositoryPrecompileSpec
 internal sealed class RepositoryExtra
 {
     internal string Id { get; init; } = string.Empty;
+    internal bool Required { get; init; }
     internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Bodies { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Downloading { get; init; } = new Dictionary<string, string>();
@@ -428,6 +430,7 @@ internal sealed class RepositoryCatalog
                     if (builds.Count == 0)
                         continue;
                     var (notes, localizedNotes) = ParseNotes(versionObject["notes"]);
+                    var extras = ParseExtras(versionObject["extras"], out bool invalidRequired);
                     versions.Add(new RepositoryVersion
                     {
                         ContractSource = (item, versionObject),
@@ -442,7 +445,8 @@ internal sealed class RepositoryCatalog
                         Settings = ParseSettings(versionObject["settings"]),
                         Launch = ParseLaunch(versionObject["launch"]),
                         ShaderCache = ParseShaderCache(versionObject["shaderCache"]),
-                        Extras = ParseExtras(versionObject["extras"]),
+                        Extras = extras,
+                        InvalidRequiredExtras = invalidRequired,
                         Executable = versionObject["executable"] is JsonObject versionExecutable
                             ? BuildAsset(versionExecutable)
                             : null,
@@ -594,8 +598,9 @@ internal sealed class RepositoryCatalog
     /// version.json 的 <c>extras[]</c>；坏的条目直接跳过，不影响启动。
     /// 每条要么有 <c>command</c>（端口自己下），要么有可用的 <c>source</c>（启动器代下）。
     /// </summary>
-    private static IReadOnlyList<RepositoryExtra> ParseExtras(JsonNode? node)
+    private static IReadOnlyList<RepositoryExtra> ParseExtras(JsonNode? node, out bool invalidRequired)
     {
+        invalidRequired = false;
         if (node is not JsonArray array)
             return [];
 
@@ -609,6 +614,22 @@ internal sealed class RepositoryCatalog
             string marker = Text(item["marker"]);
             IReadOnlyList<string> command = Strings(item["command"]);
             RepositoryExtraSource? source = ParseExtraSource(item["source"]);
+            bool isMod = ParseExtraIsMod(item["kind"], target, marker);
+            bool required = item["required"] is JsonValue value && value.TryGetValue(out bool flag) && flag;
+            // Only an explicit boolean opts in. Never silently turn a broken mandatory
+            // file list into a shorter list, a command, or a skippable component.
+            if (required && (id.Length == 0 || target.Length == 0 || isMod
+                || source is not { Kind: "files", Files.Count: > 0 }
+                || item["source"] is not JsonObject raw || raw["files"] is not JsonArray declared
+                || source.Files.Count != declared.Count || Path.IsPathRooted(Text(raw["dir"]))
+                || source.Files.Any(file => !IsAllowedExtraFileUrl(file.Url)
+                    || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit)
+                    || HasModsSegment(file.Dir) || HasModsSegment(file.FileName))
+                || HasModsSegment(target) || HasModsSegment(source.Dir)))
+            {
+                invalidRequired = true;
+                continue;
+            }
             if (id.Length == 0 || target.Length == 0 || (command.Count == 0 && source is not { IsUsable: true }))
                 continue;
 
@@ -618,7 +639,8 @@ internal sealed class RepositoryCatalog
                 Titles = LocaleMap(item["title"]),
                 Bodies = LocaleMap(item["body"]),
                 Downloading = LocaleMap(item["downloading"]),
-                IsMod = ParseExtraIsMod(item["kind"], target, marker),
+                IsMod = isMod,
+                Required = required,
                 Target = target,
                 Marker = marker,
                 Command = command,
@@ -627,8 +649,16 @@ internal sealed class RepositoryCatalog
                 SkipWhen = Strings(item["skipWhen"]),
             });
         }
+        invalidRequired |= extras.GroupBy(extra => extra.Id, StringComparer.OrdinalIgnoreCase)
+            .Any(group => group.Count() > 1 && group.Any(extra => extra.Required));
         return extras;
     }
+
+    // Required files are downloaded per file by the launcher; never accept a scheme
+    // that could address a local path or embed credentials in the URL.
+    internal static bool IsAllowedExtraFileUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+        && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0;
 
     /// <summary>
     /// <c>extras[].kind</c>：<c>mod</c> = 修改器 / 游戏行为扩展，<c>component</c> = 运行库 / 图形组件。

@@ -70,6 +70,9 @@ internal static class ScoutCapture
     // Drop malformed optional measurements rather than losing an entire run on HTTP 400.
     internal static double? Fps(double? value, int max = 400) => value is > 0 && value <= max ? value : null;
     internal static int? Seconds(int? value) => value is >= 0 and <= 86_400 ? value : null;
+    // Sub-second remainder must not round a 29.x-second session up into a "long" one.
+    internal static int SessionSeconds(DateTimeOffset startedAt, DateTimeOffset endedAt) =>
+        Math.Max(0, (int)Math.Floor((endedAt - startedAt).TotalSeconds));
 
     internal static string CrashCategory(string hint, int code)
     {
@@ -84,10 +87,18 @@ internal static class ScoutCapture
         return $"Process exited with code 0x{code:X8} ({code})";
     }
 
+    /// <summary>
+    /// The exit outcome and session duration determine eligibility on the server. The capture
+    /// status describes the usable sample, which may be short even in a long session.
+    /// </summary>
     internal static (string Status, string? Reason) Classify(bool? active, int? activeSec,
-        double? nativeFps, double? presentedFps, int? samplingSec = null)
+        double? nativeFps, double? presentedFps, int? samplingSec = null,
+        int? sessionSec = null, int? exitCode = null, bool forceStopped = false)
     {
-        if (active == false)
+        bool forcedOrCrashed = forceStopped || exitCode is not (null or 0);
+        if (sessionSec is >= 0 and < 30)
+            return ("partial", "short-sample");
+        if (active == false && !forcedOrCrashed)
             return ("failed", "gate-inactive");
         if (nativeFps is not > 0)
             return presentedFps > 0 ? ("partial", "framegen-unresolved") : ("failed", "no-frames");

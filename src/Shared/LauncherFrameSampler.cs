@@ -626,7 +626,7 @@ internal sealed partial class FallbackFpsCollector
         ObserveGraphicsHints(text);
         ObserveErrorHints(text);
 
-        bool hasFps = TryExtractFps(text, out double fps);
+        bool hasFps = TryExtractIntervalFps(text, out double fps) || TryExtractFps(text, out fps);
         long now = Environment.TickCount64;
         if (hasFps)
             Interlocked.CompareExchange(ref _firstFrameTick, now, -1);
@@ -1055,6 +1055,9 @@ internal sealed partial class FallbackFpsCollector
     [GeneratedRegex(@"\b99th(?:\s+percentile)?\s+(\d{1,4}(?:\.\d{1,2})?)\b", RegexOptions.IgnoreCase)]
     private static partial Regex PresentP99Regex();
 
+    [GeneratedRegex(@"\btimes between presents over\s+(\d{1,9})\s+frames:.*\btotal interval\s+(\d{1,15})\s*us\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PresentIntervalRegex();
+
     [GeneratedRegex(@"the card's own in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
     private static partial Regex SessionWatchVramRegex();
 
@@ -1095,6 +1098,32 @@ internal sealed partial class FallbackFpsCollector
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// Parses the larp "times between presents over N frames: ... total interval U us" report.
+    /// Only this explicit frame-count + microsecond-total format is accepted as an average FPS
+    /// fallback; shorter lines without a total interval and unit are ignored.
+    /// </summary>
+    internal static bool TryExtractIntervalFps(string text, out double fps)
+    {
+        fps = 0;
+        if (!text.Contains("times between presents", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var match = PresentIntervalRegex().Match(text);
+        if (!match.Success)
+            return false;
+        if (!long.TryParse(match.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long frames)
+            || !long.TryParse(match.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long microseconds)
+            || frames <= 0 || microseconds <= 0)
+        {
+            return false;
+        }
+        double value = frames * 1_000_000.0 / microseconds;
+        if (!double.IsFinite(value) || value < 1.0 || value > 500.0)
+            return false;
+        fps = value;
+        return true;
     }
 
     [GeneratedRegex(@"(?<!\d)(\d{1,3}(?:\.\d{1,2})?)\s*fps\b", RegexOptions.IgnoreCase)]

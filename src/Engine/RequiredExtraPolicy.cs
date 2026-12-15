@@ -1,0 +1,77 @@
+namespace LauncherVI.Engine;
+
+internal enum RequiredExtraPrompt { Install, Retry, Integrity }
+internal enum RequiredExtraChoice { Cancel, Install, ContinueOnce }
+internal enum RequiredExtraResult { Cancelled, Ready, ContinuedOnce }
+
+/// <summary>One instance per launch click, shared by deployment, precompile and launch checks.</summary>
+internal sealed class RequiredExtraPolicy
+{
+    private readonly HashSet<string> _overrides = new(StringComparer.OrdinalIgnoreCase);
+
+    internal async Task<RequiredExtraResult> EnsureAsync(string repo, string version, RepositoryExtra extra,
+        string target, string portDir, Func<Task<RepositoryExtraInstallOutcome>> install,
+        Func<RequiredExtraPrompt, Task<RequiredExtraChoice>> ask, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string key = string.Join('\0', repo, version, extra.Id, RepositoryExtras.InstalledState(extra, target));
+        var check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, portDir);
+        token.ThrowIfCancellationRequested();
+        if (check.Installed)
+        {
+            _overrides.Remove(key);
+            return RequiredExtraResult.Ready;
+        }
+        if (!check.IntegrityFailure && _overrides.Contains(key))
+            return RequiredExtraResult.ContinuedOnce;
+        _overrides.Remove(key);
+
+        // A failed repair must not turn into a bypassable error on the next network timeout.
+        bool integrityFailure = check.IntegrityFailure;
+        var prompt = RequiredExtraPrompt.Install;
+        while (true)
+        {
+            RequiredExtraChoice choice = await ask(prompt);
+            token.ThrowIfCancellationRequested();
+            if (choice == RequiredExtraChoice.ContinueOnce && prompt == RequiredExtraPrompt.Retry)
+            {
+                // A file may have been restored or replaced while the prompt was open.
+                check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, portDir);
+                token.ThrowIfCancellationRequested();
+                if (check.Installed)
+                    return RequiredExtraResult.Ready;
+                if (check.IntegrityFailure)
+                {
+                    integrityFailure = true;
+                    prompt = RequiredExtraPrompt.Integrity;
+                    continue;
+                }
+                _overrides.Add(key);
+                return RequiredExtraResult.ContinuedOnce;
+            }
+            if (choice != RequiredExtraChoice.Install)
+                return RequiredExtraResult.Cancelled;
+
+            var outcome = await install();
+            token.ThrowIfCancellationRequested();
+            check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, portDir);
+            token.ThrowIfCancellationRequested();
+            if (check.Installed)
+                return RequiredExtraResult.Ready;
+            integrityFailure |= check.IntegrityFailure || outcome.IntegrityFailure || outcome.Ok;
+            prompt = integrityFailure ? RequiredExtraPrompt.Integrity : RequiredExtraPrompt.Retry;
+        }
+    }
+
+    internal static void MergeChoices(Dictionary<string, string> profile, IEnumerable<string> selected,
+        IEnumerable<string> unselected)
+    {
+        var yes = RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
+        var no = RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.UnchosenKey));
+        foreach (string id in selected) { no.Remove(id); yes.Add(id); }
+        foreach (string id in unselected) { yes.Remove(id); no.Add(id); }
+        profile[RepositoryExtras.RememberKey] = "1";
+        profile[RepositoryExtras.ChosenKey] = string.Join(",", yes);
+        profile[RepositoryExtras.UnchosenKey] = string.Join(",", no);
+    }
+}
