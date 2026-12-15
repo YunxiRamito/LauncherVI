@@ -28,9 +28,6 @@ public static class Program
     private const string RuntimeDownloadUrl =
         "https://aka.ms/windowsappsdk/1.8/1.8.260710003/windowsappruntimeinstall-x64.exe";
 
-    /// <summary>自更新健康探针的启动参数：探针要能自己开窗口报告状态，不参与单实例拦截。</summary>
-    private const string HealthProbeArgument = "--launchervi-health-v1";
-
     [STAThread]
     private static int Main(string[] args)
     {
@@ -46,23 +43,8 @@ public static class Program
         if (Mcp.McpServerMode.IsRequest(args))
             return Mcp.McpServerMode.Run(args);
 
-        // 已有实例在跑：把激活请求交给它、说明情况，然后本进程退出（不碰 WinUI）。
-        int duplicateExit = HandleDuplicateInstance(args);
-        if (duplicateExit >= 0)
-            return duplicateExit;
-
-        // App.InitializeComponent already reads XBF/PRI files. Wait before bootstrapping
-        // WinUI, except for the health probe whose parent owns the installation lock.
-        bool healthProbe = args.Length > 0 && args[0] == HealthProbeArgument;
-        if (!healthProbe && Updates.UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDir)
-        {
-            if (!Updates.UpdateWatchdog.WaitForInstallLockRelease(installDir, TimeSpan.FromSeconds(15)))
-            {
-                LauncherLog.Warn("update", "检测到自更新事务仍在进行，本次启动已让位退出。");
-                return 0;
-            }
-            Updates.UpdateWatchdog.CleanupReplacedArtifacts(installDir);
-        }
+        if (LauncherWindowStartup.Prepare(args, out bool healthProbe) is int exitCode)
+            return exitCode;
 
 #if !LAUNCHER_SELF_CONTAINED
         // 自包含产物把 Microsoft.WindowsAppRuntime.dll 摆在 exe 旁边，那就是它自己的运行时；
@@ -86,41 +68,6 @@ public static class Program
 #endif
 
         return RunApp(healthProbe);
-    }
-
-    /// <summary>
-    /// 本进程是不是第二个启动器。
-    /// </summary>
-    /// <returns>续跑返回 -1；发现已有实例、说明并退出时返回退出码 0。</returns>
-    private static int HandleDuplicateInstance(string[] args)
-    {
-        // 健康探针是更新助手拉起来的一次性自检，必须能建自己的窗口；若此时恰好还有另一个
-        // 启动器在跑，把它拦下来会让更新助手误判新版本起不来、触发自动回退。
-        if (args.Length > 0 && string.Equals(args[0], HealthProbeArgument, StringComparison.Ordinal))
-            return -1;
-
-        if (LauncherSingleInstance.TryBecomeOwner())
-            return -1;
-
-        bool isProtocol = LauncherProtocol.TryGetRequest(null, Environment.GetCommandLineArgs(), out var protocolRequest);
-        var request = isProtocol ? protocolRequest : LauncherProtocolRequest.Open;
-        // 普通重复启动的激活包很小，等 6 秒才弹框太迟钝；协议回调继续给足 6 秒。
-        bool delivered = LauncherSingleInstance.TrySendRequest(request, isProtocol ? 6000 : 3000);
-        if (delivered)
-        {
-            LauncherProtocol.TryReturnToRunningWindow();
-            LauncherLog.Write("app", "已有启动器在运行：已请求它显示窗口，本实例退出。");
-        }
-        else
-        {
-            LauncherLog.Write("protocol", "已有实例在运行，但激活投递超时。");
-            LauncherLog.Write("app", "已有启动器在运行：无法通知它前置窗口，本实例退出。");
-        }
-
-        // 协议回调（浏览器点链接）静默转发即可；普通再启动一次才需要说明「为什么又退出来了」。
-        if (!isProtocol)
-            LauncherDuplicateNotice.Show(delivered);
-        return 0;
     }
 
     // Keep WinUI type resolution out of Main until the framework is on the package graph.
