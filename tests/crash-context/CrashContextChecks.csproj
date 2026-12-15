@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Engine/LauncherFailureReport.cs" Link="LauncherFailureReport.cs" />
+    <Compile Include="../../src/Engine/LauncherNativeFault.cs" Link="LauncherNativeFault.cs" />
     <Compile Include="../../src/Engine/LauncherCrashContext.cs" Link="LauncherCrashContext.cs" />
     <Compile Include="../../src/Engine/LauncherCrashReporter.cs" Link="LauncherCrashReporter.cs" />
   </ItemGroup>

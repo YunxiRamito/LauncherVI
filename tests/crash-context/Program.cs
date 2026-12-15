@@ -38,6 +38,61 @@ try
     if (args is ["--emit-fixture"]) Console.WriteLine(raw);
     using var record = JsonDocument.Parse(raw);
     Check(!record.RootElement.GetProperty("wasRollback").GetBoolean(), "no rollback");
+    Check(!record.RootElement.TryGetProperty("faultModule", out _) &&
+        !record.RootElement.TryGetProperty("faultOffset", out _), "ordinary receipt schema unchanged");
+    const int accessViolation = unchecked((int)0xC0000005);
+    var started = new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc);
+    var identity = new LauncherNativeFault(1234, started, started.AddSeconds(1), accessViolation, "TestGame.exe");
+    string sample = $"""
+        <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+          <System><Provider Name="Application Error"/><EventID>1000</EventID>
+            <TimeCreated SystemTime="{started.AddMilliseconds(900):O}"/><Channel>Application</Channel></System>
+          <EventData>
+            <Data Name="ProcessId">0x4d2</Data>
+            <Data Name="ProcessCreationTime">0x{started.ToFileTimeUtc():x}</Data>
+            <Data Name="AppName">testgame.exe</Data><Data Name="ModuleName">D3D12Core.DLL</Data>
+            <Data Name="ExceptionCode">c0000005</Data><Data Name="FaultingOffset">00000000abc01234</Data>
+            <Data Name="ModulePath">D:\private\name@example.com\D3D12Core.DLL</Data>
+          </EventData>
+        </Event>
+        """;
+    var fault = identity.Match(sample);
+    Check(fault is { Module: "d3d12core.dll", Offset: "0x00000000ABC01234" }, "named event fields and canonical offset");
+    Check(identity.Match(sample.Replace("0x4d2", "1234").Replace("00000000abc01234", "0x1"))?.Offset
+        == "0x0000000000000001", "decimal PID and hex-prefixed offset");
+    foreach (var (value, other) in new[]
+    {
+        ("Application Error", "Other"), ("1000</EventID>", "1001</EventID>"), ("0x4d2", "1235"),
+        ("testgame.exe", "other.exe"), ("c0000005", "c000001d"), ("00000000abc01234", "0xNOTHEX"),
+        ("00000000abc01234", "FFFFFFFFFFFFFFFFF"), ($"0x{started.ToFileTimeUtc():x}", "0x1"),
+        ($"{started.AddMilliseconds(900):O}", $"{started.AddSeconds(-1):O}"),
+        ($"{started.AddMilliseconds(900):O}", $"{started.AddSeconds(6):O}"),
+        ("</EventData>", "<Data Name=\"ModuleName\">dup.dll</Data></EventData>")
+    })
+        Check(sample.Contains(value) && identity.Match(sample.Replace(value, other)) is null, "ignore mismatched " + value);
+    Check(identity.Match("<Event>") is null && identity.Match(new string('x', 32769)) is null &&
+        identity.Match("<!DOCTYPE Event><Event/>") is null, "reject malformed, oversized or DTD-bearing event");
+    foreach (string bad in new[] { @"D:\private\image.dll", "../private.dll", "private@example.com.dll",
+        "sp ace.exe", "foo.exe:ads.dll", "name.exe\n", "github_pat_synthetic1234567890.dll",
+        "12345678-abcd-4321-8765-123456789abc.exe", new string('a', 77) + ".dll", "unknown" })
+        Check(identity.Match(sample.Replace("D3D12Core.DLL", bad)) is null, "reject private or invalid module");
+    Check((identity with { ExitCode = 1 }).Match(sample.Replace("c0000005", "00000001")) is null &&
+        (identity with { ExitCode = unchecked((int)0xC000013A) }).Match(sample.Replace("c0000005", "C000013A")) is null,
+        "do not query regular errors or stop events");
+    LauncherFailureReport Early(string version) => LauncherFailureReport.Create("launch-early-exit",
+        @"D:\private\name@example.com", null, accessViolation, "owner/port", "EarlyExit", 0.5, version)!;
+    var early = Early("0.7.3.1");
+    Check(early.ShouldQueue(1) && !Early("0.7.3.1").ShouldQueue(2) && Early("0.7.4.1").ShouldQueue(3),
+        "distinct installed versions are not deduplicated");
+    string enriched = File.ReadAllText(early.Write("0.3.6.0", Path.Combine(root, "operations"), "zh-CN", fault)!);
+    using var enrichedReceipt = JsonDocument.Parse(enriched);
+    Check(enrichedReceipt.RootElement.GetProperty("faultModule").GetString() == "d3d12core.dll" &&
+        enrichedReceipt.RootElement.GetProperty("faultOffset").GetString() == "0x00000000ABC01234" &&
+        enrichedReceipt.RootElement.GetProperty("stackTrace").GetString() == early.Frames &&
+        !enriched.Contains(@"D:\\") && !enriched.Contains("example.com") && !enriched.Contains("testgame") &&
+        !enriched.Contains("ProcessId") && !enriched.Contains("ModulePath"), "only module and offset enrich the receipt");
+    var unmatched = File.ReadAllText(early.Write("0.3.6.0", Path.Combine(root, "operations"), "zh-CN", identity.Match(""))!);
+    Check(!unmatched.Contains("faultModule") && !unmatched.Contains("faultOffset"), "no fault fields without evidence");
     var custom = LauncherFailureReport.Create("launch-early-exit", "", null, unchecked((int)0xC0000135),
         @"D:\personal\repo", "Custom", 0.5, "personal-version")!;
     Check(custom.Source == "launch-failure" && custom.Message.Contains("dependency-missing") &&

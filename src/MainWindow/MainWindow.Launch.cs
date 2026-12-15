@@ -1217,6 +1217,7 @@ public sealed partial class MainWindow
             // stdout may arrive synchronously before TrackGameRunAsync installs the real gate.
             benchmarkFpsObserver.AttachActivityGate(static () => false);
             DateTimeOffset runStartedAt = DateTimeOffset.UtcNow;
+            string runVersion = installed.Version;
             benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
@@ -1264,7 +1265,7 @@ public sealed partial class MainWindow
             _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
-                benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow);
+                benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow, runVersion: runVersion);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
@@ -2414,13 +2415,15 @@ public sealed partial class MainWindow
     private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
-        FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false)
+        FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null)
     {
         bool forceStopped = false;
         int code = 0;
         bool outcomeReported = false;
         bool exitCodeKnown = false;
         double? processSeconds = null;
+        runVersion ??= LauncherRuntime.InstalledFor(repo)?.Version;
+        LauncherNativeFault? nativeExit = null;
         bool knownStart = true;
         // 标题自己写的转储只有「本次运行之后」的才算数，先把起点记下来。
         DateTime startedUtc;
@@ -2446,7 +2449,15 @@ public sealed partial class MainWindow
                 if (knownStart && code != 0)
                 {
                     // ExitTime avoids counting UI delay and the transition out of the loading screen.
-                    try { processSeconds = Math.Max(0, (process.ExitTime.ToUniversalTime() - startedUtc).TotalSeconds); }
+                    try
+                    {
+                        DateTime exitedUtc = process.ExitTime.ToUniversalTime();
+                        processSeconds = Math.Max(0, (exitedUtc - startedUtc).TotalSeconds);
+                        // A custom executable's filename may itself contain private information.
+                        if (repo != CustomRepositoryId && plan is not null)
+                            nativeExit = new LauncherNativeFault(process.Id, startedUtc, exitedUtc, code,
+                                Path.GetFileName(plan.Exe));
+                    }
                     catch (Exception error) when (error is InvalidOperationException or NotSupportedException
                         or System.ComponentModel.Win32Exception) { }
                 }
@@ -2503,7 +2514,7 @@ public sealed partial class MainWindow
                 if (startupExit && !_closed && !_lifetime.IsCancellationRequested)
                     ReportLaunchFailure("launch-early-exit", detail, exitCode: code, repo: repo,
                         operation: repo == CustomRepositoryId ? "Custom" : exitedBeforeWindow ? "BeforeWindow" : "EarlyExit",
-                        elapsedSeconds: processSeconds);
+                        elapsedSeconds: processSeconds, nativeExit: nativeExit, runVersion: runVersion);
             }
 
             if (plan is null)
