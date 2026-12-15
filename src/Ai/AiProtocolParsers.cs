@@ -158,9 +158,14 @@ internal static class AiProtocolParsers
     /// <summary>Parses a single SSE event from Official Launcher AI (<c>POST /api/launcher-ai/chat</c>).</summary>
     internal static AiStreamEvent? ParseOfficialSseEvent(string eventName, string dataJson)
     {
+        string evt = (eventName ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(dataJson))
+        {
+            if (evt == "tool_calls") throw InvalidToolCall();
+            if (evt is "error" or "done") throw AiResponseReader.IncompleteStream();
             return null;
-        if ((string.IsNullOrEmpty(eventName) || eventName == "done") && dataJson.Trim() == "[DONE]")
+        }
+        if ((evt.Length == 0 || evt == "done") && dataJson.Trim() == "[DONE]")
             return new AiStreamEvent(AiStreamEventKind.Done, FinishReason: "stop");
 
         JsonObject? obj;
@@ -175,7 +180,6 @@ internal static class AiProtocolParsers
         if (obj is null)
             throw AiResponseReader.IncompleteStream();
 
-        string evt = (eventName ?? string.Empty).Trim().ToLowerInvariant();
         if (evt == "delta" || (evt.Length == 0 && obj.ContainsKey("content")))
         {
             string? content = GetString(obj, "content");
