@@ -1,0 +1,82 @@
+using LauncherVI.Updates;
+
+internal static class PackageCleanupChecks
+{
+    internal static void Run(string root)
+    {
+        static void Check(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException("Package cleanup: " + message);
+        }
+        static string Download(string version = "0.3.6.2") => $"{Guid.NewGuid():N}-LauncherVI-{version}.zip";
+        static string Write(string directory, string name, bool old = true)
+        {
+            string path = Path.Combine(directory, name);
+            File.WriteAllText(path, "test");
+            if (old) File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+            return path;
+        }
+
+        string work = Path.Combine(root, "package-cleanup");
+        string staging = Path.Combine(work, "Ramirinko", "LauncherVI", "Updates", "staging");
+        UpdatePackageCleanup.CleanupExpired(staging, null);
+        Check(!Directory.Exists(staging), "startup created a missing staging directory");
+        Directory.CreateDirectory(staging);
+        string custom = Directory.CreateDirectory(Path.Combine(work, "custom", "staging")).FullName;
+        string current = Write(custom, Download(), old: false);
+        string other = Write(custom, Download());
+        UpdatePackageCleanup.CleanupExpired(custom, null);
+        UpdatePackageCleanup.Release(staging, current);
+        Check(File.Exists(current) && File.Exists(other), "cleanup crossed into a custom directory");
+        UpdatePackageCleanup.Release(custom, current);
+        UpdatePackageCleanup.Release(custom, current);
+        Check(!File.Exists(current) && File.Exists(other), "release must be exact and idempotent");
+
+        string expired = Write(staging, Download());
+        string partial = Write(staging, Download() + $".{Guid.NewGuid():N}.partial");
+        string legacy = Write(staging, Download("0.2.0-rc.1"));
+        string active = Write(staging, Download());
+        string busy = Write(staging, Download());
+        string nested = Directory.CreateDirectory(Path.Combine(staging, "nested")).FullName;
+        string[] keep =
+        [
+            active, busy, Write(staging, Download(), old: false), Write(nested, Download()),
+            Write(staging, "LauncherVI-0.3.6.2.zip"), Write(staging, "manual-" + Download()),
+            Write(staging, Download("01.2.3.4")), Write(staging, Download("9999999999.2.3.4")),
+            Write(staging, Download("1.2.3.4-preview")), Write(staging, Download() + ".partial"),
+            Write(staging, $"{Guid.Empty:N}-LauncherVI-0.3.6.2.zip")
+        ];
+        UpdatePackageCleanup.CleanupExpired(staging, null, new CancellationToken(true));
+        Check(File.Exists(expired), "cancelled sweep deleted a download");
+        using (File.Open(busy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            UpdatePackageCleanup.Release(staging, busy);
+            UpdatePackageCleanup.CleanupExpired(staging, active);
+        }
+        Check(!File.Exists(expired) && !File.Exists(legacy) && !File.Exists(partial), "expired downloads were not reclaimed");
+        Check(keep.All(File.Exists), "active, locked, fresh, nested or unowned file removed");
+        UpdatePackageCleanup.Release(staging, keep[3]);
+        UpdatePackageCleanup.Release(staging, keep[4]);
+        Check(keep.All(File.Exists), "direct release accepted a nested or unowned file");
+
+        Console.WriteLine("PASS: exact package release and bounded expiry cleanup");
+        string link = Path.Combine(staging, Download());
+        try
+        {
+            File.CreateSymbolicLink(link, other);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            Console.WriteLine("SKIP: no symbolic-link support for package cleanup fixture");
+            return;
+        }
+        try
+        {
+            UpdatePackageCleanup.Release(staging, link);
+            UpdatePackageCleanup.CleanupExpired(staging, active);
+            Check(File.Exists(link) && File.Exists(other), "reparse-point download or its target was removed");
+        }
+        finally { File.Delete(link); }
+        Console.WriteLine("PASS: package cleanup refuses symbolic links");
+    }
+}

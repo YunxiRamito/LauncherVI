@@ -19,6 +19,7 @@ public static class UpdateHelperLauncher
             string transactionRoot = Path.Combine(runtimeRoot, "transactions");
             if (!Directory.Exists(runtimeRoot)) return;
             UpdateInstallTransaction.EnsureNoReparsePoints(runtimeRoot);
+            UpdateReclamation.Retry(install);
             UpdateHelperStaging.EnsureSameVolume(stagingRoot, transactionRoot);
             if (Directory.Exists(stagingRoot)) UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(1));
             if (Directory.Exists(transactionRoot)) UpdateHelperStaging.CleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(1));
@@ -44,6 +45,9 @@ public static class UpdateHelperLauncher
             throw new InvalidOperationException("Self-update may only target the dedicated LauncherVI.exe installation directory.");
         UpdateInstallTransaction.EnsureNoReparsePoints(executable);
         if (!File.Exists(Path.Combine(install, "LauncherVI.exe"))) throw new DirectoryNotFoundException("Dedicated Launcher VI installation was not found.");
+        // Refuse before the launcher exits. ApplyZipAsync repeats this check under the installation lock.
+        if (UpdateReclamation.PendingExists(install))
+            throw new InvalidOperationException("An earlier update still needs recovery or promotion.");
 
         // 自更新 zip 不带运行时：本机运行时与清单要求的不一致时立刻停下，别把用户带到一个
         // 起不来的安装上。助手进程还会再查一次（它才是真正动手的那个）。
