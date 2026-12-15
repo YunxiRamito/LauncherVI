@@ -12,6 +12,45 @@ public sealed partial class MainWindow
     private string? _inlineLaunchDetail;
     private Storyboard? _launchProgressCardStoryboard;
     private Storyboard? _launchProgressValueStoryboard;
+    private readonly Dictionary<FrameworkElement, RectangleGeometry> _launchWidgetClips = new();
+
+    // Keep the widget layout intact even when the compact dock grows upwards. Collapsing a
+    // widget would make the surface reflow, so use a temporary empty clip on each overlap.
+    private void AvoidLaunchWidgetOverlap(object? sender, object args)
+    {
+        if (_closed || !_inlineLaunchLoading || !ControlPanel.IsLoaded)
+            return;
+        try
+        {
+            if (PluginSurfaceHost.Content is LauncherWidgetsSurface surface && surface.IsLoaded)
+                foreach (var widget in surface.Cards)
+                    UpdateLaunchWidgetClip(widget);
+            UpdateLaunchWidgetClip(DashboardCardsHost);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+            or System.Runtime.InteropServices.COMException)
+        {
+            // The widget surface may detach during a reload. Retry on the next layout.
+        }
+    }
+
+    private void UpdateLaunchWidgetClip(FrameworkElement widget)
+    {
+        if (!widget.IsLoaded || widget.Visibility != Visibility.Visible)
+            return;
+        var bounds = widget.TransformToVisual(ControlPanel).TransformBounds(
+            new Windows.Foundation.Rect(0, 0, widget.ActualWidth, widget.ActualHeight));
+        bool overlaps = LaunchProgressPresentation.OverlapsControls(bounds.Left, bounds.Top,
+            bounds.Right, bounds.Bottom, ControlPanel.ActualWidth, ControlPanel.ActualHeight);
+        if (overlaps && widget.Clip is null)
+        {
+            var clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, 0, 0) };
+            _launchWidgetClips[widget] = clip;
+            widget.Clip = clip;
+        }
+        else if (!overlaps && _launchWidgetClips.Remove(widget, out var previous) && ReferenceEquals(widget.Clip, previous))
+            widget.Clip = null;
+    }
 
     /// <summary>
     /// 进入无主题内联启动进度态：展开独立进度卡片，保持充足空间与清晰对比度。
@@ -42,6 +81,7 @@ public sealed partial class MainWindow
 
         if (LaunchProgressCard.Visibility != Visibility.Visible)
         {
+            ControlPanel.LayoutUpdated += AvoidLaunchWidgetOverlap;
             LaunchProgressCard.Visibility = Visibility.Visible;
             if (_reduceMotion)
             {
@@ -134,11 +174,6 @@ public sealed partial class MainWindow
         _inlineLaunchDetail = null;
     }
 
-    private void ResetInlineLaunchStageDetail()
-    {
-        _inlineLaunchDetail = null;
-    }
-
     private void ApplyInlineLaunchSnapshot(LaunchProgressSnapshot snapshot)
     {
         if (LaunchProgressCard is null)
@@ -213,6 +248,11 @@ public sealed partial class MainWindow
 
     private void EndInlineLaunchProgress()
     {
+        ControlPanel.LayoutUpdated -= AvoidLaunchWidgetOverlap;
+        foreach (var (widget, clip) in _launchWidgetClips)
+            if (ReferenceEquals(widget.Clip, clip))
+                widget.Clip = null;
+        _launchWidgetClips.Clear();
         _inlineLaunchPercent = null;
         _inlineLaunchDetail = null;
         _launchProgressCardStoryboard?.Stop();

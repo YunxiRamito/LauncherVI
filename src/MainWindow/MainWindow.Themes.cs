@@ -204,7 +204,6 @@ public sealed partial class MainWindow
 
     internal void SetGameLaunchLoadingStatus(string? information, double? percentage = null)
     {
-        var layout = _activeThemePack?.LoadingTextLayout ?? LauncherThemeLoadingTextLayout.Vi;
         if (_launchLoadingScreenOpen)
         {
             ThemePlayback.SetLoadingStatus(information, percentage);
@@ -212,7 +211,8 @@ public sealed partial class MainWindow
         }
         if (_inlineLaunchLoading)
         {
-            UpdateInlineLaunchProgress(information, percentage, preservePercentWhenNull: false);
+            UpdateInlineLaunchProgress(information, percentage,
+                elapsed: _stageCaption.Length == 0 ? null : DateTime.UtcNow - _stageStartedAt);
         }
     }
 

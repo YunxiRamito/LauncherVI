@@ -19,6 +19,16 @@ public sealed record LaunchProgressSnapshot(
 
 public static partial class LaunchProgressPresentation
 {
+    // A stage percentage needs a real denominator. Job progress also contains estimated
+    // bands for work that has not started, so it cannot be used on the inline card.
+    internal static double? StagePercent(long completed, long total) =>
+        total > 0 ? Math.Clamp(completed / (double)total * 100, 0, 100) : null;
+
+    internal static bool OverlapsControls(double left, double top, double right, double bottom,
+        double panelWidth, double panelHeight) =>
+        panelWidth > 0 && panelHeight > 0 && right > left && bottom > top &&
+        left < panelWidth + 8 && right > -8 && top < panelHeight + 8 && bottom > -8;
+
     public const string DownloadGlyph = "\uE896";
     public const string VerifyGlyph = "\uE895";
     public const string ShaderGlyph = "\uE945";

@@ -39,7 +39,21 @@ Assert(nan.IsIndeterminate && nan.Percentage is null && nan.DetailText == string
 var neg = LaunchProgressPresentation.Build("Starting the game", -5, "Starting game");
 Assert(neg.Percentage == 0 && neg.PercentText == "0%" && neg.StageGlyph == LaunchProgressPresentation.LaunchGlyph, "negative percent must clamp to 0");
 
-// 4. XAML & C# 关键设计契约回归断言
+// 4. 卡片使用当前阶段真实分母，不使用任务进度条预留的区间。
+Assert(LaunchProgressPresentation.StagePercent(136, 271) is > 50 and < 51, "download stage uses transferred bytes");
+Assert(LaunchProgressPresentation.StagePercent(18, 24) == 75, "pipeline stage uses pipeline total");
+Assert(LaunchProgressPresentation.StagePercent(1, 0) is null &&
+    LaunchProgressPresentation.StagePercent(0, -1) is null, "unknown total remains indeterminate");
+Assert(LaunchProgressPresentation.StagePercent(100, 99) == 100 &&
+    LaunchProgressPresentation.StagePercent(-1, 10) == 0, "stage percentage must stay in range");
+
+// 5. 540 DIP 窄窗的排行榜和估帧卡可能分别与启动面板相交。扩宽后两张卡独立恢复。
+Assert(LaunchProgressPresentation.OverlapsControls(-56, -90, 324, 58, 384, 234), "compact leaderboard collides");
+Assert(LaunchProgressPresentation.OverlapsControls(-56, 70, 324, 206, 384, 234), "compact FPS card collides");
+Assert(!LaunchProgressPresentation.OverlapsControls(-439, 70, -59, 206, 384, 234), "clear horizontal space restores widget");
+Assert(!LaunchProgressPresentation.OverlapsControls(-56, -158, 324, -10, 384, 234), "clear vertical space restores widget");
+
+// 6. XAML & C# 关键设计契约回归断言
 string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 if (!File.Exists(Path.Combine(repoRoot, "src", "MainWindow", "MainWindow.xaml")))
     repoRoot = Directory.GetCurrentDirectory();
@@ -54,9 +68,18 @@ Assert(xaml.Contains("x:Name=\"LaunchProgressDetailText\"") && xaml.Contains("Te
 Assert(xaml.Contains("x:Name=\"LaunchCardProgressBar\""), "LaunchCardProgressBar missing");
 Assert(Regex.IsMatch(xaml, @"x:Name=""Disabled""[\s\S]{0,200}To=""0\.82"""), "LaunchButton Disabled opacity should be >= 0.82");
 Assert(progressCs.Contains("preservePercentWhenNull") && progressCs.Contains("_reduceMotion"), "LaunchProgress.cs must preserve percent and respect _reduceMotion");
+Assert(progressCs.Contains("LayoutUpdated += AvoidLaunchWidgetOverlap") && progressCs.Contains("LayoutUpdated -= AvoidLaunchWidgetOverlap") &&
+    progressCs.Contains("_launchWidgetClips.Clear()"), "temporary widget clips and event subscription must be released");
 Assert(themesCs.Contains("if (_launchLoadingScreenOpen)") && themesCs.Contains("BeginInlineLaunchProgress()") && themesCs.Contains("EndInlineLaunchProgress()"),
     "Themes.cs must keep theme loading screen separate and wire inline lifecycle");
 Assert(launchCs.Contains("preservePercentWhenNull: true") && launchCs.Contains("ResetInlineLaunchStageProgress()"),
     "Launch.cs RenderStage must preserve determinate percent across timer ticks");
+
+Assert(launchCs.Contains("UpdateStageCaption(text, stagePercent)") && launchCs.Contains("UpdateStageCaption(text, shown)") &&
+    launchCs.Contains("StartStage(_text.Get(\"launchVerifying\"))"), "stage percentages must reach card and reset on verification");
+Assert(launchCs.Contains("gameGeneration == _stageGeneration") && launchCs.Contains("_inlineLaunchLoading ? measured : overall"),
+    "game output must remain in the same launch and keep estimated theme percentages off the card");
+foreach (string source in new[] { "download", "shader", "extra" })
+    Assert(launchCs.Contains(source + "Generation != _stageGeneration"), "late " + source + " callback must not overwrite next stage");
 
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

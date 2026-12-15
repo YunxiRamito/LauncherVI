@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
+using LauncherVI.Shared;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -66,6 +67,7 @@ public sealed partial class MainWindow
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _stageTimer;
     private DateTime _stageStartedAt;
     private string _stageCaption = string.Empty;
+    private int _stageGeneration;
 
     /// <summary>按钮进度的分段：部署 0–20、校验落地 20–30、着色器 30–95、启动 95–100。</summary>
     private const double DeployBandEnd = 20;
@@ -148,10 +150,20 @@ public sealed partial class MainWindow
         "failed",
     ];
 
-    private void ApplyGameStartupLine(string line)
+    private void ApplyGameStartupLine(string line, int gameGeneration)
     {
-        if (line.Length == 0 || _closed || (!_launchInFlight && !_inlineLaunchLoading && !_launchLoadingScreenOpen))
+        if (line.Length == 0 || _closed || gameGeneration != Volatile.Read(ref _stageGeneration) ||
+            (!_launchInFlight && !_inlineLaunchLoading && !_launchLoadingScreenOpen))
             return;
+
+        // Theme screens use the overall 95–99% band. The inline card uses only the
+        // displayed stage's measured counts and stays indeterminate for plain log text.
+        void Report(string caption, double? overall, double? measured = null) =>
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closed && gameGeneration == _stageGeneration)
+                    SetGameLaunchLoadingStatus(caption, _inlineLaunchLoading ? measured : overall);
+            });
 
         // 先看有没有值得显示的日志关键点：这些比数字更能说明"现在在干什么"。
         foreach (string marker in StartupHighlights)
@@ -160,7 +172,7 @@ public sealed partial class MainWindow
                 continue;
             string caption = line.Length > 90 ? line[..90] + "…" : line;
             double? shownPercent = GateProgress(caption, ShaderBandEnd + 1);
-            DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownPercent));
+            Report(caption, shownPercent);
             return;
         }
 
@@ -170,7 +182,7 @@ public sealed partial class MainWindow
             Interlocked.Exchange(ref _larpPipelinePeak, peak);
             string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), 0, peak);
             double? shownLarp = GateProgress($"larp-pipeline 0/{peak}", ShaderBandEnd + 1);
-            DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownLarp));
+            Report(caption, shownLarp, 0);
             return;
         }
 
@@ -185,7 +197,7 @@ public sealed partial class MainWindow
                 string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("launchPipelineFormat"), done, peak);
                 double pipelinePercent = ShaderBandEnd + pct * (99 - ShaderBandEnd) / 100;
                 double? shownLarp = GateProgress($"larp-pipeline {done}/{peak}", pipelinePercent);
-                DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownLarp));
+                Report(caption, shownLarp, pct);
                 return;
             }
         }
@@ -200,7 +212,7 @@ public sealed partial class MainWindow
                 caption += $"（约剩 {minutes} 分钟）";
             double pipelinePercent = ShaderBandEnd + Math.Clamp(pipeline.Percent, 0, 100) * (99 - ShaderBandEnd) / 100;
             double? shownPipeline = GateProgress($"pipeline {pipeline.Done}/{pipeline.Total}", pipelinePercent);
-            DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(caption, shownPipeline));
+            Report(caption, shownPipeline, LaunchProgressPresentation.StagePercent(pipeline.Done, pipeline.Total));
             return;
         }
 
@@ -216,7 +228,7 @@ public sealed partial class MainWindow
             ? string.Format(CultureInfo.CurrentCulture, _text.Get("launchShaderFormat"), counter.Current, counter.Total)
             : _text.Get("launchStarting");
         double? shown = GateProgress(counts is { } gate ? $"{gate.Current}/{gate.Total}" : text, percent);
-        DispatcherQueue.TryEnqueue(() => SetGameLaunchLoadingStatus(text, shown));
+        Report(text, shown, counts is { } c ? LaunchProgressPresentation.StagePercent(c.Current, c.Total) : null);
     }
 
     /// <summary>等游戏窗口出现（最久 120 秒）；进程先退出就直接返回，交给退出监控处理。</summary>
@@ -1214,6 +1226,7 @@ public sealed partial class MainWindow
             DateTimeOffset runStartedAt = DateTimeOffset.UtcNow;
             string runVersion = installed.Version;
             benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int gameGeneration = _stageGeneration;
             _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
                 line =>
                 {
@@ -1221,7 +1234,7 @@ public sealed partial class MainWindow
                     if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
                     gameJob.Log(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
-                    ApplyGameStartupLine(line);
+                    ApplyGameStartupLine(line, gameGeneration);
                 }, showConsole);
             // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
             _ = LauncherBenchmarkCollector.TrackGameRunAsync(
@@ -1317,7 +1330,7 @@ public sealed partial class MainWindow
         if (_closed || Root.XamlRoot is not { } xamlRoot)
             return PortProfileFirstLaunchAction.SkipAndLaunch;
 
-        UpdateStageCaption(TextOrFallback("portProfileFirstLaunchWaitingStatus", "等待确认首次启动配置"));
+        StartStage(TextOrFallback("portProfileFirstLaunchWaitingStatus", "等待确认首次启动配置"));
 
         PortProfileFirstLaunchResult result;
         using (EnterPreLaunchDialogScope())
@@ -1448,16 +1461,18 @@ public sealed partial class MainWindow
         }
 
         StartStage(_text.Get("launchDeploying"));
+        int downloadGeneration = _stageGeneration;
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         var progress = new Progress<(long Received, long Total)>(value =>
         {
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
+            if (downloadGeneration != _stageGeneration || _closed || token.IsCancellationRequested ||
+                !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
                 return;
-            double fraction = value.Total > 0 ? Math.Clamp(value.Received / (double)value.Total, 0, 1) : 0;
+            double? stagePercent = LaunchProgressPresentation.StagePercent(value.Received, value.Total);
             string text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchDownloadingFormat"),
                 LauncherPaths.FormatBytes(value.Received), LauncherPaths.FormatBytes(value.Total));
-            job.SetProgress(fraction * DeployBandEnd, "部署仓库", text);
-            UpdateStageCaption(text);
+            job.SetProgress((stagePercent ?? 0) / 100 * DeployBandEnd, "部署仓库", text);
+            UpdateStageCaption(text, stagePercent);
         });
 
         RepositoryInstallResult result;
@@ -1499,7 +1514,7 @@ public sealed partial class MainWindow
         }
 
         token.ThrowIfCancellationRequested();
-        UpdateStageCaption(_text.Get("launchVerifying"));
+        StartStage(_text.Get("launchVerifying"));
         job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
 
         var port = LauncherRuntime.RegisterInstalledPort(settings, repo, result.Build!, adapter);
@@ -1634,9 +1649,11 @@ public sealed partial class MainWindow
 
         double band = ShaderBandEnd - VerifyBandEnd;
         var stageStartedAt = DateTime.UtcNow;
+        int shaderGeneration = _stageGeneration;
         var progress = new Progress<PrecompileProgress>(value =>
         {
-            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
+            if (shaderGeneration != _stageGeneration || _closed || token.IsCancellationRequested ||
+                !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
                 return;
             double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
             // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
@@ -1666,9 +1683,13 @@ public sealed partial class MainWindow
             // 没有数字的行不能把已经显示的计数冲掉。
             // 端口一分多钟才跳一次计数；没有数字的行（"Preloading shaders…" 之类）不能把已经显示的
             // 「已完成 N」冲掉，否则看起来像退回了「正在启动预编译进程」。
-            if (value.Pipelines > 0 || value.Shaders > 0 || value.Total > 0 || value.Current > 0 || _stageCaption.Length == 0)
-                UpdateStageCaption(text);
-            double? shown = GateProgress($"{stageStartedAt.Ticks}:{value.Pipelines}/{value.PipelineTotal}:{value.Current}/{value.Total}", percent);
+            if (value.PipelineTotal > 0 || value.Pipelines > 0 || value.Shaders > 0 || value.Total > 0 || value.Current > 0)
+            {
+                double? shown = value.PipelineTotal > 0
+                    ? LaunchProgressPresentation.StagePercent(value.Pipelines, value.PipelineTotal)
+                    : value.Shaders > 0 ? null : LaunchProgressPresentation.StagePercent(value.Current, value.Total);
+                UpdateStageCaption(text, shown);
+            }
             job.SetProgress(percent, "编译着色器", text);
 
         });
@@ -2159,7 +2180,7 @@ public sealed partial class MainWindow
         {
             // 保持游戏载入动画与内联加载态在后台持续运行，不收起也不重建 ThemePlayback：
             // WinUI 3 WebView2 走 DirectComposition 合成，PopupRoot 里的 ContentDialog 自然浮在加载层上方。
-            UpdateStageCaption(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
+            StartStage(TextOrFallback("extraBatchWaitingStatus", "等待选择可选组件"));
 
             RepositoryExtrasSelection selection;
             using (EnterPreLaunchDialogScope())
@@ -2231,6 +2252,7 @@ public sealed partial class MainWindow
             string batchPrefix = toInstall.Count > 1 ? $"({index + 1}/{toInstall.Count}) " : string.Empty;
             string caption = batchPrefix + baseCaption;
             StartStage(caption);
+            int extraGeneration = _stageGeneration;
             SetGameLaunchLoadingStatus(caption, null);
 
             job.Log($"可选文件 {extra.Id}：开始安装到 {target} —— {DescribeExtra(extra)}");
@@ -2247,7 +2269,7 @@ public sealed partial class MainWindow
                     // 下载回调是在后台线程排进来的，轮到执行时这次启动可能已经被取消、
                     // 加载层也已经拆掉了。这时候再去动加载状态就是拿空控件当活的用，
                     // WinRT 那一侧会抛 0x8000FFFF（灾难性故障），进程直接没了。
-                    if (_closed || token.IsCancellationRequested)
+                    if (extraGeneration != _stageGeneration || _closed || token.IsCancellationRequested)
                         return;
                     if (!_inlineLaunchLoading && !_launchLoadingScreenOpen)
                         return;
@@ -2915,6 +2937,7 @@ public sealed partial class MainWindow
     /// <summary>开始一个阶段：记下起始时间，并起一个每秒刷新的秒表（不受端口日志频率影响）。</summary>
     private void StartStage(string caption)
     {
+        ++_stageGeneration;
         _stageCaption = caption;
         _stageStartedAt = DateTime.UtcNow;
         ResetInlineLaunchStageProgress();
@@ -2934,22 +2957,11 @@ public sealed partial class MainWindow
     }
 
     /// <summary>阶段内的文案更新（不动起始时间）。</summary>
-    private void UpdateStageCaption(string caption)
+    private void UpdateStageCaption(string caption, double? percentage = null)
     {
-        if (_stageCaption.Length == 0)
-        {
-            StartStage(caption);
-            return;
-        }
         _stageCaption = caption;
-        ResetInlineLaunchStageDetail();
-        // 主题加载页：内容变了就推一次（不逐秒推，避免重置标题扫光）。
-        if (_launchLoadingScreenOpen)
-        {
-            SetGameLaunchLoadingStatus(caption, null);
-            return;
-        }
-        RenderStage();
+        // 主题页沿用自己的加载进度，只有无主题进度卡显示当前阶段的实测比例。
+        SetGameLaunchLoadingStatus(caption, _inlineLaunchLoading ? percentage : null);
     }
 
     private void StageTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => RenderStage();
@@ -2975,6 +2987,7 @@ public sealed partial class MainWindow
 
     private void StopStage()
     {
+        ++_stageGeneration;
         _stageCaption = string.Empty;
         _stageTimer?.Stop();
     }
