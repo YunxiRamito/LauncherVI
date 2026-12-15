@@ -29,6 +29,24 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
     private string? _playing;
     private long _nextTone;
     private bool _disposed;
+    private bool _pumping, _pumpAgain;
+#if NOTICE_DISMISS_TESTS
+    internal required Func<Process> HostFactory { private get; init; }
+    internal int ConnectTimeoutMs { private get; init; } = 8000;
+    internal int DismissGraceMs { private get; init; } = 600;
+    internal bool HasActiveNotice => _active is not null;
+    internal int QueuedNoticeCount => _queue.Count;
+    internal int? ActiveNoticePid
+    {
+        get
+        {
+            try { return _active?.Host is { HasExited: false } p ? p.Id : null; }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
+#else
+    private const int ConnectTimeoutMs = 8000, DismissGraceMs = 600;
+#endif
     private bool Blocked => Settings.AvoidFullscreen && FullscreenApp.Active();
     public long CurrentUid => _uid?.Invoke() ?? 0;
     public bool IsDeferred(bool everyone) => Settings.Allows(everyone ? "mention.all" : "mention.direct") && Blocked;
@@ -38,17 +56,19 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         internal string Id = id, Title = title, Detail = detail;
         internal string? Sender;
         internal bool Mention => Id.StartsWith("mention.", StringComparison.Ordinal);
-        internal bool Played, Deferred, Closing;
+        internal bool Played, Deferred, Closing, Visible;
         internal int Count = 1;
         internal long Time = Environment.TickCount64;
         internal readonly List<Action<bool>> Receipts = [];
         internal Process? Host;
+        internal CancellationTokenSource? Run;
         internal StarScoutReportHost? Scout;
         internal void Report(bool deferred)
         {
-            foreach (var callback in Receipts)
-                try { callback(deferred); } catch (Exception ex) { Trace.TraceWarning(ex.GetType().Name); }
+            var callbacks = Receipts.ToArray();
             if (!deferred) Receipts.Clear();
+            foreach (var callback in callbacks)
+                try { callback(deferred); } catch (Exception ex) { Trace.TraceWarning(ex.GetType().Name); }
         }
     }
 
@@ -103,13 +123,13 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
 
     private void Add(Item item)
     {
-        if (!Allowed(item)) { item.Report(false); return; }
-        if (Blocked) Defer(item);
+        if (!Allowed(item)) return;
+        bool blocked = Blocked;
         if (_active is { Closing: false } current && !item.Mention && item.Scout == null &&
             current.Id == item.Id && current.Title == item.Title && current.Detail == item.Detail &&
             item.Time - current.Time < 3500) return;
-        var old = _queue.LastOrDefault(x => (x.Id == item.Id || (item.Deferred && item.Scout != null && x.Scout != null))
-            && (item.Deferred || (item.Time - x.Time < 3500 && (item.Mention ? x.Sender == item.Sender :
+        var old = _queue.LastOrDefault(x => (x.Id == item.Id || (blocked && item.Scout != null && x.Scout != null))
+            && (blocked || (item.Time - x.Time < 3500 && (item.Mention ? x.Sender == item.Sender :
                  item.Title == x.Title && item.Detail == x.Detail))));
         if (old != null)
         {
@@ -120,7 +140,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         }
         else
         {
-            if (_queue.Count >= 128) { _queue[0].Report(false); _queue.RemoveAt(0); }
+            if (_queue.Count >= 128) _queue.RemoveAt(0);
             _queue.Add(item);
         }
         if (!_timer.IsRunning) _timer.Start();
@@ -147,12 +167,30 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
     internal void Pump()
     {
         if (_disposed) return;
-        bool blocked = Blocked;
-        for (int i = _queue.Count - 1; i >= 0; i--)
+        // 取消等待、同步启动失败或回执回调都可能在当前栈里再次请求调度。
+        if (_pumping) { _pumpAgain = true; return; }
+        _pumping = true;
+        try
         {
-            Item pending = _queue[i];
-            if (!Allowed(pending)) { pending.Report(false); _queue.RemoveAt(i); }
-            else if (blocked) Defer(pending);
+            do
+            {
+                _pumpAgain = false;
+                PumpOnce();
+            } while (_pumpAgain && !_disposed);
+        }
+        finally { _pumping = false; }
+    }
+
+    private void PumpOnce()
+    {
+        bool blocked = Blocked;
+        _queue.RemoveAll(item => !Allowed(item));
+        if (blocked)
+        {
+            // 回执可以同步重置账号、合并或移除队列项。
+            foreach (var pending in _queue.Where(item => !item.Deferred).ToArray())
+                if (_queue.Contains(pending)) Defer(pending);
+            if (_disposed) return;
         }
         if (_active is { } current)
         {
@@ -161,11 +199,9 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
                 Dismiss(current);
                 if (blocked && Allowed(current) && current.Id != "scout.progress")
                 {
-                    current.Deferred = false;
-                    Defer(current);
                     _queue.Insert(0, current);
+                    Defer(current);
                 }
-                else if (!Allowed(current)) current.Report(false);
             }
             return;
         }
@@ -174,10 +210,11 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         _active = _queue[0];
         _queue.RemoveAt(0);
         var item = _active;
+        item.Closing = item.Visible = false;
         if (item.Mention && item.Count > 1)
             item.Title = string.Format(_text.Get("noticeManyTitle"), item.Count);
         if (item.Mention && Settings.PrivateMentions) item.Detail = _text.Get("noticeHidden");
-        _ = RunAsync(item, _style());
+        _ = RunAsync(item);
     }
 
     private static string Executable()
@@ -186,42 +223,58 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         return File.Exists(exe) ? exe : Path.Combine(AppContext.BaseDirectory, "info-host", "LauncherVI.InfoHost.exe");
     }
 
+#if NOTICE_DISMISS_TESTS
+    private Process Host() => HostFactory();
+#else
     private static Process Host() => new() { StartInfo = new ProcessStartInfo(Executable())
     {
         WorkingDirectory = Path.GetDirectoryName(Executable())!, UseShellExecute = false, CreateNoWindow = true,
         RedirectStandardOutput = true
     }};
+#endif
 
-    private async Task RunAsync(Item item, NoticeAppearance appearance)
+    private async Task RunAsync(Item item)
     {
-        using Process process = Host();
-        item.Closing = false;
-        item.Host = process;
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+        item.Run = run;
+        Process? process = null;
         try
         {
+            var appearance = _style();
+            if (_disposed || item.Closing) return;
+            item.Host = process = Host();
             if (item.Scout != null)
             {
-                await RunScoutAsync(item, process, appearance);
+                await RunScoutAsync(item, process, appearance, run.Token);
                 return;
             }
             string sound = !item.Played && Settings.Volume > 0 && (item.Mention ? Settings.MentionSound : Settings.MessageSound)
                 && TakeToneSlot() ? "message" : "none";
-            await RunPipeAsync(process, item, appearance, sound, false);
+            await RunPipeAsync(process, item, appearance, sound, false, run.Token);
         }
-        catch (Exception ex) { Kill(process); Trace.TraceWarning("InfoHost: " + ex.GetType().Name); }
+        catch (Exception ex)
+        {
+            if (process is not null) Kill(process);
+            if (!_disposed && !item.Closing && !run.IsCancellationRequested)
+                Trace.TraceWarning("InfoHost: " + ex.GetType().Name);
+        }
         finally
         {
-            item.Host = null;
-            if (!_disposed && _active == item)
+            process?.Dispose();
+            Dispatch(() =>
             {
+                // 全屏延迟会复用同一个 Item。旧任务只能释放它自己的这一轮。
+                if (_active != item || item.Run != run) return;
+                item.Run = null;
+                item.Host = null;
                 _active = null;
-                if (!_queue.Contains(item)) item.Report(false);
                 Pump();
-            }
+            });
         }
     }
 
-    private async Task RunPipeAsync(Process process, Item item, NoticeAppearance a, string sound, bool soundOnly)
+    private async Task RunPipeAsync(Process process, Item item, NoticeAppearance a, string sound, bool soundOnly,
+        CancellationToken cancellation)
     {
         string session = "DafeiyuGo.Info." + Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(session, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
@@ -229,31 +282,53 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         foreach (string arg in new[] { session, Environment.ProcessId.ToString(), "--theme=" + a.Theme,
             "--material=" + a.Material, "--window-style=" + a.WindowStyle, "--accent=" + a.Accent })
             process.StartInfo.ArgumentList.Add(arg);
-        process.Start();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-        timeout.CancelAfter(8000);
-        await pipe.WaitForConnectionAsync(timeout.Token);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(ConnectTimeoutMs);
+        void OnExit(object? sender, EventArgs args)
+        {
+            // 进程退出事件可能已在线程池排队，晚于退订和释放。
+            try { timeout.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        cancellation.ThrowIfCancellationRequested();
+        process.EnableRaisingEvents = true;
+        process.Exited += OnExit;
+        try
+        {
+            process.Start();
+            await pipe.WaitForConnectionAsync(timeout.Token);
+        }
+        finally { process.Exited -= OnExit; }
+        cancellation.ThrowIfCancellationRequested();
         if (!soundOnly && (item.Closing || Blocked || !Allowed(item) || _queue.Contains(item)))
         {
             Kill(process);
-            if (!item.Closing && Blocked && Allowed(item) && !_queue.Contains(item)) { Defer(item); _queue.Insert(0, item); }
+            if (!item.Closing && Blocked && Allowed(item) && !_queue.Contains(item)) { _queue.Insert(0, item); Defer(item); }
             return;
         }
         var payload = new { Command = "Notice", item.Title, item.Detail, NoticeId = Guid.NewGuid().ToString("N"),
             Sound = sound, Volume = Settings.Volume, SoundOnly = soundOnly, PlainText = true, Muted = sound == "none",
             a.Theme, a.Material, a.WindowStyle, a.Accent, a.ReduceMotion };
-        await using (var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true))
-            await writer.WriteLineAsync(JsonSerializer.Serialize(payload));
-        if (!soundOnly && await process.StandardOutput.ReadLineAsync(timeout.Token) == "visible" && !_queue.Contains(item))
+        await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n"), timeout.Token);
+        if (soundOnly)
         {
-            item.Played = true;
+            await process.WaitForExitAsync(cancellation);
+            return;
+        }
+        // 重定向 stdout 可能由同步管道支撑，取消底层 ReadLine 并不保证立即完成。
+        string? reply = await process.StandardOutput.ReadLineAsync(timeout.Token).AsTask().WaitAsync(timeout.Token);
+        cancellation.ThrowIfCancellationRequested();
+        if (reply != "visible") throw new InvalidDataException("InfoHost did not confirm visibility.");
+        if (!item.Closing && !_queue.Contains(item))
+        {
+            item.Visible = item.Played = true;
             item.Report(false);
         }
-        await process.WaitForExitAsync(_shutdown.Token);
+        await process.WaitForExitAsync(cancellation);
     }
 
     internal void Preview(string sound)
     {
+        if (_disposed) return;
 #if !DEBUG
         if (sound != "message") return;
 #endif
@@ -269,7 +344,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
     {
         using Process process = Host();
         if (preview) { _preview = process; _playing = sound; }
-        try { await RunPipeAsync(process, new("test.sound", "Launcher VI", ""), _style(), sound, true); }
+        try { await RunPipeAsync(process, new("test.sound", "Launcher VI", ""), _style(), sound, true, _shutdown.Token); }
         catch (Exception) { Kill(process); }
         finally { if (_preview == process) { _preview = null; _playing = null; } }
     }
@@ -299,7 +374,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         });
     }
 
-    private async Task RunScoutAsync(Item item, Process p, NoticeAppearance a)
+    private async Task RunScoutAsync(Item item, Process p, NoticeAppearance a, CancellationToken cancellation)
     {
         var args = p.StartInfo.ArgumentList;
         args.Add("--star-scout-report");
@@ -313,10 +388,12 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         if (item.Scout!.Done) args.Add("--result-only");
         p.StartInfo.RedirectStandardInput = true;
         p.StartInfo.StandardInputEncoding = new UTF8Encoding(false);
+        cancellation.ThrowIfCancellationRequested();
         p.Start();
+        item.Visible = true;
         SendScout(p, item.Scout, item.Played);
         if (item.Scout.Done) item.Played = true;
-        await p.WaitForExitAsync(_shutdown.Token);
+        await p.WaitForExitAsync(cancellation);
     }
 
     private void SendScout(Process p, StarScoutReportHost s, bool played = false)
@@ -340,10 +417,17 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
 
     private void Dismiss(Item item)
     {
-        if (item.Host is not { } process || item.Closing) return;
+        if (item.Closing) return;
         item.Closing = true;
         try
         {
+            if (!item.Visible)
+            {
+                item.Run?.Cancel();
+                return;
+            }
+            item.Run?.CancelAfter(DismissGraceMs);
+            if (item.Host is not { } process) return;
             if (process.HasExited) return;
             uint id = (uint)process.Id;
             EnumWindows((hwnd, _) => {
@@ -351,12 +435,10 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
                 if (pid == id) PostMessageW(hwnd, RegisterWindowMessageW("LauncherVI.InfoHost.Dismiss.v1"), 0, 0);
                 return true;
             }, 0);
-            _ = FinishDismissAsync(process);
         }
         catch (InvalidOperationException) { }
     }
 
-    private static async Task FinishDismissAsync(Process p) { await Task.Delay(600); Kill(p); }
     private delegate bool Callback(nint hwnd, nint param);
     [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, nint param);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
@@ -365,12 +447,14 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
 
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
-        Current = null;
-        _timer.Stop();
+        if (Current == this) Current = null;
+        _timer?.Stop();
         _queue.Clear();
         _shutdown.Cancel();
         if (_active?.Host is { } p) Kill(p);
+        _active = null;
         if (_preview != null) Kill(_preview);
         _shutdown.Dispose();
     }
