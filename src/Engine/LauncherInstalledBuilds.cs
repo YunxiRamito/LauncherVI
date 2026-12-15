@@ -110,6 +110,9 @@ internal static class LauncherInstalledBuilds
                            IsPresent(item));
 
     // One snapshot per refresh, never shared across installs, removals or catalog requests.
+    internal static ILookup<string, InstalledBuild> CapturePresentBuilds() =>
+        Load(forUpdate: true).Where(IsPresent).ToLookup(item => item.Repo, StringComparer.OrdinalIgnoreCase);
+
     internal static Func<string, string, bool> CaptureInstalledVersions()
     {
         var byRepo = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);

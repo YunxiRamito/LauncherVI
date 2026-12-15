@@ -158,9 +158,14 @@ internal static class AiProtocolParsers
     /// <summary>Parses a single SSE event from Official Launcher AI (<c>POST /api/launcher-ai/chat</c>).</summary>
     internal static AiStreamEvent? ParseOfficialSseEvent(string eventName, string dataJson)
     {
+        string evt = (eventName ?? string.Empty).Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(dataJson))
+        {
+            if (evt == "tool_calls") throw InvalidToolCall();
+            if (evt is "error" or "done") throw AiResponseReader.IncompleteStream();
             return null;
-        if (dataJson.Trim() == "[DONE]")
+        }
+        if ((evt.Length == 0 || evt == "done") && dataJson.Trim() == "[DONE]")
             return new AiStreamEvent(AiStreamEventKind.Done, FinishReason: "stop");
 
         JsonObject? obj;
@@ -170,12 +175,11 @@ internal static class AiProtocolParsers
         }
         catch (JsonException)
         {
-            return null;
+            throw AiResponseReader.IncompleteStream();
         }
         if (obj is null)
-            return null;
+            throw AiResponseReader.IncompleteStream();
 
-        string evt = (eventName ?? string.Empty).Trim().ToLowerInvariant();
         if (evt == "delta" || (evt.Length == 0 && obj.ContainsKey("content")))
         {
             string? content = GetString(obj, "content");
@@ -186,10 +190,8 @@ internal static class AiProtocolParsers
 
         if (evt == "tool_calls" || (evt.Length == 0 && obj.ContainsKey("tool_calls")))
         {
-            var calls = ParseOpenAiToolCallsArray(obj["tool_calls"] as JsonArray);
-            return calls.Count > 0
-                ? new AiStreamEvent(AiStreamEventKind.ToolCalls, ToolCalls: calls, ReasoningContent: GetString(obj, "reasoning_content"))
-                : null;
+            var calls = ParseOfficialToolCalls(obj["tool_calls"] as JsonArray);
+            return new AiStreamEvent(AiStreamEventKind.ToolCalls, ToolCalls: calls, ReasoningContent: GetString(obj, "reasoning_content"));
         }
 
         if (evt == "quota")
@@ -209,10 +211,11 @@ internal static class AiProtocolParsers
             return new AiStreamEvent(AiStreamEventKind.Moderation, Moderation: mod);
         }
 
-        if (evt == "done")
+        if (evt is "done" or "usage")
         {
-            var usage = obj["usage"] as JsonObject;
-            return new AiStreamEvent(AiStreamEventKind.Done, FinishReason: GetString(obj, "finishReason") ?? "stop",
+            var usage = obj["usage"] as JsonObject ?? (evt == "usage" ? obj : null);
+            return new AiStreamEvent(evt == "done" ? AiStreamEventKind.Done : AiStreamEventKind.Usage,
+                FinishReason: evt == "done" ? GetString(obj, "finishReason") ?? "stop" : null,
                 PromptTokens: usage is not null && GetLong(usage, "promptTokens", -1) is >= 0 and var prompt ? prompt : null,
                 CompletionTokens: usage is not null && GetLong(usage, "completionTokens", -1) is >= 0 and var completion ? completion : null);
         }
@@ -665,32 +668,27 @@ internal static class AiProtocolParsers
         return node;
     }
 
-    private static List<AiToolCall> ParseOpenAiToolCallsArray(JsonArray? arr)
+    internal static AiApiException InvalidToolCall() =>
+        new(0, "invalid_tool_call", "AI 返回的工具调用不完整，已停止本轮操作。");
+
+    private static List<AiToolCall> ParseOfficialToolCalls(JsonArray? arr)
     {
         var calls = new List<AiToolCall>();
-        if (arr is null)
-            return calls;
-        int idx = 0;
+        if (arr is not { Count: > 0 })
+            throw InvalidToolCall();
         foreach (JsonNode? node in arr)
         {
             if (node is not JsonObject tc)
-                continue;
-            string id = GetString(tc, "id") ?? $"call_{idx}";
-            string name = string.Empty;
-            string args = "{}";
-            if (tc["function"] is JsonObject fn)
-            {
-                name = GetString(fn, "name") ?? string.Empty;
-                args = GetString(fn, "arguments") ?? "{}";
-            }
-            else
-            {
-                name = GetString(tc, "name") ?? string.Empty;
-                args = GetString(tc, "arguments") ?? tc["input"]?.ToJsonString() ?? "{}";
-            }
-            if (!string.IsNullOrWhiteSpace(name))
-                calls.Add(new AiToolCall(id, name, args));
-            idx++;
+                throw InvalidToolCall();
+            var fn = tc.ContainsKey("function") ? tc["function"] as JsonObject ?? throw InvalidToolCall() : tc;
+            string? id = GetString(tc, "id");
+            string? name = GetString(fn, "name");
+            string? args = GetString(fn, "arguments");
+            if (!fn.ContainsKey("arguments") && fn["input"] is JsonObject input)
+                args = input.ToJsonString();
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(args))
+                throw InvalidToolCall();
+            calls.Add(new AiToolCall(id, name, args));
         }
         return calls;
     }

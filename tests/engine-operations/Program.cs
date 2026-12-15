@@ -12,8 +12,10 @@ bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
 bool extrasOnly = args.Length == 2 && args[1] == "--extras";
 bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups].");
+bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
+bool portOnly = args.Length == 2 && args[1] == "--port-operation";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !flyoutOnly && !portOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--flyout-ini|--port-operation].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -315,6 +317,44 @@ async Task TestSaveBackupsAsync()
 
 try
 {
+    if (portOnly || args.Length == 1)
+    {
+        var gate = new LauncherPortOperation();
+        var contenders = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => Task.Run(gate.TryEnter)));
+        Check(contenders.Count(x => x is not null) == 1, "one port mutation owns the installation");
+        var firstOwner = contenders.Single(x => x is not null)!;
+        firstOwner.Dispose();
+        try
+        {
+            using var nextOwner = gate.TryEnter();
+            Check(nextOwner is not null, "completed mutation releases installation");
+            firstOwner.Dispose();
+            Check(gate.TryEnter() is null, "late disposal cannot release next owner");
+            try { throw new OperationCanceledException(); }
+            finally
+            {
+                await Task.Yield();
+                Check(gate.TryEnter() is null, "async cancellation cleanup still owns installation");
+            }
+        }
+        catch (OperationCanceledException) { }
+        using var afterCancel = gate.TryEnter();
+        Check(afterCancel is not null, "unwound cancellation releases installation");
+        if (portOnly)
+        {
+            Console.WriteLine($"PASS: {passed} port operation checks");
+            return;
+        }
+    }
+    if (flyoutOnly || args.Length == 1)
+    {
+        FlyoutIniChecks.Run(root, Check);
+        if (flyoutOnly)
+        {
+            Console.WriteLine($"PASS: {passed} flyout INI checks");
+            return;
+        }
+    }
     if (!extrasOnly && !shadersOnly) await TestSaveBackupsAsync();
     if (backupsOnly)
     {
@@ -703,6 +743,8 @@ finally
 
 async Task TestExtrasAsync()
 {
+    RequiredExtraChecks.Run(Check);
+    await TestRequiredFilesAsync();
     // ------------------------------------------------------------------ extras P0-1 & P0-2（目录 marker + 同分卷硬链接）
     string extrasRoot = Path.Combine(root, "extras-p0");
     string verADir = Path.Combine(extrasRoot, "20261208_1");
@@ -934,6 +976,149 @@ async Task TestExtrasAsync()
         Check(Readiness(item, done) == RepositoryExtras.ExtraReadiness.PendingDownload,
             "deleted verified file is no longer ready");
     }, response);
+}
+
+async Task TestRequiredFilesAsync()
+{
+    const string response = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd";
+    const string down = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n";
+    const string stall = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n";
+    const string unused = "http://127.0.0.1:1/unused";
+    string port = Path.Combine(root, "required-port");
+    string target = Path.Combine(port, "runtime");
+    string folder = Path.Combine(target, "lib", "bin");
+    string destination = Path.Combine(folder, "runtime.dll");
+    string sha = Convert.ToHexString(SHA256.HashData("abcd"u8));
+    RepositoryExtraFile Entry(string url = unused, string name = "runtime.dll", string? hash = null) =>
+        new() { Url = url, Name = name, Sha256 = hash ?? sha, Dir = "bin" };
+    RepositoryExtra Item(params RepositoryExtraFile[] files) => new()
+    {
+        Required = true, Id = "runtime", Command = ["never-run"], Marker = "runtime.dll",
+        Source = new RepositoryExtraSource { Kind = "files", Dir = "lib", Files = files }
+    };
+    Task<(bool Installed, bool IntegrityFailure)> Inspect(RepositoryExtra item) =>
+        RepositoryExtras.CheckRequiredFilesAsync(item, target, CancellationToken.None, port);
+    Task<RepositoryExtraInstallOutcome> Install(RepositoryExtra item) =>
+        RepositoryExtras.EnsureAsync(item, target, "", port, new Dictionary<string, string>(),
+            (_, _) => { }, (_, _) => { }, CancellationToken.None);
+    var runtime = Item(Entry());
+    var batch = Item(Entry(name: "missing.dll"), Entry());
+    Check(await Inspect(runtime) == (false, false), "missing runtime is not corruption");
+    Check(!await RepositoryExtras.RequiredTargetsValidAsync([(runtime, root)], port, CancellationToken.None),
+        "single required component target must stay inside the selected port");
+    Check(await Inspect(Item(Entry(url: "ftp://example.invalid/runtime.dll"))) == (false, true),
+        "required file URLs must use http(s) without credentials");
+    Check(await RepositoryExtras.CheckRequiredFilesAsync(runtime, root, CancellationToken.None, port) == (false, true),
+        "required target must be under the selected port");
+    Check(await Inspect(Item(Entry(name: "../runtime.dll"))) == (false, true)
+          && await Inspect(Item(Entry(), Entry(name: "RUNTIME.dll"))) == (false, true)
+          && await Inspect(Item(Entry(name: "NUL.dll"))) == (false, true),
+        "unsafe, duplicate or reserved required file names fail the entire preflight");
+    Check(await Inspect(Item(Entry(), new RepositoryExtraFile { Name = "bin", Url = unused, Sha256 = sha }))
+          == (false, true), "a file cannot shadow another required file's parent directory");
+    Environment.SetEnvironmentVariable("LAUNCHER_ALLOW_UNVERIFIED_EXTRAS", "1");
+    try
+    {
+        var invalid = await Install(Item(Entry(), Entry(name: "second.dll", hash: "")));
+        Check(!invalid.Ok && invalid.IntegrityFailure && !Directory.Exists(port),
+            "debug opt-out and commands cannot bypass mandatory whole-batch checks");
+    }
+    finally { Environment.SetEnvironmentVariable("LAUNCHER_ALLOW_UNVERIFIED_EXTRAS", null); }
+    Directory.CreateDirectory(folder);
+    File.WriteAllText(Path.Combine(target, "runtime.dll"), "abcd");
+    Check(await Inspect(runtime) == (false, false), "matching marker elsewhere does not satisfy a required path");
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await Install(Item(Entry(url)));
+        Check(!result.Ok && !result.IntegrityFailure && result.Message.Contains("503"),
+            "missing runtime and unavailable source leave a transport failure without command fallback");
+    }, down);
+    File.WriteAllText(destination, "bad!");
+    Check(await Inspect(batch) == (false, true), "a missing first file cannot hide a corrupt later file");
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await Install(Item(Entry(url)));
+        Check(!result.Ok && result.IntegrityFailure && File.ReadAllText(destination) == "bad!",
+            "a failed repair cannot downgrade known corruption to an ordinary offline miss");
+    }, down);
+    File.Delete(destination);
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await Install(Item(Entry(url, hash: new string('a', 64))));
+        Check(!result.Ok && result.IntegrityFailure && !File.Exists(destination)
+              && !Directory.EnumerateFiles(folder).Any(), "bad download never publishes or leaves staged bytes");
+    }, response);
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await Install(Item(Entry(url)));
+        Check(result.Ok && !result.IntegrityFailure && await Inspect(runtime) == (true, false)
+              && await Inspect(batch) == (false, false), "exact required files pass a post-write hash check");
+    }, response);
+    Check((await Install(runtime)).Ok, "verified required files need no download");
+    await ServeDownloadAsync(async url =>
+    {
+        var item = Item(Entry(), Entry(url, "second.dll"));
+        var result = await RepositoryExtras.EnsureAsync(item, target, "", port, new Dictionary<string, string>(),
+            (_, _) =>
+            {
+                if (Directory.EnumerateFiles(folder, ".required-*.tmp").Any())
+                    File.WriteAllText(destination, "bad!");
+            }, (_, _) => { }, CancellationToken.None);
+        Check(!result.Ok && result.IntegrityFailure && File.Exists(Path.Combine(folder, "second.dll")),
+            "post-write verification catches a previously valid sibling that changed during download");
+    }, response);
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await RepositoryExtras.EnsureAsync(Item(Entry(url)), target, "", port,
+            new Dictionary<string, string>(), (_, _) =>
+            {
+                if (Directory.EnumerateFiles(folder, ".required-*.tmp").SingleOrDefault() is { } staged)
+                    File.WriteAllText(staged, "oops");
+            }, (_, _) => { }, CancellationToken.None);
+        Check(!result.Ok && result.IntegrityFailure && File.ReadAllText(destination) == "bad!"
+              && !Directory.EnumerateFiles(folder, ".required-*").Any(),
+            "a staged file changed after download cannot replace the existing runtime");
+    }, response);
+    await ServeDownloadAsync(async url =>
+    {
+        var result = await Install(Item(Entry(url)));
+        Check(result.Ok && !result.IntegrityFailure && await Inspect(runtime) == (true, false),
+            "a verified repair replaces damaged bytes and clears the integrity result");
+    }, response);
+    if (OperatingSystem.IsWindows())
+    {
+        using var locked = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.None);
+        Check(await Inspect(runtime) == (false, true), "unreadable required bytes cannot be reported as missing");
+    }
+    string mirrorFile = Path.Combine(port, "mirror.bin");
+    Task<RepositoryExtraInstallOutcome> Download(string[] addresses, CancellationToken token = default) =>
+        RepositoryExtras.DownloadCandidatesAsync(runtime, addresses, mirrorFile, sha, 4,
+            (_, _) => { }, (_, _) => { }, token, TimeSpan.FromMilliseconds(400));
+    await ServeDownloadAsync(slow => ServeDownloadAsync(async good =>
+    {
+        var result = await Download([slow, good]);
+        Check(result.Ok && !result.IntegrityFailure && File.ReadAllText(mirrorFile) == "abcd",
+            "transport timeout falls through to a healthy mirror");
+    }, response), stall, stall: true);
+    await ServeDownloadAsync(bad => ServeDownloadAsync(async offline =>
+    {
+        var result = await Download([bad, offline]);
+        Check(!result.Ok && result.IntegrityFailure,
+            "a later HTTP error cannot mask an earlier mirror integrity failure");
+    }, down), response.Replace("abcd", "bad!"));
+    await ServeDownloadAsync(bad => ServeDownloadAsync(async good =>
+    {
+        var result = await Download([bad, good]);
+        Check(result.Ok && !result.IntegrityFailure, "verified mirror recovery clears the integrity failure");
+    }, response), response.Replace("abcd", "bad!"));
+    await ServeDownloadAsync(async slow =>
+    {
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        bool cancelled = false;
+        try { await Download([slow, unused], cancel.Token); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { cancelled = true; }
+        Check(cancelled, "user cancellation propagates instead of advancing to another mirror");
+    }, stall, stall: true);
 }
 
 static async Task ServeDownloadAsync(Func<string, Task> download, string response,

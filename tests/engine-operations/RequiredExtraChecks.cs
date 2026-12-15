@@ -1,0 +1,113 @@
+using System.Security.Cryptography;
+using LauncherVI.Engine;
+
+internal static class RequiredExtraChecks
+{
+    internal static void Run(Action<bool, string> check)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "required-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try { RunAsync(directory, check).GetAwaiter().GetResult(); }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task RunAsync(string directory, Action<bool, string> check)
+    {
+        byte[] contents = [1, 2, 3];
+        string sha = Convert.ToHexString(SHA256.HashData(contents));
+        string file = $$"""{"url":"https://example.invalid/run.dll","sha256":"{{sha}}"}""";
+        string spec = $$$"""{"id":"runtime","target":"{installDir}","required":true,"source":{"kind":"files","files":[{{{file}}}]}}""";
+        static RepositoryVersion Parse(string extras) => RepositoryCatalog.Parse($$$"""
+            [{"repo":"test/port","versions":[{"name":"v","executable":{"assetId":"a","fileName":"a.zip","sizeBytes":1},"extras":[{{{extras}}}]}]}]
+            """).Find("test/port")!.Versions.Single();
+        var version = Parse(spec);
+        var extra = version.Extras.Single();
+        check(extra.Required && !version.InvalidRequiredExtras, "explicit file runtime is mandatory");
+        var other = Parse(spec.Replace("runtime", "other")).Extras.Single();
+        check(!await RepositoryExtras.RequiredTargetsValidAsync([(extra, directory), (other, directory)], directory, default)
+            && await RepositoryExtras.RequiredTargetsValidAsync([(extra, directory), (other, Path.Combine(directory, "bin"))],
+                directory, default), "distinct components cannot overwrite the same required DLL");
+        check(!Parse(spec.Replace("\"required\":true,", "")).Extras.Single().Required
+            && !Parse(spec.Replace("true", "false")).Extras.Single().Required
+            && !Parse(spec.Replace("true", "\"true\"")).Extras.Single().Required, "old and non-boolean flags stay optional");
+        check(Parse(spec.Replace(sha, "abc")).InvalidRequiredExtras
+            && Parse(spec.Replace(file, file + ",{}")).InvalidRequiredExtras
+            && Parse(spec.Replace("https://example.invalid/run.dll", "ftp://example.invalid/run.dll")).InvalidRequiredExtras
+            && Parse(spec.Replace("\"id\"", "\"kind\":\"mod\",\"id\"")).InvalidRequiredExtras
+            && Parse(spec + "," + spec).InvalidRequiredExtras, "bad or ambiguous mandatory declaration blocks only its version");
+        var profile = new Dictionary<string, string>
+        {
+            [RepositoryExtras.ChosenKey] = "a,b", [RepositoryExtras.UnchosenKey] = "c,d,runtime"
+        };
+        RequiredExtraPolicy.MergeChoices(profile, ["C"], ["B"]);
+        check(RepositoryExtras.ParseIdList(profile[RepositoryExtras.ChosenKey]).SetEquals(["a", "c"])
+            && RepositoryExtras.ParseIdList(profile[RepositoryExtras.UnchosenKey]).SetEquals(["b", "d", "runtime"]),
+            "partial choices preserve unrelated preferences and update both lists");
+        var saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RepositoryExtras.RememberKey] = "1",
+            [RepositoryExtras.ChosenKey] = "a,b",
+            [RepositoryExtras.UnchosenKey] = "c",
+            ["extra.a"] = "done:1",
+            ["extra.c"] = "skip",
+            ["launchProfileKey"] = "keep",
+        };
+        check(RepositoryExtras.RemoveExtraStates(saved)
+              && saved.ContainsKey(RepositoryExtras.RememberKey)
+              && saved[RepositoryExtras.ChosenKey] == "a,b"
+              && saved[RepositoryExtras.UnchosenKey] == "c"
+              && saved["launchProfileKey"] == "keep"
+              && !saved.ContainsKey("extra.a") && !saved.ContainsKey("extra.c"),
+            "version changes clear component states but keep remembered choices");
+        saved["extra.a"] = "done:1";
+        check(RepositoryExtras.RemoveExtraStates(saved, ["a"])
+              && !saved.ContainsKey("extra.a") && saved.ContainsKey(RepositoryExtras.RememberKey),
+            "partial component clearing also keeps remembered choices");
+
+        var flow = new RequiredExtraPolicy();
+        var prompts = new List<RequiredExtraPrompt>();
+        Task<RequiredExtraResult> Ensure(RequiredExtraPolicy policy, Func<Task<RepositoryExtraInstallOutcome>> install,
+            Func<RequiredExtraPrompt, RequiredExtraChoice> decide, string build = "v") =>
+            policy.EnsureAsync("test/port", build, extra, directory, directory, install, prompt =>
+            {
+                prompts.Add(prompt);
+                return Task.FromResult(decide(prompt));
+            }, CancellationToken.None);
+        static Task<RepositoryExtraInstallOutcome> Offline() => Task.FromResult(new RepositoryExtraInstallOutcome(false, "offline"));
+        static RequiredExtraChoice Force(RequiredExtraPrompt prompt) =>
+            prompt == RequiredExtraPrompt.Install ? RequiredExtraChoice.Install : RequiredExtraChoice.ContinueOnce;
+        check(await Ensure(flow, Offline, Force) == RequiredExtraResult.ContinuedOnce
+            && await Ensure(flow, Offline, Force) == RequiredExtraResult.ContinuedOnce
+            && prompts.SequenceEqual([RequiredExtraPrompt.Install, RequiredExtraPrompt.Retry]), "missing files allow one override per launch");
+        check(await Ensure(new(), Offline, _ => RequiredExtraChoice.Cancel) == RequiredExtraResult.Cancelled
+            && await Ensure(flow, Offline, _ => RequiredExtraChoice.Cancel, "v2") == RequiredExtraResult.Cancelled,
+            "no override across launches or versions");
+        string path = Path.Combine(directory, "run.dll");
+        File.WriteAllBytes(path, [3, 2, 1]);
+        check(await Ensure(flow, Offline, Force) == RequiredExtraResult.Cancelled
+            && prompts[^1] == RequiredExtraPrompt.Integrity, "corruption supersedes prior override");
+        File.Delete(path);
+        check(await Ensure(new(), Offline, prompt =>
+        {
+            if (prompt == RequiredExtraPrompt.Retry) File.WriteAllBytes(path, [0]);
+            return Force(prompt);
+        }) == RequiredExtraResult.Cancelled && prompts[^1] == RequiredExtraPrompt.Integrity,
+            "a corrupted file appearing while the retry prompt is open prevents the override");
+        File.Delete(path);
+        int attempts = 0;
+        check(await Ensure(new(), () => Task.FromResult(new RepositoryExtraInstallOutcome(false, "failed")
+            { IntegrityFailure = ++attempts == 1 }), _ => attempts < 2 ? RequiredExtraChoice.Install : RequiredExtraChoice.ContinueOnce)
+            == RequiredExtraResult.Cancelled && prompts[^1] == RequiredExtraPrompt.Integrity, "timeout after integrity failure cannot unlock override");
+        check(await Ensure(new(), () => Task.FromResult(new RepositoryExtraInstallOutcome(true, "not on disk")), Force)
+            == RequiredExtraResult.Cancelled && prompts[^1] == RequiredExtraPrompt.Integrity, "success still requires verified files");
+        attempts = 0;
+        check(await Ensure(new(), () =>
+        {
+            if (++attempts == 1) return Offline();
+            File.WriteAllBytes(path, contents);
+            return Task.FromResult(new RepositoryExtraInstallOutcome(true, "ok"));
+        }, _ => RequiredExtraChoice.Install) == RequiredExtraResult.Ready && attempts == 2, "retry verifies installed bytes");
+        check(await Ensure(new(), Offline, _ => throw new Exception("unexpected prompt")) == RequiredExtraResult.Ready,
+            "valid files require no prompt or state record");
+    }
+}

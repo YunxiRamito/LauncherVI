@@ -9,6 +9,27 @@ using System.Text.RegularExpressions;
 
 namespace LauncherVI.Engine;
 
+// The only event data allowed to cross the receipt boundary. Never accept a
+// path (including a path with a plausible basename), command line or free text.
+internal sealed class NativeFault
+{
+    internal string Module { get; }
+    internal string Offset { get; }
+
+    private NativeFault(string module, ulong offset) => (Module, Offset) = (module, $"0x{offset:X16}");
+
+    internal static NativeFault? Create(string? module, ulong offset)
+    {
+        if (module is not { Length: > 4 and <= 80 } ||
+            !Regex.IsMatch(module, @"\A[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:[Dd][Ll][Ll]|[Ee][Xx][Ee])\z")
+            || LauncherCrashReporter.Redact(module) != module) return null;
+        module = module.ToLowerInvariant();
+        if (Regex.IsMatch(module, @"(?:sk-|gh[pousr]_|github_pat_|cfat_|eyj|[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})"))
+            return null;
+        return new NativeFault(module, offset);
+    }
+}
+
 internal sealed record CrashFlushResult(
     int Uploaded,
     int Discarded,
@@ -163,7 +184,8 @@ internal static class LauncherCrashReporter
         string? queueDirectory = null,
         IEnumerable<string>? extraPrivateRoots = null,
         DateTimeOffset? timestampUtc = null,
-        bool includeLauncherLog = true)
+        bool includeLauncherLog = true,
+        NativeFault? nativeFault = null)
     {
         try
         {
@@ -211,7 +233,8 @@ internal static class LauncherCrashReporter
                 rollbackFromVersion: rollbackFromVersion,
                 rollbackToVersion: rollbackToVersion,
                 timestampUtc: timestampUtc ?? DateTimeOffset.UtcNow,
-                extraPrivateRoots: privateRoots);
+                extraPrivateRoots: privateRoots,
+                nativeFault: nativeFault);
 
             DateTimeOffset stamp = timestampUtc ?? DateTimeOffset.UtcNow;
             string fileName = $"pending-crash-{stamp:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}.json";
@@ -254,7 +277,8 @@ internal static class LauncherCrashReporter
         string? rollbackFromVersion,
         string? rollbackToVersion,
         DateTimeOffset timestampUtc,
-        IEnumerable<string>? extraPrivateRoots = null)
+        IEnumerable<string>? extraPrivateRoots = null,
+        NativeFault? nativeFault = null)
     {
         string cleanVersion = TruncateUtf8Head(SanitizeInline(appVersion, extraPrivateRoots), 64);
         if (cleanVersion.Length == 0) cleanVersion = "0.0.0.0";
@@ -291,7 +315,7 @@ internal static class LauncherCrashReporter
                 TruncateUtf8Head(cleanStack, stackLimit),
                 TruncateUtf8Tail(cleanLogTail, logTailLimit),
                 TruncateUtf8Tail(cleanHelperLog, helperLogLimit),
-                wasRollback, cleanFrom, cleanTo, timestamp);
+                wasRollback, cleanFrom, cleanTo, timestamp, nativeFault);
 
             if (serialized.Length <= MaxPayloadBytes)
                 return serialized;
@@ -318,7 +342,7 @@ internal static class LauncherCrashReporter
             TruncateUtf8Head(cleanStack, 256),
             string.Empty,
             string.Empty,
-            wasRollback, cleanFrom, cleanTo, timestamp);
+            wasRollback, cleanFrom, cleanTo, timestamp, nativeFault);
     }
 
     internal static IReadOnlyList<Uri> ResolveEndpoints(IEnumerable<Uri>? overrideEndpoints = null)
@@ -597,9 +621,10 @@ internal static class LauncherCrashReporter
         bool wasRollback,
         string? rollbackFromVersion,
         string? rollbackToVersion,
-        string timestamp)
+        string timestamp,
+        NativeFault? nativeFault)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(new
+        var payload = new
         {
             appVersion,
             osVersion,
@@ -615,7 +640,14 @@ internal static class LauncherCrashReporter
             rollbackFromVersion,
             rollbackToVersion,
             timestamp,
-        }, CompactJsonOptions);
+        };
+        if (nativeFault is null || source != "launch-failure" ||
+            !exceptionType.StartsWith("launch-failure.launch-early-exit.", StringComparison.Ordinal))
+            return JsonSerializer.SerializeToUtf8Bytes(payload, CompactJsonOptions);
+        var enriched = JsonSerializer.SerializeToNode(payload, CompactJsonOptions)!.AsObject();
+        enriched["faultModule"] = nativeFault.Module;
+        enriched["faultOffset"] = nativeFault.Offset;
+        return JsonSerializer.SerializeToUtf8Bytes(enriched, CompactJsonOptions);
     }
 
     private static string BuildExceptionMessage(Exception? error)

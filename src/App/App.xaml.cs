@@ -201,7 +201,7 @@ public partial class App : Application
         // 幂等：状态文件读到 settingsLayout=2 就直接返回；失败不写状态，下次启动重试。
         Engine.SettingsLayoutMigrator.EnsureCurrentLayout();
         bool isProtocol = LauncherProtocol.TryGetRequest(args.Arguments, Environment.GetCommandLineArgs(), out var protocolRequest);
-        // 单实例判定（含「第二个实例提示后退出」）已经在 Program.Main 里做完：能走到
+        // 单实例判定和重复启动的静默转发已经在 Program.Main 里做完：能走到
         // OnLaunched 的进程一定已经持有窗口宿主互斥体，这里不再重复竞争。
 
         // 启动观察期检查：跳过自更新首次 --launchervi-health-v1 探测本身，

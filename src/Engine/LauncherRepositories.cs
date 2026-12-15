@@ -74,6 +74,9 @@ internal sealed class RepositoryVersion
     /// </summary>
     internal bool Retired { get; set; }
 
+    // 保留解析时的原始节点引用，登记时仅复制所选版本，未知契约字段也能原样保存。
+    internal (JsonObject Repository, JsonObject Version)? ContractSource { get; init; }
+
     internal string BuiltAt { get; init; } = string.Empty;
 
     /// <summary>版本更新日志/构建说明（来自 <c>repos.json</c> 的 <c>notes</c> 数组或文本）。</summary>
@@ -111,6 +114,7 @@ internal sealed class RepositoryVersion
 
     /// <summary>首次启动可能需要补的可选文件（DLSS 之类的厂商文件）。</summary>
     internal IReadOnlyList<RepositoryExtra> Extras { get; init; } = [];
+    internal bool InvalidRequiredExtras { get; init; }
     /// <summary>version.json 的启动契约；缺失时为空契约（不可用）。</summary>
     internal RepositoryLaunchSpec Launch { get; init; } = new();
 
@@ -196,6 +200,7 @@ internal sealed class RepositoryPrecompileSpec
 internal sealed class RepositoryExtra
 {
     internal string Id { get; init; } = string.Empty;
+    internal bool Required { get; init; }
     internal IReadOnlyDictionary<string, string> Titles { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Bodies { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Downloading { get; init; } = new Dictionary<string, string>();
@@ -425,8 +430,10 @@ internal sealed class RepositoryCatalog
                     if (builds.Count == 0)
                         continue;
                     var (notes, localizedNotes) = ParseNotes(versionObject["notes"]);
+                    var extras = ParseExtras(versionObject["extras"], out bool invalidRequired);
                     versions.Add(new RepositoryVersion
                     {
+                        ContractSource = (item, versionObject),
                         Name = Text(versionObject["name"]),
                         Label = Text(versionObject["label"]),
                         BuiltAt = Text(versionObject["builtAt"]),
@@ -438,7 +445,8 @@ internal sealed class RepositoryCatalog
                         Settings = ParseSettings(versionObject["settings"]),
                         Launch = ParseLaunch(versionObject["launch"]),
                         ShaderCache = ParseShaderCache(versionObject["shaderCache"]),
-                        Extras = ParseExtras(versionObject["extras"]),
+                        Extras = extras,
+                        InvalidRequiredExtras = invalidRequired,
                         Executable = versionObject["executable"] is JsonObject versionExecutable
                             ? BuildAsset(versionExecutable)
                             : null,
@@ -518,9 +526,7 @@ internal sealed class RepositoryCatalog
             return null;
         if (fileName.IndexOfAny(['\\', '/', ':', '\0']) >= 0)
             return null;
-        string sha = Text(executable["sha256"]).ToLowerInvariant();
-        if (sha.Length > 0 && !Regex.IsMatch(sha, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant))
-            sha = string.Empty;
+        string sha = NormalizeSha256(Text(executable["sha256"]));
 
         JsonObject compatibility = build["gpuCompatibility"] as JsonObject ?? [];
         return new RepositoryBuild
@@ -531,21 +537,29 @@ internal sealed class RepositoryCatalog
             Architectures = Strings(compatibility["architectures"]),
             Models = Strings(compatibility["models"]),
             Requires = Strings(build["requires"]),
-            Asset = BuildAsset(executable),
+            Asset = BuildAsset(executable, sha),
         };
     }
 
     /// <summary>assetId / fileName / size / sha256 + entryPoint / storagePath / configFile 的容错解析。</summary>
-    private static RepositoryBuildAsset BuildAsset(JsonObject executable) => new()
+    private static RepositoryBuildAsset BuildAsset(JsonObject executable, string? sha256 = null) => new()
     {
         AssetId = Text(executable["assetId"]),
         FileName = SafeFileName(Text(executable["fileName"])),
         SizeBytes = Number(executable["sizeBytes"]),
-        Sha256 = Text(executable["sha256"]).ToLowerInvariant(),
+        Sha256 = sha256 ?? NormalizeSha256(Text(executable["sha256"])),
         EntryPoint = SafeRelative(Text(executable["entryPoint"])),
         StoragePath = SafeRelative(Text(executable["storagePath"])),
         ConfigFile = SafeRelative(Text(executable["configFile"])),
     };
+
+    // Any digest we are willing to skip verification for must first be a real SHA-256.
+    // Whitespace-only or malformed values normalize to empty instead of masquerading as one.
+    private static string NormalizeSha256(string value)
+    {
+        string sha = value.ToLowerInvariant();
+        return Regex.IsMatch(sha, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant) ? sha : string.Empty;
+    }
 
     /// <summary>落盘用的文件名：不带目录分隔符、不带盘符、不是 "." / ".."；不合法一律清空。</summary>
     private static string SafeFileName(string value)
@@ -584,8 +598,9 @@ internal sealed class RepositoryCatalog
     /// version.json 的 <c>extras[]</c>；坏的条目直接跳过，不影响启动。
     /// 每条要么有 <c>command</c>（端口自己下），要么有可用的 <c>source</c>（启动器代下）。
     /// </summary>
-    private static IReadOnlyList<RepositoryExtra> ParseExtras(JsonNode? node)
+    private static IReadOnlyList<RepositoryExtra> ParseExtras(JsonNode? node, out bool invalidRequired)
     {
+        invalidRequired = false;
         if (node is not JsonArray array)
             return [];
 
@@ -599,6 +614,22 @@ internal sealed class RepositoryCatalog
             string marker = Text(item["marker"]);
             IReadOnlyList<string> command = Strings(item["command"]);
             RepositoryExtraSource? source = ParseExtraSource(item["source"]);
+            bool isMod = ParseExtraIsMod(item["kind"], target, marker);
+            bool required = item["required"] is JsonValue value && value.TryGetValue(out bool flag) && flag;
+            // Only an explicit boolean opts in. Never silently turn a broken mandatory
+            // file list into a shorter list, a command, or a skippable component.
+            if (required && (id.Length == 0 || target.Length == 0 || isMod
+                || source is not { Kind: "files", Files.Count: > 0 }
+                || item["source"] is not JsonObject raw || raw["files"] is not JsonArray declared
+                || source.Files.Count != declared.Count || Path.IsPathRooted(Text(raw["dir"]))
+                || source.Files.Any(file => !IsAllowedExtraFileUrl(file.Url)
+                    || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit)
+                    || HasModsSegment(file.Dir) || HasModsSegment(file.FileName))
+                || HasModsSegment(target) || HasModsSegment(source.Dir)))
+            {
+                invalidRequired = true;
+                continue;
+            }
             if (id.Length == 0 || target.Length == 0 || (command.Count == 0 && source is not { IsUsable: true }))
                 continue;
 
@@ -608,7 +639,8 @@ internal sealed class RepositoryCatalog
                 Titles = LocaleMap(item["title"]),
                 Bodies = LocaleMap(item["body"]),
                 Downloading = LocaleMap(item["downloading"]),
-                IsMod = ParseExtraIsMod(item["kind"], target, marker),
+                IsMod = isMod,
+                Required = required,
                 Target = target,
                 Marker = marker,
                 Command = command,
@@ -617,8 +649,16 @@ internal sealed class RepositoryCatalog
                 SkipWhen = Strings(item["skipWhen"]),
             });
         }
+        invalidRequired |= extras.GroupBy(extra => extra.Id, StringComparer.OrdinalIgnoreCase)
+            .Any(group => group.Count() > 1 && group.Any(extra => extra.Required));
         return extras;
     }
+
+    // Required files are downloaded per file by the launcher; never accept a scheme
+    // that could address a local path or embed credentials in the URL.
+    internal static bool IsAllowedExtraFileUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+        && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0;
 
     /// <summary>
     /// <c>extras[].kind</c>：<c>mod</c> = 修改器 / 游戏行为扩展，<c>component</c> = 运行库 / 图形组件。
@@ -1269,7 +1309,7 @@ internal sealed class RepositoryDownloader
         }
 
         // 线上还在的版本以线上契约为准并刷新快照；线上已经没有、本机还装着的版本用快照补回。
-        var merged = LauncherRepositoryContractCache.Apply(body, live);
+        var merged = LauncherRepositoryContractCache.Apply(live);
         merged.Etag = etag;
         merged.ContentHash = HashCatalogBody(body);
         return merged;
@@ -1302,6 +1342,7 @@ internal sealed class RepositoryDownloader
 
             if (response.StatusCode == HttpStatusCode.NotModified && current is not null)
             {
+                LauncherRepositoryContractCache.Backfill(current);
                 if (response.Headers.ETag is { } freshEtag)
                     current.Etag = freshEtag.ToString();
                 return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
@@ -1316,13 +1357,14 @@ internal sealed class RepositoryDownloader
 
             if (current is not null && string.Equals(current.ContentHash, hash, StringComparison.Ordinal))
             {
+                LauncherRepositoryContractCache.Backfill(current);
                 if (!string.IsNullOrWhiteSpace(etag))
                     current.Etag = etag;
                 return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
             }
 
             RepositoryCatalog live = RepositoryCatalog.Parse(body);
-            RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(body, live);
+            RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(live);
             merged.Etag = etag;
             merged.ContentHash = hash;
             return new CatalogRefreshResult(merged, Updated: true, NotModified: false, UsedFallback: false, Error: null);
@@ -1472,14 +1514,19 @@ internal sealed class RepositoryDownloader
         return new RepositoryQuotaException(retryAfter, quota, message);
     }
 
-    private static async Task<bool> MatchesAsync(string file, string sha256, CancellationToken cancellation)
+    internal static async Task<bool> MatchesAsync(string file, string sha256, CancellationToken cancellation)
     {
-        if (string.IsNullOrWhiteSpace(sha256))
+        if (sha256.Length == 0)
             return true;
+        if (!IsSha256(sha256))
+            return false;
         await using var stream = File.OpenRead(file);
         byte[] hash = await SHA256.HashDataAsync(stream, cancellation).ConfigureAwait(false);
         return string.Equals(Convert.ToHexString(hash), sha256, StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsSha256(string value) =>
+        value.Length == 64 && value.All(character => Uri.IsHexDigit(character));
 
     internal static string FormatQuota(RepositoryQuota? quota) => quota is null
         ? string.Empty

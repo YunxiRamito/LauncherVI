@@ -445,6 +445,7 @@ public sealed partial class ThemePackStorePane : UserControl
         if (_downloadCancellation is not null)
             return;
 
+        bool upgrading = _installed.Any(pack => pack.Id == entry.Id);
         var state = StateOf(entry.Id);
         state.Phase = RowPhase.Downloading;
         state.Received = 0;
@@ -466,13 +467,12 @@ public sealed partial class ThemePackStorePane : UserControl
             state.Phase = RowPhase.Installing;
             Render();
 
-            // The store never overwrites an installed ID, so an update replaces deliberately:
-            // the new archive is already verified on disk before the old directory goes away,
-            // and a failed install leaves the downloaded file in place for a manual import.
-            if (_installed.Any(pack => pack.Id == entry.Id))
-                store.Uninstall(entry.Id);
-
-            var pack = await store.InstallArchiveAsync(downloaded, cancellation.Token);
+            // Updates stay transactional in the store: the new archive is staged and fully
+            // validated first, its manifest ID must match this catalogue entry, and any
+            // failed restore reports where the previous theme was preserved.
+            var pack = upgrading
+                ? await store.UpgradeArchiveAsync(downloaded, entry.Id, cancellation.Token)
+                : await store.InstallArchiveAsync(downloaded, entry.Id, cancellation.Token);
             installed = true;
             _records?.Record(pack.Id, entry.Version, DateTimeOffset.UtcNow);
             state.Phase = RowPhase.Idle;
@@ -502,6 +502,12 @@ public sealed partial class ThemePackStorePane : UserControl
         catch (LauncherThemePackAlreadyInstalledException)
         {
             SetMessage(entry.Id, _loc("themePackInstallConflict"), error: true);
+        }
+        catch (LauncherThemePackRestoreException error)
+        {
+            // The recovery path matters more than the retained download path.
+            SetMessage(entry.Id, string.Format(CultureInfo.CurrentCulture, _loc("themeStoreInstallFailedFormat"),
+                error.Message), error: true);
         }
         catch (Exception error) when (IsStoreError(error))
         {

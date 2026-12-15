@@ -63,10 +63,18 @@ public sealed partial class RepositoryManagePane
     private Task UninstallVersionAsync(LocalRepository repository, LocalVersion version) =>
         UninstallCoreAsync(repository, targetVersion: version);
 
+    internal Func<bool>? PortInUse { get; set; }
+
     private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion)
     {
         if (_busy || _uninstallDialogOpen || XamlRoot is null)
             return "unavailable";
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || PortInUse?.Invoke() == true)
+        {
+            Notice(_loc("shaderCleanupBusy"));
+            return "unavailable";
+        }
 
         var settings = LauncherRuntime.Settings;
         bool perPort = settings.Precompile.CacheMode == "perPort";
@@ -135,6 +143,8 @@ public sealed partial class RepositoryManagePane
         }
         if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
             return "cancelled";
+        if (PortInUse?.Invoke() == true)
+            return "unavailable";
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && deleteShadersRequested;
@@ -216,8 +226,6 @@ public sealed partial class RepositoryManagePane
     private RepositoryRegistryOutcome CommitRepositoryRemoval(LocalRepository repository, VersionRemovalPlan plan)
     {
         var settings = LauncherRuntime.Settings;
-        var existingAdapterId = settings.FindInstalled(repository.Repo)?.AdapterId ?? string.Empty;
-
         var outcome = LauncherRepositoryRemoval.CommitRemoval(
             plan,
             currentInstalledVersion: repository.CurrentVersion,
@@ -226,19 +234,7 @@ public sealed partial class RepositoryManagePane
             setCurrentInstalledBuild: build =>
             {
                 var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-                settings.Installed[repository.Repo] = new InstalledPort
-                {
-                    Repo = repository.Repo,
-                    PortDir = build.Directory,
-                    Exe = build.FileName,
-                    Version = build.Version,
-                    DeployedAt = build.InstalledAt,
-                    SizeBytes = build.SizeBytes,
-                    AdapterId = adapter?.Id ?? existingAdapterId,
-                    Source = "repository",
-                    Launch = adapter?.Launch,
-                    Preload = adapter?.Preload,
-                };
+                LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
             },
             clearRepositoryRegistration: () =>
             {
@@ -343,6 +339,12 @@ public sealed partial class RepositoryManagePane
     /// <summary>把某个已装版本设为当前版本（不动文件，只改登记与首页选择）。</summary>
     private void SwitchToVersion(LocalRepository repository, LocalVersion version)
     {
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || PortInUse?.Invoke() == true)
+        {
+            Notice(_loc("shaderCleanupBusy"));
+            return;
+        }
         var settings = LauncherRuntime.Settings;
         var build = LauncherInstalledBuilds.Load().FirstOrDefault(entry =>
             Same(entry.Repo, repository.Repo) && Same(entry.Version, version.Version) &&
@@ -355,19 +357,7 @@ public sealed partial class RepositoryManagePane
         }
 
         var adapter = LauncherRuntime.AdapterFor(repository.Repo);
-        settings.Installed[repository.Repo] = new InstalledPort
-        {
-            Repo = repository.Repo,
-            PortDir = build.Directory,
-            Exe = build.FileName,
-            Version = build.Version,
-            DeployedAt = build.InstalledAt,
-            SizeBytes = build.SizeBytes,
-            AdapterId = adapter?.Id ?? settings.FindInstalled(repository.Repo)?.AdapterId ?? string.Empty,
-            Source = "repository",
-            Launch = adapter?.Launch,
-            Preload = adapter?.Preload,
-        };
+        LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, build, adapter);
 
         // 旧版本的编译完成标记不能冒充新版本；首页的选择也要指向真正装上的这个版本，
         // 否则启动按钮会停在上一个版本上显示「切换版本」。

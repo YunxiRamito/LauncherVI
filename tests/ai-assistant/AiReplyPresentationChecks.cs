@@ -6,6 +6,7 @@ internal static class AiReplyPresentationChecks
     internal static void Run(Action<bool, string> check)
     {
         AiIssueDraftChecks.Run(check);
+        CheckComposer(check);
         check(AiActivityTopic.ForPrompt("还有吗？", [new() { Content = "存档备份" }, new() { Role = "assistant", Content = "工具" },
             new() { Content = "继续" }]) == "aiTopicSaves" && AiActivityTopic.ForPrompt("还有吗") == "aiTopicContinue" &&
             AiActivityTopic.ForPrompt("帮我上报问题") == "aiTopicIssue", "Short follow-ups keep the last user topic in the same conversation");
@@ -61,5 +62,36 @@ internal static class AiReplyPresentationChecks
               "QA uses a bounded local fragment without splitting a surrogate pair");
         var redacted = AiReplyPresentation.IssueUri(false, "Changed", "password=supersecret");
         check(!redacted.OriginalString.Contains("supersecret"), "Recheck edited text before preparing the URL");
+    }
+
+    private static void CheckComposer(Action<bool, string> check)
+    {
+        var file = new AiComposerAttachment("demo.txt", "text/plain", [65], false);
+        var send = new AiComposerSubmission("first ", 10, 2, 5, [file]);
+        check(send.StillCurrent(2, 5, [file]) && send.OwnsDraft("first ", 10), "Unchanged submission can clear its input");
+        check(!send.OwnsDraft("second", 11) && !send.OwnsDraft("first ", 12) && !send.OwnsDraft("changed", 10),
+            "Typing and editing back during preparation protect the current input");
+        check(!send.StillCurrent(3, 5, [file]) && !send.StillCurrent(2, 7, [file]),
+            "Session change or drawer reopen invalidates a pending message");
+        check(!send.StillCurrent(2, 5, []) && !send.StillCurrent(2, 5, [file with { }]),
+            "Removing or replacing a pending attachment revokes its use");
+        check(AiComposerSubmission.CanDiagnose(false, false, false, false, false, false),
+            "An idle empty conversation allows one-click diagnosis");
+        check(!AiComposerSubmission.CanDiagnose(false, false, true, false, false, false) &&
+            !AiComposerSubmission.CanDiagnose(false, false, false, false, true, true),
+            "An existing draft or conversation needs an explicit diagnostic action");
+        check(!AiComposerSubmission.CanDiagnose(true, true, false, false, true, true) &&
+            !AiComposerSubmission.CanDiagnose(true, false, false, true, false, false) &&
+            !AiComposerSubmission.CanDiagnose(true, false, false, false, true, false),
+            "Resume cannot cancel a turn, send attached files, or destroy unsaved history");
+        check(AiComposerSubmission.CanDiagnose(true, false, true, false, true, true),
+            "Explicit diagnosis can leave a saved chat without consuming the draft");
+        var preview = new AiStreamPreview();
+        int renders = 0;
+        Parallel.For(0, 512, _ => { if (preview.Append("a")) Interlocked.Increment(ref renders); });
+        check(renders == 1 && preview.Snapshot() == new string('a', 512),
+            "A burst schedules one render without dropping deltas");
+        check(preview.Append("b") && preview.Snapshot() == new string('a', 512) + "b",
+            "A subsequent burst includes the final tail before the next render");
     }
 }

@@ -118,7 +118,7 @@ internal sealed class AiChatOrchestrator
     {
         ClearHistory();
         _history.AddRange(messages);
-        try { TrimHistory(); }
+        try { TrimHistory(_history); }
         catch (AiApiException) { _history.Clear(); throw; }
     }
 
@@ -126,14 +126,14 @@ internal sealed class AiChatOrchestrator
 
     // Keep a contiguous suffix of whole turns. A tool result must always travel with
     // its call. Count the model-only data too, including reasoning and binary attachments.
-    private bool TrimHistory(bool official = false)
+    private static bool TrimHistory(List<AiChatMessage> history, bool official = false)
     {
         long chars = 0, bytes = 0;
         long tokens = 0;
         int turns = 0;
-        for (int i = _history.Count - 1; i >= 0; i--)
+        for (int i = history.Count - 1; i >= 0; i--)
         {
-            var m = _history[i];
+            var m = history[i];
             if (official)
             {
                 tokens += 8 + AiConversationLimits.Estimate(m.Content) + AiConversationLimits.Estimate(m.ReasoningContent);
@@ -150,12 +150,12 @@ internal sealed class AiChatOrchestrator
             if (m.Role != "user") continue;
             turns++;
             bool fits = official
-                ? _history.Count - i <= AiConversationLimits.OfficialMessages && tokens <= AiConversationLimits.OfficialTokens - 16_384
+                ? history.Count - i <= AiConversationLimits.OfficialMessages && tokens <= AiConversationLimits.OfficialTokens - 16_384
                 : turns <= AiConversationLimits.MaxTurns && chars <= AiConversationLimits.MaxContextChars;
             if (fits && bytes <= AiComposerAttachments.MaxCombinedBytes) continue;
             if (turns == 1) throw ContextTooLarge();
-            int next = _history.FindIndex(i + 1, item => item.Role == "user");
-            _history.RemoveRange(0, next);
+            int next = history.FindIndex(i + 1, item => item.Role == "user");
+            history.RemoveRange(0, next);
             return true;
         }
         return false;
@@ -217,13 +217,16 @@ internal sealed class AiChatOrchestrator
         // A rejected response must not resend this input or evict successful earlier turns.
         // Messages are immutable, so this only copies references, not attachment buffers.
         var previousHistory = _history.ToArray();
+        string turnSession = SessionId;
         try
         {
             return await RunTurnAsync(trimmed, settings, callbacks, streamOverride, toolOverride,
                 ct, attachments, reasoningEffort, memes).ConfigureAwait(false);
         }
-        catch (AiApiException error) when (error.ErrorCode is "context_too_large" or "response_too_large")
+        catch (AiApiException error) when (turnSession == SessionId &&
+            error.ErrorCode is "context_too_large" or "response_too_large")
         {
+            callbacks.Memory?.Discard();
             _history.Clear();
             _history.AddRange(previousHistory);
             throw;
@@ -234,7 +237,11 @@ internal sealed class AiChatOrchestrator
         StreamTurnDelegate? streamOverride, ExecuteToolDelegate? toolOverride, CancellationToken ct,
         IReadOnlyList<AiComposerAttachment>? attachments, string? reasoningEffort, AiOfficialMemeCatalog? memes)
     {
-        _history.Add(new AiChatMessage
+        // Keep the prompt and any evictions private until the first round is complete.
+        // Later continuations must preserve the journal of already executed operations.
+        string turnSession = SessionId;
+        var history = new List<AiChatMessage>(_history);
+        history.Add(new AiChatMessage
         {
             Role = "user",
             Content = trimmed,
@@ -242,7 +249,7 @@ internal sealed class AiChatOrchestrator
         });
 
         bool official = settings.Mode == AiServiceMode.Official;
-        bool trimmedHistory = TrimHistory(official);
+        bool trimmedHistory = TrimHistory(history, official);
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
         if (_fileSession is null || _fileSession.Mode != settings.FileAccessMode)
             _fileSession = new McpFileSession(settings.FileAccessMode, FileApproval);
@@ -322,16 +329,25 @@ internal sealed class AiChatOrchestrator
         JsonObject? launcherContext = settings.Mode == AiServiceMode.Official ? BuildOfficialLauncherContext(memes, turnState) : null;
 
         int toolRounds = 0;
-        while (!ct.IsCancellationRequested)
+        while (true)
         {
+            ct.ThrowIfCancellationRequested();
             var assistantText = new StringBuilder();
             var pendingToolCalls = new List<AiToolCall>();
             AiApiException? streamError = null;
+            bool done = false;
+            string? finishReason = null;
             string? reasoningContent = null;
             long firstTextTick = 0;
 
             void HandleEvent(AiStreamEvent ev)
             {
+                if (official && done) throw AiResponseReader.IncompleteStream();
+                if (ev.Kind == AiStreamEventKind.Done)
+                {
+                    done = true;
+                    finishReason = ev.FinishReason;
+                }
                 switch (ev.Kind)
                 {
                     case AiStreamEventKind.Delta when !string.IsNullOrEmpty(ev.DeltaText):
@@ -370,7 +386,7 @@ internal sealed class AiChatOrchestrator
                 }
             }
 
-            var requestHistory = callbacks.Memory?.ForRequest(_history, LastTurnStart, official) ?? _history;
+            var requestHistory = callbacks.Memory?.ForRequest(history, history.FindLastIndex(m => m.Role == "user"), official) ?? history;
             if (streamOverride is not null)
             {
                 await streamOverride(requestHistory, combinedTools, HandleEvent, ct).ConfigureAwait(false);
@@ -380,7 +396,7 @@ internal sealed class AiChatOrchestrator
                 JsonArray? openAiTools = combinedTools is { Count: > 0 }
                     ? AiProtocolParsers.ConvertMcpToolsToOpenAi(combinedTools)
                     : null;
-                await AiProtocolClient.StreamOfficialChatAsync(requestHistory, openAiTools, launcherContext, SessionId, HandleEvent, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
+                await AiProtocolClient.StreamOfficialChatAsync(requestHistory, openAiTools, launcherContext, turnSession, HandleEvent, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
             }
             else
             {
@@ -391,6 +407,21 @@ internal sealed class AiChatOrchestrator
             ct.ThrowIfCancellationRequested();
             if (streamError is not null)
                 throw streamError;
+            if (official && !done)
+                throw AiResponseReader.IncompleteStream();
+            if (official && finishReason is not null && (finishReason == "tool_calls") != (pendingToolCalls.Count != 0))
+                throw AiProtocolParsers.InvalidToolCall();
+
+            // Validate the entire batch before publishing the assistant message or
+            // starting the first operation. A bad later call must not partially execute.
+            var arguments = new List<JsonObject>(pendingToolCalls.Count);
+            var callIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var call in pendingToolCalls)
+            {
+                if (official && (!callIds.Add(call.Id) || string.IsNullOrWhiteSpace(call.Id) || string.IsNullOrWhiteSpace(call.Name)))
+                    throw AiProtocolParsers.InvalidToolCall();
+                arguments.Add(ParseArgsObject(call.ArgumentsJson));
+            }
 
             if (pendingToolCalls.Count > 0 && toolRounds >= MaxToolCallRounds)
             {
@@ -401,7 +432,8 @@ internal sealed class AiChatOrchestrator
                 pendingToolCalls.Clear();
             }
 
-            _history.Add(new AiChatMessage
+            if (turnSession != SessionId) throw new OperationCanceledException(ct);
+            history.Add(new AiChatMessage
             {
                 Role = "assistant",
                 Content = assistantText.ToString(),
@@ -409,7 +441,13 @@ internal sealed class AiChatOrchestrator
                 ReasoningContent = reasoningContent
             });
 
-            trimmedHistory |= TrimHistory(official);
+            trimmedHistory |= TrimHistory(history, official);
+            if (!ReferenceEquals(history, _history))
+            {
+                _history.Clear();
+                _history.AddRange(history);
+                history = _history;
+            }
             if (pendingToolCalls.Count == 0)
                 break;
 
@@ -420,7 +458,7 @@ internal sealed class AiChatOrchestrator
                 foreach (var call in pendingToolCalls)
                 {
                     ct.ThrowIfCancellationRequested();
-                    JsonObject parsedArgs = ParseArgsObject(call.ArgumentsJson);
+                    JsonObject parsedArgs = arguments[completed];
                     long toolStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     callbacks.OnToolUpdate?.Invoke(new AiToolExecutionUpdate(call.Name, call.Id, IsCompleted: false, Ok: true, Summary: "执行中…"));
 
@@ -446,7 +484,7 @@ internal sealed class AiChatOrchestrator
                         Role = "tool", ToolCallId = call.Id, ToolName = call.Name, Content = resultJson, ToolFailed = !ok
                     });
                     completed++;
-                    trimmedHistory |= TrimHistory(official);
+                    trimmedHistory |= TrimHistory(_history, official);
                     callbacks.OnToolUpdate?.Invoke(AiToolExecutionUpdate.Completed(call.Name, call.Id, ok, summary, resultJson)
                         with { Duration = toolDuration });
                 }
@@ -462,7 +500,7 @@ internal sealed class AiChatOrchestrator
                         Content = """{"ok":false,"error":"tool_interrupted"}"""
                     });
                 }
-                trimmedHistory |= TrimHistory(official);
+                trimmedHistory |= TrimHistory(_history, official);
             }
         }
 
@@ -658,15 +696,36 @@ internal sealed class AiChatOrchestrator
 
     private static JsonObject ParseArgsObject(string raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
-            return new JsonObject();
         try
         {
-            return JsonNode.Parse(raw) as JsonObject ?? new JsonObject();
+            if (JsonNode.Parse(raw) is JsonObject args)
+            {
+                ValidateArguments(args);
+                return args;
+            }
         }
-        catch (JsonException)
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
-            return new JsonObject();
+            throw AiProtocolParsers.InvalidToolCall();
+        }
+        throw AiProtocolParsers.InvalidToolCall();
+    }
+
+    // JsonNode defers duplicate-key checks and string decoding until access. Force
+    // them throughout the bounded JSON tree before the first tool in the batch runs.
+    private static void ValidateArguments(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var entry in obj) ValidateArguments(entry.Value);
+                break;
+            case JsonArray array:
+                foreach (var item in array) ValidateArguments(item);
+                break;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                _ = value.GetValue<string>();
+                break;
         }
     }
 

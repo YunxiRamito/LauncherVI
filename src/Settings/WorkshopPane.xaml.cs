@@ -987,8 +987,9 @@ public sealed partial class WorkshopPane : UserControl
                     string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, _lifetime).ConfigureAwait(true);
                     try
                     {
-                        await _themeStore.InstallArchiveAsync(downloaded, _lifetime).ConfigureAwait(true);
-                        _themeRecords?.Record(dep.ThemeEntry.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
+                        var installedDepTheme = await _themeStore
+                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, _lifetime).ConfigureAwait(true);
+                        _themeRecords?.Record(installedDepTheme.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
                     }
                     finally
                     {
@@ -1165,14 +1166,14 @@ public sealed partial class WorkshopPane : UserControl
                     double ratio = p.Total > 0 ? Math.Clamp((double)p.Received / p.Total, 0.0, 0.95) : 0;
                     ReportRowProgress(state, ratio);
                 });
+                bool upgrading = _installedThemeIds.Contains(item.Id);
                 string downloaded = await _themeClient.DownloadAsync(item.ThemeEntry, cacheDir, progress, _lifetime).ConfigureAwait(true);
                 try
                 {
-                    // If updating an existing theme, remove the old folder first.
-                    if (_installedThemeIds.Contains(item.Id))
-                        _themeStore.Uninstall(item.Id);
-                    await _themeStore.InstallArchiveAsync(downloaded, _lifetime).ConfigureAwait(true);
-                    _themeRecords?.Record(item.ThemeEntry.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
+                    var installedTheme = upgrading
+                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true)
+                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true);
+                    _themeRecords?.Record(installedTheme.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
                 }
                 finally
                 {
@@ -1282,10 +1283,12 @@ public sealed partial class WorkshopPane : UserControl
             {
                 if (_themeStore is not null)
                 {
-                    _themeStore.Uninstall(item.Id);
+                    bool removed = _themeStore.Uninstall(item.Id);
                     _themeRecords?.Prune(_themeStore.LoadInstalled().Select(p => p.Id));
-                    state.IsError = false;
-                    state.Message = T("workshopUninstalledOk", "已卸载。");
+                    state.IsError = !removed;
+                    state.Message = removed
+                        ? T("workshopUninstalledOk", "已卸载。")
+                        : T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。");
                     ReloadLocalState();
                     ThemePackInstalled?.Invoke(this, EventArgs.Empty);
                 }

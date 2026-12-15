@@ -37,8 +37,14 @@ internal static class LauncherSingleInstance
     internal static readonly bool NotificationProbe =
         Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE") == "notifications" &&
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA"));
+#if SINGLE_INSTANCE_CHECKS
+    // The multi-process test executable must never activate a developer's running launcher.
+    private static readonly string PipeNameValue =
+        "LauncherVI.Checks." + Guid.Parse(Environment.GetEnvironmentVariable("VI_CHECK_ID")!).ToString("N");
+#else
     private static readonly string PipeNameValue = NotificationProbe
         ? $"LauncherVI.NotificationProbe.{Environment.ProcessId}" : "LauncherVI.Activation.Singleton";
+#endif
 
     private static Mutex? s_owner;
 
@@ -82,9 +88,9 @@ internal static class LauncherSingleInstance
         }
         catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
         {
-            // 无法创建互斥体（受限环境）时退回「能开就开」，不因此拒绝启动。
+            // 无法确认所有权时仍走激活转发，避免跨权限启动时再建一个窗口。
             Trace.TraceWarning("Launcher instance mutex unavailable: {0}", error.Message);
-            return true;
+            return false;
         }
     }
 

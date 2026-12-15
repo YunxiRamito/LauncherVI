@@ -100,7 +100,7 @@
             "envTrueValue": "1",
             "envFalseValue": "0",
             "min": 0.005,
-            "max": 5.0,
+            "max": 5,
             "step": 0.01
           },
           {
@@ -146,7 +146,7 @@
             "targetKey": "AimSensitivity",
             "envTrueValue": "1",
             "envFalseValue": "0",
-            "min": 5e-05,
+            "min": 0.00005,
             "max": 0.05,
             "step": 0.0005
           },
@@ -3404,6 +3404,31 @@
                   "envFalseValue": "0"
                 },
                 {
+                  "key": "rain_fix",
+                  "kind": "toggle",
+                  "label": {
+                    "zh-CN": "降雨修复（实验性）",
+                    "zh-Hant": "降雨修復（實驗性）",
+                    "en": "Rain Fix (Experimental)",
+                    "ja": "降雨修正（実験的）"
+                  },
+                  "description": {
+                    "zh-CN": "修复开启部分画质或超分后看不到雨丝的问题，并让降雨强度跟随天气切换。默认关闭；游戏内 F10 可即时覆盖。",
+                    "zh-Hant": "修復開啟部分畫質或超分後看不到雨絲的問題，並讓降雨強度跟隨天氣切換。預設關閉；遊戲內 F10 可即時覆蓋。",
+                    "en": "Restores falling rain streaks with promoted shaders and keeps rain intensity in step with weather blends. Off by default; F10 overrides it live.",
+                    "ja": "一部の画質設定やアップスケーラー使用時に雨粒が見えなくなる問題を修正し、天候切替に合わせて降雨強度を保ちます。既定では無効。ゲーム内 F10 で即時に切替できます。"
+                  },
+                  "default": "false",
+                  "advanced": false,
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "target": "env",
+                  "targetKey": "LARP_RAIN_FIX",
+                  "emitWhen": "truthy",
+                  "envTrueValue": "1",
+                  "envFalseValue": "0"
+                },
+                {
                   "key": "perfOverlay",
                   "kind": "toggle",
                   "label": {
@@ -4525,6 +4550,129 @@
                   "emitWhen": "nonDefault"
                 },
                 {
+                  "key": "frame_warp",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "Reflex 2 Frame Warp（实验性）",
+                    "zh-Hant": "Reflex 2 Frame Warp（實驗性）",
+                    "en": "Reflex 2 Frame Warp (Experimental)",
+                    "ja": "Reflex 2 Frame Warp（実験的）"
+                  },
+                  "description": {
+                    "zh-CN": "把画面按瞄准方向扭曲来减少延迟。需要 RTX 显卡与 nvngx_latewarp.dll 运行库，不能与 FSR/XeSS 帧生成同时使用。默认关闭。",
+                    "zh-Hant": "把畫面按瞄準方向扭曲來減少延遲。需要 RTX 顯示卡與 nvngx_latewarp.dll 執行階段，不能與 FSR/XeSS 幀生成同時使用。預設關閉。",
+                    "en": "Warps the 3D view toward your aim to reduce latency. Needs an RTX card and the nvngx_latewarp.dll runtime; cannot be combined with FSR/XeSS frame generation. Off by default.",
+                    "ja": "照準方向へ画面をワープして遅延を減らします。RTX 搭載カードと nvngx_latewarp.dll ランタイムが必要で、FSR/XeSS のフレーム生成とは併用できません。既定では無効です。"
+                  },
+                  "default": "off",
+                  "choices": [
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭（默认）",
+                        "zh-Hant": "關閉（預設）",
+                        "en": "Off (default)",
+                        "ja": "オフ（既定）"
+                      }
+                    },
+                    {
+                      "value": "on",
+                      "label": {
+                        "zh-CN": "开启",
+                        "zh-Hant": "開啟",
+                        "en": "On",
+                        "ja": "オン"
+                      }
+                    }
+                  ],
+                  "advanced": false,
+                  "atLaunch": false,
+                  "firstLaunch": false,
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "frame_warp",
+                  "emitWhen": "nonDefault"
+                },
+                {
+                  "key": "frame_warp_reach",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "Frame Warp 幅度",
+                    "zh-Hant": "Frame Warp 幅度",
+                    "en": "Frame Warp reach",
+                    "ja": "Frame Warp の範囲"
+                  },
+                  "description": {
+                    "zh-CN": "Frame Warp 每帧最多能转多少度；第三人称、载具和低帧率时会更小。默认 1.9°。",
+                    "zh-Hant": "Frame Warp 每幀最多能轉多少度；第三人稱、載具和低幀率時會更小。預設 1.9°。",
+                    "en": "How many degrees Frame Warp may turn a frame; less in third person, vehicles and at low frame rates. Default 1.9°.",
+                    "ja": "Frame Warp が 1 フレームに回転できる最大角度。三人称・車両・低フレームレート時は小さくなります。既定は 1.9°。"
+                  },
+                  "default": "1.9",
+                  "choices": [
+                    {
+                      "value": "1.0",
+                      "label": {
+                        "zh-CN": "1.0°",
+                        "zh-Hant": "1.0°",
+                        "en": "1.0°",
+                        "ja": "1.0°"
+                      }
+                    },
+                    {
+                      "value": "1.5",
+                      "label": {
+                        "zh-CN": "1.5°",
+                        "zh-Hant": "1.5°",
+                        "en": "1.5°",
+                        "ja": "1.5°"
+                      }
+                    },
+                    {
+                      "value": "1.9",
+                      "label": {
+                        "zh-CN": "1.9°",
+                        "zh-Hant": "1.9°",
+                        "en": "1.9°",
+                        "ja": "1.9°"
+                      }
+                    },
+                    {
+                      "value": "2.5",
+                      "label": {
+                        "zh-CN": "2.5°",
+                        "zh-Hant": "2.5°",
+                        "en": "2.5°",
+                        "ja": "2.5°"
+                      }
+                    },
+                    {
+                      "value": "3.0",
+                      "label": {
+                        "zh-CN": "3.0°",
+                        "zh-Hant": "3.0°",
+                        "en": "3.0°",
+                        "ja": "3.0°"
+                      }
+                    },
+                    {
+                      "value": "4.0",
+                      "label": {
+                        "zh-CN": "4.0°",
+                        "zh-Hant": "4.0°",
+                        "en": "4.0°",
+                        "ja": "4.0°"
+                      }
+                    }
+                  ],
+                  "advanced": false,
+                  "atLaunch": false,
+                  "firstLaunch": false,
+                  "target": "env",
+                  "targetKey": "LARP_FRAME_WARP_MAX_DEG",
+                  "emitWhen": "nonDefault"
+                },
+                {
                   "key": "useMfgUnlocker",
                   "kind": "toggle",
                   "label": {
@@ -4768,8 +4916,8 @@
                     "en": "Default / Auto",
                     "ja": "デフォルト / 自動"
                   },
-                  "min": -4.0,
-                  "max": 4.0,
+                  "min": -4,
+                  "max": 4,
                   "step": 0.1
                 },
                 {
@@ -11502,7 +11650,7 @@
             "envTrueValue": "1",
             "envFalseValue": "0",
             "min": 0.005,
-            "max": 5.0,
+            "max": 5,
             "step": 0.01
           },
           {
@@ -11811,7 +11959,7 @@
             "envTrueValue": "1",
             "envFalseValue": "0",
             "min": 0.1,
-            "max": 1.0,
+            "max": 1,
             "step": 0.05
           },
           {
@@ -11836,7 +11984,7 @@
             "envTrueValue": "1",
             "envFalseValue": "0",
             "min": 0.1,
-            "max": 2.0,
+            "max": 2,
             "step": 0.05
           },
           {
@@ -30250,7 +30398,7 @@
                   "envTrueValue": "1",
                   "envFalseValue": "0",
                   "min": 0.1,
-                  "max": 10.0,
+                  "max": 10,
                   "step": 0.1
                 },
                 {

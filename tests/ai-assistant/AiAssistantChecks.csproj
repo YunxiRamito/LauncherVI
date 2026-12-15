@@ -29,6 +29,7 @@
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
     <Compile Include="../../src/Ai/AiComposerAttachments.cs" Link="AiComposerAttachments.cs" />
+    <Compile Include="../../src/Ai/AiComposerSubmission.cs" Link="AiComposerSubmission.cs" />
     <Compile Include="../../src/Ai/AiMemoryStore.cs" Link="AiMemoryStore.cs" />
     <Compile Include="../../src/Ai/AiTurnMemory.cs" Link="AiTurnMemory.cs" />
     <Compile Include="../../src/Ai/AiChatOrchestrator.cs" Link="AiChatOrchestrator.cs" />

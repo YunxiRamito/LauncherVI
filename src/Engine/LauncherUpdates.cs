@@ -390,30 +390,27 @@ internal static class LauncherUpdates
             ? parsed
             : DateTime.MinValue;
 
-    /// <summary>通过本站仓库目录（api.ramirinko.top / R2）下载并安装最新版本。</summary>
-    internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, LauncherAdapterRegistry registry,
-        LauncherCatalog catalog, CancellationToken cancellation)
+    /// <summary>只安装本批检查时选定的版本。目标缺失时不得退回自动选版。</summary>
+    internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, string? targetVersion,
+        CancellationToken cancellation)
     {
-        _ = registry;
-        _ = catalog;
-
-        var settings = LauncherSettingsStore.Current;
+        cancellation.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(targetVersion))
+            return new DeployOutcome { Error = "更新目标已失效，请重新检查更新" };
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation).ConfigureAwait(false);
-
-        // 安装检查时算出来的那个目标版本，而不是再按版本名序号挑一次（两套口径会各挑各的）。
-        string? targetVersion = settings.Updates.LastResult?.Updates
-            .FirstOrDefault(candidate => LauncherRepositoryInstall.Same(candidate.Repo, repo))?.LatestVersion;
+        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation, allowOffline: false).ConfigureAwait(true);
+        cancellation.ThrowIfCancellationRequested();
+        var settings = LauncherSettingsStore.Current;
 
         var install = await LauncherRepositoryInstall.InstallAsync(
             repoCatalog,
             settings,
             downloader,
             repo,
-            versionName: string.IsNullOrWhiteSpace(targetVersion) ? null : targetVersion,
+            versionName: targetVersion,
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: null,
-            cancellation).ConfigureAwait(false);
+            cancellation).ConfigureAwait(true);
 
         if (!install.Ok || install.Build is not { } build)
         {
@@ -422,24 +419,20 @@ internal static class LauncherUpdates
             return new DeployOutcome { Error = message };
         }
 
-        // 同步更新旧版 settings.Installed 登记，保证两处状态一致。
-        var installedPort = new InstalledPort
-        {
-            Repo = build.Repo,
-            Version = build.Version,
-            PortDir = build.Directory,
-            Exe = build.FileName,
-            SizeBytes = build.SizeBytes,
-            DeployedAt = build.InstalledAt,
-        };
-        settings.Installed[build.Repo] = installedPort;
-        LauncherSettingsStore.Save(settings);
+        // InstallAsync has already committed the build and contract. Complete the
+        // settings registration even if cancellation arrived during that commit.
+        var installedPort = LauncherRuntime.RegisterInstalledPort(settings, build.Repo, build,
+            LauncherRuntime.AdapterFor(build.Repo));
+        settings.ForgetShaderCompiled(build.Repo);
+        if (!LauncherSettingsStore.Save(settings))
+            return new DeployOutcome { Error = "端口已安装，但无法保存启动器设置" };
 
+        cancellation.ThrowIfCancellationRequested();
         if (settings.Precompile.ClearOnVersionChange && settings.SeenVersions.TryGetValue(build.Repo, out var seen) &&
             seen.Length > 0 && !string.Equals(seen, build.Version, StringComparison.Ordinal))
         {
             job.Log($"版本 {seen} → {build.Version}，清理旧着色器缓存", "warn");
-            LauncherPrecompile.ClearCache(settings, build.Repo);
+            await Task.Run(() => LauncherPrecompile.ClearCache(settings, build.Repo), cancellation).ConfigureAwait(false);
         }
 
         job.Log($"已从本站仓库目录更新到 {build.Version}");

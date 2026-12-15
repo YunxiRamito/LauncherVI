@@ -51,7 +51,8 @@ internal static partial class LauncherBenchmarkCollector
         IReadOnlyDictionary<string, string>? launchEnv = null,
         LaunchParamsSettings? activeParams = null,
         DateTimeOffset? runStartedAt = null,
-        Task<GameRunExitOutcome>? exitOutcomeTask = null)
+        Task<GameRunExitOutcome>? exitOutcomeTask = null,
+        Action<ScoutCaptureFeedback>? captureFeedback = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo) || !isConsented())
             return;
@@ -237,7 +238,7 @@ internal static partial class LauncherBenchmarkCollector
             DateTimeOffset endedAt = DateTimeOffset.UtcNow;
             try { endedAt = tracked.ExitTime.ToUniversalTime(); }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            int durationSec = Math.Max(0, (int)Math.Round((endedAt - startedAt).TotalSeconds));
+            int durationSec = ScoutCapture.SessionSeconds(startedAt, endedAt);
             using var scoutToast = durationSec >= 10 ? StarScoutReportHost.TryStart() : null;
             scoutToast?.SendProgress(15, "收集零碎的帧数碎片...");
 
@@ -389,7 +390,7 @@ internal static partial class LauncherBenchmarkCollector
             int? activeGameplaySec = ScoutCapture.Seconds(activityGate?.ActiveGameplaySeconds);
 
             var capture = ScoutCapture.Classify(activityGate?.IsActive, activeGameplaySec ?? durationSec,
-                rawAvgFps, presentedAvgFps, segments.DurationSec);
+                rawAvgFps, presentedAvgFps, segments.DurationSec, durationSec, exitCode, forceStopped);
             var payload = new BenchmarkTelemetryPayload
             {
                 RunId = runId,
@@ -462,6 +463,22 @@ internal static partial class LauncherBenchmarkCollector
             bool sent = await LauncherTelemetryClient.ReportBenchmarkAsync(payload, ct).ConfigureAwait(false);
             if (sent)
                 scoutToast?.SendProgress(100, "向星探总部发报中...");
+            var feedback = ct.IsCancellationRequested
+                ? ScoutCaptureFeedback.None
+                : ScoutCapture.Feedback(isConsented(), forceStopped, exitCode, durationSec,
+                    capture.Status, capture.Reason);
+            if (feedback != ScoutCaptureFeedback.None)
+            {
+                try
+                {
+                    captureFeedback?.Invoke(feedback);
+                }
+                catch (Exception error) when (error is InvalidOperationException
+                                                  or System.Runtime.InteropServices.COMException)
+                {
+                    LauncherLog.Write("telemetry", $"星探采样反馈通知失败：{error.GetType().Name}");
+                }
+            }
             scoutToast?.Complete(sent, sent ? "已送达总部，感谢星探贡献！" : "总部信号微弱，下次再试");
         }
         catch (OperationCanceledException)
@@ -500,7 +517,8 @@ internal static partial class LauncherBenchmarkCollector
         try
         {
             if (activityGate is not null && ReferenceEquals(factory, DefaultFrameSamplerFactory))
-                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive, () => activityGate.IsGameForeground, () => fpsFallback.IsInWorld);
+                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive,
+                    isInWorld: () => fpsFallback.IsInWorld, foreground: activityGate.Foreground);
             return factory(pid, WarmupSkipSeconds);
         }
         catch

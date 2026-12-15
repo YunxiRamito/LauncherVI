@@ -12,17 +12,26 @@ public sealed partial class SettingsPane
     private readonly List<Control> _noticeControls = [];
     private readonly HashSet<string> _noticeExpanded = [];
     private readonly List<Action> _noticeAvailability = [];
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue _noticeDispatcher =
+        Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+    private int _noticeGeneration;
+    private event EventHandler<string>? NotificationSoundRequested;
+
+    private bool NotificationsActive => IsLoaded && _isOpen && !_isClosing &&
+        NotificationsScrollViewer.Visibility == Visibility.Visible;
 
     private Control[] NotificationStops() => _noticeControls.Where(c => c.IsLoaded && c.IsEnabled &&
         c.ActualHeight > 0 && c.Visibility == Visibility.Visible).ToArray();
 
-    private void RefreshNotifications() => DispatcherQueue.TryEnqueue(() =>
+    private void RefreshNotifications() => _noticeDispatcher.TryEnqueue(() =>
     {
-        if (NotificationsScrollViewer.Visibility == Visibility.Visible) BuildNotifications();
+        if (NotificationsActive) BuildNotifications();
     });
 
     private void BuildNotifications()
     {
+        int generation = ++_noticeGeneration;
+        bool Current() => generation == _noticeGeneration && NotificationsActive;
         foreach (var button in _noticeControls.OfType<Button>()) _focusFrost.Detach(button);
         _noticeControls.Clear();
         _noticeAvailability.Clear();
@@ -48,11 +57,16 @@ public sealed partial class SettingsPane
             NotificationsContent.Children.Add(new Border { Style = (Style)Resources["AppearanceCardStyle"], Child = panel });
             return panel;
         }
-        Button ActionButton(string label, Action action)
+        Button ActionButton(string label, Action action, bool preview = false)
         {
             var button = new Button { Content = label, Style = (Style)Resources["PreviewActionStyle"] };
             AutomationProperties.SetName(button, label);
-            button.Click += (_, _) => action();
+            button.Click += (_, _) =>
+            {
+                if (!Current() || !button.IsLoaded) return;
+                if (!preview) NotificationSoundRequested?.Invoke(this, "selected");
+                action();
+            };
             _focusFrost.Attach(button);
             _noticeControls.Add(button);
             return button;
@@ -79,7 +93,13 @@ public sealed partial class SettingsPane
             AutomationProperties.SetAutomationId(toggle, "Notice." + key);
             row.Children.Add(toggle);
             _noticeControls.Add(toggle);
-            toggle.Toggled += (_, _) => { set(toggle.IsOn); Save(); };
+            toggle.Toggled += (_, _) =>
+            {
+                if (!Current() || !toggle.IsLoaded) return;
+                NotificationSoundRequested?.Invoke(this, "toggle");
+                set(toggle.IsOn);
+                Save();
+            };
             if (enabled != null) _noticeAvailability.Add(() => toggle.IsEnabled = enabled());
             return toggle;
         }
@@ -94,25 +114,44 @@ public sealed partial class SettingsPane
             row.Children.Clear();
             var caret = new FontIcon { Glyph = _noticeExpanded.Contains(key) ? "\uE70E" : "\uE70D", FontSize = 12,
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), VerticalAlignment = VerticalAlignment.Center };
-            var button = ActionButton(label, async () =>
+            int transition = 0;
+            children.Unloaded += (_, _) => transition++;
+            async Task ChangeExpansionAsync()
             {
+                int revision = ++transition;
+                int pane = _animationGeneration;
                 bool show = !_noticeExpanded.Contains(key);
                 if (show) _noticeExpanded.Add(key); else _noticeExpanded.Remove(key);
-                caret.Glyph = show ? "\uE70E" : "\uE70D";
-                if (show) children.Visibility = Visibility.Visible;
-                if (!_reduceMotion)
+                try
                 {
+                    caret.Glyph = show ? "\uE70E" : "\uE70D";
+                    if (show) children.Visibility = Visibility.Visible;
                     var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(children);
+                    visual.StopAnimation("Opacity");
+                    visual.Opacity = 1;
+                    if (_reduceMotion)
+                    {
+                        if (!show) children.Visibility = Visibility.Collapsed;
+                        return;
+                    }
                     var animation = visual.Compositor.CreateScalarKeyFrameAnimation();
                     animation.InsertKeyFrame(0, show ? 0 : 1);
                     animation.InsertKeyFrame(1, show ? 1 : 0, visual.Compositor.CreateCubicBezierEasingFunction(
                         new(.2f, .7f), new(.25f, 1)));
                     animation.Duration = TimeSpan.FromMilliseconds(145);
                     visual.StartAnimation("Opacity", animation);
-                    if (!show) await Task.Delay(150);
+                    if (show) return;
+                    await Task.Delay(150);
+                    if (revision != transition || pane != _animationGeneration || !Current() ||
+                        !children.IsLoaded || _noticeExpanded.Contains(key)) return;
+                    children.Visibility = Visibility.Collapsed;
                 }
-                if (!_noticeExpanded.Contains(key)) children.Visibility = Visibility.Collapsed;
-            });
+                catch (Exception error)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Notification animation: " + error.GetType().Name);
+                }
+            }
+            var button = ActionButton(label, () => _ = ChangeExpansionAsync());
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.HorizontalContentAlignment = HorizontalAlignment.Left;
             button.Background = (Brush)Resources["TransparentBrush"];
@@ -152,6 +191,8 @@ public sealed partial class SettingsPane
         slider.Unloaded += (_, _) => { if (saveVolume.IsRunning) { saveVolume.Stop(); LauncherRuntime.Save(); } };
         slider.ValueChanged += (_, e) =>
         {
+            if (!Current() || !slider.IsLoaded) return;
+            SliderProgressSoundRequested?.Invoke(this, EventArgs.Empty);
             preferences.Volume = (int)e.NewValue;
             percent.Text = preferences.Volume + "%";
             saveVolume.Stop();
@@ -166,7 +207,8 @@ public sealed partial class SettingsPane
             if (tone != "scout")
 #endif
             {
-                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone));
+                var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
+                AutomationProperties.SetAutomationId(play, "Notice.Preview." + key);
                 AutomationProperties.SetName(play, _text(key) + " · " + _text("noticePreview"));
                 Grid.SetColumn(play, 1);
                 row.Children.Add(play);
@@ -185,7 +227,8 @@ public sealed partial class SettingsPane
             string rate = i <= 5 ? "19%" : i <= 8 ? "≈1.33%" : "0.5%";
             string label = string.Format(_text("noticeTrack"), i, _text(rarity)) + " · " + rate;
             var row = Row(tracks, label);
-            var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone));
+            var play = ActionButton(_text("noticePreview"), () => client?.Preview(tone), preview: true);
+            AutomationProperties.SetAutomationId(play, "Notice.Preview." + tone);
             AutomationProperties.SetName(play, label);
             Grid.SetColumn(play, 2);
             row.Children.Add(play);
@@ -214,7 +257,10 @@ public sealed partial class SettingsPane
             foreach (string id in keys.Split(' '))
                 Child(panel, group, group + "." + id, _text("notice." + group + "." + id), true);
         }
-        foreach (var group in PluginNotifications.Snapshot().GroupBy(pair => pair.Key[..pair.Key.LastIndexOf('.')]))
+        foreach (var group in PluginNotifications.Snapshot()
+            .Select(pair => (Pair: pair, Dot: pair.Key.LastIndexOf('.')))
+            .Where(item => item.Dot > 0 && item.Dot < item.Pair.Key.Length - 1)
+            .GroupBy(item => item.Pair.Key[..item.Dot], item => item.Pair))
         {
             var panel = Expand(Card(), group.Key, group.First().Value.Group, true);
             foreach (var (key, entry) in group)

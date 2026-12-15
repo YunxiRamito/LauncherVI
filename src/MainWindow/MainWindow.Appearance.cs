@@ -46,6 +46,7 @@ public sealed partial class MainWindow
         if (!SetWindowSubclass(_appearanceHwnd, _appearanceSubclass, 1, 0))
             _appearanceSubclass = null;
         PreferencesPane.BindShaderCleanup(ClearShadersAsync);
+        PreferencesPane.BindPortInUse(() => _closed || LauncherProcess.IsRunningNoPump(_gameProcess));
         PreferencesPane.AppearanceChanged += AppearanceChanged;
         _systemColors.ColorValuesChanged += SystemColorsChanged;
         ContentViewport.SizeChanged += AdaptiveViewportChanged;

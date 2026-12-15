@@ -41,7 +41,7 @@ public sealed partial class SettingsPane : UserControl
         }
     }
 
-    /// <summary>「插件」页的音效请求，由主窗口统一播。</summary>
+    /// <summary>各设置子页的音效请求，由主窗口统一播。</summary>
     internal event EventHandler<string>? PluginsSoundRequested
     {
         add
@@ -50,6 +50,7 @@ public sealed partial class SettingsPane : UserControl
             WorkshopControl.SoundRequested += value;
             ModsControl.SoundRequested += value;
             LaunchParamsControl.SoundRequested += value;
+            NotificationSoundRequested += value;
         }
         remove
         {
@@ -57,6 +58,7 @@ public sealed partial class SettingsPane : UserControl
             WorkshopControl.SoundRequested -= value;
             ModsControl.SoundRequested -= value;
             LaunchParamsControl.SoundRequested -= value;
+            NotificationSoundRequested -= value;
         }
     }
 
@@ -89,6 +91,7 @@ public sealed partial class SettingsPane : UserControl
     private bool _appearanceReady;
     private bool _trayCloseSyncing;
     private int _animationGeneration;
+    private TaskCompletionSource<bool>? _pendingDismissal;
     // 最近一次应用静态文案时使用的词表。文案只在首次打开或词表变化（语言切换）时重设，
     // 后续 Open() 跳过这几百次属性赋值。用委托相等比较而不是引用比较：MainWindow 传进来的
     // 是 `_text.Get` 方法组，每次转换都会新建委托实例，但 Equals 比较的是目标对象 + 方法。
@@ -126,6 +129,11 @@ public sealed partial class SettingsPane : UserControl
     public ImageSource? AccountAvatarSource => _avatar;
     public string AccountNickname => _nickname ?? string.Empty;
     public string AccountInitials => string.IsNullOrWhiteSpace(_nickname) ? string.Empty : _nickname.Trim()[..1];
+
+    internal void BindPortInUse(Func<bool> inUse)
+    {
+        RepositoryManageControl.PortInUse = RepositorySettingsControl.PortInUse = inUse;
+    }
 
     internal void BindShaderCleanup(Func<Task<string>> cleanup)
     {
@@ -193,7 +201,11 @@ public sealed partial class SettingsPane : UserControl
         foreach (var button in _categories)
             _focusFrost.Attach(button);
         Loaded += (_, _) => PluginNotifications.Changed += RefreshNotifications;
-        Unloaded += (_, _) => PluginNotifications.Changed -= RefreshNotifications;
+        Unloaded += (_, _) =>
+        {
+            PluginNotifications.Changed -= RefreshNotifications;
+            CancelPendingDismissal();
+        };
         PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
@@ -732,6 +744,7 @@ public sealed partial class SettingsPane : UserControl
     public void Open(Control returnFocus, bool reduceMotion, Func<string, string> text, string? initialCategory = null)
     {
         ArgumentNullException.ThrowIfNull(returnFocus); ArgumentNullException.ThrowIfNull(text);
+        CancelPendingDismissal();
         FlushPendingAppearance();
         _pageStoryboard?.Stop();
         _pageStoryboard = null;
@@ -818,24 +831,25 @@ public sealed partial class SettingsPane : UserControl
     /// 收起面板并等收尾动画结束。仓库页的「前往选择仓库」要用它：首页仓库面板在设置页下面，
     /// 不先关掉这一层，面板就会被挡住。
     /// </summary>
-    internal Task DismissAsync() => DismissForThemePreviewAsync();
-
-    internal Task DismissForThemePreviewAsync()
+    internal async Task<bool> DismissAsync()
     {
         if (!_isOpen)
-            return Task.CompletedTask;
+            return true;
 
-        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        EventHandler? dismissed = null;
-        dismissed = (_, _) =>
-        {
-            if (dismissed is not null)
-                Dismissed -= dismissed;
-            completion.TrySetResult();
-        };
-        Dismissed += dismissed;
+        // A newer navigation owns the close even if it reuses the same animation.
+        CancelPendingDismissal();
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingDismissal = completion;
+        int generation = _isClosing ? _animationGeneration : _animationGeneration + 1;
         RequestDismiss();
-        return completion.Task;
+        return await completion.Task && generation == _animationGeneration && !_isOpen && IsLoaded;
+    }
+
+    internal void CancelPendingDismissal()
+    {
+        var completion = _pendingDismissal;
+        _pendingDismissal = null;
+        completion?.TrySetResult(false);
     }
 
     private void SetCategoryText()
@@ -2466,6 +2480,8 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _isClosing = true;
+        // 先取消自检，等抽屉滑出后再折叠子页，避免动画中途露出空白底板。
+        AiIntegrationControl.Deactivate();
         Animate(false, ++_animationGeneration);
     }
     private void Animate(bool opening, int generation)
@@ -2551,12 +2567,27 @@ public sealed partial class SettingsPane : UserControl
         PaneTranslation.X = 0;
         PageTranslation.X = 0;
         DetailPane.Visibility = Visibility.Collapsed;
+        AiIntegrationControl.Visibility = Visibility.Collapsed;
         DrawerTranslation.X = -PaneWidth;
         Backdrop.Opacity = 0;
         OverlayRoot.Opacity = 1;
         Visibility = Visibility.Collapsed;
         LogBackdropState("返回主界面收尾（折叠）", opening: false, generation);
-        _isOpen = false; _isClosing = false; _activeStoryboard = null; Dismissed?.Invoke(this, EventArgs.Empty); _returnFocus?.Focus(FocusState.Programmatic);
+        _isOpen = false;
+        _isClosing = false;
+        var completion = _pendingDismissal;
+        _pendingDismissal = null;
+        try
+        {
+            Dismissed?.Invoke(this, EventArgs.Empty);
+            if (generation == _animationGeneration && !_isOpen &&
+                _returnFocus is { IsLoaded: true, IsTabStop: true, IsEnabled: true, Visibility: Visibility.Visible })
+                _returnFocus.Focus(FocusState.Programmatic);
+        }
+        finally
+        {
+            completion?.TrySetResult(generation == _animationGeneration && !_isOpen);
+        }
     }
 
     /// <summary>

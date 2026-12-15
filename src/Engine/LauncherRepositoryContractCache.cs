@@ -33,22 +33,83 @@ internal static class LauncherRepositoryContractCache
 
     // ------------------------------------------------------------------ 对外入口
 
+    internal static bool MatchesBuild(InstalledBuild record, RepositoryBuild build) =>
+        Same(record.BuildId, build.Id) && Same(record.FileName, build.Asset.FileName)
+        && Same(record.Sha256, build.Asset.Sha256) && record.SizeBytes == build.Asset.SizeBytes;
+
+    // 同名版本可能重新打包。只让已装构建对应的目录条目刷新契约，避免下架后丢失原来的摘要。
+    private static bool MatchesInstallation(ILookup<string, InstalledBuild> installed, string repo, RepositoryVersion version) =>
+        installed[repo].Any(record => Same(record.Version, version.Name)
+            && version.Builds.Any(build => MatchesBuild(record, build)));
+
     /// <summary>
-    /// 线上目录拉取成功后调用：刷新已装版本的快照，再把「线上已没有、本机还装着」的版本并回目录。
-    /// 任何缓存读写失败都只记日志，绝不影响目录本身。
+    /// 在同一把锁内先原子保存本次下载对应的契约，再登记构建。这样并行目录刷新不能在
+    /// 两次写入之间把新快照当成孤儿删除。若登记失败，未登记的快照不会出现在离线目录。
     /// </summary>
-    internal static RepositoryCatalog Apply(string liveJson, RepositoryCatalog live)
+    internal static InstalledBuild RecordInstalled(RepositoryVersion version, InstalledBuild build)
+    {
+        if (version.Retired || version.ContractSource is not { } source
+            || string.IsNullOrWhiteSpace(build.Version) || !Same(build.Version, version.Name)
+            || !Same(TextOf(source.Repository["repo"]), build.Repo)
+            || !version.Builds.Any(item => MatchesBuild(build, item)))
+            throw new InvalidDataException("缺少与本次部署构建匹配的在线启动契约");
+
+        lock (Gate)
+        {
+            var entries = Load(forUpdate: true);
+            if (Upsert(entries, build.Repo, version, onlyMissing: false))
+                Save(entries);
+            return LauncherInstalledBuilds.Record(build);
+        }
+    }
+
+    /// <summary>旧版在登记之后没有立即保存快照。即使目录未变，也补齐本机已有的安装。</summary>
+    internal static void Backfill(RepositoryCatalog current)
     {
         try
         {
             lock (Gate)
             {
-                var cache = Load();
-                var isInstalled = LauncherInstalledBuilds.CaptureInstalledVersions();
-                var refreshed = Refresh(cache, liveJson, isInstalled);
+                var entries = Load(forUpdate: true);
+                var installed = LauncherInstalledBuilds.CapturePresentBuilds();
+                bool changed = false;
+                foreach (var repo in current.Repositories)
+                    foreach (var version in repo.Versions)
+                        if (!version.Retired && MatchesInstallation(installed, repo.Repo, version))
+                            changed |= Upsert(entries, repo.Repo, version, onlyMissing: true);
+                if (changed)
+                    Save(entries);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+                                          or InvalidDataException or InvalidOperationException)
+        {
+            LauncherLog.Write("repository", $"补存启动契约快照失败，继续使用当前目录：{error.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 线上目录拉取成功后调用：刷新已装版本的快照，再把「线上已没有、本机还装着」的版本并回目录。
+    /// 任何缓存读写失败都只记日志，绝不影响目录本身。
+    /// </summary>
+    internal static RepositoryCatalog Apply(RepositoryCatalog live)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                var cache = Load(forUpdate: true);
+                var installed = LauncherInstalledBuilds.CapturePresentBuilds();
+                var refreshed = Refresh(cache, live, installed);
                 if (!SameEntries(cache, refreshed))
-                    Save(refreshed);
-                return Merge(live, refreshed, isInstalled);
+                {
+                    try { Save(refreshed); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                    {
+                        LauncherLog.Write("repository", $"保存启动契约快照失败，仍合并本地已装版本：{error.Message}");
+                    }
+                }
+                return Merge(live, refreshed, (repo, version) => installed[repo].Any(item => Same(item.Version, version)));
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
@@ -87,55 +148,20 @@ internal static class LauncherRepositoryContractCache
     // ------------------------------------------------------------------ 纯逻辑（测试直接调）
 
     /// <summary>
-    /// 以线上目录 JSON 为准刷新快照：先丢掉本机已不再安装的，再对仍装着且线上还有的版本换成线上最新条目。
-    /// 线上没有的版本原样保留旧快照。
+    /// 清除已卸载版本的快照。在线构建仍与登记相符时更新契约，下架或同名换包时保留旧快照。
     /// </summary>
-    internal static IReadOnlyList<Entry> Refresh(IReadOnlyList<Entry> cache, string liveJson,
-        Func<string, string, bool> isInstalled)
+    internal static IReadOnlyList<Entry> Refresh(IReadOnlyList<Entry> cache, RepositoryCatalog live,
+        ILookup<string, InstalledBuild> installed)
     {
         var result = new List<Entry>();
         foreach (Entry entry in cache)
-            if (isInstalled(entry.Repo, entry.Version))
+            if (installed[entry.Repo].Any(item => Same(item.Version, entry.Version)))
                 result.Add(entry);
 
-        JsonNode? root;
-        try
-        {
-            root = JsonNode.Parse(liveJson, documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
-        }
-        catch (JsonException)
-        {
-            return result;
-        }
-
-        string now = DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
-        foreach (JsonObject item in ItemsOf(root))
-        {
-            string repo = TextOf(item["repo"]);
-            if (repo.Length == 0 || item["versions"] is not JsonArray versions)
-                continue;
-            foreach (JsonNode? node in versions)
-            {
-                if (node is not JsonObject version)
-                    continue;
-                string name = TextOf(version["name"]);
-                if (name.Length == 0 || !isInstalled(repo, name))
-                    continue;
-
-                var fresh = SnapshotItem(item, version);
-                int index = result.FindIndex(entry => Same(entry.Repo, repo) && Same(entry.Version, name));
-                if (index >= 0)
-                {
-                    // 内容没变就不动 savedAt，避免每次拉目录都改写文件。
-                    if (result[index].Item.ToJsonString() != fresh.ToJsonString())
-                        result[index] = new Entry(repo, name, now, fresh);
-                }
-                else
-                {
-                    result.Add(new Entry(repo, name, now, fresh));
-                }
-            }
-        }
+        foreach (var repo in live.Repositories)
+            foreach (var version in repo.Versions)
+                if (!version.Retired && MatchesInstallation(installed, repo.Repo, version))
+                    Upsert(result, repo.Repo, version, onlyMissing: false);
         return result;
     }
 
@@ -188,26 +214,27 @@ internal static class LauncherRepositoryContractCache
 
     // ------------------------------------------------------------------ 内部
 
-    private static IEnumerable<JsonObject> ItemsOf(JsonNode? root)
+    private static bool Upsert(List<Entry> entries, string repo, RepositoryVersion version, bool onlyMissing)
     {
-        JsonArray? list = root switch
-        {
-            JsonArray array => array,
-            JsonObject obj when obj["repos"] is JsonArray repos => repos,
-            _ => null,
-        };
-        if (list is null)
-            yield break;
-        foreach (JsonNode? node in list)
-            if (node is JsonObject item)
-                yield return item;
-    }
-
-    private static JsonObject SnapshotItem(JsonObject item, JsonObject version)
-    {
-        var clone = (JsonObject)item.DeepClone();
-        clone["versions"] = new JsonArray(version.DeepClone());
-        return clone;
+        if (version.ContractSource is not { } source || version.Name.Length == 0)
+            return false;
+        int index = entries.FindIndex(entry => Same(entry.Repo, repo) && Same(entry.Version, version.Name));
+        if (onlyMissing && index >= 0)
+            return false;
+        var item = new JsonObject();
+        foreach (var field in source.Repository)
+            if (field.Key != "versions")
+                item[field.Key] = field.Value?.DeepClone();
+        item["versions"] = new JsonArray(source.Version.DeepClone());
+        if (index >= 0 && entries[index].Item.ToJsonString() == item.ToJsonString())
+            return false;
+        string now = DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+        var entry = new Entry(repo, version.Name, now, item);
+        if (index < 0)
+            entries.Add(entry);
+        else
+            entries[index] = entry;
+        return true;
     }
 
     private static string TextOf(JsonNode? node) =>
@@ -227,12 +254,10 @@ internal static class LauncherRepositoryContractCache
         return true;
     }
 
-    private static List<Entry> Load()
+    private static List<Entry> Load(bool forUpdate = false)
     {
         try
         {
-            if (!File.Exists(StoreFile))
-                return [];
             JsonNode? root = JsonNode.Parse(File.ReadAllText(StoreFile));
             var list = new List<Entry>();
             if (root is JsonObject obj && obj["entries"] is JsonArray entries)
@@ -247,10 +272,18 @@ internal static class LauncherRepositoryContractCache
                         list.Add(new Entry(repo, version, TextOf(entry["savedAt"]), (JsonObject)item.DeepClone()));
                 }
             }
+            else if (forUpdate)
+                throw new InvalidDataException("启动契约快照格式异常，已保留原文件");
             return list;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return [];
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
+            if (forUpdate)
+                throw new IOException("启动契约快照不可读，已保留原文件", error);
             // 快照坏了就当没有：宁可退回线上目录，也不让坏文件拦住启动。
             LauncherLog.Write("repository", $"启动契约快照不可读，已忽略：{error.Message}");
             return [];

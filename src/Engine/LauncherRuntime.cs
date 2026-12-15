@@ -14,6 +14,31 @@ internal static class LauncherRuntime
 {
     private static readonly object Gate = new();
 
+    internal static LauncherPortOperation PortOperation { get; } = new();
+
+    // Keep the launch settings in sync with the build registered in launcher-builds.json.
+    internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
+        InstalledBuild build, LauncherAdapter? adapter)
+    {
+        var port = new InstalledPort
+        {
+            Repo = repo,
+            PortDir = build.Directory,
+            Exe = build.FileName,
+            Version = build.Version,
+            DeployedAt = string.IsNullOrWhiteSpace(build.InstalledAt)
+                ? DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                : build.InstalledAt,
+            SizeBytes = build.SizeBytes,
+            AdapterId = adapter?.Id ?? settings.FindInstalled(repo)?.AdapterId ?? string.Empty,
+            Source = "repository",
+            Launch = adapter?.Launch,
+            Preload = adapter?.Preload,
+        };
+        settings.Installed[repo] = port;
+        return port;
+    }
+
     private static LauncherAdapterRegistry? _adapters;
     private static LauncherCatalog? _catalog;
     private static LauncherProfileStore? _profiles;

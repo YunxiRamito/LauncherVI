@@ -260,10 +260,7 @@ public sealed partial class MainWindow
         if (reconcileDismissFocus && PreferencesPane.IsOpen)
             PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : SettingsButton);
 
-        bool overlayOpen = PreferencesPane.IsOpen
-            || ConsolePane.Visibility == Visibility.Visible
-            || ParamsFlyout.Visibility == Visibility.Visible
-            || RepositoryPickerPanel.Visibility == Visibility.Visible;
+        bool overlayOpen = MainOverlayOpen;
         bool show = enabled && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;
         SetSettingsRailVisible(show, animate: !overlayOpen);
         UpdateFocusTargets();

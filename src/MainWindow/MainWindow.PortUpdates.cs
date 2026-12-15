@@ -120,7 +120,7 @@ public sealed partial class MainWindow
             // Silent update: redeploy immediately, in the background, without focus changes.
             if (LauncherRuntime.Settings.Updates.AutoApply && result.Updates.Count > 0)
                 await ApplyPortUpdatesCoreAsync(result.Updates.Select(update => update.Repo).ToList(), silent: true,
-                    cancellation: action.Token).ConfigureAwait(true);
+                    cancellation: action.Token, checkedResult: result).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
@@ -188,45 +188,69 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ApplyPortUpdatesCoreAsync(IReadOnlyList<string> repos, bool silent, CancellationToken cancellation)
+    private async Task ApplyPortUpdatesCoreAsync(IReadOnlyList<string> repos, bool silent, CancellationToken cancellation,
+        UpdateCheckResult? checkedResult = null)
     {
-        var registry = LauncherRuntime.Adapters;
-        var catalog = LauncherRuntime.Catalog;
-        int done = 0;
-        foreach (string repo in repos)
+        cancellation.ThrowIfCancellationRequested();
+        // Snapshot all targets before the first await, including later rows of Apply All.
+        var pending = (checkedResult ?? LauncherRuntime.Settings.Updates.LastResult)?.Updates;
+        var targets = repos.Select(repo => (Repo: repo, Version:
+            pending?.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo))?.LatestVersion)).ToArray();
+        using (var operation = LauncherRuntime.PortOperation.TryEnter())
         {
-            cancellation.ThrowIfCancellationRequested();
-
-            string note = string.Format(_text.Get("portUpdateWorking"), done + 1, repos.Count, repo);
-            PreferencesPane.SetPortUpdateProgress(repos.Count, done, note);
-
-            var job = LauncherRuntime.Jobs.Start("update", repo, repo);
-            DeployOutcome outcome;
-            try
+            if (operation is null || _clearingShaders || LauncherProcess.IsRunningNoPump(_gameProcess))
             {
-                outcome = await LauncherUpdates.ApplyAsync(job, repo, registry, catalog, cancellation)
-                    .ConfigureAwait(true);
+                if (!silent && !_closed)
+                    ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), _text.Get("shaderCleanupBusy"));
+                return;
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                                or ArgumentException or JsonException or InvalidOperationException
-                                                or UnauthorizedAccessException or OperationCanceledException)
+            int done = 0;
+            foreach (var (repo, targetVersion) in targets)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (!_closed && job.State != LauncherJobState.Cancelled)
-                    ReportLaunchFailure("deploy-update", error: error, repo: repo,
-                        operation: error is OperationCanceledException ? "Timeout" : silent ? "Automatic" : "Manual",
-                        elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
-                throw;
+                if (_closed) return;
+                string note = string.Format(_text.Get("portUpdateWorking"), done + 1, targets.Length, repo);
+                PreferencesPane.SetPortUpdateProgress(targets.Length, done, note);
+
+                var job = LauncherRuntime.Jobs.Start("update", repo, repo);
+                LauncherJobState state = LauncherJobState.Failed;
+                DeployOutcome? outcome = null;
+                string? failure = null;
+                try
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, job.Token);
+                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token).ConfigureAwait(true);
+                    linked.Token.ThrowIfCancellationRequested();
+                    if (outcome.Ok)
+                        state = LauncherJobState.Done;
+                    else
+                    {
+                        failure = string.Format(_text.Get("portUpdateFailed"), outcome.Error ?? string.Empty);
+                        if (!outcome.Skipped && !_closed)
+                            ReportLaunchFailure("deploy-update", outcome.Error, repo: repo,
+                                operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested || job.Token.IsCancellationRequested)
+                {
+                    state = LauncherJobState.Cancelled;
+                    return;
+                }
+                catch (Exception error)
+                {
+                    failure = error.Message;
+                    if (!_closed && !cancellation.IsCancellationRequested && !job.Token.IsCancellationRequested)
+                        ReportLaunchFailure("deploy-update", error: error, repo: repo,
+                            operation: error is OperationCanceledException ? "Timeout" : silent ? "Automatic" : "Manual",
+                            elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                    throw;
+                }
+                finally
+                {
+                    job.Finish(state, result: outcome?.Port, error: failure);
+                }
+                done++;
             }
-            if (!outcome.Ok)
-            {
-                if (!outcome.Skipped && !_closed && !cancellation.IsCancellationRequested && job.State != LauncherJobState.Cancelled)
-                    ReportLaunchFailure("deploy-update", outcome.Error, repo: repo,
-                        operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
-                job.Log(string.Format(_text.Get("portUpdateFailed"), outcome.Error ?? string.Empty), "warn");
-            }
-            else
-                done += 1;
         }
 
         if (_closed || cancellation.IsCancellationRequested)
@@ -236,6 +260,7 @@ public sealed partial class MainWindow
         bool includeSourceBuilds = !silent || LauncherRuntime.Settings.Build.AutoUpdate;
         var result = await LauncherUpdates.CheckAsync(cancellation, LogPortUpdate, includeSourceBuilds)
             .ConfigureAwait(true);
+        if (_closed || cancellation.IsCancellationRequested) return;
         UpdatePortUpdateChip(result);
         if (!silent)
             ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), result.FormatSummary(_text.Get));

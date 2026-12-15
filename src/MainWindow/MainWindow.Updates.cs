@@ -18,7 +18,7 @@ public sealed partial class MainWindow
 {
     private UpdateFeedClient? _updateFeed;
     private UpdateRelease? _availableUpdate;
-    private string? _verifiedUpdatePackage;
+    private volatile string? _verifiedUpdatePackage;
     // 上一次检查拿到的 release 日志（markdown 原文）：弹窗和设置页共用，不重复抓取。
     private string? _availableUpdateNotes;
     private bool _availableUpdateNotesFailed;
@@ -75,13 +75,15 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
-    private static async Task ReclaimPreviousUpdateFilesAsync(CancellationToken cancellationToken)
+    private async Task ReclaimPreviousUpdateFilesAsync(CancellationToken cancellationToken)
     {
         try
         {
             // Do not contend with the health handshake or make startup wait on disk I/O.
             await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
             UpdateHelperLauncher.CleanupPreviousRuns();
+            if (!HasCustomUpdateRoot() && DefaultUpdateStagingDirectory() is { } staging)
+                UpdatePackageCleanup.CleanupExpired(staging, _verifiedUpdatePackage, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
@@ -209,7 +211,6 @@ public sealed partial class MainWindow
         _availableUpdate = null;
         _availableUpdateNotes = null;
         _availableUpdateNotesFailed = false;
-        _verifiedUpdatePackage = null;
         UpdateUiActivity resultActivity = UpdateUiActivity.UpToDate;
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
         try
@@ -446,25 +447,19 @@ public sealed partial class MainWindow
 
             try
             {
-                EnsureUpdateRuntimeMatches(release);
-                using var feed = CreateUpdateOperationClient();
-                _verifiedUpdatePackage = await feed.DownloadVerifiedAsync(release, UpdateStagingDirectory(),
-                    download.Token, (received, total) =>
+                bool launched = await DownloadAndStartUpdateAsync(release, download.Token,
+                    (received, total) =>
                     {
                         if (total > 0)
                             Report(received * 100d / total);
+                    }, () =>
+                    {
+                        progressText.Text = _text.Get("updateDialogStartingHelper");
+                        if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDirForDialog)
+                            UpdateWatchdog.TryClearRollbackState(installDirForDialog);
                     }).ConfigureAwait(true);
-                if (feed.LastDownloadFeedUri is { } dlFeed)
-                    LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
-                if (_closed)
+                if (!launched)
                     return;
-
-                progressText.Text = _text.Get("updateDialogStartingHelper");
-                EnsureUpdateDataOutsideInstallation();
-                if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDirForDialog)
-                    UpdateWatchdog.TryClearRollbackState(installDirForDialog);
-                await UpdateHelperLauncher.LaunchAsync(release, _verifiedUpdatePackage,
-                    LauncherBuildInfo.Version, download.Token).ConfigureAwait(true);
                 download.Dispose();
                 download = null;
                 _updateAction = null;
@@ -594,9 +589,7 @@ public sealed partial class MainWindow
             IsWorking: true, SourceConfigured: true));
         try
         {
-            EnsureUpdateRuntimeMatches(release);
-            using var feed = CreateUpdateOperationClient();
-            _verifiedUpdatePackage = await feed.DownloadVerifiedAsync(release, UpdateStagingDirectory(), action.Token,
+            bool launched = await DownloadAndStartUpdateAsync(release, action.Token,
                 (received, total) =>
                 {
                     if (_closed || action.IsCancellationRequested || total <= 0)
@@ -608,16 +601,10 @@ public sealed partial class MainWindow
                             PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Downloading, release.Version,
                                 percent, IsWorking: true, SourceConfigured: true));
                     });
-                });
-            if (feed.LastDownloadFeedUri is { } dlFeed)
-                LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
-            if (_closed || action.IsCancellationRequested)
+                }, () => PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.StartingHelper, release.Version,
+                    IsWorking: true, SourceConfigured: true)));
+            if (!launched)
                 return;
-
-            PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.StartingHelper, release.Version,
-                IsWorking: true, SourceConfigured: true));
-            EnsureUpdateDataOutsideInstallation();
-            await UpdateHelperLauncher.LaunchAsync(release, _verifiedUpdatePackage, LauncherBuildInfo.Version, action.Token);
             _updateAction = null;
             CloseForUpdate();
         }
@@ -690,6 +677,34 @@ public sealed partial class MainWindow
     private static UpdateFeedClient CreateUpdateOperationClient() =>
         new(LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download));
 
+    private async Task<bool> DownloadAndStartUpdateAsync(UpdateRelease release, CancellationToken token,
+        Action<long, long> progress, Action startingHelper)
+    {
+        EnsureUpdateRuntimeMatches(release);
+        using var feed = CreateUpdateOperationClient();
+        string staging = UpdateStagingDirectory();
+        string package = await feed.DownloadVerifiedAsync(release, staging, token, progress);
+        _verifiedUpdatePackage = package;
+        try
+        {
+            if (feed.LastDownloadFeedUri is { } dlFeed)
+                LauncherLog.Write("update", $"更新包下载并验签通过：来源 {UpdateFeedClient.FormatSourceLabel(dlFeed)} ({dlFeed.Host})");
+            if (_closed || token.IsCancellationRequested)
+                return false;
+            EnsureUpdateDataOutsideInstallation();
+            startingHelper();
+            using var helper = await UpdateHelperLauncher.LaunchAsync(release, package, LauncherBuildInfo.Version, token);
+            return true;
+        }
+        finally
+        {
+            // LaunchAsync copies into its own transaction before starting the helper.
+            // Release only this attempt's download, even if staging or startup failed.
+            UpdatePackageCleanup.Release(staging, package);
+            _verifiedUpdatePackage = null;
+        }
+    }
+
     private static void LogUpdateProbeRanking(IReadOnlyList<UpdateFeedProbeResult> results, Uri? chosenFeed)
     {
         if (results.Count == 0)
@@ -712,14 +727,22 @@ public sealed partial class MainWindow
         }
     }
 
+    private static bool HasCustomUpdateRoot() =>
+        Environment.GetEnvironmentVariable("LAUNCHER_UPDATE_DATA_DIR") is { } root && Path.IsPathFullyQualified(root);
+
+    private static string? DefaultUpdateStagingDirectory()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.IsPathFullyQualified(local) ? Path.Combine(local, "Ramirinko", "LauncherVI", "Updates", "staging") : null;
+    }
+
     private static string UpdateStagingDirectory()
     {
         EnsureUpdateDataOutsideInstallation();
         string? configured = Environment.GetEnvironmentVariable("LAUNCHER_UPDATE_DATA_DIR");
-        string root = configured is not null && Path.IsPathFullyQualified(configured)
-            ? Path.GetFullPath(configured)
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ramirinko", "LauncherVI", "Updates");
-        string staging = Path.Combine(root, "staging");
+        string staging = configured is not null && Path.IsPathFullyQualified(configured)
+            ? Path.Combine(Path.GetFullPath(configured), "staging")
+            : DefaultUpdateStagingDirectory() ?? throw new IOException("The local update staging directory is unavailable.");
         EnsureUpdatePath(staging);
         Directory.CreateDirectory(staging);
         EnsureUpdatePath(staging);

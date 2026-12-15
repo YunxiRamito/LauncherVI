@@ -364,6 +364,8 @@ public sealed partial class MainWindow
             return;
         }
 
+        _launchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var token = _launchCancellation.Token;
         _launchInFlight = true;
         _forceStoppedByUser = false;
         _launchFlowStartedAt = DateTime.UtcNow;
@@ -384,6 +386,7 @@ public sealed partial class MainWindow
             bool isLarp = LauncherLarpLaunch.IsPackage(path);
             if (isLarp)
                 await ResolveNestedGameDirectoryAsync();
+            token.ThrowIfCancellationRequested();
             string gameExe = LauncherRuntime.GameExePath();
             var passThrough = ui.CustomRepositoryPassLaunchParams && settings.Params.OverrideGameSettings
                 ? LauncherLaunch.BuildLocalPassThrough(settings.Params)
@@ -426,7 +429,16 @@ public sealed partial class MainWindow
                             tail.Dequeue();
                         tail.Enqueue(line);
                     }, settings.Ui.LogMode, IsConsoleHost(localPlan.Exe) ? ConsoleOutputEncoding() : null);
-                if (process is not null && await ExitCodeSoonAsync(process, TimeSpan.FromSeconds(2)) is { } early && early != 0)
+                var exit = process is null ? null : await ExitCodeSoonAsync(process, TimeSpan.FromSeconds(2));
+                if (process is not null && token.IsCancellationRequested)
+                {
+                    // The process isn't tracked by the main window during the startup probe.
+                    LauncherJob.KillTree(process);
+                    process.Dispose();
+                    EndPluginSessionIfOpen();
+                    return;
+                }
+                if (process is not null && exit is { } early && early != 0)
                 {
                     string detail = $"{localPlan.Exe}\n0x{early:X8}";
                     if (tail.Count > 0)
@@ -441,7 +453,8 @@ public sealed partial class MainWindow
             }
             else
             {
-                await PrepareLarpShaderHeapAsync(localPlan, gpu, _lifetime.Token);
+                await PrepareLarpShaderHeapAsync(localPlan, gpu, token);
+                token.ThrowIfCancellationRequested();
                 BeginPluginLaunch(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
@@ -458,7 +471,7 @@ public sealed partial class MainWindow
             SetLaunchHint(_text.Get("customRepositoryRunning"));
             _ = WatchGameExitAsync(process, localPlan, CustomRepositoryId, output, gpu);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException
@@ -471,7 +484,10 @@ public sealed partial class MainWindow
         {
             _launchInFlight = false;
             _launchFlowStartedAt = null;
-            UpdateForceStopButton();
+            _launchCancellation?.Dispose();
+            _launchCancellation = null;
+            if (!_closed)
+                UpdateForceStopButton();
         }
     }
 

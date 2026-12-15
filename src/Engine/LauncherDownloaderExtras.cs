@@ -12,7 +12,10 @@ namespace LauncherVI.Engine;
 /// <summary>一次可选组件（extras）安装的结果。失败带一句能直接写进日志的原因。</summary>
 // NeedsProxy：失败原因是「没配代理 + 直连不上」。调用方据此提示去「连接」配代理，
 // 也用来决定还要不要拿端口自己的命令重试（那条同样直连，只会白等）。
-internal readonly record struct RepositoryExtraInstallOutcome(bool Ok, string Message, bool NeedsProxy = false);
+internal readonly record struct RepositoryExtraInstallOutcome(bool Ok, string Message, bool NeedsProxy = false)
+{
+    internal bool IntegrityFailure { get; init; }
+}
 
 /// <summary>安装器的日志出口：一行文字 + 级别（"info" / "warn" / "error"），与作业日志同一套级别名。</summary>
 internal delegate void ExtraLog(string line, string level);
@@ -54,6 +57,36 @@ internal static class RepositoryExtras
     internal static HashSet<string> ParseIdList(string? value) =>
         new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>remember / chosen / unchosen are user preferences, not per-component install state.</summary>
+    internal static bool IsExtraPreferenceKey(string key) =>
+        string.Equals(key, RememberKey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, ChosenKey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, UnchosenKey, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Removes component settlement states from a launch profile while keeping the persisted
+    /// remember/chosen/unchosen preferences. When <paramref name="onlyIds"/> is given, only
+    /// those component states are removed.
+    /// </summary>
+    internal static bool RemoveExtraStates(Dictionary<string, string> profile, IEnumerable<string>? onlyIds = null)
+    {
+        HashSet<string>? targetKeys = onlyIds is null
+            ? null
+            : new HashSet<string>(onlyIds.Select(StateKey), StringComparer.OrdinalIgnoreCase);
+        bool removed = false;
+        foreach (string key in profile.Keys.ToList())
+        {
+            bool isState = key.StartsWith(StateKeyPrefix, StringComparison.OrdinalIgnoreCase)
+                && (targetKeys is not null || !IsExtraPreferenceKey(key));
+            if (isState && (targetKeys is null || targetKeys.Contains(key)))
+            {
+                profile.Remove(key);
+                removed = true;
+            }
+        }
+        return removed;
+    }
 
     /// <summary>结算状态：用户跳过，永不再自动装。</summary>
     internal const string SkipState = "skip";
@@ -116,6 +149,134 @@ internal static class RepositoryExtras
 
     private static bool AcceptFileHash(RepositoryExtraFile file) =>
         CacheKeyOf(file.Sha256).Length > 0 || (AllowUnverifiedExtras && string.IsNullOrWhiteSpace(file.Sha256));
+
+    private readonly record struct RequiredFile(RepositoryExtraFile File, string Path, string Hash);
+
+    // GetAttributes 区分「缺文件」与「无权读取」，不把后者误当成允许离线继续的普通缺失。
+    private static bool RequiredPathExists(string path, bool directory)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0
+            || ((attributes & FileAttributes.Directory) != 0) != directory)
+            throw new InvalidDataException("必需组件路径包含链接，或文件与目录类型不符");
+        return true;
+    }
+
+    private static bool ValidSegment(string segment) =>
+        segment.Length is > 0 and <= 255 && !segment.EndsWith(' ') && !segment.EndsWith('.')
+        && segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+        && !Regex.IsMatch(segment, @"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static void CheckDirectories(string root, string directory)
+    {
+        if (!Path.IsPathFullyQualified(root) || !Path.IsPathFullyQualified(directory)
+            || !LauncherPaths.IsInside(root, directory))
+            throw new InvalidDataException("必需组件目标不在端口目录内");
+        RequiredPathExists(root, directory: true);
+        string relative = Path.GetRelativePath(root, directory);
+        if (relative == ".")
+            return;
+        foreach (string segment in relative.Split(Path.DirectorySeparatorChar))
+        {
+            if (!ValidSegment(segment))
+                throw new InvalidDataException("必需组件目录名无效");
+            root = Path.Combine(root, segment);
+            RequiredPathExists(root, directory: true);
+        }
+    }
+
+    private static List<RequiredFile> RequiredManifest(RepositoryExtra extra, string target, string? portDir,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (extra.IsMod || extra.Source is not { Files.Count: > 0 } source
+            || !source.Kind.Equals("files", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("必需组件缺少有效的逐文件下载清单");
+        CheckDirectories(portDir ?? target, target);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var manifest = new List<RequiredFile>();
+        foreach (var file in source.Files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!RepositoryCatalog.IsAllowedExtraFileUrl(file.Url))
+                throw new InvalidDataException("必需组件下载地址无效");
+            string hash = CacheKeyOf(file.Sha256);
+            if (hash.Length == 0)
+                throw new InvalidDataException("必需组件缺少有效的 SHA-256");
+            if (!ValidSegment(file.FileName) || !ValidDirectory(source.Dir) || !ValidDirectory(file.Dir))
+                throw new InvalidDataException("必需组件相对路径无效");
+            string path = FileDestination(target, source, file, static (_, _) => { });
+            if (path.Length == 0 || !paths.Add(path))
+                throw new InvalidDataException("必需组件目标路径无效或重复");
+            CheckDirectories(target, Path.GetDirectoryName(path)!);
+            RequiredPathExists(path, directory: false);
+            manifest.Add(new(file, path, hash));
+        }
+        if (HasDirectoryConflict(paths))
+            throw new InvalidDataException("必需组件清单中的文件与目录冲突");
+        return manifest;
+
+        static bool ValidDirectory(string dir) => dir.Length == 0 || dir.Split('/', '\\').All(ValidSegment);
+    }
+
+    // 文件尚未落盘时，目录属性检查无法发现清单把同一路径同时当成文件和另一个文件的父目录。
+    private static bool HasDirectoryConflict(HashSet<string> paths)
+    {
+        foreach (string path in paths)
+            for (string? parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
+                if (paths.Contains(parent)) return true;
+        return false;
+    }
+
+    // Different IDs may resolve to the same DLL. Reject the version before installing either one.
+    internal static Task<bool> RequiredTargetsValidAsync(IReadOnlyList<(RepositoryExtra Extra, string Target)> items,
+        string portDir, CancellationToken token) => Task.Run(() =>
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var item in items)
+                foreach (var entry in RequiredManifest(item.Extra, item.Target, portDir, token))
+                    if (!paths.Add(entry.Path)) return false;
+            return !HasDirectoryConflict(paths);
+        }
+        catch (Exception error) when (IsFileCheckError(error))
+        {
+            token.ThrowIfCancellationRequested();
+            return false;
+        }
+    }, token);
+
+    private static bool IsFileCheckError(Exception error) =>
+        error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or System.Security.SecurityException or CryptographicException;
+
+    // 路径检查、打开句柄和计算摘要都在后台执行。前面缺件仍要继续检查后面的已装文件。
+    internal static Task<(bool Installed, bool IntegrityFailure)> CheckRequiredFilesAsync(RepositoryExtra extra,
+        string target, CancellationToken token, string? portDir = null) => Task.Run(async () =>
+    {
+        try
+        {
+            bool complete = true;
+            foreach (var entry in RequiredManifest(extra, target, portDir, token))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!RequiredPathExists(entry.Path, directory: false))
+                    complete = false;
+                else if (entry.Hash != await LauncherNet.Sha256Async(entry.Path, token).ConfigureAwait(false))
+                    return (false, true);
+            }
+            return (complete, false);
+        }
+        catch (Exception error) when (IsFileCheckError(error))
+        {
+            token.ThrowIfCancellationRequested();
+            return (false, true);
+        }
+    }, token);
 
     /// <summary>按仓库保存的成功记录需要区分目标版本、文件清单和种子更新。</summary>
     internal static string InstalledState(RepositoryExtra extra, string target)
@@ -261,6 +422,10 @@ internal static class RepositoryExtras
         ExtraLog log, Action<string, double?> report, CancellationToken token,
         string repo = "", string version = "")
     {
+        token.ThrowIfCancellationRequested();
+        if (extra.Required)
+            return await Task.Run(() => InstallRequiredAsync(extra, target, portDir, log, report, token), token)
+                .ConfigureAwait(false);
         if (extra.Id.Length == 0)
             return new(false, "契约里这条 extras 没有 id");
         if (target.Length == 0)
@@ -273,16 +438,19 @@ internal static class RepositoryExtras
             {
                 token.ThrowIfCancellationRequested();
                 if (!AcceptFileHash(file))
-                    return new(false, $"契约里 {file.FileName} 缺少有效的 sha256，拒绝安装未校验的文件");
+                    return new(false, $"契约里 {file.FileName} 缺少有效的 sha256，拒绝安装未校验的文件")
+                        { IntegrityFailure = true };
             }
         }
 
+        bool integrityFailure = false;
         if (extra.Source is { IsUsable: true } source)
         {
             var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token, repo, version)
                 .ConfigureAwait(false);
             if (outcome.Ok)
                 return outcome;
+            integrityFailure = outcome.IntegrityFailure;
             log($"可选文件 {extra.Id}：启动器下载没成功（{outcome.Message}）", "warn");
             if (extra.Command.Count == 0)
                 return outcome;
@@ -301,11 +469,66 @@ internal static class RepositoryExtras
         }
 
         TimeSpan commandTimeout = extra.Source is { IsUsable: true } ? TimeSpan.FromMinutes(2) : CommandTimeout;
-        return await RunCommandAsync(extra, target, portExe, portDir, contractEnvironment, log, report, commandTimeout, token)
+        var command = await RunCommandAsync(extra, target, portExe, portDir, contractEnvironment, log, report, commandTimeout, token)
             .ConfigureAwait(false);
+        return !command.Ok && integrityFailure ? command with { IntegrityFailure = true } : command;
     }
 
     // ------------------------------------------------------------------ 启动器下载（source）
+    private static async Task<RepositoryExtraInstallOutcome> InstallRequiredAsync(RepositoryExtra extra, string target,
+        string portDir, ExtraLog log, Action<string, double?> report, CancellationToken token)
+    {
+        try
+        {
+            // 整批先验路径和摘要声明。禁止回退到端口命令，禁止用 marker、种子合并或调试开关替代哈希。
+            if (extra.Id.Length == 0 || !Path.IsPathFullyQualified(portDir))
+                throw new InvalidDataException("必需组件缺少标识或端口目录");
+            var manifest = RequiredManifest(extra, target, portDir, token);
+            foreach (var entry in manifest)
+            {
+                token.ThrowIfCancellationRequested();
+                string directory = Path.GetDirectoryName(entry.Path)!;
+                CheckDirectories(portDir, directory);
+                if (RequiredPathExists(entry.Path, directory: false)
+                    && entry.Hash == await LauncherNet.Sha256Async(entry.Path, token).ConfigureAwait(false))
+                    continue;
+                string staged = Path.Combine(directory, $".required-{Guid.NewGuid():N}.tmp");
+                try
+                {
+                    var download = await DownloadWithFallbackAsync(extra, entry.File.Url, staged, entry.Hash,
+                        entry.File.SizeBytes, log, report, token, entry.File.FileName).ConfigureAwait(false);
+                    if (!download.Ok)
+                    {
+                        var status = await CheckRequiredFilesAsync(extra, target, token, portDir).ConfigureAwait(false);
+                        return status.Installed ? new(true, "必需组件已校验")
+                            : download with { IntegrityFailure = download.IntegrityFailure || status.IntegrityFailure };
+                    }
+                    // LauncherNet 已校验 .part 后才发布到随机暂存文件。原件直到此刻仍然可用。
+                    CheckDirectories(portDir, directory);
+                    RequiredPathExists(entry.Path, directory: false);
+                    if (!RequiredPathExists(staged, directory: false)
+                        || entry.Hash != await LauncherNet.Sha256Async(staged, token).ConfigureAwait(false))
+                        throw new InvalidDataException("必需组件暂存文件 SHA-256 校验失败");
+                    token.ThrowIfCancellationRequested();
+                    File.Move(staged, entry.Path, overwrite: true);
+                }
+                finally
+                {
+                    DeleteTemporaryFile(staged);
+                    DeleteTemporaryFile(staged + ".part");
+                }
+            }
+            var final = await CheckRequiredFilesAsync(extra, target, token, portDir).ConfigureAwait(false);
+            return final.Installed ? new(true, "必需组件已校验")
+                : new(false, "必需组件写入后复核失败") { IntegrityFailure = true };
+        }
+        catch (Exception error) when (IsFileCheckError(error))
+        {
+            token.ThrowIfCancellationRequested();
+            return new(false, error.Message) { IntegrityFailure = true };
+        }
+    }
+
     private static async Task<RepositoryExtraInstallOutcome> InstallFromSourceAsync(RepositoryExtra extra,
         RepositoryExtraSource source, string target, ExtraLog log, Action<string, double?> report,
         CancellationToken token, string repo = "", string version = "")
@@ -333,7 +556,8 @@ internal static class RepositoryExtras
         {
             token.ThrowIfCancellationRequested();
             bool noProxy = ProxyEnvironment().Count == 0;
-            return new(false, error.Message, noProxy && error is HttpRequestException);
+            return new(false, error.Message, noProxy && error is HttpRequestException)
+                { IntegrityFailure = IsIntegrityFailure(error) };
         }
     }
 
@@ -355,11 +579,11 @@ internal static class RepositoryExtras
             token.ThrowIfCancellationRequested();
             string name = file.FileName;
             if (name.Length == 0)
-                return new(false, $"files 里这条没有可用的文件名：{file.Url}");
+                return new(false, $"files 里这条没有可用的文件名：{file.Url}") { IntegrityFailure = true };
 
             string destination = FileDestination(target, source, file, log);
             if (destination.Length == 0)
-                return new(false, $"文件名不安全：{name}");
+                return new(false, $"文件名不安全：{name}") { IntegrityFailure = true };
 
             string sha = CacheKeyOf(file.Sha256);
             verified &= sha.Length > 0;
@@ -525,7 +749,7 @@ internal static class RepositoryExtras
             string relInTarget = Combine(source.Dir, relative);
             string destination = SafeJoin(target, relInTarget, log);
             if (destination.Length == 0)
-                return new(false, $"归档条目路径不安全：{name}");
+                return new(false, $"归档条目路径不安全：{name}") { IntegrityFailure = true };
 
             LauncherPaths.EnsureDir(Path.GetDirectoryName(destination)!);
 
@@ -1046,13 +1270,25 @@ internal static class RepositoryExtras
     /// 候选地址按 <see cref="UrlCandidates"/> 的顺序逐个试；同一份文件用同一个 <c>.part</c>，换候选继续续传。
     /// <paramref name="displayName"/> 只影响日志：缓存里的文件名是哈希，日志里仍要让人看出下的是什么。
     /// </summary>
-    private static async Task<RepositoryExtraInstallOutcome> DownloadWithFallbackAsync(RepositoryExtra extra,
+    private static Task<RepositoryExtraInstallOutcome> DownloadWithFallbackAsync(RepositoryExtra extra,
         string url, string destination, string sha256, long declaredSize, ExtraLog log,
-        Action<string, double?> report, CancellationToken token, string displayName = "")
+        Action<string, double?> report, CancellationToken token, string displayName = "") =>
+        DownloadCandidatesAsync(extra, UrlCandidates(url), destination, sha256, declaredSize, log, report, token,
+            TimeSpan.FromSeconds(25), displayName);
+
+    private static bool IsIntegrityFailure(Exception error) =>
+        error is InvalidDataException or UnauthorizedAccessException or System.Security.SecurityException
+            or PathTooLongException or DirectoryNotFoundException or ArgumentException or NotSupportedException
+            or CryptographicException;
+
+    internal static async Task<RepositoryExtraInstallOutcome> DownloadCandidatesAsync(RepositoryExtra extra,
+        IReadOnlyList<string> candidates, string destination, string sha256, long declaredSize, ExtraLog log,
+        Action<string, double?> report, CancellationToken token, TimeSpan idleTimeout, string displayName = "")
     {
         string shown = displayName.Length > 0 ? displayName : Path.GetFileName(destination);
         var failures = new List<string>();
-        foreach (string candidate in UrlCandidates(url))
+        bool integrityFailure = false;
+        foreach (string candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
             string label = DescribeSource(candidate);
@@ -1070,28 +1306,33 @@ internal static class RepositoryExtras
                         value.Total > 0 ? Math.Clamp(value.Received * 100.0 / value.Total, 0, 100) : null);
                 });
                 var result = await LauncherNet.DownloadAsync(candidate, destination, MaxDownloadBytes, progress, token,
-                    sha256.Length > 0 ? sha256 : null, idleTimeout: TimeSpan.FromSeconds(25)).ConfigureAwait(false);
+                    sha256.Length > 0 ? sha256 : null, idleTimeout: idleTimeout).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 log($"可选文件 {extra.Id}：{shown} " +
                     $"{LauncherPaths.FormatBytes(result.Bytes)} 下载完成（{label}）", "info");
                 return new(true, "下载完成");
             }
-            catch (OperationCanceledException)
+            catch (Exception error) when (error is OperationCanceledException or TimeoutException)
             {
-                throw;
+                token.ThrowIfCancellationRequested();
+                failures.Add($"{label}：连接超时");
+                log($"可选文件 {extra.Id}：{label} 下载超时", "warn");
             }
-            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                              or TaskCanceledException or UnauthorizedAccessException
-                                              or System.Security.SecurityException or NotSupportedException)
+            catch (Exception error) when (error is HttpRequestException or IOException || IsIntegrityFailure(error))
             {
+                token.ThrowIfCancellationRequested();
+                integrityFailure |= IsIntegrityFailure(error);
                 // 每个地址失败都要留痕：只报最后一个的话，用户根本看不出"直连和镜像都试过了"。
                 failures.Add($"{label}：{error.Message}");
                 log($"可选文件 {extra.Id}：{label} 下载失败：{error.Message}", "warn");
             }
         }
 
+        token.ThrowIfCancellationRequested();
         return new(false, failures.Count == 0
             ? "没有可用的下载地址"
-            : $"全部 {failures.Count} 个地址都失败 —— {string.Join("；", failures)}");
+            : $"全部 {failures.Count} 个地址都失败 —— {string.Join("；", failures)}")
+            { IntegrityFailure = integrityFailure };
     }
 
     /// <summary>
@@ -1199,7 +1440,7 @@ internal static class RepositoryExtras
                 return new(false, $"端口下载命令退出码 {process.ExitCode}");
             if (extra.Source is { Files.Count: > 0 } source
                 && !await VerifyCommandFilesAsync(source, target, log, token).ConfigureAwait(false))
-                return new(false, "端口下载命令完成，但文件缺失或 SHA-256 不匹配");
+                return new(false, "端口下载命令完成，但文件缺失或 SHA-256 不匹配") { IntegrityFailure = true };
 
             return MarkerPresent(target, extra.Marker)
                 ? new(true, "端口下载命令完成")
@@ -1348,6 +1589,4 @@ internal static class RepositoryExtras
             TimeSpan.FromSeconds(1));
     }
 }
-
-
 

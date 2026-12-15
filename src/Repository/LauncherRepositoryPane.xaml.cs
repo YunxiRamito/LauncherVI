@@ -16,6 +16,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 {
     private readonly List<RepositoryRow> _rows = [];
     private readonly List<Control> _focusStops = [];
+    internal Func<bool>? PortInUse { get; set; }
     // 本站仓库目录（api.ramirinko.top）：与云档案分开加载，失败时只在列表位置提示。
     private IReadOnlyList<RepositoryRecord> _apiRepositories = [];
     private string _apiError = string.Empty;
@@ -33,7 +34,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private bool _hasSelectedSection;
     private bool _reduceMotion;
     private LauncherJob? _job;
-    private CancellationTokenSource? _cancellation;
     private string? _actionNoticeKey;
     private Brush _cardBrush = null!;
     private Brush _lineBrush = null!;
@@ -48,6 +48,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
     public LauncherRepositoryPane()
     {
         InitializeComponent();
+        // Settings hosts this control collapsed and explicitly selects the saves section.
+        RepositoriesSection.Visibility = Visibility.Collapsed;
         _cardBrush = (Brush)Resources["RepositoryCardBrush"];
         _lineBrush = (Brush)Resources["RepositoryLineBrush"];
         _titleBrush = (Brush)Resources["RepositoryTitleBrush"];
@@ -71,7 +73,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// 仓库页没有弹出菜单（原来那个“本地操作预览”菜单已移除），所以始终为 false。
     /// SettingsPane 用它判断键盘导航是否要让位给打开中的菜单。
     /// </summary>
-    internal bool IsMenuOpen => _rows.Any(row => row.VersionBox.IsDropDownOpen || row.BuildBox.IsDropDownOpen);
+    internal bool IsMenuOpen => !_showSaves && _rows.Any(row => row.VersionBox.IsDropDownOpen || row.BuildBox.IsDropDownOpen);
 
     internal Control? FindHorizontalStop(Control focused, int direction)
     {
@@ -107,11 +109,33 @@ public sealed partial class LauncherRepositoryPane : UserControl
         return null;
     }
 
+    private bool _savesRefreshQueued;
+
+    private void QueueSavesRefresh()
+    {
+        // Reopening the parent drawer need not raise Loaded. Coalesce requests
+        // during the transition and skip a scan if the user already switched away.
+        if (_savesRefreshQueued || !IsLoaded || Visibility != Visibility.Visible)
+            return;
+        _savesRefreshQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            _savesRefreshQueued = false;
+            if (IsLoaded && _showSaves && Visibility == Visibility.Visible)
+                RefreshSaves();
+        }))
+            _savesRefreshQueued = false;
+    }
+
     internal void ShowSection(bool showSaves, bool reduceMotion)
     {
         _reduceMotion = reduceMotion;
         if (_hasSelectedSection && _showSaves == showSaves)
+        {
+            if (showSaves)
+                QueueSavesRefresh();
             return;
+        }
 
         _sectionStoryboard?.Stop();
         _sectionStoryboard = null;
@@ -130,9 +154,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
         else
         {
-            // 首次进来时另一段还停在 XAML 的默认可见状态，必须先收起来，否则会叠在要显示的那一段上
-            // （「仓库」分类改由 RepositoryManagePane 承载之后，这个控件第一次被调永远只显示存档段）。
-            FrameworkElement other = showSaves ? SavesSection : RepositoriesSection;
+            FrameworkElement other = showSaves ? RepositoriesSection : SavesSection;
             other.Visibility = Visibility.Collapsed;
             other.Opacity = 1;
         }
@@ -142,16 +164,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var outgoingMotion = previousSaves ? SavesHeaderMotion : RepositoryHeaderMotion;
         _showSaves = showSaves;
         _hasSelectedSection = true;
-        if (showSaves)
-        {
-            // The save scan is synchronous; defer it until the section transition has
-            // rendered so opening 存档 never shows stale "未找到存档目录" cards.
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_showSaves)
-                    RefreshSaves();
-            });
-        }
+        if (!showSaves)
+            EnsureRepositorySection();
+        else
+            QueueSavesRefresh();
         PaneScroller.ChangeView(null, 0, null, true);
         incoming.IsHitTestVisible = true;
         if (outgoing is not null)
@@ -412,16 +428,31 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// <summary>Re-resolve icons and rebuild the list without reopening the page.</summary>
     internal void ReloadRepositoryRows()
     {
-        if (!IsLoaded)
-            return;
         BuildRepositoryRows();
+    }
+
+    private void EnsureRepositorySection()
+    {
+        if (!IsLoaded || !_hasSelectedSection || _showSaves)
+            return;
+        if (_apiRequested)
+            BuildRepositoryRows();
+        else
+        {
+            _apiRequested = true;
+            _ = LoadApiRepositoriesAsync();
+        }
     }
 
     private void BuildRepositoryRows()
     {
+        // Icon refreshes and completed downloads can arrive on the saves page.
+        if (!IsLoaded || !_hasSelectedSection || _showSaves)
+            return;
         RepositoryListPanel.Children.Clear();
         _rows.Clear();
-        _focusStops.RemoveAll(control => control is Button button && button != DemoCancelButton);
+        _focusStops.Clear();
+        _focusStops.Add(DemoCancelButton);
 
         if (_apiLoading)
         {
@@ -529,6 +560,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// <summary>多构建版本展开第二个下拉框；单构建隐藏，并把自动匹配结果写进状态行。</summary>
     private void PopulateBuildBox(RepositoryRow row, RepositoryRecord repository, RepositoryVersion version)
     {
+        row.InstallButton.IsEnabled = !version.Retired && _job is null;
         row.BuildBox.Items.Clear();
         var builds = version.Builds;
         // 默认构建也按选中的牌子挑：牌子切到 AMD 时不该默认选中本机那张 NVIDIA 卡的构建。
@@ -669,9 +701,13 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private async void StartApiInstall(RepositoryRecord repository, RepositoryVersion version, RepositoryBuild build,
         RepositoryRow row)
     {
-        if (_job is not null)
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || _job is not null || PortInUse?.Invoke() == true)
+        {
+            ShowActionNotice("shaderCleanupBusy");
             return;
-        if (!build.Asset.IsUsable)
+        }
+        if (version.Retired || !build.Asset.IsUsable)
         {
             MainWindow.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild");
             ShowActionNotice("repositoryActionUnavailable");
@@ -679,12 +715,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
 
         _downloader ??= new RepositoryDownloader(LauncherHttpAccess.Client);
-        LauncherRuntime.Settings.Ui.SelectedRepo = repository.Repo;
-        LauncherRuntime.Save();
 
-        _cancellation = new CancellationTokenSource();
-        var token = _cancellation.Token;
         var job = LauncherRuntime.Jobs.Start("download", repository.Repo, $"{repository.Repo} {version.Name} {build.Id}");
+        var token = job.Token;
         _job = job;
         DemoProgressCard.Visibility = Visibility.Visible;
         DemoProgressCard.Opacity = 1;
@@ -701,7 +734,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         var progress = new Progress<(long Received, long Total)>(value =>
         {
-            if (!ReferenceEquals(_job, job))
+            if (!ReferenceEquals(_job, job) || token.IsCancellationRequested || !IsLoaded || _showSaves)
                 return;
             double percent = value.Total > 0 ? Math.Clamp(value.Received * 100.0 / value.Total, 0, 100) : 0;
             string text = string.Format(Get("repositoryDownloadingFormat"), (int)percent,
@@ -718,10 +751,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         bool installed = false;
         string stage = "deploy-install";
-        void ReportInstallFailure(Exception error, string operation)
+        void ReportInstallFailure(Exception error, string failureOperation)
         {
             if (!installed && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
-                MainWindow.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: operation,
+                MainWindow.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: failureOperation,
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
         }
 
@@ -733,8 +766,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
+            token.ThrowIfCancellationRequested();
             stage = "deploy-install";
-            var installedRecord = LauncherInstalledBuilds.Record(new InstalledBuild
+            var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
             {
                 Repo = repository.Repo,
                 Version = version.Name,
@@ -745,6 +779,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o"),
             });
+            var settings = LauncherRuntime.Settings;
+            var port = LauncherRuntime.RegisterInstalledPort(settings, repository.Repo, installedRecord,
+                LauncherRuntime.AdapterFor(repository.Repo));
+            settings.Ui.SelectedRepo = port.Repo;
+            settings.Ui.SelectedVersion = port.Version;
+            settings.ForgetShaderCompiled(port.Repo);
+            if (!LauncherSettingsStore.Save(settings))
+                throw new IOException(Get("dashboardSettingsSaveUnavailable"));
             try
             {
                 var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(installedRecord);
@@ -793,10 +835,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
             {
                 job.Finish(installed ? LauncherJobState.Done : LauncherJobState.Failed);
                 _job = null;
-                _cancellation?.Dispose();
-                _cancellation = null;
                 DemoCancelButton.Visibility = Visibility.Collapsed;
-                row.InstallButton.IsEnabled = true;
+                row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false };
                 row.DemoBar.Visibility = Visibility.Collapsed;
                 BuildRepositoryRows();
                 if (installed)
@@ -812,7 +852,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
         if (_job is null)
             return;
         _job.Cancel();
-        _cancellation?.Cancel();
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }
 
@@ -1274,16 +1313,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
     private void Pane_Loaded(object sender, RoutedEventArgs args)
     {
+        // Loaded also fires for collapsed settings controls. Wait for ShowSection
+        // instead of silently selecting the legacy repository page.
         if (!_hasSelectedSection)
-            ShowSection(false, _reduceMotion);
-        BuildRepositoryRows();
-        if (!_apiRequested)
-        {
-            _apiRequested = true;
-            _ = LoadApiRepositoriesAsync();
-        }
+            return;
         if (_showSaves)
-            RefreshSaves();
+            QueueSavesRefresh();
+        else
+            EnsureRepositorySection();
     }
 
     private void Pane_Unloaded(object sender, RoutedEventArgs args)
@@ -1383,6 +1420,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         "repositoryUpdatePreviewAction" => "更新",
         "repositoryUpdatePreviewTooltip" => "检查并安装上游更新",
         "repositoryActionUnavailable" => "该仓库没有可用的适配定义。",
+        "shaderCleanupBusy" => "请先退出游戏，等待其他任务结束后重试。",
         "repositoryDeployRecorded" => "部署完成，已登记为本地端口。",
         "repositoryDeployDone" => "部署完成：{0}",
         "repositoryDeployFailed" => "部署失败：{0}",

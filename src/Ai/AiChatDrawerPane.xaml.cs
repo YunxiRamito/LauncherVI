@@ -1,4 +1,3 @@
-using System.Text;
 using LauncherVI.Ai;
 using LauncherVI.Engine;
 using Microsoft.UI.Dispatching;
@@ -55,6 +54,8 @@ public sealed partial class AiChatDrawerPane : UserControl
     private bool NeedsAcknowledgement => _settings.Mode == AiServiceMode.Official && !_officialAcknowledged;
     private bool _isResettingConversation;
     private int _conversationGeneration;
+    private long _draftRevision;
+    private long _turnRevision;
     private int _quotaGeneration;
     private bool _isPreparingSkills;
     private EventHandler<LauncherAiSettings>? _settingsChangedHandler;
@@ -73,6 +74,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     public AiChatDrawerPane()
     {
         InitializeComponent();
+        InputBox.TextChanging += (_, _) => ++_draftRevision;
         InputBox.TextChanged += (_, _) =>
             InputHint.Visibility = InputBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         InitializeConversationSessions(ConversationSessionsButton);
@@ -90,6 +92,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         };
         Unloaded += (_, _) =>
         {
+            CancelActiveTurn();
+            ++_conversationGeneration;
+            ++_quotaGeneration;
             UnsubscribeSettingsChanged();
             StopActivity();
             ++_animationGeneration;
@@ -285,7 +290,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         UpdatePendingErrorBanner();
     }
 
-    internal async Task OpenWithErrorContextAsync(AiErrorContext context, Control returnFocus, bool reduceMotion)
+    internal async Task OpenWithErrorContextAsync(AiErrorContext context, Control returnFocus, bool reduceMotion,
+        bool resume = false)
     {
         Open(returnFocus, reduceMotion);
         _settings = LauncherAiSettingsStore.Load();
@@ -312,12 +318,27 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
 
-        _pendingErrorContext = null;
-        PendingErrorInfoBar.IsOpen = false;
-        CancelActiveTurn();
+        _pendingErrorContext = context;
+        if (!AiComposerSubmission.CanDiagnose(resume,
+            _isStreaming || _isPreparingSkills || _isResettingConversation || _importing || _attachmentMenuOpen,
+            InputBox.Text.Length != 0, _pendingAttachments.Count != 0, MessagesPanel.Children.Count != 0,
+            _localConversationSaved && _conversationStorageNotice is null))
+        {
+            UpdatePendingErrorBanner();
+            if (resume)
+                PendingErrorInfoBar.Message += Environment.NewLine + T("aiDiagnosticDeferred",
+                    "请先结束当前操作并处理附件。若有未保存的对话，请先新建会话，再继续诊断。");
+            return;
+        }
+
+        UpdatePendingErrorBanner();
+        int drawer = _animationGeneration;
+        int nextConversation = _conversationGeneration + 1;
         await ResetConversationAsync().ConfigureAwait(true);
-        InputBox.Text = AiErrorContextFormatter.FormatDiagnosticPrompt(context);
-        await SendCurrentInputAsync(persistConversation: false).ConfigureAwait(true);
+        if (drawer != _animationGeneration || nextConversation != _conversationGeneration ||
+            !ReferenceEquals(_pendingErrorContext, context) || !_isOpen || _isClosing ||
+            ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
+        await SendCurrentInputAsync(context).ConfigureAwait(true);
     }
 
     private void UpdatePendingErrorBanner()
@@ -337,7 +358,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void ResumeErrorDiagnoseButton_Click(object sender, RoutedEventArgs e)
     {
         if (_pendingErrorContext is { } ctx)
-            _ = OpenWithErrorContextAsync(ctx, _returnFocus ?? this, _reduceMotion);
+            _ = OpenWithErrorContextAsync(ctx, _returnFocus ?? this, _reduceMotion, resume: true);
     }
 
     internal void Toggle(Control returnFocus, bool reduceMotion)
@@ -592,12 +613,14 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs e)
     {
+        if (!_isOpen || _isClosing) return;
         SoundRequested?.Invoke(this, "back");
         Dismiss();
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!_isOpen || _isClosing) return;
         SoundRequested?.Invoke(this, "back");
         Dismiss();
     }
@@ -737,6 +760,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void QuickPrompt_Click(object sender, RoutedEventArgs e)
     {
+        if (_isPreparingSkills || _isStreaming || _isResettingConversation || _importing) return;
         if (sender is Button btn && btn.Content is string prompt && !string.IsNullOrWhiteSpace(prompt))
         {
             InputBox.Text = prompt;
@@ -770,9 +794,13 @@ public sealed partial class AiChatDrawerPane : UserControl
         _ = SendCurrentInputAsync();
     }
 
-    private async Task SendCurrentInputAsync(bool persistConversation = true)
+    private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null)
     {
-        string text = InputBox.Text.Trim();
+        bool persistConversation = diagnostic is null;
+        if (diagnostic is not null && _pendingAttachments.Count != 0) return;
+        var submission = new AiComposerSubmission(InputBox.Text, _draftRevision,
+            _conversationGeneration, _animationGeneration, _pendingAttachments.ToArray());
+        string text = diagnostic is null ? submission.Draft.Trim() : AiErrorContextFormatter.FormatDiagnosticPrompt(diagnostic);
         if (text.Length == 0 && _pendingAttachments.Count != 0)
             text = T("aiAttachmentsOnlyPrompt", "请查看我附加的文件并协助处理。");
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
@@ -788,7 +816,10 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (NeedsAcknowledgement) return;
         UpdateAttachmentButton();
         if (ConversationScopeChanged(_settings) || _conversationMode != _settings.Mode)
+        {
             await ResetConversationAsync().ConfigureAwait(true);
+            return; // Never carry a captured prompt over an account or provider change.
+        }
         UpdateHeaderBadges();
         if (_settings.Mode == AiServiceMode.Official &&
             AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn))
@@ -822,9 +853,19 @@ public sealed partial class AiChatDrawerPane : UserControl
                 return;
         }
 
-        if (NeedsAcknowledgement || !_isOpen || _isClosing || !InputBox.IsEnabled) return;
-        InputBox.Text = string.Empty;
-        var turnAttachments = _pendingAttachments.ToArray();
+        if (NeedsAcknowledgement || !_isOpen || _isClosing || !IsLoaded || !InputBox.IsEnabled ||
+            !submission.StillCurrent(_conversationGeneration, _animationGeneration, _pendingAttachments)) return;
+        if (diagnostic is not null)
+        {
+            if (!ReferenceEquals(_pendingErrorContext, diagnostic)) return;
+            _pendingErrorContext = null;
+            UpdatePendingErrorBanner();
+        }
+        else if (submission.OwnsDraft(InputBox.Text, _draftRevision))
+        {
+            InputBox.Text = string.Empty;
+        }
+        var turnAttachments = submission.Attachments;
         ClearComposerAttachments();
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         MessagesPanel.Visibility = Visibility.Visible;
@@ -841,13 +882,34 @@ public sealed partial class AiChatDrawerPane : UserControl
         var timeline = new TurnTimeline(this, toolStack, text);
         StartActivity("thinking");
         timeline.Think();
-        var streamedBuffer = new StringBuilder();
+        var streamedBuffer = new AiStreamPreview();
+        var dispatcher = DispatcherQueue;
+        var previewTimer = dispatcher.CreateTimer();
+        previewTimer.Interval = TimeSpan.FromMilliseconds(40);
+        previewTimer.IsRepeating = false;
 
         int turnGeneration = _conversationGeneration;
+        long revision = ++_turnRevision;
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _turnCts = new CancellationTokenSource();
         var ct = _turnCts.Token;
+        bool CurrentTurn() => revision == _turnRevision && !ct.IsCancellationRequested &&
+            turnGeneration == _conversationGeneration && IsLoaded;
+        bool ActiveTurn() => !turnEnded && CurrentTurn();
+        void RenderPreview(DispatcherQueueTimer sender, object args)
+        {
+            if (!ActiveTurn()) return;
+            assistantBubbleText.Text = AiReplyPresentation.Streaming(streamedBuffer.Snapshot());
+            if (_activityActive)
+            {
+                timeline.Finish(ActivityText("aiActivityDone"));
+                StopActivity();
+                ShowActivityTerminal("writing");
+            }
+            ScrollToBottom();
+        }
+        previewTimer.Tick += RenderPreview;
 
         try
         {
@@ -857,33 +919,25 @@ public sealed partial class AiChatDrawerPane : UserControl
             var callbacks = new AiTurnCallbacks
             {
                 Memory = memory,
-                OnContextTrimmed = () => DispatcherQueue.TryEnqueue(() =>
+                OnContextTrimmed = () => dispatcher.TryEnqueue(() =>
                 {
-                    if (turnGeneration == _conversationGeneration) timeline.Trimmed();
+                    if (ActiveTurn()) timeline.Trimmed();
                 }),
-                OnUsage = (prompt, speed) => DispatcherQueue.TryEnqueue(() =>
+                OnUsage = (prompt, speed) => dispatcher.TryEnqueue(() =>
                 {
-                    if (turnGeneration != _conversationGeneration) return;
+                    if (!CurrentTurn()) return;
                     if (prompt is >= 0) _promptTokens = prompt;
                     if (speed is >= 0) _outputSpeed = speed;
                     UpdateComposerStatus();
                 }),
-                OnTextDelta = chunk => DispatcherQueue.TryEnqueue(() =>
+                OnTextDelta = chunk =>
                 {
-                    if (turnEnded || turnGeneration != _conversationGeneration) return;
-                    streamedBuffer.Append(chunk);
-                    assistantBubbleText.Text = AiReplyPresentation.Streaming(streamedBuffer.ToString());
-                    if (_activityActive)
-                    {
-                        timeline.Finish(ActivityText("aiActivityDone"));
-                        StopActivity();
-                        ShowActivityTerminal("writing");
-                    }
-                    ScrollToBottom();
-                }),
-                OnToolUpdate = update => DispatcherQueue.TryEnqueue(() =>
+                    if (ct.IsCancellationRequested || !streamedBuffer.Append(chunk)) return;
+                    dispatcher.TryEnqueue(() => { if (ActiveTurn()) previewTimer.Start(); });
+                },
+                OnToolUpdate = update => dispatcher.TryEnqueue(() =>
                 {
-                    if (turnEnded || turnGeneration != _conversationGeneration) return;
+                    if (!ActiveTurn()) return;
                     if (!update.IsCompleted)
                         StartActivity(update.ToolName.Contains("skill", StringComparison.OrdinalIgnoreCase) ? "skill" : "tool");
                     timeline.Tool(update);
@@ -894,16 +948,16 @@ public sealed partial class AiChatDrawerPane : UserControl
                     }
                     ScrollToBottom();
                 }),
-                OnQuotaUpdated = quota => DispatcherQueue.TryEnqueue(() =>
+                OnQuotaUpdated = quota => dispatcher.TryEnqueue(() =>
                 {
-                    if (turnGeneration != _conversationGeneration) return;
+                    if (!CurrentTurn()) return;
                     ++_quotaGeneration;
                     _lastQuota = quota;
                     UpdateHeaderBadges();
                 }),
-                OnModeration = mod => DispatcherQueue.TryEnqueue(() =>
+                OnModeration = mod => dispatcher.TryEnqueue(() =>
                 {
-                    if (turnGeneration != _conversationGeneration) return;
+                    if (!CurrentTurn()) return;
                     if (string.Equals(mod.Action, "silence", StringComparison.OrdinalIgnoreCase))
                     {
                         ++_quotaGeneration;
@@ -926,14 +980,14 @@ public sealed partial class AiChatDrawerPane : UserControl
             var memes = await LoadMemeCatalogAsync(turnMode, ct);
             await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
 
-            if (turnGeneration != _conversationGeneration || ct.IsCancellationRequested) return;
+            if (!CurrentTurn()) return;
             // The last UI delta can still be queued when the HTTP task completes.
             // Only assistant text from this turn belongs in the reply, never tool payloads.
             turnEnded = true;
             int turnStart = _orchestrator.LastTurnStart;
             string finalText = string.Concat(_orchestrator.History.Skip(turnStart)
                 .Where(message => message.Role == "assistant").Select(message => message.Content));
-            if (finalText.Length == 0) finalText = streamedBuffer.ToString();
+            if (finalText.Length == 0) finalText = streamedBuffer.Snapshot();
             if (finalText.Length != 0)
             {
                 var reply = memes.ParseAssistantReply(turnMode, finalText);
@@ -1008,14 +1062,23 @@ public sealed partial class AiChatDrawerPane : UserControl
         finally
         {
             turnEnded = true;
-            timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
-            StopActivity();
-            SetStreamingState(false);
-            _turnCts?.Dispose();
-            _turnCts = null;
-            _activeTurnCompletion?.TrySetResult();
-            _activeTurnCompletion = null;
-            if (turnGeneration == _conversationGeneration) ScrollToBottom();
+            try
+            {
+                previewTimer.Stop();
+                previewTimer.Tick -= RenderPreview;
+                timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
+                StopActivity();
+                SetStreamingState(false);
+                if (turnGeneration == _conversationGeneration && IsLoaded) ScrollToBottom();
+            }
+            finally
+            {
+                _isStreaming = false;
+                _turnCts?.Dispose();
+                _turnCts = null;
+                _activeTurnCompletion?.TrySetResult();
+                _activeTurnCompletion = null;
+            }
         }
     }
 
@@ -1249,7 +1312,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void Drawer_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_sessionMenuOpen || _importing || _attachmentMenuOpen) return;
+        if (!_isOpen || _isClosing || _sessionMenuOpen || _importing || _attachmentMenuOpen) return;
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
@@ -1271,7 +1334,13 @@ public sealed partial class AiChatDrawerPane : UserControl
         int next = index < 0 ? (reverse ? stops.Count - 1 : 0)
             : (index + (reverse ? -1 : 1) + stops.Count) % stops.Count;
         e.Handled = true;
-        stops[next].Focus(FocusState.Keyboard);
+        // A visible child inside a collapsed parent (e.g. the empty-state prompt
+        // chips) cannot take focus. Keep looking instead of trapping Tab there.
+        for (int remaining = stops.Count; remaining > 0; remaining--)
+        {
+            if (stops[next].IsLoaded && stops[next].Focus(FocusState.Keyboard)) break;
+            next = (next + (reverse ? -1 : 1) + stops.Count) % stops.Count;
+        }
     }
 
     // Timeline, code copy and action buttons follow their message in tab order.
@@ -1291,7 +1360,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     private List<Control> GetDrawerFocusStops() => NeedsAcknowledgement
         ? [OpenSettingsButton, CloseButton, AcceptNoticeButton] : new Control[]
     {
-        ConversationSessionsButton, OpenSettingsButton, CloseButton,
+        ConversationSessionsButton, NewChatButton, OpenSettingsButton, CloseButton,
         ModerationCloseButton, ResumeErrorDiagnoseButton, InlineStatusActionButton,
         QuickPrompt1, QuickPrompt2, QuickPrompt3, QuickPrompt4,
         ComposerReasoningButton, AttachButton, MemeButton, InputBox, SendOrStopButton, ComposerQuotaButton

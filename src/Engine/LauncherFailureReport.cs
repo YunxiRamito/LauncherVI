@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace LauncherVI.Engine;
 
 /// <summary>Handled operation failures are separate from process crashes and never trigger rollback.</summary>
-internal sealed record LauncherFailureReport(string Source, string Type, string Message, string Frames, string Repo)
+internal sealed record LauncherFailureReport(string Source, string Type, string Message, string Frames, string Repo, string InstalledVersion)
 {
     private static readonly Dictionary<string, long> Recent = new();
     private static string Classify(string text, Exception? cause, int? status, int? win32, int? exit, string operation)
@@ -45,7 +45,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             or "launch-executable" or "launch-save" or "launch-process" or "launch-early-exit" or "precompile")) return null;
         var cause = error?.GetBaseException();
         if (cause is OperationCanceledException && operation != "Timeout") return null;
-        string op = operation is "NoRepository" or "NoVersion" or "NoBuild" or "Quota" or "Authorization"
+        string op = operation is "NoRepository" or "NoVersion" or "NoBuild" or "Registration" or "Quota" or "Authorization"
             or "Network" or "Create" or "Write" or "Missing" or "Invalid" or "XboxTitle" or "Manual" or "Automatic"
             or "Required" or "Optional" or "Custom" or "SeriesS" or "Larp" or "Timeout" or "BeforeWindow"
             or "EarlyExit" ? operation : "none";
@@ -81,12 +81,12 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             + $" arch={RuntimeInformation.ProcessArchitecture} cpuCount={Environment.ProcessorCount}";
         return new(source, $"{source}.{stage}.{reason}", summary,
             $"stage={stage} repo={repo} op={op} exception={type} exit={exitCode?.ToString("X8") ?? "-"}\n" +
-            string.Join('\n', frames), repo);
+            string.Join('\n', frames), repo, version);
     }
 
     internal bool ShouldQueue(long now)
     {
-        string key = Type + "|" + Frames;
+        string key = Type + "|" + Frames + "|" + InstalledVersion;
         lock (Recent)
         {
             if (Recent.TryGetValue(key, out long last) && now - last < 60000) return false;
@@ -96,8 +96,8 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
         }
     }
 
-    internal string? Write(string version, string queue, string locale) =>
+    internal string? Write(string version, string queue, string locale, NativeFault? fault = null) =>
         LauncherCrashReporter.WriteCrashReceipt(version, Source, exceptionTypeOverride: Type,
             messageOverride: Message, stackTraceOverride: Frames, selectedRepo: Repo,
-            locale: locale, queueDirectory: queue, includeLauncherLog: false);
+            locale: locale, queueDirectory: queue, includeLauncherLog: false, nativeFault: fault);
 }
