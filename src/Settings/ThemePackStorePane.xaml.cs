@@ -445,6 +445,7 @@ public sealed partial class ThemePackStorePane : UserControl
         if (_downloadCancellation is not null)
             return;
 
+        bool upgrading = _installed.Any(pack => pack.Id == entry.Id);
         var state = StateOf(entry.Id);
         state.Phase = RowPhase.Downloading;
         state.Received = 0;
@@ -469,7 +470,7 @@ public sealed partial class ThemePackStorePane : UserControl
             // Updates stay transactional in the store: the new archive is staged and fully
             // validated first, its manifest ID must match this catalogue entry, and any
             // failed restore reports where the previous theme was preserved.
-            var pack = _installed.Any(pack => pack.Id == entry.Id)
+            var pack = upgrading
                 ? await store.UpgradeArchiveAsync(downloaded, entry.Id, cancellation.Token)
                 : await store.InstallArchiveAsync(downloaded, entry.Id, cancellation.Token);
             installed = true;

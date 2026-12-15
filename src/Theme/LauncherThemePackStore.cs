@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -205,6 +206,13 @@ internal sealed class LauncherThemePackStore
     private const long MaxExpandedBytes = 512L * 1024 * 1024;
     private const int MinFrameDurationMilliseconds = 16;
     private const int MaxFrameDurationMilliseconds = 10_000;
+    private const string StagingPrefix = ".staging-";
+    private const string BackupStagingPrefix = ".staging-backup-";
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> StoreGates =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, object> StoreLocks =
+        new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> SupportedGameVariants = new(StringComparer.Ordinal)
     {
@@ -221,6 +229,8 @@ internal sealed class LauncherThemePackStore
     };
 
     private readonly string _rootPath;
+    private SemaphoreSlim WriteGate => StoreGates.GetOrAdd(_rootPath, static _ => new SemaphoreSlim(1, 1));
+    private object SyncRoot => StoreLocks.GetOrAdd(_rootPath, static _ => new object());
 
     internal LauncherThemePackStore()
     {
@@ -234,27 +244,31 @@ internal sealed class LauncherThemePackStore
     /// </summary>
     internal IReadOnlyList<LauncherThemePack> LoadInstalled()
     {
-        if (!TryGetAttributes(_rootPath, out var rootAttributes))
-            return Array.Empty<LauncherThemePack>();
-
-        EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
-        var packs = new List<LauncherThemePack>();
-        foreach (var entryPath in Directory.EnumerateFileSystemEntries(_rootPath))
+        lock (SyncRoot)
         {
-            var attributes = File.GetAttributes(entryPath);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw Validation("Reparse points and symbolic links are not allowed in the theme store.", entryPath);
-            if ((attributes & FileAttributes.Directory) == 0)
-                throw Validation("The theme store may contain only theme directories.", entryPath);
+            if (!TryGetAttributes(_rootPath, out var rootAttributes))
+                return Array.Empty<LauncherThemePack>();
 
-            var directoryName = Path.GetFileName(entryPath);
-            if (IsStagingDirectoryName(directoryName))
-                continue;
-            packs.Add(LoadPackFromDirectory(entryPath, expectedDirectoryId: directoryName));
+            EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
+            RecoverInterruptedOperations();
+            var packs = new List<LauncherThemePack>();
+            foreach (var entryPath in Directory.EnumerateFileSystemEntries(_rootPath))
+            {
+                var attributes = File.GetAttributes(entryPath);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw Validation("Reparse points and symbolic links are not allowed in the theme store.", entryPath);
+                if ((attributes & FileAttributes.Directory) == 0)
+                    throw Validation("The theme store may contain only theme directories.", entryPath);
+
+                var directoryName = Path.GetFileName(entryPath);
+                if (IsStagingDirectoryName(directoryName))
+                    continue;
+                packs.Add(LoadPackFromDirectory(entryPath, expectedDirectoryId: directoryName));
+            }
+
+            packs.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+            return Array.AsReadOnly(packs.ToArray());
         }
-
-        packs.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
-        return Array.AsReadOnly(packs.ToArray());
     }
 
     /// <summary>Removes the exact installed directory for a validated theme ID.</summary>
@@ -267,31 +281,35 @@ internal sealed class LauncherThemePackStore
     {
         if (!IsAsciiSlug(id, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(id));
-        if (!TryGetAttributes(_rootPath, out var rootAttributes))
-            return false;
-        EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
-
-        var targetPath = Directory.EnumerateFileSystemEntries(_rootPath)
-            .FirstOrDefault(path => string.Equals(Path.GetFileName(path), id, StringComparison.Ordinal));
-        if (targetPath is null)
-            return false;
-
-        targetPath = Path.GetFullPath(targetPath);
-        if (!string.Equals(Path.GetDirectoryName(targetPath), _rootPath, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(Path.GetFileName(targetPath), id, StringComparison.Ordinal))
+        lock (SyncRoot)
         {
-            throw new LauncherThemePackStoreException("The uninstall target is not the exact theme ID directory.", targetPath);
+            if (!TryGetAttributes(_rootPath, out var rootAttributes))
+                return false;
+            EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
+
+            var targetPath = Directory.EnumerateFileSystemEntries(_rootPath)
+                .FirstOrDefault(path => string.Equals(Path.GetFileName(path), id, StringComparison.Ordinal));
+            if (targetPath is null)
+                return false;
+
+            targetPath = Path.GetFullPath(targetPath);
+            if (!string.Equals(Path.GetDirectoryName(targetPath), _rootPath, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetFileName(targetPath), id, StringComparison.Ordinal))
+            {
+                throw new LauncherThemePackStoreException("The uninstall target is not the exact theme ID directory.", targetPath);
+            }
+
+            var targetAttributes = File.GetAttributes(targetPath);
+            if ((targetAttributes & FileAttributes.ReparsePoint) != 0)
+                throw Validation("A theme directory containing a reparse point cannot be uninstalled.", targetPath);
+            if ((targetAttributes & FileAttributes.Directory) == 0)
+                throw new LauncherThemePackStoreException("The uninstall target is not a directory.", targetPath);
+
+            EnsureNoReparsePointsRecursively(targetPath);
+            RemoveVerifiedBackups(id);
+            DeleteDirectoryTreeRejectingReparsePoints(targetPath);
+            return true;
         }
-
-        var targetAttributes = File.GetAttributes(targetPath);
-        if ((targetAttributes & FileAttributes.ReparsePoint) != 0)
-            throw Validation("A theme directory containing a reparse point cannot be uninstalled.", targetPath);
-        if ((targetAttributes & FileAttributes.Directory) == 0)
-            throw new LauncherThemePackStoreException("The uninstall target is not a directory.", targetPath);
-
-        EnsureNoReparsePointsRecursively(targetPath);
-        DeleteDirectoryTreeRejectingReparsePoints(targetPath);
-        return true;
     }
 
     /// <summary>
@@ -308,7 +326,7 @@ internal sealed class LauncherThemePackStore
     internal async Task<LauncherThemePack> InstallArchiveAsync(
         string archivePath,
         CancellationToken cancellationToken = default)
-        => await InstallArchiveCoreAsync(archivePath, expectedId: null, replaceExisting: false, cancellationToken)
+        => await RunExclusiveInstallAsync(archivePath, expectedId: null, replaceExisting: false, cancellationToken)
             .ConfigureAwait(false);
 
     /// <summary>
@@ -323,7 +341,7 @@ internal sealed class LauncherThemePackStore
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
         if (!IsAsciiSlug(expectedId, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
-        return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting: false, cancellationToken)
+        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: false, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -341,8 +359,27 @@ internal sealed class LauncherThemePackStore
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
         if (!IsAsciiSlug(expectedId, maxLength: 64))
             throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
-        return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting: true, cancellationToken)
+        return await RunExclusiveInstallAsync(archivePath, expectedId, replaceExisting: true, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async Task<LauncherThemePack> RunExclusiveInstallAsync(
+        string archivePath,
+        string? expectedId,
+        bool replaceExisting,
+        CancellationToken cancellationToken)
+    {
+        var gate = WriteGate;
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private async Task<LauncherThemePack> InstallArchiveCoreAsync(
@@ -369,6 +406,8 @@ internal sealed class LauncherThemePackStore
         if (archiveInfo.Length > MaxArchiveBytes)
             throw Validation($"The archive exceeds the {MaxArchiveBytes} byte compressed-size limit.", fullArchivePath);
 
+        lock (SyncRoot)
+            RecoverInterruptedOperations();
         string? stagingPath = null;
         try
         {
@@ -394,22 +433,24 @@ internal sealed class LauncherThemePackStore
             }
             cancellationToken.ThrowIfCancellationRequested();
             var destinationPath = Path.Combine(_rootPath, stagedPack.Id);
-            if (replaceExisting && PathEntryExists(destinationPath))
+            lock (SyncRoot)
             {
-                // The UI's installed list may predate the download. Never discard an unrelated
-                // directory or user files added since the theme was last loaded.
-                _ = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
-                var backupPath = CreateReservedStagingPath();
-                ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, Directory.Move, cancellationToken);
-                stagingPath = null;
-                // A failed restore must leave the backup available for recovery.
-                TryDeleteStagingDirectory(backupPath);
-            }
-            else
-            {
-                await MoveStagingDirectoryAsync(stagingPath, destinationPath, stagedPack.Id, cancellationToken)
-                    .ConfigureAwait(false);
-                stagingPath = null;
+                if (replaceExisting && PathEntryExists(destinationPath))
+                {
+                    // The UI's installed list may predate the download. Never discard an unrelated
+                    // directory or user files added since the theme was last loaded.
+                    _ = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
+                    var backupPath = CreateReservedStagingPath(backup: true);
+                    ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, Directory.Move, cancellationToken);
+                    stagingPath = null;
+                    // A failed restore must leave the backup available for recovery.
+                    TryDeleteStagingDirectory(backupPath);
+                }
+                else
+                {
+                    MoveStagingDirectory(stagingPath, destinationPath, stagedPack.Id, cancellationToken);
+                    stagingPath = null;
+                }
             }
             return CopyWithRootPath(stagedPack, destinationPath);
         }
@@ -558,7 +599,7 @@ internal sealed class LauncherThemePackStore
     private static LauncherThemePackSpaceException CreateSpaceException(string storePath, IOException error) =>
         new("The theme store volume ran out of space while installing this package.", storePath, error);
 
-    private async Task MoveStagingDirectoryAsync(
+    private void MoveStagingDirectory(
         string stagingPath,
         string destinationPath,
         string themeId,
@@ -578,7 +619,7 @@ internal sealed class LauncherThemePackStore
             }
             catch (IOException error) when (IsTransientMoveFailure(error) && attempt < maxAttempts)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken).ConfigureAwait(false);
+                cancellationToken.WaitHandle.WaitOne(100 * attempt);
             }
         }
     }
@@ -595,11 +636,12 @@ internal sealed class LauncherThemePackStore
         return path;
     }
 
-    private string CreateReservedStagingPath()
+    private string CreateReservedStagingPath(bool backup = false)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            var path = Path.Combine(_rootPath, ".staging-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Combine(_rootPath, (backup ? BackupStagingPrefix : StagingPrefix) +
+                Guid.NewGuid().ToString("N"));
             if (PathEntryExists(path))
                 continue;
             return path;
@@ -1560,15 +1602,108 @@ internal sealed class LauncherThemePackStore
 
     private static bool IsStagingDirectoryName(string name)
     {
-        if (name.Length != 41 || !name.StartsWith(".staging-", StringComparison.Ordinal))
+        string suffix;
+        if (name.StartsWith(BackupStagingPrefix, StringComparison.Ordinal))
+            suffix = name[BackupStagingPrefix.Length..];
+        else if (name.StartsWith(StagingPrefix, StringComparison.Ordinal))
+            suffix = name[StagingPrefix.Length..];
+        else
             return false;
-        for (var index = 9; index < name.Length; index++)
+        if (suffix.Length != 32)
+            return false;
+        foreach (var character in suffix)
         {
-            var character = name[index];
             if (character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
                 return false;
         }
         return true;
+    }
+
+    private sealed record StagingCandidate(string Path, string Id);
+
+    private static bool IsRecoverySkipError(Exception error) =>
+        error is LauncherThemePackStoreException or IOException or UnauthorizedAccessException
+            or ArgumentException or InvalidDataException or NotSupportedException or System.Security.SecurityException;
+
+    private List<StagingCandidate> ScanInterruptedStaging()
+    {
+        var result = new List<StagingCandidate>();
+        foreach (var path in Directory.EnumerateFileSystemEntries(_rootPath))
+        {
+            string name = Path.GetFileName(path);
+            if (!name.StartsWith(BackupStagingPrefix, StringComparison.Ordinal) ||
+                !IsStagingDirectoryName(name))
+                continue;
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(path);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+                continue;
+            try
+            {
+                var pack = LoadPackFromDirectory(path, expectedDirectoryId: null);
+                result.Add(new StagingCandidate(path, pack.Id));
+            }
+            catch (Exception error) when (IsRecoverySkipError(error))
+            {
+                // Insufficient evidence that this reserved folder belongs to an
+                // interrupted operation; never guess-delete it.
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Recovers only explicitly named exchange backups after a process kill. A validated
+    /// backup returns to a missing destination; a validated live theme makes its backup
+    /// redundant. Ordinary staging directories are never promoted or deleted by name,
+    /// and every ambiguous or damaged case is left untouched.
+    /// </summary>
+    private void RecoverInterruptedOperations()
+    {
+        if (!TryGetAttributes(_rootPath, out var rootAttributes))
+            return;
+        EnsureOrdinaryDirectory(_rootPath, rootAttributes, "The theme store root must be a normal directory.");
+        var staged = ScanInterruptedStaging();
+        if (staged.Count == 0)
+            return;
+
+        foreach (var group in staged.GroupBy(item => item.Id, StringComparer.Ordinal))
+        {
+            if (group.Count() != 1) continue;
+            var candidate = group.First();
+            string destination = Path.Combine(_rootPath, candidate.Id);
+            try
+            {
+                if (!PathEntryExists(destination))
+                {
+                    Directory.Move(candidate.Path, destination);
+                    continue;
+                }
+                _ = LoadPackFromDirectory(destination, expectedDirectoryId: candidate.Id);
+                TryDeleteStagingDirectory(candidate.Path);
+            }
+            catch (Exception error) when (IsRecoverySkipError(error))
+            {
+                // Retry on the next load. A damaged destination must never cost the user their backup.
+            }
+        }
+    }
+
+    /// <summary>Removes only validated exchange backups for the theme being uninstalled.</summary>
+    private void RemoveVerifiedBackups(string id)
+    {
+        foreach (var candidate in ScanInterruptedStaging()
+                     .Where(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+        {
+            DeleteDirectoryTreeWithoutFollowingReparsePoints(candidate.Path);
+        }
     }
 
     private void TryDeleteStagingDirectory(string stagingPath)

@@ -34,7 +34,7 @@ public sealed partial class MainWindow
             if (_themePackStore is null)
                 _themePackStore = new LauncherThemePackStore();
             LauncherThemePack installed = await _themePackStore.InstallArchiveAsync(archivePath, _lifetime.Token);
-            RefreshInstalledThemePacks();
+            ApplyThemePackStoreChange();
             return ToThemePackInfo(installed);
         }
         catch (Exception error) when (error is LauncherThemePackStoreException or IOException
@@ -54,26 +54,10 @@ public sealed partial class MainWindow
 
         try
         {
-            bool wasActive = string.Equals(_appearance.ActiveThemePackId, themePackId, StringComparison.OrdinalIgnoreCase);
             if (!store.Uninstall(themePackId))
                 return false;
 
-            if (wasActive)
-            {
-                _appearance = _appearance with
-                {
-                    ActiveThemePackId = null,
-                    UseLauncherIntro = false,
-                    UseThemeColorOverride = false,
-                    UseGameLoadingScreen = false,
-                };
-                _ = LauncherAppearanceFile.Save(_appearance);
-            }
-
-            RefreshInstalledThemePacks();
-            ApplyAppearance();
-            // 卸掉的正是当前包时这里已经变成「无主题」：那条 launcher 渲染器得跟着收掉。
-            RequestLauncherThemeRendererSync("插件卸载主题包");
+            ApplyThemePackStoreChange();
             return true;
         }
         catch (Exception error) when (error is LauncherThemePackStoreException or IOException
