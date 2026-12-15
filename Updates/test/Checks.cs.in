@@ -24,11 +24,31 @@ if (args is [var isolated, "--interrupt-test"])
     throw new Exception("failed to interrupt test update");
 }
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
+bool helperPathOnly = args is [_, "--helper-path-only"];
 // The staged helper's executable path must fit CreateProcess even under a long workspace path.
-string root = Path.Combine(Path.GetFullPath(watchdogOnly ? args[0] : args.Single()), Path.GetRandomFileName());
+string root = Path.Combine(Path.GetFullPath(watchdogOnly || helperPathOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
+    if (!watchdogOnly && OperatingSystem.IsWindows())
+    {
+        const string helper = UpdateHelperStaging.HelperExecutableFileName;
+        foreach (int length in new[] { 259, 260, 280 })
+        {
+            string directory = Path.Combine(root, new string('x', length - root.Length - helper.Length - 2));
+            string executable = Path.Combine(directory, helper);
+            Assert(executable.Length == length, "helper path fixture length");
+            Directory.CreateDirectory(directory);
+            Assert(!UpdateHelperLauncher.IsLongHelperPathFailure(executable, 2), "missing helper is not a length failure");
+            File.WriteAllText(executable, "fixture");
+            foreach (int code in new[] { 2, 3, 206 })
+                Assert(UpdateHelperLauncher.IsLongHelperPathFailure(executable, code) == (length >= 260),
+                    $"helper startup failure {code} at length {length}");
+            Assert(!UpdateHelperLauncher.IsLongHelperPathFailure(executable, 5), "access denied is not a length failure");
+        }
+        Console.WriteLine("PASS: helper startup diagnostics at 259/260/280, missing file and access denied");
+    }
+    if (helperPathOnly) return;
     if (!watchdogOnly && OperatingSystem.IsWindows())
     {
         string runtime = Directory.CreateDirectory(Path.Combine(root, "runtime-check")).FullName;

@@ -1,6 +1,13 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace LauncherVI.Updates;
+
+public sealed class UpdateHelperPathTooLongException : PathTooLongException
+{
+    internal UpdateHelperPathTooLongException(Win32Exception cause)
+        : base($"Windows could not start the update helper at its current path (Win32 {cause.NativeErrorCode}).", cause) { }
+}
 
 public static class UpdateHelperLauncher
 {
@@ -113,7 +120,7 @@ public static class UpdateHelperLauncher
                 start.ArgumentList.Add("--parent-start-utc-ticks"); start.ArgumentList.Add(request.ParentStartUtcTicks);
             }
             // The helper opens the same transaction lock exclusively on startup.
-            return Process.Start(start) ?? throw new InvalidOperationException("Update Helper did not start.");
+            return StartHelper(start) ?? throw new InvalidOperationException("Update Helper did not start.");
         }
         catch
         {
@@ -146,7 +153,7 @@ public static class UpdateHelperLauncher
         {
             staged = await UpdateHelperStaging.CreateAsync(install, stagingRoot, 0, cancellationToken).ConfigureAwait(false);
             ProcessStartInfo start = BuildPendingRollbackStartInfo(staged, pendingFile, reason);
-            return Process.Start(start) ?? throw new InvalidOperationException("Update Helper rollback process did not start.");
+            return StartHelper(start) ?? throw new InvalidOperationException("Update Helper rollback process did not start.");
         }
         catch
         {
@@ -182,7 +189,7 @@ public static class UpdateHelperLauncher
 
             staged = UpdateHelperStaging.CreateSync(install, stagingRoot, 0);
             ProcessStartInfo start = BuildPendingRollbackStartInfo(staged, pendingFile, reason);
-            using Process? proc = Process.Start(start);
+            using Process? proc = StartHelper(start);
             return proc is not null;
         }
         catch
@@ -192,6 +199,19 @@ public static class UpdateHelperLauncher
             return false;
         }
     }
+
+    private static Process? StartHelper(ProcessStartInfo start)
+    {
+        // 先按原路径启动。部分 Windows 环境会对仍存在的长路径报找不到文件或目录。
+        try { return Process.Start(start); }
+        catch (Win32Exception error) when (IsLongHelperPathFailure(start.FileName, error.NativeErrorCode))
+        {
+            throw new UpdateHelperPathTooLongException(error);
+        }
+    }
+
+    internal static bool IsLongHelperPathFailure(string executable, int nativeErrorCode) =>
+        nativeErrorCode is 2 or 3 or 206 && executable.Length >= 260 && File.Exists(executable);
 
     private static ProcessStartInfo BuildPendingRollbackStartInfo(UpdateHelperStaging staged, string pendingFile, string? reason)
     {
