@@ -2996,15 +2996,29 @@ try
     }
     Check(allFourLangsPresent, "every embedded profile/page/section/option/choice carries all 4 languages (zh-CN/zh-Hant/en/ja)");
 
-    // VODKA 实测：28 [picture] + 81 [untested] + resolution + bindings.ini (11+35) + MFG/INT8/XeSS/LARP_OWNED/-- -skipToIIS。
+    // VODKA：Frame Warp 开关写入 [picture]，幅度和分辨率通过环境变量传递。
     var vodkaProfile = LauncherPortProfiles.FindById("vodka")!;
-    int vodkaPicIni = vodkaProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "picture");
+    var vodkaPictureKeys = vodkaProfile.AllOptions()
+        .Where(o => o.Target == "ini" && o.Section == "picture")
+        .Select(o => o.TargetKey).ToArray();
+    int distinctPictureKeys = vodkaPictureKeys.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+    Check(vodkaPictureKeys.Length == 29 && distinctPictureKeys == 29,
+        $"VODKA expects 29 unique [picture] INI keys (got {vodkaPictureKeys.Length} options, {distinctPictureKeys} unique keys)");
+    Check(vodkaProfile.FindOption("frame_warp") is
+        { Target: "ini", Section: "picture", TargetKey: "frame_warp", DefaultValue: "off" },
+        "VODKA frame_warp maps to [picture] frame_warp and defaults to off");
+    Check(vodkaProfile.FindOption("frame_warp_reach") is
+        { Target: "env", TargetKey: "LARP_FRAME_WARP_MAX_DEG", DefaultValue: "1.9" },
+        "VODKA frame_warp_reach maps to LARP_FRAME_WARP_MAX_DEG and defaults to 1.9");
+    Check(vodkaProfile.FindOption("resolution") is { Target: "env", TargetKey: "LARP_RESOLUTION" },
+        "VODKA resolution maps to LARP_RESOLUTION");
+
     int vodkaUntIni = vodkaProfile.AllOptions().Count(o => o.Target == "ini" && o.Section == "untested");
+    Check(vodkaUntIni == 81, $"VODKA expects 81 [untested] INI keys (got {vodkaUntIni})");
     int vodkaKbActions = vodkaProfile.KeybindSchema!.Groups.Sum(g => g.Actions.Count);
-    Check(vodkaPicIni == 28 && vodkaProfile.FindOption("resolution")?.TargetKey == "LARP_RESOLUTION"
-          && vodkaUntIni == 81 && vodkaProfile.KeybindSchema.Settings.Count == 11 && vodkaKbActions == 35
-          && vodkaProfile.FirstLaunchOptions().Count >= 5,
-        $"VODKA parity verified (picIni={vodkaPicIni}, untIni={vodkaUntIni}, kb={vodkaProfile.KeybindSchema.Settings.Count}+{vodkaKbActions})");
+    Check(vodkaProfile.KeybindSchema.Settings.Count == 11 && vodkaKbActions == 35,
+        $"VODKA expects 11 binding settings and 35 actions (got {vodkaProfile.KeybindSchema.Settings.Count} and {vodkaKbActions})");
+    Check(vodkaProfile.FirstLaunchOptions().Count >= 5, "VODKA exposes at least 5 first-launch options");
 
     string vodkaInstall = Path.Combine(portProfileTestRoot, "vodka-real-install");
     string vodkaData = Path.Combine(portProfileTestRoot, "vodka-real-data");
