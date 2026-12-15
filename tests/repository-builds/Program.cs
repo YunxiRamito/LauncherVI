@@ -4135,6 +4135,45 @@ async Task CheckRepositoryContractsAsync()
     var bothInstalled = InstalledOf(MatchingBuild("owner/keep", "v1"), MatchingBuild("owner/keep", "v2"));
     var entries = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll), bothInstalled);
     Check(entries.Count == 2, "快照只保存本机已装的版本（两个都装了）");
+
+    const string previewJson = """
+        { "repo":"stellarrstudio/kelvaroq", "previewOnly":true, "versions":[],
+          "icon":"https://vi.ramirinko.top/assets/repo-icons/kelvaroq.png",
+          "title":{"en":"Kelvaroq"}, "description":{"zh-CN":"内测中 · kelvaroq.eu"},
+          "launchProfile":{"id":"ignored"} }
+        """;
+    var previewCatalog = RepositoryCatalog.Parse(CatalogOf(previewJson, previewJson,
+        RepoJson("owner/empty"), RepoJson("owner/broken", "{}"),
+        """{ "repo":"owner/string", "previewOnly":"true", "versions":[] }""",
+        """{ "repo":"owner/number", "previewOnly":1, "versions":[] }""",
+        """{ "repo":"owner/false", "previewOnly":false, "versions":[] }""",
+        """{ "repo":"owner/missing", "previewOnly":true }""",
+        """{ "repo":"owner/null", "previewOnly":true, "versions":null }""",
+        """{ "repo":"owner/damaged", "previewOnly":true, "versions":[{}] }""",
+        $$"""{ "repo":"owner/invalid", "previewOnly":true, "versions":[{{VersionNode("v1", "--x")}}] }"""));
+    Check(previewCatalog.Previews is [{ Repo: "stellarrstudio/kelvaroq", Versions.Count: 0, LaunchProfileJson: null } preview]
+        && preview.Title("en") == "Kelvaroq" && preview.Description("zh-CN").Contains("kelvaroq.eu")
+        && preview.Icon == "https://vi.ramirinko.top/assets/repo-icons/kelvaroq.png",
+        "严格布尔预告只接受原始空数组，去重且只保留展示信息");
+    Check(previewCatalog.Repositories.Count == 0 && !previewCatalog.Builds().Any()
+        && previewCatalog.Find("stellarrstudio/kelvaroq") is null,
+        "预告、普通空仓库、损坏条目和携带构建的预告均不能选版或安装");
+    var previewMerged = LauncherRepositoryContractCache.Merge(previewCatalog, entries, IsBoth);
+    Check(previewMerged.Previews.Count == 1 && previewMerged.Repositories is [{ Repo: "owner/keep" }]
+        && previewMerged.Builds().All(item => item.Version.Retired),
+        "合并其他仓库的本地快照时保留独立预告");
+    var demoted = RepositoryCatalog.Parse(CatalogOf(previewJson.Replace("stellarrstudio/kelvaroq", "owner/keep")));
+    var installedBeforePreview = LauncherRepositoryContractCache.Merge(demoted, entries, IsBoth);
+    Check(installedBeforePreview.Previews.Count == 0 &&
+        installedBeforePreview.Find("owner/keep")?.Versions is [{ Retired: true }, { Retired: true }],
+        "同名预告不遮住已安装的退役仓库");
+    Check(LauncherRepositoryContractCache.Refresh([], demoted, bothInstalled).Count == 0,
+        "预告不产生离线契约");
+    var released = RepositoryCatalog.Parse(CatalogOf(previewJson,
+        RepoJson("StellarrStudio/Kelvaroq", VersionNode("v1", "--x"))));
+    Check(released.Previews.Count == 0 && released.Builds().Count() == 1,
+        "上线后的有效仓库优先于同名预告");
+
     var onlyV2 = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll),
         InstalledOf(MatchingBuild("owner/keep", "v2")));
     Check(onlyV2.Count == 1 && onlyV2[0].Version == "v2", "未安装的版本不进快照");
@@ -4200,7 +4239,7 @@ async Task CheckRepositoryContractsAsync()
         "明确目标大小写兼容，自动选择只考虑在线版本");
 
     byte[] payload = new byte[10];
-    string installJson = CatalogOf(RepoJson("owner/first", VersionNode("v1", "--first"), VersionNode("v2", "--next")))
+    string installJson = CatalogOf(previewJson, RepoJson("owner/first", VersionNode("v1", "--first"), VersionNode("v2", "--next")))
         .Replace(Sha, Convert.ToHexString(SHA256.HashData(payload)))
         .Replace("\"gpuVendor\"", "\"futureRepo\":true,\"gpuVendor\"")
         .Replace("\"launch\"", "\"futureVersion\":42,\"launch\"");
@@ -4216,6 +4255,10 @@ async Task CheckRepositoryContractsAsync()
     }));
     var installer = new RepositoryDownloader(installClient, "https://fixture.test", "https://fixture.test/catalog");
     var fresh = await installer.FetchCatalogAsync(CancellationToken.None, allowOffline: false);
+    var deniedPreview = await LauncherRepositoryInstall.InstallAsync(fresh, new LauncherSettings(), installer,
+        "stellarrstudio/kelvaroq", null, null, null, CancellationToken.None);
+    Check(fresh.Previews.Count == 1 && deniedPreview.Failure == RepositoryInstallFailure.NoRepository && downloads == 0,
+        "首次拉取保留预告，直接指定预告仓库不能自动选版或下载");
     Task<RepositoryInstallResult> Install(RepositoryCatalog catalog, string version) =>
         LauncherRepositoryInstall.InstallAsync(catalog, new LauncherSettings(), installer, "owner/first", version,
             null, null, CancellationToken.None);
@@ -4278,6 +4321,8 @@ async Task CheckRepositoryContractsAsync()
         unchanged = notModified;
         fresh.Etag = notModified ? "\"first\"" : null;
         var same = await installer.RefreshCatalogIfChangedAsync(fresh, CancellationToken.None);
+        Check(same.Catalog?.Previews.Count == 1 && LauncherRepositoryContractCache.LoadOffline()?.Previews.Count == 0,
+            $"预告在 {(notModified ? "304" : "同哈希")} 时保留在内存，离线快照不含预告");
         Check(same.NotModified && ReferenceEquals(same.Catalog, fresh)
               && LauncherRepositoryContractCache.LoadOffline()?.Find("owner/first")?.Versions.Single().Name == "v1",
             $"旧安装在 {(notModified ? "304" : "同哈希")} 时补存快照");

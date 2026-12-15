@@ -74,6 +74,8 @@ internal sealed class LauncherRepositoryPickerItem : INotifyPropertyChanged
         : NormalCardBorderBrush;
 
     internal bool IsVersionItem { get; init; }
+    internal bool PreviewOnly { get; init; }
+    internal Visibility NavigationVisibility => PreviewOnly ? Visibility.Collapsed : Visibility.Visible;
     internal bool Retired { get; init; }
 
     /// <summary>展开 / 收起时的轻量回调（由面板用来同步音效、记忆展开态并平滑调整浮窗高度）。</summary>

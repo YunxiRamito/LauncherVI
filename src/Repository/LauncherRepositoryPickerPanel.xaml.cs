@@ -30,6 +30,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     }
 
     private readonly List<RepositoryRecord> _repositories = [];
+    private IReadOnlyList<RepositoryRecord> _previews = [];
     private readonly List<LauncherRepositoryPickerItem> _items = [];
     private readonly HashSet<string> _brands = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>这次「有更新、还没点开」的仓库（按目录里的 repo 标识）；点开即移出。</summary>
@@ -582,6 +583,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             LauncherRuntime.RepositoryCatalog = catalog;
             _repositories.Clear();
             _repositories.AddRange(catalog.Repositories);
+            _previews = catalog.Previews;
             ReconcileUnreadRepositories();
             fetched = true;
         }
@@ -601,7 +603,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         {
             // 本来就没数据（首次加载就失败）时补一次空表绘制，空态说明才会出现；
             // 已经有列表就原样保留，别把用户手上的结果清掉。
-            if (_repositories.Count == 0)
+            if (_repositories.Count == 0 && _previews.Count == 0)
                 Rebuild();
             ShowRefreshFailure(failure ?? _text?.Get("repositoryPickerRefreshFailed") ?? string.Empty);
             return failure;
@@ -790,6 +792,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                          .ThenByDescending(LatestBuildDate)
                          .ThenBy(repo => repo.Repo, StringComparer.OrdinalIgnoreCase))
                 nextItems.Add(CreateRepositoryItem(repository, isInstalled));
+            // 预告不声称支持任何显卡，始终置于一级列表末尾，参与下方的文本搜索。
+            foreach (var preview in _previews)
+                nextItems.Add(CreateRepositoryItem(preview, isInstalled, previewOnly: true));
         }
 
         if (query.Length > 0)
@@ -908,6 +913,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             var b = right[i];
             if (!string.Equals(a.Key, b.Key, StringComparison.Ordinal) ||
                 a.IsVersionItem != b.IsVersionItem ||
+                a.PreviewOnly != b.PreviewOnly ||
                 a.Retired != b.Retired ||
                 !string.Equals(a.Title, b.Title, StringComparison.Ordinal) ||
                 !string.Equals(a.Summary, b.Summary, StringComparison.Ordinal) ||
@@ -954,11 +960,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         return false;
     }
 
-    /// <summary>打开时先落到当前选择的仓库；没有就落第一行，保证键盘一进来就有焦点目标。</summary>
+    /// <summary>优先恢复当前仓库，否则选首个非预告条目。只有预告时不自动选择。</summary>
     private void SelectDefault()
     {
-        int index = _items.FindIndex(item => item.Repo.Length > 0 && Same(item.Repo, SelectedRepo));
-        List.SelectedItem = _items[index >= 0 ? index : 0];
+        List.SelectedItem = _items.FirstOrDefault(item => !item.PreviewOnly && item.Repo.Length > 0 && Same(item.Repo, SelectedRepo))
+            ?? _items.FirstOrDefault(item => !item.PreviewOnly);
     }
 
     private void RestoreSelection(string? key) => TryRestore(key);
@@ -967,7 +973,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (key is null || _items.Count == 0)
             return false;
-        int index = _items.FindIndex(item => Same(item.Key, key));
+        int index = _items.FindIndex(item => !item.PreviewOnly && Same(item.Key, key));
         if (index < 0)
             return false;
         List.SelectedItem = _items[index];
@@ -992,7 +998,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
         // 合计跟着当前的显卡分类走：选了 NVIDIA 就只数 NVIDIA 那几行，
         // 免得列表 3 行、合计写「档案 4 个」对不上。
-        if (_repositories.Count == 0)
+        if (_repositories.Count == 0 && _previews.Count == 0)
         {
             SummaryText.Text = _text.Get("repositoryApiEmpty");
             return;
@@ -1008,7 +1014,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         SummaryText.Text = category.Length == 0 ? summary : $"{category} · {summary}";
     }
 
-    private LauncherRepositoryPickerItem CreateRepositoryItem(RepositoryRecord repository, Func<string, string, bool> isInstalled)
+    private LauncherRepositoryPickerItem CreateRepositoryItem(RepositoryRecord repository,
+        Func<string, string, bool> isInstalled, bool previewOnly = false)
     {
         // 状态标签上的版本号与点开后那个版本列表同一来源：RepositoryVersion.DisplayName
         // （目录里的自定义版本号 label，没写才回落到内部标识 name）。
@@ -1017,7 +1024,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         bool installed = installedVersion is not null;
         bool retired = installedVersion?.Retired == true;
         bool deployable = HasDeployableBuild(repository);
-        string status = installed
+        string status = previewOnly ? _text.Get("repositoryRowPreview") : installed
             ? string.Format(CultureInfo.CurrentCulture,
                 _text.Get(retired ? "repositoryRowRetired" : "repositoryRowInstalled"),
                 installedVersion!.DisplayName)
@@ -1032,13 +1039,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 : installedVersion!.DisplayName;
 
         var (glyph, iconBrush, iconOpacity) = ResolveStatusIcon(installed, retired, deployable);
-        Brush versionBrush = retired ? _retiredBrush : _installedBrush;
+        Brush versionBrush = previewOnly ? _mutedBrush : retired ? _retiredBrush : _installedBrush;
         string iconPath = LauncherIcons.Resolve(repository.Repo, repository.Icon);
-        bool isNew = _unreadRepos.Contains(repository.Repo);
+        bool isNew = !previewOnly && _unreadRepos.Contains(repository.Repo);
         var item = new LauncherRepositoryPickerItem
         {
             Key = repository.Repo,
             IsVersionItem = false,
+            PreviewOnly = previewOnly,
             Retired = retired,
             Repo = repository.Repo,
             Title = repository.Title(_text.Language),
@@ -1046,7 +1054,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             CollapseText = _text.Get("repositoryPickerCollapseDesc"),
             Summary = repository.Description(_text.Language),
             InstalledVersionLabel = installedVersionLabel,
-            InlineVersionText = installedVersionLabel,
+            InlineVersionText = previewOnly ? status : installedVersionLabel,
             VersionTagBrush = versionBrush,
             RetiredBrush = _retiredBrush,
             NormalCardBrush = _cardBrush,
@@ -1155,10 +1163,14 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (sender is not Button button || button.DataContext is not LauncherRepositoryPickerItem item)
             return;
 
-        var container = FindAncestor<ListViewItem>(button);
+        ToggleSummary(item, FindAncestor<ListViewItem>(button));
+    }
+
+    private void ToggleSummary(LauncherRepositoryPickerItem item, ListViewItem? container)
+    {
         var host = container is null ? null : FindDescendantByName<Grid>(container, "SummaryHost");
         var summaryText = host is null ? null : FindDescendantByName<TextBlock>(host, "SummaryText");
-        var chevron = FindDescendantByName<FontIcon>(button, "SummaryChevron");
+        var chevron = container is null ? null : FindDescendantByName<FontIcon>(container, "SummaryChevron");
 
         bool willExpand = !item.SummaryExpanded;
         AnimateChevron(chevron, willExpand ? 180 : 0);
@@ -1543,13 +1555,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// <summary>把当前仓库列表的图标补到本地缓存；拿不到就保持字形兜底，不抛给界面。</summary>
     private async Task PrefetchIconsAsync()
     {
-        if (_iconPrefetching || _repositories.Count == 0)
+        if (_iconPrefetching || (_repositories.Count == 0 && _previews.Count == 0))
             return;
         _iconPrefetching = true;
         bool loaded = false;
         try
         {
-            foreach (var repository in _repositories.ToList())
+            foreach (var repository in _previews.Concat(_repositories).ToList())
             {
                 if (LauncherIcons.Resolve(repository.Repo, repository.Icon).Length > 0)
                     continue;
@@ -1628,6 +1640,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         item.Repo.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         item.Version.Contains(query, StringComparison.OrdinalIgnoreCase) ||
         item.Summary.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        (item.PreviewOnly && item.Status.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
         item.NotesText.Contains(query, StringComparison.OrdinalIgnoreCase);
 
     private static bool Same(string left, string right) =>
@@ -1863,10 +1876,15 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 return;
             case Windows.System.VirtualKey.Enter:
                 args.Handled = true;
-                if (_items.Count > 0 && CurrentItem() is { } item)
+                if (CurrentItem() is { } item)
                 {
                     CollapseSearch(focusTarget: null, clearQuery: false);
                     Activate(item);
+                }
+                else if (_items.Count > 0)
+                {
+                    // 只有预告命中时保留搜索结果，回车只展开简介。
+                    Activate(_items[0]);
                 }
                 else
                 {
@@ -2022,6 +2040,12 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void Activate(LauncherRepositoryPickerItem item)
     {
+        if (item.PreviewOnly)
+        {
+            if (_level == Level.Repositories && item.Summary.Length > 0)
+                ToggleSummary(item, List.ContainerFromItem(item) as ListViewItem);
+            return;
+        }
         if (_level == Level.Repositories)
         {
             EnterVersions(item.Repo);
@@ -2064,7 +2088,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     {
         if (List.SelectedItem is LauncherRepositoryPickerItem selected)
             return selected;
-        return _items.Count > 0 ? _items[0] : null;
+        return _items.FirstOrDefault(item => !item.PreviewOnly);
     }
 
     private void FocusList()
@@ -2072,7 +2096,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_items.Count == 0)
             return;
         if (List.SelectedItem is not LauncherRepositoryPickerItem)
-            List.SelectedItem = _items[0];
+            List.SelectedItem = _items.FirstOrDefault(item => !item.PreviewOnly);
         DeferFocus(List, FocusState.Programmatic);
     }
 
