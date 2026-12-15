@@ -104,6 +104,46 @@ internal static class ScoutCapture
             return presentedFps > 0 ? ("partial", "framegen-unresolved") : ("failed", "no-frames");
         return activeSec < 30 || samplingSec < 30 ? ("partial", "short-sample") : ("ok", null);
     }
+
+    /// <summary>
+    /// Decides whether a completed, consented, normal long session should tell the player
+    /// why its frame sample was not usable. Short sessions, crashes, force stops, revoked
+    /// consent and unknown exit outcomes stay silent; upload success/failure is separate.
+    /// </summary>
+    internal static ScoutCaptureFeedback Feedback(bool consented, bool forceStopped, int? exitCode,
+        int sessionSec, string status, string? reason)
+    {
+        if (!consented || forceStopped || exitCode != 0 || sessionSec < 30)
+            return ScoutCaptureFeedback.None;
+        if (status is not ("partial" or "failed"))
+            return ScoutCaptureFeedback.None;
+        return reason switch
+        {
+            "gate-inactive" => ScoutCaptureFeedback.GateInactive,
+            "no-frames" => ScoutCaptureFeedback.NoFrames,
+            "short-sample" => ScoutCaptureFeedback.ShortSample,
+            "framegen-unresolved" => ScoutCaptureFeedback.FrameGenUnresolved,
+            _ => ScoutCaptureFeedback.None
+        };
+    }
+
+    internal static string FeedbackTextKey(ScoutCaptureFeedback feedback) => feedback switch
+    {
+        ScoutCaptureFeedback.GateInactive => "scoutFeedbackGateInactive",
+        ScoutCaptureFeedback.NoFrames => "scoutFeedbackNoFrames",
+        ScoutCaptureFeedback.ShortSample => "scoutFeedbackShortSample",
+        ScoutCaptureFeedback.FrameGenUnresolved => "scoutFeedbackFrameGen",
+        _ => string.Empty
+    };
+}
+
+internal enum ScoutCaptureFeedback
+{
+    None,
+    GateInactive,
+    NoFrames,
+    ShortSample,
+    FrameGenUnresolved
 }
 
 internal enum ScoutAccountAction { None, Reconcile, Grant, Withdraw }

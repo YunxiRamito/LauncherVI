@@ -51,7 +51,8 @@ internal static partial class LauncherBenchmarkCollector
         IReadOnlyDictionary<string, string>? launchEnv = null,
         LaunchParamsSettings? activeParams = null,
         DateTimeOffset? runStartedAt = null,
-        Task<GameRunExitOutcome>? exitOutcomeTask = null)
+        Task<GameRunExitOutcome>? exitOutcomeTask = null,
+        Action<ScoutCaptureFeedback>? captureFeedback = null)
     {
         if (process is null || string.IsNullOrWhiteSpace(repo) || !isConsented())
             return;
@@ -462,6 +463,22 @@ internal static partial class LauncherBenchmarkCollector
             bool sent = await LauncherTelemetryClient.ReportBenchmarkAsync(payload, ct).ConfigureAwait(false);
             if (sent)
                 scoutToast?.SendProgress(100, "向星探总部发报中...");
+            var feedback = ct.IsCancellationRequested
+                ? ScoutCaptureFeedback.None
+                : ScoutCapture.Feedback(isConsented(), forceStopped, exitCode, durationSec,
+                    capture.Status, capture.Reason);
+            if (feedback != ScoutCaptureFeedback.None)
+            {
+                try
+                {
+                    captureFeedback?.Invoke(feedback);
+                }
+                catch (Exception error) when (error is InvalidOperationException
+                                                  or System.Runtime.InteropServices.COMException)
+                {
+                    LauncherLog.Write("telemetry", $"星探采样反馈通知失败：{error.GetType().Name}");
+                }
+            }
             scoutToast?.Complete(sent, sent ? "已送达总部，感谢星探贡献！" : "总部信号微弱，下次再试");
         }
         catch (OperationCanceledException)

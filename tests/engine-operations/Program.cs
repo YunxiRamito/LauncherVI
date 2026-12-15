@@ -12,8 +12,9 @@ bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
 bool extrasOnly = args.Length == 2 && args[1] == "--extras";
 bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups].");
+bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !flyoutOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--flyout-ini].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -315,6 +316,15 @@ async Task TestSaveBackupsAsync()
 
 try
 {
+    if (flyoutOnly || args.Length == 1)
+    {
+        FlyoutIniChecks.Run(root, Check);
+        if (flyoutOnly)
+        {
+            Console.WriteLine($"PASS: {passed} flyout INI checks");
+            return;
+        }
+    }
     if (!extrasOnly && !shadersOnly) await TestSaveBackupsAsync();
     if (backupsOnly)
     {

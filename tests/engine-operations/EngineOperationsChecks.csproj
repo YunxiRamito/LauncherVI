@@ -10,6 +10,8 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
+    <Compile Include="FlyoutIniChecks.cs" />
+    <Compile Include="../../src/Settings/LaunchParamsFlyoutPane.Ini.cs" Link="LaunchParamsFlyoutPane.Ini.cs" />
     <Compile Include="../../src/Engine/RequiredExtraPolicy.cs" Link="RequiredExtraPolicy.cs" />
     <Compile Include="EngineTestStubs.cs" />
     <!-- 旧布局按版本缓存：形状判定、保留策略与「只删 home\cache」的边界都在 LauncherDataCleanup 里。 -->

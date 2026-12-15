@@ -31,6 +31,8 @@ public sealed partial class LaunchParamsFlyoutPane
 
     private PortLaunchProfile? _activeFlyoutProfile;
     private string _activeFlyoutRepo = string.Empty;
+    private string _activeFlyoutVersion = string.Empty;
+    private string? _activeFlyoutInstallDir;
     private string _activeFlyoutPageId = string.Empty;
     private string _flyoutSearchQuery = string.Empty;
     private bool _flyoutModifiedOnly;
@@ -73,6 +75,8 @@ public sealed partial class LaunchParamsFlyoutPane
     /// </summary>
     private bool RefreshPortProfileMode(string repo)
     {
+        ApplyButton.IsEnabled = true;
+        ApplyButton.Opacity = 1;
         TriggerFlyoutCloudProfileRefresh();
         PortLaunchProfile? profile = ResolveFlyoutProfile(repo);
         if (profile is null)
@@ -85,7 +89,9 @@ public sealed partial class LaunchParamsFlyoutPane
             _flyoutSettingsIni = null;
             _flyoutControlsIni = null;
             _flyoutBindings.Clear();
+            _flyoutHeaderFocusStops.Clear();
             _flyoutFocusStops.Clear();
+            _flyoutResultsHost = null;
             PortProfileRoot.Children.Clear();
             PortProfileRoot.Visibility = Visibility.Collapsed;
             ClassicParamsRoot.Visibility = Visibility.Visible;
@@ -103,7 +109,8 @@ public sealed partial class LaunchParamsFlyoutPane
 
         _activeFlyoutProfile = profile;
         _activeFlyoutRepo = repo;
-        string? installDir = FlyoutInstallDir(repo);
+        _activeFlyoutVersion = LauncherRuntime.Settings.Ui.SelectedVersion;
+        string? installDir = _activeFlyoutInstallDir = FlyoutInstallDir(repo);
         _flyoutSettingsIni = LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
         _flyoutControlsIni = LauncherControlsIni.Load(profile, installDir: installDir);
 
@@ -369,7 +376,8 @@ public sealed partial class LaunchParamsFlyoutPane
                         string targetPageId = page.Id;
                         tabBtn.Click += (_, _) =>
                         {
-                            if (string.Equals(_activeFlyoutPageId, targetPageId, StringComparison.OrdinalIgnoreCase))
+                            if (!IsCurrentFlyoutProfile(profile) || !_flyoutHeaderFocusStops.Contains(tabBtn)
+                                || string.Equals(_activeFlyoutPageId, targetPageId, StringComparison.OrdinalIgnoreCase))
                                 return;
                             SoundRequested?.Invoke(this, "selected");
                             _activeFlyoutPageId = targetPageId;
@@ -408,7 +416,7 @@ public sealed partial class LaunchParamsFlyoutPane
                     AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
                     searchBox.TextChanged += (_, _) =>
                     {
-                        if (_flyoutProfileLoading)
+                        if (!IsCurrentFlyoutProfile(profile) || !_flyoutHeaderFocusStops.Contains(searchBox))
                             return;
                         _flyoutSearchQuery = searchBox.Text;
                         RebuildFlyoutResults(profile, activePage, FlyoutLocale());
@@ -435,6 +443,8 @@ public sealed partial class LaunchParamsFlyoutPane
                     SyncModFilterVisual();
                     modFilterBtn.Click += (_, _) =>
                     {
+                        if (!IsCurrentFlyoutProfile(profile) || !_flyoutHeaderFocusStops.Contains(modFilterBtn))
+                            return;
                         SoundRequested?.Invoke(this, "toggle");
                         _flyoutModifiedOnly = !_flyoutModifiedOnly;
                         SyncModFilterVisual();
@@ -946,17 +956,10 @@ public sealed partial class LaunchParamsFlyoutPane
 
     private void ResetFlyoutOption(PortLaunchProfile profile, FlyoutOptionEntry entry)
     {
+        if (!IsCurrentFlyoutProfile(profile) || !_flyoutBindings.Contains(entry))
+            return;
         SoundRequested?.Invoke(this, "selected");
         string def = entry.Option.Nullable ? string.Empty : entry.Option.DefaultValue;
-        _flyoutProfileLoading = true;
-        try
-        {
-            entry.SyncControl(def);
-        }
-        finally
-        {
-            _flyoutProfileLoading = false;
-        }
         CommitFlyoutOptionValue(profile, entry, def);
     }
 
@@ -977,41 +980,46 @@ public sealed partial class LaunchParamsFlyoutPane
         return isOn ? "true" : "false";
     }
 
+    private bool IsCurrentFlyoutProfile(PortLaunchProfile profile) =>
+        _isOpen && !_isClosing && !_flyoutProfileLoading && ReferenceEquals(profile, _activeFlyoutProfile)
+        && string.Equals(_activeFlyoutRepo, LauncherRuntime.Settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(_activeFlyoutVersion, LauncherRuntime.Settings.Ui.SelectedVersion, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(_activeFlyoutInstallDir, FlyoutInstallDir(_activeFlyoutRepo), StringComparison.OrdinalIgnoreCase);
+
     private void CommitFlyoutOptionValue(PortLaunchProfile profile, FlyoutOptionEntry entry, string newValue)
     {
+        // LostFocus / SelectionChanged can arrive after a search, palette or catalog rebuild.
+        if (!IsCurrentFlyoutProfile(profile) || !_flyoutBindings.Contains(entry))
+            return;
         PortProfileOption option = entry.Option;
         string target = option.Target.ToLowerInvariant();
-        string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
-        string? installDir = FlyoutInstallDir(_activeFlyoutRepo);
+        var settings = LauncherRuntime.Settings;
+        string Effective() => LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+            settings.PortProfileValuesFor(_activeFlyoutRepo), _flyoutSettingsIni, _flyoutControlsIni);
+        if (string.Equals(newValue, Effective(), StringComparison.Ordinal))
+            return;
 
-        if (target == "ini")
+        string error;
+        bool saved;
+        if (target is "ini" or "controls-ini")
         {
-            _flyoutSettingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
-            bool elideDefault = profile.Storage.SettingsIni?.ElideDefault ?? true;
-            string defaultKeyword = option.DefaultValue.Length > 0
-                ? option.DefaultValue
-                : (profile.Storage.SettingsIni?.DefaultKeyword ?? "default");
-            _flyoutSettingsIni.SetOrElide(option.Section, targetKey, newValue, defaultKeyword, elideDefault);
-            LauncherPortIniStore.SaveSettings(profile, _flyoutSettingsIni, out _, installDir: installDir);
-        }
-        else if (target == "controls-ini")
-        {
-            _flyoutControlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
-            bool elideDefault = profile.Storage.ControlsIni?.ElideDefault ?? false;
-            _flyoutControlsIni.SetSetting(targetKey, newValue, option.Section, option.DefaultValue, elideDefault);
-            LauncherControlsIni.Save(profile, _flyoutControlsIni, out _, installDir: installDir);
+            saved = FlyoutIniEdit.TrySave(profile, option, newValue, _activeFlyoutInstallDir,
+                ref _flyoutSettingsIni, ref _flyoutControlsIni, out error);
         }
         else
         {
-            var settings = LauncherRuntime.Settings;
+            settings.PortProfileValuesFor(_activeFlyoutRepo).TryGetValue(option.Key, out string? previous);
             bool isDefault = LauncherPortProfiles.IsBooleanKind(option.Kind)
                 ? IsFlyoutTruthy(newValue) == IsFlyoutTruthy(option.DefaultValue)
                 : string.Equals(newValue, option.DefaultValue, StringComparison.OrdinalIgnoreCase)
                   || (option.Nullable && string.IsNullOrWhiteSpace(newValue));
             settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, isDefault ? null : newValue);
-            LauncherRuntime.Save();
+            saved = LauncherSettingsStore.Save(settings);
+            error = System.IO.Path.GetFileName(LauncherPaths.SettingsFile);
+            if (!saved)
+                settings.SetPortProfileValue(_activeFlyoutRepo, option.Key, previous);
 
-            if (target == "sidecar-ini")
+            if (saved && target == "sidecar-ini")
             {
                 var installed = LauncherRuntime.InstalledFor(_activeFlyoutRepo);
                 if (installed is not null)
@@ -1022,14 +1030,27 @@ public sealed partial class LaunchParamsFlyoutPane
             }
         }
 
-        bool modified = IsFlyoutOptionModified(option, newValue);
-        if (entry.ModifiedDot is not null)
-            entry.ModifiedDot.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
-        if (entry.ResetButton is not null)
-            entry.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
-
-        RefreshFlyoutDependsOn(profile);
-        ParamsChanged?.Invoke(this, EventArgs.Empty);
+        _flyoutProfileLoading = true;
+        try
+        {
+            string actual = Effective();
+            entry.SyncControl(actual);
+            bool modified = IsFlyoutOptionModified(option, actual);
+            if (entry.ModifiedDot is not null)
+                entry.ModifiedDot.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+            if (entry.ResetButton is not null)
+                entry.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+            RefreshFlyoutDependsOn(profile);
+            // LostFocus can fail just before the Apply click. Keep the error visible
+            // until a successful edit; Close, Back and Esc remain available.
+            ApplyButton.IsEnabled = saved;
+            ApplyButton.Opacity = saved ? 1 : 0.5;
+            ApplyHint.Text = saved ? Text("paramsFlyoutApplyHint")
+                : string.Format(CultureInfo.CurrentCulture, Text("portProfileSaveFailedFormat"), error);
+        }
+        finally { _flyoutProfileLoading = false; }
+        if (saved)
+            ParamsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void RefreshFlyoutDependsOn(PortLaunchProfile profile)

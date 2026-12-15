@@ -249,7 +249,8 @@
 
                 <!-- 底部：立即应用 + 说明 -->
                 <StackPanel Grid.Row="2" Spacing="8">
-                    <TextBlock x:Name="ApplyHint" Style="{StaticResource FpHintStyle}" />
+                    <TextBlock x:Name="ApplyHint" Style="{StaticResource FpHintStyle}"
+                               AutomationProperties.LiveSetting="Polite" />
                     <!-- 悬停/按下态必须显式接管：WinUI 默认 Button 模板会套用系统
                          ButtonBackgroundPointerOver（浅色主题下是白色），把这里设的实心
                          强调色盖掉，于是鼠标移上去整个按钮变白、文字也随之看不清。
