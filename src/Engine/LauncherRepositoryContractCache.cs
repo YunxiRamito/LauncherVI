@@ -33,6 +33,15 @@ internal static class LauncherRepositoryContractCache
 
     // ------------------------------------------------------------------ 对外入口
 
+    internal static bool MatchesBuild(InstalledBuild record, RepositoryBuild build) =>
+        Same(record.BuildId, build.Id) && Same(record.FileName, build.Asset.FileName)
+        && Same(record.Sha256, build.Asset.Sha256) && record.SizeBytes == build.Asset.SizeBytes;
+
+    // 同名版本可能重新打包。只让已装构建对应的目录条目刷新契约，避免下架后丢失原来的摘要。
+    private static bool MatchesInstallation(ILookup<string, InstalledBuild> installed, string repo, RepositoryVersion version) =>
+        installed[repo].Any(record => Same(record.Version, version.Name)
+            && version.Builds.Any(build => MatchesBuild(record, build)));
+
     /// <summary>
     /// 在同一把锁内先原子保存本次下载对应的契约，再登记构建。这样并行目录刷新不能在
     /// 两次写入之间把新快照当成孤儿删除。若登记失败，未登记的快照不会出现在离线目录。
@@ -42,9 +51,7 @@ internal static class LauncherRepositoryContractCache
         if (version.Retired || version.ContractSource is not { } source
             || string.IsNullOrWhiteSpace(build.Version) || !Same(build.Version, version.Name)
             || !Same(TextOf(source.Repository["repo"]), build.Repo)
-            || !version.Builds.Any(item => Same(item.Id, build.BuildId)
-                && Same(item.Asset.FileName, build.FileName) && Same(item.Asset.Sha256, build.Sha256)
-                && item.Asset.SizeBytes == build.SizeBytes))
+            || !version.Builds.Any(item => MatchesBuild(build, item)))
             throw new InvalidDataException("缺少与本次部署构建匹配的在线启动契约");
 
         lock (Gate)
@@ -64,11 +71,11 @@ internal static class LauncherRepositoryContractCache
             lock (Gate)
             {
                 var entries = Load(forUpdate: true);
-                var isInstalled = LauncherInstalledBuilds.CaptureInstalledVersions(forUpdate: true);
+                var installed = LauncherInstalledBuilds.CapturePresentBuilds();
                 bool changed = false;
                 foreach (var repo in current.Repositories)
                     foreach (var version in repo.Versions)
-                        if (!version.Retired && isInstalled(repo.Repo, version.Name))
+                        if (!version.Retired && MatchesInstallation(installed, repo.Repo, version))
                             changed |= Upsert(entries, repo.Repo, version, onlyMissing: true);
                 if (changed)
                     Save(entries);
@@ -92,8 +99,8 @@ internal static class LauncherRepositoryContractCache
             lock (Gate)
             {
                 var cache = Load(forUpdate: true);
-                var isInstalled = LauncherInstalledBuilds.CaptureInstalledVersions(forUpdate: true);
-                var refreshed = Refresh(cache, live, isInstalled);
+                var installed = LauncherInstalledBuilds.CapturePresentBuilds();
+                var refreshed = Refresh(cache, live, installed);
                 if (!SameEntries(cache, refreshed))
                 {
                     try { Save(refreshed); }
@@ -102,7 +109,7 @@ internal static class LauncherRepositoryContractCache
                         LauncherLog.Write("repository", $"保存启动契约快照失败，仍合并本地已装版本：{error.Message}");
                     }
                 }
-                return Merge(live, refreshed, isInstalled);
+                return Merge(live, refreshed, (repo, version) => installed[repo].Any(item => Same(item.Version, version)));
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
@@ -141,20 +148,19 @@ internal static class LauncherRepositoryContractCache
     // ------------------------------------------------------------------ 纯逻辑（测试直接调）
 
     /// <summary>
-    /// 以线上目录 JSON 为准刷新快照：先丢掉本机已不再安装的，再对仍装着且线上还有的版本换成线上最新条目。
-    /// 线上没有的版本原样保留旧快照。
+    /// 清除已卸载版本的快照。在线构建仍与登记相符时更新契约，下架或同名换包时保留旧快照。
     /// </summary>
     internal static IReadOnlyList<Entry> Refresh(IReadOnlyList<Entry> cache, RepositoryCatalog live,
-        Func<string, string, bool> isInstalled)
+        ILookup<string, InstalledBuild> installed)
     {
         var result = new List<Entry>();
         foreach (Entry entry in cache)
-            if (isInstalled(entry.Repo, entry.Version))
+            if (installed[entry.Repo].Any(item => Same(item.Version, entry.Version)))
                 result.Add(entry);
 
         foreach (var repo in live.Repositories)
             foreach (var version in repo.Versions)
-                if (!version.Retired && isInstalled(repo.Repo, version.Name))
+                if (!version.Retired && MatchesInstallation(installed, repo.Repo, version))
                     Upsert(result, repo.Repo, version, onlyMissing: false);
         return result;
     }

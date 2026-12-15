@@ -80,16 +80,13 @@ internal static class LauncherRepositoryInstall
 
         var installed = LauncherInstalledBuilds.Load()
             .Where(item => Same(item.Repo, repository.Repo) && Same(item.Version, version.Name)).ToList();
-        static bool Matches(InstalledBuild item, RepositoryBuild build) =>
-            Same(item.BuildId, build.Id) && Same(item.FileName, build.Asset.FileName)
-            && Same(item.Sha256, build.Asset.Sha256) && item.SizeBytes == build.Asset.SizeBytes;
-        var candidates = version.Builds.Where(build => build.Asset.Sha256.Length == 64
-            && installed.Any(item => Matches(item, build))).ToList();
+        var candidates = version.Builds.Where(build => RepositoryDownloader.IsSha256(build.Asset.Sha256)
+            && installed.Any(item => LauncherRepositoryContractCache.MatchesBuild(item, build))).ToList();
         if (candidates.Count == 0)
             return null;
         var selected = candidates.Count == 1 ? candidates[0]
             : RepositoryBuildMatcher.Select(candidates, LauncherGpuInventory.Detect())?.Build ?? candidates[0];
-        var record = installed.First(item => Matches(item, selected));
+        var record = installed.First(item => LauncherRepositoryContractCache.MatchesBuild(item, selected));
         string expected = settings.RepoDirFor(repository.Repo, version.Name, selected.Id);
         if (!Path.IsPathFullyQualified(expected) || !Same(expected, record.Directory)
             || !LauncherPaths.TryResolveFileInside(settings.EffectivePortsDir, Path.Combine(expected, record.FileName),

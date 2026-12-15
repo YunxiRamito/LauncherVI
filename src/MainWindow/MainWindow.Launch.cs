@@ -525,10 +525,10 @@ public sealed partial class MainWindow
     /// 不再让用户等一轮预编译 / 预热之后只拿到一句「代码 1」。
     /// </para>
     /// </summary>
-    private async Task<bool> PreflightGamePathAsync(LauncherJob job, string repo, LauncherAdapter? adapter)
+    private async Task<bool> PreflightGamePathAsync(LauncherJob job, string repo, LauncherAdapter? adapter,
+        string wanted)
     {
         var settings = LauncherRuntime.Settings;
-        string wanted = RepositoryPickerPanel.SelectedVersion;
         string version = wanted.Length > 0
             ? wanted
             : LauncherRuntime.InstalledFor(repo)?.Version ?? string.Empty;
@@ -853,7 +853,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>每次启动都把这套诊断写进任务日志：拉起端口之后回头翻，能确认是哪一套目录在跑。</summary>
-    private void LogLaunchDiagnostics(LauncherJob job, string repo)
+    private void LogLaunchDiagnostics(LauncherJob job, string repo, string wanted)
     {
         EnsureLaunchDiagnostics();
         foreach (string line in DescribeDiagnostics().Split('\n'))
@@ -863,7 +863,7 @@ public sealed partial class MainWindow
             job.Log("游戏目录：未设置（「设置 → 游戏目录」）", "warn");
         else
             job.Log($"游戏目录：{LauncherRuntime.Settings.GameDir}（游戏程序：{LauncherRuntime.GameExePath()}）");
-        job.Log($"选中仓库：{repo}（版本 {RepositoryPickerPanel.SelectedVersion}）");
+        job.Log($"选中仓库：{repo}（版本 {wanted}）");
         if (_launchLogBroken || LauncherLog.WriteBroken)
             job.Log($"日志写入失败：{LauncherLog.LastWriteFailure}（本次诊断可能只剩界面上的这几行）", "error");
     }
@@ -914,6 +914,10 @@ public sealed partial class MainWindow
             OpenRepositoryPicker();
             return;
         }
+        // Capture the explicit target before the first await. A catalog refresh in the
+        // background may clear a stale version from the picker, but this launch must keep
+        // honoring the version the user clicked, or fail instead of silently switching.
+        string requestedVersion = RepositoryPickerPanel.SelectedVersion;
 
         var settings = LauncherRuntime.Settings;
         // 适配器只用来补启动契约（参数模板 / 预编译命令）。本站仓库直接下载安装，
@@ -954,11 +958,11 @@ public sealed partial class MainWindow
         {
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
             await EnsureRepositoryCatalogAsync(job, token).ConfigureAwait(true);
-            LogLaunchDiagnostics(job, repo);
+            LogLaunchDiagnostics(job, repo, requestedVersion);
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
             // 缺了当场提示去「设置 → 游戏目录」，绝不先把端口拉起来让它在终端里喊找不到游戏。
-            if (!await PreflightGamePathAsync(job, repo, adapter).ConfigureAwait(true))
+            if (!await PreflightGamePathAsync(job, repo, adapter, requestedVersion).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
                 return;
@@ -966,7 +970,7 @@ public sealed partial class MainWindow
 
             // 点下去之前先看清"这一步到底要做什么"：已装好、只是没编译，就走"只编译"。
             var installedBefore = LauncherRuntime.InstalledFor(repo);
-            string wantedVersion = RepositoryPickerPanel.SelectedVersion;
+            string wantedVersion = requestedVersion;
             bool needsInstall = installedBefore is null
                 || (wantedVersion.Length > 0
                     && !string.Equals(installedBefore.Version, wantedVersion, StringComparison.OrdinalIgnoreCase));
@@ -991,7 +995,7 @@ public sealed partial class MainWindow
                 && (installedBefore is null || !shadersTranslated || pipelinesPending);
 
             failureStage = "deploy-install";
-            var installed = await EnsureInstalledAsync(job, adapter, repo, token).ConfigureAwait(true);
+            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, token).ConfigureAwait(true);
             if (installed is null)
                 return;
 
@@ -1413,15 +1417,39 @@ public sealed partial class MainWindow
     /// 校验通过后登记，同时补一条旧版启动路径需要的 InstalledPort。
     /// </summary>
     private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, LauncherAdapter? adapter, string repo,
-        CancellationToken token)
+        string wanted, CancellationToken token)
     {
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
-        string wanted = RepositoryPickerPanel.SelectedVersion;
+        string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         bool needsInstall = installed is null
             || (wanted.Length > 0 && !string.Equals(installed.Version, wanted, StringComparison.OrdinalIgnoreCase));
         if (!needsInstall)
+        {
+            // 退役版本没有线上副本可以重新校验或重下：即使端口记录写着同一个版本号，
+            // 每次启动也要重新核对安装登记、目录和 SHA-256，不能绕过本地校验。
+            if (VersionFor(repo, targetVersion) is not { Retired: true })
+                return installed;
+            var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
+                repo, targetVersion, token).ConfigureAwait(true);
+            if (verified is null)
+            {
+                const string localInvalid = "已下架版本的本地文件未通过校验，无法启动。请重新选择仓库版本或重新安装。";
+                ReportLaunchJobFailure(job, "deploy-install", localInvalid, operation: "NoVersion");
+                job.Log(localInvalid, "error");
+                await FailAsync(_text.Get("launchDeployFailedTitle"), localInvalid).ConfigureAwait(true);
+                return null;
+            }
+            if (!string.Equals(installed!.Version, verified.Version, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase))
+            {
+                // 以校验通过的安装登记为准，避免端口记录过期后指向未校验的文件。
+                installed = RegisterInstalledPort(adapter, repo, verified);
+                LauncherRuntime.Save();
+            }
             return installed;
+        }
 
         StartStage(_text.Get("launchDeploying"));
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
