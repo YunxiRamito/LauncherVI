@@ -70,6 +70,9 @@ internal static class ScoutCapture
     // Drop malformed optional measurements rather than losing an entire run on HTTP 400.
     internal static double? Fps(double? value, int max = 400) => value is > 0 && value <= max ? value : null;
     internal static int? Seconds(int? value) => value is >= 0 and <= 86_400 ? value : null;
+    // Sub-second remainder must not round a 29.x-second session up into a "long" one.
+    internal static int SessionSeconds(DateTimeOffset startedAt, DateTimeOffset endedAt) =>
+        Math.Max(0, (int)Math.Floor((endedAt - startedAt).TotalSeconds));
 
     internal static string CrashCategory(string hint, int code)
     {

@@ -1926,29 +1926,20 @@ public sealed partial class MainWindow
         LauncherRuntime.Save();
     }
 
-    /// <summary>清除某仓库的所有 <c>extra.*</c> 结算状态（保留用户启动配置），供重装/切版或清理旧版永久跳过标记使用。</summary>
+    /// <summary>
+    /// 清除某仓库的组件结算状态，供重装/切版或清理旧版永久跳过标记使用。用户点过
+    /// 「记住我的选择」的 remember / chosen / unchosen 偏好保留；恢复询问由设置页显式处理。
+    /// </summary>
     private static bool ClearExtraStates(LauncherSettings settings, string repo, IEnumerable<string>? onlyIds = null)
     {
         var current = settings.LaunchProfileFor(repo);
         if (current.Count == 0)
             return true;
 
-        HashSet<string>? targetKeys = onlyIds is null
-            ? null
-            : new HashSet<string>(onlyIds.Select(ExtraStateKey), StringComparer.OrdinalIgnoreCase);
-
         var kept = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        bool removed = false;
         foreach (var entry in current)
-        {
-            bool isExtraKey = entry.Key.StartsWith(RepositoryExtras.StateKeyPrefix, StringComparison.OrdinalIgnoreCase);
-            bool shouldRemove = isExtraKey && (targetKeys is null || targetKeys.Contains(entry.Key));
-            if (shouldRemove)
-                removed = true;
-            else
-                kept[entry.Key] = entry.Value;
-        }
-        if (!removed)
+            kept[entry.Key] = entry.Value;
+        if (!RepositoryExtras.RemoveExtraStates(kept, onlyIds))
             return true;
         settings.SaveLaunchProfile(repo, kept);
         if (LauncherSettingsStore.Save(settings))
@@ -1991,7 +1982,7 @@ public sealed partial class MainWindow
         var context = BuildContractContext(installed, version);
         var required = version.Extras.Where(item => item.Required)
             .Select(item => (Extra: item, Target: LauncherVersionContract.Expand(item.Target, context))).ToArray();
-        if (version.InvalidRequiredExtras || (required.Length > 1 &&
+        if (version.InvalidRequiredExtras || (required.Length > 0 &&
             !await RepositoryExtras.RequiredTargetsValidAsync(required, installed.PortDir, token)))
         {
             job.Log("必需运行库清单无效，已停止本次启动", "error");

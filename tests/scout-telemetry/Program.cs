@@ -54,6 +54,10 @@ Check(ScoutCapture.Classify(false, 0, null, 42, 0, 120, exitCode: 1) == ("partia
     "crashed long session with presented frames is classified by frames");
 Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 1, forceStopped: true) == ("failed", "no-frames"),
     "forced long session is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 0, forceStopped: true) == ("failed", "no-frames"),
+    "force stop alone is not gate-inactive");
+Check(ScoutCapture.Classify(false, 0, null, null, 0, 120, exitCode: 0) == ("failed", "gate-inactive"),
+    "zero exit code is not a crash");
 Check(ScoutCapture.Classify(false, 0, null, null, 0, 20) == ("partial", "short-sample"),
     "known short session is not gate-inactive");
 Check(ScoutCapture.Classify(false, 0, null, null, 0, 600) == ("failed", "gate-inactive"),
@@ -92,6 +96,9 @@ Check(larpStats is not null && Math.Abs(larpStats.Value.AvgFps - 60.2) < 0.1,
 
 Check(ScoutCapture.Fps(400) == 400 && ScoutCapture.Fps(401) == null && ScoutCapture.Fps(double.NaN) == null, "fps bounds");
 Check(ScoutCapture.Seconds(86_400) == 86_400 && ScoutCapture.Seconds(86_401) == null, "duration bounds");
+Check(ScoutCapture.SessionSeconds(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(29.9)) == 29
+      && ScoutCapture.SessionSeconds(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddSeconds(30)) == 30,
+    "session seconds round down before the 30-second boundary");
 Check(ScoutCapture.CrashCategory("file not found /home/player/private.txt", -1) == "file not found", "fixed crash category");
 Check(ScoutCapture.CrashCategory("custom error with sensitive information", 5) ==
     "Process exited with code 0x00000005 (5)", "unknown errors reduce to exit code");

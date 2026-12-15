@@ -964,6 +964,10 @@ async Task TestRequiredFilesAsync()
     var runtime = Item(Entry());
     var batch = Item(Entry(name: "missing.dll"), Entry());
     Check(await Inspect(runtime) == (false, false), "missing runtime is not corruption");
+    Check(!await RepositoryExtras.RequiredTargetsValidAsync([(runtime, root)], port, CancellationToken.None),
+        "single required component target must stay inside the selected port");
+    Check(await Inspect(Item(Entry(url: "ftp://example.invalid/runtime.dll"))) == (false, true),
+        "required file URLs must use http(s) without credentials");
     Check(await RepositoryExtras.CheckRequiredFilesAsync(runtime, root, CancellationToken.None, port) == (false, true),
         "required target must be under the selected port");
     Check(await Inspect(Item(Entry(name: "../runtime.dll"))) == (false, true)

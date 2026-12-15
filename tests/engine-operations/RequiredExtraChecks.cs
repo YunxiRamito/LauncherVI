@@ -32,6 +32,7 @@ internal static class RequiredExtraChecks
             && !Parse(spec.Replace("true", "\"true\"")).Extras.Single().Required, "old and non-boolean flags stay optional");
         check(Parse(spec.Replace(sha, "abc")).InvalidRequiredExtras
             && Parse(spec.Replace(file, file + ",{}")).InvalidRequiredExtras
+            && Parse(spec.Replace("https://example.invalid/run.dll", "ftp://example.invalid/run.dll")).InvalidRequiredExtras
             && Parse(spec.Replace("\"id\"", "\"kind\":\"mod\",\"id\"")).InvalidRequiredExtras
             && Parse(spec + "," + spec).InvalidRequiredExtras, "bad or ambiguous mandatory declaration blocks only its version");
         var profile = new Dictionary<string, string>
@@ -42,6 +43,26 @@ internal static class RequiredExtraChecks
         check(RepositoryExtras.ParseIdList(profile[RepositoryExtras.ChosenKey]).SetEquals(["a", "c"])
             && RepositoryExtras.ParseIdList(profile[RepositoryExtras.UnchosenKey]).SetEquals(["b", "d", "runtime"]),
             "partial choices preserve unrelated preferences and update both lists");
+        var saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RepositoryExtras.RememberKey] = "1",
+            [RepositoryExtras.ChosenKey] = "a,b",
+            [RepositoryExtras.UnchosenKey] = "c",
+            ["extra.a"] = "done:1",
+            ["extra.c"] = "skip",
+            ["launchProfileKey"] = "keep",
+        };
+        check(RepositoryExtras.RemoveExtraStates(saved)
+              && saved.ContainsKey(RepositoryExtras.RememberKey)
+              && saved[RepositoryExtras.ChosenKey] == "a,b"
+              && saved[RepositoryExtras.UnchosenKey] == "c"
+              && saved["launchProfileKey"] == "keep"
+              && !saved.ContainsKey("extra.a") && !saved.ContainsKey("extra.c"),
+            "version changes clear component states but keep remembered choices");
+        saved["extra.a"] = "done:1";
+        check(RepositoryExtras.RemoveExtraStates(saved, ["a"])
+              && !saved.ContainsKey("extra.a") && saved.ContainsKey(RepositoryExtras.RememberKey),
+            "partial component clearing also keeps remembered choices");
 
         var flow = new RequiredExtraPolicy();
         var prompts = new List<RequiredExtraPrompt>();

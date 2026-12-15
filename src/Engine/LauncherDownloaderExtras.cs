@@ -58,6 +58,36 @@ internal static class RepositoryExtras
         new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>remember / chosen / unchosen are user preferences, not per-component install state.</summary>
+    internal static bool IsExtraPreferenceKey(string key) =>
+        string.Equals(key, RememberKey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, ChosenKey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, UnchosenKey, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Removes component settlement states from a launch profile while keeping the persisted
+    /// remember/chosen/unchosen preferences. When <paramref name="onlyIds"/> is given, only
+    /// those component states are removed.
+    /// </summary>
+    internal static bool RemoveExtraStates(Dictionary<string, string> profile, IEnumerable<string>? onlyIds = null)
+    {
+        HashSet<string>? targetKeys = onlyIds is null
+            ? null
+            : new HashSet<string>(onlyIds.Select(StateKey), StringComparer.OrdinalIgnoreCase);
+        bool removed = false;
+        foreach (string key in profile.Keys.ToList())
+        {
+            bool isState = key.StartsWith(StateKeyPrefix, StringComparison.OrdinalIgnoreCase)
+                && (targetKeys is not null || !IsExtraPreferenceKey(key));
+            if (isState && (targetKeys is null || targetKeys.Contains(key)))
+            {
+                profile.Remove(key);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     /// <summary>结算状态：用户跳过，永不再自动装。</summary>
     internal const string SkipState = "skip";
 
@@ -171,6 +201,8 @@ internal static class RepositoryExtras
         foreach (var file in source.Files)
         {
             token.ThrowIfCancellationRequested();
+            if (!RepositoryCatalog.IsAllowedExtraFileUrl(file.Url))
+                throw new InvalidDataException("必需组件下载地址无效");
             string hash = CacheKeyOf(file.Sha256);
             if (hash.Length == 0)
                 throw new InvalidDataException("必需组件缺少有效的 SHA-256");
@@ -452,9 +484,6 @@ internal static class RepositoryExtras
             if (extra.Id.Length == 0 || !Path.IsPathFullyQualified(portDir))
                 throw new InvalidDataException("必需组件缺少标识或端口目录");
             var manifest = RequiredManifest(extra, target, portDir, token);
-            if (manifest.Any(entry => !Uri.TryCreate(entry.File.Url, UriKind.Absolute, out Uri? uri)
-                || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0))
-                throw new InvalidDataException("必需组件下载地址无效");
             foreach (var entry in manifest)
             {
                 token.ThrowIfCancellationRequested();
@@ -1560,6 +1589,4 @@ internal static class RepositoryExtras
             TimeSpan.FromSeconds(1));
     }
 }
-
-
 

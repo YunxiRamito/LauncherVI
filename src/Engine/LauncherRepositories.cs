@@ -622,7 +622,8 @@ internal sealed class RepositoryCatalog
                 || source is not { Kind: "files", Files.Count: > 0 }
                 || item["source"] is not JsonObject raw || raw["files"] is not JsonArray declared
                 || source.Files.Count != declared.Count || Path.IsPathRooted(Text(raw["dir"]))
-                || source.Files.Any(file => file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit)
+                || source.Files.Any(file => !IsAllowedExtraFileUrl(file.Url)
+                    || file.Sha256.Length != 64 || !file.Sha256.All(Uri.IsHexDigit)
                     || HasModsSegment(file.Dir) || HasModsSegment(file.FileName))
                 || HasModsSegment(target) || HasModsSegment(source.Dir)))
             {
@@ -652,6 +653,12 @@ internal sealed class RepositoryCatalog
             .Any(group => group.Count() > 1 && group.Any(extra => extra.Required));
         return extras;
     }
+
+    // Required files are downloaded per file by the launcher; never accept a scheme
+    // that could address a local path or embed credentials in the URL.
+    internal static bool IsAllowedExtraFileUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+        && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0;
 
     /// <summary>
     /// <c>extras[].kind</c>：<c>mod</c> = 修改器 / 游戏行为扩展，<c>component</c> = 运行库 / 图形组件。
