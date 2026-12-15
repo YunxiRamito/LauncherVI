@@ -50,6 +50,34 @@ public sealed partial class RepositoryManagePane
         return await UninstallCoreAsync(repository, targetVersion: null);
     }
 
+    internal async Task RequestRetiredVersionUninstallAsync(string repoId, string versionId, Action<string> report)
+    {
+        if (_busy || _uninstallDialogOpen)
+            return;
+
+        // 只接受仍在目录中标为下架的精确版本。空版本或找不到目标时绝不能降级成整仓卸载。
+        _catalog = LauncherRuntime.RepositoryCatalog;
+        if (string.IsNullOrWhiteSpace(repoId) || string.IsNullOrWhiteSpace(versionId) ||
+            _catalog?.Find(repoId)?.Versions.Any(v => v.Retired && Same(v.Name, versionId)) != true ||
+            !LauncherInstalledBuilds.IsVersionInstalled(repoId, versionId))
+        {
+            report(_loc("repositoryRemoveFailed"));
+            return;
+        }
+
+        Reload(scanDisk: false);
+        var repository = _repositories.FirstOrDefault(entry => Same(entry.Repo, repoId));
+        var target = repository?.Versions.FirstOrDefault(entry => Same(entry.Version, versionId));
+        if (repository is null || target is null || XamlRoot is null)
+        {
+            report(_loc("repositoryRemoveFailed"));
+            return;
+        }
+
+        // 选择器没有「同时删除着色器缓存」勾选框，不沿用隐藏页面的勾选状态。
+        await UninstallCoreAsync(repository, target, report, allowShaderDeletion: false);
+    }
+
     private async void UninstallRepo_Click(object sender, RoutedEventArgs args)
     {
         if (_busy || _uninstallDialogOpen)
@@ -65,14 +93,16 @@ public sealed partial class RepositoryManagePane
 
     internal Func<bool>? PortInUse { get; set; }
 
-    private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion)
+    private async Task<string> UninstallCoreAsync(LocalRepository repository, LocalVersion? targetVersion,
+        Action<string>? report = null, bool allowShaderDeletion = true)
     {
+        report ??= Notice;
         if (_busy || _uninstallDialogOpen || XamlRoot is null)
             return "unavailable";
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null || PortInUse?.Invoke() == true)
         {
-            Notice(_loc("shaderCleanupBusy"));
+            report(_loc("shaderCleanupBusy"));
             return "unavailable";
         }
 
@@ -86,7 +116,7 @@ public sealed partial class RepositoryManagePane
             : snapshots.Count <= 1
                 ? repository.ShaderDirectories.Count > 0
                 : perPort && targetVersion.ShaderDirectories.Count > 0;
-        bool deleteShadersRequested = _deleteShaders && hasRemovableShaders;
+        bool deleteShadersRequested = allowShaderDeletion && _deleteShaders && hasRemovableShaders;
 
         var previewPlan = LauncherRepositoryRemoval.PlanVersionRemoval(
             repository.Repo,
@@ -144,7 +174,10 @@ public sealed partial class RepositoryManagePane
         if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
             return "cancelled";
         if (PortInUse?.Invoke() == true)
+        {
+            report(_loc("shaderCleanupBusy"));
             return "unavailable";
+        }
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && deleteShadersRequested;
@@ -196,13 +229,13 @@ public sealed partial class RepositoryManagePane
 
             if (!outcome.Ok)
             {
-                Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), outcome.Error));
+                report(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), outcome.Error));
                 Reload();
                 return "failed";
             }
 
             var registryOutcome = CommitRepositoryRemoval(repository, plan);
-            Notice(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
+            report(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
             Reload();
             RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
             return deleteFiles ? "removed" : "unregistered";
@@ -212,7 +245,7 @@ public sealed partial class RepositoryManagePane
         {
             // async void / 事件入口：删除过程中任何异常都必须收口，否则直接崩进程。
             LauncherLog.Write("repo", $"卸载 {repository.Repo}{(targetVersion is null ? string.Empty : $" ({targetVersion.Version})")} 失败：{error.Message}");
-            Notice(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
+            report(string.Format(CultureInfo.CurrentCulture, _loc("repoManageFailed"), error.Message));
             Reload();
             return "failed";
         }

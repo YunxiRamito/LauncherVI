@@ -387,14 +387,33 @@
                                                                FontSize="10.5" FontWeight="SemiBold"
                                                                Foreground="{x:Bind RetiredBrush, Mode=OneTime}" />
                                                 </Grid>
-                                                <FontIcon Grid.Column="1"
-                                                          Glyph="{x:Bind StatusGlyph, Mode=OneTime}"
+                                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Padding="6,2" MinHeight="22" MinWidth="0"
+                                                            Margin="0,-2,4,-2" VerticalAlignment="Center"
+                                                            AllowFocusOnInteraction="False"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            CornerRadius="{x:Bind ChipCornerRadius, Mode=OneTime}"
+                                                            Visibility="{x:Bind UninstallVisibility, Mode=OneTime}"
+                                                            AutomationProperties.AutomationId="{x:Bind UninstallId, Mode=OneTime}"
+                                                            AutomationProperties.Name="{x:Bind UninstallName, Mode=OneTime}"
+                                                            ToolTipService.ToolTip="{x:Bind UninstallName, Mode=OneTime}"
+                                                            Click="UninstallVersion_Click">
+                                                        <StackPanel Orientation="Horizontal" Spacing="4">
+                                                            <FontIcon Glyph="&#xE74D;" FontSize="10.5"
+                                                                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                                      Foreground="{StaticResource PanelMutedBrush}" />
+                                                            <TextBlock Text="{x:Bind UninstallText, Mode=OneTime}"
+                                                                       FontSize="10.5" Foreground="{StaticResource PanelMutedBrush}" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                    <FontIcon Glyph="{x:Bind StatusGlyph, Mode=OneTime}"
                                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                                           FontSize="14"
                                                           Foreground="{x:Bind StatusIconBrush, Mode=OneTime}"
                                                           Opacity="{x:Bind StatusIconOpacity, Mode=OneTime}"
                                                           VerticalAlignment="Center"
                                                           ToolTipService.ToolTip="{x:Bind Status, Mode=OneTime}" />
+                                                </StackPanel>
                                             </Grid>
 
                                             <!-- 第 2 行：精简发布时间 + 右对齐无边框「更新日志 ⌄」（不参与键盘焦点） -->

@@ -289,6 +289,12 @@ public sealed partial class SettingsPane : UserControl
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
     internal event EventHandler? RepositoryStateChanged;
 
+    internal Task RequestRetiredVersionUninstallAsync(string repo, string version, Action<string> report)
+    {
+        FlushPendingAppearance();
+        return RepositoryManageControl.RequestRetiredVersionUninstallAsync(repo, version, report);
+    }
+
     /// <summary>「仓库」页空状态里的「前往选择仓库」：外壳收起本面板并打开首页仓库面板。</summary>
     internal event EventHandler? RepositoryPickerRequested;
     public bool IsOpen => _isOpen;
