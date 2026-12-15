@@ -22,14 +22,14 @@ public sealed partial class MainWindow
     /// <summary>始终优先读取进程级共享目录：仓库页刷新目录后启动链路立刻生效，不再被旧字段遮蔽。</summary>
     private RepositoryCatalog? ActiveRepositoryCatalog => LauncherRuntime.RepositoryCatalog ?? _repositoryCatalog;
     private bool _launchInFlight;
-    /// <summary>启动流程代次：60 秒强制复位时自增，让过期流程的收尾不再动共享状态。</summary>
+    /// <summary>区分不同启动的临时选项和迟到的星探通知。</summary>
     private int _launchFlowGeneration;
     private bool _forceStoppedByUser;
     private Storyboard? _forceStopStoryboard;
     private LauncherJob? _launchJob;
     private bool _launchFailureReported;
 
-    // A stale attempt may still resume after a forced reset. Never attach it to a newer launch.
+    // Late callbacks may only report failures for their own launch.
     private void ReportLaunchJobFailure(LauncherJob job, string stage, string? detail = null,
         Exception? error = null, int? exitCode = null, string? operation = null)
     {
@@ -881,33 +881,12 @@ public sealed partial class MainWindow
             SetLaunchHint(_text.Get("precompileClearing"));
             return;
         }
-        if (_launchInFlight)
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null)
         {
-            // 慢速下载、哈希复核和预编译都可能超过 60 秒。任务交还所有权前，
-            // 托盘再次请求启动也不能取消旧任务并同时改写同一目录。
-            if (_preLaunchDialogDepth > 0 || _launchJob is not null)
-                return;
-            // 仅兜底恢复未关联任务的残留旗标。
-            if (_launchFlowStartedAt is { } started && (DateTime.UtcNow - started).TotalSeconds > 60)
-            {
-                LauncherLog.Write("launch", "上次启动流程超过 60 秒未收尾，强制复位");
-                // 先把旧流程作废再放开旗标：它下次醒过来时 finally 会因为代次不匹配而跳过状态清理，
-                // 否则它会把新一轮的 _launchInFlight 反手清掉，变成两轮并行部署。
-                _launchFlowGeneration++;
-                try
-                {
-                    _launchCancellation?.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // 旧流程已经自己收过 CTS，忽略。
-                }
-                _launchInFlight = false;
-            }
-            else
-            {
-                return;
-            }
+            if (!_launchInFlight)
+                SetLaunchHint(_text.Get("shaderCleanupBusy"));
+            return;
         }
         if (SelectedRepository is not { Length: > 0 } repo)
         {
@@ -929,14 +908,13 @@ public sealed partial class MainWindow
             return;
         }
 
+        int launchGeneration = ++_launchFlowGeneration;
         if (repo == CustomRepositoryId)
         {
             await LaunchCustomRepositoryAsync();
             return;
         }
 
-        _launchInFlight = true;
-        int launchGeneration = ++_launchFlowGeneration;
         var requiredExtras = new RequiredExtraPolicy();
         _forceStoppedByUser = false;
         _launchFlowStartedAt = DateTime.UtcNow;
@@ -944,9 +922,10 @@ public sealed partial class MainWindow
         _launchHintOverride = null;
         _seriesSRetryAttempted = false;
         Interlocked.Exchange(ref _larpPipelinePeak, 0);
-        _launchCancellation = new CancellationTokenSource();
-        CancellationToken token = _launchCancellation.Token;
         var job = LauncherRuntime.Jobs.Start("launch", repo, repo);
+        _launchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, job.Token);
+        CancellationToken token = _launchCancellation.Token;
+        _launchInFlight = true;
         _launchJob = job;
         _launchFailureReported = false;
         string failureStage = "launch-preflight";
@@ -1290,29 +1269,25 @@ public sealed partial class MainWindow
         }
         finally
         {
-            if (launchGeneration != _launchFlowGeneration)
+            _launchInFlight = false;
+            _forceStoppedByUser = false;
+            _launchJob = null;
+            _launchFlowStartedAt = null;
+            _launchCancellation?.Dispose();
+            _launchCancellation = null;
+            if (job.State is LauncherJobState.Running)
+                job.Finish(LauncherJobState.Failed);
+            if (!_closed)
             {
-                // 这次流程已被"超过 60 秒未收尾"判定为过期：新一轮已经开始，
-                // 它自己的收尾绝不能再动共享状态（否则会把新一轮的 _launchInFlight 清掉，两轮叠着跑）。
-                LauncherLog.Write("launch", "过期的启动流程收尾，跳过状态清理");
-            }
-            else
-            {
-                if (job.State is LauncherJobState.Running)
-                    job.Finish(LauncherJobState.Failed);
-                _launchInFlight = false;
-                _forceStoppedByUser = false;
-                _launchJob = null;
                 StopStage();
-                _launchFlowStartedAt = null;
-                _launchCancellation?.Dispose();
-                _launchCancellation = null;
-                // 任何出口（成功 / 取消 / 异常）都要把加载态收干净，否则按钮会永久留在禁用态。
                 await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-                UpdateLaunchAvailability();
-                UpdateForceStopButton();
-                if (openFullProfileSettingsAfterExit && !_closed)
-                    OpenLaunchParamsSettingsForRepo(repo);
+                if (!_closed)
+                {
+                    UpdateLaunchAvailability();
+                    UpdateForceStopButton();
+                    if (openFullProfileSettingsAfterExit)
+                        OpenLaunchParamsSettingsForRepo(repo);
+                }
             }
         }
     }
@@ -1451,7 +1426,7 @@ public sealed partial class MainWindow
                 || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase))
             {
                 // 以校验通过的安装登记为准，避免端口记录过期后指向未校验的文件。
-                installed = RegisterInstalledPort(adapter, repo, verified);
+                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
                 LauncherRuntime.Save();
             }
             return installed;
@@ -1461,6 +1436,8 @@ public sealed partial class MainWindow
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         var progress = new Progress<(long Received, long Total)>(value =>
         {
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
+                return;
             double fraction = value.Total > 0 ? Math.Clamp(value.Received / (double)value.Total, 0, 1) : 0;
             string text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchDownloadingFormat"),
                 LauncherPaths.FormatBytes(value.Received), LauncherPaths.FormatBytes(value.Total));
@@ -1510,7 +1487,7 @@ public sealed partial class MainWindow
         UpdateStageCaption(_text.Get("launchVerifying"));
         job.SetProgress(VerifyBandEnd, "校验通过", result.Build?.Directory ?? string.Empty);
 
-        var port = RegisterInstalledPort(adapter, repo, result.Build!);
+        var port = LauncherRuntime.RegisterInstalledPort(settings, repo, result.Build!, adapter);
         settings.ForgetShaderCompiled(repo);
         ClearExtraStates(settings, repo);
         // 更新版本后按契约与本地已有缓存判断是否可直接复用，避免无谓提示重跑着色器。
@@ -1537,29 +1514,6 @@ public sealed partial class MainWindow
         RepositoryPickerPanel.AdoptSelection(repo, port.Version);
         PersistSelectedRepository();
         UpdateLaunchAvailability();
-        return port;
-    }
-
-    /// <summary>
-    /// 新仓库下载链路只登记 launcher-builds.json；旧启动路径按 InstalledPort 取目录与启动契约，
-    /// 这里把两者接上，免得「部署成功却启动不了」。
-    /// </summary>
-    private static InstalledPort RegisterInstalledPort(LauncherAdapter? adapter, string repo, InstalledBuild build)
-    {
-        var port = new InstalledPort
-        {
-            Repo = repo,
-            PortDir = build.Directory,
-            Exe = build.FileName,
-            Version = build.Version,
-            DeployedAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
-            SizeBytes = build.SizeBytes,
-            AdapterId = adapter?.Id ?? string.Empty,
-            Source = "repository",
-            Launch = adapter?.Launch,
-            Preload = adapter?.Preload,
-        };
-        LauncherRuntime.Settings.Installed[repo] = port;
         return port;
     }
 
@@ -1667,6 +1621,8 @@ public sealed partial class MainWindow
         var stageStartedAt = DateTime.UtcNow;
         var progress = new Progress<PrecompileProgress>(value =>
         {
+            if (_closed || token.IsCancellationRequested || !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
+                return;
             double percent = VerifyBandEnd + band * Math.Clamp(value.Percent, 0, 100) / 100;
             // 着色器计数（N shaders in the cache）优先：它才是端口真正在推进的那个数。
             // 管线阶段优先：着色器翻译完之后，才是这段几万条管线的活。

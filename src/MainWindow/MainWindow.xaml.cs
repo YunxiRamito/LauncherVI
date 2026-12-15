@@ -97,15 +97,28 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.BindLiveState(ReadAiUiState);
         AiChatDrawer.CheckUpdateRequested = () => CheckForUpdatesAsync(interactive: true);
         AiChatDrawer.RefreshRepositoriesRequested = RefreshCloudArchiveAsync;
-        AiChatDrawer.Opened += (_, _) => MarkAiEntrySeen();
+        AiChatDrawer.Opened += (_, _) =>
+        {
+            SetMainInteractive(false);
+            MarkAiEntrySeen();
+        };
         AiTitleButton.Loaded += (_, _) => UpdateAiEntrySweep();
         AiTitleButton.Unloaded += (_, _) => StopAiEntrySweep();
         AiChatDrawer.OpenAiSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiEntry, initialCategory: "aiIntegration");
         AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiEntry);
         ApplyAiQuickButtonVisibility(Ai.LauncherAiSettingsStore.Load().ShowHomeQuickButton);
-        Ai.LauncherAiSettingsStore.SettingsChanged += (_, aiSettings) =>
-            DispatcherQueue.TryEnqueue(() => ApplyAiQuickButtonVisibility(aiSettings.ShowHomeQuickButton));
+        var uiQueue = DispatcherQueue;
+        void OnAiSettingsChanged(object? sender, Ai.LauncherAiSettings settings)
+        {
+            bool visible = settings.ShowHomeQuickButton;
+            uiQueue.TryEnqueue(() =>
+            {
+                if (!_closed)
+                    ApplyAiQuickButtonVisibility(visible);
+            });
+        }
+        Ai.LauncherAiSettingsStore.SettingsChanged += OnAiSettingsChanged;
         // 目录刷新后记住的版本可能已经不存在，面板会清掉它；这里跟着把按钮与副标题重算一遍。
         RepositoryPickerPanel.SelectionAdjusted += (_, _) => RefreshSelectionAfterCatalog();
         RepositoryPickerPanel.CustomRepositoryRequested += async (_, _) => await ConfigureCustomRepositoryAsync();
@@ -145,15 +158,19 @@ public sealed partial class MainWindow : Window
         // （面板在设置页下面，不先关掉这一层就会被挡住）。
         PreferencesPane.RepositoryPickerRequested += async (_, _) =>
         {
-            if (PreferencesPane.IsOpen)
-                await PreferencesPane.DismissAsync();
-            if (!_closed && !_launchLoadingScreenOpen)
+            if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+                return;
+            if (!MainInteractionBlocked)
                 OpenRepositoryPicker();
         };
         PreferencesPane.WorkshopRepositoryPickerRequested += repo => _ = OpenRepositoryPickerForAsync(repo);
         Root.PreviewKeyDown += SettingsPane_GlobalPreviewKeyDown;
         Root.PreviewKeyDown += RepositoryPanel_GlobalPreviewKeyDown;
-        PreferencesPane.Opened += (_, _) => ApplySettingsRail(reconcileDismissFocus: false);
+        PreferencesPane.Opened += (_, _) =>
+        {
+            SetMainInteractive(false);
+            ApplySettingsRail(reconcileDismissFocus: false);
+        };
         // 每次打开设置面板都重读一份账号弹幕偏好：弹幕插件里的 🎨 面板可能刚改过颜色 / 标签，
         // 两边改的是同一份数据，这里不能拿上次那份糊弄玩家。
         PreferencesPane.Opened += (_, _) => RefreshAccountPreferences(force: true);
@@ -162,25 +179,22 @@ public sealed partial class MainWindow : Window
             // 关闭整个设置面板时分类切换回调不会再跑，连接页的延迟探测必须在这里收尾，
             // 否则它会继续跑并向已经隐藏的控件写状态。
             PreferencesPane.CancelPendingConnectionProbe();
-            SetMainInteractive(true);
+            RefreshMainInteractive();
             ApplySettingsRail();
             RefreshRepositoryList();
             ScheduleAutoPruneShaders("settings");
         };
         // 运行日志二级界面关闭后恢复主界面交互与左侧快捷栏，与设置面板同一套语义。
-        ConsolePane.Dismissed += (_, _) =>
+        void OnOverlayDismissed(object? sender, EventArgs args)
         {
-            SetMainInteractive(true);
+            if (_closed) return;
+            RefreshMainInteractive();
             ApplySettingsRail(reconcileDismissFocus: false);
-        };
-        // 画面参数浮层关闭后恢复主界面交互与左侧快捷栏。
-        ParamsFlyout.Dismissed += (_, _) =>
-        {
-            SetMainInteractive(true);
-            ApplySettingsRail(reconcileDismissFocus: false);
-        };
-        AiChatDrawer.Dismissed += (_, _) => ApplySettingsRail(reconcileDismissFocus: false);
-        RepositoryPickerPanel.Dismissed += (_, _) => ApplySettingsRail(reconcileDismissFocus: false);
+        }
+        ConsolePane.Dismissed += OnOverlayDismissed;
+        ParamsFlyout.Dismissed += OnOverlayDismissed;
+        AiChatDrawer.Dismissed += OnOverlayDismissed;
+        RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
         ParamsFlyout.ParamsChanged += (_, _) => UpdateLaunchHint();
         _greetingTimer = DispatcherQueue.CreateTimer();
         _greetingTimer.Interval = TimeSpan.FromSeconds(30);
@@ -200,6 +214,10 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            Ai.LauncherAiSettingsStore.SettingsChanged -= OnAiSettingsChanged;
+            if (Ai.AiProtocolClient.TryRenewTokenAsync == TryRenewTokenForAiAsync)
+                Ai.AiProtocolClient.TryRenewTokenAsync = null;
+            PreferencesPane.CancelPendingDismissal();
             // 关窗时游戏可能还在跑（或启动流程被杀在中间）：给插件一个明确的结束。
             EndPluginSessionIfOpen();
             // 先掐掉生命周期令牌：之后任何依赖它的等待都会走取消分支，
@@ -239,7 +257,10 @@ public sealed partial class MainWindow : Window
             RepositoryPicker.Opacity = open ? 0 : 1;
             RepositoryPicker.IsHitTestVisible = !open;
             if (open)
+            {
+                SetMainInteractive(false);
                 SyncRepositoryPickerAnchor();
+            }
         });
         ControlPanel.Loaded += (_, _) =>
         {
@@ -313,7 +334,10 @@ public sealed partial class MainWindow : Window
         _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             if (!_closed && !_themePlaybackHidesCaption)
+            {
+                RefreshMainInteractive();
                 OnMaximizeAllowedChanged(IsMaximizeAllowed);
+            }
         });
     }
 
@@ -762,9 +786,18 @@ public sealed partial class MainWindow : Window
         storyboard.Begin();
     }
 
+    // The in-place progress indicator deliberately leaves ForceStopButton accessible.
+    // Only full-screen playback and overlaid panes own all home interactions.
+    private bool MainOverlayOpen => PreferencesPane.IsOpen || ConsolePane.IsOpen || ParamsFlyout.IsOpen
+        || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
+
+    private bool MainInteractionBlocked => _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen
+        || _customRepositoryDialogOpen || MainOverlayOpen;
+
     private void SetMainInteractive(bool enabled)
     {
-        enabled &= !_themePlaybackHidesCaption;
+        if (_closed) return;
+        enabled = enabled && !MainInteractionBlocked;
         Stage.IsHitTestVisible = enabled;
         foreach (Control control in _spatialControls)
             control.IsTabStop = enabled;
@@ -774,8 +807,7 @@ public sealed partial class MainWindow : Window
     /// 按当前真正打开的面板/动画重算主界面交互，而不是依赖"进入时置灰、退出时恢复"是否配对。
     /// 任何可能被别的流程抢先改变状态的 finally 都应该调这个，而不是直接 SetMainInteractive(true)。
     /// </summary>
-    private void RefreshMainInteractive() =>
-        SetMainInteractive(!_closed && !_launchLoadingScreenOpen && !_inlineLaunchLoading);
+    private void RefreshMainInteractive() => SetMainInteractive(true);
 
     private void ConfigureSpatialNavigation()
     {
@@ -816,7 +848,7 @@ public sealed partial class MainWindow : Window
                 return;
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (_closed || Root.XamlRoot is not { } xamlRoot)
+                if (MainInteractionBlocked || Root.XamlRoot is not { } xamlRoot)
                     return;
                 if (FocusManager.GetFocusedElement(xamlRoot) is Control current && _spatialControls.Contains(current))
                     return;
@@ -984,7 +1016,7 @@ public sealed partial class MainWindow : Window
 
     private void SpatialControl_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Handled || PreferencesPane.IsOpen || RepositoryPicker.IsOpen || ParamsFlyout.IsOpen || args.KeyStatus.IsMenuKeyDown)
+        if (args.Handled || MainInteractionBlocked || args.KeyStatus.IsMenuKeyDown)
             return;
 
         FocusNavigationDirection? direction = args.Key switch

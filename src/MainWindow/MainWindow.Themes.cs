@@ -174,9 +174,9 @@ public sealed partial class MainWindow
         if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
             return;
 
-        if (PreferencesPane.IsOpen)
-            await PreferencesPane.DismissForThemePreviewAsync();
-        if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
+        if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+            return;
+        if (MainInteractionBlocked || _inlineLaunchLoading || _activeThemePack is null)
             return;
 
         if (kind == LauncherThemePreviewKind.LauncherIntro)
@@ -193,7 +193,7 @@ public sealed partial class MainWindow
                 // 不能只看"加载页有没有开"：预览期间被协议激活抢开加载页时，
                 // 这个 finally 曾经直接跳过恢复，主界面就永久点不动了。
                 RefreshMainInteractive();
-                if (!_closed)
+                if (!MainInteractionBlocked && !_inlineLaunchLoading)
                     LaunchButton.Focus(FocusState.Programmatic);
             }
             return;
@@ -792,7 +792,8 @@ public sealed partial class MainWindow
         {
             _inlineLaunchLoading = false;
             SetLaunchButtonState(starting: false);
-            if (!PreferencesPane.IsOpen)
+            RefreshMainInteractive();
+            if (!MainInteractionBlocked)
                 LaunchButton.Focus(FocusState.Programmatic);
             ResumeDeferredLauncherThemeRenderer();
             return;
@@ -830,11 +831,9 @@ public sealed partial class MainWindow
         if (_closed)
             return;
         SetLaunchButtonState(starting: false);
-        if (!PreferencesPane.IsOpen)
-        {
-            SetMainInteractive(true);
+        RefreshMainInteractive();
+        if (!MainInteractionBlocked)
             LaunchButton.Focus(FocusState.Programmatic);
-        }
         ResumeDeferredLauncherThemeRenderer();
     }
 
@@ -971,11 +970,9 @@ public sealed partial class MainWindow
         }
         finally
         {
-            if (!_closed && !_hasProtocolActivation && !PreferencesPane.IsOpen && !_launchLoadingScreenOpen)
-            {
-                SetMainInteractive(true);
+            RefreshMainInteractive();
+            if (!MainInteractionBlocked && !_hasProtocolActivation && !_inlineLaunchLoading)
                 LaunchButton.Focus(FocusState.Programmatic);
-            }
 
             // 浮层可见性看的是 ThemePlayback.HasLauncherRun 这个瞬态值；开场动画结束时
             // 没有任何事件通知它，之前只能等下一次无关重算，弹幕会整场消失。这里补一次。

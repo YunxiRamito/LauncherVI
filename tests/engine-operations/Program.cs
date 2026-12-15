@@ -13,8 +13,9 @@ bool extrasOnly = args.Length == 2 && args[1] == "--extras";
 bool shadersOnly = args.Length == 2 && args[1] == "--shaders-only";
 bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !flyoutOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--flyout-ini].");
+bool portOnly = args.Length == 2 && args[1] == "--port-operation";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !flyoutOnly && !portOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--flyout-ini|--port-operation].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -316,6 +317,35 @@ async Task TestSaveBackupsAsync()
 
 try
 {
+    if (portOnly || args.Length == 1)
+    {
+        var gate = new LauncherPortOperation();
+        var contenders = await Task.WhenAll(Enumerable.Range(0, 32).Select(_ => Task.Run(gate.TryEnter)));
+        Check(contenders.Count(x => x is not null) == 1, "one port mutation owns the installation");
+        var firstOwner = contenders.Single(x => x is not null)!;
+        firstOwner.Dispose();
+        try
+        {
+            using var nextOwner = gate.TryEnter();
+            Check(nextOwner is not null, "completed mutation releases installation");
+            firstOwner.Dispose();
+            Check(gate.TryEnter() is null, "late disposal cannot release next owner");
+            try { throw new OperationCanceledException(); }
+            finally
+            {
+                await Task.Yield();
+                Check(gate.TryEnter() is null, "async cancellation cleanup still owns installation");
+            }
+        }
+        catch (OperationCanceledException) { }
+        using var afterCancel = gate.TryEnter();
+        Check(afterCancel is not null, "unwound cancellation releases installation");
+        if (portOnly)
+        {
+            Console.WriteLine($"PASS: {passed} port operation checks");
+            return;
+        }
+    }
     if (flyoutOnly || args.Length == 1)
     {
         FlyoutIniChecks.Run(root, Check);

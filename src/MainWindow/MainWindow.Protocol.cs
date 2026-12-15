@@ -361,8 +361,8 @@ public sealed partial class MainWindow
         {
             case "home":
                 RepositoryPickerPanel.Dismiss();
-                if (PreferencesPane.IsOpen)
-                    await PreferencesPane.DismissAsync();
+                if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+                    return;
                 if (ConsolePane.IsOpen)
                     ConsolePane.Dismiss();
                 if (ParamsFlyout.IsOpen)
@@ -375,8 +375,8 @@ public sealed partial class MainWindow
                 return;
             case "diagnostics":
                 RepositoryPickerPanel.Dismiss();
-                if (PreferencesPane.IsOpen)
-                    await PreferencesPane.DismissAsync();
+                if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+                    return;
                 OpenConsolePane();
                 return;
             case "settings":
@@ -497,8 +497,8 @@ public sealed partial class MainWindow
 
     private async Task OpenRepositoryPickerForAsync(string? repoId, string? version = null)
     {
-        if (PreferencesPane.IsOpen)
-            await PreferencesPane.DismissAsync();
+        if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
+            return;
         if (_closed || _launchLoadingScreenOpen)
             return;
 
