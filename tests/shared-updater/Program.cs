@@ -137,8 +137,10 @@ static async Task CheckTransaction(string scratch)
         "app-only update must add files from the package");
     Require(!Directory.Exists(legacy), "app-only update must prune the legacy info-host directory");
     Require(await File.ReadAllTextAsync(Path.Combine(backup, "LauncherVI.exe")) == "old-launcher", "success did not retain the previous install tree");
-    Require(!Directory.Exists(Path.Combine(backup, "info-host")),
-        "success must drop the pruned legacy directory from the backup, otherwise the space is not reclaimed");
+    Require(Directory.Exists(Path.Combine(backup, "info-host")),
+        "keep the old layout recoverable until the new application passes its observation period");
+    Require(UpdateWatchdog.TryPromotePendingUpdate(install, release.ComparableVersion)
+        && !Directory.Exists(backup), "promotion must reclaim the backup including the old layout");
     await File.WriteAllTextAsync(oldExe, "rollback-source");
     File.Delete(Path.Combine(install, "plugins", "extra.dll"));
     UpdateHelperStaging stagedForRollback = await UpdateHelperStaging.CreateAsync(Path.Combine(scratch, "staging-source"), stagingParent);

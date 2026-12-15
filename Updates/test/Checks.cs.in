@@ -9,8 +9,23 @@ using LauncherVI.Updates;
 
 Uri primary = new("https://primary.invalid/api/launcher/updates/stable/latest");
 Uri mirror = new("https://mirror.invalid/api/launcher/updates/stable/latest");
+if (args is [var isolated, "--interrupt-test"])
+{
+    // Deliberately exit without running any finally blocks in a synthetic installation.
+    string testInstall = Path.Combine(isolated, "app");
+    string testPackage = Path.Combine(isolated, "fixture.zip");
+    Assert(Path.GetFileName(isolated).StartsWith("interrupt-", StringComparison.Ordinal)
+        && File.ReadAllText(Path.Combine(testInstall, "LauncherVI.exe")) == "test-only", "isolated fixture required");
+    byte[] bytes = File.ReadAllBytes(testPackage);
+    var fixture = new UpdateRelease("0.3.3.1", "0.3.3.1", "stable", "fixture.zip", primary, "test",
+        Convert.ToHexString(SHA256.HashData(bytes)), bytes.Length, []);
+    await UpdateInstallTransaction.ApplyZipAsync(fixture, testPackage, testInstall,
+        (_, _) => { Environment.Exit(79); return Task.FromResult(false); }, default, previousVersion: "0.3.2.0");
+    throw new Exception("failed to interrupt test update");
+}
 bool watchdogOnly = args is [_, "--watchdog-only"] or [_, "--watchdog-only", _];
-string root = Path.Combine(Path.GetFullPath(watchdogOnly ? args[0] : args.Single()), Guid.NewGuid().ToString("N"));
+// The staged helper's executable path must fit CreateProcess even under a long workspace path.
+string root = Path.Combine(Path.GetFullPath(watchdogOnly ? args[0] : args.Single()), Path.GetRandomFileName());
 Directory.CreateDirectory(root);
 try
 {
@@ -47,6 +62,7 @@ try
     string publicKey = rsa.ExportSubjectPublicKeyInfoPem();
     using var handler = new FakeHandler();
     using var client = new UpdateFeedClient(handler, publicKey, "stable", [primary, mirror]);
+    PackageCleanupChecks.Run(root);
     if (watchdogOnly)
     {
         await CheckPendingUpdateWatchdogAndRollbackAsync(root, client, Sign);
@@ -317,6 +333,24 @@ static async Task CheckResilientApplyAndRollbackAsync(string root)
     }
     File.WriteAllText(Path.Combine(prepared, "added.dll"), "v0.3.3:added");
 
+    string guardBackup = Path.Combine(work, "preflight");
+    var preflight = new UpdateInstallTransaction.OverlayJournal(install, guardBackup);
+    bool checkpointReached = false;
+    await Reject<IOException>(() => preflight.ApplyAsync(prepared, default, () =>
+    {
+        Assert(files.All(rel => File.ReadAllText(Path.Combine(guardBackup, rel)) == "v0.3.2:" + rel
+            && File.ReadAllText(Path.Combine(install, rel)) == "v0.3.2:" + rel)
+            && !File.Exists(Path.Combine(install, "added.dll")), "all backups must be durable before changing any destination");
+        checkpointReached = true;
+        File.WriteAllText(Path.Combine(install, "added.dll"), "external");
+        throw new IOException("simulated checkpoint write failure");
+    }));
+    preflight.Rollback();
+    Assert(checkpointReached && File.ReadAllText(Path.Combine(install, "added.dll")) == "external"
+        && files.All(rel => File.ReadAllText(Path.Combine(install, rel)) == "v0.3.2:" + rel),
+        "a failed checkpoint must not roll back files that the journal did not write");
+    File.Delete(Path.Combine(install, "added.dll"));
+
     // 1. ApplyAsync transient lock on c.exe (~180ms) must retry and succeed atomically.
     List<string> logs = [];
     var journal1 = new UpdateInstallTransaction.OverlayJournal(install, backup, log: logs.Add);
@@ -422,7 +456,14 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     File.WriteAllBytes(pkgPath, zipBytes);
 
     // 1. ApplyZipAsync must atomically write pending-update.json on success.
-    string backup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) => Task.FromResult(true));
+    string backup = await client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0", (_, _) =>
+    {
+        var preparing = UpdateWatchdog.TryReadPendingUpdate(install);
+        Assert(preparing is { RecoveryRequired: true, BackupHashes.Count: 3, CreatedFileHashes.Count: 1 }
+            && !UpdateWatchdog.TryPromotePendingUpdate(install, "0.3.3.1"),
+            "durable recovery point must precede the child startup handshake");
+        return Task.FromResult(true);
+    });
     string pendingPath = UpdateWatchdog.GetPendingUpdatePath(install);
     Assert(File.Exists(pendingPath), "ApplyZipAsync must write pending-update.json upon confirmation");
     PendingUpdateRecord? pending = UpdateWatchdog.TryReadPendingUpdate(install);
@@ -504,7 +545,8 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
         "pending rollback must delete createdFiles and empty created directories");
     Assert(File.ReadAllText(Path.Combine(install, "legacy-dir", "old.txt")) == "legacy-content",
         "pending rollback must restore prunedDirectories if present in backup");
-    Assert(!File.Exists(pendingPath), "pending rollback must remove pending-update.json");
+    Assert(!File.Exists(pendingPath) && !Directory.Exists(backup),
+        "successful rollback must release the consumed backup and pending record");
 
     RollbackStateRecord? rbState = UpdateWatchdog.TryReadRollbackState(install);
     Assert(rbState is not null
@@ -587,13 +629,103 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
             && !File.Exists(pendingPath) && File.Exists(held) && warnings.Count == 1,
             "a locked backup must be reported without undoing promotion");
     }
+    if (OperatingSystem.IsWindows())
+    {
+        UpdateReclamation.Retry(install);
+        Assert(!Directory.Exists(untouched), "orphaned locked files are reclaimed on a later launch");
+    }
+    else Directory.Delete(untouched);
+    await CheckReclamationAsync(work, install, client, release, pkgPath);
     Console.WriteLine("PASS: post-update watchdog pending-update.json, boot counter, promotion, ExecutePendingRollback, rollback-state suppression, and redacted rollback receipt");
 }
 
 // Optional Windows integration check: pass the built UpdateHelper output directory after --watchdog-only.
+static async Task CheckReclamationAsync(string work, string install, UpdateFeedClient client,
+    UpdateRelease release, string pkgPath)
+{
+    string NewBackup() => Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"))).FullName;
+    string owned = NewBackup(), unknown = NewBackup(), failed = NewBackup(), other = NewBackup();
+    string otherInstall = Path.Combine(work, "other");
+    string log = UpdateWatchdog.GetUpdateHelperLogPath(install);
+    string timestamp = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", System.Globalization.CultureInfo.InvariantCulture);
+    string Begin(string owner, string dir, int pid) => $"{timestamp} [pid={pid}] Applying overlay from staging to '{owner}' (backup='{dir}').";
+    string End(int pid) => $"{timestamp} [pid={pid}] New version confirmed; update transaction committed.";
+    File.WriteAllLines(log + ".old", [Begin(install, owned, 42)]);
+    File.WriteAllLines(log, [End(42), Begin(install, failed, 43), End(44), Begin(otherInstall, other, 45), End(45)]);
+    string lockPath = Path.Combine(work, UpdateInstallTransaction.LockFileName);
+    using (var lease = File.Open(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        UpdateReclamation.Retry(install);
+    Assert(Directory.Exists(owned), "cleanup must defer while the helper is active");
+    string pendingPath = UpdateWatchdog.GetPendingUpdatePath(install);
+    File.WriteAllText(pendingPath, "{");
+    UpdateReclamation.Retry(install);
+    Assert(Directory.Exists(owned), "broken pending records must block orphan reclamation");
+    await Reject<InvalidOperationException>(() => client.ApplyZipAsync(release, pkgPath, install, "0.3.2.0",
+        (_, _) => Task.FromResult(true)));
+    Assert(File.ReadAllText(pendingPath) == "{", "new update must not supersede unreadable recovery data");
+    File.Delete(pendingPath);
+    UpdateReclamation.Retry(install);
+    Assert(!Directory.Exists(owned) && Directory.Exists(unknown) && Directory.Exists(failed)
+        && Directory.Exists(other), "only a proven completed update for this install across log rotation is reclaimed");
+    string retry = NewBackup();
+    UpdateReclamation.RegisterBackup(install, retry);
+    UpdateReclamation.Retry(otherInstall);
+    Assert(Directory.Exists(retry), "a sibling installation cannot consume a pending deletion");
+    UpdateReclamation.Retry(install);
+    Assert(!Directory.Exists(retry), "only the owner may collect its backup");
+
+    string displaced = Path.Combine(install, "a.launchervi-replaced-" + Guid.NewGuid().ToString("N") + ".old");
+    string manual = Path.Combine(install, "a.launchervi-replaced-manual.old");
+    File.WriteAllText(displaced, "obsolete");
+    File.WriteAllText(manual, "manual");
+    UpdateWatchdog.CleanupReplacedArtifacts(install);
+    Assert(!File.Exists(displaced) && File.Exists(manual), "only exact updater placeholders are reclaimed");
+
+    string isolated = Path.Combine(work, "interrupt-" + Guid.NewGuid().ToString("N"));
+    string app = Directory.CreateDirectory(Path.Combine(isolated, "app")).FullName;
+    string exe = Path.Combine(app, "LauncherVI.exe");
+    File.WriteAllText(exe, "test-only");
+    File.Copy(pkgPath, Path.Combine(isolated, "fixture.zip"));
+    var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+    if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        start.ArgumentList.Add(typeof(UpdateWatchdog).Assembly.Location);
+    start.ArgumentList.Add(isolated);
+    start.ArgumentList.Add("--interrupt-test");
+    using var child = Process.Start(start)!;
+    await child.WaitForExitAsync();
+    Assert(child.ExitCode == 79, "update child must exit during handshake");
+    var record = UpdateWatchdog.TryReadPendingUpdate(app)!;
+    Assert(record is { RecoveryRequired: true } && !UpdateWatchdog.TryPromotePendingUpdate(app, record.NewVersion)
+        && UpdateWatchdog.TryReadPendingUpdateForVersion(app, record.NewVersion) is null,
+        "interrupted update must never enter normal observation");
+    UpdateReclamation.Retry(app);
+    Assert(Directory.Exists(record.BackupDirectory), "interrupted backup must survive cleanup");
+    string created = Path.Combine(app, "added", "new-feature.dll");
+    string original = File.ReadAllText(created);
+    File.WriteAllText(created, "user-edited");
+    string checkpoint = UpdateWatchdog.GetPendingUpdatePath(app);
+    using (var lease = File.Open(Path.Combine(isolated, UpdateInstallTransaction.LockFileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+    {
+        await Reject<InvalidDataException>(() => Task.FromResult(UpdateWatchdog.ExecutePendingRollback(checkpoint, lease, "test")));
+        Assert(File.ReadAllText(created) == "user-edited" && File.Exists(checkpoint), "recovery respects changes to new files");
+        File.WriteAllText(created, original);
+        string saved = Path.Combine(record.BackupDirectory, "LauncherVI.exe");
+        File.WriteAllText(saved, "broken");
+        await Reject<InvalidDataException>(() => Task.FromResult(UpdateWatchdog.ExecutePendingRollback(checkpoint, lease, "test")));
+        Assert(File.Exists(created) && File.Exists(checkpoint), "corrupt backup must not modify the installation");
+        File.WriteAllText(saved, "test-only");
+        UpdateWatchdog.ExecutePendingRollback(checkpoint, lease, "test");
+    }
+    UpdateReclamation.Retry(app);
+    Assert(File.ReadAllText(exe) == "test-only" && !File.Exists(created) && !File.Exists(checkpoint)
+        && !Directory.Exists(record.BackupDirectory) && !Directory.EnumerateDirectories(isolated, ".launchervi-update-*")
+            .Any(path => Path.GetFileName(path) != ".launchervi-update-runtime"), "rollback and cleanup survive abrupt process termination");
+    Console.WriteLine("PASS: interrupted overlay recovery, changed file and damaged backup guards, retry and owner-scoped reclamation");
+}
+
 static async Task CheckStagedRollbackHelperAsync(string root, string helperOutput)
 {
-    string work = Path.Combine(root, "watchdog-helper");
+    string work = Path.Combine(root, "h");
     string install = Directory.CreateDirectory(Path.Combine(work, "app")).FullName;
     string backup = Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"))).FullName;
     string runtimeRoot = UpdateHelperStaging.GetRuntimeRoot(install);
@@ -617,7 +749,7 @@ static async Task CheckStagedRollbackHelperAsync(string root, string helperOutpu
     using var helper = Process.Start(start)!;
     await helper.WaitForExitAsync();
     Assert(helper.ExitCode == 0 && File.ReadAllText(exe) == "old"
-        && !File.Exists(Path.Combine(install, "added.dll")) && !File.Exists(pending)
+        && !File.Exists(Path.Combine(install, "added.dll")) && !File.Exists(pending) && !Directory.Exists(backup)
         && UpdateWatchdog.TryReadRollbackState(install)?.BlockedVersion == "0.3.3.1",
         $"staged UpdateHelper --rollback-pending must restore files and clear pending (exit={helper.ExitCode})");
     Console.WriteLine("PASS: staged UpdateHelper --rollback-pending with an isolated installation");

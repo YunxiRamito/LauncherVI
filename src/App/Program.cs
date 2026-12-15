@@ -61,6 +61,15 @@ public static class Program
                 LauncherLog.Warn("update", "检测到自更新事务仍在进行，本次启动已让位退出。");
                 return 0;
             }
+            // The interrupted overlay may still contain the *previous* executable.
+            // Resolve by installation, not by the currently loaded version number.
+            if (Updates.UpdateWatchdog.TryReadPendingUpdate(installDir) is { RecoveryRequired: true })
+            {
+                if (Updates.UpdateHelperLauncher.TryLaunchPendingRollbackSync(installDir, "interrupted-update"))
+                    return 0;
+                LauncherLog.Error("update", "无法启动中断更新的恢复助手，已保留恢复点并停止加载。");
+                return 1;
+            }
             Updates.UpdateWatchdog.CleanupReplacedArtifacts(installDir);
         }
 
