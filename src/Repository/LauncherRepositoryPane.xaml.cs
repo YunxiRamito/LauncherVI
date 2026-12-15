@@ -529,6 +529,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     /// <summary>多构建版本展开第二个下拉框；单构建隐藏，并把自动匹配结果写进状态行。</summary>
     private void PopulateBuildBox(RepositoryRow row, RepositoryRecord repository, RepositoryVersion version)
     {
+        row.InstallButton.IsEnabled = !version.Retired && _job is null;
         row.BuildBox.Items.Clear();
         var builds = version.Builds;
         // 默认构建也按选中的牌子挑：牌子切到 AMD 时不该默认选中本机那张 NVIDIA 卡的构建。
@@ -671,7 +672,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     {
         if (_job is not null)
             return;
-        if (!build.Asset.IsUsable)
+        if (version.Retired || !build.Asset.IsUsable)
         {
             MainWindow.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild");
             ShowActionNotice("repositoryActionUnavailable");
@@ -734,7 +735,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             if (!ReferenceEquals(_job, job))
                 return;
             stage = "deploy-install";
-            var installedRecord = LauncherInstalledBuilds.Record(new InstalledBuild
+            var installedRecord = LauncherRepositoryContractCache.RecordInstalled(version, new InstalledBuild
             {
                 Repo = repository.Repo,
                 Version = version.Name,
@@ -796,7 +797,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 _cancellation?.Dispose();
                 _cancellation = null;
                 DemoCancelButton.Visibility = Visibility.Collapsed;
-                row.InstallButton.IsEnabled = true;
+                row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false };
                 row.DemoBar.Visibility = Visibility.Collapsed;
                 BuildRepositoryRows();
                 if (installed)

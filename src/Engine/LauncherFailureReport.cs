@@ -45,7 +45,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             or "launch-executable" or "launch-save" or "launch-process" or "launch-early-exit" or "precompile")) return null;
         var cause = error?.GetBaseException();
         if (cause is OperationCanceledException && operation != "Timeout") return null;
-        string op = operation is "NoRepository" or "NoVersion" or "NoBuild" or "Quota" or "Authorization"
+        string op = operation is "NoRepository" or "NoVersion" or "NoBuild" or "Registration" or "Quota" or "Authorization"
             or "Network" or "Create" or "Write" or "Missing" or "Invalid" or "XboxTitle" or "Manual" or "Automatic"
             or "Required" or "Optional" or "Custom" or "SeriesS" or "Larp" or "Timeout" or "BeforeWindow"
             or "EarlyExit" ? operation : "none";

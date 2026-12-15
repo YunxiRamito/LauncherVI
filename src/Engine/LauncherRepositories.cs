@@ -74,6 +74,9 @@ internal sealed class RepositoryVersion
     /// </summary>
     internal bool Retired { get; set; }
 
+    // 保留解析时的原始节点引用，登记时仅复制所选版本，未知契约字段也能原样保存。
+    internal (JsonObject Repository, JsonObject Version)? ContractSource { get; init; }
+
     internal string BuiltAt { get; init; } = string.Empty;
 
     /// <summary>版本更新日志/构建说明（来自 <c>repos.json</c> 的 <c>notes</c> 数组或文本）。</summary>
@@ -427,6 +430,7 @@ internal sealed class RepositoryCatalog
                     var (notes, localizedNotes) = ParseNotes(versionObject["notes"]);
                     versions.Add(new RepositoryVersion
                     {
+                        ContractSource = (item, versionObject),
                         Name = Text(versionObject["name"]),
                         Label = Text(versionObject["label"]),
                         BuiltAt = Text(versionObject["builtAt"]),
@@ -1269,7 +1273,7 @@ internal sealed class RepositoryDownloader
         }
 
         // 线上还在的版本以线上契约为准并刷新快照；线上已经没有、本机还装着的版本用快照补回。
-        var merged = LauncherRepositoryContractCache.Apply(body, live);
+        var merged = LauncherRepositoryContractCache.Apply(live);
         merged.Etag = etag;
         merged.ContentHash = HashCatalogBody(body);
         return merged;
@@ -1302,6 +1306,7 @@ internal sealed class RepositoryDownloader
 
             if (response.StatusCode == HttpStatusCode.NotModified && current is not null)
             {
+                LauncherRepositoryContractCache.Backfill(current);
                 if (response.Headers.ETag is { } freshEtag)
                     current.Etag = freshEtag.ToString();
                 return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
@@ -1316,13 +1321,14 @@ internal sealed class RepositoryDownloader
 
             if (current is not null && string.Equals(current.ContentHash, hash, StringComparison.Ordinal))
             {
+                LauncherRepositoryContractCache.Backfill(current);
                 if (!string.IsNullOrWhiteSpace(etag))
                     current.Etag = etag;
                 return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
             }
 
             RepositoryCatalog live = RepositoryCatalog.Parse(body);
-            RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(body, live);
+            RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(live);
             merged.Etag = etag;
             merged.ContentHash = hash;
             return new CatalogRefreshResult(merged, Updated: true, NotModified: false, UsedFallback: false, Error: null);
@@ -1472,7 +1478,7 @@ internal sealed class RepositoryDownloader
         return new RepositoryQuotaException(retryAfter, quota, message);
     }
 
-    private static async Task<bool> MatchesAsync(string file, string sha256, CancellationToken cancellation)
+    internal static async Task<bool> MatchesAsync(string file, string sha256, CancellationToken cancellation)
     {
         if (string.IsNullOrWhiteSpace(sha256))
             return true;

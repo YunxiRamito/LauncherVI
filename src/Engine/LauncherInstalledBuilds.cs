@@ -110,10 +110,10 @@ internal static class LauncherInstalledBuilds
                            IsPresent(item));
 
     // One snapshot per refresh, never shared across installs, removals or catalog requests.
-    internal static Func<string, string, bool> CaptureInstalledVersions()
+    internal static Func<string, string, bool> CaptureInstalledVersions(bool forUpdate = false)
     {
         var byRepo = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in Load())
+        foreach (var entry in Load(forUpdate))
         {
             if (!IsPresent(entry)) continue;
             if (!byRepo.TryGetValue(entry.Repo, out var versions))

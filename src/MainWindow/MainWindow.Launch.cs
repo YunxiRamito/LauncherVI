@@ -1425,23 +1425,6 @@ public sealed partial class MainWindow
 
         StartStage(_text.Get("launchDeploying"));
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        RepositoryCatalog catalog;
-        try
-        {
-            catalog = await downloader.FetchCatalogAsync(token).ConfigureAwait(true);
-            _repositoryCatalog = catalog;
-            LauncherRuntime.RepositoryCatalog = catalog;
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                          or TaskCanceledException or UnauthorizedAccessException)
-        {
-            token.ThrowIfCancellationRequested();
-            ReportLaunchJobFailure(job, "deploy-catalog", error: error,
-                operation: error is OperationCanceledException ? "Timeout" : null);
-            await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
-            return null;
-        }
-
         var progress = new Progress<(long Received, long Total)>(value =>
         {
             double fraction = value.Total > 0 ? Math.Clamp(value.Received / (double)value.Total, 0, 1) : 0;
@@ -1451,9 +1434,33 @@ public sealed partial class MainWindow
             UpdateStageCaption(text);
         });
 
-        var result = await LauncherRepositoryInstall
-            .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token)
-            .ConfigureAwait(true);
+        RepositoryInstallResult result;
+        var local = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
+            repo, wanted, token).ConfigureAwait(true);
+        if (local is not null)
+            result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local);
+        else
+        {
+            RepositoryCatalog catalog;
+            try
+            {
+                catalog = await downloader.FetchCatalogAsync(token, allowOffline: false).ConfigureAwait(true);
+                _repositoryCatalog = catalog;
+                LauncherRuntime.RepositoryCatalog = catalog;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+                                              or TaskCanceledException or UnauthorizedAccessException)
+            {
+                token.ThrowIfCancellationRequested();
+                ReportLaunchJobFailure(job, "deploy-catalog", error: error,
+                    operation: error is OperationCanceledException ? "Timeout" : null);
+                await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
+                return null;
+            }
+            result = await LauncherRepositoryInstall
+                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token)
+                .ConfigureAwait(true);
+        }
         if (!result.Ok)
         {
             token.ThrowIfCancellationRequested();
