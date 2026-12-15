@@ -66,6 +66,7 @@ try
     if (watchdogOnly)
     {
         await CheckPendingUpdateWatchdogAndRollbackAsync(root, client, Sign);
+        await CheckRepeatedPromotionsAsync(root, client, Sign);
         if (args.Length == 3)
             await CheckStagedRollbackHelperAsync(root, args[2]);
         return;
@@ -416,6 +417,68 @@ static async Task CheckResilientApplyAndRollbackAsync(string root)
     Assert(File.ReadAllText(Path.Combine(install, "d.pri")) == "v0.3.2:d.pri", "file #4 AFTER locked file #3 must still be restored");
     Assert(File.ReadAllText(Path.Combine(install, "src", "e.xbf")) == "v0.3.2:" + Path.Combine("src", "e.xbf"), "file #5 AFTER locked file #3 must still be restored");
     Assert(!File.Exists(Path.Combine(install, "added.dll")), "newly created file must still be deleted");
+}
+
+// A deferred backup may still exist when the next update starts. Exercise
+// multiple real apply/promote transactions against the same synthetic install.
+static async Task CheckRepeatedPromotionsAsync(string root, UpdateFeedClient client,
+    Func<byte[], string, string, byte[]> sign)
+{
+    string work = Path.Combine(root, "cycles");
+    string app = Directory.CreateDirectory(Path.Combine(work, "app")).FullName;
+    string staging = Directory.CreateDirectory(Path.Combine(work, "staging")).FullName;
+    string exe = Path.Combine(app, "LauncherVI.exe");
+    string unrelated = Directory.CreateDirectory(Path.Combine(work, ".launchervi-rollback-" + Guid.NewGuid().ToString("N"))).FullName;
+    string sentinel = Path.Combine(unrelated, "keep.txt");
+    File.WriteAllText(sentinel, "unowned");
+    string installed = "0.3.7.0";
+    File.WriteAllText(exe, installed);
+    string? deferred = null;
+    for (int i = 1; i <= 8; i++)
+    {
+        string version = $"0.3.7.{i}";
+        byte[] bytes = Archive("LauncherVI.exe", version);
+        var release = client.VerifyConfiguredEnvelope(sign(bytes, version, "stable"),
+            new Uri("https://primary.invalid/api/launcher/updates/stable/latest"));
+        string package = Path.Combine(staging, $"{Guid.NewGuid():N}-{release.PackageFile}");
+        File.WriteAllBytes(package, bytes);
+        try
+        {
+            if (i == 5)
+            {
+                bool started = false;
+                await Reject<InvalidOperationException>(() => client.ApplyZipAsync(release, package, app, installed, (_, _) =>
+                {
+                    started = File.ReadAllText(exe) == version;
+                    return Task.FromResult(false);
+                }));
+                Assert(started && File.ReadAllText(exe) == installed, "failed handshake must restore the last promoted version");
+            }
+            else
+            {
+                string backup = await client.ApplyZipAsync(release, package, app, installed, (_, _) => Task.FromResult(true));
+                UpdateReclamation.Retry(app);
+                Assert(File.ReadAllText(Path.Combine(backup, "LauncherVI.exe")) == installed &&
+                    (deferred is null || Directory.Exists(deferred)), "pending update must block reclamation across generations");
+                using var held = i == 3 && OperatingSystem.IsWindows()
+                    ? File.OpenRead(Path.Combine(backup, "LauncherVI.exe")) : null;
+                Assert(UpdateWatchdog.TryPromotePendingUpdate(app, version), "promotion failed in cycle " + i);
+                installed = version;
+                deferred = held is null ? null : backup;
+            }
+        }
+        finally { UpdatePackageCleanup.Release(staging, package); }
+
+        if (deferred is null)
+            UpdateReclamation.Retry(app);
+        Assert(File.ReadAllText(exe) == installed && !UpdateReclamation.PendingExists(app)
+            && !Directory.EnumerateFiles(staging).Any(), "mixed version, stale checkpoint or ZIP in cycle " + i);
+        Assert(File.ReadAllText(sentinel) == "unowned" && (deferred is null || Directory.Exists(deferred))
+            && Directory.GetDirectories(work, ".launchervi-rollback-*").Length == (deferred is null ? 1 : 2)
+            && Directory.GetFiles(Path.Combine(UpdateHelperStaging.GetRuntimeRoot(app), "reclaim"), "*.owner").Length
+                == (deferred is null ? 0 : 1), "leaked backup or claim in cycle " + i);
+    }
+    Console.WriteLine("PASS: eight consecutive updates with deferred cleanup, failed handshake and an unrelated backup");
 }
 
 static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
@@ -808,11 +871,11 @@ static async Task CheckHealthReporterOffUiThreadAsync()
 }
 
 static HttpResponseMessage Response(byte[] body) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
-static byte[] Archive(string name)
+static byte[] Archive(string name, string contents = "new")
 {
     using var stream = new MemoryStream();
     using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
-    using (var file = zip.CreateEntry(name).Open()) file.Write(Encoding.UTF8.GetBytes("new"));
+    using (var file = zip.CreateEntry(name).Open()) file.Write(Encoding.UTF8.GetBytes(contents));
     return stream.ToArray();
 }
 static void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
