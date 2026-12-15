@@ -165,6 +165,15 @@ internal sealed class LauncherThemePackAlreadyInstalledException : LauncherTheme
     internal string Id { get; }
 }
 
+internal sealed class LauncherThemePackRestoreException : LauncherThemePackStoreException
+{
+    internal LauncherThemePackRestoreException(string backupPath, Exception swapError, Exception restoreError)
+        : base($"The previous theme could not be restored. Its backup is at {backupPath}",
+            backupPath, new AggregateException(swapError, restoreError))
+    {
+    }
+}
+
 internal sealed class LauncherThemePackSpaceException : IOException
 {
     internal LauncherThemePackSpaceException(string message, string? path = null, Exception? innerException = null)
@@ -387,13 +396,11 @@ internal sealed class LauncherThemePackStore
             var destinationPath = Path.Combine(_rootPath, stagedPack.Id);
             if (replaceExisting && PathEntryExists(destinationPath))
             {
-                var existingAttributes = File.GetAttributes(destinationPath);
-                EnsureOrdinaryDirectory(destinationPath, existingAttributes,
-                    "The installed theme directory must be a normal directory.");
-                EnsureNoReparsePointsRecursively(destinationPath);
-                cancellationToken.ThrowIfCancellationRequested();
+                // The UI's installed list may predate the download. Never discard an unrelated
+                // directory or user files added since the theme was last loaded.
+                _ = LoadPackFromDirectory(destinationPath, expectedDirectoryId: stagedPack.Id);
                 var backupPath = CreateReservedStagingPath();
-                ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, MoveDirectoryWithRetry);
+                ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, Directory.Move, cancellationToken);
                 stagingPath = null;
                 // A failed restore must leave the backup available for recovery.
                 TryDeleteStagingDirectory(backupPath);
@@ -434,25 +441,25 @@ internal sealed class LauncherThemePackStore
         string stagingPath,
         string destinationPath,
         string backupPath,
-        Action<string, string> move)
+        Action<string, string> move,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(move);
-        move(destinationPath, backupPath);
+        MoveDirectoryWithRetry(destinationPath, backupPath, move, cancellationToken);
         try
         {
-            move(stagingPath, destinationPath);
+            MoveDirectoryWithRetry(stagingPath, destinationPath, move, cancellationToken);
         }
-        catch
+        catch (Exception swapError)
         {
             try
             {
-                move(backupPath, destinationPath);
+                // Once the old directory has moved, cancellation must never stop its restoration.
+                MoveDirectoryWithRetry(backupPath, destinationPath, move, CancellationToken.None);
             }
             catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
             {
-                throw new LauncherThemePackStoreException(
-                    "The previous theme could not be restored after a failed upgrade; it is preserved in the staging backup directory.",
-                    backupPath, restoreError);
+                throw new LauncherThemePackRestoreException(backupPath, swapError, restoreError);
             }
             throw;
         }
@@ -601,19 +608,24 @@ internal sealed class LauncherThemePackStore
         throw new IOException("Could not allocate a unique theme staging directory.");
     }
 
-    private static void MoveDirectoryWithRetry(string sourcePath, string destinationPath)
+    private static void MoveDirectoryWithRetry(
+        string sourcePath,
+        string destinationPath,
+        Action<string, string> move,
+        CancellationToken cancellationToken)
     {
         const int maxAttempts = 3;
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                Directory.Move(sourcePath, destinationPath);
+                cancellationToken.ThrowIfCancellationRequested();
+                move(sourcePath, destinationPath);
                 return;
             }
             catch (IOException error) when (IsTransientMoveFailure(error) && attempt < maxAttempts)
             {
-                Thread.Sleep(100 * attempt);
+                cancellationToken.WaitHandle.WaitOne(100 * attempt);
             }
         }
     }

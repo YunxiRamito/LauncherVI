@@ -700,15 +700,33 @@ internal sealed class AiChatOrchestrator
         {
             if (JsonNode.Parse(raw) is JsonObject args)
             {
-                _ = args.Count; // Materialize keys now, including duplicate-key errors.
+                ValidateArguments(args);
                 return args;
             }
         }
-        catch (Exception error) when (error is JsonException or ArgumentException)
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
             throw AiProtocolParsers.InvalidToolCall();
         }
         throw AiProtocolParsers.InvalidToolCall();
+    }
+
+    // JsonNode defers duplicate-key checks and string decoding until access. Force
+    // them throughout the bounded JSON tree before the first tool in the batch runs.
+    private static void ValidateArguments(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var entry in obj) ValidateArguments(entry.Value);
+                break;
+            case JsonArray array:
+                foreach (var item in array) ValidateArguments(item);
+                break;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                _ = value.GetValue<string>();
+                break;
+        }
     }
 
     private static string BuildByokSystemPrompt(LauncherAiSettings settings, JsonObject? turnState)

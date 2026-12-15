@@ -4094,11 +4094,11 @@ await CheckRepositoryContractsAsync();
 async Task CheckRepositoryContractsAsync()
 {
     const string Sha = "59ec4f75bcd2c1dd2988b60b935fb902dc4fbc608e2739e91c335b403ef76f9b";
-    static string VersionNode(string name, string arg) => $$"""
+    static string VersionNode(string name, string arg, string? sha = null) => $$"""
         {
           "name": "{{name}}",
           "builds": [ { "id": "universal", "executable": { "assetId": "{{name}}-exe", "fileName": "x.exe",
-            "sizeBytes": 10, "sha256": "{{Sha}}", "entryPoint": "x.exe" } } ],
+            "sizeBytes": 10, "sha256": "{{sha ?? Sha}}", "entryPoint": "x.exe" } } ],
           "launch": { "workingDirectory": "{installDir}", "executable": "{installDir}/x.exe", "arguments": ["{{arg}}"] }
         }
         """;
@@ -4109,17 +4109,26 @@ async Task CheckRepositoryContractsAsync()
     static string CatalogOf(params string[] repos) => "[" + string.Join(",", repos) + "]";
     static bool IsBoth(string repo, string version) =>
         repo == "owner/keep" && (version == "v1" || version == "v2");
+    static ILookup<string, InstalledBuild> InstalledOf(params InstalledBuild[] records) =>
+        records.ToLookup(record => record.Repo, StringComparer.OrdinalIgnoreCase);
+    static InstalledBuild MatchingBuild(string repo, string version, string sha = Sha, string buildId = "universal") => new()
+    {
+        Repo = repo, Version = version, BuildId = buildId, Directory = "/installed/" + version,
+        FileName = "x.exe", SizeBytes = 10, Sha256 = sha,
+    };
 
     string liveAll = CatalogOf(RepoJson("owner/keep", VersionNode("v1", "--old"), VersionNode("v2", "--new")));
-    var entries = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll), IsBoth);
+    var bothInstalled = InstalledOf(MatchingBuild("owner/keep", "v1"), MatchingBuild("owner/keep", "v2"));
+    var entries = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll), bothInstalled);
     Check(entries.Count == 2, "快照只保存本机已装的版本（两个都装了）");
-    var onlyV2 = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll), (repo, version) => repo == "owner/keep" && version == "v2");
+    var onlyV2 = LauncherRepositoryContractCache.Refresh([], RepositoryCatalog.Parse(liveAll),
+        InstalledOf(MatchingBuild("owner/keep", "v2")));
     Check(onlyV2.Count == 1 && onlyV2[0].Version == "v2", "未安装的版本不进快照");
 
     // 线上裁掉 v1：v1 从快照补回、标已下架；v2 仍以线上为准。
     string liveTrimmed = CatalogOf(RepoJson("owner/keep", VersionNode("v2", "--newer")));
     var trimmed = RepositoryCatalog.Parse(liveTrimmed);
-    var refreshedTrimmed = LauncherRepositoryContractCache.Refresh(entries, trimmed, IsBoth);
+    var refreshedTrimmed = LauncherRepositoryContractCache.Refresh(entries, trimmed, bothInstalled);
     var mergedTrimmed = LauncherRepositoryContractCache.Merge(trimmed, refreshedTrimmed, IsBoth);
     var keepRepo = mergedTrimmed.Find("owner/keep");
     var restoredV1 = keepRepo?.Versions.FirstOrDefault(version => version.Name == "v1");
@@ -4131,6 +4140,15 @@ async Task CheckRepositoryContractsAsync()
     Check(refreshedTrimmed.Single(entry => entry.Version == "v2").Item.ToJsonString().Contains("--newer", StringComparison.Ordinal)
           && refreshedTrimmed.Single(entry => entry.Version == "v1").Item.ToJsonString().Contains("--old", StringComparison.Ordinal),
         "线上有改动就刷新快照，线上没有的版本保留旧快照");
+
+    // 同名版本重新打包：线上构建与已装登记不再匹配时，不能用新契约覆盖旧包的快照。
+    const string RepackedSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    string liveRepacked = CatalogOf(RepoJson("owner/keep",
+        VersionNode("v1", "--repacked", RepackedSha), VersionNode("v2", "--newer")));
+    var refreshedRepacked = LauncherRepositoryContractCache.Refresh(entries, RepositoryCatalog.Parse(liveRepacked), bothInstalled);
+    Check(refreshedRepacked.Single(entry => entry.Version == "v1").Item.ToJsonString().Contains("--old", StringComparison.Ordinal)
+          && refreshedRepacked.Single(entry => entry.Version == "v1").Item.ToJsonString().Contains(Sha, StringComparison.Ordinal),
+        "同名版本重新打包不覆盖已装构建的旧快照");
 
     // 整个仓库被删：仓库仍在列表里，标题等仓库信息来自快照。
     var otherLive = RepositoryCatalog.Parse(CatalogOf(RepoJson("owner/other", VersionNode("o1", "--o"))));
@@ -4197,6 +4215,36 @@ async Task CheckRepositoryContractsAsync()
     var pulled = LauncherRepositoryContractCache.Apply(RepositoryCatalog.Parse("[]"));
     Check(pulled.Find("owner/first")?.Versions.Single() is { Retired: true },
         "首次安装后立即整仓下架也能补回");
+
+    // 全空白摘要既不是空（未声明），也不是有效 SHA-256，不能绕过校验。
+    string blankSha = new string(' ', 64);
+    var blankCatalog = RepositoryCatalog.Parse(CatalogOf(
+        RepoJson("owner/blank", VersionNode("v1", "--blank", blankSha))));
+    var blankBuild = blankCatalog.Find("owner/blank")!.Versions.Single().Builds.Single();
+    Check(blankBuild.Asset.Sha256.Length == 0, "全空白 SHA-256 在解析时被清空");
+    var blankSettings = new LauncherSettings();
+    string blankDir = blankSettings.RepoDirFor("owner/blank", "v1", "universal");
+    string blankExe = Path.Combine(blankDir, "x.exe");
+    try
+    {
+        Directory.CreateDirectory(blankDir);
+        File.WriteAllBytes(blankExe, payload);
+        Check(!await RepositoryDownloader.MatchesAsync(blankExe, blankSha, CancellationToken.None),
+            "全空白摘要不能跳过哈希校验");
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = "owner/blank", Version = "v1", BuildId = "universal", Directory = blankDir,
+            FileName = "x.exe", SizeBytes = payload.Length, Sha256 = blankSha,
+        });
+        Check(await LauncherRepositoryInstall.FindVerifiedLocalAsync(blankCatalog, blankSettings, "owner/blank", "v1",
+                  CancellationToken.None) is null,
+            "全空白摘要不能通过退役版本的本地复用校验");
+    }
+    finally
+    {
+        LauncherInstalledBuilds.Forget("owner/blank", "v1", "universal");
+        try { Directory.Delete(blankDir, recursive: true); } catch { }
+    }
 
     // 已登记、没有快照的旧安装。304 和无 ETag 的同内容响应均须自愈。
     foreach (bool notModified in new[] { true, false })
@@ -4613,4 +4661,3 @@ internal sealed class FixtureHttpHandler(Func<HttpRequestMessage, CancellationTo
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         => responder(request, cancellationToken);
 }
-

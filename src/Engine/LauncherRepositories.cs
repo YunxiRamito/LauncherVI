@@ -526,9 +526,7 @@ internal sealed class RepositoryCatalog
             return null;
         if (fileName.IndexOfAny(['\\', '/', ':', '\0']) >= 0)
             return null;
-        string sha = Text(executable["sha256"]).ToLowerInvariant();
-        if (sha.Length > 0 && !Regex.IsMatch(sha, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant))
-            sha = string.Empty;
+        string sha = NormalizeSha256(Text(executable["sha256"]));
 
         JsonObject compatibility = build["gpuCompatibility"] as JsonObject ?? [];
         return new RepositoryBuild
@@ -539,21 +537,29 @@ internal sealed class RepositoryCatalog
             Architectures = Strings(compatibility["architectures"]),
             Models = Strings(compatibility["models"]),
             Requires = Strings(build["requires"]),
-            Asset = BuildAsset(executable),
+            Asset = BuildAsset(executable, sha),
         };
     }
 
     /// <summary>assetId / fileName / size / sha256 + entryPoint / storagePath / configFile 的容错解析。</summary>
-    private static RepositoryBuildAsset BuildAsset(JsonObject executable) => new()
+    private static RepositoryBuildAsset BuildAsset(JsonObject executable, string? sha256 = null) => new()
     {
         AssetId = Text(executable["assetId"]),
         FileName = SafeFileName(Text(executable["fileName"])),
         SizeBytes = Number(executable["sizeBytes"]),
-        Sha256 = Text(executable["sha256"]).ToLowerInvariant(),
+        Sha256 = sha256 ?? NormalizeSha256(Text(executable["sha256"])),
         EntryPoint = SafeRelative(Text(executable["entryPoint"])),
         StoragePath = SafeRelative(Text(executable["storagePath"])),
         ConfigFile = SafeRelative(Text(executable["configFile"])),
     };
+
+    // Any digest we are willing to skip verification for must first be a real SHA-256.
+    // Whitespace-only or malformed values normalize to empty instead of masquerading as one.
+    private static string NormalizeSha256(string value)
+    {
+        string sha = value.ToLowerInvariant();
+        return Regex.IsMatch(sha, "^[a-f0-9]{64}$", RegexOptions.CultureInvariant) ? sha : string.Empty;
+    }
 
     /// <summary>落盘用的文件名：不带目录分隔符、不带盘符、不是 "." / ".."；不合法一律清空。</summary>
     private static string SafeFileName(string value)
@@ -1503,12 +1509,17 @@ internal sealed class RepositoryDownloader
 
     internal static async Task<bool> MatchesAsync(string file, string sha256, CancellationToken cancellation)
     {
-        if (string.IsNullOrWhiteSpace(sha256))
+        if (sha256.Length == 0)
             return true;
+        if (!IsSha256(sha256))
+            return false;
         await using var stream = File.OpenRead(file);
         byte[] hash = await SHA256.HashDataAsync(stream, cancellation).ConfigureAwait(false);
         return string.Equals(Convert.ToHexString(hash), sha256, StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsSha256(string value) =>
+        value.Length == 64 && value.All(character => Uri.IsHexDigit(character));
 
     internal static string FormatQuota(RepositoryQuota? quota) => quota is null
         ? string.Empty

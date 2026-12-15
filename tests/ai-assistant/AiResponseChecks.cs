@@ -72,7 +72,7 @@ internal static class AiResponseChecks
                 {"type":"text","text":"hello"},
                 {"type":"tool_use","id":"u1","name":"read_a","input":{"n":42}},
                 {"type":"text","text":" world"},
-                {"type":"tool_use","id":"u2","name":"read_b","input":{}}
+                {"type":"tool_use","id":"u2","name":"read_b","input":{"items":[{"x":"a"},{"x":"b"}]}}
               ]
             }
             """;
@@ -103,7 +103,8 @@ internal static class AiResponseChecks
             executed.Add(name + args.ToJsonString());
             return Task.FromResult((true, "{}", "ok"));
         }, default);
-        check(requests == 2 && executed.SequenceEqual(["read_a{\"n\":42}", "read_b{}"]), "Each JSON tool runs once with its parameters");
+        check(requests == 2 && executed.SequenceEqual(["read_a{\"n\":42}", """read_b{"items":[{"x":"a"},{"x":"b"}]}"""]),
+            "Each JSON tool runs once and repeated keys in separate nested objects are accepted");
 
         var extended = new AiChatOrchestrator();
         for (int i = 0; i < 5; i++)
@@ -186,7 +187,10 @@ internal static class AiResponseChecks
         {
             (delta, false, "stream_incomplete"),
             (delta + done.TrimEnd(), false, "stream_incomplete"),
+            (delta + "event: done\ndata:\n\n" + done, false, "stream_incomplete"),
             (tool + heartbeat, true, "stream_incomplete"),
+            (tool + "event: tool_calls\ndata:\n\nevent: done\ndata: {\"finishReason\":\"tool_calls\"}\n\n", false, "invalid_tool_call"),
+            (tool + "event: error\ndata:  \n\nevent: done\ndata: {\"finishReason\":\"tool_calls\"}\n\n", false, "stream_incomplete"),
             ("event: quota\ndata: {}\n\n", false, "stream_incomplete"),
             ("event: usage\ndata: {\"promptTokens\":10}\n\n", false, "stream_incomplete"),
             ("event: error\ndata: {\"code\":\"bad_request\"}\n\n", false, "bad_request"),
@@ -238,15 +242,26 @@ internal static class AiResponseChecks
 
         var chat = new AiChatOrchestrator();
         AiChatMessage[] baseline = [new() { Content = "prior" }, new() { Role = "assistant", Content = "ok" }];
-        chat.RestoreHistory(baseline);
-        foreach (string? raw in new string?[] { null, "", "[]", "null", "{", "{\"x\":1,\"x\":2}" })
+        foreach (string? raw in new string?[]
         {
+            null, "", "[]", "null", "{", "{\"x\":1,\"x\":2}",
+            """{"settings":{"option":1,"option":2}}""",
+            """{"items":[{"x":1,"\u0078":2}]}""",
+            """{"items":[{"value":"\uD800"}]}"""
+        })
+        {
+            chat.RestoreHistory(baseline);
             int invoked = 0;
             bool rejected = false;
             try
             {
                 await chat.SendUserMessageCoreAsync("do not retain", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
                 {
+                    if (invoked > 0)
+                    {
+                        emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                        return Task.CompletedTask;
+                    }
                     emit(new(AiStreamEventKind.Delta, DeltaText: "draft"));
                     if (!chat.History.SequenceEqual(baseline)) throw new Exception("Pending prompt was published");
                     emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}"), new("b", "read", raw ?? "{}")]));

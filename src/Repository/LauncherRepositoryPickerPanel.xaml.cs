@@ -49,6 +49,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private bool _rebuilding;
     private bool _closing;
     private bool _committed;
+    /// <summary>当前版本是用户从列表里明确点选的；后台目录刷新不能替用户把它清空。</summary>
+    private bool _explicitVersion;
     private bool _searchOpen;
     private bool _suppressBrandChange;
     private int _generation;
@@ -105,7 +107,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     internal event EventHandler? Dismissed;
     internal event EventHandler? CustomRepositoryRequested;
 
-    internal void ClearSelection() => (SelectedRepo, SelectedVersion) = (string.Empty, string.Empty);
+    internal void ClearSelection()
+    {
+        (SelectedRepo, SelectedVersion) = (string.Empty, string.Empty);
+        _explicitVersion = false;
+    }
 
     /// <summary>目录刷新之后发现记住的版本已经不存在，选择被清掉了 —— 外壳要跟着重算按钮。</summary>
     internal event EventHandler? SelectionAdjusted;
@@ -122,6 +128,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (repo.Length > 0)
             SelectedRepo = repo;
         SelectedVersion = version;
+        _explicitVersion = false;
     }
 
     /// <summary>打开这个面板的按钮；关闭时把焦点还给它。</summary>
@@ -378,7 +385,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (preferredRepo is { Length: > 0 })
             SelectedRepo = preferredRepo;
         if (preferredVersion is not null)
+        {
+            if (!Same(preferredVersion, SelectedVersion))
+                _explicitVersion = false;
             SelectedVersion = preferredVersion;
+        }
 
         if (_useManualPicker) return;
         _level = Level.Repositories;
@@ -611,8 +622,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             var owner = _repositories.FirstOrDefault(repo => Same(repo.Repo, SelectedRepo));
             if (owner is null || owner.Versions.All(version => !Same(version.Name, SelectedVersion)))
             {
-                SelectedVersion = string.Empty;
-                SelectionAdjusted?.Invoke(this, EventArgs.Empty);
+                // 明确点选的版本即使刚好被目录裁掉也保留目标：启动时会按明确目标校验并
+                // 报错，而不是悄悄回退到另一个版本。只有过期的记忆选择才自动清空。
+                if (!_explicitVersion)
+                {
+                    SelectedVersion = string.Empty;
+                    SelectionAdjusted?.Invoke(this, EventArgs.Empty);
+                }
             }
         }
 
@@ -1995,6 +2011,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _committed = true;
         SelectedRepo = item.Repo;
         SelectedVersion = item.Version;
+        _explicitVersion = true;
         Dismiss();
         RepositoryChosen?.Invoke(this, item.Repo);
     }

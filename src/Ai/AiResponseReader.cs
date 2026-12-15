@@ -112,7 +112,10 @@ internal static class AiResponseReader
 
         void Dispatch()
         {
-            if (data.Length > 0) onEvent(eventName, data.ToString());
+            // An empty official tool/error frame must not disappear between a
+            // valid tool batch and its terminal event. Comments still stay silent.
+            if (data.Length > 0 || (terminalReceived is not null && eventName.Length > 0))
+                onEvent(eventName, data.ToString());
             data.Clear();
             eventBytes = 0;
             eventName = "";
