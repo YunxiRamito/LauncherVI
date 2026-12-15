@@ -517,7 +517,8 @@ internal static partial class LauncherBenchmarkCollector
         try
         {
             if (activityGate is not null && ReferenceEquals(factory, DefaultFrameSamplerFactory))
-                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive, () => activityGate.IsGameForeground, () => fpsFallback.IsInWorld);
+                return EtwDxgiFrameSampler.TryStart(pid, 0, () => activityGate.IsActive,
+                    isInWorld: () => fpsFallback.IsInWorld, foreground: activityGate.Foreground);
             return factory(pid, WarmupSkipSeconds);
         }
         catch

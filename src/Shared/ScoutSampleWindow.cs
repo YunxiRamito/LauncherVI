@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace LauncherVI;
 
 /// <summary>
@@ -135,6 +137,238 @@ internal static class ScoutCapture
         ScoutCaptureFeedback.FrameGenUnresolved => "scoutFeedbackFrameGen",
         _ => string.Empty
     };
+}
+
+internal enum ForegroundOwnership : byte
+{
+    Unknown,
+    Other,
+    Game,
+    OwnedChild
+}
+
+internal readonly record struct OwnedProcess(int Pid, int ParentPid, long StartTicks);
+
+/// <summary>
+/// Pure process-ownership policy. A foreground window is accepted only for the
+/// original game process (matched by start time) or a descendant whose parent
+/// chain reaches it with non-decreasing creation times. PID reuse, missing
+/// identity, cycles and unrelated foreground windows are not accepted.
+/// </summary>
+internal static class GameProcessOwnership
+{
+    internal static ForegroundOwnership Resolve(int rootPid, long rootStartTicks,
+        IReadOnlyList<OwnedProcess> processes, int foregroundPid)
+    {
+        if (rootPid <= 0 || rootStartTicks <= 0 || foregroundPid <= 0)
+            return ForegroundOwnership.Unknown;
+        var byPid = new Dictionary<int, OwnedProcess>();
+        foreach (var process in processes)
+        {
+            if (process.Pid <= 0 || process.StartTicks <= 0)
+                continue;
+            byPid[process.Pid] = process;
+        }
+        if (!byPid.TryGetValue(rootPid, out var root) || root.StartTicks != rootStartTicks)
+            return ForegroundOwnership.Unknown;
+        if (foregroundPid == rootPid)
+            return ForegroundOwnership.Game;
+
+        var visited = new HashSet<int>();
+        int current = foregroundPid;
+        while (current != rootPid)
+        {
+            if (current <= 0 || !visited.Add(current) || visited.Count > 64)
+                return ForegroundOwnership.Other;
+            if (!byPid.TryGetValue(current, out var node) || node.ParentPid <= 0)
+                return ForegroundOwnership.Other;
+            if (!byPid.TryGetValue(node.ParentPid, out var parent))
+                return ForegroundOwnership.Other;
+            // A parent created after its child means the parent PID was reused.
+            if (node.StartTicks < parent.StartTicks)
+                return ForegroundOwnership.Other;
+            current = parent.Pid;
+        }
+        return ForegroundOwnership.OwnedChild;
+    }
+}
+
+internal enum ActivityArmReason : byte
+{
+    None,
+    Input,
+    InputHold,
+    ConfirmedInWorld
+}
+
+/// <summary>
+/// Publishes one (epoch, foreground PID) pair atomically. The epoch advances
+/// whenever the proven foreground identity changes, including background/Unknown
+/// transitions; frame samplers use it to reset their interval timestamp.
+/// </summary>
+internal sealed class ForegroundContinuity
+{
+    private long _state; // high 32 bits: epoch, low 32 bits: foreground PID
+
+    internal (int Pid, long Epoch) Read()
+    {
+        long state = Volatile.Read(ref _state);
+        return ((int)(state & int.MaxValue), state >> 32);
+    }
+
+    internal void Publish(int pid)
+    {
+        long state = Volatile.Read(ref _state);
+        pid = Math.Max(0, pid);
+        if ((state & int.MaxValue) == pid)
+            return;
+        long epoch = (state >> 32) + 1;
+        Interlocked.Exchange(ref _state, (epoch << 32) | (uint)pid);
+    }
+}
+
+/// <summary>
+/// Frame-interval guard shared by the ETW sampler and synthetic tests. The
+/// first frame of a new foreground epoch only seeds the timestamp; it never
+/// turns a background/Unknown gap or a PID switch into one fake frame.
+/// </summary>
+internal sealed class FrameIntervalTracker
+{
+    private long _lastTimestamp;
+    private long _lastEpoch;
+
+    internal void Block(long epoch)
+    {
+        _lastTimestamp = 0;
+        _lastEpoch = epoch;
+    }
+
+    internal void Seed(long timestamp, long epoch)
+    {
+        _lastTimestamp = timestamp;
+        _lastEpoch = epoch;
+    }
+
+    internal bool Observe(long timestamp, long epoch, double ticksToMs, double maxDeltaMs, out double deltaMs)
+    {
+        deltaMs = 0;
+        if (_lastEpoch != epoch)
+        {
+            _lastTimestamp = 0;
+            _lastEpoch = epoch;
+        }
+        if (_lastTimestamp == 0)
+        {
+            _lastTimestamp = timestamp;
+            return false;
+        }
+        deltaMs = (timestamp - _lastTimestamp) * ticksToMs;
+        _lastTimestamp = timestamp;
+        return deltaMs >= 0.5 && deltaMs <= maxDeltaMs;
+    }
+}
+
+/// <summary>
+/// Pure gate state for foreground tracking, input residues and active-time
+/// accounting. Unknown/background ownership never arms or credits time and
+/// clears pending input counts; active time is only credited while foreground
+/// is proven to belong to this game instance.
+/// </summary>
+internal sealed class ActivityGateState
+{
+    private readonly Queue<long> _recentInputs = new();
+    private readonly int _requiredInputs;
+    private readonly int _windowMs;
+    private readonly int _autoArmMs;
+    private readonly long _maxActiveDeltaMs;
+    private long _activeMs;
+    private long _lastTick;
+    private long _inWorldSince;
+    private volatile bool _armed;
+    private volatile bool _foreground;
+    private volatile ActivityArmReason _armReason;
+
+    internal ActivityGateState(int requiredInputs = 4, int windowMs = 6000,
+        int autoArmMs = 20_000, long maxActiveDeltaMs = 2000)
+    {
+        _requiredInputs = Math.Max(1, requiredInputs);
+        _windowMs = Math.Max(1000, windowMs);
+        _autoArmMs = Math.Max(0, autoArmMs);
+        _maxActiveDeltaMs = Math.Max(0, maxActiveDeltaMs);
+    }
+
+    internal bool IsArmed => _armed;
+    internal bool IsForeground => _foreground;
+    internal ActivityArmReason ArmReason => _armReason;
+    internal long ActiveMilliseconds => Interlocked.Read(ref _activeMs);
+    internal int ActiveSeconds => (int)Math.Round(ActiveMilliseconds / 1000.0);
+
+    /// <summary>
+    /// Returns true when this call armed the gate. While unarmed, a confirmed
+    /// in-world signal only auto-arms after the required foreground time.
+    /// </summary>
+    internal bool Update(long now, ForegroundOwnership ownership, bool confirmedInWorld)
+    {
+        bool foreground = ownership is ForegroundOwnership.Game or ForegroundOwnership.OwnedChild;
+        bool wasForeground = _foreground;
+        _foreground = foreground;
+        if (!_armed)
+        {
+            if (!foreground)
+            {
+                _inWorldSince = 0;
+                _recentInputs.Clear();
+                return false;
+            }
+            if (!confirmedInWorld)
+            {
+                _inWorldSince = 0;
+                return false;
+            }
+            if (_inWorldSince == 0)
+            {
+                _inWorldSince = now;
+                return false;
+            }
+            if (now - _inWorldSince < _autoArmMs)
+                return false;
+            Arm(now, ActivityArmReason.ConfirmedInWorld);
+            return true;
+        }
+
+        long delta = Math.Clamp(now - _lastTick, 0, _maxActiveDeltaMs);
+        if (wasForeground && foreground && delta > 0)
+            Interlocked.Add(ref _activeMs, delta);
+        _lastTick = Math.Max(_lastTick, now);
+        return false;
+    }
+
+    /// <summary>
+    /// Records only inputs observed while proven foreground. Leaving the
+    /// foreground clears the queue so pre-background inputs cannot re-arm it.
+    /// </summary>
+    internal bool RecordInputs(long now, int newInputCount, bool holdTrigger)
+    {
+        if (_armed || !_foreground)
+            return false;
+        for (int index = 0; index < newInputCount; index++)
+            _recentInputs.Enqueue(now);
+        while (_recentInputs.Count > 0 && now - _recentInputs.Peek() > _windowMs)
+            _recentInputs.Dequeue();
+        if (!holdTrigger && _recentInputs.Count < _requiredInputs)
+            return false;
+        Arm(now, holdTrigger ? ActivityArmReason.InputHold : ActivityArmReason.Input);
+        return true;
+    }
+
+    private void Arm(long now, ActivityArmReason reason)
+    {
+        _armReason = reason;
+        _lastTick = now;
+        _inWorldSince = 0;
+        _recentInputs.Clear();
+        _armed = true;
+    }
 }
 
 internal enum ScoutCaptureFeedback
