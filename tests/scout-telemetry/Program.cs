@@ -136,6 +136,154 @@ Check(ScoutConsentPlan.Resolve(true, true, false, 7, 8) == ScoutAccountAction.No
 Check(ScoutConsentPlan.Resolve(false, false, false, 0, 7) == ScoutAccountAction.None, "first refusal is local");
 Check(ScoutConsentPlan.Resolve(true, true, false, 0, 0) == ScoutAccountAction.None, "signed out");
 
+const long rootStart = 10_000;
+string gameImage = Path.GetFullPath(Path.Combine("port", "game.exe"));
+Check(ProcessOwnershipProbe.IsGameImage(gameImage, Path.GetFullPath(Path.Combine("port", "bin", "render.exe"))),
+    "same installation child can own the foreground");
+Check(!ProcessOwnershipProbe.IsGameImage(gameImage, Path.GetFullPath(Path.Combine("port-tools", "browser.exe"))) &&
+      !ProcessOwnershipProbe.IsGameImage(gameImage, null) &&
+      !ProcessOwnershipProbe.IsGameImage(gameImage, "unknown.exe"),
+    "external or unidentified child windows are excluded");
+var rootProcess = new OwnedProcess(100, 0, rootStart);
+var childProcess = new OwnedProcess(200, 100, 11_000);
+var grandchildProcess = new OwnedProcess(300, 200, 12_000);
+var unrelatedProcess = new OwnedProcess(400, 0, 13_000);
+var processes = new[] { rootProcess, childProcess, grandchildProcess, unrelatedProcess };
+Check(GameProcessOwnership.Resolve(100, rootStart, processes, 100) == ForegroundOwnership.Game,
+    "root foreground is the current instance");
+Check(GameProcessOwnership.Resolve(100, rootStart, processes, 200) == ForegroundOwnership.OwnedChild &&
+      GameProcessOwnership.Resolve(100, rootStart, processes, 300) == ForegroundOwnership.OwnedChild,
+    "proven descendant windows count as game foreground");
+Check(GameProcessOwnership.Resolve(100, rootStart, processes, 400) == ForegroundOwnership.Other,
+    "unrelated or tool foreground is not the game");
+Check(GameProcessOwnership.Resolve(100, rootStart, processes, 0) == ForegroundOwnership.Unknown &&
+      GameProcessOwnership.Resolve(0, rootStart, processes, 100) == ForegroundOwnership.Unknown &&
+      GameProcessOwnership.Resolve(100, 0, processes, 100) == ForegroundOwnership.Unknown &&
+      GameProcessOwnership.Resolve(-1, rootStart, processes, 100) == ForegroundOwnership.Unknown,
+    "unknown/invalid identity stays unknown");
+Check(GameProcessOwnership.Resolve(100, rootStart, [new OwnedProcess(100, 0, 20_000), childProcess], 200)
+        == ForegroundOwnership.Unknown,
+    "reused root PID is rejected by start time");
+Check(GameProcessOwnership.Resolve(100, rootStart, [rootProcess, new OwnedProcess(200, 100, 9_000)], 200)
+        == ForegroundOwnership.Other,
+    "parent created after child is rejected");
+Check(GameProcessOwnership.Resolve(100, rootStart,
+        [rootProcess, new OwnedProcess(200, 300, 11_000), new OwnedProcess(300, 200, 12_000)], 200)
+        == ForegroundOwnership.Other,
+    "ownership cycle is rejected");
+Check(ProcessOwnershipProbe.TryCaptureStartTicks(Environment.ProcessId, out long selfStart) && selfStart > 0 &&
+      !ProcessOwnershipProbe.TryCaptureStartTicks(0, out _) &&
+      !ProcessOwnershipProbe.TryCaptureStartTicks(-1, out _),
+    "process identity capture rejects invalid pids");
+Check(EtwDxgiFrameSampler.TryStart(0, 0) is null && EtwDxgiFrameSampler.TryStart(-1, 0) is null,
+    "invalid ETW pids do not start");
+
+var gateState = new ActivityGateState(requiredInputs: 2, windowMs: 1000, autoArmMs: 5000);
+Check(!gateState.Update(0, ForegroundOwnership.Other, true) && !gateState.IsForeground &&
+      !gateState.RecordInputs(0, 5, false),
+    "background inputs never arm the gate");
+Check(!gateState.Update(100, ForegroundOwnership.Unknown, true) && !gateState.RecordInputs(100, 1, false),
+    "unknown foreground never arms the gate");
+gateState.Update(200, ForegroundOwnership.Game, false);
+Check(gateState.IsForeground && !gateState.RecordInputs(250, 1, false), "first foreground input is recorded");
+gateState.Update(300, ForegroundOwnership.Other, false);
+Check(!gateState.IsForeground && !gateState.RecordInputs(350, 1, false),
+    "leaving foreground clears pending input residue");
+gateState.Update(400, ForegroundOwnership.OwnedChild, false);
+Check(!gateState.RecordInputs(450, 1, false) && gateState.RecordInputs(500, 1, false) &&
+      gateState.IsArmed && gateState.ArmReason == ActivityArmReason.Input,
+    "owned child foreground can arm from fresh inputs");
+Check(!gateState.Update(1000, ForegroundOwnership.Game, false) &&
+      gateState.ActiveMilliseconds == 500,
+    "foreground credits active time from the arm time");
+gateState.Update(1500, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 1000, "foreground keeps crediting active time");
+gateState.Update(2000, ForegroundOwnership.Other, false);
+gateState.Update(2500, ForegroundOwnership.Unknown, false);
+Check(gateState.ActiveMilliseconds == 1000, "background and unknown do not credit active time");
+gateState.Update(3000, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 1000 && gateState.ActiveSeconds == 1,
+    "returning foreground does not credit the preceding background interval");
+gateState.Update(3500, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 1500, "continuous foreground resumes time accounting");
+gateState.Update(8000, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 3500, "large poll gap is capped at 2000ms");
+gateState.Update(7000, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 3500, "backwards clock does not subtract active time");
+gateState.Update(8100, ForegroundOwnership.Game, false);
+Check(gateState.ActiveMilliseconds == 3600, "a backwards clock does not count the same interval twice");
+
+var autoGate = new ActivityGateState(requiredInputs: 4, windowMs: 6000, autoArmMs: 1000);
+Check(!autoGate.Update(0, ForegroundOwnership.Other, true) && !autoGate.IsArmed,
+    "in-world signal alone cannot auto-arm in background");
+Check(!autoGate.Update(100, ForegroundOwnership.Game, true) &&
+      !autoGate.Update(1099, ForegroundOwnership.Game, true),
+    "auto-arm waits for foreground duration");
+Check(autoGate.Update(1100, ForegroundOwnership.Game, true) &&
+      autoGate.ArmReason == ActivityArmReason.ConfirmedInWorld,
+    "confirmed foreground duration auto-arms");
+var windowGate = new ActivityGateState(requiredInputs: 2, windowMs: 1000);
+windowGate.Update(0, ForegroundOwnership.Game, false);
+Check(!windowGate.RecordInputs(0, 1, false) && !windowGate.RecordInputs(1001, 1, false),
+    "input at exactly one window later expires");
+Check(windowGate.RecordInputs(1001, 1, false), "fresh input pair arms");
+var clampedGate = new ActivityGateState(requiredInputs: 0, windowMs: 0);
+clampedGate.Update(0, ForegroundOwnership.Game, false);
+Check(clampedGate.RecordInputs(0, 1, false), "invalid input bounds clamp conservatively");
+
+using (var liveGate = PlayerActivityGate.Start(Environment.ProcessId, requiredInputs: 1))
+{
+    Check(liveGate is not null, "gate starts for a running process");
+    liveGate!.Dispose();
+    liveGate.Dispose();
+}
+Check(PlayerActivityGate.Start(0) is null && PlayerActivityGate.Start(-1) is null,
+    "invalid pids do not start a gate");
+
+var continuity = new ForegroundContinuity();
+Check(continuity.Read() == (0, 0L), "continuity starts without a foreground");
+continuity.Publish(100);
+Check(continuity.Read() == (100, 1L), "first foreground publishes epoch one");
+continuity.Publish(100);
+Check(continuity.Read() == (100, 1L), "stable foreground keeps the same epoch");
+continuity.Publish(200);
+Check(continuity.Read() == (200, 2L), "foreground PID change starts a new epoch");
+continuity.Publish(0);
+continuity.Publish(100);
+Check(continuity.Read() == (100, 4L), "background return starts another epoch");
+
+var tracker = new FrameIntervalTracker();
+Check(!tracker.Observe(1_000, 1, 1, 2000, out _), "first frame seeds the interval");
+Check(tracker.Observe(1_500, 1, 1, 2000, out double interval) && interval == 500,
+    "same epoch frame interval is measured");
+tracker.Block(1);
+Check(!tracker.Observe(2_000, 2, 1, 2000, out _),
+    "first frame after background does not count the gap");
+Check(tracker.Observe(2_500, 2, 1, 2000, out interval) && interval == 500,
+    "new interval resumes only after its first frame");
+tracker.Block(2);
+Check(!tracker.Observe(5_000_000, 3, 1, 2000, out _),
+    "background with no frames still resets before the next foreground interval");
+Check(tracker.Observe(5_000_500, 3, 1, 2000, out interval) && interval == 500,
+    "long background gap cannot become a fake slow frame");
+Check(!tracker.Observe(5_001_000, 4, 1, 2000, out _),
+    "foreground PID change seeds a new interval");
+Check(tracker.Observe(5_001_250, 4, 1, 2000, out interval) && interval == 250,
+    "changed PID frames measure only their own interval");
+Check(!tracker.Observe(5_003_750, 4, 1, 2000, out interval) && interval == 2500,
+    "oversized interval is rejected after timestamp advancement");
+
+Check(EtwDxgiFrameSampler.AcceptsFrameProcess(100, null, 100, out _) &&
+      !EtwDxgiFrameSampler.AcceptsFrameProcess(100, null, 200, out _),
+    "legacy ETW overload accepts only the original PID");
+continuity.Publish(200);
+Check(EtwDxgiFrameSampler.AcceptsFrameProcess(100, continuity, 200, out long frameEpoch) && frameEpoch == 5 &&
+      !EtwDxgiFrameSampler.AcceptsFrameProcess(100, continuity, 100, out _),
+    "gated ETW accepts only the gate's foreground PID");
+continuity.Publish(0);
+Check(!EtwDxgiFrameSampler.AcceptsFrameProcess(100, continuity, 100, out _),
+    "gated ETW rejects frames when foreground is unknown");
+
 var run = new BenchmarkTelemetryPayload
 {
     RunId = Guid.NewGuid(), LauncherVersion = "1.2.3", Repo = "example/test", MachineHash = new string('a', 64),

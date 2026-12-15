@@ -1,10 +1,176 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Collections.Generic;
 using LauncherVI.Engine;
 
 namespace LauncherVI;
+
+/// <summary>
+/// Low-frequency Windows process/window ownership probe used by the gate.
+/// Never called from the frame callback. Root identity is pinned by process start time; child windows
+/// are accepted only through a parent chain whose creation times are consistent.
+/// </summary>
+internal static class ProcessOwnershipProbe
+{
+    internal static int ForegroundProcessId()
+    {
+        try
+        {
+            IntPtr foreground = GetForegroundWindow();
+            if (foreground == IntPtr.Zero)
+                return 0;
+            if (GetWindowThreadProcessId(foreground, out uint nativePid) == 0 || nativePid == 0 ||
+                nativePid > int.MaxValue)
+                return 0;
+            return (int)nativePid;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    internal static bool TryCaptureStartTicks(int pid, out long ticks)
+    {
+        ticks = 0;
+        if (pid <= 0)
+            return false;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited)
+                return false;
+            ticks = process.StartTime.ToUniversalTime().Ticks;
+            return ticks > 0;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    internal static ForegroundOwnership Probe(int rootPid, long rootStartTicks, int windowPid)
+    {
+        if (windowPid <= 0 || rootPid <= 0 || rootStartTicks <= 0)
+            return ForegroundOwnership.Unknown;
+        try
+        {
+            if (!TryCaptureStartTicks(rootPid, out long currentRoot) || currentRoot != rootStartTicks)
+                return ForegroundOwnership.Unknown;
+            if (windowPid == rootPid)
+                return ForegroundOwnership.Game;
+
+            var parents = ReadProcessParents();
+            if (parents is null)
+                return ForegroundOwnership.Unknown;
+            var seen = new HashSet<int>();
+            int current = windowPid;
+            while (current != rootPid)
+            {
+                if (current <= 0 || !seen.Add(current) || seen.Count > 64 ||
+                    !parents.TryGetValue(current, out int parent) || parent <= 0)
+                    return ForegroundOwnership.Other;
+                current = parent;
+            }
+            // Only inspect processes in a proven descendant chain. An external
+            // browser or tool launched by the game is not a game window.
+            var chain = new List<OwnedProcess>();
+            foreach (int pid in seen)
+            {
+                if (!TryCaptureStartTicks(pid, out long childStart))
+                    return ForegroundOwnership.Unknown;
+                chain.Add(new OwnedProcess(pid, parents[pid], childStart));
+            }
+            using var root = Process.GetProcessById(rootPid);
+            using var child = Process.GetProcessById(windowPid);
+            if (!IsGameImage(root.MainModule?.FileName, child.MainModule?.FileName))
+                return ForegroundOwnership.Other;
+            chain.Add(new OwnedProcess(rootPid, 0, rootStartTicks));
+            return GameProcessOwnership.Resolve(rootPid, rootStartTicks, chain, windowPid);
+        }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+            or System.ComponentModel.Win32Exception or NotSupportedException or OverflowException)
+        {
+            return ForegroundOwnership.Unknown;
+        }
+    }
+
+    internal static bool IsGameImage(string? rootImage, string? childImage)
+    {
+        if (string.IsNullOrWhiteSpace(rootImage) || string.IsNullOrWhiteSpace(childImage) ||
+            !Path.IsPathFullyQualified(rootImage) || !Path.IsPathFullyQualified(childImage))
+            return false;
+        string? folder = Path.GetDirectoryName(rootImage);
+        if (string.IsNullOrEmpty(folder) || Path.GetDirectoryName(folder) is null)
+            return false;
+        string relative = Path.GetRelativePath(folder, childImage);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    private static Dictionary<int, int>? ReadProcessParents()
+    {
+        IntPtr snapshot = CreateToolhelp32Snapshot(0x00000002, 0);
+        if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+            return null;
+        try
+        {
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+            var parents = new Dictionary<int, int>();
+            if (!Process32FirstW(snapshot, ref entry))
+                return null;
+            do
+            {
+                int pid = (int)entry.th32ProcessID;
+                if (pid > 0)
+                    parents[pid] = (int)entry.th32ParentProcessID;
+            } while (Process32NextW(snapshot, ref entry));
+            return parents;
+        }
+        finally
+        {
+            CloseHandle(snapshot);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+}
 
 /// <summary>
 /// Zero-injection, zero-driver gameplay FPS & VRAM samplers for the Star-Scout crowdsourced telemetry program:
@@ -36,6 +202,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     private ulong _traceHandle = InvalidTraceHandle;
     private Thread? _worker;
     private EventRecordCallbackDelegate? _callbackPin;
+    private readonly ForegroundContinuity? _foreground;
     private long _firstFrameTick = -1;
     public long? FirstFrameTick
     {
@@ -46,7 +213,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         }
     }
     private long _firstTimestamp;
-    private long _lastTimestamp;
+    private readonly FrameIntervalTracker _interval = new();
     private int _writeIndex;
     private int _storedCount;
     private int _totalValidFrames;
@@ -55,7 +222,8 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
     public string TelemetryMode => "etw";
 
     private EtwDxgiFrameSampler(int pid, double warmupSeconds, double ticksToMs,
-        Func<bool>? isRecordingActive, Func<bool>? isGameForeground, Func<bool>? isInWorld)
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground, Func<bool>? isInWorld,
+        ForegroundContinuity? foreground)
     {
         _pid = pid;
         _warmupSeconds = Math.Max(0, warmupSeconds);
@@ -63,13 +231,15 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         _isRecordingActive = isRecordingActive;
         _isGameForeground = isGameForeground;
         _isInWorld = isInWorld;
+        _foreground = foreground;
     }
 
     internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds) =>
         TryStart(pid, warmupSeconds, null, null, null);
 
     internal static EtwDxgiFrameSampler? TryStart(int pid, double warmupSeconds,
-        Func<bool>? isRecordingActive, Func<bool>? isGameForeground = null, Func<bool>? isInWorld = null)
+        Func<bool>? isRecordingActive, Func<bool>? isGameForeground = null, Func<bool>? isInWorld = null,
+        ForegroundContinuity? foreground = null)
     {
         if (pid <= 0)
             return null;
@@ -77,7 +247,8 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         if (!QueryPerformanceFrequency(out long qpcFreq) || qpcFreq <= 0)
             return null;
 
-        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq, isRecordingActive, isGameForeground, isInWorld);
+        var sampler = new EtwDxgiFrameSampler(pid, warmupSeconds, 1000.0 / qpcFreq,
+            isRecordingActive, isGameForeground, isInWorld, foreground);
         if (!sampler.StartSession())
         {
             sampler.Dispose();
@@ -195,7 +366,9 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
 
         // Read ProcessId (offset 12), TimeStamp (offset 16), EventDescriptor.Id (offset 40) directly from EVENT_HEADER.
         int processId = Marshal.ReadInt32(recordPtr, 12);
-        if (processId != _pid)
+        // Reuse the gate's single cached foreground PID. The old overload without
+        // a gate accepts only the original PID. No process query happens here.
+        if (!AcceptsFrameProcess(_pid, _foreground, processId, out long epoch))
             return;
 
         ushort eventId = (ushort)Marshal.ReadInt16(recordPtr, 40);
@@ -212,31 +385,26 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
             if (_firstFrameTick < 0)
                 _firstFrameTick = Environment.TickCount64;
             // 若挂了玩家操作门控、当前切屏到后台，或端口日志表明当前处于菜单/加载画面（draws/frame < 500），
-            // 暂停记帧并清空 _lastTimestamp，避免恢复首帧带入一段巨大的等待间隔。
+            // 暂停记帧并清空区间时间戳，避免恢复首帧带入一段巨大的等待间隔。
             if ((_isRecordingActive is not null && !_isRecordingActive())
                 || (_isGameForeground is not null && !_isGameForeground())
                 || (_isInWorld is not null && !_isInWorld()))
             {
-                _lastTimestamp = 0;
+                _interval.Block(epoch);
                 return;
             }
 
             if (_firstTimestamp == 0)
             {
                 _firstTimestamp = ts;
-                _lastTimestamp = ts;
+                _interval.Seed(ts, epoch);
                 return;
             }
 
-            if (_lastTimestamp == 0)
-            {
-                _lastTimestamp = ts;
-                return;
-            }
-
-            double deltaMs = (ts - _lastTimestamp) * _ticksToMs;
-            _lastTimestamp = ts;
-            if (deltaMs < 0.5 || deltaMs > 2000.0)
+            // A new foreground epoch (background/Unknown returned, or the PID
+            // changed) seeds the timestamp on its first frame and never counts
+            // the gap as one fake slow frame.
+            if (!_interval.Observe(ts, epoch, _ticksToMs, 2000.0, out double deltaMs))
                 return;
 
             if (_isRecordingActive is null)
@@ -297,6 +465,13 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         double stutterPct = Math.Round(stutterCount * 100.0 / snapshot.Length, 2);
 
         return new BenchmarkFrameStats(avgFps, low1, low01, totalFrames, stutterPct, segments);
+    }
+
+    internal static bool AcceptsFrameProcess(int rootPid, ForegroundContinuity? foreground, int framePid, out long epoch)
+    {
+        // Read both fields atomically so an intervening switch cannot pair a new PID with an old interval.
+        (int activePid, epoch) = foreground?.Read() ?? (rootPid, 0L);
+        return activePid > 0 && framePid == activePid;
     }
 
     private static double? ComputeSlowestPercentileFps(double[] sortedAscMs, double fraction)
@@ -1300,26 +1475,30 @@ internal sealed class PlayerActivityGate : IDisposable
     ];
 
     private readonly int _gamePid;
+    private readonly long _rootStartTicks;
     private readonly int _requiredInputs;
     private readonly int _windowMs;
     private readonly Func<bool>? _isConfirmedInWorld;
     private readonly CancellationTokenSource _cts = new();
     private readonly Thread _worker;
-    private volatile bool _armed;
-    private volatile bool _gameForeground;
-    private long _activeForegroundMs;
+    private readonly ActivityGateState _state;
+    internal ForegroundContinuity Foreground { get; } = new();
     private bool _disposed;
 
-    public bool IsActive => _armed;
-    public bool IsGameForeground => _gameForeground;
-    public int ActiveGameplaySeconds => (int)Math.Round(Interlocked.Read(ref _activeForegroundMs) / 1000.0);
+    public bool IsActive => _state.IsArmed;
+    public bool IsGameForeground => Foreground.Read().Pid > 0;
+    public int ActiveGameplaySeconds => _state.ActiveSeconds;
 
     private PlayerActivityGate(int gamePid, int requiredInputs, int windowMs, Func<bool>? isConfirmedInWorld)
     {
         _gamePid = gamePid;
+        _rootStartTicks = ProcessOwnershipProbe.TryCaptureStartTicks(gamePid, out long rootStart)
+            ? rootStart
+            : 0;
         _requiredInputs = Math.Max(1, requiredInputs);
         _windowMs = Math.Max(1000, windowMs);
         _isConfirmedInWorld = isConfirmedInWorld;
+        _state = new ActivityGateState(_requiredInputs, _windowMs, InWorldAutoArmMs);
         _worker = new Thread(PollLoop)
         {
             Name = "LauncherVI-StarScout-InputGate",
@@ -1343,47 +1522,63 @@ internal sealed class PlayerActivityGate : IDisposable
         long[] padStickHoldStartTick = new long[4];
         ushort[] prevPadButtons = new ushort[4];
         bool[] prevPadTriggers = new bool[4];
-        var recentInputs = new Queue<long>(12);
         bool xinput14Available = true;
         bool xinput910Available = true;
         bool hasLastCursor = false;
         POINT lastCursor = default;
         long lastCursorInputTick = 0;
-        long inWorldSinceTick = 0;
-        bool everObservedFg = false;
+        int cachedWindowPid = -1;
+        ForegroundOwnership cachedOwnership = ForegroundOwnership.Unknown;
+        long cachedProbeTick = 0;
+
+        ForegroundOwnership ProbeOwnership(long now, out int foregroundPid)
+        {
+            int windowPid = ProcessOwnershipProbe.ForegroundProcessId();
+            if (windowPid <= 0)
+            {
+                cachedWindowPid = 0;
+                cachedOwnership = ForegroundOwnership.Unknown;
+                cachedProbeTick = 0;
+                foregroundPid = 0;
+                return ForegroundOwnership.Unknown;
+            }
+            if (windowPid == cachedWindowPid && now - cachedProbeTick < ForegroundPollIntervalMs)
+            {
+                foregroundPid = cachedOwnership is ForegroundOwnership.Game or ForegroundOwnership.OwnedChild
+                    ? windowPid
+                    : 0;
+                return cachedOwnership;
+            }
+            var ownership = ProcessOwnershipProbe.Probe(_gamePid, _rootStartTicks, windowPid);
+            if (ProcessOwnershipProbe.ForegroundProcessId() != windowPid)
+            {
+                cachedWindowPid = 0;
+                foregroundPid = 0;
+                return ForegroundOwnership.Unknown;
+            }
+            cachedWindowPid = windowPid;
+            cachedOwnership = ownership;
+            cachedProbeTick = now;
+            foregroundPid = ownership is ForegroundOwnership.Game or ForegroundOwnership.OwnedChild
+                ? windowPid
+                : 0;
+            return ownership;
+        }
 
         try
         {
-            while (!_cts.IsCancellationRequested && !_armed)
+            while (!_cts.IsCancellationRequested && !_state.IsArmed)
             {
                 long now = Environment.TickCount64;
-                bool fg = IsGameWindowForeground(_gamePid);
-                if (fg)
-                    everObservedFg = true;
-                _gameForeground = fg;
-
-                // 若端口日志连续 ≥20 秒确认已进入 3D 世界（draws/frame >= 500 且无管线编译风暴），
-                // 即使玩家使用非 XInput 手柄（DualSense/DirectInput）或端口使用子进程窗口，也自动解锁采样。
+                var ownership = ProbeOwnership(now, out int foregroundPid);
+                Foreground.Publish(foregroundPid);
                 bool confirmedInWorld = _isConfirmedInWorld is not null && _isConfirmedInWorld();
-                if (confirmedInWorld)
+                if (_state.Update(now, ownership, confirmedInWorld))
                 {
-                    if (inWorldSinceTick == 0)
-                        inWorldSinceTick = now;
-                    else if (now - inWorldSinceTick >= InWorldAutoArmMs)
-                    {
-                        _armed = true;
-                        _gameForeground = fg || !everObservedFg;
-                        LauncherLog.Write("telemetry",
-                            $"端口日志连续确认进入 3D 世界 ≥ {InWorldAutoArmMs / 1000} 秒，自动开始帧率性能采样");
-                        break;
-                    }
+                    LogGateArmed(_state.ArmReason);
+                    break;
                 }
-                else
-                {
-                    inWorldSinceTick = 0;
-                }
-
-                if (!fg)
+                if (!_state.IsForeground)
                 {
                     Array.Clear(prevKeys);
                     Array.Clear(keyHoldStartTick);
@@ -1492,86 +1687,53 @@ internal sealed class PlayerActivityGate : IDisposable
                     }
                 }
 
-                if (holdTrigger)
+                if (_state.RecordInputs(now, newInputCount, holdTrigger || padStickTrigger))
                 {
-                    _armed = true;
-                    _gameForeground = true;
-                    LauncherLog.Write("telemetry",
-                        $"检测到玩家操作（WASD 单次长按 ≥ {WasdHoldMs / 1000.0:0.0} 秒），正式开始帧率性能采样");
+                    LogGateArmed(_state.ArmReason);
                     break;
-                }
-
-                if (padStickTrigger)
-                {
-                    _armed = true;
-                    _gameForeground = true;
-                    LauncherLog.Write("telemetry",
-                        $"检测到玩家操作（手柄左右摇杆长推 ≥ {PadStickHoldMs / 1000.0:0.0} 秒），正式开始帧率性能采样");
-                    break;
-                }
-
-                if (newInputCount > 0)
-                {
-                    for (int n = 0; n < newInputCount; n++)
-                        recentInputs.Enqueue(now);
-
-                    while (recentInputs.Count > 0 && now - recentInputs.Peek() > _windowMs)
-                        recentInputs.Dequeue();
-
-                    if (recentInputs.Count >= _requiredInputs)
-                    {
-                        _armed = true;
-                        _gameForeground = true;
-                        LauncherLog.Write("telemetry",
-                            $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键鼠/手柄输入），正式开始帧率性能采样");
-                        break;
-                    }
                 }
 
                 if (_cts.Token.WaitHandle.WaitOne(PollIntervalMs))
                     break;
             }
 
-            // 触发后切到超低频（500ms）监控游戏是否在前台，用于切屏暂停记帧和统计真实游玩时长；
-            // 若渲染窗口属于子进程（从未命中主 PID 前台），则按端口日志的 3D 世界状态继续累计活跃时长。
-            long lastTick = Environment.TickCount64;
-            while (_armed && !_cts.IsCancellationRequested)
+            // 触发后切到超低频（500ms）监控游戏是否在前台，用于切屏暂停记帧和统计真实游玩时长。
+            while (_state.IsArmed && !_cts.IsCancellationRequested)
             {
                 if (_cts.Token.WaitHandle.WaitOne(ForegroundPollIntervalMs))
                     break;
                 long now = Environment.TickCount64;
-                bool fg = IsGameWindowForeground(_gamePid);
-                if (fg)
-                    everObservedFg = true;
-                bool activeNow = fg || (!everObservedFg && _isConfirmedInWorld is not null && _isConfirmedInWorld());
-                _gameForeground = activeNow;
-                if (activeNow)
-                {
-                    long delta = Math.Clamp(now - lastTick, 0, 2000);
-                    Interlocked.Add(ref _activeForegroundMs, delta);
-                }
-                lastTick = now;
+                var ownership = ProbeOwnership(now, out int foregroundPid);
+                Foreground.Publish(foregroundPid);
+                _state.Update(now, ownership, false);
             }
         }
         catch
         {
             // 输入检测失败不影响游戏运行
         }
+        finally
+        {
+            Foreground.Publish(0);
+        }
     }
 
-    private static bool IsGameWindowForeground(int gamePid)
+    private void LogGateArmed(ActivityArmReason reason)
     {
-        try
+        switch (reason)
         {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero)
-                return false;
-            _ = GetWindowThreadProcessId(fg, out uint fgPid);
-            return fgPid == (uint)gamePid;
-        }
-        catch
-        {
-            return false;
+            case ActivityArmReason.ConfirmedInWorld:
+                LauncherLog.Write("telemetry",
+                    $"端口日志连续确认进入 3D 世界 ≥ {InWorldAutoArmMs / 1000} 秒，自动开始帧率性能采样");
+                break;
+            case ActivityArmReason.InputHold:
+                LauncherLog.Write("telemetry",
+                    "检测到玩家操作（按键/摇杆长按），正式开始帧率性能采样");
+                break;
+            case ActivityArmReason.Input:
+                LauncherLog.Write("telemetry",
+                    $"检测到玩家操作（{_windowMs / 1000} 秒内 {_requiredInputs} 次键鼠/手柄输入），正式开始帧率性能采样");
+                break;
         }
     }
 
@@ -1658,13 +1820,7 @@ internal sealed class PlayerActivityGate : IDisposable
     }
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
