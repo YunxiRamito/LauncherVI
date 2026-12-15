@@ -468,7 +468,7 @@ public sealed partial class ThemePackStorePane : UserControl
 
             // Updates stay transactional in the store: the new archive is staged and fully
             // validated first, its manifest ID must match this catalogue entry, and any
-            // cancellation or failure keeps the previously installed theme in place.
+            // failed restore reports where the previous theme was preserved.
             var pack = _installed.Any(pack => pack.Id == entry.Id)
                 ? await store.UpgradeArchiveAsync(downloaded, entry.Id, cancellation.Token)
                 : await store.InstallArchiveAsync(downloaded, entry.Id, cancellation.Token);
@@ -501,6 +501,12 @@ public sealed partial class ThemePackStorePane : UserControl
         catch (LauncherThemePackAlreadyInstalledException)
         {
             SetMessage(entry.Id, _loc("themePackInstallConflict"), error: true);
+        }
+        catch (LauncherThemePackRestoreException error)
+        {
+            // The recovery path matters more than the retained download path.
+            SetMessage(entry.Id, string.Format(CultureInfo.CurrentCulture, _loc("themeStoreInstallFailedFormat"),
+                error.Message), error: true);
         }
         catch (Exception error) when (IsStoreError(error))
         {

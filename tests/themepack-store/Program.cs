@@ -54,6 +54,17 @@ internal static class Program
                 "upgrade replaces the old theme directory");
             AssertNoStagingDirectories(storePath, "successful upgrade removes its backups");
 
+            // A directory can change between loading the store and finishing a download.
+            var note = Path.Combine(storeTheme, "notes.txt");
+            File.WriteAllText(note, "user notes");
+            await AssertThrowsAsync<LauncherThemePackValidationException>(
+                () => store.UpgradeArchiveAsync(package, "store-space-test"),
+                "upgrade refuses to discard untracked files added to the installed directory");
+            Assert(File.ReadAllText(note) == "user notes" && File.Exists(Path.Combine(storeTheme, "intro2.webp")),
+                "the existing pack and user file are untouched");
+            File.Delete(note);
+            AssertNoStagingDirectories(storePath, "failed destination validation cleans the staged package");
+
             var mismatch = Path.Combine(testRoot, "mismatch.vitheme");
             CreatePackage(mismatch, "other-theme", "Other Theme", "intro.webp", "loop.webp");
             await AssertThrowsAsync<LauncherThemePackValidationException>(
@@ -73,6 +84,17 @@ internal static class Program
             Assert(File.Exists(Path.Combine(storeTheme, "intro2.webp")) &&
                    File.Exists(Path.Combine(storePath, "another-theme", "intro-a.webp")),
                 "another installed theme stays intact after a rejected replacement");
+
+            var otherTheme = Path.Combine(storePath, "another-theme");
+            var movedTheme = Path.Combine(testRoot, "moved-theme");
+            Directory.Move(storeTheme, movedTheme);
+            Directory.Move(otherTheme, storeTheme);
+            await AssertThrowsAsync<LauncherThemePackValidationException>(
+                () => store.UpgradeArchiveAsync(upgrade, "store-space-test"),
+                "the destination manifest must still match the requested ID");
+            Assert(File.Exists(Path.Combine(storeTheme, "intro-a.webp")), "an unrelated directory is preserved");
+            Directory.Move(storeTheme, otherTheme);
+            Directory.Move(movedTheme, storeTheme);
 
             var broken = Path.Combine(testRoot, "broken-resource.vitheme");
             CreateBrokenPackage(broken, "store-space-test", "Broken Update");
@@ -109,11 +131,27 @@ internal static class Program
             Directory.CreateDirectory(swapStaging);
             File.WriteAllText(Path.Combine(swapDest, "old.txt"), "old");
             File.WriteAllText(Path.Combine(swapStaging, "new.txt"), "new");
+            using (var midSwap = new CancellationTokenSource())
+            {
+                void CancelAfterBackup(string source, string destination)
+                {
+                    Directory.Move(source, destination);
+                    if (destination == swapBackup)
+                        midSwap.Cancel();
+                }
+                AssertThrows<OperationCanceledException>(
+                    () => LauncherThemePackStore.ReplaceDirectoryWithStaging(
+                        swapStaging, swapDest, swapBackup, CancelAfterBackup, midSwap.Token),
+                    "cancellation after the backup move aborts publication");
+                Assert(File.Exists(Path.Combine(swapDest, "old.txt")) && !Directory.Exists(swapBackup),
+                    "rollback is not cancelled along with the upgrade");
+            }
+
             var moves = 0;
             void FailingMove(string source, string destination)
             {
                 if (++moves == 2)
-                    throw new IOException("simulated swap failure", unchecked((int)0x80070020));
+                    throw new IOException("simulated permanent swap failure");
                 Directory.Move(source, destination);
             }
             AssertThrows<IOException>(
@@ -122,17 +160,40 @@ internal static class Program
             Assert(File.Exists(Path.Combine(swapDest, "old.txt")) && !Directory.Exists(swapBackup),
                 "swap failure restores the previous theme directory");
 
+            // Retry sharing violations only while publication is still requested.
+            using (var duringRetry = new CancellationTokenSource())
+            {
+                var publishAttempts = 0;
+                void CancelOnSharingViolation(string source, string destination)
+                {
+                    if (source == swapStaging && ++publishAttempts == 1)
+                    {
+                        duringRetry.Cancel();
+                        throw new IOException("sharing violation", unchecked((int)0x80070020));
+                    }
+                    Directory.Move(source, destination);
+                }
+                AssertThrows<OperationCanceledException>(
+                    () => LauncherThemePackStore.ReplaceDirectoryWithStaging(
+                        swapStaging, swapDest, swapBackup, CancelOnSharingViolation, duringRetry.Token),
+                    "a cancelled publication does not retry a sharing violation");
+                Assert(publishAttempts == 1 && File.Exists(Path.Combine(swapDest, "old.txt")),
+                    "cancelling a retry rolls back the old theme without publishing");
+            }
+
             // When restoring also fails, the backup must be preserved and reported.
             moves = 0;
             void FailingRestore(string source, string destination)
             {
                 if (++moves >= 2)
-                    throw new IOException("simulated restore failure", unchecked((int)0x80070020));
+                    throw new IOException("simulated permanent move failure");
                 Directory.Move(source, destination);
             }
-            AssertThrows<LauncherThemePackStoreException>(
+            var failure = AssertThrows<LauncherThemePackRestoreException>(
                 () => LauncherThemePackStore.ReplaceDirectoryWithStaging(swapStaging, swapDest, swapBackup, FailingRestore),
                 "failed restore reports the preserved backup");
+            Assert(failure.SourcePath == swapBackup && failure.Message.Contains(swapBackup, StringComparison.Ordinal),
+                "the actionable recovery path reaches both the store and workshop");
             Assert(Directory.Exists(swapBackup) && File.Exists(Path.Combine(swapBackup, "old.txt")),
                 "failed restore keeps the old theme in the backup directory");
 
@@ -218,16 +279,16 @@ internal static class Program
             throw new InvalidOperationException($"FAIL {name}");
     }
 
-    private static void AssertThrows<TException>(Action action, string name) where TException : Exception
+    private static TException AssertThrows<TException>(Action action, string name) where TException : Exception
     {
         try
         {
             action();
         }
-        catch (TException)
+        catch (TException error)
         {
             Console.WriteLine($"PASS {name}");
-            return;
+            return error;
         }
 
         throw new InvalidOperationException($"FAIL {name}: expected {typeof(TException).Name}");
