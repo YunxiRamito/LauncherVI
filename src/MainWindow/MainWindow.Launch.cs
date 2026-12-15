@@ -1211,6 +1211,7 @@ public sealed partial class MainWindow
             if (showConsole)
                 job.Log("日志模式：命令行窗口已打开，输出会同时显示在那里");
             int scoutEpoch = Volatile.Read(ref _scoutEpoch);
+            var scoutDispatcher = DispatcherQueue;
             bool CanSampleRun() => scoutEpoch == Volatile.Read(ref _scoutEpoch)
                 && string.Equals(LauncherRuntime.Settings.Telemetry.ConsentState, "accepted", StringComparison.OrdinalIgnoreCase);
             var benchmarkFpsObserver = new FallbackFpsCollector();
@@ -1240,7 +1241,9 @@ public sealed partial class MainWindow
                 plan.Env,
                 settings.EffectiveParamsFor(repo),
                 runStartedAt,
-                benchmarkExitTcs.Task);
+                benchmarkExitTcs.Task,
+                feedback => scoutDispatcher.TryEnqueue(() =>
+                    ShowScoutCaptureFeedback(feedback, launchGeneration, scoutEpoch)));
             MarkPluginSessionStarted(_gameProcess);
             UpdateForceStopButton();
             settings.Stats.Launches++;

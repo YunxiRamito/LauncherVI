@@ -70,6 +70,31 @@ Check(ScoutCapture.Classify(true, 300, 40, null, 29, 600) == ("partial", "short-
     "long session with 29 sampled seconds remains partial");
 Check(ScoutCapture.Classify(true, 30, 40, null, 30, 30) == ("ok", null), "30 seconds is inclusive");
 
+Check(ScoutCapture.Feedback(true, false, 0, 600, "failed", "gate-inactive") == ScoutCaptureFeedback.GateInactive,
+    "long normal session without activity gets gate feedback");
+Check(ScoutCapture.Feedback(true, false, 0, 600, "failed", "no-frames") == ScoutCaptureFeedback.NoFrames,
+    "long normal session without frames gets frame feedback");
+Check(ScoutCapture.Feedback(true, false, 0, 600, "partial", "short-sample") == ScoutCaptureFeedback.ShortSample,
+    "long session with insufficient sampling gets sampling feedback");
+Check(ScoutCapture.Feedback(true, false, 0, 600, "partial", "framegen-unresolved") == ScoutCaptureFeedback.FrameGenUnresolved,
+    "long normal session with unresolved frame generation gets feedback");
+Check(ScoutCapture.Feedback(false, false, 0, 600, "failed", "no-frames") == ScoutCaptureFeedback.None &&
+      ScoutCapture.Feedback(true, true, 0, 600, "failed", "no-frames") == ScoutCaptureFeedback.None &&
+      ScoutCapture.Feedback(true, false, 1, 600, "failed", "no-frames") == ScoutCaptureFeedback.None &&
+      ScoutCapture.Feedback(true, false, null, 600, "failed", "no-frames") == ScoutCaptureFeedback.None,
+    "revoked consent, force stop, crash and unknown exit emit no feedback");
+Check(ScoutCapture.Feedback(true, false, 0, 29, "partial", "short-sample") == ScoutCaptureFeedback.None,
+    "known short session emits no feedback");
+Check(ScoutCapture.Feedback(true, false, 0, 600, "ok", null) == ScoutCaptureFeedback.None &&
+      ScoutCapture.Feedback(true, false, 0, 600, "failed", "unknown-reason") == ScoutCaptureFeedback.None,
+    "successful or unknown capture emits no feedback");
+Check(ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.GateInactive) == "scoutFeedbackGateInactive" &&
+      ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.NoFrames) == "scoutFeedbackNoFrames" &&
+      ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.ShortSample) == "scoutFeedbackShortSample" &&
+      ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.FrameGenUnresolved) == "scoutFeedbackFrameGen" &&
+      ScoutCapture.FeedbackTextKey(ScoutCaptureFeedback.None) == string.Empty,
+    "feedback text keys stay mapped");
+
 const string larpLine = "INFO times between presents over 301 frames: shortest 8.0 ms, median 16.0, "
     + "95th percentile 20.0, 99th percentile 39.0, longest 50.0; change from one to the next: median 1.0 ms, "
     + "95th percentile 2.0, largest 3.0; total interval 5000000 us";

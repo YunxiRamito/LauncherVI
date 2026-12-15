@@ -299,6 +299,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         if (!_isOpen || _isClosing)
             return;
+        if (_activeFlyoutProfile is not null && IsLoaded && XamlRoot is { } root &&
+            FocusManager.GetFocusedElement(root) is TextBox)
+            CloseButton.Focus(FocusState.Programmatic);
         _isClosing = true;
         Animate(opening: false, ++_animationGeneration);
     }
@@ -619,15 +622,20 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ParamsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    // ApplyButton 保持 Dismiss()：它是「确认」，按规矩不套返回音效。
-    private void ApplyButton_Click(object sender, RoutedEventArgs args) => Dismiss();
+    private void ConfirmFlyout()
+    {
+        if (ApplyButton.IsEnabled)
+            Dismiss();
+    }
+
+    private void ApplyButton_Click(object sender, RoutedEventArgs args) => ConfirmFlyout();
 
     private void ApplyButton_KeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key is VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)
         {
             args.Handled = true;
-            Dismiss();
+            ConfirmFlyout();
         }
     }
 
