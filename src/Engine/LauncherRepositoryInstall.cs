@@ -9,6 +9,7 @@ internal enum RepositoryInstallFailure
     NoRepository,
     NoVersion,
     NoBuild,
+    Registration,
     Quota,
     Authorization,
     Network,
@@ -35,15 +36,11 @@ internal static class LauncherRepositoryInstall
     internal static bool Same(string left, string right) =>
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>指定了版本名就用它，否则优先从适配本机显卡的版本中取最新的那个。</summary>
+    /// <summary>明确指定的目标下架时中止。只有未指定目标才自动选版，快照仅用于本地启动。</summary>
     internal static RepositoryVersion? PickVersion(RepositoryRecord repository, string? versionName)
     {
         if (versionName is { Length: > 0 })
-        {
-            var exact = repository.Versions.FirstOrDefault(version => Same(version.Name, versionName));
-            if (exact is not null)
-                return exact;
-        }
+            return repository.Versions.FirstOrDefault(version => !version.Retired && Same(version.Name, versionName));
         IReadOnlyList<RepositoryVersion> compatible = RepositoryBuildMatcher.FilterCompatibleVersions(
             repository.Versions.Where(version => !version.Retired).ToList(), LauncherGpuInventory.Detect());
         IReadOnlyList<RepositoryVersion> candidates = compatible.Count > 0
@@ -59,6 +56,8 @@ internal static class LauncherRepositoryInstall
     /// <summary>单构建直接用；多构建（NVIDIA / AMD 分开的 EXE）按本机显卡匹配，匹配不上回退第一个可用的。</summary>
     internal static (RepositoryBuild? Build, string Reason) PickBuild(RepositoryVersion version)
     {
+        if (version.Retired)
+            return (null, "该版本已下架，仅可启动本地已安装的构建");
         var usable = version.Builds.Where(build => build.Asset.IsUsable).ToList();
         if (usable.Count == 0)
             return (null, "该版本没有可下载的产物");
@@ -69,6 +68,44 @@ internal static class LauncherRepositoryInstall
         if (match is null)
             return (usable[0], "没有匹配本机显卡的构建，已回退到第一个可用构建");
         return (match.Build, $"已自动匹配构建：{match.Build.Id}");
+    }
+
+    /// <summary>切换已装版本可以使用退役契约，但只读本机登记和文件，绝不根据快照发起下载。</summary>
+    internal static async Task<InstalledBuild?> FindVerifiedLocalAsync(RepositoryCatalog? catalog,
+        LauncherSettings settings, string repo, string wanted, CancellationToken cancellation)
+    {
+        if (wanted.Length == 0 || catalog?.Find(repo) is not { } repository
+            || repository.Versions.FirstOrDefault(v => Same(v.Name, wanted)) is not { } version)
+            return null;
+
+        var installed = LauncherInstalledBuilds.Load()
+            .Where(item => Same(item.Repo, repository.Repo) && Same(item.Version, version.Name)).ToList();
+        static bool Matches(InstalledBuild item, RepositoryBuild build) =>
+            Same(item.BuildId, build.Id) && Same(item.FileName, build.Asset.FileName)
+            && Same(item.Sha256, build.Asset.Sha256) && item.SizeBytes == build.Asset.SizeBytes;
+        var candidates = version.Builds.Where(build => build.Asset.Sha256.Length == 64
+            && installed.Any(item => Matches(item, build))).ToList();
+        if (candidates.Count == 0)
+            return null;
+        var selected = candidates.Count == 1 ? candidates[0]
+            : RepositoryBuildMatcher.Select(candidates, LauncherGpuInventory.Detect())?.Build ?? candidates[0];
+        var record = installed.First(item => Matches(item, selected));
+        string expected = settings.RepoDirFor(repository.Repo, version.Name, selected.Id);
+        if (!Path.IsPathFullyQualified(expected) || !Same(expected, record.Directory)
+            || !LauncherPaths.TryResolveFileInside(settings.EffectivePortsDir, Path.Combine(expected, record.FileName),
+                out string path))
+            return null;
+        try
+        {
+            if (new FileInfo(path).Length == selected.Asset.SizeBytes
+                && await RepositoryDownloader.MatchesAsync(path, selected.Asset.Sha256, cancellation).ConfigureAwait(false))
+                return record;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("repository", $"本地构建无法复用：{error.Message}");
+        }
+        return null;
     }
 
     /// <summary>
@@ -96,7 +133,8 @@ internal static class LauncherRepositoryInstall
 
         var version = PickVersion(repository, versionName);
         if (version is null)
-            return new RepositoryInstallResult(RepositoryInstallFailure.NoVersion, "这个仓库还没有可用版本");
+            return new RepositoryInstallResult(RepositoryInstallFailure.NoVersion,
+                versionName is { Length: > 0 } ? "所选版本已不可下载，请刷新目录后重新选择" : "这个仓库还没有可用版本");
 
         var (build, reason) = PickBuild(version);
         if (build is null)
@@ -108,7 +146,7 @@ internal static class LauncherRepositoryInstall
             var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
                     deployRoot: settings.EffectivePortsDir)
                 .ConfigureAwait(false);
-            var record = LauncherInstalledBuilds.Record(new InstalledBuild
+            var entry = new InstalledBuild
             {
                 Repo = repository.Repo,
                 Version = version.Name,
@@ -118,7 +156,17 @@ internal static class LauncherRepositoryInstall
                 SizeBytes = build.Asset.SizeBytes,
                 Sha256 = build.Asset.Sha256,
                 InstalledAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
-            });
+            };
+            InstalledBuild record;
+            try
+            {
+                record = LauncherRepositoryContractCache.RecordInstalled(version, entry);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
+                    $"无法保存启动契约或安装登记：{error.Message}") { Cause = error };
+            }
             try
             {
                 var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(record);

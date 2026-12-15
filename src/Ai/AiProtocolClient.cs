@@ -264,88 +264,70 @@ internal static class AiProtocolClient
         if (Encoding.UTF8.GetByteCount(jsonBody) > AiConversationLimits.OfficialRequestBytes)
             throw new AiApiException(413, "context_too_large", "本轮内容过长，请精简后重试。");
         var client = GetHttpClient();
-        Exception? lastNetworkError = null;
         bool renewedOnce = false;
-
-        foreach (Uri origin in ResolveOfficialOrigins())
+        await AiResponseReader.RunOfficialAsync(ResolveOfficialOrigins(), async (origin, emit) =>
         {
             while (true)
             {
-                try
+                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher-ai/chat"))
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher-ai/chat"))
-                    {
-                        Content = new StringContent(jsonBody, Encoding.UTF8, "application/json")
-                    };
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                    req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
-                    req.Headers.TryAddWithoutValidation("X-Launcher-Context", AiConversationLimits.OfficialTokens.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                    Content = new StringContent(jsonBody, Encoding.UTF8, "application/json")
+                };
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
+                req.Headers.TryAddWithoutValidation("X-Launcher-Context", AiConversationLimits.OfficialTokens.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-                    using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                    if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is not null)
+                using var headers = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                headers.CancelAfter(TimeSpan.FromSeconds(15));
+                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
+                headers.CancelAfter(Timeout.InfiniteTimeSpan);
+                if ((int)resp.StatusCode == 401 && !renewedOnce && TryRenewTokenAsync is not null)
+                {
+                    renewedOnce = true;
+                    if (await TryRenewTokenAsync(ct).ConfigureAwait(false))
                     {
-                        renewedOnce = true;
-                        if (await TryRenewTokenAsync(ct).ConfigureAwait(false))
+                        string? fresh = LauncherAuth.AccessToken;
+                        if (!string.IsNullOrWhiteSpace(fresh))
                         {
-                            string? fresh = LauncherAuth.AccessToken;
-                            if (!string.IsNullOrWhiteSpace(fresh))
-                            {
-                                token = fresh;
-                                continue;
-                            }
+                            token = fresh;
+                            continue;
                         }
                     }
-                    if (!resp.IsSuccessStatusCode)
-                    {
-                        string errBody = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
-                        throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, errBody);
-                    }
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    string errBody = await AiResponseReader.ReadTextAsync(resp.Content, ct, AiResponseReader.OfficialIdleTimeout).ConfigureAwait(false);
+                    throw AiProtocolParsers.ParseErrorPayload((int)resp.StatusCode, errBody);
+                }
 
-                    string? contentType = resp.Content.Headers.ContentType?.MediaType;
-                    if (string.Equals(contentType, "application/json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string raw = await AiResponseReader.ReadTextAsync(resp.Content, ct).ConfigureAwait(false);
-                        EmitOfficialJsonResponse(raw, onEvent);
-                        return;
-                    }
-
-                    await AiResponseReader.ReadEventsAsync(resp.Content, (evtName, data) =>
-                    {
-                        var parsed = AiProtocolParsers.ParseOfficialSseEvent(evtName, data);
-                        if (parsed is not null)
-                            onEvent(parsed);
-                    }, ct).ConfigureAwait(false);
+                string? contentType = resp.Content.Headers.ContentType?.MediaType;
+                if (string.Equals(contentType, "application/json", StringComparison.OrdinalIgnoreCase))
+                {
+                    string raw = await AiResponseReader.ReadTextAsync(resp.Content, ct, AiResponseReader.OfficialIdleTimeout).ConfigureAwait(false);
+                    EmitOfficialJsonResponse(raw, emit);
                     return;
                 }
-                catch (AiApiException)
-                {
-                    throw;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException)
-                {
-                    lastNetworkError = ex;
-                    break;
-                }
+                await AiResponseReader.ReadOfficialEventsAsync(resp.Content, emit, ct).ConfigureAwait(false);
+                return;
             }
-        }
-
-        throw new AiApiException(0, "network_error", lastNetworkError?.Message ?? "连接官方 AI 服务失败。");
+        }, onEvent, ct).ConfigureAwait(false);
     }
 
     private static void EmitOfficialJsonResponse(string rawJson, Action<AiStreamEvent> onEvent)
     {
-        if (JsonNode.Parse(rawJson) is not JsonObject obj)
-            return;
+        JsonObject? obj;
+        try { obj = JsonNode.Parse(rawJson) as JsonObject; }
+        catch (JsonException) { throw AiResponseReader.IncompleteStream(); }
+        // A complete non-streamed response declares success and its terminal reason.
+        if (obj is null || obj["ok"] is not JsonValue ok || !ok.TryGetValue<bool>(out var success) || !success ||
+            obj["finishReason"] is not JsonValue reason || !reason.TryGetValue<string>(out var finish) || string.IsNullOrWhiteSpace(finish))
+            throw AiResponseReader.IncompleteStream();
         if (obj["content"] is JsonValue cv && cv.TryGetValue(out string? content) && !string.IsNullOrEmpty(content))
             onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: content));
         if (obj["usage"] is JsonObject usage)
             onEvent(new AiStreamEvent(AiStreamEventKind.Usage, PromptTokens: usage["prompt_tokens"]?.GetValue<long>(), CompletionTokens: usage["completion_tokens"]?.GetValue<long>()));
-        if (obj["tool_calls"] is JsonArray)
+        if (obj["tool_calls"] is not null and not JsonArray { Count: 0 })
         {
             var tcEvt = AiProtocolParsers.ParseOfficialSseEvent("tool_calls", rawJson);
             if (tcEvt is not null)
@@ -353,7 +335,7 @@ internal static class AiProtocolClient
         }
         if (obj["quota"] is JsonObject qObj)
             onEvent(new AiStreamEvent(AiStreamEventKind.Quota, Quota: AiProtocolParsers.ParseQuotaObject(qObj, 200)));
-        onEvent(AiProtocolParsers.ParseOfficialSseEvent("done", rawJson) ?? new AiStreamEvent(AiStreamEventKind.Done, FinishReason: "stop"));
+        onEvent(AiProtocolParsers.ParseOfficialSseEvent("done", rawJson) ?? throw AiResponseReader.IncompleteStream());
     }
 
     // ── BYOK Custom API (OpenAI / Anthropic / Gemini) ─────────────────────

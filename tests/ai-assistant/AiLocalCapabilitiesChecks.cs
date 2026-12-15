@@ -137,6 +137,7 @@ internal static class AiLocalCapabilitiesChecks
                     {
                         ToolCalls = [new("a", "first", "{}"), new("b", "second", "{}"), new("c", "third", "{}")]
                     });
+                    onEvent(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
                     return Task.CompletedTask;
                 },
                 (_, _, token) =>
@@ -160,6 +161,7 @@ internal static class AiLocalCapabilitiesChecks
                     && results[0]!["content"]!.GetValue<string>() == "done",
                     "Next turn receives all parallel tool results together, including failures, in call order");
                 onEvent(new AiStreamEvent(AiStreamEventKind.Delta) { DeltaText = "ok" });
+                onEvent(new(AiStreamEventKind.Done, FinishReason: "stop"));
                 return Task.CompletedTask;
             }, null, CancellationToken.None);
     }
@@ -406,7 +408,12 @@ internal static class AiLocalCapabilitiesChecks
             var cap = new AiChatOrchestrator();
             int actualExecutions = 0;
             await cap.SendUserMessageCoreAsync("bounded loop", LauncherAiSettings.Defaults, new(),
-                (_, _, onEvent, _) => { onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "list_local_skills", "{}")] }); return Task.CompletedTask; },
+                (_, _, onEvent, _) =>
+                {
+                    onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "list_local_skills", "{}")] });
+                    onEvent(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    return Task.CompletedTask;
+                },
                 (_, _, _) => { actualExecutions++; return Task.FromResult((true, "{}", "ok")); }, CancellationToken.None);
             check(actualExecutions == AiChatOrchestrator.MaxToolCallRounds, "Actual production orchestrator preserves its six-round safety cap");
             check(cap.History.Last().ToolCalls is null && cap.History.Sum(m => m.ToolCalls?.Count ?? 0) == actualExecutions,

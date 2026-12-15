@@ -20,6 +20,7 @@ internal static class AiResponseChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        await CheckOfficialStreamAsync(check);
         async Task Reject(HttpContent content, bool stream, string name)
         {
             using (content)
@@ -78,7 +79,7 @@ internal static class AiResponseChecks
         var chat = new AiChatOrchestrator();
         int requests = 0;
         var executed = new List<string>();
-        await chat.SendUserMessageCoreAsync("test", LauncherAiSettings.Defaults, new(), async (history, _, emit, ct) =>
+        await chat.SendUserMessageCoreAsync("test", LauncherAiSettings.Defaults with { Mode = AiServiceMode.Custom }, new(), async (history, _, emit, ct) =>
         {
             if (++requests == 1)
             {
@@ -108,7 +109,12 @@ internal static class AiResponseChecks
         for (int i = 0; i < 5; i++)
         {
             await extended.SendUserMessageCoreAsync(new string('测', 90_000), LauncherAiSettings.Defaults, new(),
-                (_, _, emit, _) => { emit(new(AiStreamEventKind.Delta, DeltaText: "ok")); return Task.CompletedTask; }, null, default);
+                (_, _, emit, _) =>
+                {
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "ok"));
+                    emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                    return Task.CompletedTask;
+                }, null, default);
             if (i == 2) check(extended.History.Count == 6, "Official window retains more than 128 KiB across turns");
         }
         check(extended.History.Count == 8 && extended.History[0].Role == "user" &&
@@ -133,6 +139,7 @@ internal static class AiResponseChecks
             await chat.SendUserMessageCoreAsync("large", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
             {
                 emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}"), new("b", "read", "{}")]));
+                emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
                 return Task.CompletedTask;
             }, (_, _, _) => Task.FromResult((true, huge, "ok")), default);
         }
@@ -156,5 +163,101 @@ internal static class AiResponseChecks
             check(rejected && chat.History.SequenceEqual(beforeFailure), $"{code} restores previous history without the failed prompt");
         }
 
+    }
+
+    private static async Task CheckOfficialStreamAsync(Action<bool, string> check)
+    {
+        Uri[] origins = [new("https://first.invalid"), new("https://second.invalid")];
+        const string delta = "event: delta\ndata: {\"content\":\"ok\"}\n\n";
+        const string done = "event: done\ndata: {\"finishReason\":\"stop\"}\n\n";
+        const string heartbeat = ": keep-alive\n\n";
+        const string tool = "event: tool_calls\ndata: {\"tool_calls\":[{\"id\":\"x\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}\n\n";
+        var seen = new List<AiStreamEventKind>();
+        int attempts = 0;
+        await AiResponseReader.RunOfficialAsync(origins, async (_, emit) =>
+        {
+            using var body = Body(++attempts == 1 ? heartbeat : delta + done, 2, true);
+            await AiResponseReader.ReadOfficialEventsAsync(body, emit, default, TimeSpan.FromMilliseconds(100));
+        }, evt => seen.Add(evt.Kind), default);
+        check(attempts == 2 && seen.SequenceEqual([AiStreamEventKind.Delta, AiStreamEventKind.Done]),
+            "A stalled heartbeat-only origin can fail over, and a completed frame does not wait for HTTP EOF");
+
+        foreach (var (wire, stall, code) in new[]
+        {
+            (delta, false, "stream_incomplete"),
+            (delta + done.TrimEnd(), false, "stream_incomplete"),
+            (tool + heartbeat, true, "stream_incomplete"),
+            ("event: quota\ndata: {}\n\n", false, "stream_incomplete"),
+            ("event: usage\ndata: {\"promptTokens\":10}\n\n", false, "stream_incomplete"),
+            ("event: error\ndata: {\"code\":\"bad_request\"}\n\n", false, "bad_request"),
+            ("event: tool_calls\ndata: {\"tool_calls\":[{\"id\":\"a\",\"function\":{\"name\":\"read\"}}]}\n\n" + done, false, "invalid_tool_call")
+        })
+        {
+            attempts = 0;
+            bool rejected = false;
+            try
+            {
+                await AiResponseReader.RunOfficialAsync(origins, async (_, emit) =>
+                {
+                    attempts++;
+                    using var body = Body(wire, 3, stall);
+                    await AiResponseReader.ReadOfficialEventsAsync(body, emit, default, TimeSpan.FromMilliseconds(100));
+                }, _ => { }, default);
+            }
+            catch (AiApiException e) when (e.ErrorCode == code) { rejected = true; }
+            check(rejected && attempts == 1, $"Official {wire.Split('\n')[0]} cannot replay on {code} (stall={stall})");
+        }
+        attempts = 0;
+        bool disconnected = false;
+        try
+        {
+            await AiResponseReader.RunOfficialAsync(origins, (_, emit) =>
+            {
+                attempts++;
+                emit(new(AiStreamEventKind.Delta, DeltaText: "part"));
+                throw new IOException("simulated disconnect");
+            }, _ => { }, default);
+        }
+        catch (AiApiException e) when (e.ErrorCode == "stream_incomplete") { disconnected = true; }
+        check(disconnected && attempts == 1, "A transport exception after a delta cannot switch sites");
+
+        attempts = 0;
+        bool cancelled = false;
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            await AiResponseReader.RunOfficialAsync(origins, (_, _) =>
+            {
+                attempts++;
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            }, _ => { }, cts.Token);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { cancelled = true; }
+        check(cancelled && attempts == 1, "Explicit cancellation never fails over");
+
+        var chat = new AiChatOrchestrator();
+        AiChatMessage[] baseline = [new() { Content = "prior" }, new() { Role = "assistant", Content = "ok" }];
+        chat.RestoreHistory(baseline);
+        foreach (string? raw in new string?[] { null, "", "[]", "null", "{", "{\"x\":1,\"x\":2}" })
+        {
+            int invoked = 0;
+            bool rejected = false;
+            try
+            {
+                await chat.SendUserMessageCoreAsync("do not retain", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
+                {
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "draft"));
+                    if (!chat.History.SequenceEqual(baseline)) throw new Exception("Pending prompt was published");
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}"), new("b", "read", raw ?? "{}")]));
+                    if (raw is not null) emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    return Task.CompletedTask;
+                }, (_, _, _) => { invoked++; return Task.FromResult((true, "{}", "ok")); }, default);
+            }
+            catch (AiApiException e) when (e.ErrorCode == (raw is null ? "stream_incomplete" : "invalid_tool_call"))
+            { rejected = true; }
+            check(rejected && invoked == 0 && chat.History.SequenceEqual(baseline),
+                $"No partial batch or history changes on invalid arguments or missing done ({raw ?? "EOF"})");
+        }
     }
 }

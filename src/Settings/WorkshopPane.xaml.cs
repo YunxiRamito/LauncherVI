@@ -987,7 +987,7 @@ public sealed partial class WorkshopPane : UserControl
                     string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, _lifetime).ConfigureAwait(true);
                     try
                     {
-                        await _themeStore.InstallArchiveAsync(downloaded, _lifetime).ConfigureAwait(true);
+                        await _themeStore.InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, _lifetime).ConfigureAwait(true);
                         _themeRecords?.Record(dep.ThemeEntry.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
                     }
                     finally
@@ -1168,10 +1168,10 @@ public sealed partial class WorkshopPane : UserControl
                 string downloaded = await _themeClient.DownloadAsync(item.ThemeEntry, cacheDir, progress, _lifetime).ConfigureAwait(true);
                 try
                 {
-                    // If updating an existing theme, remove the old folder first.
                     if (_installedThemeIds.Contains(item.Id))
-                        _themeStore.Uninstall(item.Id);
-                    await _themeStore.InstallArchiveAsync(downloaded, _lifetime).ConfigureAwait(true);
+                        await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true);
+                    else
+                        await _themeStore.InstallArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true);
                     _themeRecords?.Record(item.ThemeEntry.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
                 }
                 finally

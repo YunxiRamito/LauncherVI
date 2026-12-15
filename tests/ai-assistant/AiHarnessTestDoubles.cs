@@ -43,12 +43,19 @@ namespace LauncherVI.Ai
         internal static JsonObject? SentContext { get; private set; }
         internal static string? SentEffort { get; private set; }
         internal static string? SentPrompt { get; private set; }
-        internal static Task StreamOfficialChatAsync(IReadOnlyList<AiChatMessage> messages, JsonArray? tools,
+        internal static async Task StreamOfficialChatAsync(IReadOnlyList<AiChatMessage> messages, JsonArray? tools,
             JsonObject? context, string? sessionId, Action<AiStreamEvent> callback, CancellationToken ct, string? reasoningEffort = null)
         {
             SentEffort = reasoningEffort;
             SentContext = context;
-            return (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, callback, ct);
+            // Scenario handlers supply the payload. The official transport also emits a terminal frame.
+            bool toolsSent = false;
+            await (StreamHandler ?? throw new InvalidOperationException("No test stream configured"))(messages, tools, evt =>
+            {
+                toolsSent |= evt.Kind == AiStreamEventKind.ToolCalls;
+                callback(evt);
+            }, ct);
+            callback(new(AiStreamEventKind.Done, FinishReason: toolsSent ? "tool_calls" : "stop"));
         }
         internal static Task StreamCustomChatAsync(LauncherAiSettings settings, string key, string systemPrompt,
             IReadOnlyList<AiChatMessage> messages, JsonArray? tools, Action<AiStreamEvent> callback, CancellationToken ct, IReadOnlyList<AiComposerAttachment>? attachments = null, string? reasoningEffort = null)

@@ -399,7 +399,7 @@ internal static class LauncherUpdates
 
         var settings = LauncherSettingsStore.Current;
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation).ConfigureAwait(false);
+        RepositoryCatalog repoCatalog = await downloader.FetchCatalogAsync(cancellation, allowOffline: false).ConfigureAwait(false);
 
         // 安装检查时算出来的那个目标版本，而不是再按版本名序号挑一次（两套口径会各挑各的）。
         string? targetVersion = settings.Updates.LastResult?.Updates

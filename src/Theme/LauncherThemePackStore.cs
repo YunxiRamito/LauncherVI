@@ -299,6 +299,48 @@ internal sealed class LauncherThemePackStore
     internal async Task<LauncherThemePack> InstallArchiveAsync(
         string archivePath,
         CancellationToken cancellationToken = default)
+        => await InstallArchiveCoreAsync(archivePath, expectedId: null, replaceExisting: false, cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <summary>
+    /// Installs a new theme from a catalogue entry. The archive manifest ID must equal
+    /// <paramref name="expectedId"/>; an existing theme with that ID is still never overwritten.
+    /// </summary>
+    internal async Task<LauncherThemePack> InstallArchiveAsync(
+        string archivePath,
+        string expectedId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
+        if (!IsAsciiSlug(expectedId, maxLength: 64))
+            throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
+        return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting: false, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Validates and installs an update for one installed theme. The archive manifest ID must
+    /// equal <paramref name="expectedId"/>. The previous theme directory is kept until the new
+    /// package is staged and fully validated, then the two directories are exchanged; validation,
+    /// cancellation or swap failures restore the previous theme.
+    /// </summary>
+    internal async Task<LauncherThemePack> UpgradeArchiveAsync(
+        string archivePath,
+        string expectedId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedId);
+        if (!IsAsciiSlug(expectedId, maxLength: 64))
+            throw new ArgumentException("The theme ID must be a lowercase ASCII slug.", nameof(expectedId));
+        return await InstallArchiveCoreAsync(archivePath, expectedId, replaceExisting: true, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<LauncherThemePack> InstallArchiveCoreAsync(
+        string archivePath,
+        string? expectedId,
+        bool replaceExisting,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -335,10 +377,33 @@ internal sealed class LauncherThemePackStore
             await ExtractArchiveAsync(entries, stagingPath, cancellationToken).ConfigureAwait(false);
 
             var stagedPack = LoadPackFromDirectory(stagingPath, expectedDirectoryId: null);
+            if (expectedId is not null && !string.Equals(stagedPack.Id, expectedId, StringComparison.Ordinal))
+            {
+                throw Validation(
+                    $"Theme manifest ID '{stagedPack.Id}' does not match the theme being updated ('{expectedId}').",
+                    stagingPath);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var destinationPath = Path.Combine(_rootPath, stagedPack.Id);
-            await MoveStagingDirectoryAsync(stagingPath, destinationPath, stagedPack.Id, cancellationToken).ConfigureAwait(false);
-            stagingPath = null;
+            if (replaceExisting && PathEntryExists(destinationPath))
+            {
+                var existingAttributes = File.GetAttributes(destinationPath);
+                EnsureOrdinaryDirectory(destinationPath, existingAttributes,
+                    "The installed theme directory must be a normal directory.");
+                EnsureNoReparsePointsRecursively(destinationPath);
+                cancellationToken.ThrowIfCancellationRequested();
+                var backupPath = CreateReservedStagingPath();
+                ReplaceDirectoryWithStaging(stagingPath, destinationPath, backupPath, MoveDirectoryWithRetry);
+                stagingPath = null;
+                // A failed restore must leave the backup available for recovery.
+                TryDeleteStagingDirectory(backupPath);
+            }
+            else
+            {
+                await MoveStagingDirectoryAsync(stagingPath, destinationPath, stagedPack.Id, cancellationToken)
+                    .ConfigureAwait(false);
+                stagingPath = null;
+            }
             return CopyWithRootPath(stagedPack, destinationPath);
         }
         catch (IOException error) when (IsDiskFull(error))
@@ -357,6 +422,39 @@ internal sealed class LauncherThemePackStore
         {
             if (stagingPath is not null)
                 TryDeleteStagingDirectory(stagingPath);
+        }
+    }
+
+    /// <summary>
+    /// Moves an already validated staging directory into place, replacing an existing theme
+    /// directory through a same-volume backup. If the swap fails, the previous directory is
+    /// moved back; a failed restore preserves the backup and reports its location.
+    /// </summary>
+    internal static void ReplaceDirectoryWithStaging(
+        string stagingPath,
+        string destinationPath,
+        string backupPath,
+        Action<string, string> move)
+    {
+        ArgumentNullException.ThrowIfNull(move);
+        move(destinationPath, backupPath);
+        try
+        {
+            move(stagingPath, destinationPath);
+        }
+        catch
+        {
+            try
+            {
+                move(backupPath, destinationPath);
+            }
+            catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+            {
+                throw new LauncherThemePackStoreException(
+                    "The previous theme could not be restored after a failed upgrade; it is preserved in the staging backup directory.",
+                    backupPath, restoreError);
+            }
+            throw;
         }
     }
 
@@ -483,18 +581,41 @@ internal sealed class LauncherThemePackStore
 
     private string CreateStagingDirectory()
     {
+        var path = CreateReservedStagingPath();
+        Directory.CreateDirectory(path);
+        var attributes = File.GetAttributes(path);
+        EnsureOrdinaryDirectory(path, attributes, "The staging path must be a normal directory.");
+        return path;
+    }
+
+    private string CreateReservedStagingPath()
+    {
         for (var attempt = 0; attempt < 4; attempt++)
         {
             var path = Path.Combine(_rootPath, ".staging-" + Guid.NewGuid().ToString("N"));
             if (PathEntryExists(path))
                 continue;
-            Directory.CreateDirectory(path);
-            var attributes = File.GetAttributes(path);
-            EnsureOrdinaryDirectory(path, attributes, "The staging path must be a normal directory.");
             return path;
         }
 
         throw new IOException("Could not allocate a unique theme staging directory.");
+    }
+
+    private static void MoveDirectoryWithRetry(string sourcePath, string destinationPath)
+    {
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(sourcePath, destinationPath);
+                return;
+            }
+            catch (IOException error) when (IsTransientMoveFailure(error) && attempt < maxAttempts)
+            {
+                Thread.Sleep(100 * attempt);
+            }
+        }
     }
 
     private static IReadOnlyList<ValidatedArchiveEntry> PreflightArchive(ZipArchive archive, string archivePath)

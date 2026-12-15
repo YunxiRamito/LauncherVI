@@ -466,13 +466,12 @@ public sealed partial class ThemePackStorePane : UserControl
             state.Phase = RowPhase.Installing;
             Render();
 
-            // The store never overwrites an installed ID, so an update replaces deliberately:
-            // the new archive is already verified on disk before the old directory goes away,
-            // and a failed install leaves the downloaded file in place for a manual import.
-            if (_installed.Any(pack => pack.Id == entry.Id))
-                store.Uninstall(entry.Id);
-
-            var pack = await store.InstallArchiveAsync(downloaded, cancellation.Token);
+            // Updates stay transactional in the store: the new archive is staged and fully
+            // validated first, its manifest ID must match this catalogue entry, and any
+            // cancellation or failure keeps the previously installed theme in place.
+            var pack = _installed.Any(pack => pack.Id == entry.Id)
+                ? await store.UpgradeArchiveAsync(downloaded, entry.Id, cancellation.Token)
+                : await store.InstallArchiveAsync(downloaded, entry.Id, cancellation.Token);
             installed = true;
             _records?.Record(pack.Id, entry.Version, DateTimeOffset.UtcNow);
             state.Phase = RowPhase.Idle;
