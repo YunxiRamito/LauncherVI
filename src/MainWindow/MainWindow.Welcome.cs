@@ -319,7 +319,7 @@ public sealed partial class MainWindow
         // Keep one native tab stop and extend its hit area through the card padding.
         card.Tapped += (_, args) =>
         {
-            if (args.OriginalSource != card || !choice.IsEnabled)
+            if (!ReferenceEquals(args.OriginalSource, card) || !choice.IsEnabled)
                 return;
             args.Handled = true;
             choice.Focus(FocusState.Pointer);
