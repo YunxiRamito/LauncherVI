@@ -124,8 +124,38 @@ public sealed partial class MainWindow
         }
         // Title and body share one stationary column. A short directory hint or
         // long disclosure can no longer recenter either the text or the title.
-        var header = new StackPanel { Spacing = 14, Children = { step, title } };
-        var host = new Grid { RowSpacing = 4 };
+        var progress = new TextBlock
+        {
+            FontSize = 12, Foreground = new SolidColorBrush(theme.Muted),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Launcher ", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Title) },
+                new TextBlock { Text = "VI", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Accent) },
+                new TextBlock
+                {
+                    Text = "  ·  " + _text.Get(LauncherRuntime.Settings.WelcomePending ? "welcomeSetupLabel" : "welcomeUpgradeLabel"),
+                    FontSize = 13, Foreground = new SolidColorBrush(theme.Muted), VerticalAlignment = VerticalAlignment.Center,
+                },
+            },
+        };
+        var indicator = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = step.Visibility, Children = { step, progress },
+        };
+        var masthead = new Grid
+        {
+            Height = 36, Padding = new Thickness(0, 0, 0, 8),
+            BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = new SolidColorBrush(theme.Line),
+            Children = { brand, indicator },
+        };
+        var header = new StackPanel { Spacing = 16, Children = { masthead, title } };
+        var host = new Grid { RowSpacing = 6 };
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         host.Children.Add(header);
@@ -154,6 +184,7 @@ public sealed partial class MainWindow
             incoming.IsEnabled = true;
             index = next;
             title.Text = steps[index].Title;
+            progress.Text = $"{index + 1} / {pages.Length}";
             AutomationProperties.SetName(step, string.Format(_text.Get("welcomeStep"), index + 1, pages.Length));
             for (int i = 0; i < dots.Length; i++)
             {
@@ -350,7 +381,7 @@ public sealed partial class MainWindow
     {
         const double columnWidth = 776;
         pages.MaxWidth = columnWidth;
-        void Fit(double height) => pages.Padding = new Thickness(28, height > 600 ? 56 : 36, 28, 12);
+        void Fit(double height) => pages.Padding = new Thickness(28, height > 600 ? 32 : 14, 28, 12);
         Fit(WelcomeHost.ActualHeight);
         var surface = new Grid
         {
