@@ -1387,6 +1387,8 @@ public sealed partial class SettingsPane : UserControl
         int previousIndex = _selectedIndex;
         bool switchingTab = previousIndex >= 0 && DetailPane.Visibility == Visibility.Visible;
         _selectedIndex = _lastCategoryIndex = index;
+        if (_categories[index] == PersonalizationButton && LauncherRuntime.Settings.WelcomeSeen.Add("theme"))
+            LauncherRuntime.Save();
         if (focusDetail)
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
         _focusDetailAfterTransition = focusDetail;

@@ -373,6 +373,7 @@ internal sealed class LauncherSettings
 
     public int Schema { get; set; } = SchemaVersion;
     public bool WelcomePending { get; set; }
+    public HashSet<string> WelcomeSeen { get; set; } = new();
     public string GameDir { get; set; } = string.Empty;
     public string GameExe { get; set; } = string.Empty;
     public string DeployRoot { get; set; } = string.Empty;
@@ -1095,6 +1096,7 @@ internal sealed class LauncherSettings
         Notifications.Switches ??= new();
         Notifications.Volume = Math.Clamp(Notifications.Volume, 0, 100);
         Telemetry ??= new TelemetrySettings();
+        WelcomeSeen ??= new();
         string consent = Clean(Telemetry.ConsentState).ToLowerInvariant();
         Telemetry.ConsentState = consent is "accepted" or "declined" or "unset" ? consent : "unset";
         Telemetry.ConsentVersion = Math.Clamp(Telemetry.ConsentVersion, 0, 1000);
@@ -1189,7 +1191,7 @@ internal static class LauncherSettingsStore
             }
             else
             {
-                // Existing installations (including older documents without this flag) skip onboarding.
+                // Only new installs need the full setup. Upgrades check individual topics.
                 return new LauncherSettings { WelcomePending = true }.Normalize();
             }
         }

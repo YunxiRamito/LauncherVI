@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/MainWindow/WelcomePlan.cs" Link="WelcomePlan.cs" />
     <Compile Include="../../src/Theme/LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
     <Compile Include="../../src/Theme/LauncherThemeCatalog.cs" Link="LauncherThemeCatalog.cs" />
     <Compile Include="../../src/Theme/LauncherThemeDefaults.cs" Link="LauncherThemeDefaults.cs" />

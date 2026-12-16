@@ -6,6 +6,38 @@ namespace LauncherVI;
 
 internal static class Program
 {
+    private static void CheckWelcomePlan()
+    {
+        var seen = new HashSet<string>();
+        WelcomePlan Plan(bool first = false, bool used = false, string consent = "unset", bool available = true)
+            => WelcomePlan.Create(seen, first, available, used, consent);
+
+        var fresh = Plan(first: true);
+        Assert(fresh == new WelcomePlan(true, true, true, true), "four new-install topics");
+        seen.Add("theme");
+        Assert(Plan(first: true) == new WelcomePlan(false, true, true, true), "resume unseen topics only");
+        fresh.Complete(seen);
+        Assert(!Plan().Any, "skip all without granting consent or repeating");
+        seen.Clear();
+        Assert(Plan() == new WelcomePlan(true, false, true, false), "legacy upgrade without either topic");
+        seen.Clear();
+        Assert(Plan(used: true) == new WelcomePlan(false, false, true, false), "only missing scout");
+        Assert(!Plan(consent: "declined").Any, "uninstall does not reopen dismissed topics");
+        foreach (var consent in new[] { "accepted", "declined" })
+        {
+            seen.Clear();
+            var theme = Plan(consent: consent);
+            Assert(theme == new WelcomePlan(true, false, false, false), "theme only preserves consent");
+            theme.Complete(seen);
+            seen = JsonSerializer.Deserialize<HashSet<string>>(JsonSerializer.Serialize(seen))!;
+            Assert(!Plan(consent: consent).Any, "no repeat on relaunch");
+        }
+        seen.Clear();
+        Assert(!Plan(consent: "accepted", available: false).Any, "unavailable store");
+        Assert(Plan(consent: "accepted").Theme, "offer when available");
+        Console.WriteLine("PASS: new, interrupted, skipped, theme-only, scout-only, combined and repeat onboarding");
+    }
+
     private static async Task<int> Main(string[] args)
     {
         var testRoot = Path.Combine(AppContext.BaseDirectory, "theme-store-test-" + Guid.NewGuid().ToString("N"));
@@ -13,6 +45,7 @@ internal static class Program
 
         try
         {
+            CheckWelcomePlan();
             await CheckWelcomeThemeAsync(testRoot);
             if (args.Contains("--welcome"))
                 return 0;

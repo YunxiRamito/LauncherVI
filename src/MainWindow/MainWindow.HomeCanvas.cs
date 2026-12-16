@@ -70,7 +70,9 @@ public sealed partial class MainWindow
 
         // 插件网络走连接设置里的代理，窗口状态走同一套最小化判定：两者都是「能力」，
         // 在 Start() 之前就要挂上，否则插件在 Initialize 里读到的是空壳。
-        _pluginHost = new LauncherPluginHost(_pluginServices, LauncherRuntime.Settings.WelcomePending)
+        var settings = LauncherRuntime.Settings;
+        bool deferDanmaku = settings.WelcomePending && !settings.WelcomeSeen.Contains("danmaku");
+        _pluginHost = new LauncherPluginHost(_pluginServices, deferDanmaku)
         {
             Http = new PluginHttpAccess(),
             Window = _hostWindowState,

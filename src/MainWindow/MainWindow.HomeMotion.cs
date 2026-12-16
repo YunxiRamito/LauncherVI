@@ -11,10 +11,51 @@ public sealed partial class MainWindow
     private Storyboard? _homeMotion;
     private bool _startupHomePending;
 
+    private WelcomePlan _welcome;
+    private bool WelcomeShowTheme => _welcome.Theme;
+    private bool WelcomeShowDanmaku => _welcome.Danmaku;
+    private bool WelcomeShowScout => _welcome.Scout;
+    private bool WelcomeShowDirectory => _welcome.Directory;
+
+    private static void MarkWelcomePageSeen(string page)
+    {
+        if (LauncherRuntime.Settings.WelcomeSeen.Add(page))
+            LauncherRuntime.Save();
+    }
+
+    private void CompleteWelcomePages()
+    {
+        var settings = LauncherRuntime.Settings;
+        _welcome.Complete(settings.WelcomeSeen);
+        settings.WelcomePending = false;
+        LauncherRuntime.Save();
+    }
+
+    private void PlanWelcome()
+    {
+        var settings = LauncherRuntime.Settings;
+        var seen = settings.WelcomeSeen;
+        int before = seen.Count;
+        bool themeUsed = !seen.Contains("theme") && (
+            _installedThemePacks.Count != 0 || !string.IsNullOrEmpty(_appearance.ActiveThemePackId) ||
+            _appearance.UseLauncherIntro || _appearance.UseThemeColorOverride || _appearance.UseGameLoadingScreen ||
+            _appearance.LoadingStatusBarScalePercent != 100 ||
+            _appearance.SelectedKeySoundProfileId is { Length: > 0 } sound && sound != LauncherThemeDefaults.SoundProfileId ||
+            new LauncherThemeInstallRecords(Path.Combine(LauncherPaths.CacheDir, "theme-packs", "installed.json")).ReadAll().Count != 0);
+        _welcome = WelcomePlan.Create(seen, settings.WelcomePending, !_themeStoreUnavailable && _themePackStore != null,
+            themeUsed, settings.Telemetry.ConsentState);
+        if (!_welcome.Any && settings.WelcomePending)
+            CompleteWelcomePages();
+        else if (before != seen.Count)
+            LauncherRuntime.Save();
+    }
+
     private void BeginHomeStartup()
     {
-        bool welcome = LauncherRuntime.Settings.WelcomePending && !_hasProtocolActivation &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE"));
+        if (!_hasProtocolActivation && !LauncherSingleInstance.NotificationProbe &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
+            PlanWelcome();
+        bool welcome = _welcome.Any;
         bool intro = !_hasProtocolActivation && !_reduceMotion && !_highContrast &&
             _appearance.UseLauncherIntro && _activeThemePack is not null && !LauncherSingleInstance.NotificationProbe;
         _startupHomePending = welcome || intro;

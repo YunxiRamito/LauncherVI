@@ -9,7 +9,6 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private bool _telemetryDialogOpen;
     private int _starScoutCount = -1;
     private int _scoutEpoch;
     private readonly SemaphoreSlim _scoutSync = new(1, 1);
@@ -34,27 +33,12 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        // The welcome flow must not depend on a network request or race the old consent dialog.
-        if (LauncherRuntime.Settings.WelcomePending)
-        {
-            _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
-            if (WelcomeHost.Visibility == Visibility.Visible)
-                await ShowWelcomeAsync();
-            return;
-        }
-        await RefreshStarScoutCountAsync();
-        if (_closed)
-            return;
-
-        var settings = LauncherRuntime.Settings;
-        if (string.Equals(settings.Telemetry.ConsentState, "unset", StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
-                await ShowTelemetryConsentDialogAsync().ConfigureAwait(true);
-            return;
-        }
-
-        await SyncStarScoutAsync().ConfigureAwait(true);
+        _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
+        if (WelcomeHost.Visibility == Visibility.Visible)
+            await ShowWelcomeAsync();
+        // A theme-only upgrade must continue normal syncing without changing the existing choice.
+        if (!_closed && !WelcomeShowScout && LauncherRuntime.Settings.Telemetry.ConsentState != "unset")
+            _ = StartupStepAsync("scout-sync", SyncStarScoutAsync());
     }
 
     private async Task RefreshStarScoutCountAsync()
@@ -244,43 +228,6 @@ public sealed partial class MainWindow
             Grid.SetColumn(stack, 1);
             row.Children.Add(stack);
             return row;
-        }
-    }
-
-    private async Task ShowTelemetryConsentDialogAsync()
-    {
-        if (_closed || _telemetryDialogOpen || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
-            return;
-
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        var dialog = LauncherDialog.Create(
-            xamlRoot,
-            theme,
-            _text.Get("scoutTitle"),
-            LauncherDialog.Scroll(CreateScoutInformation(theme), maxHeight: 380),
-            primaryButtonText: _text.Get("scoutAccept"),
-            closeButtonText: _text.Get("scoutDecline"),
-            defaultButton: ContentDialogButton.Primary);
-        AttachDialogBackSound(dialog);
-
-        _telemetryDialogOpen = true;
-        try
-        {
-            var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "telemetry");
-            if (shown is not { } result)
-                return;
-            bool accepted = result == ContentDialogResult.Primary;
-            PreferencesPane.SetStarScoutConsent(accepted);
-            await SetStarScoutChoiceAsync(accepted, initialPrompt: true).ConfigureAwait(true);
-        }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
-        {
-            LauncherLog.Write("telemetry", $"隐私授权弹窗未能打开：{error.Message}");
-        }
-        finally
-        {
-            _telemetryDialogOpen = false;
         }
     }
 

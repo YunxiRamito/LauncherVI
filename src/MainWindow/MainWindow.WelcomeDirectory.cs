@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         var clear = new Button { Content = _text.Get("welcomeDirectoryClear"), Visibility = Visibility.Collapsed };
         AutomationProperties.SetAutomationId(browse, "WelcomeDirectoryBrowse");
         AutomationProperties.SetAutomationId(clear, "WelcomeDirectoryClear");
-        var hint = LauncherDialog.Text(_text.Get("welcomeDirectoryHint"), theme);
+        var hint = LauncherDialog.Text(_text.Get("welcomeDirectoryHint"), theme, fontSize: 13);
         var status = LauncherDialog.Text("", theme);
         status.Foreground = new SolidColorBrush(theme.Muted);
         AutomationProperties.SetAutomationId(status, "WelcomeDirectoryStatus");
