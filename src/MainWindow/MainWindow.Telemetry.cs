@@ -70,7 +70,7 @@ public sealed partial class MainWindow
 
         // Keep the opt-in next to the upload notice even when the full details need scrolling.
         if (choice is not null)
-            bodyStack.Children.Add(choice);
+            bodyStack.Children.Add(WelcomeChoiceCard(choice, theme));
 
         // 2. Structured WinUI 3 subtle info card: scope + privacy promise
         var scopeCard = new Border
@@ -132,7 +132,7 @@ public sealed partial class MainWindow
         scopeCard.Child = scopeStack;
         bodyStack.Children.Add(scopeCard);
 
-        // 3. Highlighted Star-Scout reward banner with native metallic badge
+        // 3. Use the launcher's accent for the welcome badge.
         var incentiveCard = new Border
         {
             CornerRadius = new CornerRadius(8),
@@ -145,12 +145,17 @@ public sealed partial class MainWindow
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        if (CreateRankBadge("star-scout", null, 13) is { } starScoutBadge)
+        var starScoutBadge = new Border
         {
-            starScoutBadge.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(starScoutBadge, 0);
-            incentiveGrid.Children.Add(starScoutBadge);
-        }
+            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(7, 3, 7, 3),
+            CornerRadius = new CornerRadius(5), Background = (Brush)Root.Resources["BadgeBrush"],
+            Child = new TextBlock
+            {
+                Text = _text.Get("rankStarScout"), FontSize = 13, FontWeight = FontWeights.SemiBold,
+                Foreground = (Brush)Root.Resources["BadgeLabelBrush"],
+            },
+        };
+        incentiveGrid.Children.Add(starScoutBadge);
 
         var incentiveTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         var incentiveTitleRow = new StackPanel { Spacing = 4 };

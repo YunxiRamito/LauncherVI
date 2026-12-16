@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window
     private bool _closed;
     private bool _themePlaybackHidesCaption;
     private bool _customTitleBarRegistered;
+    private bool _holdNativeCaption = true;
 
     private readonly LauncherRepositoryPickerPanel RepositoryPickerPanel;
 
@@ -346,7 +347,7 @@ public sealed partial class MainWindow : Window
         if (hideCaption && !startup)
             TransitionHomeChrome(show: false);
         if (hideCaption && startup && ThemePlayback.HasLauncherRun)
-            WelcomeHost.Visibility = Visibility.Collapsed;
+            WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
         ApplyOverlayVisibility();
         ApplySettingsRail();
         if (hideCaption)
@@ -363,7 +364,6 @@ public sealed partial class MainWindow : Window
             if (!_closed && !_themePlaybackHidesCaption)
             {
                 RefreshMainInteractive();
-                OnMaximizeAllowedChanged(IsMaximizeAllowed);
                 if (!startup && !_startupHomePending)
                     TransitionHomeChrome(show: true);
             }
@@ -387,9 +387,10 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is not OverlappedPresenter presenter)
             return;
 
-        if (_themePlaybackHidesCaption)
+        if (_themePlaybackHidesCaption || _holdNativeCaption)
         {
-            TitleBarContainer.Visibility = Visibility.Collapsed;
+            TitleBarContainer.Visibility = !_themePlaybackHidesCaption && CaptionEntrance.Visibility == Visibility.Visible
+                ? Visibility.Visible : Visibility.Collapsed;
             if (_customTitleBarRegistered)
             {
                 SetTitleBar(null);
@@ -404,6 +405,7 @@ public sealed partial class MainWindow : Window
 
         if (!AppWindowTitleBar.IsCustomizationSupported())
         {
+            if (!presenter.HasTitleBar) presenter.SetBorderAndTitleBar(true, true);
             TitleBarContainer.Visibility = Visibility.Collapsed;
             return;
         }
@@ -444,6 +446,8 @@ public sealed partial class MainWindow : Window
                 inset = raw;
         }
 
+        if (CaptionEntrance.Visibility == Visibility.Visible)
+            inset = MinimizeMark.Width * 3;
         CaptionInset.Width = new GridLength(inset);
         // Equal centre spacing across the two app commands and three native caption buttons.
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;

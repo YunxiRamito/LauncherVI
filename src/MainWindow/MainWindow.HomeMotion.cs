@@ -1,5 +1,7 @@
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Windowing;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
@@ -69,12 +71,12 @@ public sealed partial class MainWindow
             return;
         }
 
-        // Reserve the native caption for dragging and closing. The transparent
-        // home controls must not take clicks or keyboard focus behind the guide.
+        // No caption or inactive button hit targets over the guide or intro.
+        OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarRight.IsHitTestVisible = false;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        if (welcome) WelcomeHost.Visibility = Visibility.Visible;
+        if (welcome) WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Visible;
     }
 
     private async Task CompleteHomeStartupAsync()
@@ -94,14 +96,11 @@ public sealed partial class MainWindow
             if (_startupHomePending && !_closed)
             {
                 _startupHomePending = false;
-                WelcomeHost.Visibility = Visibility.Collapsed;
+                WelcomeDrag.Visibility = WelcomeHost.Visibility = Visibility.Collapsed;
                 WelcomeHost.Children.Clear();
                 TitleBarRight.IsHitTestVisible = true;
                 if (!_themePlaybackHidesCaption)
-                {
-                    OnMaximizeAllowedChanged(IsMaximizeAllowed);
                     TransitionHomeChrome(show: true);
-                }
                 ApplySettingsRail();
                 ApplyOverlayVisibility();
                 RefreshMainInteractive();
@@ -116,23 +115,59 @@ public sealed partial class MainWindow
         }
     }
 
+    // Forward a real pointer press from the XAML child to the native move loop.
+    // A top-level WM_NCHITTEST handler never sees the child's pointer messages.
+    [DllImport("user32.dll", EntryPoint = "ReleaseCapture")]
+    private static extern bool ReleaseWelcomeCapture();
+    [DllImport("user32.dll", EntryPoint = "GetMessagePos")]
+    private static extern int WelcomeMessagePos();
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool PostWelcomeMove(nint hwnd, uint message, nuint hit, nint position);
+
+    private void WelcomeDragPressed(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (!_startupHomePending || !e.GetCurrentPoint(WelcomeDrag).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        int position = WelcomeMessagePos();
+        ReleaseWelcomeCapture();
+        PostWelcomeMove(WinRT.Interop.WindowNative.GetWindowHandle(this), 0x00A1, HitTestCaption, position);
+    }
+
     private void TransitionHomeChrome(bool show)
     {
         _homeMotion?.Stop();
         _homeMotion = null;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
         bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
-        // Keep the native drag surface and hit-test bounds fixed. The dock moves
-        // as a single group, independently of its children's hover/focus scales.
-        Move(TitleBarContent, -48);
-        Move(TitleBarRight, -48);
+        // Native caption buttons live outside XAML. Animate the matching system glyphs with
+        // the whole bar, then let Windows handle the real caption (including Snap Layouts).
+        bool entering = show && animate && AppWindowTitleBar.IsCustomizationSupported();
+        _holdNativeCaption = !show || entering;
+        CaptionEntrance.Visibility = entering ? Visibility.Visible : Visibility.Collapsed;
+        if (entering)
+        {
+            MaximizeMark.Glyph = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized }
+                ? "\uE923" : "\uE922";
+            MaximizeMark.Opacity = IsMaximizeAllowed ? 1 : .4;
+            CaptionInset.Width = new GridLength(MinimizeMark.Width * 3);
+        }
+        OnMaximizeAllowedChanged(IsMaximizeAllowed);
+        TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
+        Move(TitleBarContainer, -48);
         Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
         Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));
         if (!animate) return;
         _homeMotion = motion;
         motion.Completed += (_, _) =>
         {
-            if (ReferenceEquals(_homeMotion, motion)) _homeMotion = null;
+            if (!ReferenceEquals(_homeMotion, motion) || _closed) return;
+            _homeMotion = null;
+            if (entering && !_themePlaybackHidesCaption && !_startupHomePending)
+            {
+                _holdNativeCaption = false;
+                CaptionEntrance.Visibility = Visibility.Collapsed;
+                OnMaximizeAllowedChanged(IsMaximizeAllowed);
+            }
         };
         motion.Begin();
 

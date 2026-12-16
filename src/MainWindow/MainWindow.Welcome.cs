@@ -31,10 +31,25 @@ public sealed partial class MainWindow
                 },
                 IsChecked = enabled,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
             };
+            if (!_highContrast)
+            {
+                foreach (var (state, brush) in new[]
+                {
+                    ("", "AccentBrush"), ("PointerOver", "LaunchHoverBrush"), ("Pressed", "LaunchPressedBrush"),
+                })
+                {
+                    var accent = (Brush)Root.Resources[brush];
+                    choice.Resources["CheckBoxCheckBackgroundStrokeUnchecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckBackgroundStrokeChecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckBackgroundFillChecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckGlyphForegroundChecked" + state] = Root.Resources["AccentLabelBrush"];
+                    choice.Resources["CheckBoxForeground" + state] = Root.Resources["TextBrush"];
+                }
+            }
             AutomationProperties.SetAutomationId(choice, id);
             AutomationProperties.SetName(choice, _text.Get(key));
-            choice.Click += (_, _) => PlayThemeSound("toggle");
             return choice;
         }
 
@@ -52,16 +67,16 @@ public sealed partial class MainWindow
         {
             var body = new StackPanel
             {
-                Spacing = 14, Padding = new Thickness(0, 0, 8, 12),
+                Spacing = 14, Padding = new Thickness(0, 0, 0, 12),
             };
             body.Children.Add(details);
             if (choice is not null)
-                body.Children.Add(choice);
+                body.Children.Add(WelcomeChoiceCard(choice, theme));
             var page = new ScrollViewer
             {
                 Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 VerticalContentAlignment = VerticalAlignment.Top, IsTabStop = false,
             };
             page.RenderTransform = new TranslateTransform();
@@ -90,7 +105,7 @@ public sealed partial class MainWindow
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var title = new TextBlock
         {
-            FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+            FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(theme.Title),
         };
         AutomationProperties.SetAutomationId(title, "WelcomePageTitle");
@@ -110,7 +125,7 @@ public sealed partial class MainWindow
         // Title and body share one stationary column. A short directory hint or
         // long disclosure can no longer recenter either the text or the title.
         var header = new StackPanel { Spacing = 14, Children = { step, title } };
-        var host = new Grid { RowSpacing = 4, Padding = new Thickness(28, 16, 28, 12) };
+        var host = new Grid { RowSpacing = 4 };
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         host.Children.Add(header);
@@ -279,6 +294,41 @@ public sealed partial class MainWindow
         }
     }
 
+    private Border WelcomeSettingCard(FrameworkElement child, LauncherDialogTheme theme)
+    {
+        var card = new Border
+        {
+            Child = child, Padding = new Thickness(16, 12, 16, 12),
+            BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(theme.Line),
+            Background = new SolidColorBrush(theme.Surface),
+        };
+        LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, new CornerRadius(8), theme.Rounded);
+        return card;
+    }
+
+    private Border WelcomeChoiceCard(CheckBox choice, LauncherDialogTheme theme)
+    {
+        var card = WelcomeSettingCard(choice, theme);
+        var normal = card.Background;
+        var selected = new SolidColorBrush(_palette.AccentSoft);
+        void Refresh() => card.Background = choice.IsChecked == true ? selected : normal;
+        Refresh();
+        choice.Checked += (_, _) => Refresh();
+        choice.Unchecked += (_, _) => Refresh();
+        choice.Click += (_, _) => PlayThemeSound("toggle");
+        // Keep one native tab stop and extend its hit area through the card padding.
+        card.Tapped += (_, args) =>
+        {
+            if (args.OriginalSource != card || !choice.IsEnabled)
+                return;
+            args.Handled = true;
+            choice.Focus(FocusState.Pointer);
+            choice.IsChecked = choice.IsChecked != true;
+            PlayThemeSound("toggle");
+        };
+        return card;
+    }
+
     private Button WelcomeButton(string id, string key, bool primary)
     {
         var button = new Button
@@ -298,6 +348,10 @@ public sealed partial class MainWindow
 
     private Grid BuildWelcomeSurface(LauncherDialogTheme theme, Grid pages, Button skip, Button back, Button next)
     {
+        const double columnWidth = 776;
+        pages.MaxWidth = columnWidth;
+        void Fit(double height) => pages.Padding = new Thickness(28, height > 600 ? 56 : 36, 28, 12);
+        Fit(WelcomeHost.ActualHeight);
         var surface = new Grid
         {
             Background = new SolidColorBrush(_palette.Background),
@@ -305,12 +359,12 @@ public sealed partial class MainWindow
         };
         surface.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        surface.SizeChanged += (_, args) => Fit(args.NewSize.Height);
         surface.Children.Add(pages);
 
         var footer = new Grid
         {
-            ColumnSpacing = 8, Padding = new Thickness(28, 12, 28, 16),
-            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(theme.Line),
+            MaxWidth = columnWidth, ColumnSpacing = 8, Padding = new Thickness(28, 12, 28, 16),
         };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -321,8 +375,13 @@ public sealed partial class MainWindow
         footer.Children.Add(skip);
         footer.Children.Add(back);
         footer.Children.Add(next);
-        Grid.SetRow(footer, 1);
-        surface.Children.Add(footer);
+        var footerBar = new Border
+        {
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(theme.Line),
+            Child = footer,
+        };
+        Grid.SetRow(footerBar, 1);
+        surface.Children.Add(footerBar);
         return surface;
     }
 

@@ -186,7 +186,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Border x:Name="TitleBarContainer" Height="48" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}">
+        <Border x:Name="TitleBarContainer" Opacity="0" Height="48" BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}">
             <Grid x:Name="TitleBar" Background="#FFFDFE">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -233,6 +233,13 @@
                             ToolTipService.ToolTip="运行日志">
                         <FontIcon Glyph="&#xE9D9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
                     </Button>
+                </StackPanel>
+                <!-- During entrance only. The OS takes over hit testing and rendering once settled. -->
+                <StackPanel x:Name="CaptionEntrance" Grid.Column="2" Orientation="Horizontal"
+                            Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                    <FontIcon x:Name="MinimizeMark" Glyph="&#xE921;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
+                    <FontIcon x:Name="MaximizeMark" Glyph="&#xE922;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
+                    <FontIcon x:Name="CloseMark" Glyph="&#xE8BB;" Width="46" FontSize="10" Foreground="{StaticResource TextBrush}" />
                 </StackPanel>
             </Grid>
         </Border>
@@ -596,7 +603,9 @@
            低于 20 就自然被盖住，同时仍高于主界面内容（1–9）。
            键盘：整棵子树不参与方向键导航，否则从仓库按钮按 ↑ 会落到浮层按钮上。
         -->
-        <Grid x:Name="WelcomeHost" Grid.Row="1" Canvas.ZIndex="18" Visibility="Collapsed"
+        <Border x:Name="WelcomeDrag" Grid.RowSpan="2" Canvas.ZIndex="19" VerticalAlignment="Top"
+                Height="28" Background="Transparent" Visibility="Collapsed" PointerPressed="WelcomeDragPressed" />
+        <Grid x:Name="WelcomeHost" Grid.RowSpan="2" Canvas.ZIndex="18" Visibility="Collapsed"
               Background="{StaticResource SurfaceBrush}" AutomationProperties.AutomationId="LauncherWelcome" />
         <Canvas x:Name="PluginOverlayHost" Grid.Row="1" Canvas.ZIndex="15"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
