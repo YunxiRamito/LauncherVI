@@ -11,7 +11,7 @@ namespace LauncherVI.Mcp;
 internal static partial class McpToolExecutor
 {
     private static readonly LocalHardwareReader HardwareReader = new(LauncherBuildInfo.DisplayVersion, LauncherBuildInfo.Version);
-    private static readonly McpFileSession StdioFileSession = new(McpFileAccessMode.Ask);
+    private static readonly McpFileSession StdioFileSession = new(McpFileAccessMode.Ask, approveSave: McpStdioSaveApproval.ConfirmAsync);
     private static readonly McpFileSession StdioReadOnlySession = new(McpFileAccessMode.ReadOnly);
 
     // A running external client must honor a downgrade, but never inherit FullAccess
@@ -50,8 +50,12 @@ internal static partial class McpToolExecutor
             "get_all_settings" => GetAllSettings(),
             "list_repositories" => await ListRepositoriesAsync(args, cancellation).ConfigureAwait(false),
             "get_diagnostics" => GetDiagnostics(args),
-            "list_saves_and_mods" => ListSavesAndMods(),
+            "list_saves_and_mods" => ListSavesAndMods(cancellation),
+            "scan_saves_directory" => McpSaveTools.Scan(args, cancellation),
+            "import_saves_from_directory" => await McpSaveTools.ImportAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "check_updates" => await CheckUpdatesAsync(args, cancellation).ConfigureAwait(false),
+            "update_settings" when args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir")
+                => await McpSaveTools.ChangeDirectoryAsync(args, fileSession, cancellation).ConfigureAwait(false),
             "update_settings" => UpdateSettings(args),
             "update_repo_config" => UpdateRepoConfig(args),
             "manage_shader_cache" => ManageShaderCache(args),
@@ -77,6 +81,7 @@ internal static partial class McpToolExecutor
     {
         var hardware = await GetLocalHardwareAsync(cancellation).ConfigureAwait(false);
         var settings = LauncherSettingsStore.Reload();
+        string activeSavesDir = McpSaveTools.ActiveRoot(settings);
         var (gameRunning, gameProcs) = McpToolHelpers.DetectRunningGameProcesses(settings);
         var activeInstalled = settings.FindInstalled(settings.Ui.SelectedRepo);
         var installedBuilds = LauncherInstalledBuilds.Load();
@@ -129,8 +134,8 @@ internal static partial class McpToolExecutor
                 ["effectiveShaderDir"] = settings.EffectiveShaderDir,
                 ["gameDir"] = settings.GameDir,
                 ["gameReady"] = LauncherRuntime.GameReady(),
-                ["savesDir"] = LauncherSaves.ResolveSavesDir(settings),
-                ["effectiveSavesDir"] = LauncherSaves.ResolveSavesDir(settings),
+                ["savesDir"] = activeSavesDir,
+                ["effectiveSavesDir"] = activeSavesDir,
                 ["effectiveSaveBackupDir"] = LauncherSaves.BackupDirOf(settings),
                 ["savesDirOverride"] = settings.Saves.Dir,
                 ["saveBackupDirOverride"] = settings.Saves.BackupDir,
@@ -214,7 +219,7 @@ internal static partial class McpToolExecutor
                 ["shaderRoot"] = settings.ShaderRoot,
                 ["effectiveShaderDir"] = settings.EffectiveShaderDir,
                 ["savesDir"] = settings.Saves.Dir,
-                ["effectiveSavesDir"] = LauncherSaves.ResolveSavesDir(settings),
+                ["effectiveSavesDir"] = McpSaveTools.ActiveRoot(settings),
                 ["effectiveSaveBackupDir"] = LauncherSaves.BackupDirOf(settings),
                 ["savesDirOverride"] = settings.Saves.Dir,
                 ["saveBackupDirOverride"] = settings.Saves.BackupDir,
@@ -495,9 +500,14 @@ internal static partial class McpToolExecutor
 
     // ── 5. list_saves_and_mods ────────────────────────────────────────────
 
-    private static McpToolResult ListSavesAndMods()
+    private static McpToolResult ListSavesAndMods(CancellationToken cancellation)
     {
-        var settings = LauncherSettingsStore.Reload();
+        LauncherSettings settings;
+        try { settings = McpSaveTools.ReadSettings(); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return McpToolResult.Fail("settings_unavailable", "Cannot verify the current save settings.");
+        }
 
         // Workshop mods & plugins
         var workshopRecords = LauncherWorkshopRegistry.Default().Load();
@@ -521,20 +531,7 @@ internal static partial class McpToolExecutor
         }
 
         // Save slots & roots
-        string activeSavesDir = LauncherSaves.ResolveSavesDir(settings);
-        var slotsArray = new JsonArray();
-        foreach (var slot in LauncherSaves.ListSlots(activeSavesDir))
-        {
-            slotsArray.Add(new JsonObject
-            {
-                ["id"] = slot.Id,
-                ["title"] = slot.CleanTitle,
-                ["version"] = slot.Version,
-                ["sizeBytes"] = slot.Size,
-                ["isAutosave"] = slot.IsAutosave,
-                ["modifiedUtc"] = slot.Modified == default ? string.Empty : slot.Modified.ToString("o", CultureInfo.InvariantCulture)
-            });
-        }
+        var saves = McpSaveTools.Describe(settings, LauncherSaves.DiscoverRoots(settings), cancellation);
 
         // Save backups
         string backupDir = LauncherSaves.BackupDirOf(settings);
@@ -557,17 +554,13 @@ internal static partial class McpToolExecutor
             });
         }
 
+        saves["backupDir"] = backupDir;
+        saves["backups"] = backupsArray;
         return McpToolResult.Ok(new JsonObject
         {
             ["ok"] = true,
             ["workshopItems"] = modsArray,
-            ["saves"] = new JsonObject
-            {
-                ["activeSavesDir"] = activeSavesDir,
-                ["slots"] = slotsArray,
-                ["backupDir"] = backupDir,
-                ["backups"] = backupsArray
-            }
+            ["saves"] = saves
         });
     }
 
@@ -977,14 +970,8 @@ internal static partial class McpToolExecutor
                 settingsChanged = true;
                 updatedFields.Add("directories.shaderRoot");
             }
-            if (TryGetString(dirObj, "savesDir", out string? savesDir))
-            {
-                if (!McpToolHelpers.TryValidateDirectoryPath(savesDir, "savesDir", out string norm, out string err))
-                    return McpToolResult.Fail("unsafe_directory", err);
-                settings.Saves.Dir = norm;
-                settingsChanged = true;
-                updatedFields.Add("directories.savesDir");
-            }
+            // savesDir is handled exclusively by McpSaveTools.ChangeDirectoryAsync,
+            // with a dedicated confirmation and a fresh settings snapshot.
             if (TryGetString(dirObj, "saveBackupDir", out string? saveBackupDir))
             {
                 if (!McpToolHelpers.TryValidateDirectoryPath(saveBackupDir, "saveBackupDir", out string norm, out string err))

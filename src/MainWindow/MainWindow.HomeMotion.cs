@@ -11,11 +11,11 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private Storyboard? _homeMotion;
+    private Storyboard? _widgetMotion;
     private bool _startupHomePending;
 
     private WelcomePlan _welcome;
     private bool WelcomeShowTheme => _welcome.Theme;
-    private bool WelcomeShowDanmaku => _welcome.Danmaku;
     private bool WelcomeShowScout => _welcome.Scout;
     private bool WelcomeShowDirectory => _welcome.Directory;
 
@@ -153,6 +153,7 @@ public sealed partial class MainWindow
         }
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
+        TransitionHomeWidgets(show);
         Move(TitleBarContainer, -48);
         Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
         Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));
@@ -162,6 +163,7 @@ public sealed partial class MainWindow
         {
             if (!ReferenceEquals(_homeMotion, motion) || _closed) return;
             _homeMotion = null;
+            SyncOverlayGeometry();
             if (entering && !_themePlaybackHidesCaption && !_startupHomePending)
             {
                 _holdNativeCaption = false;
@@ -171,17 +173,46 @@ public sealed partial class MainWindow
         };
         motion.Begin();
 
-        void Move(FrameworkElement element, double distance)
+        void Move(FrameworkElement element, double distance) =>
+            AddHomeMove(motion, element, distance, show, animate);
+    }
+
+    private void TransitionHomeWidgets(bool show)
+    {
+        if (!_homeCanvasInitialized) return;
+        _widgetMotion?.Stop();
+        _widgetMotion = null;
+        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
+        if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
+            AddHomeMove(motion, _widgetsSurface, -176, show, animate);
+        foreach (var mount in _overlayMounts)
         {
-            // Commit final values first so interrupted playback cannot strand
-            // the homepage offscreen or expose it under the fading scene.
-            element.Opacity = show ? 1 : 0;
-            if (!animate || element.Visibility != Visibility.Visible) return;
-            if (element.RenderTransform is not TranslateTransform offset)
-                element.RenderTransform = offset = new TranslateTransform();
-            Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 460 : 160);
-            Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 240 : 130);
+            if (!mount.Plugin.IsDanmakuWidget) continue;
+            double distance = _danmakuPosition is { Y: < .5 } ? -176 : Math.Max(192, ControlPanel.ActualHeight + 72);
+            AddHomeMove(motion, mount.Element, distance, show, animate);
         }
+        if (motion.Children.Count == 0) return;
+        _widgetMotion = motion;
+        motion.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_widgetMotion, motion) || _closed) return;
+            _widgetMotion = null;
+            SyncOverlayGeometry();
+        };
+        motion.Begin();
+    }
+
+    private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show, bool animate)
+    {
+        // Commit final values first so interrupted playback cannot strand
+        // the homepage offscreen or expose it under the fading scene.
+        element.Opacity = show ? 1 : 0;
+        if (!animate) return;
+        if (element.RenderTransform is not TranslateTransform offset)
+            element.RenderTransform = offset = new TranslateTransform();
+        Add(offset, "Y", show ? distance : 0, show ? 0 : distance * .24, show ? 460 : 160);
+        Add(element, "Opacity", show ? 0 : 1, show ? 1 : 0, show ? 240 : 130);
 
         void Add(DependencyObject target, string property, double start, double end, double duration)
         {

@@ -150,7 +150,7 @@ internal static class LocalHardwareChecks
         inFlight.SetResult(fixture);
         check((await second)["gpus"]!.AsArray().Count == 2 && concurrentCalls == 1, "concurrent requests share one query, cancellation does not poison others");
         var definitions = McpToolDefinitions.BuildToolsArray();
-        check(definitions.Count == 22 && McpToolDefinitions.IsKnownTool("get_local_hardware"), "definitions include the hardware tool among 22 local tools");
+        check(definitions.Count == 24 && McpToolDefinitions.IsKnownTool("get_local_hardware"), "definitions include the hardware tool among 24 local tools");
         var definition = definitions.OfType<JsonObject>().Single(t => t["name"]!.GetValue<string>() == "get_local_hardware");
         check(definition["inputSchema"]?["additionalProperties"]?.GetValue<bool>() == false,
             "hardware tool accepts no arbitrary provider queries");

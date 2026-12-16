@@ -56,11 +56,14 @@ public sealed partial class LauncherRepositoryPane
     private void InitSavesActions()
     {
         SavesImportButton.Click += (_, _) => _ = ImportSavesAsync();
+        SavesImportFolderButton.Click += (_, _) => _ = RunSaveFolderAsync(import: true);
+        SavesRepairButton.Click += (_, _) => _ = RunSaveFolderAsync(import: false, _currentSavesDir);
+        Unloaded += (_, _) => _saveFolderHint?.Cancel();
         SavesExportButton.Click += (_, _) => _ = ExportUnifiedSavesAsync();
         SavesRestoreButton.Click += (_, _) => _ = RestoreSavesAsync();
         SavesBackupButton.Click += SavesBackup_Click;
         SavesRefreshButton.Click += SavesRefresh_Click;
-        SavesBrowseButton.Click += SavesBrowseButton_Click;
+        SavesBrowseButton.Click += (_, _) => _ = RunSaveFolderAsync(import: false);
         SaveRevealActionButton.Click += SaveRevealActionButton_Click;
         SaveSetActiveActionButton.Click += SaveSetActiveActionButton_Click;
         SaveDeleteActionButton.Click += SaveDeleteActionButton_Click;
@@ -267,45 +270,7 @@ public sealed partial class LauncherRepositoryPane
         ".xz", ".txz", ".zst", ".tzst", ".lzma", ".tlz", ".cab", ".iso", ".lzh", ".lha", ".cpio",
     ];
 
-    private async Task ImportSavesAsync()
-    {
-        if (_savesBusy)
-            return;
-        try
-        {
-            string? archive = await PickOpenFileAsync(SaveArchiveExtensions);
-            if (archive is null)
-                return;
-
-            _savesBusy = true;
-            ShowSavesNotice("savesImportWorking");
-            var result = await LauncherSaves.ImportArchiveAsync(LauncherRuntime.Settings, archive, SavesDirNow(), null, CancellationToken.None).ConfigureAwait(true);
-            if (result.Ok && result.Slots.Count > 0)
-            {
-                string active = ActiveSlotForCurrentRepo();
-                var imported = result.Slots.FirstOrDefault(s => string.Equals(s.Id, active, StringComparison.OrdinalIgnoreCase))
-                    ?? result.Slots[0];
-                if (!MarkActiveSlot(result.SavesDir, imported.Id, refreshUi: false))
-                {
-                    RefreshSaves();
-                    return;
-                }
-            }
-            ShowSavesNoticeText(result.Ok
-                ? string.Format(Get("savesImportDone"), result.Imported)
-                : result.Error ?? string.Empty);
-            RefreshSaves();
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
-                                          or System.Runtime.InteropServices.COMException or InvalidDataException)
-        {
-            ShowSavesNoticeText(error.Message);
-        }
-        finally
-        {
-            _savesBusy = false;
-        }
-    }
+    private Task ImportSavesAsync() => RunSaveFolderAsync(import: true, fromArchive: true);
 
     private async Task ExportSavesAsync()
     {
@@ -392,8 +357,11 @@ public sealed partial class LauncherRepositoryPane
                 return;
 
             _savesBusy = true;
+            string target = SavesDirNow();
+            if (!CanWriteSaveArchive(settings, target))
+                return;
             ShowSavesNotice("savesRestoreWorking");
-            var result = await LauncherSaves.RestoreBackupAsync(settings, archive, SavesDirNow(), null, CancellationToken.None).ConfigureAwait(true);
+            var result = await LauncherSaves.RestoreBackupAsync(settings, archive, target, null, CancellationToken.None).ConfigureAwait(true);
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesRestoreDone"), result.Imported)
                 : result.Error ?? string.Empty);
@@ -439,6 +407,7 @@ public sealed partial class LauncherRepositoryPane
             primaryButtonText: Get("savesDeleteConfirm"),
             closeButtonText: Get("cancel"),
             defaultButton: ContentDialogButton.Close);
+        ApplySaveDialogPalette(dialog);
         var answer = await LauncherDialog.ShowSerializedAsync(dialog, "saves");
         if (answer != ContentDialogResult.Primary)
             return;

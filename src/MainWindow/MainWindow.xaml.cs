@@ -500,6 +500,7 @@ public sealed partial class MainWindow : Window
             ControlPanel.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
         }
         SyncRepositoryPickerAnchor();
+        QueueSyncOverlayGeometry();
     }
 
     private void SyncRepositoryPickerAnchor()

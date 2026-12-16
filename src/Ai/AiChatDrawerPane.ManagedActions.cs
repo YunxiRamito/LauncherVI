@@ -20,6 +20,7 @@ public sealed partial class AiChatDrawerPane
     private void BindManagedActions()
     {
         _orchestrator.ManagedActionDispatch = RequestManagedActionAsync;
+        _orchestrator.SaveApproval = RequestSaveApprovalAsync;
         _orchestrator.ListSettingsBackups = ListManagedBackups;
         _orchestrator.ListInstallableExtras = () =>
         {
@@ -34,6 +35,53 @@ public sealed partial class AiChatDrawerPane
         _officialConversationUid is > 0 && LauncherAuth.IsSignedIn &&
         AiManagedAction.ExtraAllowed(_settings) && !ConversationScopeChanged(_settings) &&
         AiManagedAction.ExtraAllowed(LauncherAiSettingsStore.Load());
+
+    private ValueTask<bool> RequestSaveApprovalAsync(McpSaveApprovalRequest request, CancellationToken cancellation)
+    {
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (_managedActionBusy || _fileApprovalDialog is not null || _deleteConversationDialog is not null ||
+                _issueDialogOpen || XamlRoot is not { } root)
+            {
+                result.TrySetResult(false);
+                return;
+            }
+            int generation = _conversationGeneration;
+            bool CanProceed() => generation == _conversationGeneration && !cancellation.IsCancellationRequested &&
+                _turnCts?.Token == cancellation && _isOpen && !_isClosing && !ConversationScopeChanged(_settings) &&
+                AiManagedAction.Allowed(_settings) && AiManagedAction.Allowed(LauncherAiSettingsStore.Load()) &&
+                _orchestrator.CaptureLauncherContext?.Invoke()?.TrackedGameRunning != true &&
+                McpSaveTools.ActiveRoot(LauncherRuntime.Settings) == (request.IsDirectoryChange ? request.SourceRoot : request.TargetRoot);
+            try
+            {
+                _managedActionBusy = true;
+                if (!CanProceed()) return;
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = root, Title = request.Title(T),
+                    Content = new ScrollViewer
+                    {
+                        MaxHeight = 300, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        Content = new TextBlock { Text = request.Detail(T), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+                    },
+                    PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+                    CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
+                };
+                _fileApprovalDialog = dialog;
+                using var cancel = cancellation.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
+                result.TrySetResult(CanProceed() && await ShowAiDialogAsync(dialog) == ContentDialogResult.Primary && CanProceed());
+            }
+            catch (Exception) { result.TrySetResult(false); }
+            finally
+            {
+                _fileApprovalDialog = null;
+                _managedActionBusy = false;
+                result.TrySetResult(false);
+            }
+        })) return ValueTask.FromResult(false);
+        return new ValueTask<bool>(result.Task.WaitAsync(cancellation));
+    }
 
     private Task<string> RequestManagedActionAsync(AiManagedAction request, CancellationToken cancellation)
     {

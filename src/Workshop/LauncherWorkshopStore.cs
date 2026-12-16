@@ -1168,6 +1168,33 @@ internal static partial class LauncherWorkshopStore
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
     }
 
+    private static bool IsBundledWidgetId(string id) =>
+        LauncherPaths.SafeSegment(id).Equals("com.launcher.danmaku", StringComparison.OrdinalIgnoreCase);
+
+    private static WorkshopOperationResult BundledWidgetNotice(string language) => new(false, Loc(language,
+        "弹幕是内置小组件，请在设置中管理。",
+        "彈幕是內建小工具，請在設定中管理。",
+        "Manage the built-in danmaku widget in Settings.",
+        "内蔵の弾幕ウィジェットは設定から管理してください。"));
+
+    private static bool ContainsBundledWidget(string extracted)
+    {
+        string path = Path.Combine(extracted, "plugin.json");
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var input = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(input, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip,
+            });
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.EnumerateObject().Any(p =>
+                p.Name.Equals("id", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String &&
+                IsBundledWidgetId(p.Value.GetString()!));
+        }
+        catch (JsonException) { return false; } // Invalid manifests cannot be loaded by the host.
+    }
+
     internal static async Task<WorkshopOperationResult> InstallOrUpdateExtensionAsync(
         WorkshopItem item,
         string? requestedRepo,
@@ -1180,6 +1207,8 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && IsBundledWidgetId(item.Id))
+            return BundledWidgetNotice(language);
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new WorkshopOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
 
@@ -1218,6 +1247,7 @@ internal static partial class LauncherWorkshopStore
                 try
                 {
                     trackedFiles = ExtractZipSafely(tempFile, extractTemp);
+                    if (ContainsBundledWidget(extractTemp)) return BundledWidgetNotice(language);
                     LauncherPaths.ReplaceDirectory(extractTemp, resolvedTarget);
                 }
                 finally
@@ -1516,6 +1546,7 @@ internal static partial class LauncherWorkshopStore
 
         if (string.Equals(kind, "plugin", StringComparison.OrdinalIgnoreCase))
         {
+            if (IsBundledWidgetId(id)) return BundledWidgetNotice(language);
             string pluginsRoot = userPluginsRootOverride ?? LauncherPluginHost.UserPluginRoot();
             string candidate = Path.Combine(pluginsRoot, LauncherPaths.SafeSegment(id));
             if (LauncherPaths.TryResolveInside(pluginsRoot, candidate, out string resolved) && Directory.Exists(resolved))

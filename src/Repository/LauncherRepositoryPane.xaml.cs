@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Storage.Pickers;
-using WinRT.Interop;
 
 namespace LauncherVI;
 
@@ -83,7 +81,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             [
                 [SavesRefreshButton, SaveRevealActionButton],
                 [SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton],
-                [SavesBackupButton, SavesRestoreButton, SavesImportButton],
+                [SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesImportFolderButton],
             ];
             foreach (var group in groups)
             {
@@ -249,10 +247,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesExportText.Text = Get("savesExportAction");
         SaveDeleteActionText.Text = Get("savesDeleteAction");
         SavesBackupHeading.Text = Loc("savesBackupGroupHeading", "备份与迁移");
-        SavesBackupDescription.Text = Loc("savesBackupGroupDescription", "创建本地存档备份、从历史备份还原，或导入外部存档压缩包。");
+        SavesBackupDescription.Text = Get("savesBackupGroupDescription");
         SavesBackupText.Text = Get("savesBackupAction");
         SavesRestoreText.Text = Get("savesRestoreAction");
         SavesImportText.Text = Get("savesImportAction");
+        SavesImportFolderText.Text = Get("savesFolderAction");
+        SavesRepairButton.Content = Get("savesFolderRepair");
         SavesBrowseText.Text = Get("savesBrowsePreviewAction");
         SavesDirLabelText.Text = Loc("savesCurrentDirLabel", "当前目录：");
         AutomationProperties.SetName(SavesRefreshButton, SavesRefreshText.Text);
@@ -260,6 +260,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         AutomationProperties.SetName(SavesBackupButton, SavesBackupText.Text);
         AutomationProperties.SetName(SavesRestoreButton, SavesRestoreText.Text);
         AutomationProperties.SetName(SavesImportButton, SavesImportText.Text);
+        AutomationProperties.SetName(SavesImportFolderButton, SavesImportFolderText.Text);
         AutomationProperties.SetName(SavesBrowseButton, SavesBrowseText.Text);
         string dismissLabel = Loc("savesDismissNoticeAction", "关闭提示");
         AutomationProperties.SetName(SavesNoticeCloseButton, dismissLabel);
@@ -334,6 +335,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                      SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton,
                      SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
+                     SavesRepairButton, SavesImportFolderButton,
                  })
         {
             SetFocusBrushes(button, accent, accentSoft);
@@ -414,6 +416,8 @@ public sealed partial class LauncherRepositoryPane : UserControl
         var stops = new List<Control> { SavesRefreshButton, SaveRevealActionButton };
         if (SavesNoticeBanner.Visibility == Visibility.Visible)
             stops.Add(SavesNoticeCloseButton);
+        if (SavesEmptyCard.Visibility == Visibility.Visible)
+            stops.Add(SavesRepairButton);
         stops.AddRange(_saveRowStops);
         stops.Add(SaveSetActiveActionButton);
         stops.Add(SavesExportButton);
@@ -421,6 +425,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         stops.Add(SavesBackupButton);
         stops.Add(SavesRestoreButton);
         stops.Add(SavesImportButton);
+        stops.Add(SavesImportFolderButton);
         stops.Add(SavesBrowseButton);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible && control.IsTabStop).ToArray();
     }
@@ -855,34 +860,6 @@ public sealed partial class LauncherRepositoryPane : UserControl
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }
 
-    private void SavesBrowseButton_Click(object sender, RoutedEventArgs args)
-    {
-        _ = PickSavesFolderAsync();
-    }
-
-    private async Task PickSavesFolderAsync()
-    {
-        try
-        {
-            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
-            picker.FileTypeFilter.Add("*");
-            if (App.MainWindowHandle() is { } handle && handle != IntPtr.Zero)
-                InitializeWithWindow.Initialize(picker, handle);
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is null)
-                return;
-            LauncherRuntime.Settings.Saves.Dir = folder.Path;
-            LauncherRuntime.Save();
-            RefreshSaves();
-            ShowSavesNotice("savesBrowseDone");
-        }
-        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException
-                                          or UnauthorizedAccessException)
-        {
-            ShowSavesNoticeText(error.Message);
-        }
-    }
-
     private void SavesBackup_Click(object sender, RoutedEventArgs args)
     {
         var settings = LauncherRuntime.Settings;
@@ -973,6 +950,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesEmptyCard.Visibility = hasRoots && slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SavesEmptyTitle.Text = Get("savesEmptyTitle");
         SavesEmptyBody.Text = Get("savesEmptyBody");
+        _saveFolderHint?.Cancel();
+        SavesRepairButton.Visibility = Visibility.Collapsed;
+        if (slots.Count == 0 && settings.Saves.Dir.Length > 0)
+            _ = CheckConfiguredFolderAsync(currentSavesDir);
 
         SaveSlotCardView? matchPrevious = null;
         SaveSlotCardView? matchActive = null;
@@ -980,12 +961,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         foreach (var (root, slot) in slots.Take(30))
         {
-            string displayTitle = slot.CleanTitle.Length > 0 ? slot.CleanTitle : slot.Id;
-            string? slotBadge = slot.IsAutosave
-                ? Get("savesSlotAutosaveBadge")
-                : slot.SlotNumber is { } slotNum
-                    ? string.Format(CultureInfo.CurrentCulture, Get("savesSlotManualBadgeFormat"), slotNum)
-                    : null;
+            var (displayTitle, slotBadge) = SaveSlotLabels(slot);
             string metaText = slot.IsAutosave
                 ? $"{root.Label} · {Get("savesSlotAutosaveHint")} · {slot.ModifiedLabel} · {slot.SizeLabel}"
                 : $"{root.Label} · {slot.ModifiedLabel} · {slot.SizeLabel}";
@@ -999,6 +975,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             {
                 Style = (Style)Resources["SaveSlotCardStyle"],
             };
+            ToolTipService.SetToolTip(card, slot.Dir);
             var grid = new Grid { ColumnSpacing = 12 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
@@ -1219,10 +1196,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
         Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
         Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 0 : 2);
 
-        bool narrowBackup = width < 500;
+        bool narrowBackup = width < 640;
         SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
         Grid.SetRow(SavesImportButton, narrowBackup ? 1 : 0);
         Grid.SetColumn(SavesImportButton, narrowBackup ? 0 : 2);
+        Grid.SetRow(SavesImportFolderButton, narrowBackup ? 1 : 0);
+        Grid.SetColumn(SavesImportFolderButton, narrowBackup ? 1 : 3);
 
         bool narrowDir = width < 480;
         SavesDirStrip.RowSpacing = narrowDir ? 6 : 0;

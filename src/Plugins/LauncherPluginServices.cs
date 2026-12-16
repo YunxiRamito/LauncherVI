@@ -231,7 +231,7 @@ internal sealed class PluginSurfaceContext : ISurfaceContext
 /// to be able to ask the host to make it clickable or to hide it without tearing it down.
 /// Both requests are handed back to the window, which owns the container.
 /// </summary>
-internal sealed class PluginOverlayContext : IOverlayContext
+internal sealed class PluginOverlayContext : IOverlayContext, IWidgetOverlayLayout
 {
     private readonly Func<string, Brush> _brush;
     private readonly Func<string, string> _text;
@@ -283,6 +283,50 @@ internal sealed class PluginOverlayContext : IOverlayContext
     public IHostWindowState Window { get; }
 
     public event EventHandler<OverlayGeometryChangedEventArgs>? GeometryChanged;
+
+    private Action<double, double>? _saveWidgetPosition;
+    private Action? _resetWidgetPosition;
+    public bool LayoutLocked { get; private set; } = true;
+    public Windows.Foundation.Point? WidgetPosition { get; private set; }
+    public Windows.Foundation.Rect WidgetBounds { get; private set; }
+    public event EventHandler? WidgetLayoutChanged;
+
+    private Func<double, Windows.Foundation.Rect>? _boundsAt;
+    public Windows.Foundation.Rect WidgetBoundsAt(double xRatio) =>
+        _boundsAt is not null && double.IsFinite(xRatio) ? _boundsAt(Math.Clamp(xRatio, 0, 1)) : WidgetBounds;
+
+    internal void ConfigureWidgetLayout(Action<double, double> save, Action reset,
+        Func<double, Windows.Foundation.Rect>? boundsAt = null)
+    {
+        _boundsAt = boundsAt;
+        _saveWidgetPosition = save;
+        _resetWidgetPosition = reset;
+    }
+
+    internal void UpdateWidgetLayout(bool locked, Windows.Foundation.Point? position, Windows.Foundation.Rect bounds)
+    {
+        // Only the host can grant placement control to a particular overlay.
+        if (_saveWidgetPosition is null || _resetWidgetPosition is null)
+            return;
+        if (LayoutLocked == locked && Nullable.Equals(WidgetPosition, position) && WidgetBounds.Equals(bounds))
+            return;
+        LayoutLocked = locked;
+        WidgetPosition = position;
+        WidgetBounds = bounds;
+        WidgetLayoutChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SaveWidgetPosition(double xRatio, double yRatio)
+    {
+        if (!LayoutLocked && double.IsFinite(xRatio) && double.IsFinite(yRatio))
+            _saveWidgetPosition?.Invoke(Math.Clamp(xRatio, 0, 1), Math.Clamp(yRatio, 0, 1));
+    }
+
+    public void ResetWidgetPosition()
+    {
+        if (!LayoutLocked)
+            _resetWidgetPosition?.Invoke();
+    }
 
     /// <summary>
     /// 记录新的可用区域并通知插件。半像素以内的变化不通知：窗口拖动会连着来几十次

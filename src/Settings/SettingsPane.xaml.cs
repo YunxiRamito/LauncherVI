@@ -33,11 +33,13 @@ public sealed partial class SettingsPane : UserControl
         {
             PluginsControl.PluginsChanged += value;
             WorkshopControl.PluginsChanged += value;
+            DanmakuWidgetChanged += value;
         }
         remove
         {
             PluginsControl.PluginsChanged -= value;
             WorkshopControl.PluginsChanged -= value;
+            DanmakuWidgetChanged -= value;
         }
     }
 
@@ -226,6 +228,7 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AboutLinkGtaHubButton);
         _focusFrost.Attach(AboutLinkChangelogButton);
         _focusFrost.Attach(WidgetsResetLayoutButton);
+        _focusFrost.Attach(WidgetDanmakuSettingsButton);
         _focusFrost.Attach(ThemePackPreviewIntroButton);
         _focusFrost.Attach(ThemePackPreviewLoadingButton);
         _focusFrost.Attach(ThemePackInstallButton);
@@ -1209,7 +1212,7 @@ public sealed partial class SettingsPane : UserControl
             LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
         foreach (var card in new[] { PortUpdateOptionsCard, PortUpdateListCard, WidgetsLayoutCard, BuiltInWidgetsCard, PluginWidgetsCard })
             LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, surfaceDesign, rounded);
-        foreach (var field in new Control[] { PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, WidgetsResetLayoutButton, WidgetGpuOverrideBox })
+        foreach (var field in new Control[] { PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, WidgetsResetLayoutButton, WidgetDanmakuSettingsButton, WidgetGpuOverrideBox })
             LauncherCornerStyle.Apply(field, Control.CornerRadiusProperty, controlDesign, rounded);
         LauncherCornerStyle.Apply(AccountDetails, Border.CornerRadiusProperty, surfaceDesign, rounded);
         LauncherCornerStyle.Apply(AccountPreferencesCard, Border.CornerRadiusProperty, surfaceDesign, rounded);

@@ -25,7 +25,7 @@ internal sealed class LauncherPluginHost
     // 禁用列表不存在时按首次扫描处理，内置弹幕除外。
     private bool _disabledListExisted;
     private bool _pluginSettingsReadFailed;
-    private bool _awaitingWelcome;
+    private bool _danmakuCleanupScheduled;
     private readonly LauncherPluginServices _services;
     private readonly PluginAccountService _account;
     private bool _started;
@@ -61,10 +61,9 @@ internal sealed class LauncherPluginHost
     /// <summary>The in-process plugin message bus; one instance per window.</summary>
     internal PluginBus Bus { get; } = new();
 
-    internal LauncherPluginHost(LauncherPluginServices services, bool awaitingWelcome = false)
+    internal LauncherPluginHost(LauncherPluginServices services)
     {
         _services = services;
-        _awaitingWelcome = awaitingWelcome;
         // One instance for the whole session: a plugin may keep the reference it got in
         // Initialize, so replacing the object later would silently stop its Changed event.
         _account = new PluginAccountService();
@@ -251,22 +250,12 @@ internal sealed class LauncherPluginHost
     /// </summary>
     private static string EnabledPreferenceKey(string pluginId) => $"plugin:{pluginId}:enabled";
 
-    internal bool WelcomeDanmakuDefault =>
-        GetPreference(EnabledPreferenceKey(PluginStartupPolicy.DanmakuId), !_pluginSettingsReadFailed);
+    // Keep a single preference for the built-in widget, including explicit
+    // choices from older welcome screens and the former plugin toggle.
+    internal LoadedPlugin? DanmakuWidget => _plugins.FirstOrDefault(p => p.IsDanmakuWidget);
 
-    internal void SetWelcomeDanmakuEnabled(bool enabled)
-    {
-        _awaitingWelcome = false;
-        var plugin = FindPlugin(PluginStartupPolicy.DanmakuId);
-        if (plugin is null || !PluginStartupPolicy.IsBundledDanmaku(plugin.Manifest, Path.GetFileName(plugin.Folder), plugin.IsBuiltIn))
-        {
-            // 缺失内置组件时仍保留拒绝选择，绝不替同名用户插件打开开关。
-            if (!enabled)
-                SetPreference(EnabledPreferenceKey(PluginStartupPolicy.DanmakuId), false);
-            return;
-        }
-        SetEnabled(plugin.Manifest.Id, enabled);
-    }
+    internal bool SetDanmakuWidgetEnabled(bool enabled) =>
+        DanmakuWidget is { } widget && SetEnabled(widget.Manifest.Id, enabled);
 
     /// <summary>Preference key for the built-in home canvas being switched on.</summary>
     internal const string CanvasEnabledKey = "canvasEnabled";
@@ -355,7 +344,8 @@ internal sealed class LauncherPluginHost
                 using var stream = File.OpenRead(Path.Combine(root, PluginContract.ManifestFileName));
                 var incoming = System.Text.Json.JsonSerializer.Deserialize<PluginManifest>(stream, PluginJson.Options);
                 if (incoming is not null && incoming.Id.Length > 0
-                    && _plugins.Any(p => p.IsBuiltIn && string.Equals(p.Manifest.Id, incoming.Id, StringComparison.OrdinalIgnoreCase)))
+                    && (DanmakuWidgetPackage.ReservedId(incoming.Id) ||
+                        _plugins.Any(p => p.IsBuiltIn && string.Equals(p.Manifest.Id, incoming.Id, StringComparison.OrdinalIgnoreCase))))
                 {
                     return (false, $"与内置插件 {incoming.Id} 冲突，无法覆盖内置插件");
                 }
@@ -367,6 +357,8 @@ internal sealed class LauncherPluginHost
 
             string userRoot = UserPluginRoot();
             string name = Path.GetFileName(root);
+            if (DanmakuWidgetPackage.ReservedId(name))
+                return (false, $"与内置组件 {name} 冲突，无法覆盖内置组件");
             string target = Path.Combine(userRoot, name);
             if (Directory.Exists(target))
                 return (false, $"已存在同名插件目录：{name}");
@@ -542,6 +534,7 @@ internal sealed class LauncherPluginHost
                 foreach (string dir in Directory.GetDirectories(root))
                 {
                     string folderName = Path.GetFileName(dir);
+                    if (DanmakuWidgetPackage.ReservedId(folderName)) continue;
                     if (folderName.StartsWith(".removed-", StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!IsRetiredPluginFolder(dir, folderName))
@@ -611,6 +604,22 @@ internal sealed class LauncherPluginHost
         var discovered = ScanForNew(initiallyDisabled: !_disabledListExisted);
         if (!_disabledListExisted && discovered.Count > 0)
             SaveDisabledList();
+        // A health probe can start before the updater writes its pending marker.
+        if (!MainWindow.IsUpdateHealthProbeActive()) CleanupLegacyDanmaku();
+    }
+
+    internal void CleanupLegacyDanmaku()
+    {
+        if (_danmakuCleanupScheduled || DanmakuWidget is not { } widget ||
+            (!widget.UserDisabled && (!widget.Enabled || widget.OverlayProvider is null || widget.Identity.Length == 0)))
+            return;
+        string install = AppContext.BaseDirectory;
+        if (Directory.GetParent(Path.TrimEndingDirectorySeparator(install)) is null ||
+            File.Exists(Updates.UpdateWatchdog.GetPendingUpdatePath(install))) return;
+        string data = LauncherPaths.DataDir;
+        _danmakuCleanupScheduled = true;
+        _ = Task.Run(() => DanmakuWidgetPackage.Cleanup(install, data,
+            message => LauncherLog.Write("widgets", message)));
     }
 
     /// <summary>
@@ -624,6 +633,15 @@ internal sealed class LauncherPluginHost
     {
         EnsureCapabilityPolicyMigrated();
         var added = new List<LoadedPlugin>();
+        // Only the exact built-in widget path is trusted here. Never enumerate
+        // widgets/ as a second drop-in plugin root.
+        string widget = DanmakuWidgetPackage.Folder(AppContext.BaseDirectory);
+        if (DanmakuWidgetPackage.HasWidgetFiles(widget) && !IsAlreadyLoaded(widget))
+        {
+            int before = _plugins.Count;
+            LoadOne(widget, initiallyDisabled, isBuiltIn: true);
+            if (_plugins.Count > before) added.Add(_plugins[^1]);
+        }
         foreach (var (root, isBuiltIn) in PluginScanRoots())
         {
             try
@@ -651,6 +669,7 @@ internal sealed class LauncherPluginHost
             Array.Sort(folders, StringComparer.OrdinalIgnoreCase);
             foreach (string folder in folders)
             {
+                if (DanmakuWidgetPackage.ReservedId(Path.GetFileName(folder))) continue;
                 if (Path.GetFileName(folder).StartsWith(".removed-", StringComparison.OrdinalIgnoreCase))
                     continue;
                 int before = _plugins.Count;
@@ -721,6 +740,11 @@ internal sealed class LauncherPluginHost
             return;
         }
 
+        if (!DanmakuWidgetPackage.MayLoad(manifest, folder, AppContext.BaseDirectory, isBuiltIn))
+        {
+            LauncherLog.Write("plugins", $"{name}：弹幕组件仅允许从内置目录加载");
+            return;
+        }
         // 清单校验规则放在契约里（PluginManifest.IsLoadable），测试与宿主共用同一份判定。
         if (!manifest.IsLoadable(out string reason))
         {
@@ -749,7 +773,7 @@ internal sealed class LauncherPluginHost
         bool? explicitChoice = _prefs.TryGetValue(EnabledPreferenceKey(manifest.Id), out bool enabled)
             ? enabled : null;
         if (PluginStartupPolicy.ShouldDisable(manifest, name, isBuiltIn, initiallyDisabled,
-                _disabled.Contains(manifest.Id), explicitChoice, _pluginSettingsReadFailed, _awaitingWelcome))
+                _disabled.Contains(manifest.Id), explicitChoice, _pluginSettingsReadFailed))
         {
             _disabled.Add(manifest.Id);
             loaded.UserDisabled = true;
@@ -1659,6 +1683,8 @@ internal sealed class LoadedPlugin
     internal string Folder { get; }
     internal string Identity { get; set; } = string.Empty;
     internal bool IsBuiltIn { get; }
+    internal bool IsDanmakuWidget =>
+        PluginStartupPolicy.IsBundledDanmaku(Manifest, Path.GetFileName(Folder), IsBuiltIn);
     internal bool Enabled { get; set; }
 
     /// <summary>True when the player switched it off in settings (not a load failure).</summary>

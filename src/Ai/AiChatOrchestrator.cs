@@ -105,6 +105,7 @@ internal sealed class AiChatOrchestrator
     private readonly List<AiChatMessage> _history = [];
     private McpFileSession? _fileSession;
     internal McpFileApprovalHandler? FileApproval { get; set; }
+    internal McpSaveApprovalHandler? SaveApproval { get; set; }
     internal IReadOnlyList<AiChatMessage> History => _history;
     internal string SessionId { get; private set; } = Guid.NewGuid().ToString("N");
 
@@ -253,7 +254,7 @@ internal sealed class AiChatOrchestrator
         bool trimmedHistory = TrimHistory(history, official);
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
         if (_fileSession is null || _fileSession.Mode != settings.FileAccessMode)
-            _fileSession = new McpFileSession(settings.FileAccessMode, FileApproval);
+            _fileSession = new McpFileSession(settings.FileAccessMode, FileApproval, SaveApproval);
         var fileSession = _fileSession;
         JsonArray? combinedTools = null;
         var managedAttempts = new HashSet<AiManagedAction>();
@@ -572,6 +573,16 @@ internal sealed class AiChatOrchestrator
         // Enforce the turn's captured read-only permission before special GUI protocol dispatches too.
         if (fileSession.Mode == McpFileAccessMode.ReadOnly && !McpToolDefinitions.IsReadOnlyCall(toolName, args))
             return (false, "{\"ok\":false,\"error\":\"read_only\"}", "只读模式下无法执行此操作");
+
+        // One native prompt per save operation per turn, including after a refusal.
+        if (toolName == "import_saves_from_directory" ||
+            toolName == "update_settings" && args["directories"] is JsonObject directories && directories.ContainsKey("savesDir"))
+        {
+            if (!AiManagedAction.Allowed(settings) || SaveApproval is null)
+                return (false, """{"ok":false,"error":"gui_unavailable"}""", "需要启动器内确认");
+            if (!managedAttempts.Add(new AiManagedAction("save:" + toolName)))
+                return (false, """{"ok":false,"error":"already_requested"}""", "本轮已请求此操作");
+        }
 
         // In the drawer, real cleanup must never fall through to the headless executor.
         if (AiManagedAction.IsKnown(toolName) ||

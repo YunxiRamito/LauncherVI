@@ -135,6 +135,7 @@ public sealed partial class MainWindow
                 if (promoted)
                 {
                     LauncherLog.Write("update", "新版本已稳定运行并通过启动观察期");
+                    if (!_closed) _pluginHost?.CleanupLegacyDanmaku();
                     return;
                 }
             }

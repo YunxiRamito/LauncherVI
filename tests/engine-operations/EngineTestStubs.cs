@@ -34,11 +34,13 @@ internal sealed class LauncherSettings
 
 internal sealed class UiSettings
 {
+    internal string SelectedRepo { get; set; } = string.Empty;
     internal bool LogMode { get; set; }
 }
 
 internal static class LauncherRuntime
 {
+    internal static LauncherPortOperation PortOperation { get; } = new();
     internal static LauncherSettings Settings { get; } = new();
 }
 

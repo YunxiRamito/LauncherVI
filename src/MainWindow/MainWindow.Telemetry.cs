@@ -94,34 +94,11 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 1, 0, 1),
         });
 
-        var promiseGrid = new Grid { ColumnSpacing = 8 };
-        promiseGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        promiseGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var shieldIcon = new FontIcon
-        {
-            Glyph = "\uEA18",
-            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-            FontSize = 13,
-            Foreground = new SolidColorBrush(theme.Muted),
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 2, 0, 0),
-        };
-        Grid.SetColumn(shieldIcon, 0);
-        promiseGrid.Children.Add(shieldIcon);
+        scopeStack.Children.Add(MakeTelemetryRow(
+            "\uEA18", _text.Get("scoutPrivacyTitle"),
+            _text.Get("scoutPrivacy"),
+            theme.Accent, theme.Text, theme.Muted, _text.Get("scoutSource")));
 
-        var promiseText = new TextBlock
-        {
-            Text = _text.Get("scoutPrivacy"),
-            FontSize = 12,
-            Foreground = new SolidColorBrush(theme.Muted),
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 18,
-        };
-        Grid.SetColumn(promiseText, 1);
-        promiseGrid.Children.Add(promiseText);
-        scopeStack.Children.Add(promiseGrid);
-
-        scopeStack.Children.Add(LauncherDialog.Text(_text.Get("scoutBadgeDetail"), theme with { Text = theme.Muted }, fontSize: 12));
         var incentiveCard = new Border
         {
             CornerRadius = new CornerRadius(8),
@@ -184,7 +161,7 @@ public sealed partial class MainWindow
         return bodyStack;
 
         static FrameworkElement MakeTelemetryRow(string glyph, string title, string detail,
-            Windows.UI.Color accent, Windows.UI.Color text, Windows.UI.Color muted)
+            Windows.UI.Color accent, Windows.UI.Color text, Windows.UI.Color muted, string? sourceLabel = null)
         {
             var row = new Grid { ColumnSpacing = 10 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -218,6 +195,18 @@ public sealed partial class MainWindow
                 TextWrapping = TextWrapping.Wrap,
                 LineHeight = 18,
             });
+            if (sourceLabel is not null)
+            {
+                var source = new Microsoft.UI.Xaml.Documents.Hyperlink
+                {
+                    NavigateUri = new Uri("https://github.com/YunxiRamito/LauncherVI"),
+                    Foreground = new SolidColorBrush(accent),
+                };
+                source.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = sourceLabel });
+                var link = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+                link.Inlines.Add(source);
+                stack.Children.Add(link);
+            }
             Grid.SetColumn(stack, 1);
             row.Children.Add(stack);
             return row;

@@ -13,6 +13,7 @@ internal static class McpToolDefinitions
         "list_repositories",
         "get_diagnostics",
         "list_saves_and_mods",
+        "scan_saves_directory", "import_saves_from_directory",
         "check_updates",
         "update_settings",
         "update_repo_config",
@@ -32,7 +33,7 @@ internal static class McpToolDefinitions
     {
         "get_launcher_status" or "get_active_context" or "get_local_hardware" or "get_all_settings" or "list_repositories"
             or "get_diagnostics" or "list_saves_and_mods" or "check_updates" or "open_launcher_page"
-            or "file_list" or "file_read" => true,
+            or "scan_saves_directory" or "file_list" or "file_read" => true,
         "manage_shader_cache" => args is null || IsShaderCachePreview(args),
         _ => false
     };
@@ -134,8 +135,43 @@ internal static class McpToolDefinitions
 
             Tool(
                 "list_saves_and_mods",
-                "Read-only list of installed Workshop mods/plugins (workshop-installed.json), discovered save roots/slots, and save backups (save-backups/).",
-                Obj()),
+                "List Workshop items, active saves, backups, detected roots and the unique suggested candidateSavesDir if the configured path looks wrong. Suggestions do not change settings.",
+                Obj(), readOnly: true),
+
+            Tool("scan_saves_directory",
+                "Read only. Scan a user-specified local save folder, its parent or a nested slot. Use the exact root and slot IDs for import. Show the player slotNumber and title (game progress), never treat the ID as a title.",
+                Obj(new JsonObject
+                {
+                    ["path"] = new JsonObject { ["type"] = "string", ["maxLength"] = McpLocalPath.MaxLength }
+                }, ["path"]), readOnly: true),
+
+            Tool("import_saves_from_directory",
+                "Import after native confirmation and safety backup with the game closed. Omit target and conflict fields to allocate the lowest free manual slots. Specify targetSlot or targetSlots to choose destinations. Autosave destinations are forbidden. Do not retry a refusal.",
+                Obj(new JsonObject
+                {
+                    ["sourceRoot"] = new JsonObject { ["type"] = "string", ["maxLength"] = McpLocalPath.MaxLength },
+                    ["slotIds"] = new JsonObject
+                    {
+                        ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 64, ["uniqueItems"] = true,
+                        ["items"] = new JsonObject { ["type"] = "string", ["maxLength"] = 255 }
+                    },
+                    ["targetSlot"] = new JsonObject
+                    {
+                        ["description"] = "One manual destination for one selected ID. Never combine with targetSlots.",
+                        ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 14
+                    },
+                    ["targetSlots"] = new JsonObject
+                    {
+                        ["description"] = "One distinct manual destination per selected ID, in slotIds order.",
+                        ["type"] = "array", ["minItems"] = 1, ["maxItems"] = 15, ["uniqueItems"] = true,
+                        ["items"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 14 }
+                    },
+                    ["conflictMode"] = new JsonObject
+                    {
+                        ["description"] = "Explicit targets skip occupied slots unless replace is explicitly requested. Passing a conflictMode alone preserves legacy in-place manual slot IDs.",
+                        ["type"] = "string", ["enum"] = new JsonArray("skip", "replace")
+                    }
+                }, ["sourceRoot", "slotIds"])),
 
             Tool(
                 "check_updates",
@@ -174,7 +210,7 @@ internal static class McpToolDefinitions
                     ["directories"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Directory overrides: gameDir, deployRoot, shaderRoot, savesDir, saveBackupDir (empty string clears override; guarded against system/Program Files/drive-root/Low-IL paths)."
+                        ["description"] = "Directory overrides: gameDir, deployRoot, shaderRoot, savesDir, saveBackupDir. Pass savesDir alone as an exact saves root (or empty string to clear). It requires native confirmation with the game closed. Scan first if unsure."
                     },
                     ["precompile"] = new JsonObject
                     {

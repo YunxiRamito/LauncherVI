@@ -1,0 +1,235 @@
+global using Environment = System.Environment;
+using System.Text.Json.Nodes;
+using LauncherVI.Ai;
+using LauncherVI.Engine;
+using LauncherVI.Mcp;
+
+string temp = Environment.GetEnvironmentVariable("GTAVI_TMP") ?? throw new InvalidOperationException("Run in workspace.ps1.");
+string root = Directory.CreateDirectory(Path.Combine(temp, "mcp-saves-" + Guid.NewGuid().ToString("N"))).FullName;
+Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", root);
+if (!string.Equals(LauncherPaths.DataDir, root, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException();
+if (!LauncherPaths.IsInside(root, LauncherSaves.SavedGamesDir) || !LauncherPaths.IsInside(root, LauncherSaves.LocalAppDataDir))
+    throw new InvalidOperationException("Profile discovery is not isolated.");
+int checks = 0;
+void Check(bool ok, string name)
+{
+    if (!ok) throw new InvalidOperationException(name);
+    checks++;
+}
+
+const string first = "SARC1~0123456789abcdef", second = "SARC2~0123456789abcdef";
+const string profile = "synthetic-user", provider = "123456";
+string source = Path.Combine(root, "from", "7952987A", "saves");
+string target = Path.Combine(root, "to", "7952987A", "saves");
+string nested = Directory.CreateDirectory(Path.Combine(source, provider, profile, "Player~1111111111111111", "v16")).FullName;
+string Blob(string path, string id, string user = profile) => Path.Combine(path, provider, user, id, "v2", "0");
+void Put(string path, string value)
+{
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    File.WriteAllText(path, value);
+}
+void Configure(string path) => McpToolHelpers.SaveSettingsWithBackup(new LauncherSettings { Saves = { Dir = path } });
+Put(Blob(source, first), "first");
+const string progress = "Night Drive (42.5%)";
+File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(Blob(source, first))!, "1"),
+    [.. new byte[0x24], .. System.Text.Encoding.Unicode.GetBytes(progress)]);
+Put(Blob(source, second), "second");
+Put(Blob(target, first), "older");
+Configure(target);
+
+var tools = McpToolDefinitions.BuildToolsArray();
+Check(tools.Count == 24 && tools.Any(t => (string?)t?["name"] == "import_saves_from_directory"), "discovery");
+McpToolDefinitions.RestrictToReadOnly(tools);
+Check(tools.Any(t => (string?)t?["name"] == "scan_saves_directory") &&
+    !tools.Any(t => (string?)t?["name"] == "import_saves_from_directory"), "read-only discovery");
+var scan = McpSaveTools.Scan(new() { ["path"] = nested }, default);
+Check((string?)scan.Payload["roots"]?[0]?["root"] == source &&
+    scan.Payload["roots"]?[0]?["slots"]?.AsArray().Count == 2, "nested scan");
+var scannedSlots = scan.Payload["roots"]![0]!["slots"]!.AsArray();
+Check((string?)scannedSlots.Single(s => (string?)s?["id"] == first)!["title"] == progress &&
+      (string?)scannedSlots.Single(s => (string?)s?["id"] == second)!["title"] == "",
+    "progress is separate from the stable ID, even for unnamed saves");
+Check(!scan.Payload.ToJsonString().Contains(profile), "no profile disclosure");
+Check(McpSaveTools.Scan(new() { ["path"] = source, ["extra"] = true }, default).IsError, "strict scan schema");
+Check(McpSaveTools.Scan(new() { ["path"] = source + @"\.." }, default).IsError, "traversal");
+Check(McpSaveTools.Scan(new() { ["path"] = @"\\server\share\folder" }, default).IsError, "UNC");
+var diagnostics = McpSaveTools.Describe(new LauncherSettings { Saves = { Dir = nested } }, [], default);
+Check((string?)diagnostics["candidateSavesDir"] == source && diagnostics["slots"]?.AsArray().Count == 0, "suggest only");
+Check(diagnostics["roots"]!.AsArray().Count == 2 && (bool)diagnostics["roots"]![1]!["configured"]!, "configured root");
+Check(McpSaveTools.ReadSettings().Saves.Dir == target, "scan leaves settings unchanged");
+
+int calls = 0;
+McpSaveApprovalRequest? preview = null;
+Func<bool> choice = () => false;
+var session = new McpFileSession(McpFileAccessMode.FullAccess, approveSave: (request, _) =>
+{
+    calls++;
+    preview = request;
+    return ValueTask.FromResult(choice());
+});
+// Legacy, noncanonical IDs are accepted only when the client requests in-place import.
+JsonObject Import(params string[] ids) => new() { ["sourceRoot"] = source,
+    ["slotIds"] = new JsonArray(ids.Select(x => (JsonNode)x).ToArray()), ["conflictMode"] = "skip" };
+JsonObject Change(string path) => new() { ["directories"] = new JsonObject { ["savesDir"] = path } };
+Task<McpToolResult> Run(JsonObject args) => McpSaveTools.ImportAsync(args, session, default);
+static string? Error(McpToolResult result) => (string?)result.Payload["error"];
+
+Check(Error(await McpSaveTools.ImportAsync(Import(first), new(McpFileAccessMode.ReadOnly), default)) == "read_only", "read-only call");
+Check(Error(await McpSaveTools.ImportAsync(Import(second), new(McpFileAccessMode.FullAccess), default)) == "confirmation_required", "missing UI");
+Check(Error(await Run(Import(first, first.ToUpperInvariant()))) == "invalid_arguments", "duplicate");
+Check(Error(await Run(Import())) == "invalid_arguments", "empty selection");
+var fake = Import(first);
+fake["confirmed"] = true;
+Check(Error(await Run(fake)) == "invalid_arguments", "no client confirmation");
+fake.Remove("confirmed");
+fake["conflictMode"] = "all";
+Check(Error(await Run(fake)) == "invalid_arguments", "unknown conflict mode");
+fake = Import(first);
+fake["sourceRoot"] = target;
+Check(Error(await Run(fake)) == "unsafe_directory", "same root");
+Put(Blob(source, first, "other"), "duplicate");
+Check(Error(await Run(Import(first))) == "missing_or_ambiguous_slot", "ambiguous");
+File.Delete(Blob(source, first, "other"));
+McpToolHelpers.Running = true;
+Check(Error(await Run(Import(second))) == "game_running" && calls == 0, "game running");
+McpToolHelpers.Running = false;
+Check(Error(await Run(Import(first, second))) == "confirmation_required" && !File.Exists(Blob(target, second)), "denied");
+Check(preview is { Changes.Count: 2 } && preview.SourceRoot == source && preview.TargetRoot == target &&
+    preview.Changes[0].Skip && preview.Detail((_, fallback) => fallback).Contains(Path.Combine(provider, profile, first)), "complete local preview");
+choice = () => { Configure(source); return true; };
+Check(Error(await Run(Import(second))) == "target_changed", "settings changed");
+Configure(target);
+choice = () => { McpToolHelpers.Running = true; return true; };
+Check(Error(await Run(Import(second))) == "game_running", "game started");
+McpToolHelpers.Running = false;
+choice = () => { LauncherAiSettingsStore.Load().FileAccessMode = McpFileAccessMode.ReadOnly; return true; };
+Check(Error(await Run(Import(second))) == "read_only", "permission revoked");
+LauncherAiSettingsStore.Load().FileAccessMode = McpFileAccessMode.Ask;
+choice = () => { Put(Blob(source, second), "edited"); return true; };
+Check(Error(await Run(Import(second))) == "target_changed" && !File.Exists(Blob(target, second)), "source changed");
+choice = () => true;
+var copied = await Run(Import(first, second));
+Check((int?)copied.Payload["imported"] == 1 && (int?)copied.Payload["skipped"] == 1 &&
+    File.ReadAllText(Blob(target, first)) == "older" && File.ReadAllText(Blob(target, second)) == "edited", "skip conflict");
+var replace = Import(first);
+replace["conflictMode"] = "replace";
+choice = () => { Put(Blob(target, first), "newer"); return true; };
+Check(Error(await Run(replace)) == "target_changed" && File.ReadAllText(Blob(target, first)) == "newer", "destination changed");
+choice = () => true;
+var replaced = await Run(replace);
+Check((int?)replaced.Payload["imported"] == 1 && (int?)replaced.Payload["replaced"] == 1 &&
+    File.ReadAllText(Blob(target, first)) == "first" && preview?.Changes[0] is { Skip: false, Target.Version: "v2" }, "replace");
+Check(LauncherSaves.ListBackups(LauncherPaths.SaveBackupDir).Any() && !replaced.Payload.ToJsonString().Contains(profile), "backup and result");
+Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(nested), session, default)) == "unsafe_directory", "reject nested override");
+choice = () => false;
+Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, default)) == "confirmation_required" &&
+    McpSaveTools.ReadSettings().Saves.Dir == target, "denied settings");
+choice = () => true;
+Check(!(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, default)).IsError &&
+    McpSaveTools.ReadSettings().Saves.Dir == source && preview is { IsDirectoryChange: true }, "confirmed settings");
+string custom = Path.Combine(root, "absent", "saves");
+Configure(custom);
+Check(Error(await Run(Import(first))) == "unsafe_directory" && !Directory.Exists(custom), "no implicit custom destination");
+foreach (bool direct in new[] { false, true })
+{
+    var fresh = new LauncherSettings();
+    if (direct) fresh.Ui.SelectedRepo = "test/direct";
+    McpToolHelpers.SaveSettingsWithBackup(fresh);
+    string expected = Path.Combine(direct ? root : Path.Combine(root, "data"), "7952987A", "saves");
+    Check(McpSaveTools.ActiveRoot(fresh) == expected && !Directory.Exists(expected), "unplayed default root");
+    choice = () => false;
+    Check(Error(await Run(Import(first))) == "confirmation_required" && preview?.TargetRoot == expected &&
+        !Directory.Exists(expected), "denied default root stays absent");
+    choice = () => { Directory.CreateDirectory(Path.GetDirectoryName(expected)!); return true; };
+    Check(Error(await Run(Import(first))) == "target_changed" && !Directory.Exists(expected), "ancestor appeared");
+    choice = () => !Directory.Exists(expected);
+    Check((int?)(await Run(Import(first))).Payload["imported"] == 1 &&
+        File.ReadAllText(Blob(expected, first)) == "first", "confirmed default root created");
+}
+string mappedSource = Path.Combine(root, "canonical-source", "saves");
+string mappedTarget = Path.Combine(root, "canonical-target", "saves");
+string Id(int n) => LauncherSaves.SaveFolderSlotId(n);
+void Canonical(string folder, int n, string content)
+{
+    string blob = Blob(folder, Id(n));
+    Put(blob, content);
+    string version = Path.GetDirectoryName(blob)!;
+    File.WriteAllBytes(Path.Combine(version, "1"), [.. new byte[0x24], .. System.Text.Encoding.Unicode.GetBytes(content)]);
+    using var manifest = new BinaryWriter(File.Create(Path.Combine(version, "manifest")));
+    foreach (string text in new[] { Id(n).Split('~')[0], "Test", "save" })
+    {
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        manifest.Write(bytes.Length);
+        manifest.Write(bytes);
+    }
+}
+JsonObject Map(params int[] slots) => new()
+{
+    ["sourceRoot"] = mappedSource, ["slotIds"] = new JsonArray(slots.Select(n => (JsonNode)Id(n)).ToArray())
+};
+Canonical(mappedSource, 9, progress);
+Canonical(mappedSource, 8, "Morning Call (78%)");
+Canonical(mappedSource, 15, "Automatic (81%)");
+Canonical(mappedTarget, 0, "Old mission (33%)");
+Canonical(mappedTarget, 15, "Keep autosave");
+Configure(mappedTarget);
+var request = Map(9);
+request["targetSlot"] = 15;
+int prior = calls;
+Check(Error(await Run(request)) == "invalid_arguments", "never select slot 15");
+request = Map(15);
+request["conflictMode"] = "replace";
+Check(Error(await Run(request)) == "invalid_target_slot", "legacy overwrite cannot touch autosave");
+request = Map(9, 8);
+request["targetSlot"] = 1;
+Check(Error(await Run(request)) == "invalid_arguments", "one slot for two saves");
+request.Remove("targetSlot");
+request["targetSlots"] = new JsonArray(2, 2);
+Check(Error(await Run(request)) == "invalid_arguments", "duplicate targets");
+request["targetSlots"] = new JsonArray(2);
+Check(Error(await Run(request)) == "invalid_arguments" && calls == prior, "no partial mapping");
+request = Map(9);
+request["targetSlot"] = 0;
+Check((int?)(await Run(request)).Payload["skipped"] == 1 && calls == prior, "no implicit replacement");
+request["conflictMode"] = "replace";
+choice = () => false;
+Check(Error(await Run(request)) == "confirmation_required" && File.ReadAllText(Blob(mappedTarget, Id(0))) == "Old mission (33%)",
+    "mapped overwrite declined");
+string detail = preview!.Detail((_, fallback) => fallback);
+Check(new[] { progress, "Old mission (33%)", "手动槽位 9", "手动槽位 0", Id(9), Id(0) }.All(detail.Contains),
+    "native prompt shows both progress titles, exact slots and paths");
+choice = () => true;
+var automatic = await Run(Map(9, 8));
+Check((int?)automatic.Payload["imported"] == 2 && (int?)automatic.Payload["mappings"]?[0]?["targetSlot"] == 1 &&
+    (int?)automatic.Payload["mappings"]?[1]?["targetSlot"] == 2 && File.ReadAllText(Blob(mappedTarget, Id(1))) == progress &&
+    File.ReadAllText(Blob(mappedTarget, Id(2))) == "Morning Call (78%)", "lowest distinct free slots in request order");
+request = Map(15, 8);
+request["targetSlots"] = new JsonArray(6, 0);
+request["conflictMode"] = "replace";
+var batchResult = await Run(request);
+Check((int?)batchResult.Payload["replaced"] == 1 && (int?)batchResult.Payload["imported"] == 2 &&
+    File.ReadAllText(Blob(mappedTarget, Id(6))) == "Automatic (81%)" &&
+    File.ReadAllText(Blob(mappedTarget, Id(0))) == "Morning Call (78%)" &&
+    File.ReadAllText(Blob(mappedTarget, Id(15))) == "Keep autosave", "batch mapping preserves automatic target");
+Check(!batchResult.Payload.ToJsonString().Contains(profile) &&
+    LauncherSaves.ReadManifest(Path.Combine(Path.GetDirectoryName(Blob(mappedTarget, Id(6)))!, "manifest"))[0] == "SARC0006",
+    "rewritten container name, no profile disclosure");
+request = Map(9);
+request["targetSlot"] = 3;
+choice = () => { Canonical(mappedTarget, 3, "New during approval"); return true; };
+Check(Error(await Run(request)) == "target_changed" && File.ReadAllText(Blob(mappedTarget, Id(3))) == "New during approval",
+    "new destination cannot be silently replaced");
+for (int i = 4; i < LauncherSaves.ManualSlotCount - 1; i++)
+    if (!File.Exists(Blob(mappedTarget, Id(i)))) Canonical(mappedTarget, i, "Occupied");
+prior = calls;
+choice = () => true;
+Check(Error(await Run(Map(9, 8))) == "no_free_slot" && calls == prior && !File.Exists(Blob(mappedTarget, Id(14))),
+    "no partial import when only one manual slot is free");
+request = Map(9);
+request["targetSlot"] = 14;
+choice = () => { Directory.CreateDirectory(Path.Combine(mappedTarget, provider, "new-account")); return true; };
+Check((await Run(request)).IsError && calls == prior + 1 && !File.Exists(Blob(mappedTarget, Id(14))),
+    "additional profile without progress invalidates prior consent");
+Check(Error(await Run(request)) == "invalid_target_slot" && calls == prior + 1,
+    "multiple target profiles rejected before prompting even when only one has progress");
+Console.WriteLine($"MCP save checks passed: {checks}");

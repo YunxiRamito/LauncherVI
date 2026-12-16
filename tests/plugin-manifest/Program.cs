@@ -27,8 +27,14 @@ internal static class Program
         Console.WriteLine($"FAIL  {name}{(detail is null ? "" : $"  ({detail})")}");
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args is ["--danmaku-migration", string archive, string temporaryRoot])
+        {
+            DanmakuMigrationChecks.Run(archive, temporaryRoot, (name, ok) => Check(name, ok));
+            Console.WriteLine($"{_pass} passed, {_fail} failed");
+            return _fail == 0 ? 0 : 1;
+        }
         GoodManifestLoads();
         MissingFieldsAreRejected();
         FutureContractIsRejected();
@@ -899,12 +905,11 @@ internal static class Program
     private static void DanmakuStartupChecks(PluginManifest manifest)
     {
         bool Disabled(bool first = false, bool listed = false, bool? choice = null,
-            bool failed = false, bool builtIn = true, string folder = "com.launcher.danmaku", bool pending = false) =>
-            PluginStartupPolicy.ShouldDisable(manifest, folder, builtIn, first, listed, choice, failed, pending);
+            bool failed = false, bool builtIn = true, string folder = "com.launcher.danmaku") =>
+            PluginStartupPolicy.ShouldDisable(manifest, folder, builtIn, first, listed, choice, failed);
 
-        Check("欢迎屏确认前不加载内置弹幕", Disabled(first: true, pending: true) && Disabled(choice: true, pending: true));
         Check("内置弹幕全新安装默认开启", manifest.DefaultEnabled && !Disabled(first: true) && !Disabled(choice: true));
-        Check("欢迎屏取消勾选后重启仍关闭", Disabled(choice: false));
+        Check("旧欢迎屏取消勾选后重启仍关闭", Disabled(choice: false));
         Check("旧版自动禁用弹幕的记录可恢复", !Disabled(listed: true) && !Disabled());
         Check("弹幕手动关闭后重启仍关闭", Disabled(listed: true, choice: false));
         Check("禁用列表丢失也保留弹幕手动关闭", Disabled(first: true, choice: false));

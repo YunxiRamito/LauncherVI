@@ -50,6 +50,7 @@ $script:AppFileNames = @(
 
 $script:AppPrefixes = @(
     'plugins\'
+    'widgets\'
     'assets\'
     'src\'
     'Resources\'

@@ -55,6 +55,31 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    Check("Danmaku widget is reserved only for built-in use", () =>
+    {
+        const string id = "com.launcher.danmaku";
+        string plugins = Path.Combine(testRoot, "plugins");
+        string keep = Path.Combine(Directory.CreateDirectory(Path.Combine(plugins, id)).FullName, "settings.json");
+        File.WriteAllText(keep, "{}");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "widget.json"));
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson("""{"items":[{"kind":"plugin","id":"sample"}]}""").Items.Single();
+        int requests = 0;
+        var bytes = CreateZipBytes(("plugin.json", """{"id":"COM.LAUNCHER.DANMAKU"}"""u8.ToArray()));
+        using var http = new HttpClient(new MockZipHandler(() => { requests++; return bytes; }));
+        WorkshopOperationResult Install(string key) => LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+            item with { Id = key, PackageUrl = "extensions/demo.zip", PackageSha256 = Sha256Hex(bytes) },
+            null, null, default, registry, plugins, httpClientOverride: http).GetAwaiter().GetResult();
+        Assert(!Install(id).Ok && requests == 0, "reserved id must stop before downloading");
+        Assert(!Install("sample").Ok && requests == 1 && !Directory.Exists(Path.Combine(plugins, "sample")),
+            "alias with reserved manifest must not install");
+        Assert(!LauncherWorkshopStore.UninstallExtension("plugin", id, registry, plugins).Ok && File.Exists(keep),
+            "uninstall cannot delete legacy settings");
+        bytes = CreateZipBytes(("plugin.json", """{"id":"sample"}"""u8.ToArray()));
+        Assert(Install("sample").Ok && LauncherWorkshopStore.UninstallExtension("plugin", "sample", registry, plugins).Ok,
+            "ordinary plugins remain manageable");
+    });
+    if (args is ["--danmaku-widget"]) return failed == 0 ? 0 : 1;
+
     Check("IsAllowedPackageUrl resolves relative R2 keys and blocks untrusted hosts", () =>
     {
         Assert(LauncherWorkshopCatalogParser.IsAllowedPackageUrl("extensions/demo-1.0.0.zip", out var relUri), "relative key should pass");

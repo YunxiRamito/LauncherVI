@@ -16,6 +16,7 @@ public sealed partial class SettingsPane
 {
     internal event EventHandler? WidgetsSettingsChanged;
     internal event EventHandler? WidgetsResetRequested;
+    private event EventHandler? DanmakuWidgetChanged;
 
     private LauncherPluginHost? _pluginHost;
     private bool _widgetsSyncing;
@@ -34,10 +35,11 @@ public sealed partial class SettingsPane
 
         WidgetsLockLayoutLabel.Text = WidgetText("widgetsLockLayout", "锁定排版");
         WidgetsLockLayoutDescription.Text = WidgetText("widgetsLockLayoutDescription",
-            "锁定主页所有小组件位置，防止误触拖动");
+            "长按小组件，待它轻微放大后拖动。锁定后仍可点按。");
         WidgetsResetLayoutButton.Content = WidgetText("widgetsResetLayout", "复位位置");
 
         BuiltInWidgetsHeading.Text = WidgetText("widgetsBuiltInHeading", "内置小组件");
+        WidgetDanmakuLabel.Text = WidgetText("pluginsDanmakuName", "原生弹幕");
         WidgetPlayabilityLabel.Text = WidgetText("widgetPlayabilityLabel", "PortWatch 可玩性榜单");
         WidgetPlayabilityDescription.Text = WidgetText("widgetPlayabilityDescription",
             "在主页显示各移植仓库的可玩性评分与最新状态");
@@ -55,6 +57,7 @@ public sealed partial class SettingsPane
 
         AutomationProperties.SetName(WidgetsLockLayoutToggle, WidgetsLockLayoutLabel.Text);
         AutomationProperties.SetName(WidgetsResetLayoutButton, WidgetsResetLayoutButton.Content?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(WidgetDanmakuToggle, WidgetDanmakuLabel.Text);
         AutomationProperties.SetName(WidgetPlayabilityToggle, WidgetPlayabilityLabel.Text);
         AutomationProperties.SetName(WidgetFpsToggle, WidgetFpsLabel.Text);
         AutomationProperties.SetLabeledBy(WidgetGpuOverrideBox, WidgetGpuOverrideLabel);
@@ -93,10 +96,11 @@ public sealed partial class SettingsPane
         if (PluginWidgetsList is null)
             return;
 
+        SyncDanmakuWidget();
         PluginWidgetsList.Children.Clear();
         _pluginWidgetToggles.Clear();
 
-        var widgets = _pluginHost?.AllWidgets().ToList() ?? [];
+        var widgets = _pluginHost?.AllWidgets().Where(item => !item.Plugin.IsDanmakuWidget).ToList() ?? [];
         PluginWidgetsEmptyText.Visibility = widgets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (widgets.Count == 0)
             return;
@@ -179,6 +183,8 @@ public sealed partial class SettingsPane
         {
             WidgetsLockLayoutToggle,
             WidgetsResetLayoutButton,
+            WidgetDanmakuToggle,
+            WidgetDanmakuSettingsButton,
             WidgetPlayabilityToggle,
             WidgetFpsToggle,
             WidgetGpuOverrideBox,
@@ -204,6 +210,41 @@ public sealed partial class SettingsPane
 
     private void WidgetsResetLayoutButton_Click(object sender, RoutedEventArgs args) =>
         WidgetsResetRequested?.Invoke(this, EventArgs.Empty);
+
+    private void SyncDanmakuWidget()
+    {
+        var widget = _pluginHost?.DanmakuWidget;
+        _widgetsSyncing = true;
+        try
+        {
+            WidgetDanmakuToggle.IsEnabled = widget is not null;
+            WidgetDanmakuToggle.IsOn = widget?.Enabled == true;
+            WidgetDanmakuDescription.Text = widget is null || (!widget.UserDisabled && !widget.Enabled)
+                ? WidgetText("widgetDanmakuUnavailable", "原生弹幕未能加载，请检查启动器安装是否完整。")
+                : WidgetText("pluginsDanmakuDescription", "默认开启，联网收发主页弹幕。可随时关闭。");
+            WidgetDanmakuSettingsButton.Visibility = widget?.Manifest.Settings is null
+                ? Visibility.Collapsed : Visibility.Visible;
+            WidgetDanmakuSettingsButton.Content = widget?.Manifest.Settings?.TitleFor(_launcherText?.Language ?? "zh-CN");
+        }
+        finally { _widgetsSyncing = false; }
+    }
+
+    private void WidgetDanmakuToggle_Toggled(object sender, RoutedEventArgs args)
+    {
+        if (_widgetsSyncing || _pluginHost is null)
+            return;
+        // The existing host preference also remembers a previous explicit opt-out.
+        // Do not add a second and potentially conflicting switch to widgets.json.
+        _pluginHost.SetDanmakuWidgetEnabled(WidgetDanmakuToggle.IsOn);
+        SyncDanmakuWidget();
+        DanmakuWidgetChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async void WidgetDanmakuSettingsButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (XamlRoot is { } root)
+            await PluginsControl.ShowDanmakuWidgetSettingsAsync(root);
+    }
 
     private void WidgetPlayabilityToggle_Toggled(object sender, RoutedEventArgs args)
     {

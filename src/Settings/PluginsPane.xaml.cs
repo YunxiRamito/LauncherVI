@@ -121,7 +121,7 @@ public sealed partial class PluginsPane : UserControl
         PluginList.Children.Clear();
         _focusStops.Clear();
 
-        var plugins = _host?.Plugins ?? [];
+        var plugins = _host?.Plugins.Where(plugin => !plugin.IsDanmakuWidget).ToList() ?? [];
         EmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SyncPermissions();
         UpdatePolicyBanner(plugins);
@@ -205,8 +205,7 @@ public sealed partial class PluginsPane : UserControl
     private FrameworkElement BuildRow(LoadedPlugin plugin)
     {
         var manifest = plugin.Manifest;
-        bool danmaku = PluginStartupPolicy.IsBundledDanmaku(manifest, System.IO.Path.GetFileName(plugin.Folder), plugin.IsBuiltIn);
-        string displayName = danmaku ? _text("pluginsDanmakuName") : manifest.Name.Length > 0 ? manifest.Name : manifest.Id;
+        string displayName = manifest.Name.Length > 0 ? manifest.Name : manifest.Id;
 
         var card = new Border
         {
@@ -263,7 +262,7 @@ public sealed partial class PluginsPane : UserControl
         {
             info.Children.Add(new TextBlock
             {
-                Text = danmaku ? _text("pluginsDanmakuDescription") : manifest.Description,
+                Text = manifest.Description,
                 FontSize = 11,
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -564,8 +563,29 @@ public sealed partial class PluginsPane : UserControl
             PluginsChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    // Use the same manifest-backed editor as the plugin flyout, without its
+    // management actions, capabilities or entries in the plugin page focus chain.
+    internal async Task ShowDanmakuWidgetSettingsAsync(XamlRoot root)
+    {
+        if (_host?.DanmakuWidget is not { } widget || widget.Manifest.Settings is not { } settings)
+            return;
+        var body = new StackPanel { Spacing = 14, Padding = new Thickness(0, 0, 12, 0) };
+        var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        foreach (var field in settings.UsableFields())
+            body.Children.Add(BuildSettingRow(widget, field, status, registerFocus: false));
+        body.Children.Add(status);
+        LauncherCornerStyle.Sweep(body);
+        var theme = LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush, _textBrush, _textBrush, _mutedBrush,
+            _accentBrush, LauncherDialogTheme.RoundedFromResources());
+        var dialog = LauncherDialog.Create(root, theme, settings.TitleFor(UiLanguage),
+            LauncherDialog.Scroll(body, Math.Clamp(root.Size.Height - 196, 150, 490)),
+            closeButtonText: _text("close"), defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "WidgetDanmakuSettings");
+        await LauncherDialog.ShowSerializedAsync(dialog, "widgets");
+    }
+
     /// <summary>一行：标签 + 控件（+ 提示）。控件直接写 <c>settings.json</c>，没有确认按钮。</summary>
-    private FrameworkElement BuildSettingRow(LoadedPlugin plugin, PluginSettingDefinition field, TextBlock status)
+    private FrameworkElement BuildSettingRow(LoadedPlugin plugin, PluginSettingDefinition field, TextBlock status, bool registerFocus = true)
     {
         string language = UiLanguage;
         string current = _host?.SettingsFor(plugin.Manifest.Id).Get(field.Key, field.DefaultText())
@@ -582,7 +602,8 @@ public sealed partial class PluginsPane : UserControl
 
         // 动态控件同样要进焦点链：外框的焦点霜化与方向键顺序只认 RegisterFocusStop 过的控件。
         var control = BuildSettingControl(plugin, field, current, status, language);
-        if (control is Control focusable)
+        AutomationProperties.SetName(control, field.LabelFor(language));
+        if (registerFocus && control is Control focusable)
             RegisterFocusStop(focusable);
         stack.Children.Add(control);
 
