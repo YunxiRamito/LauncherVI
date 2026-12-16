@@ -64,14 +64,20 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
                 @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+)?)\z")
             ? installedVersion : "unknown";
         int? http = (int?)(error as HttpRequestException)?.StatusCode;
-        string text = structured ? "" : detail ?? error?.Message ?? "";
+        // The outer HTTP error knows the failed phase. GetBaseException can
+        // flatten a TLS failure to a generic socket error or localized text.
+        bool tls = source == "deploy-failure" && http is null && op is not ("Quota" or "Authorization")
+            && (error is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+                || (error is HttpRequestException or IOException
+                    && cause is System.Security.Authentication.AuthenticationException));
+        string text = structured || tls ? "" : detail ?? error?.Message ?? "";
         if (text.Length > 4096) text = text[..4096];
         var match = Regex.Match(text, @"\bHTTP(?:/[12](?:\.\d)?)?[\s:]+([45]\d\d)\b", RegexOptions.IgnoreCase);
         if (!http.HasValue && match.Success) http = int.Parse(match.Groups[1].Value);
         int? win32 = cause is Win32Exception native ? native.NativeErrorCode :
             cause is not null && (cause.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000) ? cause.HResult & 65535 : null;
         if (win32 == 1223) return null;
-        string reason = Classify(text, cause, http, win32, exitCode, op);
+        string reason = tls ? "tls" : Classify(text, cause, http, win32, exitCode, op);
         string type = cause?.GetType().Namespace?.StartsWith("System", StringComparison.Ordinal) == true
             ? cause.GetType().Name : cause is null ? "none" : "application";
         string elapsed = elapsedSeconds is >= 0 and <= 86400 ? ((long)(elapsedSeconds.Value * 1000)).ToString() : "unknown";

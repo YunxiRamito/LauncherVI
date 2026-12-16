@@ -1440,9 +1440,41 @@ internal sealed class RepositoryDownloader
         // 免得未来新增调用方又把未清洗的字段拼进来。
         if (!string.IsNullOrWhiteSpace(deployRoot) && !LauncherPaths.TryResolveInside(deployRoot, directory, out _))
             throw new InvalidDataException("仓库目录越界：构建的版本或构建号不合法");
+        string root = string.IsNullOrWhiteSpace(deployRoot) ? directory : deployRoot;
+        if (LauncherPaths.HasReparsePoint(root, directory) || Path.GetFileName(asset.FileName) != asset.FileName)
+            throw new InvalidDataException("仓库目录越界或存在链接");
         Directory.CreateDirectory(directory);
         string destination = Path.Combine(directory, asset.FileName);
         string part = destination + ".part";
+
+        static void CheckLeaf(string path)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new InvalidDataException("下载文件或断点不能是链接或目录");
+            }
+            catch (FileNotFoundException) { } // A new download has neither file yet.
+        }
+        void ValidatePaths()
+        {
+            if (LauncherPaths.HasReparsePoint(root, directory))
+                throw new InvalidDataException("仓库目录越界或存在链接");
+            CheckLeaf(destination);
+            CheckLeaf(part);
+        }
+        void PublishPartial(DateTime writeTime)
+        {
+            ValidatePaths();
+            var current = new FileInfo(part);
+            if (current.Length != asset.SizeBytes || current.LastWriteTimeUtc != writeTime)
+                throw new InvalidDataException("断点已变化，请重新下载");
+            cancellation.ThrowIfCancellationRequested();
+            File.Move(part, destination, overwrite: true);
+            progress?.Report((asset.SizeBytes, asset.SizeBytes));
+        }
+
+        ValidatePaths();
 
         if (File.Exists(destination))
         {
@@ -1456,7 +1488,16 @@ internal sealed class RepositoryDownloader
         long start = 0;
         if (File.Exists(part))
         {
-            long partial = new FileInfo(part).Length;
+            // Cancellation or a locked destination can leave the final bytes in
+            // the partial. Only a full digest permits local recovery.
+            var pending = new FileInfo(part);
+            long partial = pending.Length;
+            if (partial == asset.SizeBytes && IsSha256(asset.Sha256)
+                && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
+            {
+                PublishPartial(pending.LastWriteTimeUtc);
+                return new RepositoryDownloadOutcome(destination, partial, true);
+            }
             if (partial > 0 && partial < asset.SizeBytes)
                 start = partial;
             else
@@ -1468,25 +1509,26 @@ internal sealed class RepositoryDownloader
         // Only a verified asset can use an automatic retry. A fresh request always goes
         // through the original console URL, never a redirect destination.
         var attempt = await DownloadPartAsync(uri, asset, part, start, accessToken, progress,
-            cancellation, timeout, retry: false).ConfigureAwait(false);
+            cancellation, timeout, ValidatePaths, retry: false).ConfigureAwait(false);
         if (attempt.Delay is { } delay)
         {
             await Task.Delay(delay, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
+            ValidatePaths();
             if (attempt.Received > 0 && new FileInfo(part).Length != attempt.Received)
                 throw new InvalidDataException("断点已变化，请重新下载");
             attempt = await DownloadPartAsync(uri, asset, part, attempt.Received, accessToken, progress,
-                cancellation, timeout, retry: true).ConfigureAwait(false);
+                cancellation, timeout, ValidatePaths, retry: true).ConfigureAwait(false);
         }
+        ValidatePaths();
+        var writeTime = File.GetLastWriteTimeUtc(part);
         if (!await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
         {
             File.Delete(part);
             throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
         }
 
-        cancellation.ThrowIfCancellationRequested();
-        File.Move(part, destination, overwrite: true);
-        progress?.Report((attempt.Received, attempt.Received));
+        PublishPartial(writeTime);
         return new RepositoryDownloadOutcome(destination, attempt.Received, false);
     }
 
@@ -1509,7 +1551,7 @@ internal sealed class RepositoryDownloader
 
     private async Task<(long Received, TimeSpan? Delay)> DownloadPartAsync(Uri uri, RepositoryBuildAsset asset,
         string part, long start, string? accessToken, IProgress<(long Received, long Total)>? progress,
-        CancellationToken cancellation, TimeSpan timeout, bool retry)
+        CancellationToken cancellation, TimeSpan timeout, Action validatePaths, bool retry)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         Authorize(request, accessToken);
@@ -1543,6 +1585,7 @@ internal sealed class RepositoryDownloader
             throw await QuotaExceededAsync(response, cancellation, timeout).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
+            validatePaths();
             if (!retry) File.Delete(part);
             throw new InvalidDataException("续传位置已失效，请重新下载");
         }
@@ -1566,6 +1609,9 @@ internal sealed class RepositoryDownloader
             && (resuming || response.Headers.AcceptRanges.Contains("bytes"));
         if (response.Content.Headers.ContentLength is long length && length != asset.SizeBytes - received)
             throw new InvalidDataException($"下载体积 {length} 与预期剩余 {asset.SizeBytes - received} 不一致");
+        // The request may have waited on headers while the directory changed.
+        validatePaths();
+        cancellation.ThrowIfCancellationRequested();
         await using (var target = new FileStream(part, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write,
                          FileShare.None, 81920, useAsync: true))
         {
