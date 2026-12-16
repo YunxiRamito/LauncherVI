@@ -50,17 +50,6 @@ public sealed partial class MainWindow
     /// <summary>The plugin host, exposed so the settings 插件 page can manage it.</summary>
     internal LauncherPluginHost? PluginHostForSettings => _pluginHost;
 
-    private bool WelcomeDanmakuDefault => _pluginHost?.WelcomeDanmakuDefault ?? true;
-
-    private void SetWelcomeDanmakuEnabled(bool enabled)
-    {
-        if (_pluginHost is null)
-            return;
-        _pluginHost.SetWelcomeDanmakuEnabled(enabled);
-        ApplyPluginOverlays();
-        PreferencesPane.AttachPluginHost(_pluginHost);
-    }
-
     private void InitializeHomeCanvas()
     {
         _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
@@ -70,9 +59,7 @@ public sealed partial class MainWindow
 
         // 插件网络走连接设置里的代理，窗口状态走同一套最小化判定：两者都是「能力」，
         // 在 Start() 之前就要挂上，否则插件在 Initialize 里读到的是空壳。
-        var settings = LauncherRuntime.Settings;
-        bool deferDanmaku = settings.WelcomePending && !settings.WelcomeSeen.Contains("danmaku");
-        _pluginHost = new LauncherPluginHost(_pluginServices, deferDanmaku)
+        _pluginHost = new LauncherPluginHost(_pluginServices)
         {
             Http = new PluginHttpAccess(),
             Window = _hostWindowState,
@@ -109,8 +96,23 @@ public sealed partial class MainWindow
             onUpdated: () => _widgetsSurface?.RefreshPortWatch());
         _portWatchClient.Start();
 
-        PreferencesPane.WidgetsSettingsChanged += (_, _) => _widgetsSurface?.ReloadSettings();
-        PreferencesPane.WidgetsResetRequested += (_, _) => _widgetsSurface?.ResetLayout();
+        PreferencesPane.WidgetsSettingsChanged += (_, _) =>
+        {
+            _widgetsSurface?.ReloadSettings();
+            RefreshDanmakuLayout();
+        };
+        PreferencesPane.WidgetsResetRequested += (_, _) =>
+        {
+            if (_widgetsSurface is not null)
+                _widgetsSurface.ResetLayout();
+            else
+            {
+                var settings = LauncherWidgetSettingsStore.Load();
+                settings.Positions.Clear();
+                LauncherWidgetSettingsStore.Save(settings);
+                RefreshDanmakuLayout();
+            }
+        };
 
         // A plugin can be enabled, disabled, installed or removed from settings; any of
         // those can change which surface is on screen.
@@ -126,6 +128,9 @@ public sealed partial class MainWindow
         ApplyPluginOverlays();
         ApplySurfaceShell();
         _homeCanvasInitialized = true;
+        // Ordinary startup has already begun moving the shell while plugins loaded.
+        // Start these elements on their first frame, even after a slow update handshake.
+        TransitionHomeWidgets(!_startupHomePending && !_themePlaybackHidesCaption);
         SyncDashboardCardsWithSurface();
 
         LogPluginSummary();
@@ -168,7 +173,12 @@ public sealed partial class MainWindow
         var provider = _pluginHost.SurfacePlugins().FirstOrDefault();
         if (provider?.SurfaceProvider is null)
         {
-            _widgetsSurface ??= CreateBuiltInWidgetsSurface();
+            if (_widgetsSurface is null)
+            {
+                _widgetsSurface = CreateBuiltInWidgetsSurface();
+                _widgetsSurface.LayoutReset += RefreshDanmakuLayout;
+                _widgetsSurface.CardBoundsChanged += QueueSyncOverlayGeometry;
+            }
             _pluginSurfaceElement = _widgetsSurface;
             if (!ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
                 PluginSurfaceHost.Content = _widgetsSurface;
@@ -344,7 +354,9 @@ public sealed partial class MainWindow
             fpsSources: fpsSources,
             getPluginSettings: pluginId => _pluginHost!.SettingsFor(pluginId),
             getLauncherInfo: () => services.Snapshot(),
-            getLauncherText: _text.Get);
+            getLauncherText: _text.Get,
+            motionEnabled: () => !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full,
+            playSound: id => PlayThemeSound(id));
     }
 
     private void DisposeHomeCanvas()

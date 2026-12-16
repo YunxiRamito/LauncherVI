@@ -59,9 +59,12 @@ public sealed partial class MainWindow
         foreach (FrameworkElement panel in new FrameworkElement[] { PreferencesPane, ConsolePane, ParamsFlyout, AiChatDrawer, RepositoryPickerPanel })
             panel.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, OnOverlayPanelVisibilityChanged);
 
+        RefreshDanmakuLayout();
         PluginOverlayHost.SizeChanged += (_, _) => SyncOverlayGeometry();
         PluginOverlayHost.Loaded += (_, _) => SyncOverlayGeometry();
         RepositoryPicker.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        BottomDock.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
+        GreetingPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ControlPanel.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         ScaledContent.SizeChanged += (_, _) => QueueSyncOverlayGeometry();
         PluginOverlayHost.KeyDown += PluginOverlayHost_KeyDown;
@@ -165,6 +168,13 @@ public sealed partial class MainWindow
                 },
             };
             mount.Context = context;
+            if (plugin.IsDanmakuWidget)
+            {
+                context.ConfigureWidgetLayout(
+                    (x, y) => SaveDanmakuPosition(new WidgetCardPosition { Custom = true, XRatio = x, YRatio = y }),
+                    () => SaveDanmakuPosition(null),
+                    x => ComputeDanmakuBounds(context.AnchorRect, x));
+            }
 
             // Guard 让插件回调失败计入该插件的失败次数（否则 Failures 永远是 0，
             // 类注释里"反复失败的插件会被记下来"就只是句空话）。
@@ -217,6 +227,32 @@ public sealed partial class MainWindow
         }
     }
 
+    private const string DanmakuPositionKey = "builtin/danmaku";
+    private bool _danmakuLayoutLocked;
+    private Windows.Foundation.Point? _danmakuPosition;
+
+    private void SaveDanmakuPosition(WidgetCardPosition? position)
+    {
+        var settings = LauncherWidgetSettingsStore.Load();
+        if (settings.LockLayout) return;
+        if (position is null)
+            settings.Positions.Remove(DanmakuPositionKey);
+        else
+            settings.Positions[DanmakuPositionKey] = position;
+        if (LauncherWidgetSettingsStore.Save(settings))
+            _widgetsSurface?.SyncWidgetSettings(settings);
+        RefreshDanmakuLayout();
+    }
+
+    private void RefreshDanmakuLayout()
+    {
+        var settings = LauncherWidgetSettingsStore.Load();
+        _danmakuLayoutLocked = settings.LockLayout;
+        _danmakuPosition = settings.Positions.TryGetValue(DanmakuPositionKey, out var position) && position.Custom
+            ? new Windows.Foundation.Point(position.XRatio, position.YRatio) : null;
+        SyncOverlayGeometry();
+    }
+
     private bool _overlayGeometrySyncQueued;
 
     private void QueueSyncOverlayGeometry()
@@ -252,7 +288,46 @@ public sealed partial class MainWindow
             mount.Element.Width = width;
             mount.Element.Height = height;
             mount.Context.UpdateGeometry(width, height, scale, anchorRect);
+            if (mount.Plugin.IsDanmakuWidget)
+                mount.Context.UpdateWidgetLayout(_danmakuLayoutLocked, _danmakuPosition,
+                    ComputeDanmakuBounds(anchorRect, _danmakuPosition?.X ?? 1));
         }
+    }
+
+    private Rect ComputeDanmakuBounds(Rect anchor, double x)
+    {
+        if (anchor.Width <= 0 || anchor.Height <= 0) return default;
+        // Leave the settings rail and the greeting accessible at either left corner.
+        var stage = Stage.TransformToVisual(PluginOverlayHost);
+        var start = stage.TransformPoint(new Windows.Foundation.Point(PluginSurfaceHost.Margin.Left + 24, 16));
+        double left = start.X, right = anchor.Right, top = start.Y, bottom = anchor.Top - 8;
+        // Reserve the entire editor column even while collapsed. Clicking the bubble
+        // must not move its anchor or expand over a visible leaderboard.
+        double bubbleLeft = left + x * Math.Max(0, right - left - 43);
+        double width = Math.Min(Math.Max(200, anchor.Width), Math.Max(0, right - left));
+        double editorLeft = Math.Clamp(x < .5 ? bubbleLeft : bubbleLeft + 43 - width, left, Math.Max(left, right - width));
+        if (GreetingPanel is { Visibility: Visibility.Visible, ActualHeight: > 0 })
+        {
+            var greeting = stage.TransformPoint(new Windows.Foundation.Point(
+                BottomDock.ActualOffset.X + GreetingPanel.ActualOffset.X + GreetingPanel.ActualWidth,
+                BottomDock.ActualOffset.Y + GreetingPanel.ActualOffset.Y));
+            if (editorLeft < greeting.X) bottom = Math.Min(bottom, greeting.Y - 8);
+        }
+        if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
+        {
+            foreach (var card in _widgetsSurface.Cards)
+            {
+                if (card.Visibility != Visibility.Visible || card.ActualHeight <= 0) continue;
+                double px = Canvas.GetLeft(card), py = Canvas.GetTop(card);
+                if (!double.IsFinite(px) || !double.IsFinite(py)) continue;
+                var bounds = stage.TransformBounds(new Rect(px + PluginSurfaceHost.Margin.Left, py,
+                    card.ActualWidth, card.ActualHeight));
+                if (bounds.Right <= editorLeft || bounds.Left >= editorLeft + width) continue;
+                if (bounds.Top < bottom && bounds.Bottom + 8 <= bottom - 44)
+                    top = Math.Max(top, bounds.Bottom + 8);
+            }
+        }
+        return new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 
     private Rect ComputeOverlayAnchorRect()
@@ -265,12 +340,14 @@ public sealed partial class MainWindow
 
         try
         {
-            var pickerBounds = RepositoryPicker.TransformToVisual(PluginOverlayHost)
-                .TransformBounds(new Rect(0, 0, RepositoryPicker.ActualWidth, RepositoryPicker.ActualHeight));
-            var panelBounds = ControlPanel.TransformToVisual(PluginOverlayHost)
-                .TransformBounds(new Rect(0, 0, ControlPanel.ActualWidth, ControlPanel.ActualHeight));
-            if (pickerBounds.Width > 0 && panelBounds.Height > 0)
-                return new Rect(pickerBounds.X, panelBounds.Y, pickerBounds.Width, panelBounds.Height);
+            // ActualOffset is the arranged position in the direct parent. A transform
+            // from the picker itself would include the dock entrance and press scale.
+            // Convert only once, from the stationary stage to the overlay's DIP space.
+            var dock = BottomDock.ActualOffset;
+            var panel = ControlPanel.ActualOffset;
+            return Stage.TransformToVisual(PluginOverlayHost).TransformBounds(new Rect(
+                dock.X + panel.X + RepositoryPicker.ActualOffset.X, dock.Y + panel.Y,
+                RepositoryPicker.ActualWidth, ControlPanel.ActualHeight));
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
         {

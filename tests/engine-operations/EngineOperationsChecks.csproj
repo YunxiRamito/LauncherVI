@@ -9,6 +9,7 @@
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="SaveFolderChecks.cs" />
     <Compile Include="SaveActivationChecks.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
@@ -28,6 +29,7 @@
     <Compile Include="../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
     <Compile Include="../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.cs" Link="LauncherSaves.cs" />
+    <Compile Include="../../src/Engine/LauncherSaves.Folders.cs" Link="LauncherSaves.Folders.cs" />
     <Compile Include="../../src/Engine/LauncherDownloaderExtras.cs" Link="LauncherDownloaderExtras.cs" />
   </ItemGroup>
 </Project>

@@ -232,10 +232,10 @@ try
     var pingResp = await SendAsync(new { jsonrpc = "2.0", id = 3, method = "ping" });
     Check(pingResp["id"]?.GetValue<int>() == 3 && pingResp["result"] is JsonObject, "ping returns empty result with id=3");
 
-    // 2e. tools/list -> exact 22 tools
+    // 2e. tools/list -> exact 24 tools
     var listResp = await SendAsync(new { jsonrpc = "2.0", id = 4, method = "tools/list" });
     var tools = listResp["result"]?["tools"] as JsonArray;
-    Check(tools is not null && tools.Count == 22, $"tools/list returns 22 tools (got {tools?.Count})");
+    Check(tools is not null && tools.Count == 24, $"tools/list returns 24 tools (got {tools?.Count})");
     var writableSettings = tools!.Single(t => t?["name"]?.GetValue<string>() == "update_settings")!["inputSchema"]!["properties"]!.AsObject();
     Check(!writableSettings.ContainsKey("telemetry"), "Consent is not advertised as a writable setting");
 
@@ -555,6 +555,7 @@ try
     var limited = await SendAsync(new { jsonrpc = "2.0", id = 58, method = "tools/list" });
     var names = limited["result"]!["tools"]!.AsArray().Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
     Check(names.Contains("file_read") && names.Contains("manage_shader_cache") && !names.Contains("update_settings")
+        && names.Contains("scan_saves_directory") && !names.Contains("import_saves_from_directory")
         && !names.Contains("backup_saves") && !names.Contains("file_write"), "stdio refreshes its read-only catalog");
     string beforeReadOnly = File.ReadAllText(Path.Combine(dataDir, "settings.json"));
     int requestId = 59;
@@ -564,6 +565,7 @@ try
         ("update_repo_config", new { selectedVersion = "v2" }),
         ("manage_shader_cache", new { action = "clear_all", dryRun = false }),
         ("backup_saves", new { }),
+        ("import_saves_from_directory", new { sourceRoot = dataDir, slotIds = new[] { "SARC1~0123456789abcdef" } }),
         ("file_delete", new { path = fakeShaderFile }),
     })
     {

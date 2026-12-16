@@ -17,7 +17,8 @@ public sealed partial class MainWindow
         {
             AutomationProperties.SetItemStatus(button, status);
             ToolTipService.SetToolTip(button, (_text.Get("aiAssistantButton") + " " + status).TrimEnd());
-            star.ShowState(ink, busy, animate && !_closed && button.Visibility == Visibility.Visible);
+            star.ShowState(ink, busy, animate && !_closed && button.Visibility == Visibility.Visible,
+                AiChatDrawer.LastReplySucceeded);
         }
     }
 }

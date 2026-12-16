@@ -1138,6 +1138,23 @@
                                 <Border x:Name="BuiltInWidgetsCard" Style="{StaticResource AppearanceCardStyle}">
                                     <StackPanel Spacing="12">
                                         <TextBlock x:Name="BuiltInWidgetsHeading" Style="{StaticResource AppearanceLabelStyle}"/>
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="WidgetDanmakuLabel" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap"/>
+                                                    <TextBlock x:Name="WidgetDanmakuDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="WidgetDanmakuToggle" Grid.Column="1" OnContent="" OffContent="" MinWidth="0"
+                                                              Toggled="WidgetDanmakuToggle_Toggled" AutomationProperties.AutomationId="WidgetDanmakuToggle"/>
+                                            </Grid>
+                                            <Button x:Name="WidgetDanmakuSettingsButton" MinHeight="34" Padding="14,6"
+                                                    Background="{StaticResource AccentSoftBrush}" Foreground="{StaticResource OnAccentSoftBrush}"
+                                                    BorderThickness="0" CornerRadius="6"
+                                                    FocusVisualPrimaryBrush="{StaticResource AccentStrongBrush}" FocusVisualSecondaryBrush="{StaticResource AccentSoftBrush}"
+                                                    Click="WidgetDanmakuSettingsButton_Click" AutomationProperties.AutomationId="WidgetDanmakuSettingsButton"/>
+                                        </StackPanel>
+                                        <Border Height="1" Background="{StaticResource LineBrush}"/>
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <StackPanel Spacing="2" VerticalAlignment="Center">

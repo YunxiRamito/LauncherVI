@@ -562,6 +562,11 @@ internal static class DanmakuLocale
         Pick(language, "收起输入栏（弹幕保持显示）", "收合輸入列（彈幕保持顯示）", "Collapse input bar (keep danmaku visible)", "入力バーをたたむ（弾幕は表示したまま）");
     internal static string ExpandDockTooltip(string? language) =>
         Pick(language, "展开弹幕输入栏", "展開彈幕輸入列", "Expand danmaku input bar", "弾幕入力バーを開く");
+    internal static string DragDockTooltip(string? language) =>
+        Pick(language, "点按展开输入栏，长按拖动调整位置，右键可复位", "點按展開輸入列，長按拖曳調整位置，按右鍵可復位",
+            "Click to open, hold and drag to move, or right-click to reset", "クリックで入力欄を開く、長押ししてドラッグで移動、右クリックで位置をリセット");
+    internal static string ResetDockPosition(string? language) =>
+        Pick(language, "重置弹幕位置", "重設彈幕位置", "Reset danmaku position", "弾幕の位置をリセット");
     internal static string FeedHiddenSuffix(string? language) =>
         Pick(language, "（已隐藏）", "（已隱藏）", " (Hidden)", "（非表示）");
     internal static string HistoryTitle(string? language) => Pick(language, "历史弹幕", "歷史彈幕", "Danmaku history", "弾幕履歴");

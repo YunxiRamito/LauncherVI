@@ -113,12 +113,18 @@ $requiredInZip = @(
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',
     'LauncherVI.InfoHost.exe', 'LauncherVI.InfoHost.dll', 'LauncherVI.InfoHost.pri',
     'LauncherVI.UpdateHelper.exe', 'LauncherVI.UpdateHelper.dll', 'LauncherVI.UpdateHelper.files',
-    'plugins/com.launcher.danmaku/LauncherV.Danmaku.dll',
+    'widgets/com.launcher.danmaku/plugin.json',
+    'widgets/com.launcher.danmaku/LauncherV.Danmaku.dll',
+    'widgets/com.launcher.danmaku/LauncherV.Danmaku.deps.json',
+    'widgets/com.launcher.danmaku/assets/whale/whale_001.png',
     'assets/themeplayer/index.html', 'Microsoft.Web.WebView2.Core.dll'
 )
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try { $zipEntries = @($archive.Entries | ForEach-Object { $_.FullName }) }
 finally { $archive.Dispose() }
+if ($zipEntries | Where-Object { $_.Replace('\', '/').StartsWith('plugins/com.launcher.danmaku/', [StringComparison]::OrdinalIgnoreCase) }) {
+    throw 'Installer payload still contains the obsolete danmaku plugin.'
+}
 foreach ($requiredEntry in $requiredInZip) {
     if ($zipEntries -notcontains $requiredEntry) { throw "更新包缺少 $requiredEntry（更新完会缺文件）：$zip" }
 }

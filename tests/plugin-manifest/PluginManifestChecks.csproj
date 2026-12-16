@@ -18,6 +18,8 @@
     <Compile Include="../../LauncherVI.PluginApi/Capabilities.cs" Link="Capabilities.cs" />
     <Compile Include="../../src/Plugins/PluginCapabilityPolicy.cs" Link="PluginCapabilityPolicy.cs" />
     <Compile Include="../../src/Plugins/PluginStartupPolicy.cs" Link="PluginStartupPolicy.cs" />
+    <Compile Include="../../src/Plugins/DanmakuWidgetPackage.cs" Link="DanmakuWidgetPackage.cs" />
+    <Compile Include="DanmakuMigrationChecks.cs" />
     <!-- 画笔键与 tone 词表：纯常量，渲染器与宿主都从这两份读。 -->
     <Compile Include="../../LauncherVI.PluginApi/ThemeBrushKeys.cs" Link="ThemeBrushKeys.cs" />
     <Compile Include="../../LauncherVI.PluginApi/UiNodeTones.cs" Link="UiNodeTones.cs" />

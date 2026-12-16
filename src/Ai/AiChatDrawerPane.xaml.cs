@@ -31,7 +31,10 @@ public sealed partial class AiChatDrawerPane : UserControl
     private string _activityLanguage = "zh-CN";
     private readonly DispatcherQueueTimer _activityTimer;
     private int _tailFrame;
-    private int _activityTicks;
+    private TextBlock? _statusTarget;
+    private string _nextStatus = string.Empty;
+    private long _statusStart;
+    private bool _fadingStatus;
     private readonly LinearGradientBrush _statusSweep = new() { StartPoint = new(0, 0), EndPoint = new(1, 0) };
     private bool _activityActive;
     private Storyboard? _activityStoryboard;
@@ -41,6 +44,8 @@ public sealed partial class AiChatDrawerPane : UserControl
     private bool _highContrast;
     private AppearanceMotionEffects _motionEffects = AppearanceMotionEffects.Full;
     private SolidColorBrush? _paneSpeedTint;
+    private bool _introSeen;
+    private Storyboard? _introStoryboard;
     private Storyboard? _activeStoryboard;
     private int _animationGeneration;
     private Control? _returnFocus;
@@ -74,11 +79,17 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal bool IsOpen => _isOpen;
     internal bool IsBusy { get; private set; }
+    internal bool LastReplySucceeded { get; private set; }
     private bool _scrollOnOpen;
 
     public AiChatDrawerPane()
     {
         InitializeComponent();
+        IntroMask.PointerPressed += (_, e) =>
+        {
+            e.Handled = true;
+            EndDrawerIntro();
+        };
         InputBox.TextChanging += (_, _) => ++_draftRevision;
         InputBox.TextChanged += (_, _) =>
             InputHint.Visibility = InputBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -101,6 +112,8 @@ public sealed partial class AiChatDrawerPane : UserControl
             ++_conversationGeneration;
             ++_quotaGeneration;
             UnsubscribeSettingsChanged();
+            EndDrawerIntro();
+            CompleteStatusTransition();
             StopActivity();
             ++_animationGeneration;
             _activeStoryboard?.Stop();
@@ -204,7 +217,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         Brush accent, Brush accentSoft, Brush accentText,
         bool isDark, bool highContrast, Brush? accentStrong = null, Brush? onAccentSoft = null)
     {
+        CompleteStatusTransition();
         _highContrast = highContrast;
+        if (highContrast) EndDrawerIntro();
         _dialogTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
         if (_visibleAiDialog is not null) _visibleAiDialog.RequestedTheme = _dialogTheme;
         SetBrush("AiSurfaceBrush", surface);
@@ -227,6 +242,10 @@ public sealed partial class AiChatDrawerPane : UserControl
         SetBrush("AiAccentTextBrush", accentText);
 
         Color surfaceColor = surface is SolidColorBrush sb ? sb.Color : (isDark ? Color.FromArgb(255, 24, 20, 30) : Color.FromArgb(255, 252, 248, 251));
+        IntroSurface.Color = Color.FromArgb(255, surfaceColor.R, surfaceColor.G, surfaceColor.B);
+        var glow = ((SolidColorBrush)Resources["AiAccentStrongBrush"]).Color;
+        IntroGlow.Color = Color.FromArgb(34, glow.R, glow.G, glow.B);
+        IntroEdge.Color = Color.FromArgb(0, glow.R, glow.G, glow.B);
         PaneAcrylic.TintColor = surfaceColor;
         PaneAcrylic.TintOpacity = highContrast ? 1.0 : (isDark ? 0.86 : 0.84);
         PaneAcrylic.TintLuminosityOpacity = highContrast ? 1.0 : (isDark ? 0.90 : 0.94);
@@ -236,6 +255,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void SetMotionEffects(AppearanceMotionEffects effects)
     {
+        if (_motionEffects != effects) CompleteStatusTransition();
         _motionEffects = effects;
         ApplySurfaceTint();
     }
@@ -244,6 +264,11 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         if (_reduceMotion == reduceMotion) return;
         _reduceMotion = reduceMotion;
+        if (reduceMotion)
+        {
+            EndDrawerIntro();
+            CompleteStatusTransition();
+        }
         if (!_activityActive) return;
         if (reduceMotion)
         {
@@ -255,6 +280,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     internal void ApplyCornerStyle(bool rounded)
     {
+        IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
         SessionRail.CornerRadius = PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
         AcceptNoticeButton.CornerRadius = ctrl;
@@ -266,7 +292,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             chip.CornerRadius = ctrl;
     }
 
-    internal void Open(Control returnFocus, bool reduceMotion)
+    internal void Open(Control returnFocus, bool reduceMotion, bool fromEntry = true)
     {
         _returnFocus = returnFocus;
         SetReduceMotion(reduceMotion || !new UISettings().AnimationsEnabled);
@@ -292,6 +318,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             ScrollToBottom();
         _scrollOnOpen = false;
         UpdateAdaptiveWidth();
+        if (fromEntry) PrepareDrawerIntro();
         AnimateDrawer(show: true);
         Opened?.Invoke(this, EventArgs.Empty);
         DeferFocus(NeedsAcknowledgement ? AcceptNoticeButton : InputBox);
@@ -303,7 +330,8 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal async Task OpenWithErrorContextAsync(AiErrorContext context, Control returnFocus, bool reduceMotion,
         bool resume = false)
     {
-        Open(returnFocus, reduceMotion);
+        EndDrawerIntro();
+        Open(returnFocus, reduceMotion, fromEntry: false);
         _settings = LauncherAiSettingsStore.Load();
         UpdateHeaderBadges();
 
@@ -408,6 +436,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        EndDrawerIntro();
+        CompleteStatusTransition();
         UpdateActivityMotion();
         // Dismissing the drawer withdraws installation consent, not the conversation.
         _extraInstallCancellation?.Cancel();
@@ -437,6 +467,64 @@ public sealed partial class AiChatDrawerPane : UserControl
         _paneSpeedTint.Color = LauncherPalette.OpaqueSpeedTint(PaneAcrylic);
         if (!ReferenceEquals(PaneSurface.Background, _paneSpeedTint))
             PaneSurface.Background = _paneSpeedTint;
+    }
+
+    private void PrepareDrawerIntro()
+    {
+        if (_introSeen) return;
+        _introSeen = true;
+        if (_reduceMotion || _highContrast || IsBusy) return;
+        // Only the static backdrop travels with the drawer. At the initial button
+        // scale WinUI would otherwise rasterize both vector stars at a few pixels.
+        IntroMask.Visibility = Visibility.Visible;
+    }
+
+    private void PlayDrawerIntro()
+    {
+        if (IntroMask.Visibility != Visibility.Visible) return;
+        if (_reduceMotion || _highContrast || IsBusy || _isClosing)
+        {
+            EndDrawerIntro();
+            return;
+        }
+
+        bool fast = _motionEffects == AppearanceMotionEffects.Speed;
+        var intro = new Storyboard();
+        IntroStar.Visibility = Visibility.Visible;
+        IntroStar.AddIntro(intro, (SolidColorBrush)Resources["AiAccentStrongBrush"], fast);
+        var fade = new DoubleAnimationUsingKeyFrames();
+        fade.KeyFrames.Add(new DiscreteDoubleKeyFrame
+        {
+            KeyTime = TimeSpan.FromMilliseconds(fast ? 675 : 1235), Value = 1
+        });
+        fade.KeyFrames.Add(new SplineDoubleKeyFrame
+        {
+            KeyTime = TimeSpan.FromMilliseconds(fast ? 880 : 1535), Value = 0,
+            KeySpline = new KeySpline
+            {
+                ControlPoint1 = new Windows.Foundation.Point(.32, 0),
+                ControlPoint2 = new Windows.Foundation.Point(.2, 1)
+            }
+        });
+        Storyboard.SetTarget(fade, IntroMask);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        intro.Children.Add(fade);
+        intro.Completed += (_, _) =>
+        {
+            if (_introStoryboard == intro) EndDrawerIntro();
+        };
+        _introStoryboard = intro;
+        intro.Begin();
+    }
+
+    private void EndDrawerIntro()
+    {
+        if (IntroMask.Visibility == Visibility.Collapsed) return;
+        IntroMask.Visibility = Visibility.Collapsed;
+        IntroStar.Visibility = Visibility.Collapsed;
+        var intro = _introStoryboard;
+        _introStoryboard = null;
+        intro?.Stop();
     }
 
     private void AnimateDrawer(bool show)
@@ -508,6 +596,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         OverlayRoot.Opacity = show ? 1 : 0;
         PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
         PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
+        if (show) PlayDrawerIntro();
         if (!show)
         {
             _isOpen = false;
@@ -845,6 +934,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_settings.Mode == AiServiceMode.Official && !InputBox.IsEnabled) return;
         InlineStatusInfoBar.IsOpen = false;
         ClearModerationWarning();
+        LastReplySucceeded = false;
         IsBusy = true;
         try
         {
@@ -911,7 +1001,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         _outputSpeed = null;
         bool turnEnded = false;
         var timeline = new TurnTimeline(this, toolStack, text);
-        StartActivity("thinking");
         timeline.Think();
         var streamedBuffer = new AiStreamPreview();
         var dispatcher = DispatcherQueue;
@@ -970,14 +1059,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 OnToolUpdate = update => dispatcher.TryEnqueue(() =>
                 {
                     if (!ActiveTurn()) return;
-                    if (!update.IsCompleted)
-                        StartActivity(update.ToolName.Contains("skill", StringComparison.OrdinalIgnoreCase) ? "skill" : "tool");
                     timeline.Tool(update);
-                    if (update.IsCompleted)
-                    {
-                        StartActivity("thinking");
-                        timeline.Think();
-                    }
+                    if (update.IsCompleted) timeline.Think();
                     ScrollToBottom();
                 }),
                 OnQuotaUpdated = quota => dispatcher.TryEnqueue(() =>
@@ -1044,6 +1127,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             }
             if (string.IsNullOrWhiteSpace(assistantBubbleText.Text) && actionStack.Children.Count == 0)
                 assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。" );
+            LastReplySucceeded = !string.IsNullOrWhiteSpace(finalText) || actionStack.Children.Count > 0;
             ShowActivityTerminal("done");
             LiveAnnouncementText.Text = T("aiResponseAvailable", "AI 回复已就绪。");
             if ((!_isOpen || _isClosing) && CurrentTurn())
@@ -1235,12 +1319,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             ? text : T("aiThinking", "思考中…");
     }
 
-    private void StartActivity(string phase)
+    private void StartActivity(string summary)
     {
         // A tool may start while the previous row is still fading out. Cancel that exit on re-entry.
         bool entering = !_activityActive || ActivityRow.Visibility != Visibility.Visible;
         _activityActive = true;
-        _activityTicks = 0;
         ActivityRow.Visibility = Visibility.Visible;
         if (entering)
         {
@@ -1248,24 +1331,98 @@ public sealed partial class AiChatDrawerPane : UserControl
             TailOffset.X = TailOffset.Y = 0;
             AnimateActivityRow(show: true);
         }
-        ActivityLabel.Text = ActivityText(phase switch
-        {
-            "tool" => "aiActivityTool", "skill" => "aiActivitySkill", _ => "aiActivityThinking"
-        });
-        ActivityDetail.Text = ActivityLabel.Text;
-        var muted = (SolidColorBrush)Resources["AiMutedBrush"];
-        ActivityDetail.Foreground = muted;
-        if (!_reduceMotion && !_highContrast && _motionEffects == AppearanceMotionEffects.Full)
-        {
-            var stops = _statusSweep.GradientStops;
-            stops.Clear();
-            stops.Add(new GradientStop { Color = muted.Color, Offset = 0 });
-            stops.Add(new GradientStop { Color = ((SolidColorBrush)Resources["AiTitleBrush"]).Color, Offset = 0 });
-            stops.Add(new GradientStop { Color = Color.FromArgb(45, muted.Color.R, muted.Color.G, muted.Color.B), Offset = .15 });
-            ActivityDetail.Foreground = _statusSweep;
-        }
-        AutomationProperties.SetName(ActivityRow, ActivityLabel.Text);
+        ActivityLabel.Text = summary;
+        AutomationProperties.SetName(ActivityRow, summary);
+        TransitionStatus(ActivityDetail, summary);
         UpdateActivityMotion();
+    }
+
+    // The timeline owns the final wording. Only swap glyphs once the old line has faded.
+    private void TransitionStatus(TextBlock target, string text, TextBlock? previous = null)
+    {
+        if (_statusTarget == target && _nextStatus == text) return;
+        if (_statusTarget != target)
+        {
+            if (previous is not null)
+            {
+                target.Text = previous.Text;
+                target.Foreground = previous.Foreground;
+                if (previous.Clip is RectangleGeometry clip) target.Clip = new RectangleGeometry { Rect = clip.Rect };
+                target.Opacity = previous.Opacity;
+            }
+            CompleteStatusTransition();
+        }
+        _nextStatus = text;
+        if (_reduceMotion || _highContrast || !_isOpen || _isClosing || !IsLoaded || target.Text == text)
+        {
+            _statusTarget = target;
+            CompleteStatusTransition();
+            return;
+        }
+        // Coalesce rapid tool events without restarting the fade or queuing stale labels.
+        if (_statusTarget == target && _fadingStatus) return;
+        if (_statusTarget is null) CompositionTarget.Rendering += RenderStatusTransition;
+        _statusTarget = target;
+        _statusStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        _fadingStatus = target.Text.Length != 0 && target.Opacity > 0;
+        if (!_fadingStatus) RevealStatus(target);
+    }
+
+    private void RevealStatus(TextBlock target)
+    {
+        _fadingStatus = false;
+        _statusStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        var muted = ((SolidColorBrush)Resources["AiMutedBrush"]).Color;
+        var stops = _statusSweep.GradientStops;
+        stops.Clear();
+        stops.Add(new GradientStop { Color = muted, Offset = 0 });
+        stops.Add(new GradientStop { Color = ((SolidColorBrush)Resources["AiTitleBrush"]).Color, Offset = .14 });
+        stops.Add(new GradientStop { Color = Color.FromArgb(0, muted.R, muted.G, muted.B), Offset = .30 });
+        _statusSweep.StartPoint = new(-.30, 0);
+        _statusSweep.EndPoint = new(.70, 0);
+        // Font fallback can paint punctuation as a separate run. Clip the whole line
+        // so an ellipsis cannot appear to the right of the moving highlight.
+        target.Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, 0, 0) };
+        target.Foreground = _statusSweep;
+        target.Text = _nextStatus;
+        target.Opacity = 1;
+    }
+
+    private void RenderStatusTransition(object? sender, object args)
+    {
+        if (_statusTarget is not { } target) return;
+        bool fast = _motionEffects == AppearanceMotionEffects.Speed;
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(_statusStart).TotalMilliseconds;
+        if (_fadingStatus)
+        {
+            double fade = Math.Min(1, ms / (fast ? 65 : 100));
+            target.Opacity = Math.Min(target.Opacity, 1 - fade * fade);
+            if (fade >= 1) RevealStatus(target);
+            return;
+        }
+        double t = Math.Min(1, ms / (fast ? 260 : 460));
+        if (t >= 1)
+        {
+            CompleteStatusTransition();
+            return;
+        }
+        // Move the whole gradient beyond both edges so the unrevealed suffix is transparent.
+        double x = 1.30 * t * (1.4 - .4 * t) - .30;
+        _statusSweep.StartPoint = new(x, 0);
+        _statusSweep.EndPoint = new(x + 1, 0);
+        if (target.Clip is RectangleGeometry clip)
+            clip.Rect = new Windows.Foundation.Rect(0, 0, target.ActualWidth * Math.Clamp(x + .30, 0, 1), target.ActualHeight);
+    }
+
+    private void CompleteStatusTransition()
+    {
+        if (_statusTarget is not { } target) return;
+        CompositionTarget.Rendering -= RenderStatusTransition;
+        _statusTarget = null;
+        target.Clip = null;
+        target.Text = _nextStatus;
+        target.Opacity = 1;
+        target.Foreground = (Brush)Resources["AiMutedBrush"];
     }
 
     private void ShowActivityTerminal(string state)
@@ -1273,13 +1430,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_suppressActivityTerminal) return;
         _activityActive = false;
         _activityTimer.Stop();
-        ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
         ActivityLabel.Text = ActivityText(state switch
         {
             "done" => "aiActivityDone", "stopped" => "aiActivityStopped",
             "error" => "aiActivityError", _ => "aiActivityWriting"
         });
-        ActivityDetail.Text = string.Empty;
         AutomationProperties.SetName(ActivityRow, ActivityLabel.Text);
     }
 
@@ -1287,7 +1442,8 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         _activityActive = false;
         _activityTimer.Stop();
-        ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
+        if (_statusTarget == ActivityDetail) CompleteStatusTransition();
+        ActivityDetail.Text = string.Empty;
         AnimateActivityRow(show: false);
     }
 
@@ -1359,17 +1515,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         _tailFrame = (_tailFrame + 1) % 24;
         TailOffset.X = -(_tailFrame % 6) * 25;
         TailOffset.Y = -(_tailFrame / 6) * 20;
-        if (_activityTicks >= 15 || _statusSweep.GradientStops.Count != 3) return;
-        double sweep = ++_activityTicks / 15d;
-        var stops = _statusSweep.GradientStops;
-        stops[2].Offset = Math.Min(1, sweep + .16);
-        stops[1].Offset = sweep;
-        stops[0].Offset = Math.Max(0, sweep - .19);
-        if (_activityTicks == 15) ActivityDetail.Foreground = (Brush)Resources["AiMutedBrush"];
     }
 
     private void Drawer_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        EndDrawerIntro();
         if (!_isOpen || _isClosing || _sessionMenuOpen || _importing || _attachmentMenuOpen) return;
         if (e.Key == VirtualKey.Escape)
         {

@@ -40,16 +40,26 @@ internal sealed class SaveSlot
         }
     }
 
-    internal bool IsAutosave => SlotNumber == 15 || AutosavePrefixPattern.IsMatch(Title);
+    internal bool IsAutosave => SlotNumber switch
+    {
+        >= 0 and < LauncherSaves.ManualSlotCount => false,
+        15 => true,
+        _ => AutosavePrefixPattern.IsMatch(Title),
+    };
 
     internal string CleanTitle
     {
         get
         {
-            if (Title.Length == 0)
-                return Id;
-            string stripped = AutosavePrefixPattern.Replace(Title, string.Empty).Trim();
-            return stripped.Length > 0 ? stripped : Title;
+            // A missing load-menu title can leave a container name in Title via the manifest.
+            // Keep the ID for file operations, never present it as game progress.
+            string text = AutosavePrefixPattern.Replace(Title, string.Empty).Trim();
+            int separator = Id.IndexOf('~');
+            if (text.Length == 0 || text.Equals(Id, StringComparison.OrdinalIgnoreCase) ||
+                LauncherSaves.IsSafeSlotId(text) ||
+                (separator > 0 && text.Equals(Id[..separator], StringComparison.OrdinalIgnoreCase)))
+                return string.Empty;
+            return text;
         }
     }
 }
@@ -98,7 +108,7 @@ internal sealed class SaveOperationResult
 /// This module only reads that layout and copies whole directories around; it
 /// never parses or edits the save payload itself.
 /// </summary>
-internal static class LauncherSaves
+internal static partial class LauncherSaves
 {
     private static readonly Regex SlotPattern = new(@"^SARC.*~[0-9a-f]{16}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -333,7 +343,7 @@ internal static class LauncherSaves
             if (!Directory.Exists(savesDir))
                 continue;
 
-            var slots = ListSlots(savesDir);
+            var slots = ListSlotsReadOnly(savesDir);
             DateTime modified = slots.Count == 0 ? default : slots.Max(slot => slot.Modified);
             string name = Path.GetFileName(baseDir);
             string parent = Path.GetFileName(Path.GetDirectoryName(baseDir) ?? string.Empty);
@@ -409,6 +419,16 @@ internal static class LauncherSaves
             }
         }
 
+        if (settings?.Saves.Dir is { Length: > 0 } configured &&
+            TrySaveTarget(configured, settings, out var custom, out var slots) && seen.Add(custom))
+        {
+            found.Add(new SaveRoot
+            {
+                Label = Path.GetFileName(custom), Home = "custom", Base = DataRootOf(custom),
+                SavesDir = custom, Configured = true, Slots = slots.Count,
+                Modified = slots.Count == 0 ? default : slots[0].Modified,
+            });
+        }
         return found.OrderByDescending(root => root.Modified).ToList();
     }
 
@@ -455,7 +475,8 @@ internal static class LauncherSaves
                     return root.SavesDir;
             }
         }
-        return ResolveSavesDir(settings);
+        var resolved = ResolveSavesDir(settings);
+        return resolved.Length > 0 ? resolved : Path.Combine(LauncherPaths.DataDir, "data", "7952987A", "saves");
     }
 
     /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>

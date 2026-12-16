@@ -13,21 +13,23 @@ internal static class Program
             => WelcomePlan.Create(seen, first, available, used, consent);
 
         var fresh = Plan(first: true);
-        Assert(fresh == new WelcomePlan(true, true, true, true), "four new-install topics");
+        Assert(fresh == new WelcomePlan(true, true, true), "three new-install topics");
+        seen.Add("danmaku"); // Retired topic in previous installations.
+        Assert(Plan(first: true) == fresh, "retired topic has no effect");
         seen.Add("theme");
-        Assert(Plan(first: true) == new WelcomePlan(false, true, true, true), "resume unseen topics only");
+        Assert(Plan(first: true) == new WelcomePlan(false, true, true), "resume unseen topics only");
         fresh.Complete(seen);
         Assert(!Plan().Any, "skip all without granting consent or repeating");
         seen.Clear();
-        Assert(Plan() == new WelcomePlan(true, false, true, false), "legacy upgrade without either topic");
+        Assert(Plan() == new WelcomePlan(true, true, false), "legacy upgrade without either topic");
         seen.Clear();
-        Assert(Plan(used: true) == new WelcomePlan(false, false, true, false), "only missing scout");
+        Assert(Plan(used: true) == new WelcomePlan(false, true, false), "only missing scout");
         Assert(!Plan(consent: "declined").Any, "uninstall does not reopen dismissed topics");
         foreach (var consent in new[] { "accepted", "declined" })
         {
             seen.Clear();
             var theme = Plan(consent: consent);
-            Assert(theme == new WelcomePlan(true, false, false, false), "theme only preserves consent");
+            Assert(theme == new WelcomePlan(true, false, false), "theme only preserves consent");
             theme.Complete(seen);
             seen = JsonSerializer.Deserialize<HashSet<string>>(JsonSerializer.Serialize(seen))!;
             Assert(!Plan(consent: consent).Any, "no repeat on relaunch");

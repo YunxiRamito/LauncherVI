@@ -5,7 +5,6 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using XamlPath = Microsoft.UI.Xaml.Shapes.Path;
@@ -57,12 +56,8 @@ internal sealed class LauncherWidgetsSurface : Grid
     private string _fpsStructureKey = string.Empty;
     private TextBlock? _playabilityLiveBlock;
 
-    private bool _dragging;
-    private Border? _dragTarget;
-    private string _dragCardKey = string.Empty;
-    private Point _dragPointerStart;
-    private double _dragCardStartX;
-    private double _dragCardStartY;
+    private readonly Func<bool> _motionEnabled;
+    private readonly Action<string> _playSound;
     private int _zCounter = 10;
 
     public LauncherWidgetsSurface(
@@ -74,8 +69,11 @@ internal sealed class LauncherWidgetsSurface : Grid
         IReadOnlyList<IFpsEstimateSource> fpsSources,
         Func<string, IPluginSettings>? getPluginSettings = null,
         Func<ILauncherInfo>? getLauncherInfo = null,
-        Func<string, string>? getLauncherText = null)
+        Func<string, string>? getLauncherText = null, Func<bool>? motionEnabled = null,
+        Action<string>? playSound = null)
     {
+        _playSound = playSound ?? (_ => { });
+        _motionEnabled = motionEnabled ?? (() => true);
         _getSnapshot = getSnapshot;
         _getSelectedRepo = getSelectedRepo;
         _selectedRepo = (getSelectedRepo() ?? string.Empty).Trim();
@@ -160,6 +158,13 @@ internal sealed class LauncherWidgetsSurface : Grid
         RefreshContent(forceRebuild: true, refreshPlugins: true);
     }
 
+    internal event Action? LayoutReset;
+    internal event Action? CardBoundsChanged;
+
+    // Both widget cards and the dock write to the same file. Keep this snapshot
+    // in sync so a subsequent card drag does not discard the new dock position.
+    internal void SyncWidgetSettings(LauncherWidgetSettings settings) => _settings = settings;
+
     public void ResetLayout()
     {
         if (DispatcherQueue is { } dq && !dq.HasThreadAccess)
@@ -170,6 +175,7 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         _settings.Positions.Clear();
         LauncherWidgetSettingsStore.Save(_settings);
+        LayoutReset?.Invoke();
         ApplyResponsiveLayout();
     }
 
@@ -203,54 +209,32 @@ internal sealed class LauncherWidgetsSurface : Grid
         ApplyCardBrushes(card);
         UpdateCardContextMenu(card);
 
-        card.PointerPressed += (_, e) =>
-        {
-            if (_settings.LockLayout)
-                return;
-            if (IsInsideInteractiveControl(e.OriginalSource as DependencyObject, card))
-                return;
-
-            var pt = e.GetCurrentPoint(_stage);
-            if (!pt.Properties.IsLeftButtonPressed)
-                return;
-
-            _dragging = true;
-            _dragTarget = card;
-            _dragCardKey = cardKey;
-            _dragPointerStart = pt.Position;
-            _dragCardStartX = Canvas.GetLeft(card);
-            _dragCardStartY = Canvas.GetTop(card);
-            if (double.IsNaN(_dragCardStartX)) _dragCardStartX = OuterPaddingX;
-            if (double.IsNaN(_dragCardStartY)) _dragCardStartY = OuterPaddingTop;
-            Canvas.SetZIndex(card, ++_zCounter);
-            card.CapturePointer(e.Pointer);
-            e.Handled = true;
-        };
-
-        card.PointerMoved += (_, e) =>
-        {
-            if (!_dragging || _dragTarget != card)
-                return;
-            var pos = e.GetCurrentPoint(_stage).Position;
-            double dx = pos.X - _dragPointerStart.X;
-            double dy = pos.Y - _dragPointerStart.Y;
-            double rawX = Math.Round((_dragCardStartX + dx) / 4.0) * 4.0;
-            double rawY = Math.Round((_dragCardStartY + dy) / 4.0) * 4.0;
-            var clamped = ClampPosition(card, rawX, rawY);
-            Canvas.SetLeft(card, clamped.X);
-            Canvas.SetTop(card, clamped.Y);
-            e.Handled = true;
-        };
-
-        card.PointerReleased += (_, e) => EndDrag(card, e);
-        card.PointerCaptureLost += (_, _) =>
-        {
-            if (_dragging && _dragTarget == card)
+        card.SizeChanged += (_, _) => CardBoundsChanged?.Invoke();
+        Point start = default;
+        _ = new WidgetHoldGesture(card, card, _stage,
+            source => !_settings.LockLayout && !IsInsideInteractiveControl(source, card),
+            _motionEnabled, _playSound,
+            begin: () =>
             {
-                _dragging = false;
-                _dragTarget = null;
-            }
-        };
+                start = new Point(Canvas.GetLeft(card), Canvas.GetTop(card));
+                Canvas.SetZIndex(card, ++_zCounter);
+            },
+            move: delta =>
+            {
+                var pos = ClampPosition(card, start.X + delta.X, start.Y + delta.Y);
+                Canvas.SetLeft(card, pos.X);
+                Canvas.SetTop(card, pos.Y);
+            },
+            end: save =>
+            {
+                if (save && !_settings.LockLayout)
+                    SaveCardPosition(card, cardKey);
+                else
+                {
+                    Canvas.SetLeft(card, start.X);
+                    Canvas.SetTop(card, start.Y);
+                }
+            });
 
         return card;
     }
@@ -284,15 +268,8 @@ internal sealed class LauncherWidgetsSurface : Grid
         return false;
     }
 
-    private void EndDrag(Border card, PointerRoutedEventArgs e)
+    private void SaveCardPosition(Border card, string cardKey)
     {
-        if (!_dragging || _dragTarget != card)
-            return;
-        _dragging = false;
-        _dragTarget = null;
-        card.ReleasePointerCapture(e.Pointer);
-        e.Handled = true;
-
         double stageW = ActualWidth > 0 ? ActualWidth : 839;
         double stageH = ActualHeight > 0 ? ActualHeight : 472;
         double cardW = card.Width > 0 ? card.Width : 280;
@@ -304,13 +281,14 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (double.IsNaN(x)) x = OuterPaddingX;
         if (double.IsNaN(y)) y = OuterPaddingTop;
 
-        _settings.Positions[_dragCardKey] = new WidgetCardPosition
+        _settings.Positions[cardKey] = new WidgetCardPosition
         {
             Custom = true,
             XRatio = Math.Clamp((x - OuterPaddingX) / maxX, 0, 1),
             YRatio = Math.Clamp((y - OuterPaddingTop) / maxY, 0, 1),
         };
         LauncherWidgetSettingsStore.Save(_settings);
+        CardBoundsChanged?.Invoke();
     }
 
     private bool RenderPlayabilityCard(bool forceRebuild)
@@ -803,6 +781,7 @@ internal sealed class LauncherWidgetsSurface : Grid
             cursorX += cardW + CardGap;
             rowHeight = Math.Max(rowHeight, estH);
         }
+        CardBoundsChanged?.Invoke();
     }
 
     private static double MeasureCardHeight(Border card, double width, double fallback)

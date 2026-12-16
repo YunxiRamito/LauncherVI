@@ -68,7 +68,7 @@ internal sealed class DanmakuCanvas : IDisposable
     /// <summary>横向滚动模式专用层。</summary>
     private readonly Canvas _scrollLayer = new();
 
-    /// <summary>WinUI 纵向消息流容器（右对齐控制面板上方、底边锚定、顶部裁切）。</summary>
+    /// <summary>WinUI 纵向消息流容器（跟随输入框的内侧边缘）。</summary>
     private readonly Grid _feedHost = new();
     private readonly StackPanel _feedStack = new()
     {
@@ -135,6 +135,9 @@ internal sealed class DanmakuCanvas : IDisposable
     private double _width;
     private double _height;
     private Rect _band;
+    private double _feedLeft;
+    private bool _feedBelow;
+    private HorizontalAlignment _feedAlignment = HorizontalAlignment.Right;
     private double _feedWidth = 378;
     private double _lastSweepAt;
 
@@ -288,8 +291,8 @@ internal sealed class DanmakuCanvas : IDisposable
                 entry.Visual.UpdateReceipt(receipt, _context.Language);
     }
 
-    /// <summary>由外壳同步视口、可见带与右下角对齐宽度；展开/收起输入栏时不清空现有卡片。</summary>
-    internal void UpdateViewport(double width, double height, Rect band, double feedWidth)
+    /// <summary>由外壳同步滚动轨道与跟随输入框的卡片列；展开/收起输入栏时不清空现有卡片。</summary>
+    internal void UpdateViewport(double width, double height, Rect band, double feedLeft, double feedWidth, bool alignLeft, bool below)
     {
         if (_disposed)
             return;
@@ -297,8 +300,18 @@ internal sealed class DanmakuCanvas : IDisposable
         double prevBandHeight = _band.Height;
         _width = Math.Max(0, width);
         _height = Math.Max(0, height);
-        _band = band.Width > 0 && band.Height > 0 ? band : new Rect(0, 0, _width, _height);
-        _feedWidth = Math.Clamp(feedWidth, 200, Math.Max(200, _band.Width));
+        _band = band;
+        _feedLeft = feedLeft;
+        _feedWidth = Math.Min(feedWidth, _band.Width);
+        _feedAlignment = alignLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        if (_feedBelow != below)
+        {
+            _feedBelow = below;
+            // Keep logical history oldest-first, with the newest card nearest the dock.
+            _feedStack.Children.Clear();
+            foreach (var entry in _feedItems)
+                InsertFeedCard(entry.Element);
+        }
 
         _root.Width = _width;
         _root.Height = _height;
@@ -572,7 +585,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
         foreach (FeedEntry entry in builtEntries)
         {
-            _feedStack.Children.Add(entry.Element);
+            InsertFeedCard(entry.Element);
             _feedItems.Add(entry);
         }
 
@@ -900,11 +913,18 @@ internal sealed class DanmakuCanvas : IDisposable
         _feedHost.Visibility = scroll ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void InsertFeedCard(FrameworkElement card)
+    {
+        card.HorizontalAlignment = _feedAlignment;
+        if (_feedBelow) _feedStack.Children.Insert(0, card);
+        else _feedStack.Children.Add(card);
+    }
+
     private void LayoutFeedHost()
     {
-        double hostWidth = Math.Clamp(_feedWidth, 180, Math.Max(180, _band.Width));
+        double hostWidth = _feedWidth;
         double hostHeight = Math.Max(0, _band.Height);
-        double hostLeft = Math.Max(0, _band.Right - hostWidth);
+        double hostLeft = Math.Clamp(_feedLeft, 0, Math.Max(0, _width - hostWidth));
         double hostTop = Math.Max(0, _band.Y);
 
         Canvas.SetLeft(_feedHost, hostLeft);
@@ -916,10 +936,13 @@ internal sealed class DanmakuCanvas : IDisposable
             Rect = new Rect(0, 0, hostWidth, hostHeight),
         };
         _feedStack.MaxWidth = hostWidth;
+        _feedStack.HorizontalAlignment = _previewPill.HorizontalAlignment = _feedAlignment;
+        _feedStack.VerticalAlignment = _feedBelow ? VerticalAlignment.Top : VerticalAlignment.Bottom;
 
         foreach (FeedEntry entry in _feedItems)
         {
             entry.Element.MaxWidth = hostWidth;
+            entry.Element.HorizontalAlignment = _feedAlignment;
         }
     }
 
@@ -1020,11 +1043,11 @@ internal sealed class DanmakuCanvas : IDisposable
             foreach (FeedEntry existing in _feedItems)
             {
                 if (!existing.Exiting)
-                    AnimateFeedShiftUp(existing.Element, shiftDelta);
+                    AnimateFeedShift(existing.Element, _feedBelow ? -shiftDelta : shiftDelta);
             }
         }
 
-        _feedStack.Children.Add(built.Chip);
+        InsertFeedCard(built.Chip);
         _feedItems.Add(entry);
         AnimateFeedEntrance(built.Chip);
         return true;
@@ -1119,7 +1142,7 @@ internal sealed class DanmakuCanvas : IDisposable
                 CubicBezierEasingFunction ease = compositor.CreateCubicBezierEasingFunction(
                     new Vector2(0.4f, 0.0f), new Vector2(1.0f, 1.0f));
                 slide.InsertKeyFrame(0f, 0f);
-                slide.InsertKeyFrame(1f, -8f, ease);
+                slide.InsertKeyFrame(1f, _feedBelow ? 8f : -8f, ease);
                 slide.Duration = TimeSpan.FromSeconds(durationSeconds);
                 visual.StartAnimation("Translation.Y", slide);
             }
@@ -1149,9 +1172,10 @@ internal sealed class DanmakuCanvas : IDisposable
             {
                 CubicBezierEasingFunction fluentDecel = compositor.CreateCubicBezierEasingFunction(
                     new Vector2(0.10f, 0.90f), new Vector2(0.20f, 1.0f));
-                visual.Properties.InsertVector3("Translation", new Vector3(0f, 14f, 0f));
+                float offset = _feedBelow ? -14f : 14f;
+                visual.Properties.InsertVector3("Translation", new Vector3(0f, offset, 0f));
                 ScalarKeyFrameAnimation slide = compositor.CreateScalarKeyFrameAnimation();
-                slide.InsertKeyFrame(0f, 14f);
+                slide.InsertKeyFrame(0f, offset);
                 slide.InsertKeyFrame(1f, 0f, fluentDecel);
                 slide.Duration = TimeSpan.FromMilliseconds(220);
                 visual.StartAnimation("Translation.Y", slide);
@@ -1163,9 +1187,9 @@ internal sealed class DanmakuCanvas : IDisposable
         }
     }
 
-    private static void AnimateFeedShiftUp(FrameworkElement element, double deltaY)
+    private static void AnimateFeedShift(FrameworkElement element, double deltaY)
     {
-        if (deltaY < 1)
+        if (Math.Abs(deltaY) < 1)
             return;
         try
         {

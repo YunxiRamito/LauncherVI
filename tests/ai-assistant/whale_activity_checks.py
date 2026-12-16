@@ -34,7 +34,6 @@ if site is not None:
      pool=activity.split('const POOLS = {',1)[1]
      rows=re.findall(r'\["(.*?)","(.*?)","(.*?)","(.*?)"\]',pool)
      check(resource(key)==dict(zip(langs,next(r for r in rows if r[0]==cn))),f'{key} rotates source copy from danmaku-activity.js')
-check('StartActivity("thinking")' in code and 'update.ToolName.Contains("skill"' in code and ' : "tool"' in code,'Thinking, tool and skill phases reach the activity row')
 check('_reduceMotion || !_activityActive' in code and 'ShowActivityTerminal("stopped")' in code and 'ShowActivityTerminal("error")' in code,'Reduced motion and stopped/error terminal states are handled')
 sprite = 'assets/themeplayer/ai/danmaku-whale-level-2.png'
 png = (root/sprite).read_bytes()
@@ -62,6 +61,15 @@ check('_reduceMotion' in motion and '_activityTimer.Stop()' in motion and 'TailO
       'Reduced motion keeps the first whale frame visible without running the timer')
 timeline = (launcher.parent/'AiChatDrawerPane.Timeline.cs').read_text('utf-8')
 think = timeline.partition('internal void Think()')[2].partition('internal void Trimmed()')[0]
+check('_pane.StartActivity(summary)' in think and 'ToolLabel(_pendingTool)' in think and 'aiSummarizeResult' in think
+      and 'timeline.Tool(update)' in code and 'timeline.Think()' in code, 'Thinking, tools and results use the resolved timeline label')
+check('TransitionStatus(ActivityDetail, summary)' in start and '_pane.TransitionStatus(_title, text' in timeline
+      and 'ActivityDetail.Text =' not in timeline and 'Color.FromArgb(0, muted.R' in code,
+      'Live and completed labels share a fade and transparent left-to-right reveal')
+check('target.ActualWidth * Math.Clamp(x + .30' in code and 'target.Clip = null' in code,
+      'A line-wide clip keeps punctuation behind the sweep until the final glyphs reveal')
+check('CompositionTarget.Rendering -= RenderStatusTransition' in code and '_statusTarget == target && _nextStatus == text' in code,
+      'Repeated labels do not restart the sweep and rendering detaches on completion')
 check('_pane.ActivityHost.Children.Remove(activity)' in think and 'ActivityRow.Parent' not in motion,
       'The initial collapsed row can join its timeline and start animating before Parent resolves')
 check('_elapsed.Start()' in think and '_elapsed.Stop()' in timeline and 'AddStep(' not in think and 'aiActivityWaiting' not in timeline,
@@ -76,5 +84,31 @@ check('button.Flyout = new Flyout' in timeline and 'update.Summary' not in timel
       'Tool details exclude raw summaries and IDs and flag confirmations or failures')
 for key in ('aiListSkills', 'aiReadSkill', 'aiOtherTool'):
     check(set(resource(key)) == set(langs) and key in timeline, f'{key} has short labels in all four locales')
+star = (launcher.parent/'AiActivityStar.xaml.cs').read_text('utf-8')
+entry = (root/'src/MainWindow/MainWindow.AiEntry.cs').read_text('utf-8')
+check('LastReplySucceeded = false;' in code and 'LastReplySucceeded = !string.IsNullOrWhiteSpace(finalText)' in code
+      and 'AiChatDrawer.LastReplySucceeded' in entry and 'if (succeeded)' in star,
+      'Only a successful reply triggers the star pulse')
+check('bool finishing = _busy && !busy' in star and 'if (_cycle == finish)' in star
+      and star.index('double trail = Trail.Offset') < star.index('StopCycle();',star.index('private void FinishCycle(')),
+      'Star completion continues the in-flight fill and a new turn can interrupt it')
+intro = code.partition('private void PrepareDrawerIntro()')[2].partition('private void AnimateDrawer(')[0]
+mask = next(el for el in ET.parse(launcher).iter() if el.get('{http://schemas.microsoft.com/winfx/2006/xaml}Name') == 'IntroMask')
+check(mask.get('Grid.RowSpan') == '4' and mask.get('Visibility') == 'Collapsed'
+      and any(el.tag == '{using:LauncherVI}AiActivityStar' for el in mask.iter()),
+      'The intro uses the entry star across the drawer, initially hidden')
+check('if (_introSeen) return;' in intro and '_introSeen = true;' in intro and '_introSeen = false' not in code
+      and 'if (fromEntry) PrepareDrawerIntro()' in code and 'Open(returnFocus, reduceMotion, fromEntry: false)' in code,
+      'The intro runs once per launcher session and skips diagnostic entry')
+check('_reduceMotion || _highContrast || IsBusy' in intro and 'AppearanceMotionEffects.Speed' in intro
+      and 'IntroMask.Visibility = Visibility.Collapsed' in intro and 'intro?.Stop()' in intro,
+      'The mask respects motion, accessibility and active replies, then releases hit testing')
+check(all('EndDrawerIntro();' in code.split(marker, 1)[1].split('}', 1)[0]
+          for marker in ('IntroMask.PointerPressed +=', 'private void Drawer_PreviewKeyDown', 'internal void Dismiss()', 'Unloaded +=')),
+      'Pointer, keyboard, dismissal and unload can all interrupt the intro')
+settled = code.partition('private void FinishDrawerAnimation(')[2]
+check('IntroStar.Visibility = Visibility.Visible' not in intro.partition('private void PlayDrawerIntro()')[0]
+      and settled.index('PaneTransform.ScaleX = PaneTransform.ScaleY = 1') < settled.index('if (show) PlayDrawerIntro();')
+      and 'IntroScale' not in xaml, 'The first star frame renders at native size only after drawer zoom completes')
 print(f'Whale activity checks: {sum(ok for ok,_ in checks)} passed, {sum(not ok for ok,_ in checks)} failed.')
 sys.exit(any(not ok for ok,_ in checks))

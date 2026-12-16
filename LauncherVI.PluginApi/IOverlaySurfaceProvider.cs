@@ -90,6 +90,35 @@ public interface IOverlayContext
     void PlaySound(string actionId) { }
 }
 
+/// <summary>
+/// Optional widget placement supplied by an overlay host. Check for this interface
+/// on <see cref="IOverlayContext"/> and keep the default placement if it is absent.
+/// Read properties and request changes on the UI thread.
+/// </summary>
+public interface IWidgetOverlayLayout
+{
+    /// <summary>True if the widget cannot be moved or reset by this overlay.</summary>
+    bool LayoutLocked { get; }
+
+    /// <summary>Saved horizontal and vertical ratios in [0, 1], or null for default placement.</summary>
+    Windows.Foundation.Point? WidgetPosition { get; }
+
+    /// <summary>Allowed placement rectangle in overlay DIPs. Empty until measured.</summary>
+    Windows.Foundation.Rect WidgetBounds { get; }
+
+    /// <summary>Available column while dragging, before committing the new horizontal ratio.</summary>
+    Windows.Foundation.Rect WidgetBoundsAt(double xRatio) => WidgetBounds;
+
+    /// <summary>Raised on the UI thread when the lock, position or available bounds change.</summary>
+    event EventHandler? WidgetLayoutChanged;
+
+    /// <summary>Requests a relative placement after dragging. Ignored while locked.</summary>
+    void SaveWidgetPosition(double xRatio, double yRatio);
+
+    /// <summary>Requests default placement. Ignored while locked.</summary>
+    void ResetWidgetPosition();
+}
+
 /// <summary>New overlay area, in DIPs.</summary>
 public sealed class OverlayGeometryChangedEventArgs : EventArgs
 {

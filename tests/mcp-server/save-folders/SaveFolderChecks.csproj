@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../LauncherLogShim.cs" />
+    <Compile Include="../../../src/Engine/LauncherPaths.cs" />
+    <Compile Include="../../../src/Engine/LauncherPortOperation.cs" />
+    <Compile Include="../../../src/Engine/LauncherSaves.cs" />
+    <Compile Include="../../../src/Engine/LauncherSaves.Folders.cs" />
+    <Compile Include="../../../src/Mcp/McpFilePolicy.cs" />
+    <Compile Include="../../../src/Mcp/McpFileSession.cs" />
+    <Compile Include="../../../src/Mcp/McpLauncherFilePolicy.cs" />
+    <Compile Include="../../../src/Mcp/McpWindowsFiles.cs" />
+    <Compile Include="../../../src/Mcp/McpSaveTools.cs" />
+    <Compile Include="../../../src/Mcp/McpToolResult.cs" />
+    <Compile Include="../../../src/Mcp/McpToolDefinitions.cs" />
+    <Compile Include="../../../src/Mcp/McpFileTools.cs" />
+    <Compile Include="../../../src/Shared/LauncherProtocol.cs" />
+  </ItemGroup>
+</Project>

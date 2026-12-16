@@ -36,7 +36,7 @@ public sealed partial class AiChatDrawerPane
             _muted = (Brush)pane.Resources["AiMutedBrush"];
             _attentionBrush = (Brush)pane.Resources["AiAccentStrongBrush"];
             _arrow = new FontIcon { Glyph = "\uE76C", FontSize = 10, Foreground = _muted, Visibility = Visibility.Collapsed };
-            _title = new TextBlock { FontSize = 12, Foreground = _muted, VerticalAlignment = VerticalAlignment.Center,
+            _title = new TextBlock { HorizontalAlignment = HorizontalAlignment.Left, FontSize = 12, Foreground = _muted, VerticalAlignment = VerticalAlignment.Center,
                 MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis };
             _summary.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             _summary.ColumnDefinitions.Add(new ColumnDefinition());
@@ -103,8 +103,7 @@ public sealed partial class AiChatDrawerPane
             }
             string summary = _pendingTool is not null ? ToolLabel(_pendingTool)
                 : _tools > 0 ? _pane.T("aiSummarizeResult", "整理查询结果…") : _topic;
-            _pane.ActivityLabel.Text = _pane.ActivityDetail.Text = summary;
-            AutomationProperties.SetName(activity, summary);
+            _pane.StartActivity(summary);
             AutomationProperties.SetName(_toggle, summary);
         }
 
@@ -206,15 +205,22 @@ public sealed partial class AiChatDrawerPane
             if (_body.Visibility == Visibility.Visible && !_pane._reduceMotion) _pane.AnimateMessageEntry(button);
         }
 
-        private void UpdateTitle()
+        private string SummaryText()
         {
             string text = _elapsed.Elapsed.TotalMilliseconds < 100 ? _pane.ActivityText("aiActivityDone")
                 : string.Format(_pane.T("aiTurnTime", "已思考 {0} 秒"), _elapsed.Elapsed.TotalSeconds.ToString("0.#"));
             if (_tools > 0) text += " · " + string.Format(_pane.T("aiTurnTools", "调用工具 {0} 次"), _tools);
             if (_attention) text += " · " + _pane.T("aiTurnCheck", "有步骤需要查看");
             else if (_trimmed) text += " · " + _pane.T("aiTurnTrim", "已精简上下文");
-            _title.Text = text;
+            return text;
+        }
+
+        private void UpdateTitle(string? terminal = null)
+        {
+            string text = terminal ?? SummaryText();
             AutomationProperties.SetName(_toggle, text);
+            _pane.TransitionStatus(_title, text, _summary.Visibility == Visibility.Visible ? null : _pane.ActivityDetail);
+            _summary.Visibility = Visibility.Visible;
         }
 
         internal void Finish(string label)
@@ -232,14 +238,8 @@ public sealed partial class AiChatDrawerPane
                 _line.Children.Remove(_pane.ActivityRow);
                 _pane.ActivityHost.Children.Add(_pane.ActivityRow);
             }
-            _summary.Visibility = Visibility.Visible;
-            if (label == _pane.ActivityText("aiActivityError") || label == _pane.ActivityText("aiActivityStopped"))
-            {
-                _title.Text = label;
-                AutomationProperties.SetName(_toggle, label);
-            }
-            else UpdateTitle();
-            if (!_pane._reduceMotion) _pane.AnimateMessageEntry(_summary);
+            bool interrupted = label == _pane.ActivityText("aiActivityError") || label == _pane.ActivityText("aiActivityStopped");
+            UpdateTitle(interrupted ? label : null);
         }
     }
 }

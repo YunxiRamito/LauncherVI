@@ -584,6 +584,9 @@
                                    Foreground="{StaticResource RepositoryTextBrush}" TextWrapping="Wrap" />
                         <TextBlock x:Name="SavesEmptyBody" FontSize="12" Foreground="{StaticResource RepositoryMutedBrush}"
                                    TextWrapping="Wrap" />
+                        <Button x:Name="SavesRepairButton" Margin="0,6,0,0" Visibility="Collapsed"
+                                Style="{StaticResource SavesSecondaryButtonStyle}"
+                                AutomationProperties.AutomationId="SavesRepairButton" />
                     </StackPanel>
                 </Border>
 
@@ -668,6 +671,7 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
@@ -698,6 +702,15 @@
                                     <FontIcon Glyph="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
                                               AutomationProperties.AccessibilityView="Raw" />
                                     <TextBlock x:Name="SavesImportText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SavesImportFolderButton" Grid.Column="3"
+                                    Style="{StaticResource SavesSecondaryButtonStyle}"
+                                    AutomationProperties.AutomationId="SavesImportFolderButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SavesImportFolderText" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </Grid>

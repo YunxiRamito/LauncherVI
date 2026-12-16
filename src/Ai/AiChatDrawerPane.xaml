@@ -1,6 +1,7 @@
 <UserControl
     PreviewKeyDown="Drawer_PreviewKeyDown"
     x:Class="LauncherVI.AiChatDrawerPane"
+    xmlns:local="using:LauncherVI"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Visibility="Collapsed" IsTabStop="False"
@@ -376,6 +377,26 @@
                         </Grid>
                     </StackPanel>
                 </StackPanel>
+
+                <Grid x:Name="IntroMask" Grid.RowSpan="4" Visibility="Collapsed" CornerRadius="13"
+                      AutomationProperties.AccessibilityView="Raw">
+                    <Grid.Background>
+                        <SolidColorBrush x:Name="IntroSurface" />
+                    </Grid.Background>
+                    <Grid Width="220" Height="220" HorizontalAlignment="Center" VerticalAlignment="Center"
+                          IsHitTestVisible="False">
+                        <Ellipse>
+                            <Ellipse.Fill>
+                                <RadialGradientBrush>
+                                    <GradientStop x:Name="IntroGlow" Offset="0" />
+                                    <GradientStop x:Name="IntroEdge" Offset="1" />
+                                </RadialGradientBrush>
+                            </Ellipse.Fill>
+                        </Ellipse>
+                        <local:AiActivityStar x:Name="IntroStar" Visibility="Collapsed" Width="62" Height="62"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                </Grid>
             </Grid>
         </Border>
 

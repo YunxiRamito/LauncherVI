@@ -1,5 +1,6 @@
 using System.Text.Json;
 using LauncherV.Danmaku;
+using Windows.Foundation;
 
 int passed = 0;
 
@@ -8,6 +9,39 @@ void Assert(bool condition, string message)
     if (!condition)
         throw new InvalidOperationException($"Assertion failed: {message}");
     passed++;
+}
+
+// Test actual layout math without creating a XAML window or requesting a live connection.
+foreach (var bounds in new[] { new Rect(18, 14, 950, 580), new Rect(8, 30, 400, 290) })
+{
+    var bubble = new Size(42, 42);
+    var editor = new Size(378, 74);
+    var origin = new Point(bounds.Right - 42, bounds.Bottom - 50);
+    var normal = DanmakuDockLayout.Place(bounds, null, origin, bubble, editor);
+    Assert(normal.Button.Right == bounds.Right && normal.Button.Bottom == bounds.Bottom - 8, "default gap");
+    foreach (double x in new[] { 0d, .4, 1d })
+    foreach (double y in new[] { 0d, .6, 1d })
+    {
+        var result = DanmakuDockLayout.Place(bounds, new Point(x, y), origin, bubble, editor);
+        var b = result.Button;
+        var e = result.Editor;
+        var position = DanmakuDockLayout.Ratios(bounds, b.Left, b.Top, bubble);
+        Assert(Math.Abs(position.X - x) < .0001 && Math.Abs(position.Y - y) < .0001, "position round-trip");
+        Assert(b.Left >= e.Left && b.Right <= e.Right && b.Top >= e.Top && b.Bottom <= e.Bottom,
+            "button fits the actual animation clip");
+        Assert(e.Left >= bounds.Left && e.Right <= bounds.Right && e.Top >= bounds.Top && e.Bottom <= bounds.Bottom,
+            "expanded editor stays in bounds");
+        Assert((x != 0 || e.Left == bounds.Left) && (x != 1 || e.Right == bounds.Right) &&
+            (y != 0 || e.Top == bounds.Top) && (y != 1 || e.Bottom == bounds.Bottom), "edge positions are exact");
+        Rect band = DanmakuDockLayout.Band(bounds, e.Top, e.Bottom, 8);
+        Assert(band.Height > 48 && (band.Top >= e.Bottom + 8 || band.Bottom <= e.Top - 8),
+            "message lanes never overlap the dock");
+    }
+}
+if (args is ["--dock-layout"])
+{
+    Console.WriteLine($"PASS: {passed} dock placement checks");
+    return;
 }
 
 // 1. DanmakuAnswerLinks: all 9 new keys + announcements + component.* + ?lang + downloads hidden in en + external origins

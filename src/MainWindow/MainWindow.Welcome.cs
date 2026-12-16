@@ -57,9 +57,6 @@ public sealed partial class MainWindow
         bool installed = _installedThemePacks.Any(pack => pack.Id == LauncherThemeDefaults.ThemeId);
         bool canInstall = _themePackStore is not null && !_themeStoreUnavailable && !installed;
         install.IsEnabled = canInstall;
-        bool showDanmaku = WelcomeShowDanmaku;
-        bool defaultDanmaku = showDanmaku && WelcomeDanmakuDefault;
-        var danmaku = Choice("WelcomeDanmaku", "welcomeDanmakuEnable", defaultDanmaku);
         var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", true);
 
         var steps = new List<(string Id, string Title, ScrollViewer Page)>();
@@ -92,8 +89,6 @@ public sealed partial class MainWindow
                 canInstall ? "welcomeThemeDetail" : "themeStoreUnavailable";
             AddPage("theme", "welcomeTheme", LauncherDialog.Text(_text.Get(themeText), theme with { Text = theme.Muted }), install);
         }
-        if (showDanmaku)
-            AddPage("danmaku", "pluginsDanmakuName", LauncherDialog.Text(_text.Get("welcomeDanmakuDetail"), theme with { Text = theme.Muted }), danmaku);
         if (WelcomeShowScout)
             AddPage("scout", "scoutTitle", CreateScoutInformation(theme, scout));
         if (WelcomeShowDirectory)
@@ -318,9 +313,6 @@ public sealed partial class MainWindow
         pages[index].IsEnabled = false;
         if (confirmed && visited.Contains("directory"))
             ApplyWelcomeDirectory();
-        // Skipping must never turn a manual opt-out back into a network connection.
-        if (showDanmaku)
-            SetWelcomeDanmakuEnabled(danmaku.IsChecked == true && (confirmed || defaultDanmaku));
         CompleteWelcomePages();
         if (visited.Contains("scout"))
         {

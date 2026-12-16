@@ -23,7 +23,7 @@ namespace LauncherV.Danmaku;
 /// 交互原则：
 /// <list type="bullet">
 /// <item>输入栏初始收起，点击弹幕层以外的区域时收起并保留草稿；</item>
-/// <item>输入栏展开/收起带 Composition 贝塞尔曲线动效，右缘固定；</item>
+/// <item>「弹」按钮支持拖动，输入栏沿按钮所在边向内展开，收起时回到原位；</item>
 /// <item>输入栏收起为简洁对称的「弹」按钮时，上方弹幕流<b>保持显示</b>且继续接收实时推送，不中断不重放；</item>
 /// <item>全面跟随启动器深浅主题、高对比度、主题色与 Win11 圆角 / Win10 方角。</item>
 /// </list>
@@ -49,7 +49,6 @@ internal sealed class DanmakuOverlay : IDisposable
     private const double DockGap = 8;
     private const double BandGap = 8;
     private const double EdgePadding = 8;
-    private const double MinimumBand = 96;
 
     /// <summary>在线心跳间隔：与站点 <c>danmaku.js:3320</c> 的 20 秒对齐（服务端在场 TTL 是 45 秒）。</summary>
     private static readonly TimeSpan PresenceInterval = TimeSpan.FromSeconds(20);
@@ -149,6 +148,13 @@ internal sealed class DanmakuOverlay : IDisposable
     private double _dockWidth = ControlPanelWidth;
     private double _dockHeight = 42;
     private double _collapsedDockWidth = 42;
+    private double _collapsedDockHeight = 42;
+    private readonly IWidgetOverlayLayout? _widget;
+    private DanmakuDockLayout _layout;
+    private Rect _widgetBounds;
+    private global::LauncherVI.WidgetHoldGesture? _dockGesture;
+    private Point _buttonStart;
+    private Point? _dragPosition;
     private bool _dockExpanded;
     private UIElement? _pressRoot;
     private readonly PointerEventHandler _windowPress;
@@ -288,10 +294,15 @@ internal sealed class DanmakuOverlay : IDisposable
         _width = Math.Max(0, context.Width);
         _height = Math.Max(0, context.Height);
         _anchorRect = context.AnchorRect;
+        _widget = context as IWidgetOverlayLayout;
         // 展开是本次输入的临时状态，旧版 dockExpanded 不再决定下次启动时的布局。
         _windowPress = (_, args) => OnWindowPress(args.OriginalSource as DependencyObject);
         _root.Loaded += (_, _) => WatchOutsidePress(_dockExpanded);
-        _root.Unloaded += (_, _) => WatchOutsidePress(false);
+        _root.Unloaded += (_, _) =>
+        {
+            WatchOutsidePress(false);
+            _dockGesture?.Cancel();
+        };
         _adminFilter = ReadAdminFilter();
 
         _root.Width = _width;
@@ -325,6 +336,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         _geometryChangedHandler = (_, args) => OnGeometryChanged(args);
         context.GeometryChanged += _geometryChangedHandler;
+        if (_widget is not null) _widget.WidgetLayoutChanged += OnWidgetLayoutChanged;
 
         ApplyTheme();
         ApplyDockVisualState(_dockExpanded);
@@ -484,22 +496,10 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
-    private double MeasureCollapsedDockWidth()
-    {
-        string bubbleText = Text("pluginsDanmakuBubble", "弹");
-        var probe = new TextBlock
-        {
-            Text = bubbleText,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-        };
-        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        // 按钮最小 32×32（单字对称），文字更宽时左右各加 9px 内边距，再加外框 8px 内边距与 2px 边框。
-        double buttonWidth = Math.Max(32, Math.Ceiling(probe.DesiredSize.Width) + 18);
-        return Math.Max(42, buttonWidth + 10);
-    }
+    private Vector2 BubbleClipOffset => new((float)(_layout.Button.Left - _layout.Editor.Left),
+        (float)(_layout.Button.Top - _layout.Editor.Top));
 
-    /// <summary>从右下角「弹」按钮向左平滑展开成完整控制条（右缘严格锁定）。</summary>
+    /// <summary>从按钮的实际矩形向窗口内侧展开，即使输入栏需要在窄窗口里避让边界。</summary>
     private void AnimateDockExpand()
     {
         CancelDockAnimation();
@@ -510,8 +510,10 @@ internal sealed class DanmakuOverlay : IDisposable
         RefreshSendAvailability();
         LayoutEverything();
 
-        double endWidth = Math.Max(startWidth + 20, _dockWidth);
+        double endWidth = _dockWidth;
         double height = Math.Max(36, _dockHeight);
+        var startSize = new Vector2((float)startWidth, (float)_collapsedDockHeight);
+        float slideDistance = _layout.AlignLeft ? -18f : 18f;
 
         try
         {
@@ -526,20 +528,20 @@ internal sealed class DanmakuOverlay : IDisposable
             float radius = _theme.SquareCorners ? 0f : 10f;
             CompositionRoundedRectangleGeometry geom = compositor.CreateRoundedRectangleGeometry();
             geom.CornerRadius = new Vector2(radius, radius);
-            geom.Size = new Vector2((float)startWidth, (float)height);
-            geom.Offset = new Vector2((float)(endWidth - startWidth), 0f);
+            geom.Size = startSize;
+            geom.Offset = BubbleClipOffset;
             dockVisual.Clip = compositor.CreateGeometricClip(geom);
 
             CompositionScopedBatch batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
 
             Vector2KeyFrameAnimation sizeAnim = compositor.CreateVector2KeyFrameAnimation();
-            sizeAnim.InsertKeyFrame(0f, new Vector2((float)startWidth, (float)height));
+            sizeAnim.InsertKeyFrame(0f, startSize);
             sizeAnim.InsertKeyFrame(1f, new Vector2((float)endWidth, (float)height), ease);
             sizeAnim.Duration = duration;
             geom.StartAnimation("Size", sizeAnim);
 
             Vector2KeyFrameAnimation offsetAnim = compositor.CreateVector2KeyFrameAnimation();
-            offsetAnim.InsertKeyFrame(0f, new Vector2((float)(endWidth - startWidth), 0f));
+            offsetAnim.InsertKeyFrame(0f, BubbleClipOffset);
             offsetAnim.InsertKeyFrame(1f, Vector2.Zero, ease);
             offsetAnim.Duration = duration;
             geom.StartAnimation("Offset", offsetAnim);
@@ -548,10 +550,10 @@ internal sealed class DanmakuOverlay : IDisposable
             {
                 ElementCompositionPreview.SetIsTranslationEnabled(child, true);
                 Visual cv = ElementCompositionPreview.GetElementVisual(child);
-                cv.Properties.InsertVector3("Translation", new Vector3(18f, 0f, 0f));
+                cv.Properties.InsertVector3("Translation", new Vector3(slideDistance, 0f, 0f));
 
                 ScalarKeyFrameAnimation slide = compositor.CreateScalarKeyFrameAnimation();
-                slide.InsertKeyFrame(0f, 18f);
+                slide.InsertKeyFrame(0f, slideDistance);
                 slide.InsertKeyFrame(1f, 0f, ease);
                 slide.Duration = TimeSpan.FromMilliseconds(220);
                 cv.StartAnimation("Translation.X", slide);
@@ -587,7 +589,7 @@ internal sealed class DanmakuOverlay : IDisposable
         }
     }
 
-    /// <summary>从完整控制条向右平滑收拢成对称「弹」按钮（右缘严格锁定，上方弹幕不动）。</summary>
+    /// <summary>按展开前的按钮尺寸和原点反向收拢。</summary>
     private void AnimateDockCollapse(bool refocusToggle = false)
     {
         CancelDockAnimation();
@@ -597,8 +599,7 @@ internal sealed class DanmakuOverlay : IDisposable
         LayoutEverything();
 
         double startWidth = Math.Max(80, _dockWidth);
-        double endWidth = MeasureCollapsedDockWidth();
-        _collapsedDockWidth = endWidth;
+        double endWidth = _collapsedDockWidth;
         double height = Math.Max(36, _dockHeight);
 
         try
@@ -622,13 +623,13 @@ internal sealed class DanmakuOverlay : IDisposable
 
             Vector2KeyFrameAnimation sizeAnim = compositor.CreateVector2KeyFrameAnimation();
             sizeAnim.InsertKeyFrame(0f, new Vector2((float)startWidth, (float)height));
-            sizeAnim.InsertKeyFrame(1f, new Vector2((float)endWidth, (float)height), ease);
+            sizeAnim.InsertKeyFrame(1f, new Vector2((float)endWidth, (float)_collapsedDockHeight), ease);
             sizeAnim.Duration = duration;
             geom.StartAnimation("Size", sizeAnim);
 
             Vector2KeyFrameAnimation offsetAnim = compositor.CreateVector2KeyFrameAnimation();
             offsetAnim.InsertKeyFrame(0f, Vector2.Zero);
-            offsetAnim.InsertKeyFrame(1f, new Vector2((float)(startWidth - endWidth), 0f), ease);
+            offsetAnim.InsertKeyFrame(1f, BubbleClipOffset, ease);
             offsetAnim.Duration = duration;
             geom.StartAnimation("Offset", offsetAnim);
 
@@ -639,7 +640,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
                 ScalarKeyFrameAnimation slide = compositor.CreateScalarKeyFrameAnimation();
                 slide.InsertKeyFrame(0f, 0f);
-                slide.InsertKeyFrame(1f, 18f, ease);
+                slide.InsertKeyFrame(1f, _layout.AlignLeft ? -18f : 18f, ease);
                 slide.Duration = TimeSpan.FromMilliseconds(160);
                 cv.StartAnimation("Translation.X", slide);
 
@@ -938,7 +939,13 @@ internal sealed class DanmakuOverlay : IDisposable
         _toggleButton.VerticalContentAlignment = VerticalAlignment.Center;
         _toggleButton.UseSystemFocusVisuals = true;
         AutomationProperties.SetAutomationId(_toggleButton, "DanmakuBubbleButton");
-        _toggleButton.Click += (_, _) => SetDockExpanded(!_dockExpanded, playSound: true, moveFocus: true);
+        _dockGesture = new global::LauncherVI.WidgetHoldGesture(_toggleButton, _dock, _root,
+            _ => !_disposed && _widget?.LayoutLocked == false && !_dockExpanded &&
+                _inlineSend.Visibility != Visibility.Visible && !OverlayPanelOpen(),
+            () => _context.Settings.GetFlag(DanmakuCanvas.EffectsSettingKey, true), _context.PlaySound,
+            () => _buttonStart = new Point(_layout.Button.Left, _layout.Button.Top),
+            MoveWidget, FinishWidgetDrag,
+            () => SetDockExpanded(!_dockExpanded, playSound: true, moveFocus: true));
         _toggleButton.ContextFlyout = BuildToggleContextMenu();
 
         Grid.SetColumn(_historyButton, 0);
@@ -1409,7 +1416,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _mentionPopup?.IsOpen == true || _adminOpen || _moderationDialog?.IsOpen == true;
 
     private bool ShouldShowThinkingDock() =>
-        _thinking.Count > 0 && _inlineSend.Visibility == Visibility.Visible && !OverlayPanelOpen();
+        _dockExpanded && _thinking.Count > 0 && _inlineSend.Visibility == Visibility.Visible && !OverlayPanelOpen();
 
     private void ShowThinkingDock()
     {
@@ -2045,11 +2052,9 @@ internal sealed class DanmakuOverlay : IDisposable
                 _adminFlyout = BuildAdminFlyout();
             if (_adminScroll is not null)
             {
-                double dockTop = Canvas.GetTop(_dock);
-                double available = double.IsNaN(dockTop) || dockTop <= 0 ? _height * 0.62 : dockTop - 16;
-                _adminScroll.MaxHeight = Math.Clamp(available - 46, 180, 460);
+                _adminScroll.MaxHeight = Math.Clamp(FlyoutSpace - 62, 88, 460);
             }
-            _adminFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            _adminFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
             // 每次打开都对一次权限：服务端随时可能把这个人降权；顺手清掉「接口未开放」的旧标记。
             _actions.ClearAdminEndpointMarker();
             _ = _actions.RefreshStatusAsync(_cancel);
@@ -3083,6 +3088,23 @@ internal sealed class DanmakuOverlay : IDisposable
             expandItem.Click += (_, _) => SetDockExpanded(!_dockExpanded, playSound: true, moveFocus: true);
             menu.Items.Add(expandItem);
 
+            if (_widget is not null)
+            {
+                var reset = new MenuFlyoutItem
+                {
+                    Text = DanmakuLocale.ResetDockPosition(lang),
+                    Icon = new FontIcon { Glyph = "\uE777", FontFamily = _theme.IconFont },
+                    IsEnabled = !_widget.LayoutLocked && _widget.WidgetPosition is not null,
+                };
+                reset.Click += (_, _) =>
+                {
+                    if (_widget.LayoutLocked) return;
+                    _context.PlaySound("selected");
+                    _widget.ResetWidgetPosition();
+                };
+                menu.Items.Add(reset);
+            }
+
             menu.Items.Add(new MenuFlyoutSeparator());
 
             var historyItem = new MenuFlyoutItem
@@ -3142,7 +3164,8 @@ internal sealed class DanmakuOverlay : IDisposable
             _toggleButton.MinWidth = 32;
             _toggleButton.Padding = bubbleText.Length <= 1 ? new Thickness(0) : new Thickness(9, 0, 9, 0);
             AutomationProperties.SetName(_toggleButton, bubbleText);
-            ToolTipService.SetToolTip(_toggleButton, DanmakuLocale.ExpandDockTooltip(lang));
+            ToolTipService.SetToolTip(_toggleButton, _widget?.LayoutLocked == false ?
+                DanmakuLocale.DragDockTooltip(lang) : DanmakuLocale.ExpandDockTooltip(lang));
         }
     }
 
@@ -3191,7 +3214,7 @@ internal sealed class DanmakuOverlay : IDisposable
     private string NoticeText(bool sendEnabled)
     {
         if (!sendEnabled)
-            return Text("pluginsDanmakuSendOff", "发送已关闭：在 设置 → 插件 → ⋯ → 允许发送 里打开");
+            return Text("pluginsDanmakuSendOff", "发送已关闭。请在「设置 → 小组件 → 弹幕外观与过滤」中打开「允许发送弹幕」。");
 
         switch (_lock)
         {
@@ -3478,7 +3501,10 @@ internal sealed class DanmakuOverlay : IDisposable
 
             _noticeText.Text = text;
             AutomationProperties.SetName(_noticeText, text);
-            _noticeFlyout.ShowAt(_inlineSend, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Top });
+            _noticeFlyout.ShowAt(_inlineSend, new FlyoutShowOptions
+            {
+                Placement = _layout.Below ? FlyoutPlacementMode.Bottom : FlyoutPlacementMode.Top,
+            });
             UpdateThinkingDockVisibility();
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
@@ -3530,7 +3556,53 @@ internal sealed class DanmakuOverlay : IDisposable
             RefreshSendAvailability();
     }
 
-    // —— 几何布局（与右下角 ControlPanel 378 DIP 右缘严丝合缝对齐）——
+    // —— 收起按钮的拖动与相对位置 ——
+
+    private void MoveWidget(Point delta)
+    {
+        var size = new Size(_collapsedDockWidth, _collapsedDockHeight);
+        double x = _buttonStart.X + delta.X;
+        double y = _buttonStart.Y + delta.Y;
+        var ratios = DanmakuDockLayout.Ratios(_widgetBounds, x, y, size);
+        // Resolve the destination column before converting Y. Releasing the
+        // pointer beside a leaderboard must not move the dock a second time.
+        var column = _widget?.WidgetBoundsAt(ratios.X) ?? _widgetBounds;
+        var next = DanmakuDockLayout.Ratios(column, x, y, size);
+        if (Nullable.Equals(_dragPosition, next)) return;
+        _dragPosition = next;
+        LayoutEverything();
+    }
+
+    private void FinishWidgetDrag(bool save)
+    {
+        var position = _dragPosition;
+        _dragPosition = null;
+        if (_disposed || position is not { } point) return;
+        if (save && _widget?.LayoutLocked == false)
+            _widget.SaveWidgetPosition(point.X, point.Y);
+        LayoutEverything();
+    }
+
+    private void OnWidgetLayoutChanged(object? sender, EventArgs args)
+    {
+        if (_disposed) return;
+        _dockGesture?.Cancel();
+        CancelDockAnimation();
+        ApplyDockVisualState(_dockExpanded);
+        LayoutEverything();
+    }
+
+    private double FlyoutSpace => _layout.Below ? _height - _layout.Editor.Bottom : _layout.Editor.Top;
+
+    private FlyoutPlacementMode DockFlyoutPlacement => (_layout.Below, _layout.AlignLeft) switch
+    {
+        (true, true) => FlyoutPlacementMode.BottomEdgeAlignedLeft,
+        (true, false) => FlyoutPlacementMode.BottomEdgeAlignedRight,
+        (false, true) => FlyoutPlacementMode.TopEdgeAlignedLeft,
+        _ => FlyoutPlacementMode.TopEdgeAlignedRight,
+    };
+
+    // —— 几何布局（默认与右下角 ControlPanel 的右缘对齐）——
 
     private void OnGeometryChanged(OverlayGeometryChangedEventArgs args)
     {
@@ -3546,6 +3618,7 @@ internal sealed class DanmakuOverlay : IDisposable
             && Math.Abs(anchor.Height - _anchorRect.Height) < 0.5;
         if (sizeSame && anchorSame)
             return;
+        _dockGesture?.Cancel();
         CancelDockAnimation();
         ApplyDockVisualState(_dockExpanded);
         _width = width;
@@ -3580,6 +3653,14 @@ internal sealed class DanmakuOverlay : IDisposable
                 ? Math.Clamp(ControlPanelWidth, 240, Math.Max(240, _width - marginRight - EdgePadding))
                 : ControlPanelWidth);
 
+        // The draggable rectangle is expressed in overlay pixels by the host,
+        // including the button itself. A null position preserves the 8 DIP gap.
+        Rect bounds = _dragPosition is { } drag && _widget is not null
+            ? _widget.WidgetBoundsAt(drag.X) : _widget?.WidgetBounds ?? default;
+        _widgetBounds = bounds.Width > 0 && bounds.Height > 0 ? bounds :
+            new Rect(EdgePadding, EdgePadding, Math.Max(0, _width - 2 * EdgePadding),
+                Math.Max(0, _height - 2 * EdgePadding));
+        if (_widgetBounds.Width > 0) alignedWidth = Math.Min(alignedWidth, _widgetBounds.Width);
         bool visualExpanded = _inlineSend.Visibility == Visibility.Visible;
         _dock.Width = visualExpanded ? alignedWidth : double.NaN;
         _dock.MaxWidth = alignedWidth;
@@ -3587,59 +3668,45 @@ internal sealed class DanmakuOverlay : IDisposable
         _dockWidth = visualExpanded ? alignedWidth : Math.Max(42, Math.Ceiling(_dock.DesiredSize.Width));
         _dockHeight = Math.Max(42, Math.Ceiling(_dock.DesiredSize.Height));
         if (!visualExpanded)
+        {
             _collapsedDockWidth = _dockWidth;
-
-        double maxLeft = Math.Max(EdgePadding, _width - _dockWidth - EdgePadding);
-        double maxTop = Math.Max(EdgePadding, _height - _dockHeight - EdgePadding);
-        double dockLeft = Math.Clamp(panelRight - _dockWidth, EdgePadding, maxLeft);
-        double dockTop = Math.Clamp(panelTop - DockGap - _dockHeight, EdgePadding, maxTop);
-
-        Canvas.SetLeft(_dock, dockLeft);
-        Canvas.SetTop(_dock, dockTop);
-
-        // 详细思考框：锚在输入栏正上方 8 DIP；引用条展开时贴紧到 6 DIP（引用条本身在输入栏内部）。
-        double reservedTop = dockTop;
-        double thinkingWidth = alignedWidth;
-        if (_thinkingDock.Visibility == Visibility.Visible)
-        {
-            _thinkingDock.Width = thinkingWidth;
-            _thinkingDock.MaxWidth = thinkingWidth;
-            _thinkingDock.Measure(new Size(thinkingWidth, double.PositiveInfinity));
-            double thinkingHeight = Math.Max(0, Math.Ceiling(_thinkingDock.DesiredSize.Height));
-            double gap = _quoteBar.Visibility == Visibility.Visible ? 6 : DockGap;
-            double thinkingTop = Math.Max(EdgePadding, dockTop - gap - thinkingHeight);
-            double thinkingLeft = Math.Clamp(panelRight - thinkingWidth, EdgePadding,
-                Math.Max(EdgePadding, _width - thinkingWidth - EdgePadding));
-            Canvas.SetLeft(_thinkingDock, thinkingLeft);
-            Canvas.SetTop(_thinkingDock, thinkingTop);
-            reservedTop = thinkingTop;
+            _collapsedDockHeight = _dockHeight;
         }
+        _layout = DanmakuDockLayout.Place(_widgetBounds, _dragPosition ?? _widget?.WidgetPosition,
+            new Point(panelRight - _collapsedDockWidth, panelTop - DockGap - _collapsedDockHeight),
+            new Size(_collapsedDockWidth, _collapsedDockHeight), new Size(_dockWidth, _dockHeight));
+        Rect editor = _layout.Editor;
+        Canvas.SetLeft(_dock, editor.Left);
+        Canvas.SetTop(_dock, editor.Top);
+        _collapseIcon.Glyph = _layout.AlignLeft ? "\uE76B" : "\uE76C";
 
-        // 待复核轻浮窗：再往上一格，只在自己可见时扣高度（关着就一点不让位）。
-        if (_reviewPeek.Visibility == Visibility.Visible)
+        // Stack auxiliary cards on the inward side of the button. Each card
+        // consumes only the space it needs, with room left for the message band.
+        double reservedTop = editor.Top, reservedBottom = editor.Bottom;
+        double panelLeft = Math.Clamp(_layout.AlignLeft ? editor.Left : editor.Right - alignedWidth,
+            _widgetBounds.Left, Math.Max(_widgetBounds.Left, _widgetBounds.Right - alignedWidth));
+        void PlaceCard(Border card, double gap)
         {
-            double peekWidth = alignedWidth;
-            _reviewPeek.Width = peekWidth;
-            _reviewPeek.MaxWidth = peekWidth;
-            _reviewPeek.Measure(new Size(peekWidth, double.PositiveInfinity));
-            double peekHeight = Math.Max(0, Math.Ceiling(_reviewPeek.DesiredSize.Height));
-            double peekTop = Math.Max(EdgePadding, reservedTop - DockGap - peekHeight);
-            double peekLeft = Math.Clamp(panelRight - peekWidth, EdgePadding,
-                Math.Max(EdgePadding, _width - peekWidth - EdgePadding));
-            Canvas.SetLeft(_reviewPeek, peekLeft);
-            Canvas.SetTop(_reviewPeek, peekTop);
-            reservedTop = peekTop;
+            if (card.Visibility != Visibility.Visible) return;
+            card.Width = card.MaxWidth = alignedWidth;
+            double available = (_layout.Below ? _widgetBounds.Bottom - reservedBottom :
+                reservedTop - _widgetBounds.Top) - gap;
+            card.MaxHeight = Math.Max(0, available);
+            card.Measure(new Size(alignedWidth, card.MaxHeight));
+            double h = Math.Min(card.MaxHeight, Math.Ceiling(card.DesiredSize.Height));
+            double top = _layout.Below ? reservedBottom + gap : reservedTop - gap - h;
+            Canvas.SetLeft(card, panelLeft);
+            Canvas.SetTop(card, top);
+            if (_layout.Below) reservedBottom = top + h;
+            else reservedTop = top;
         }
+        PlaceCard(_thinkingDock, _quoteBar.Visibility == Visibility.Visible ? 6 : DockGap);
+        PlaceCard(_reviewPeek, DockGap);
 
-        double bandTop = EdgePadding;
-        double bandBottom = reservedTop - BandGap;
-        double bandHeight = bandBottom - bandTop;
-        if (bandHeight < MinimumBand)
-        {
-            bandTop = 0;
-            bandHeight = Math.Max(0, _height);
-            bandBottom = bandHeight;
-        }
+        var track = new Rect(EdgePadding, _widgetBounds.Top, Math.Max(0, panelRight - EdgePadding),
+            _widgetBounds.Height);
+        Rect band = DanmakuDockLayout.Band(track, reservedTop, reservedBottom, BandGap);
+        double bandTop = band.Top, bandHeight = band.Height;
 
         _boardWindow.Clip = new RectangleGeometry
         {
@@ -3650,8 +3717,8 @@ internal sealed class DanmakuOverlay : IDisposable
         Canvas.SetZIndex(_reviewPeek, 8);
         Canvas.SetZIndex(_boardWindow, 0);
 
-        Rect visibleBand = new(EdgePadding, bandTop, Math.Max(0, panelRight - EdgePadding), Math.Max(0, bandHeight));
-        _board.UpdateViewport(_width, _height, visibleBand, alignedWidth);
+        _board.UpdateViewport(_width, _height, band, panelLeft, alignedWidth,
+            _layout.AlignLeft, band.Top >= reservedBottom);
 
         // 思考框 / 窗口尺寸一变就重算落点，而不是直接把正在输入的 @ 弹窗关掉。
         if (_mentionPopup is { IsOpen: true })
@@ -3706,13 +3773,11 @@ internal sealed class DanmakuOverlay : IDisposable
                 _historyFlyout = BuildHistoryFlyout();
             if (_historyScroll is not null)
             {
-                double dockTop = Canvas.GetTop(_dock);
-                double available = double.IsNaN(dockTop) || dockTop <= 0 ? _height * 0.55 : dockTop - 24;
-                _historyScroll.MaxHeight = Math.Clamp(available - 36, 160, 448);
+                _historyScroll.MaxHeight = Math.Clamp(FlyoutSpace - 60, 88, 448);
                 // 上一次右键菜单若被异常打断，这里兜底把滚动恢复回来。
                 _historyScroll.IsHitTestVisible = true;
             }
-            _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
             if (reload)
                 LoadHistoryAsync();
         }
@@ -3732,7 +3797,7 @@ internal sealed class DanmakuOverlay : IDisposable
             return;
         try
         {
-            _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            _historyFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException
                                           or System.Runtime.InteropServices.COMException)
@@ -4552,7 +4617,12 @@ internal sealed class DanmakuOverlay : IDisposable
             var flyout = new Flyout
             {
                 Placement = FlyoutPlacementMode.Top,
-                Content = rootPanel,
+                Content = new ScrollViewer
+                {
+                    Content = rootPanel, MaxHeight = Math.Clamp(FlyoutSpace - 48, 84, 520),
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollMode = ScrollMode.Disabled,
+                },
             };
             // 面板关掉就把重绘回调摘掉：控件马上就没爹了，别让后台读到的变化往死控件上写。
             flyout.Closed += (_, _) =>
@@ -4564,7 +4634,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 UpdateThinkingDockVisibility();
             };
             _styleFlyout = flyout;
-            _styleFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedRight });
+            _styleFlyout.ShowAt(_dock, new FlyoutShowOptions { Placement = DockFlyoutPlacement });
             UpdateThinkingDockVisibility();
         }
         catch (Exception error)
@@ -5570,20 +5640,26 @@ internal sealed class DanmakuOverlay : IDisposable
         if (_mentionPopup is null)
             return;
         FrameworkElement content = _mentionScroll ?? (FrameworkElement)_mentionList!;
-        double available = _width > 0 ? Math.Max(180, _width - 2 * EdgePadding) : 280;
+        double available = _width > 0 ? Math.Max(1, _width - 2 * EdgePadding) : 280;
         if (_mentionShell is not null)
+        {
+            _mentionShell.MinWidth = Math.Min(220, available);
             _mentionShell.MaxWidth = Math.Min(300, available);
+        }
+        if (_mentionScroll is not null) _mentionScroll.MaxHeight = Math.Clamp(FlyoutSpace - 24, 24, 260);
 
         try
         {
             content.Measure(new Size(available, double.PositiveInfinity));
-            double width = Math.Clamp(Math.Ceiling(content.DesiredSize.Width) + 10, 220, available);
+            double width = Math.Clamp(Math.Ceiling(content.DesiredSize.Width) + 10, Math.Min(220, available), available);
             double height = Math.Max(24, Math.Ceiling(content.DesiredSize.Height) + 10);
             _mentionShell!.MaxWidth = width;
             _mentionPopup.XamlRoot = _root.XamlRoot;
-            Point inWindow = _inlineSend.TransformToVisual(null).TransformPoint(new Point(0, 0));
-            _mentionPopup.HorizontalOffset = Math.Max(0, inWindow.X);
-            _mentionPopup.VerticalOffset = Math.Max(0, inWindow.Y - height - 6);
+            Point inWindow = _root.TransformToVisual(null).TransformPoint(new Point(0, 0));
+            double x = _inlineSend.TransformToVisual(_root).TransformPoint(new Point(0, 0)).X;
+            double y = _layout.Below ? _layout.Editor.Bottom + 6 : _layout.Editor.Top - height - 6;
+            _mentionPopup.HorizontalOffset = inWindow.X + Math.Clamp(x, EdgePadding, Math.Max(EdgePadding, _width - width - EdgePadding));
+            _mentionPopup.VerticalOffset = inWindow.Y + Math.Clamp(y, EdgePadding, Math.Max(EdgePadding, _height - height - EdgePadding));
             _mentionPopup.IsOpen = true;
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException)
@@ -5678,6 +5754,8 @@ internal sealed class DanmakuOverlay : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (_widget is not null) _widget.WidgetLayoutChanged -= OnWidgetLayoutChanged;
+        _dockGesture?.Cancel();
         WatchOutsidePress(false);
         CancelDockAnimation();
 
