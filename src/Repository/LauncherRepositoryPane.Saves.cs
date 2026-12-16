@@ -313,7 +313,11 @@ public sealed partial class LauncherRepositoryPane
             return;
         try
         {
-            string safeSlot = string.Concat(_selectedSaveId.Take(32).Select(c =>
+            // The file picker yields control. Pin the selected card before opening it.
+            string id = _selectedSaveId;
+            string sourceDir = _selectedSaveRoot;
+            string directory = _selectedSaveDir;
+            string safeSlot = string.Concat(id.Take(32).Select(c =>
                 char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '-'));
             var picker = new Windows.Storage.Pickers.FileSavePicker
             {
@@ -328,8 +332,7 @@ public sealed partial class LauncherRepositoryPane
                 return;
 
             _savesBusy = true;
-            string sourceDir = _selectedSaveRoot.Length > 0 ? _selectedSaveRoot : SavesDirNow();
-            var result = LauncherSaves.Export(LauncherRuntime.Settings, sourceDir, file.Path, [_selectedSaveId]);
+            var result = LauncherSaves.Export(LauncherRuntime.Settings, sourceDir, file.Path, [id], directory);
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesExportDone"), result.Imported)
                 : result.Error ?? string.Empty);
@@ -424,7 +427,12 @@ public sealed partial class LauncherRepositoryPane
                 () => LauncherSettingsStore.Save(settings));
             if (!result.Ok)
             {
-                ShowSavesNotice(result.FailureOperation == "SavePersist" ? "savesSelectionSaveFailed" : "savesDeleteFailed");
+                ShowSavesNotice(result.FailureOperation switch
+                {
+                    "SavePersist" => "savesSelectionSaveFailed",
+                    "SaveBusy" => "shaderCleanupBusy",
+                    _ => "savesDeleteFailed",
+                });
                 return;
             }
             ShowSavesNotice("savesDeleteDone");

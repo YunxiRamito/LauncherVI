@@ -271,6 +271,7 @@ internal static class McpSaveTools
             {
                 "SaveChanged" or "SaveConflict" => Changed(),
                 "SaveBackup" => McpToolResult.Fail("backup_failed", "The safety backup failed. Import stopped."),
+                "SaveRecovery" => McpToolResult.Fail("recovery_required", "Review the unfinished import locally before retrying."),
                 "SaveBusy" => McpToolResult.Fail("game_running_or_busy", "Close the game and finish any ongoing save operation first."),
                 _ => McpToolResult.Fail("import_failed", "Save import failed. Recheck the folders before trying again.")
             };

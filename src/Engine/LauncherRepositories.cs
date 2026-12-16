@@ -1319,18 +1319,22 @@ internal sealed class RepositoryDownloader
         return RepositoryQuota.Parse(body);
     }
 
-    internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation, bool allowOffline = true)
+    internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation, bool allowOffline = true,
+        TimeSpan? timeout = null)
     {
         string body;
         string? etag;
         RepositoryCatalog live;
         try
         {
-            using var response = await _client.GetAsync(_catalogUrl, cancellation).ConfigureAwait(false);
+            // 共享客户端为大文件下载关闭了总超时。目录请求单独限制等待响应头和读完正文的总时长。
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(15));
+            using var response = await _client.GetAsync(_catalogUrl, deadline.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
             etag = response.Headers.ETag?.ToString();
-            body = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
+            body = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
             live = RepositoryCatalog.Parse(body);
         }
         catch (Exception error) when (allowOffline && !cancellation.IsCancellationRequested

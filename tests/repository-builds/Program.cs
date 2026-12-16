@@ -4391,6 +4391,27 @@ async Task CheckRepositoryContractsAsync()
         Check(offlineV1 is { Name: "v1", Retired: true } && offlineV1.Launch.Arguments.SequenceEqual(["--old"]),
             "目录不可用时已装版本用本地快照照常有契约、照常在列表里");
 
+        using var stalledClient = new HttpClient(new FixtureHttpHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new DownloadRetryChecks.StalledBody() })))
+            { Timeout = Timeout.InfiniteTimeSpan };
+        var stalled = new RepositoryDownloader(stalledClient, catalogUrl: "https://fixture.test/catalog");
+        var deadline = TimeSpan.FromMilliseconds(150);
+        var guard = TimeSpan.FromSeconds(3);
+        var cached = await stalled.FetchCatalogAsync(CancellationToken.None, timeout: deadline).WaitAsync(guard);
+        Check(cached.Find("owner/keep")?.Versions.SingleOrDefault()?.Name == "v1",
+            "收到响应头后正文停滞，目录请求限时回退到已装快照");
+        bool timedOut = false;
+        try { await stalled.FetchCatalogAsync(CancellationToken.None, allowOffline: false, timeout: deadline).WaitAsync(guard); }
+        catch (TaskCanceledException) { timedOut = true; }
+        Check(timedOut, "必须在线的目录查询超时后返回可重试的失败");
+        using var caller = new CancellationTokenSource();
+        var pending = stalled.FetchCatalogAsync(caller.Token);
+        caller.Cancel();
+        bool cancelled = false;
+        try { await pending.WaitAsync(guard); }
+        catch (OperationCanceledException) { cancelled = true; }
+        Check(cancelled, "调用方主动取消时不返回离线目录");
+
         LauncherInstalledBuilds.Forget("owner/keep", "v1", "universal");
         bool offlineThrew = false;
         try { await dead.FetchCatalogAsync(CancellationToken.None); }

@@ -179,7 +179,11 @@ internal static class SaveFolderChecks
         Directory.Delete(Path.GetDirectoryName(autoTarget)!);
         Directory.Delete(Path.GetDirectoryName(Path.GetDirectoryName(autoTarget)!)!);
 
+        string firstStage = Directory.CreateDirectory(Path.Combine(target, $".vi-save-{Guid.NewGuid():N}")).FullName;
+        check(LauncherSaves.IsValidSaveTarget(target, settings) && Directory.Exists(firstStage),
+            "a read-only check accepts an otherwise empty target without removing staging");
         var imported = await Import(a, b);
+        check(imported.Ok && !Directory.Exists(firstStage), "first import cleans only empty staging");
         check(imported.Ok && imported.Imported == 2 && imported.Replaced == 0 && imported.File.Length == 0 &&
             Directory.GetDirectories(Path.GetDirectoryName(firstTarget)!).Length == 2 &&
             File.ReadAllText(Path.Combine(firstTarget, "v1", "0")) == "old revision" &&
@@ -274,6 +278,13 @@ internal static class SaveFolderChecks
             !(await Import(Select(1))).Ok, "bare, tombstoned, and noncanonical slot names occupy their numbers");
         Directory.Delete(Path.Combine(profile, "SARC0001"));
 
+        string oldManifest = Path.Combine(first, "manifest");
+        byte[] older = File.ReadAllBytes(oldManifest);
+        File.Delete(oldManifest);
+        check(LauncherSaves.InvalidImportSource(from, default) == Path.Combine(auto, "v1"),
+            "preview identifies an incomplete old version before choosing a destination");
+        File.WriteAllBytes(oldManifest, older);
+        check(LauncherSaves.InvalidImportSource(from, default) is null, "complete versions remain selectable");
         byte[] original = File.ReadAllBytes(sourceManifest);
         File.WriteAllBytes(sourceManifest, [.. original, 0xfe]);
         check(LauncherSaves.MapSaveFolderSlot(target, from, 1, into).Blocked, "truncated manifest blocks mapping");
@@ -304,6 +315,49 @@ internal static class SaveFolderChecks
         check(!overlap.Ok && overlap.FailureOperation == "SaveArchiveOverlap" && File.ReadAllText(inside) == "do not remove",
             "a selected archive inside the target container cannot be lost on replacement");
         File.Delete(inside);
+        string multi = Path.Combine(path, "two-players");
+        string selected = Directory.GetParent(Make(multi, "alice", zero, "v1", "A", "alice progress"))!.FullName;
+        Make(multi, "bob", zero, "v1", "B", "bob progress");
+        Make(multi, "bob", "Player~0123456789abcdef", "v1", "B", "bob profile");
+        string singleZip = Path.Combine(path, "single.zip");
+        check(!LauncherSaves.Export(settings, multi, singleZip, [zero]).Ok && !File.Exists(singleZip),
+            "an ambiguous ID alone cannot export both players");
+        var singleExport = LauncherSaves.Export(settings, multi, singleZip, [zero], selected);
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(singleZip))
+            check(singleExport is { Ok: true, Imported: 1 } && zip.Entries.Count > 0 &&
+                zip.Entries.All(entry => entry.FullName.Contains("/alice/")),
+                "one selected slot never includes another player's progress or profile");
+        check(!LauncherSaves.Export(settings, multi, singleZip, [zero], existing).Ok,
+            "a stale selection cannot fall back to an unrelated same-number slot");
+
+        string interrupted = Path.Combine(path, "interrupted", "saves");
+        string live = Directory.GetParent(Make(interrupted, "local", zero, "v1", "Old", "recover me"))!.FullName;
+        string saved = live + $".rollback-{Guid.NewGuid():N}";
+        Directory.Move(live, saved);
+        check(!LauncherSaves.ListSlotsReadOnly(interrupted).Any() && !LauncherSaves.ListSlots(interrupted).Any() &&
+            Directory.Exists(saved),
+            "a read-only listing leaves an interrupted replacement alone");
+        using (LauncherRuntime.PortOperation.TryEnter())
+            check(LauncherSaves.ListSlots(interrupted, recover: true).Count == 0 && Directory.Exists(saved),
+                "a pending mutation cannot be recovered by a reentrant listing");
+        check(LauncherSaves.ListSlots(interrupted, recover: true).Single().Id == zero && !Directory.Exists(saved) &&
+            File.ReadAllText(Path.Combine(live, "v1", "0")) == "recover me",
+            "interactive recovery finds a displaced slot under provider/user");
+        Directory.CreateDirectory(saved);
+        check(LauncherSaves.ListSlots(interrupted, recover: true).Count == 1 && Directory.Exists(saved),
+            "recovery preserves an existing slot and any remaining copy");
+        string competing = live + $".rollback-{Guid.NewGuid():N}";
+        Directory.Move(live, competing);
+        check(LauncherSaves.ListSlots(interrupted, recover: true).Count == 0 && Directory.Exists(saved) && Directory.Exists(competing),
+            "recovery does not guess when two copies exist");
+        string pending = Path.Combine(target, $".vi-save-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(pending);
+        string keep = Path.Combine(pending, "progress");
+        File.WriteAllText(keep, "only copy");
+        check((await Import(Select(1))).FailureOperation == "SaveRecovery" && File.ReadAllText(keep) == "only copy",
+            "a nonempty abandoned stage stays intact and reports a recovery action");
+        File.Delete(keep);
+
         string archive = LauncherSaves.Backup(settings, target).File;
         string tombstone = Path.Combine(profile, "SARC0004.gone");
         int steps = 0;
@@ -316,7 +370,9 @@ internal static class SaveFolderChecks
                 "late collision rolls back an earlier replacement and protects the archive");
         }
         finally { McpToolHelpers.OnCheck = null; }
+        Directory.CreateDirectory(pending);
         var result = await LauncherSaves.ImportSaveFoldersAsync(settings, target, [Select(1)], preserveArchive: archive);
+        check(result.Ok && !Directory.Exists(pending), "an empty abandoned stage does not block the next import");
         check(result.Ok && result.Imported == 1 && result.Replaced == 0 && File.Exists(archive) && File.Exists(result.File),
             "mapped addition backs up nonempty target without pruning a selected archive");
         var mapped = result.Slots.Single(s => s.Id == one);

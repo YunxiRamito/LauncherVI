@@ -394,6 +394,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
 
         if (_useManualPicker) return;
+        ResetSearchState();
         _level = Level.Repositories;
         _versionRepo = string.Empty;
         _expandedSummaryKeys.Clear();
@@ -419,10 +420,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         _closing = false;
         if (!alreadyOpen)
             _generation++;
-        if (_searchOpen)
-            CollapseSearch(focusTarget: null, clearQuery: true);
         Load(preferredRepo, SelectedVersion);
-        SearchBox.Text = string.Empty;
         FitSheetToWindow();
         if (!alreadyOpen)
         {
@@ -470,8 +468,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             Show(repo);
             return;
         }
+        // 从更新提示直达版本页只改变浏览位置，确认版本后才更换启动目标。
+        Show(SelectedRepo);
         _pendingFocus = (repo, version);
-        Show(repo);
         ApplyPendingFocus();
     }
 
@@ -525,6 +524,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (IsFocusWithin(focused))
             OwnerFocusTarget?.Focus(FocusState.Programmatic);
 
+        _pendingFocus = null;
         _closing = true;
         StopSheetHeightAnimation();
         int generation = ++_generation;
@@ -579,7 +579,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         try
         {
             var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-            var catalog = await downloader.FetchCatalogAsync(CancellationToken.None).ConfigureAwait(true);
+            // 有列表时刷新失败应保留它，避免只含已装版本的离线快照替换完整目录。
+            var catalog = await downloader.FetchCatalogAsync(CancellationToken.None,
+                allowOffline: _repositories.Count == 0 && _previews.Count == 0).ConfigureAwait(true);
             LauncherRuntime.RepositoryCatalog = catalog;
             _repositories.Clear();
             _repositories.AddRange(catalog.Repositories);
@@ -749,8 +751,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_text is null)
             return;
 
-        string query = SearchBox.Text?.Trim() ?? string.Empty;
-        string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
+        // 返回一级列表时焦点留在刚浏览的仓库，已确认的仓库和版本保持不变。
+        string? previous = switchingLevel && _level == Level.Repositories
+            ? _versionRepo : (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         var nextItems = new List<LauncherRepositoryPickerItem>();
         // 切层只改变视图，沿用上次刷新时的部署快照，避免在点击处理里探测磁盘。
         if (!switchingLevel || _installedSnapshot is null)
@@ -761,6 +764,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             {
                 _level = Level.Repositories;
                 _versionRepo = string.Empty;
+                ResetSearchState();
                 ApplyLevelChrome();
             }
         }
@@ -797,6 +801,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 nextItems.Add(CreateRepositoryItem(preview, isInstalled, previewOnly: true));
         }
 
+        string query = _searchOpen ? SearchBox.Text.Trim() : string.Empty;
         if (query.Length > 0)
             nextItems.RemoveAll(item => !MatchesSearch(item, query));
 
@@ -1653,7 +1658,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         var target = _repositories.FirstOrDefault(item => Same(item.Repo, repo));
         if (target is null)
             return;
-        SelectedRepo = target.Repo;
+        _pendingFocus = null;
         _versionRepo = target.Repo;
         // 点开这个仓库 = 已读：快照写回，回到仓库页时 New 就不再亮。写在换层之前，
         // 换层那次 Rebuild 拿到的已经是消掉标记的列表。
@@ -1677,6 +1682,8 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_level == level)
             return;
 
+        // 仓库简介的搜索词不适用于版本列表，反之亦然。
+        ResetSearchState();
         _level = level;
         _expandedNotesKeys.Clear();
         ApplyLevelChrome();
@@ -1773,7 +1780,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private void SearchToggle_Click(object sender, RoutedEventArgs args)
     {
         if (_searchOpen)
-            CollapseSearch(SearchToggle, clearQuery: true);
+            CollapseSearch();
         else
             OpenSearch();
     }
@@ -1787,36 +1794,37 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         SearchGlyph.Glyph = CollapseGlyphCode;
         BrandCombo.Visibility = Visibility.Collapsed;
         SearchBox.Visibility = Visibility.Visible;
-        SearchBox.Text = string.Empty;
         AnimateSearch(opening: true);
         DeferFocus(SearchBox, FocusState.Programmatic);
         SoundRequested?.Invoke(this, "select");
     }
 
     /// <summary>Esc / Enter / 再点图标：收回搜索框，清掉查询恢复完整列表。</summary>
-    private void CollapseSearch(Control? focusTarget, bool clearQuery)
+    private void CollapseSearch()
     {
         if (!_searchOpen)
             return;
+
+        ResetSearchState();
+        AnimateSearch(opening: false);
+        Rebuild();
+        DeferFocus(SearchToggle, FocusState.Keyboard);
+        SoundRequested?.Invoke(this, "back");
+    }
+
+    // 换层时由调用方负责重建列表、移交焦点和播放音效。
+    private void ResetSearchState()
+    {
+        if (!_searchOpen)
+            return;
+
         _searchOpen = false;
+        _searchStoryboard?.Stop();
+        _searchStoryboard = null;
+        SearchBox.Text = string.Empty;
         SearchGlyph.Glyph = SearchGlyphCode;
         SearchBox.Visibility = Visibility.Collapsed;
         BrandCombo.Visibility = Visibility.Visible;
-        AnimateSearch(opening: false);
-
-        if (clearQuery)
-        {
-            string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
-            _rebuilding = true;
-            SearchBox.Text = string.Empty;
-            _rebuilding = false;
-            Rebuild();
-            RestoreSelection(previous);
-        }
-
-        if (focusTarget is not null)
-            DeferFocus(focusTarget, FocusState.Keyboard);
-        SoundRequested?.Invoke(this, "back");
     }
 
     private void AnimateSearch(bool opening)
@@ -1832,36 +1840,34 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         }
 
         var duration = TimeSpan.FromMilliseconds(opening ? 180 : 140);
-        var easing = new CubicEase { EasingMode = opening ? EasingMode.EaseOut : EasingMode.EaseIn };
-        var storyboard = new Storyboard();
+        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
 
         var fade = new DoubleAnimation
         {
-            From = opening ? 0 : 1,
-            To = opening ? 1 : 0,
+            From = 0,
+            To = 1,
             Duration = duration,
             EasingFunction = easing,
         };
-        Storyboard.SetTarget(fade, SearchBox);
+        // 收起时搜索框已折叠，淡入重新可见的显卡筛选框。
+        Storyboard.SetTarget(fade, opening ? SearchBox : BrandCombo);
         Storyboard.SetTargetProperty(fade, "Opacity");
         storyboard.Children.Add(fade);
 
-        var slide = new DoubleAnimation
+        if (opening)
         {
-            From = opening ? SearchExpandFrom : 0,
-            To = opening ? 0 : SearchExpandFrom,
-            Duration = duration,
-            EasingFunction = easing,
-        };
-        Storyboard.SetTarget(slide, SearchMotion);
-        Storyboard.SetTargetProperty(slide, "X");
-        storyboard.Children.Add(slide);
-
-        storyboard.Completed += (_, _) =>
-        {
-            SearchBox.Opacity = opening ? 1 : 1;
-            SearchMotion.X = 0;
-        };
+            var slide = new DoubleAnimation
+            {
+                From = SearchExpandFrom,
+                To = 0,
+                Duration = duration,
+                EasingFunction = easing,
+            };
+            Storyboard.SetTarget(slide, SearchMotion);
+            Storyboard.SetTargetProperty(slide, "X");
+            storyboard.Children.Add(slide);
+        }
         _searchStoryboard = storyboard;
         storyboard.Begin();
     }
@@ -1878,7 +1884,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 args.Handled = true;
                 if (CurrentItem() is { } item)
                 {
-                    CollapseSearch(focusTarget: null, clearQuery: false);
                     Activate(item);
                 }
                 else if (_items.Count > 0)
@@ -1888,7 +1893,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 }
                 else
                 {
-                    CollapseSearch(SearchToggle, clearQuery: true);
+                    CollapseSearch();
                 }
                 return;
         }
@@ -1896,7 +1901,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs args)
     {
-        if (_rebuilding || _text is null)
+        if (!_searchOpen || _rebuilding || _text is null)
             return;
         string? previous = (List.SelectedItem as LauncherRepositoryPickerItem)?.Key;
         Rebuild();
@@ -1949,7 +1954,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
                 args.Handled = true;
                 // 搜索开着时 Esc 先收回搜索，再按一次才关面板。
                 if (_searchOpen)
-                    CollapseSearch(SearchToggle, clearQuery: true);
+                    CollapseSearch();
                 else
                     GoBack();
                 return;

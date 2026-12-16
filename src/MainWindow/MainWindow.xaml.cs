@@ -46,8 +46,10 @@ public sealed partial class MainWindow : Window
     private bool _compactLayout;
     private bool _closed;
     private bool _themePlaybackHidesCaption;
+    private int _themePlaybackRestoreVersion;
     private bool _customTitleBarRegistered;
     private bool _holdNativeCaption = true;
+    private bool _titleBarUpdateDeferredWhileMinimized;
 
     private readonly LauncherRepositoryPickerPanel RepositoryPickerPanel;
 
@@ -345,6 +347,7 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
+        int restoreVersion = ++_themePlaybackRestoreVersion;
         bool startup = _startupHomePending;
         if (hideCaption && !startup)
             TransitionHomeChrome(show: false);
@@ -363,7 +366,7 @@ public sealed partial class MainWindow : Window
         // Restore after the playback layer finishes tearing down its XAML tree.
         _ = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            if (!_closed && !_themePlaybackHidesCaption)
+            if (!_closed && !_themePlaybackHidesCaption && restoreVersion == _themePlaybackRestoreVersion)
             {
                 RefreshMainInteractive();
                 if (!startup && !_startupHomePending)
@@ -388,6 +391,13 @@ public sealed partial class MainWindow : Window
     {
         if (AppWindow.Presenter is not OverlappedPresenter presenter)
             return;
+
+        if (presenter.State == OverlappedPresenterState.Minimized)
+        {
+            _titleBarUpdateDeferredWhileMinimized = true;
+            return;
+        }
+        _titleBarUpdateDeferredWhileMinimized = false;
 
         if (_themePlaybackHidesCaption || _holdNativeCaption)
         {
@@ -708,42 +718,56 @@ public sealed partial class MainWindow : Window
     {
         if (ActiveEntranceStoryboards.TryGetValue(element, out var previous))
         {
-            previous.Stop();
             ActiveEntranceStoryboards.Remove(element);
+            previous.Stop();
         }
 
+        // 先把最终静止态写进本地属性，再以 FillBehavior.Stop + KeyFrames 驱动入场：
+        // 即使动画被重入打断、窗口最小化挂起或元素被卸载，Stopped 后也回落到 Opacity=1 / Y=0，
+        // 不会停在半透明或 6px 偏移的初值上。
         var translation = element.RenderTransform as TranslateTransform ?? new TranslateTransform();
-        translation.Y = 6;
+        translation.Y = 0;
         if (!ReferenceEquals(element.RenderTransform, translation))
             element.RenderTransform = translation;
 
         if (fadeFrom < 1)
-            element.Opacity = fadeFrom;
+            element.Opacity = 1;
 
-        // HoldEnd：入场动画被打断时（被下一次 AnimateEntrance 顶掉、窗口被遮挡、
-        // 弹窗/最小化把动画时钟挂起）不会走 Completed。旧配置是 Stop，属性会退回
-        // 上面写好的本地值 fadeFrom，元素就被永久钉在半透明上——登录后刷新账号、
-        // 昵称/称号重绘时留下的那块残留就是它。改成 HoldEnd，即使被截断也是停在
-        // 不透明的结束帧，Completed 再负责把本地值也归位。
-        var storyboard = new Storyboard { FillBehavior = FillBehavior.HoldEnd };
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (fadeFrom < 1)
         {
-            var opacity = new DoubleAnimation { From = fadeFrom, To = 1, BeginTime = delay, Duration = TimeSpan.FromMilliseconds(160), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var opacity = new DoubleAnimationUsingKeyFrames();
+            opacity.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = fadeFrom });
+            if (delay > TimeSpan.Zero)
+                opacity.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = delay, Value = fadeFrom });
+            opacity.KeyFrames.Add(new EasingDoubleKeyFrame
+            {
+                KeyTime = delay + TimeSpan.FromMilliseconds(160),
+                Value = 1,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            });
             Storyboard.SetTarget(opacity, element);
             Storyboard.SetTargetProperty(opacity, "Opacity");
             storyboard.Children.Add(opacity);
         }
-        var movement = new DoubleAnimation { From = 6, To = 0, BeginTime = delay, Duration = TimeSpan.FromMilliseconds(240), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        var movement = new DoubleAnimationUsingKeyFrames();
+        movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = TimeSpan.Zero, Value = 6 });
+        if (delay > TimeSpan.Zero)
+            movement.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = delay, Value = 6 });
+        movement.KeyFrames.Add(new EasingDoubleKeyFrame
+        {
+            KeyTime = delay + TimeSpan.FromMilliseconds(240),
+            Value = 0,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        });
         Storyboard.SetTarget(movement, translation);
         Storyboard.SetTargetProperty(movement, "Y");
         storyboard.Children.Add(movement);
         storyboard.Completed += (_, _) =>
         {
-            if (ActiveEntranceStoryboards.TryGetValue(element, out var current) && ReferenceEquals(current, storyboard))
-                ActiveEntranceStoryboards.Remove(element);
-            element.Opacity = 1;
-            translation.Y = 0;
-            storyboard.Stop();
+            if (!ActiveEntranceStoryboards.TryGetValue(element, out var current) || !ReferenceEquals(current, storyboard))
+                return;
+            ActiveEntranceStoryboards.Remove(element);
         };
         ActiveEntranceStoryboards.AddOrUpdate(element, storyboard);
         storyboard.Begin();
