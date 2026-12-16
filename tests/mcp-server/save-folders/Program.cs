@@ -76,6 +76,12 @@ static string? Error(McpToolResult result) => (string?)result.Payload["error"];
 
 Check(Error(await McpSaveTools.ImportAsync(Import(first), new(McpFileAccessMode.ReadOnly), default)) == "read_only", "read-only call");
 Check(Error(await McpSaveTools.ImportAsync(Import(second), new(McpFileAccessMode.FullAccess), default)) == "confirmation_required", "missing UI");
+LauncherIntegrity.IsLow = true;
+Check(Error(await Run(Import(first))) == "low_integrity", "do not blame the source folder when Windows blocks saves");
+Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, default)) == "low_integrity" &&
+      calls == 0 && McpSaveTools.ReadSettings().Saves.Dir == target, "no prompt or switch in low integrity");
+Check(!McpSaveTools.Scan(new() { ["path"] = source }, default).IsError, "read-only preview still works");
+LauncherIntegrity.IsLow = false;
 Check(Error(await Run(Import(first, first.ToUpperInvariant()))) == "invalid_arguments", "duplicate");
 Check(Error(await Run(Import())) == "invalid_arguments", "empty selection");
 var fake = Import(first);
@@ -111,6 +117,11 @@ choice = () => true;
 var copied = await Run(Import(first, second));
 Check((int?)copied.Payload["imported"] == 1 && (int?)copied.Payload["skipped"] == 1 &&
     File.ReadAllText(Blob(target, first)) == "older" && File.ReadAllText(Blob(target, second)) == "edited", "skip conflict");
+Check(copied.Payload["mappings"]?[0]?["verified"] is null &&
+    (bool?)copied.Payload["mappings"]?[1]?["verified"] == true, "only copied slots have readback evidence");
+var allSkipped = await Run(Import(first));
+Check((int?)allSkipped.Payload["imported"] == 0 && allSkipped.Payload["managePage"] is null &&
+    allSkipped.Payload["mappings"]?[0]?["verified"] is null, "no import receipt when every slot was skipped");
 var replace = Import(first);
 replace["conflictMode"] = "replace";
 choice = () => { Put(Blob(target, first), "newer"); return true; };
@@ -232,4 +243,57 @@ Check((await Run(request)).IsError && calls == prior + 1 && !File.Exists(Blob(ma
     "additional profile without progress invalidates prior consent");
 Check(Error(await Run(request)) == "invalid_target_slot" && calls == prior + 1,
     "multiple target profiles rejected before prompting even when only one has progress");
+
+const string activationRepo = "test/import-activation";
+string activationSource = Path.Combine(root, "activation-source", "7952987A", "saves");
+string librarySaves = Path.Combine(root, "activation-library", "7952987A", "saves");
+string runtimeHome = Path.Combine(root, "activation-runtime");
+string runtimeSaves = Directory.CreateDirectory(Path.Combine(runtimeHome, "7952987A", "saves")).FullName;
+string runtimeFromPlan = LauncherSaves.ResolveRuntimeSavesDir(
+    new Dictionary<string, string> { ["LARP_DATA_DIR"] = runtimeHome }, root);
+Check(runtimeFromPlan == runtimeSaves && runtimeFromPlan != librarySaves,
+    "launch plan resolves a runtime save directory separate from the configured library");
+Canonical(activationSource, 9, progress);
+Directory.CreateDirectory(librarySaves);
+var activationSettings = new LauncherSettings { Saves = { Dir = librarySaves } };
+activationSettings.Ui.SelectedRepo = activationRepo;
+Check(McpToolHelpers.SaveSettingsWithBackup(activationSettings), "configure the isolated save library");
+choice = () => true;
+string importedId = Id(4);
+var libraryImport = await Run(new JsonObject
+{
+    ["sourceRoot"] = activationSource,
+    ["slotIds"] = new JsonArray((JsonNode)Id(9)),
+    ["targetSlot"] = 4
+});
+Check(!libraryImport.IsError && (int?)libraryImport.Payload["imported"] == 1 &&
+    (string?)libraryImport.Payload["mappings"]?[0]?["targetId"] == importedId &&
+    (bool?)libraryImport.Payload["mappings"]?[0]?["verified"] == true &&
+    (bool?)libraryImport.Payload["defaultChanged"] == false &&
+    (string?)libraryImport.Payload["managePage"] == "saves",
+    "import reports the remapped slot and saves page without changing the default");
+
+activationSettings = McpSaveTools.ReadSettings();
+var inventory = McpSaveTools.Describe(activationSettings, LauncherSaves.DiscoverRoots(activationSettings), default);
+Check((string?)inventory["activeSavesDir"] == librarySaves && inventory["slots"] is JsonArray { Count: 1 } librarySlots &&
+    (string?)librarySlots[0]?["id"] == importedId && (int?)librarySlots[0]?["slotNumber"] == 4 &&
+    (string?)librarySlots[0]?["title"] == progress,
+    "a fresh inventory reads the remapped slot and progress from the library");
+string runtimeBlob = Blob(runtimeFromPlan, importedId);
+bool PersistActivation() => McpToolHelpers.SaveSettingsWithBackup(activationSettings);
+Check(LauncherSaves.ActiveSlotFor(activationSettings, activationRepo).Length == 0 &&
+    LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is null &&
+    !File.Exists(runtimeBlob), "launch preparation has no runtime copy before an explicit save selection");
+Check(LauncherSaves.TryMarkActiveSlot(activationSettings, activationRepo, librarySaves, importedId, PersistActivation),
+    "select the imported slot from the library");
+activationSettings = McpSaveTools.ReadSettings();
+Check(LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is { Ok: true } &&
+    File.ReadAllText(runtimeBlob) == File.ReadAllText(Blob(librarySaves, importedId)),
+    "launch preparation copies the selected slot into the runtime directory");
+Canonical(runtimeFromPlan, 4, "New game progress (55%)");
+activationSettings = McpSaveTools.ReadSettings();
+Check(LauncherSaves.ApplyPendingSlot(activationSettings, activationRepo, runtimeFromPlan, PersistActivation) is null &&
+    File.ReadAllText(runtimeBlob) == "New game progress (55%)" && File.ReadAllText(Blob(librarySaves, importedId)) == progress,
+    "later launch preparation preserves runtime progress and leaves the library copy alone");
+
 Console.WriteLine($"MCP save checks passed: {checks}");

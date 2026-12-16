@@ -6,6 +6,8 @@ namespace LauncherVI;
 
 public sealed partial class SettingsPane
 {
+    private bool _modsRefreshedThisDispatch;
+
     internal bool IsOpenAndActive => _isOpen && !_isClosing;
 
     internal event Action<string?>? WorkshopRepositoryPickerRequested;
@@ -50,9 +52,27 @@ public sealed partial class SettingsPane
     private void OpenProtocolCategory(Button categoryButton)
     {
         int index = Array.IndexOf(_categories, categoryButton);
-        if (index < 0)
+        if (!IsOpenAndActive || index < 0)
             return;
+        if (_selectedIndex == index)
+        {
+            if (categoryButton == SavesButton)
+                RepositorySettingsControl.ShowSection(true, _reduceMotion);
+            else if (categoryButton == ModsButton)
+                RefreshModsCategory();
+            return;
+        }
         SelectCategory(index);
         OpenCategoryPage(index);
+    }
+
+    private void RefreshModsCategory()
+    {
+        // A protocol open of a closed drawer selects the category during Open and
+        // again immediately afterward. Refresh once while keeping the first render synchronous.
+        if (_modsRefreshedThisDispatch)
+            return;
+        _modsRefreshedThisDispatch = DispatcherQueue.TryEnqueue(() => _modsRefreshedThisDispatch = false);
+        ModsControl.Refresh();
     }
 }

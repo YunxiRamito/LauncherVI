@@ -190,7 +190,9 @@ internal static class LauncherPaths
     /// </summary>
     /// <param name="forbiddenRoots">额外禁止的目录（安装位置 deployRoot、游戏目录等）。</param>
     /// <returns>复制的文件数（不复制时是 0）。</returns>
-    internal static int SetDataDir(string target, bool copyExisting, IEnumerable<string>? forbiddenRoots = null)
+    /// <param name="deferUntilRestart">只提交下次启动的目录，让尚未退出的进程继续使用本次已加载的设置和路径。</param>
+    internal static int SetDataDir(string target, bool copyExisting, IEnumerable<string>? forbiddenRoots = null,
+        bool deferUntilRestart = false)
     {
         if (string.IsNullOrWhiteSpace(target))
             throw new ArgumentException("数据目录不能为空", nameof(target));
@@ -215,7 +217,8 @@ internal static class LauncherPaths
         if (string.Equals(root.TrimEnd(Path.DirectorySeparatorChar),
                 DefaultDataDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
         {
-            RestoreDefaultDataDir();
+            if (deferUntilRestart) File.Delete(DataRootAnchorFile);
+            else RestoreDefaultDataDir();
             return 0;
         }
 
@@ -256,6 +259,9 @@ internal static class LauncherPaths
         Directory.CreateDirectory(DefaultDataDir);
         // 原子写：断电时宁可没有指针（回落到默认目录），也不要半个路径字符串。
         WriteAllTextAtomic(DataRootAnchorFile, root);
+        // Saving the old in-memory settings on exit must never overwrite the
+        // relocated paths or the retained original selected for rollback.
+        if (deferUntilRestart) return copied;
         DataDir = root;
         _configuredDataDir = root;
         _origin = DataDirOrigin.AnchorFile;

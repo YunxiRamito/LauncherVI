@@ -37,7 +37,8 @@ public sealed partial class AiChatDrawerPane
     /// validated suggestions into <paramref name="actionPanel"/>. The caller owns the panel's
     /// placement (typically directly below the assistant bubble).
     /// </summary>
-    internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel, string? prompt = null)
+    internal string CleanAssistantTextAndRenderActions(string finalizedAssistantText, Panel actionPanel, string? prompt = null,
+        AiImportReceipt? imports = null)
     {
         ArgumentNullException.ThrowIfNull(actionPanel);
         string text = finalizedAssistantText ?? string.Empty;
@@ -49,6 +50,37 @@ public sealed partial class AiChatDrawerPane
             suggestions.RemoveAll(s => s.Kind == AiSuggestionKind.Command && s.Target != "report-issue");
         if (prompt is not null && AiReplyPresentation.RequestsIssue(prompt) && suggestions.All(s => s.Target != "report-issue"))
             suggestions.Insert(0, new(AiSuggestionKind.Command, "report-issue", "aiReportIssue", "上报问题"));
+        // Receipts come from completed local operations only. Never parse a path, UI label
+        // or command out of a tool payload. Keep the two management pages within the cap.
+        void AddReceipt(string key, string message)
+        {
+            var note = new TextBlock
+            {
+                Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                FontSize = 13, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiTextBrush"]
+            };
+            AutomationProperties.SetAutomationId(note, key);
+            actionPanel.Children.Add(note);
+            AnimateMessageEntry(note);
+        }
+        void OfferPage(string page)
+        {
+            suggestions.RemoveAll(s => s.Kind == AiSuggestionKind.Page &&
+                (s.Target == page || s.Target == "settings/" + page));
+            suggestions.Insert(0, new(AiSuggestionKind.Page, page, "aiActionPage_" + page, GetPageFallback(page)));
+        }
+        if (imports is not null)
+        {
+            if (imports.Mods) OfferPage("mods");
+            if (imports.SaveSlots.Count > 0 || imports.CheckSaves) OfferPage("saves");
+            if (imports.SaveSlots.Count > 0)
+                AddReceipt("AiImportedSlots", string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    T("aiImportedSlots", "已在存档库中读回槽位 {0}。如需在下次启动时使用，请在「存档」中选择该进度，点「设为默认」或「重新应用此存档」。"),
+                    string.Join(", ", imports.SaveSlots)));
+            if (imports.CheckSaves)
+                AddReceipt("AiImportedCheck", T("aiImportedCheck", "部分写入结果未能核实，请先在「存档」中核对进度，避免重复导入。"));
+            if (imports.Mods) AddReceipt("AiImportedMods", T("aiModImportDone", "已导入本地 Mod"));
+        }
         if (suggestions.Count == 0)
             return cleaned;
 

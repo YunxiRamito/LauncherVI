@@ -94,6 +94,7 @@ public sealed partial class MainWindow
         _portWatchClient = new PortWatchClient(
             refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
             onUpdated: () => _widgetsSurface?.RefreshPortWatch());
+        Ai.AiV2Actions.Attach(_portWatchClient);
         _portWatchClient.Start();
 
         PreferencesPane.WidgetsSettingsChanged += (_, _) =>

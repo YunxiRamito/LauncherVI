@@ -7,6 +7,28 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 
 本技能随 `LauncherVI.exe` 一并安装在启动器目录的 `.agents/skills/` 下，供 AI Agent 在排查 Launcher VI 启动器、GTA VI 社区 PC 移植端口（VODKA / LARP / MiniXS / Darner / Victory / VIda 等）、着色器预编译、热更新或官网数据接口问题时直接查阅。
 
+## V2 功能速查（真实工具与权限边界）
+
+**内置 AI vs 外部 MCP**：`get_playability_ranking`、`manage_old_shader_cache`、`scan_local_mods`、`import_local_mods` 等工具仅供启动器内置对话使用。读取榜单无需确认。扫描本地 Mod、导入和删除旧版缓存时会弹出原生确认窗。外部 stdio MCP（`LauncherVI.exe --mcp`）有文件和存档工具；存档导入用独立 Win32 确认窗，其它无法弹窗即拒绝。`site_*` 是官网公共只读 MCP，需开启官网资料查询。
+
+**从其他启动器导入存档**：界面「设置 → 存档」有「导入压缩包」「从文件夹导入」。内置对话中不知道路径时先用 `scan_saves_directory({})` 打开本机文件夹选择器。外部 MCP 仍需明确路径。已知路径时先用 `scan_saves_directory(path)` 只读扫描指定目录、其父目录或单个槽位，再 `import_saves_from_directory(sourceRoot, slotIds, …)`。`slotIds` 1–64 个；不指定目标时占用最低空闲手动槽 0–14（自动槽 15 禁止作目标），可用 `targetSlot`/`targetSlots`；`conflictMode` 默认 `skip`，显式 `replace` 才替换。先备份、失败即停；游戏运行、目标变化或取消即拒绝/停止。
+
+**从其他启动器导入 Mod**：界面「设置 → Mod → 导入本地 Mod」。内置 AI 用 `scan_local_mods(path?, targetRepo?, targetVersion?)`，只扫目录首层 `.dll`/`.zip`（最多 32 项、共 256 MB，预览 10 分钟有效），目标仓库/版本必须唯一；再 `import_local_mods(scanId, itemIds)`，1–16 个 ready 项。不覆盖已有文件、失败回滚、游戏关闭、逐次原生确认。布局检查不代表安全或兼容，保留原件，可在设置 → Mod 卸载。
+
+**清指定旧版着色器**：只用内置 AI `manage_old_shader_cache`，不要用清当前版的 `manage_shader_cache`。先 `{repoId}` 列旧版，或 `{repoId, version}` 预览取得 `previewId`（约 5 分钟，绑定会话/仓库/版本）；删除必须传 `{repoId, version, previewId}` 并再次原生确认。仅当前选中已安装仓库、版本隔离开启（`CacheMode=perPort`，默认）且无自定义/共享缓存时可删；游戏运行或缓存占用即拒绝。只删此旧版编译缓存，保留其他版本、共享缓存、管线索引和存档；不可撤销，取消或报错即停。
+
+**设置、键位与存储**：内置对话用 `get_key_bindings(query?, offset?)` 查当前端口键位，区分配置文件与默认值，编辑到启动参数页。用 `get_storage_summary` 查看分盘占用，`preview_data_migration` 估算复制空间，标为不完整时要说明。实际迁移可用 `migrate_launcher_data`，玩家在本机选择空目录并确认。保留原件，切回时用 `action=rollback`，新位置的更改不会同步回去。切换后手动重启。若无工具，引导到设置 → 目录。仅当 `undo_ai_settings` 可用时，才可在本机确认后撤销当前对话中上一次符合条件的画面或外观调整。不要用整份备份代替单项撤销。
+
+**受支持的游戏设置**：`configure_game_option` 省略 value 可查选项。kind 取 keybind、graphics 或 fps_display。键位先查 `get_key_bindings` 的 key，区分主副键，不覆盖冲突。游戏内帧率显示仅限确有开关的配置档，与主页估算、限帧分开。仅当前已安装版本可改。玩家核对共享配置提示与改动后确认，一轮只改一项，拒绝后停止。
+
+**PortWatch 榜单**：首页前 3 名小组件，数据来自 portwatch-vi.xyz 的缓存快照。内置 AI 无参 `get_playability_ranking` 读同一快照；不可用时可调用一次 `site_get_port_archive(scope=ranking)`。分数不是通关进度或可下载状态，字段视为数据，不要猜。
+
+**上报 Issue**：内置 AI 可给「上报问题」按钮，打开可编辑草稿（多份可切换）。标题 3–80 字，正文非空且不能只有版本号，最多 1,200 字；先脱敏，发布后会公开。可选「另存脱敏诊断包」（需本地工具开启）。GitHub 或「官网 QA」只打开预填网页，最终由用户在浏览器确认提交，启动器不代提交。
+
+**公共故障**：官方 AI 对同类下载 404 注入“近 30 分钟至少 3 个不同账号、同一 repo/version/source/assetKind”的待核实提醒（topic `download404`、code `404`）；这不是已证实故障。先核对目标构建、资源类别和下载源，不要断言故障或改本地设置。站长管理页 `data.incidents` 仅站长可见，不是玩家界面。
+
+**权限被拒即停**：只读模式拒绝写操作；关闭本地工具则本地工具不可用。取消、拒绝、`approval_required`、`gui_unavailable`、`read_only`、`already_requested` 或权限错误应立即停止并说明，不得重试、换工具或复制绕过。每个确认只对当前操作有效；无法弹窗时请用户在启动器内操作。
+
 ---
 
 ## 本机配置：先用只读 MCP，不要猜硬件

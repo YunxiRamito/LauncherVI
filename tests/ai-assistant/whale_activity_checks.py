@@ -116,5 +116,13 @@ settled = code.partition('private void FinishDrawerAnimation(')[2]
 check('IntroStar.Visibility = Visibility.Visible' not in intro.partition('private void PlayDrawerIntro()')[0]
       and settled.index('PaneOffset.X = 0') < settled.index('if (show) PlayDrawerIntro();')
       and 'IntroScale' not in xaml, 'The first star frame renders at native size only after the drawer settles')
+saves = (root / 'src/Repository/LauncherRepositoryPane.xaml.cs').read_text('utf-8')
+check('void RefreshSaves(bool recover = false)' in saves and
+      saves.count('RefreshSaves(recover: true)') == 1 and
+      'SavesRefresh_Click(object sender, RoutedEventArgs args) => RefreshSaves(recover: true)' in saves and
+      'if (recover && settings.Saves.Dir.Length > 0)' in saves and
+      'recover: recover && settings.Saves.Dir.Length == 0' in saves and
+      'ListSlots(root.SavesDir, recover: recover)' in saves,
+      'AI navigation and automatic refresh leave interrupted saves untouched until a local refresh')
 print(f'Whale activity checks: {sum(ok for ok,_ in checks)} passed, {sum(not ok for ok,_ in checks)} failed.')
 sys.exit(any(not ok for ok,_ in checks))

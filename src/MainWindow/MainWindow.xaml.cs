@@ -96,11 +96,13 @@ public sealed partial class MainWindow : Window
         ParamsFlyout.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.BindProtocolDispatch(HandleProtocolRequest);
+        AiChatDrawer.DeepSettingsPane = PreferencesPane;
         AiChatDrawer.BindLauncherContext(CaptureAiLauncherContext);
         AiChatDrawer.BindLiveState(ReadAiUiState);
         AiChatDrawer.CheckUpdateRequested = () => CheckForUpdatesAsync(interactive: true);
         AiChatDrawer.RefreshRepositoriesRequested = RefreshCloudArchiveAsync;
         AiChatDrawer.ConfirmShaderCleanup = ConfirmAiShaderCleanupAsync;
+        AiChatDrawer.ManageOldShaderCache = ManageAiOldShaderCacheAsync;
         AiChatDrawer.ListInstallableExtras = ListAiInstallableExtras;
         AiChatDrawer.ConfirmExtraInstall = ConfirmAiExtraInstallAsync;
         AiChatDrawer.BackgroundReplyReady += (_, preview) =>

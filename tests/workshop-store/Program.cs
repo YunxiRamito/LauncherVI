@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using LauncherVI;
 using LauncherVI.Engine;
+using LauncherVI.Mcp;
 
 string testRoot = Path.Combine(Path.GetTempPath(), $"launchervi-workshop-checks-{Guid.NewGuid():N}");
 Directory.CreateDirectory(testRoot);
@@ -55,6 +56,161 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    Check("AI Mod discovery only offers shallow, permitted mods directories in stable order", () =>
+    {
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "old-launcher")).FullName;
+        string Folder(string relative) => Directory.CreateDirectory(Path.Combine(root, relative)).FullName;
+        var direct = Folder("mods");
+        var last = Folder(@"z\mods");
+        var first = Folder(@"A\MoDs");
+        Folder(@"deep\nested\mods");
+        Folder(@".git\mods");
+        var blocked = Folder(@"excluded\mods");
+        File.WriteAllBytes(Path.Combine(root, "ordinary.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(Folder("fake"), "mods"), [2]);
+        var policy = new McpFilePolicy([], protectedTrees: [blocked]);
+        var (folders, truncated) = LocalModMigration.FindModFolders(McpLocalPath.Parse(root), policy, default);
+        Assert(!truncated && folders.Select(f => f.Value).SequenceEqual([direct, first, last], StringComparer.OrdinalIgnoreCase),
+            "unexpected discovery order or scope");
+        var self = LocalModMigration.FindModFolders(McpLocalPath.Parse(first), policy, default);
+        Assert(!self.Truncated && self.Folders.Single().Value == first, "explicit mods directory lost");
+        try
+        {
+            LocalModMigration.FindModFolders(McpLocalPath.Parse(blocked), policy, default);
+            throw new InvalidOperationException("protected root accepted");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            LocalModMigration.FindModFolders(McpLocalPath.Parse(Path.Combine(root, "ordinary.dll")), policy, default);
+            throw new InvalidOperationException("file root accepted");
+        }
+        catch (McpFileFault) { }
+    });
+    Check("AI Mod discovery bounds entries and candidates and honors cancellation", () =>
+    {
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "many-builds")).FullName;
+        var path = McpLocalPath.Parse(root);
+        var policy = new McpFilePolicy([]);
+        for (int i = 0; i < 33; i++)
+            Directory.CreateDirectory(Path.Combine(root, $"build{i:D2}", "mods"));
+        var result = LocalModMigration.FindModFolders(path, policy, default);
+        Assert(result.Truncated && result.Folders.Length == 32 && result.Folders[^1].Parent == Path.Combine(root, "build31"),
+            "candidate limit failed");
+        try
+        {
+            LocalModMigration.FindModFolders(path, policy, new CancellationToken(true));
+            throw new InvalidOperationException("cancellation ignored");
+        }
+        catch (OperationCanceledException) { }
+        var crowded = Directory.CreateDirectory(Path.Combine(testRoot, "many-files")).FullName;
+        for (int i = 0; i < 513; i++) File.WriteAllBytes(Path.Combine(crowded, $"{i}.dll"), []);
+        var empty = LocalModMigration.FindModFolders(McpLocalPath.Parse(crowded), policy, default);
+        Assert(empty.Truncated && empty.Folders.Length == 0, "entry limit failed");
+    });
+    Check("AI Mod migration previews layout and never overwrites or moves originals", () =>
+    {
+        var legacy = Path.Combine(testRoot, "import-source");
+        var source = Directory.CreateDirectory(Path.Combine(legacy, "build", "mods")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "import-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var ledger = Path.Combine(testRoot, "migration.json");
+        var reg = new LauncherWorkshopRegistry(ledger);
+        reg.Save([]);
+        var policy = new McpFilePolicy([]);
+        var input = Path.Combine(source, "a.dll");
+        File.WriteAllBytes(input, [1, 2]);
+        File.WriteAllBytes(Path.Combine(source, "b.zip"), CreateZipBytes(("mods/b.dll", [3]), ("mods/sub/file.ini", [4])));
+        File.WriteAllBytes(Path.Combine(source, "c.zip"), CreateZipBytes(("mods/../escape.dll", [5])));
+        File.WriteAllBytes(Path.Combine(source, "d.zip"), CreateZipBytes(("mods/a.dll", [7])));
+        var selected = LocalModMigration.FindModFolders(McpLocalPath.Parse(legacy), policy, default).Folders.Single();
+        LocalModScan Scan() => LocalModMigration.Scan(selected, target, policy, reg, default);
+        var scan = Scan();
+        Assert(scan.Items.Length == 4 && scan.Items[0].Status == "ready" && scan.Items[1].Status == "ready" &&
+            scan.Items[2].Status != "ready", "unexpected preview " + string.Join(",",scan.Items.Select(i => i.Status)));
+        Assert(!Directory.EnumerateFileSystemEntries(build).Any() && reg.Load().Count == 0, "preview wrote files");
+        Assert(scan.Select("stale", ["m1"]).Length == 0 && scan.Select(scan.Id, ["m1", "m4"]).Length == 0 &&
+            scan.Select(scan.Id, ["m1","m1"]).Length == 0, "invalid selection accepted");
+        var outcome = LocalModMigration.Import(scan, scan.Id, ["m1", "m2"], policy, reg, default);
+        Assert(outcome == "completed" && reg.Load().Count == 2, "import failed " + outcome);
+        Assert(File.Exists(input) && File.Exists(Path.Combine(build,"mods","sub","file.ini")) &&
+            File.Exists(ledger + ".pre-migration.bak"), "missing source, destination or backup");
+        Assert(Scan().Items[0].Status == "already_registered" && Scan().Items[3].Status == "conflict", "missed existing file");
+    });
+    Check("AI Mod migration skips unsupported files before applying the preview limit", () =>
+    {
+        var source = Directory.CreateDirectory(Path.Combine(testRoot, "mixed-mod-source")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "mixed-mod-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "mixed-mods.json"));
+        var policy = new McpFilePolicy([]);
+        File.WriteAllBytes(Path.Combine(source, "a00.dll.disabled"), [1]);
+        for (int i = 1; i <= 32; i++)
+            File.WriteAllBytes(Path.Combine(source, $"a{i:D2}.disabled"), [1]);
+        File.WriteAllBytes(Path.Combine(source, "b.asi"), [2]);
+        File.WriteAllBytes(Path.Combine(source, "z.dll"), [3]);
+        File.WriteAllBytes(Path.Combine(source, "z.zip"), CreateZipBytes(("mods/other.dll", [4])));
+
+        var scan = LocalModMigration.Scan(McpLocalPath.Parse(source), target, policy, reg, default);
+        var files = scan.Items.Select(item => Path.GetFileName(item.File)).ToArray();
+        Assert(files.SequenceEqual(["z.dll", "z.zip"]), "unexpected preview files: " + string.Join(", ", files));
+        Assert(!scan.Truncated, "unsupported files counted toward the preview limit");
+    });
+    Check("AI Mod migration hides the filename of an explicitly scanned disabled file", () =>
+    {
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "disabled-mod-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "disabled-mods.json"));
+        var policy = new McpFilePolicy([]);
+        var input = Path.Combine(testRoot, "explicit-mod.dll.disabled");
+        File.WriteAllBytes(input, [1]);
+
+        var scan = LocalModMigration.Scan(McpLocalPath.Parse(input), target, policy, reg, default);
+        Assert(scan.Items.Length == 0, "single disabled file appeared in the preview");
+    });
+    Check("AI Mod migration rolls back the whole batch if a source changes", () =>
+    {
+        var source = Directory.CreateDirectory(Path.Combine(testRoot, "changed-source")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "changed-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "changed.json"));
+        var policy = new McpFilePolicy([]);
+        File.WriteAllBytes(Path.Combine(source, "a.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(source, "b.dll"), [2]);
+        var scan = LocalModMigration.Scan(McpLocalPath.Parse(source), target, policy, reg, default);
+        File.WriteAllBytes(Path.Combine(source, "b.dll"), [3]);
+        string outcome = LocalModMigration.Import(scan, scan.Id, ["m1", "m2"], policy, reg, default);
+        Assert(outcome == "rolled_back" && !Directory.EnumerateFileSystemEntries(build).Any() && reg.Load().Count == 0,
+            "rollback failed " + outcome);
+    });
+    Check("AI Mod migration protects changed destinations, disabled mods and damaged ledgers", () =>
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(testRoot, "guard-source")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "guard-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "2", "xyz", build);
+        var ledger = Path.Combine(testRoot, "guard.json");
+        var reg = new LauncherWorkshopRegistry(ledger);
+        var policy = new McpFilePolicy([]);
+        var input = Path.Combine(folder, "guard.dll");
+        File.WriteAllBytes(input, [8]);
+        var dest = Path.Combine(build, "mods", "guard.dll");
+        LocalModScan Scan() => LocalModMigration.Scan(McpLocalPath.Parse(input), target, policy, reg, default);
+        var scan = Scan();
+        Assert(scan.Items.Single().Status == "ready", "single file preview not ready");
+        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+        File.WriteAllBytes(dest + ".disabled", [9]);
+        Assert(Scan().Items.Single().Status == "conflict", "disabled file conflict was missed");
+        string Run() => LocalModMigration.Import(scan, scan.Id, ["m1"], policy, reg, default);
+        Assert(Run() == "rolled_back" && !File.Exists(dest) && !File.Exists(ledger), "disabled mod collision wrote files");
+        File.Delete(dest + ".disabled");
+        File.WriteAllBytes(dest, [11]);
+        Assert(Run() == "rolled_back" && File.ReadAllBytes(dest)[0] == 11, "existing mod was replaced");
+        File.Delete(dest);
+        File.WriteAllText(ledger, "{");
+        Assert(Run() == "rolled_back" && !File.Exists(dest) && File.ReadAllText(ledger) == "{", "bad registry replaced");
+    });
+    if (args.Contains("--ai-mod-migration")) return failed == 0 ? 0 : 1;
+
     Check("Danmaku widget is reserved only for built-in use", () =>
     {
         const string id = "com.launcher.danmaku";

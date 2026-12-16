@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="DownloadRetryChecks.cs" />
+    <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
     <Compile Include="LauncherLogShim.cs" />
     <Compile Include="InstallShims.cs" />
     <Compile Include="../../src/Engine/LauncherRepositoryInstall.cs" Link="LauncherRepositoryInstall.cs" />

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <Import Project="../EngineShared.projitems" />
+  <ItemGroup>
+    <Compile Include="../../src/Engine/LauncherSettings.cs" Link="LauncherSettings.cs" />
+    <Compile Include="../../src/Engine/NotificationSettings.cs" Link="NotificationSettings.cs" />
+    <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
+    <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
+    <Compile Include="../../src/Widgets/PortWatchModels.cs" Link="PortWatchModels.cs" />
+    <Compile Include="../../src/Ai/AiV2Projection.cs" Link="AiV2Projection.cs" />
+    <Compile Include="../../src/Ai/AiDeepSettings.cs" Link="AiDeepSettings.cs" />
+    <Compile Include="../../src/Ai/AiProfileFile.cs" Link="AiProfileFile.cs" />
+    <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
+    <Compile Include="../../src/Mcp/McpFilePolicy.cs" Link="McpFilePolicy.cs" />
+    <Compile Include="../../src/Mcp/McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />
+    <EmbeddedResource Include="../../launch-profiles.json" LogicalName="AiV2ContextChecks.Profiles" />
+  </ItemGroup>
+</Project>

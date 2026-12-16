@@ -89,9 +89,14 @@ internal static class AiLauncherContextChecks
                         .All(prompts[0].Contains) && !prompts[0].Contains("private"),
                     $"{mode} uses one bounded UI snapshot across tool continuations and guides recommendations");
                 if (mode == AiServiceMode.Official)
+                {
                     check(AiProtocolClient.SentContext?["locale"]?.GetValue<string>() == "zh-Hant" &&
                         AiProtocolClient.SentContext?["activeRepo"]?.GetValue<string>() == "main/repo",
                         "Official context uses server-recognized locale and activeRepo fields");
+                    check(AiProtocolClient.SentContext?["jingjingVersion"]?.GetValue<int>() == 2 &&
+                        AiProtocolClient.SentContext?["launcherActions"]?.GetValue<string>() == "v2",
+                        "Official requests report assistant generation separately from action protocol");
+                }
                 var results = chat.History.Where(m => m.Role == "tool").Select(m => JsonNode.Parse(m.Content)!).ToArray();
                 check(results.Select(r => r["status"]?.GetValue<string>()).SequenceEqual(
                           new[] { "page_requested", "download_requested", "awaiting_user_confirmation" }) &&

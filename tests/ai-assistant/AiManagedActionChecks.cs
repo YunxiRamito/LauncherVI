@@ -75,7 +75,7 @@ internal static class AiManagedActionChecks
                 else emit(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
                 return Task.CompletedTask;
             };
-            await chat.SendUserMessageAsync("test", settings, new(), CancellationToken.None);
+            await chat.SendUserMessageAsync("列出所有可用工具", settings, new(), CancellationToken.None);
             var errors = chat.History.Where(m => m.Role == "tool").Select(m => JsonNode.Parse(m.Content)!["error"]?.GetValue<string>()).ToArray();
             check(dispatched == (available ? 4 : 0) && errors.SequenceEqual(available
                     ? [expected, "already_requested", "game_running", "game_running", "game_running", "already_requested", "invalid_arguments", "invalid_arguments"]
@@ -160,7 +160,7 @@ internal static class AiManagedActionChecks
                 else emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
                 return Task.CompletedTask;
             };
-            try { await chat.SendUserMessageAsync("test", settings, new(), turn.Token); }
+            try { await chat.SendUserMessageAsync("列出所有可用工具", settings, new(), turn.Token); }
             catch (OperationCanceledException) when (cancelTurn && turn.IsCancellationRequested)
             {
                 check(dispatched == 1 && captured == 1, "Cancellation during confirmation stops tool continuations and retries");

@@ -22,6 +22,7 @@ internal sealed record RepositoryInstallResult(
     InstalledBuild? Build = null,
     int RetryAfterSeconds = 0)
 {
+    internal (string Repo, string Version)? PublicDownload404 { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal Exception? Cause { get; init; }
     internal bool Ok => Failure == RepositoryInstallFailure.None && Build is not null;
@@ -189,6 +190,14 @@ internal static class LauncherRepositoryInstall
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (RepositoryPublicDownloadNotFoundException error)
+        {
+            return new RepositoryInstallResult(RepositoryInstallFailure.Network, error.Message)
+            {
+                Cause = error,
+                PublicDownload404 = (repository.Repo, version.Name),
+            };
         }
         catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
                                           or UnauthorizedAccessException)

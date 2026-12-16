@@ -45,6 +45,81 @@ internal static class AiLocalCapabilitiesChecks
         catch (InvalidDataException) { check(true, "Reject binary log"); }
     }
 
+    private static async Task CheckAttachmentHistoryAsync(Action<bool, string> check)
+    {
+        var original = new AiComposerAttachment("config.ini", "text/plain", "[old]"u8.ToArray(), false);
+        var companion = new AiComposerAttachment("settings.json", "text/plain", "{}"u8.ToArray(), false);
+        var replacement = new AiComposerAttachment("config.ini", "text/plain", "[new]"u8.ToArray(), false);
+        var chat = new AiChatOrchestrator();
+        var settings = LauncherAiSettings.Defaults with { Mode = AiServiceMode.Official, AllowWebsiteMcp = false };
+        AiChatMessage[] sent = [];
+
+        AiComposerAttachment[] SentFiles() =>
+            sent.SelectMany(message => message.Attachments ?? []).ToArray();
+
+        async Task SendAsync(string question, AiComposerAttachment[]? files = null)
+        {
+            sent = [];
+            await chat.SendUserMessageAsync(question, settings, new(), CancellationToken.None, files);
+        }
+
+        try
+        {
+            AiProtocolClient.StreamHandler = (history, _, onEvent, _) =>
+            {
+                sent = history.ToArray();
+                onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await SendAsync("检查这两个文件", [original, companion]);
+            check(SentFiles().SequenceEqual([original, companion]), "Official chat sends both newly attached files");
+            await SendAsync("继续");
+            check(SentFiles().SequenceEqual([original, companion]), "Immediate continuation sends the previous attachment batch");
+            await SendAsync("你好！");
+            check(sent is [{ Role: "user", Content: "你好！" }] && SentFiles().Length == 0,
+                "Official greeting sends only the new message and no attachments");
+            await SendAsync("怎么迁移存档");
+            check(sent.Length > 0 && SentFiles().Length == 0, "Unrelated questions omit historical attachments");
+            await SendAsync("重新看看 CONFIG.ini");
+            check(SentFiles().SequenceEqual([original]), "A filename reference sends only the named historical file");
+            await SendAsync("再看一下上个附件");
+            check(SentFiles().SequenceEqual([original, companion]), "Explicit attachment follow-up sends the most recent upload batch");
+            await SendAsync("怎么添加附件？");
+            check(SentFiles().Length == 0, "Asking how attachments work does not select old files");
+            foreach (string refusal in new[] { "不要看 config.ini，改查存档", "先不看上個附件", "Don't open config.ini",
+                "Please ignore the previous attachment", "config.ini を読まないで", "报错提示找不到 config.ini", "config.ini" })
+            {
+                await SendAsync(refusal);
+                check(SentFiles().Length == 0, $"An incidental or negative reference never resends a file: {refusal}");
+            }
+            foreach (string recall in new[] { "請檢查 config.ini", "Please review config.ini.", "config.ini を確認してください" })
+            {
+                await SendAsync(recall);
+                check(SentFiles().SequenceEqual([original]), $"Explicitly requested file is available: {recall}");
+            }
+            await SendAsync("检查 other-config.ini 和 config.ini.bak");
+            check(SentFiles().Length == 0, "Filename substrings do not select unrelated files");
+            await SendAsync(AiErrorContextFormatter.FormatDiagnosticPrompt(new("Error", "config.ini")));
+            check(SentFiles().Length == 0, "Generated diagnostic text never selects historical attachments");
+            await SendAsync("Compare config.ini and settings.json.");
+            check(SentFiles().SequenceEqual([original, companion]), "Multiple named files can be compared");
+            await SendAsync("重新看看 CONFIG.ini", [replacement]);
+            check(SentFiles().SequenceEqual([replacement]), "New uploads take precedence over a same-name historical reference");
+            await SendAsync("重新看看 CONFIG.ini");
+            check(SentFiles().SequenceEqual([replacement]), "Filename references select the most recently uploaded matching file");
+            check(chat.History.Where(message => message.Attachments is { Count: > 0 })
+                    .SelectMany(message => message.Attachments!).SequenceEqual([original, companion, replacement]),
+                "Outbound attachment selection does not modify the conversation history");
+
+            chat = new AiChatOrchestrator();
+            settings = settings with { Mode = AiServiceMode.Custom };
+            await SendAsync("检查这两个文件", [original, companion]);
+            await SendAsync("怎么迁移存档");
+            check(SentFiles().SequenceEqual([original, companion]), "Custom chat still sends historical attachments");
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+    }
+
     private static async Task CheckToolLimitsAsync(Action<bool, string> check)
     {
         AiProtocolClient.WebsiteTools = Enumerable.Range(0, 40)
@@ -61,7 +136,7 @@ internal static class AiLocalCapabilitiesChecks
                     onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
                     return Task.CompletedTask;
                 };
-                await new AiChatOrchestrator().SendUserMessageAsync("test", settings, new(), CancellationToken.None);
+                await new AiChatOrchestrator().SendUserMessageAsync("列出所有可用工具", settings, new(), CancellationToken.None);
                 return sent;
             }
 
@@ -95,10 +170,10 @@ internal static class AiLocalCapabilitiesChecks
             if (history.Last().Role == "user")
             {
                 var catalog = tools!.Select(t => t!["function"]!).ToDictionary(f => f["name"]!.GetValue<string>());
-                check(writes.All(name => catalog.ContainsKey(name)), "Read-only chat retains tool discovery and relies on execution-time permission checks");
+                check(writes.All(name => !catalog.ContainsKey(name)), "Read-only chat never advertises mutating tools");
                 check(catalog.ContainsKey("file_read") && catalog.ContainsKey("get_diagnostics") && catalog.ContainsKey("read_local_skill")
-                    && catalog["manage_shader_cache"]["parameters"]!["properties"]!["dryRun"] is not null,
-                    "Read-only chat keeps diagnostics, Skills and preview parameters");
+                    && catalog["manage_shader_cache"]["parameters"]!["properties"]!["dryRun"] is null,
+                    "Read-only chat keeps diagnostics, Skills and previews without the destructive switch");
                 // Request mutating definitions; the executor double enforces the read-only boundary.
                 var calls = writes.Select(name => new AiToolCall(name, name, """{"repoId":"test/repo"}""")).ToList();
                 calls.Add(new AiToolCall("clear", "manage_shader_cache", """{"action":"clear_all","dryRun":false}"""));
@@ -320,7 +395,8 @@ internal static class AiLocalCapabilitiesChecks
                 catch (OperationCanceledException) { threw = true; }
                 check(threw, "Cancelled scan does not publish a half-built snapshot");
             }
-            string longContent = string.Concat(Enumerable.Repeat("中文排障🧭\n", 1200));
+            // Still requires multiple pages after preserving unescaped Chinese characters.
+            string longContent = string.Concat(Enumerable.Repeat("中文排障🧭\n", 2400));
             AddSkill("long-unicode", longContent);
             var longSnapshot = Scan();
             CheckSkillPages(longSnapshot, "long-unicode", longContent, check);
@@ -357,6 +433,7 @@ internal static class AiLocalCapabilitiesChecks
         try
         {
             await CheckLogImportAsync(check, liveDir);
+            await CheckAttachmentHistoryAsync(check);
             await CheckToolLimitsAsync(check);
             await AiLauncherContextChecks.RunAsync(check);
             await CheckReadOnlySessionAsync(check);
@@ -410,7 +487,7 @@ internal static class AiLocalCapabilitiesChecks
             await cap.SendUserMessageCoreAsync("bounded loop", LauncherAiSettings.Defaults, new(),
                 (_, _, onEvent, _) =>
                 {
-                    onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "list_local_skills", "{}")] });
+                    onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "read_local_skill", new JsonObject { ["id"] = "test", ["offset"] = actualExecutions }.ToJsonString())] });
                     onEvent(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
                     return Task.CompletedTask;
                 },

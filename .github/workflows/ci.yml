@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -12,6 +15,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -74,6 +79,28 @@ jobs:
           New-Item -ItemType Directory -Path $conversationTmp -Force | Out-Null
           dotnet run --project tests/ai-conversations/AiConversationChecks.csproj -c Debug -- $conversationTmp
           dotnet run --project tests/ai-official-memes/AiOfficialMemesChecks.csproj -c Debug
+
+      - name: Run Whale V2 migration, context, and save checks
+        shell: pwsh
+        env:
+          VI_HOSTED_CROSS_VOLUME: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $fixtureRoot = Join-Path $env:RUNNER_TEMP "vi-whale-v2-$([Guid]::NewGuid().ToString('N'))"
+          $projects = @(
+            'ai-data-migration/AiDataMigrationChecks.csproj'
+            'ai-migration-journey/MigrationJourney.csproj'
+            'ai-v2-context/AiV2ContextChecks.csproj'
+            'ai-storage/AiStorageChecks.csproj'
+            'mcp-server/save-folders/SaveFolderChecks.csproj'
+          )
+          dotnet run --project tests/workshop-store/WorkshopStoreChecks.csproj -c Debug -- --ai-mod-migration
+          foreach ($project in $projects) {
+            $fixture = Join-Path $fixtureRoot ([IO.Path]::GetFileNameWithoutExtension($project))
+            $env:GTAVI_TMP = (New-Item -ItemType Directory -Path $fixture -Force).FullName
+            dotnet run --project "tests/$project" -c Debug
+          }
 
       - name: Run C# contract, parameter pass-through, and engine checks
         shell: pwsh

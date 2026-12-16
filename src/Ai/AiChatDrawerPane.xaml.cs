@@ -884,6 +884,15 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
         if (_settings.Mode == AiServiceMode.Official && !InputBox.IsEnabled) return;
+        if (diagnostic is null && _pendingAttachments.Count == 0 && _settings.AllowLauncherTools &&
+            text == T("aiQuickPromptDirs", "打开目录设置页") && _orchestrator.LocalProtocolDispatch is { } dispatch)
+        {
+            if (dispatch(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/directories")))
+            {
+                InputBox.Text = string.Empty;
+                return;
+            }
+        }
         InlineStatusInfoBar.IsOpen = false;
         ClearModerationWarning();
         LastReplySucceeded = false;
@@ -903,7 +912,11 @@ public sealed partial class AiChatDrawerPane : UserControl
     private async Task SendTurnAsync(AiComposerSubmission submission, string text, AiErrorContext? diagnostic)
     {
         bool persistConversation = diagnostic is null;
-        if (!_skillsCheckedForConversation)
+        bool localSettings = persistConversation && submission.Attachments.Length == 0 &&
+            _settings.AllowLauncherTools && text == T("aiQuickPromptSettings", "查看当前启动器配置");
+        bool localShaders = persistConversation && submission.Attachments.Length == 0 &&
+            _settings.AllowLauncherTools && text == T("aiQuickPromptShaders", "检查着色器缓存");
+        if (!localSettings && !localShaders && !_skillsCheckedForConversation)
         {
             int preparationGeneration = _conversationGeneration;
             string preparationScope = _activeConversationScope;
@@ -952,6 +965,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         _suppressActivityTerminal = false;
         _outputSpeed = null;
         bool turnEnded = false;
+        var imports = new AiImportReceipt();
         var timeline = new TurnTimeline(this, toolStack, text);
         timeline.Think();
         var streamedBuffer = new AiStreamPreview();
@@ -992,6 +1006,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             var callbacks = new AiTurnCallbacks
             {
                 Memory = memory,
+                ImportReceipt = imports,
                 OnContextTrimmed = () => dispatcher.TryEnqueue(() =>
                 {
                     if (ActiveTurn()) timeline.Trimmed();
@@ -1044,8 +1059,18 @@ public sealed partial class AiChatDrawerPane : UserControl
                 })
             };
 
-            var memes = await LoadMemeCatalogAsync(turnMode, ct);
-            await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
+            var memes = AiOfficialMemeCatalog.Empty;
+            if (localSettings || localShaders)
+            {
+                string replyText = await BuildLocalOverviewAsync(localShaders, ct);
+                if (!CurrentTurn() || ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
+                _orchestrator.AppendLocalTurn(text, replyText, turnMode == AiServiceMode.Official);
+            }
+            else
+            {
+                memes = await LoadMemeCatalogAsync(turnMode, ct);
+                await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
+            }
 
             if (!CurrentTurn()) return;
             // The last UI delta can still be queued when the HTTP task completes.
@@ -1055,10 +1080,10 @@ public sealed partial class AiChatDrawerPane : UserControl
             string finalText = string.Concat(_orchestrator.History.Skip(turnStart)
                 .Where(message => message.Role == "assistant").Select(message => message.Content));
             if (finalText.Length == 0) finalText = streamedBuffer.Snapshot();
-            if (finalText.Length != 0)
+            if (finalText.Length != 0 || imports.HasResults)
             {
                 var reply = memes.ParseAssistantReply(turnMode, finalText);
-                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text));
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
@@ -1139,6 +1164,13 @@ public sealed partial class AiChatDrawerPane : UserControl
             {
                 previewTimer.Stop();
                 previewTimer.Tick -= RenderPreview;
+                // A committed import survives an empty answer, cancellation or an upstream failure.
+                if (revision == _turnRevision && turnGeneration == _conversationGeneration && IsLoaded &&
+                    actionStack.Children.Count == 0 && imports.HasResults)
+                {
+                    CleanAssistantTextAndRenderActions("", actionStack, imports: imports);
+                    if (actionStack.Parent is StackPanel receiptBubble) receiptBubble.Visibility = Visibility.Visible;
+                }
                 timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
                 StopActivity();
                 SetStreamingState(false);

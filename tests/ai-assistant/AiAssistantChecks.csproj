@@ -19,13 +19,22 @@
     <Compile Include="AiReasoningCapabilitiesChecks.cs" />
     <Compile Include="AiManagedActionChecks.cs" />
     <Compile Include="../../src/Ai/AiManagedActions.cs" Link="AiManagedActions.cs" />
+    <Compile Include="../../src/Ai/AiImportPreviews.cs" Link="AiImportPreviews.cs" />
+    <Compile Include="../../src/Ai/AiSavePicker.cs" Link="AiSavePicker.cs" />
+    <Compile Include="AiSavePrivacyChecks.cs" />
+    <Compile Include="AiSavePickerChecks.cs" />
     <Compile Include="../../src/Ai/AiSettingsBackup.cs" Link="AiSettingsBackup.cs" />
+    <Compile Include="../../src/Ai/AiSettingsUndo.cs" Link="AiSettingsUndo.cs" />
+    <Compile Include="AiSettingsUndoChecks.cs" />
     <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="AiResponseChecks.cs" />
     <Compile Include="../../src/Ai/AiResponseReader.cs" Link="AiResponseReader.cs" />
     <Compile Include="../../src/Ai/AiWebsiteToolCache.cs" Link="AiWebsiteToolCache.cs" />
     <Compile Include="AiLocalCapabilitiesChecks.cs" />
+    <Compile Include="AiRoutingChecks.cs" />
+    <Compile Include="AiToolProjectionChecks.cs" />
+    <Compile Include="../../src/Ai/AiToolProjection.cs" Link="AiToolProjection.cs" />
     <Compile Include="AiHarnessTestDoubles.cs" />
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />
@@ -34,6 +43,11 @@
     <Compile Include="../../src/Ai/AiMemoryStore.cs" Link="AiMemoryStore.cs" />
     <Compile Include="../../src/Ai/AiTurnMemory.cs" Link="AiTurnMemory.cs" />
     <Compile Include="../../src/Ai/AiChatOrchestrator.cs" Link="AiChatOrchestrator.cs" />
+    <Compile Include="../../src/Ai/AiToolRouting.cs" Link="AiToolRouting.cs" />
+    <Compile Include="../../src/Ai/AiPerformanceSession.cs" Link="AiPerformanceSession.cs" />
+    <Compile Include="../../src/Mcp/LocalHardwareReader.cs" Link="LocalHardwareReader.cs" />
+    <Compile Include="../../src/Mcp/McpStarScoutSamples.cs" Link="McpStarScoutSamples.cs" />
+    <Compile Include="../../src/Ai/AiSkillSearch.cs" Link="AiSkillSearch.cs" />
     <Compile Include="../../src/Ai/AiLauncherContext.cs" Link="AiLauncherContext.cs" />
     <Compile Include="AiLauncherContextChecks.cs" />
     <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />

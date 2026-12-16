@@ -310,9 +310,22 @@ internal static partial class LauncherSaves
         string dest = Path.Combine(target, source.Provider, source.User, source.Id);
         var previous = existing.FirstOrDefault(s => SavePathComparer.Equals(s.Dir, dest));
         bool blocked = targetSlot is not null || !TryLocalSavePath(dest, out _, allowMissing: true) ||
-            Directory.Exists(dest) != (previous is not null);
+            Directory.Exists(dest) != (previous is not null) || HasPendingSlotRollback(dest);
         return new(source.Provider, source.User, source.Id, targetSlot ?? source.SlotNumber, previous, blocked)
             { Cancellation = ct };
+    }
+
+    // A crash after renaming the original can leave a seemingly free slot.
+    // Never recover or discard that data during a preview or an import.
+    private static bool HasPendingSlotRollback(string destination)
+    {
+        try
+        {
+            return Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(destination)!,
+                Path.GetFileName(destination) + ".rollback-*").Any();
+        }
+        catch (DirectoryNotFoundException) { return false; } // New destination profile.
+        catch (Exception ex) when (SaveIoError(ex)) { return true; }
     }
 
     // ListSlotsReadOnly omits empty/damaged profiles and Player-only folders.
@@ -813,6 +826,7 @@ internal static partial class LauncherSaves
                         throw new InvalidDataException("导入期间目标档案或占用状态发生变化。");
                 }
                 if (!TryLocalSavePath(write.Destination, out _, allowMissing: true) ||
+                    (write.Selection.TargetSlot is null && HasPendingSlotRollback(write.Destination)) ||
                     (write.Original is null ? Directory.Exists(write.Destination) :
                         SaveFolderSlotFingerprint(write.Original, ct) != write.OriginalHash))
                     throw new InvalidDataException("导入期间目标槽位发生变化，已中止写入。");

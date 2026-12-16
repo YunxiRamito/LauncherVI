@@ -13,17 +13,20 @@ internal sealed class LocalHardwareReader
     private readonly string _launcherVersion;
     private readonly string _fileVersion;
     private readonly Func<CancellationToken, Task<string>> _query;
+    private readonly Func<IEnumerable<DisplayCandidate>>? _displayFallback;
     private readonly TimeSpan _timeout;
     private readonly object _gate = new();
     private Task<JsonObject>? _sample;
     private DateTimeOffset _expires;
 
     internal LocalHardwareReader(string launcherVersion, string fileVersion,
-        Func<CancellationToken, Task<string>>? query = null, TimeSpan? timeout = null)
+        Func<CancellationToken, Task<string>>? query = null, TimeSpan? timeout = null,
+        Func<IEnumerable<DisplayCandidate>>? displayFallback = null)
     {
         _launcherVersion = launcherVersion;
         _fileVersion = fileVersion;
         _query = query ?? QueryCimAsync;
+        _displayFallback = displayFallback ?? (query is null && OperatingSystem.IsWindows() ? ReadDesktopDisplays : null);
         _timeout = timeout ?? TimeSpan.FromSeconds(6);
     }
 
@@ -52,18 +55,96 @@ internal sealed class LocalHardwareReader
     private async Task<JsonObject> CollectAsync()
     {
         using var deadline = new CancellationTokenSource(_timeout);
+        JsonObject sample;
         try
         {
             // WaitAsync also bounds non-cooperative providers; the real child is killed on cancellation.
             string json = await Task.Run(() => _query(deadline.Token), CancellationToken.None)
                 .WaitAsync(deadline.Token).ConfigureAwait(false);
-            return Normalize(json);
+            sample = Normalize(json);
         }
-        catch (OperationCanceledException) { return Empty("timeout"); }
+        catch (OperationCanceledException) { sample = Empty("timeout"); }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             // Never return error.Message: WMI/PowerShell exceptions may include account names and paths.
-            return Empty("unavailable");
+            sample = Empty("unavailable");
+        }
+        if (sample["primaryGpu"] is not null || _displayFallback is null) return sample;
+        try
+        {
+            // No WMI retry. Only use the independent desktop display API when there is a
+            // single unambiguous PCI model. Never assume which GPU a game runs on.
+            var names = await Task.Run(() => _displayFallback().Take(32).Where(IsPhysicalDisplay)
+                .Select(d => d.Name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray())
+                .WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            if (names.Length != 1) return sample;
+            var gpu = new JsonObject
+            {
+                ["model"] = names[0], ["dedicatedMemoryBytes"] = null, ["dedicatedMemoryGiB"] = null,
+                ["memorySource"] = "unavailable", ["wmiAdapterRamReliable"] = false,
+                ["memoryReason"] = "desktop_display_has_no_vram"
+            };
+            sample["gpus"]!.AsArray().Add(gpu);
+            sample["primaryGpu"] = gpu.DeepClone();
+            sample["primaryGpuReason"] = "desktop_pci_display_not_verified_game_adapter";
+            sample["collectionStatus"] = "partial";
+            foreach (string field in new[] { "warnings", "partialReasons" })
+            {
+                var warnings = sample[field]!.AsArray();
+                for (int i = warnings.Count - 1; i >= 0; i--)
+                    if (warnings[i]?.ToString() is "gpu_unavailable" or "physical_gpu_unavailable") warnings.RemoveAt(i);
+                warnings.Add("desktop_display_fallback_no_vram");
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Keep the sanitized original failure and never surface registry paths or native errors.
+        }
+        return sample;
+    }
+
+    internal readonly record struct DisplayCandidate(string Name, string Id, uint Flags);
+
+    internal static bool IsSoftwareDisplay(string name) => Regex.IsMatch(name,
+        @"(?i)virtual|remote|basic (?:display|render)|indirect display|parsec|spacedesk|iddcx|gameviewer|sunshine|software|mirror|hyper-v|vmware|citrix|anydesk|rdp|warp|dummy|displaylink|qxl|virtio");
+
+    private static bool IsPhysicalDisplay(DisplayCandidate adapter)
+    {
+        const uint attached = 1, mirror = 8, remote = 0x04000000;
+        if ((adapter.Flags & (attached | mirror | remote)) != attached ||
+            Model(JsonValue.Create(adapter.Name)) is not { } name || IsSoftwareDisplay(name)) return false;
+        var match = Regex.Match(adapter.Id, @"^PCI\\VEN_(10DE|1002|8086)&DEV_[0-9A-F]{4}(?:&|$)", RegexOptions.IgnoreCase);
+        return match.Groups[1].Value.ToUpperInvariant() switch
+        {
+            "10DE" => name.StartsWith("NVIDIA ", StringComparison.OrdinalIgnoreCase),
+            "1002" => name.Contains("Radeon", StringComparison.OrdinalIgnoreCase),
+            "8086" => name.StartsWith("Intel", StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayDevice
+    {
+        internal uint Size;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string Description;
+        internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string Id;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string Key;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool EnumDisplayDevicesW(nint device, uint index, ref DisplayDevice display, uint flags);
+
+    private static IEnumerable<DisplayCandidate> ReadDesktopDisplays()
+    {
+        for (uint i = 0; i < 32; i++)
+        {
+            var device = new DisplayDevice { Size = (uint)Marshal.SizeOf<DisplayDevice>() };
+            if (!EnumDisplayDevicesW(0, i, ref device, 0)) yield break;
+            yield return new DisplayCandidate(device.Description, device.Id, device.Flags);
         }
     }
 
@@ -108,7 +189,7 @@ internal sealed class LocalHardwareReader
         foreach (var item in (raw["gpus"] as JsonArray ?? new JsonArray()).Take(16))
         {
             string? model = Model(item?["model"]);
-            if (model is null) continue;
+            if (model is null || item?["pciDisplay"] is JsonValue pci && pci.TryGetValue<bool>(out bool physical) && !physical) continue;
             long? vram = Positive(item?["dedicatedMemoryBytes"]);
             // A 32-bit Win32_VideoController.AdapterRAM value is NOT dedicated VRAM: it wraps at 4 GiB.
             gpus.Add(new JsonObject
@@ -125,8 +206,7 @@ internal sealed class LocalHardwareReader
         }
         if (gpus.Count == 0) warnings.Add("gpu_unavailable");
         var primary = gpus.OfType<JsonObject>()
-            .Where(g => !Regex.IsMatch(g["model"]!.GetValue<string>(),
-                @"(?i)virtual|remote|basic (?:display|render)|indirect display|parsec|spacedesk|iddcx|gameviewer|sunshine"))
+            .Where(g => !IsSoftwareDisplay(g["model"]!.GetValue<string>()))
             .OrderByDescending(g => Regex.IsMatch(g["model"]!.GetValue<string>(),
                 @"(?i)\b(?:geforce|rtx|gtx|quadro|radeon\s+(?:rx|pro)\s*\d|arc(?:\(tm\))?\s+[ab]\d)"))
             .ThenByDescending(g => g["dedicatedMemoryBytes"]?.GetValue<long>() ?? 0)
@@ -254,7 +334,7 @@ internal sealed class LocalHardwareReader
                         } finally { $key.Close() }
                     }
                 } catch { }
-                @{ model = $_.Name; dedicatedMemoryBytes = $memory; reportedAdapterRamBytes = [long]$_.AdapterRAM }
+                @{ model = $_.Name; pciDisplay = [bool]($_.PNPDeviceID -match '^PCI\\VEN_[0-9a-f]{4}&DEV_[0-9a-f]{4}'); dedicatedMemoryBytes = $memory; reportedAdapterRamBytes = [long]$_.AdapterRAM }
             })
         } catch { }
         try {

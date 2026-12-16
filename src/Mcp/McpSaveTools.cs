@@ -238,6 +238,7 @@ internal static class McpSaveTools
                 mappings.Add(new JsonObject
                 {
                     ["sourceId"] = slot.Id, ["sourceSlot"] = slot.SlotNumber, ["targetSlot"] = mapping.SlotNumber,
+                    ["targetId"] = mapping.Id,
                     ["action"] = skip ? "skipped" : previous is null ? "added" : "replaced"
                 });
                 if (skip) continue;
@@ -274,6 +275,14 @@ internal static class McpSaveTools
                 "SaveBusy" => McpToolResult.Fail("game_running_or_busy", "Close the game and finish any ongoing save operation first."),
                 _ => McpToolResult.Fail("import_failed", "Save import failed. Recheck the folders before trying again.")
             };
+            // The engine rescans the destination before releasing its operation lock.
+            // Match the approved profile as well as the slot number, without exposing paths.
+            var visible = result.Slots.Select(s => s.Dir).ToHashSet(Paths);
+            for (int i = 0; i < changes.Count; i++)
+            {
+                if (changes[i].Skip) continue;
+                mappings[i]!["verified"] = visible.Contains(Path.Combine(to.Value, changes[i].Target.RelativePath));
+            }
             return Counts(result.Imported, result.Replaced, changes.Count - selected.Count, mappings);
         });
     }
@@ -325,6 +334,9 @@ internal static class McpSaveTools
         ct.ThrowIfCancellationRequested();
         if (LauncherAiSettingsStore.Load().FileAccessMode == McpFileAccessMode.ReadOnly)
             return McpToolResult.Fail("read_only", "Save changes are disabled.");
+        // Trying another source cannot change the launcher's process integrity.
+        if (LauncherIntegrity.IsLow)
+            return McpToolResult.Fail("low_integrity", "Windows is running Launcher VI at low integrity. Stop save changes. Reinstall the launcher in a normal per-user location and reopen it. Do not rescan or ask for another folder.");
         return McpToolHelpers.DetectRunningGameProcesses(settings).Running
             ? McpToolResult.Fail("game_running", "Close the game before changing saves.") : null;
     }
@@ -351,7 +363,8 @@ internal static class McpSaveTools
         or IOException or UnauthorizedAccessException or NotSupportedException or JsonException;
     private static McpToolResult Counts(int imported, int replaced, int skipped, JsonArray mappings) => McpToolResult.Ok(new JsonObject
     {
-        ["ok"] = true, ["imported"] = imported, ["replaced"] = replaced, ["skipped"] = skipped, ["mappings"] = mappings
+        ["ok"] = true, ["imported"] = imported, ["replaced"] = replaced, ["skipped"] = skipped, ["mappings"] = mappings,
+        ["defaultChanged"] = false, ["managePage"] = imported > 0 ? "saves" : null
     });
     private static McpToolResult Unsafe() => McpToolResult.Fail("unsafe_directory", "Use a verified local save folder. Scan to identify an exact root.");
     private static McpToolResult Invalid() => McpToolResult.Fail("invalid_arguments", "Invalid save arguments.");

@@ -20,8 +20,15 @@ public sealed partial class AiChatDrawerPane
     private void BindManagedActions()
     {
         _orchestrator.ManagedActionDispatch = RequestManagedActionAsync;
+        _orchestrator.OldShaderDispatch = RequestOldShaderCacheAsync;
+        _orchestrator.LocalModDispatch = RequestLocalModAsync;
+        _orchestrator.DataMigrationDispatch = RequestDataMigrationAsync;
+        _orchestrator.DeepSettingsDispatch = RequestDeepSettingsAsync;
         _orchestrator.SaveApproval = RequestSaveApprovalAsync;
+        _orchestrator.PickSaveFolder = PickSaveFolderAsync;
         _orchestrator.ListSettingsBackups = ListManagedBackups;
+        _orchestrator.SettingsUndo.Read = ReadUndoSettings;
+        _orchestrator.SettingsUndo.Confirm = ConfirmSettingsUndoAsync;
         _orchestrator.ListInstallableExtras = () =>
         {
             if (!DispatcherQueue.HasThreadAccess || ConfirmExtraInstall is null || !CanInstallExtra()) return [];

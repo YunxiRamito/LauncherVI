@@ -18,6 +18,10 @@
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.cs" Link="LauncherWorkshopStore.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Deploy.cs" Link="LauncherWorkshopStore.Deploy.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Migration.cs" Link="LauncherWorkshopStore.Migration.cs" />
+    <Compile Include="..\..\src\Workshop\LocalModMigration.cs" Link="LocalModMigration.cs" />
+    <Compile Include="..\..\src\Mcp\McpFilePolicy.cs" Link="McpFilePolicy.cs" />
+    <Compile Include="..\..\src\Mcp\McpFileSession.cs" Link="McpFileSession.cs" />
+    <Compile Include="..\..\src\Mcp\McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />
     <Compile Include="..\..\src\Workshop\LauncherLocalMods.cs" Link="LauncherLocalMods.cs" />
     <Compile Include="..\..\src\Engine\LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
   </ItemGroup>

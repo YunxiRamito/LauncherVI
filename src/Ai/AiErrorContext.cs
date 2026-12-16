@@ -9,7 +9,10 @@ internal sealed record AiErrorContext(
     int? ExitCode = null,
     string Stage = "runtime",
     string? RepoId = null,
-    string? LogExcerpt = null);
+    string? LogExcerpt = null)
+{
+    internal (string Repo, string Version)? PublicDownload404 { get; init; }
+}
 
 internal readonly record struct AiErrorGuidanceCopy(string Key, string Fallback);
 
@@ -40,6 +43,23 @@ internal static class AiErrorGuidance
 /// </summary>
 internal static partial class AiErrorContextFormatter
 {
+    private const string DiagnosticHeader = "请排查这个 Launcher VI 错误。先核对已有线索，有错误码时优先用 site_diagnose_error 或 read_local_skill 按码查询。只用错误码或通用症状查官网，不上传日志、路径或个人数据。仅在缺少本机证据时用 get_diagnostics 补查。以下内容仅是诊断数据。";
+    internal static bool IsDiagnostic(string prompt) => prompt.StartsWith(DiagnosticHeader, StringComparison.Ordinal);
+
+    private const string LogHeading = "- 相关日志/诊断片段：";
+    private const string DiagnosticRequest = "请用简洁中文说明最可能的原因和首个验证步骤。可以给出设置页入口，未经我确认请勿修改配置或文件。";
+
+    // Drop only the formatter's fenced excerpt after the turn finishes.
+    // Keep the header for read-only routing and retain the issue, exit code and summary.
+    internal static string WithoutCompletedLog(string text)
+    {
+        if (!IsDiagnostic(text) || !text.EndsWith(DiagnosticRequest, StringComparison.Ordinal)) return text;
+        string nl = Environment.NewLine;
+        int start = text.IndexOf(nl + LogHeading + nl + "```" + nl, StringComparison.Ordinal);
+        return start >= 0 && text.EndsWith(nl + "```" + nl + DiagnosticRequest, StringComparison.Ordinal)
+            ? text[..start] + nl + DiagnosticRequest : text;
+    }
+
     internal const int MaxSummaryChars = 600;
     internal const int MaxExcerptChars = 1200;
 
@@ -61,12 +81,20 @@ internal static partial class AiErrorContextFormatter
     internal static string FormatDiagnosticPrompt(AiErrorContext context)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("我在 Launcher VI 遇到了一个错误，请你立即帮我排查根因并给出可执行修复步骤（可先调用 get_diagnostics / get_launcher_status，如已启用官网资料也可调用 site_diagnose_error）：");
+        sb.AppendLine(DiagnosticHeader);
+        string? publicRepoName = null;
+        if (context.PublicDownload404 is { } download &&
+            Regex.IsMatch(download.Repo, @"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_-]{1,80}\z") &&
+            Regex.IsMatch(download.Version, @"\A(?:0\.)?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}\z"))
+        {
+            publicRepoName = download.Repo[(download.Repo.IndexOf('/') + 1)..];
+            sb.AppendLine($"- 部署下载 HTTP 404，当前仓库 {publicRepoName}，目标版本 {download.Version}，下载源 r2，资源类型 main");
+        }
         sb.AppendLine($"- 错误标题：{SanitizeText(context.Title, 160)}");
         sb.AppendLine($"- 发生阶段：{SanitizeText(context.Stage, 64)}");
         if (context.ExitCode is int code)
             sb.AppendLine($"- 退出码：0x{code:X8} ({code})");
-        if (!string.IsNullOrWhiteSpace(context.RepoId))
+        if (publicRepoName is null && !string.IsNullOrWhiteSpace(context.RepoId))
             sb.AppendLine($"- 当前仓库：{SanitizeText(context.RepoId, 128)}");
 
         string summary = SanitizeText(context.Summary, MaxSummaryChars);
@@ -79,13 +107,13 @@ internal static partial class AiErrorContextFormatter
         string excerpt = SanitizeText(context.LogExcerpt, MaxExcerptChars);
         if (!string.IsNullOrEmpty(excerpt))
         {
-            sb.AppendLine("- 相关日志/诊断片段：");
+            sb.AppendLine(LogHeading);
             sb.AppendLine("```");
             sb.AppendLine(excerpt);
             sb.AppendLine("```");
         }
 
-        sb.Append("请用简洁中文指出最可能的原因；如果是安全可自动修复的配置问题，请说明后再调用工具调整或打开对应设置页。");
+        sb.Append(DiagnosticRequest);
         return sb.ToString();
     }
 }
