@@ -11,7 +11,7 @@ namespace LauncherVI;
 public sealed partial class AiChatDrawerPane
 {
     private bool _managedActionBusy;
-    private bool _confirmingExtra;
+    private CancellationTokenSource? _extraInstallCancellation;
     private int _turnDrawerGeneration;
     internal Func<string, Func<bool>, Task<string>>? ConfirmShaderCleanup { get; set; }
     internal Func<IReadOnlyList<(string Repo, string Build, string ExtraId)>>? ListInstallableExtras { get; set; }
@@ -75,10 +75,11 @@ public sealed partial class AiChatDrawerPane
                 _turnCts?.Token == cancellation && CanInstallExtra() && !Running(LauncherRuntime.Settings);
             if (!CanInstall()) return "cancelled";
             string result = "operation_failed";
+            using var installCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             try
             {
-                _confirmingExtra = true;
-                result = AiManagedAction.ExtraOutcome(await install(target, build, request.Id, CanInstall, cancellation));
+                _extraInstallCancellation = installCancellation;
+                result = AiManagedAction.ExtraOutcome(await install(target, build, request.Id, CanInstall, installCancellation.Token));
                 return result;
             }
             catch (OperationCanceledException)
@@ -88,7 +89,7 @@ public sealed partial class AiChatDrawerPane
             }
             finally
             {
-                _confirmingExtra = false;
+                _extraInstallCancellation = null;
                 LauncherLog.Write("ai", $"install_extra: {result}");
             }
         }

@@ -399,7 +399,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
-        if (_confirmingExtra) CancelActiveTurn();
+        // Dismissing the drawer withdraws installation consent, not the conversation.
+        _extraInstallCancellation?.Cancel();
         CancelPendingFileApproval();
         CloseSessionControls();
         AnimateDrawer(show: false);
