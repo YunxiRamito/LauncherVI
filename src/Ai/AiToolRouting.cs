@@ -220,12 +220,19 @@ internal sealed class AiTurnProgress
 {
     private readonly List<(string Name, JsonObject Arguments)> _reads = [];
     private readonly HashSet<string> _fpsQueries = new(StringComparer.Ordinal);
-    private bool _fileAccessStopped, _saveAccessStopped, _emptyQa;
+    private bool _fileAccessStopped, _saveAccessStopped, _savePicked, _emptyQa;
+    private bool _modScanDone, _modImportDone, _modBrowseStopped;
     private readonly HashSet<string> _diagnosed = new(StringComparer.OrdinalIgnoreCase);
     private const string FileHint = "Stop file searches and do not guess another path. Suggest the launcher's local folder picker (Settings > Saves for saves, scan_local_mods without path for Mods if available). Respect a refusal.";
 
     private static bool FileAccess(string name) => name.StartsWith("file_", StringComparison.Ordinal) || name == "scan_saves_directory";
+    private bool ModStopped(string name) =>
+        _modScanDone && name == "scan_local_mods" ||
+        _modImportDone && name == "import_local_mods" ||
+        _modBrowseStopped && name.StartsWith("file_", StringComparison.Ordinal);
     internal bool Unavailable(string name) =>
+        ModStopped(name) ||
+        _savePicked && name == "scan_saves_directory" ||
         _fileAccessStopped && FileAccess(name) ||
         _saveAccessStopped && name == "import_saves_from_directory" ||
         _emptyQa && name == "site_search_qa_issues";
@@ -240,6 +247,12 @@ internal sealed class AiTurnProgress
 
     internal (bool Ok, string ResultJson, string Summary)? Blocked(string name, JsonObject args)
     {
+        if (_savePicked && name == "scan_saves_directory")
+            return (false, """{"ok":false,"error":"save_preview_exists","hint":"Use the selected save preview. Do not scan again."}""",
+                "请使用本轮已有结果");
+        if (ModStopped(name))
+            return (false, """{"ok":false,"error":"mod_request_stopped","hint":"Use the previous result. Do not repeat this request."}""",
+                "请使用本轮已有结果");
         if (_saveAccessStopped && (FileAccess(name) || name == "import_saves_from_directory" ||
             name == "update_settings" && args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir")))
             return (false, """{"ok":false,"error":"save_access_stopped","hint":"Do not prompt again or try another path."}""",
@@ -257,13 +270,39 @@ internal sealed class AiTurnProgress
 
     internal string ObserveResult(string name, JsonObject args, bool ok, string payload)
     {
+        // A Mod call can invalidate the general read cache. A repeated native save
+        // scan would otherwise clear the selected references before rejecting the picker.
+        if (ok && name == "scan_saves_directory" && args.Count == 0) _savePicked = true;
         bool save = name is "scan_saves_directory" or "import_saves_from_directory" ||
             name == "update_settings" && args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir");
         bool file = !ok && (save || FileAccess(name));
-        if (!file && name is not ("site_search_qa_issues" or "site_diagnose_error")) return payload;
+        bool mod = name is "scan_local_mods" or "import_local_mods";
+        if (!file && !mod && name is not ("site_search_qa_issues" or "site_diagnose_error")) return payload;
         try
         {
             if (JsonNode.Parse(payload) is not JsonObject data) return payload;
+            if (mod)
+            {
+                // There is one live Mod preview. Reopening the picker would replace its
+                // ID before the player can use it. Never consume the separate save picker.
+                if (ok && name == "scan_local_mods" && data["items"] is JsonArray items)
+                {
+                    _modScanDone = true;
+                    _modImportDone |= !items.OfType<JsonObject>().Any(i => i["status"]?.ToString() == "ready");
+                }
+                else if (data["error"]?.ToString() is "cancelled" or "no_mod_folders" or
+                    "protected_path" or "unsafe_path" or "access_denied" or "approval_required")
+                {
+                    _modScanDone = _modImportDone = _modBrowseStopped = true;
+                    data["hint"] = data["error"]?.ToString() == "no_mod_folders"
+                        ? "No accessible mods folder found. Suggest choosing the Mod folder directly next turn. Do not search again."
+                        : "Stop Mod and file requests this turn. Do not guess paths.";
+                    return data.ToJsonString(Compact);
+                }
+                else if (name == "import_local_mods" && ok)
+                    _modImportDone = true;
+                return payload;
+            }
             if (file && data["error"]?.ToString() is "access_denied" or "approval_required" or
                 "confirmation_required" or "protected_path" or "unsafe_path" or "unsafe_directory" or "cancelled")
             {

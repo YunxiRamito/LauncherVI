@@ -248,6 +248,56 @@ internal static class AiRoutingChecks
             await chat.SendUserMessageAsync("导入 Mod", settings, new(), default);
             check(modCalls == 1, "Declining a Mod scan prevents repeat prompts and import for this turn");
 
+            // The model can ask twice in one batch, including after the native picker returned.
+            // A second dispatch would discard the scan ID that the user just approved.
+            foreach (string status in new[] { "ready", "conflict", "no_mod_folders", "protected_path", "cancelled" })
+            {
+                int scans = 0, step = 0;
+                bool preview = status is "ready" or "conflict";
+                var retry = new AiChatOrchestrator
+                {
+                    ManagedActionDispatch = (_, _) => throw new InvalidOperationException("Unexpected action"),
+                    LocalModDispatch = (_, _, _) =>
+                    {
+                        scans++;
+                        return Task.FromResult(preview
+                            ? (true, $$"""{"ok":true,"scanId":"1234567890abcdef1234567890abcdef","items":[{"itemId":"m1","status":"conflict"},{"itemId":"m2","status":"{{status}}"}]}""", "preview")
+                            : (false, $$"""{"ok":false,"error":"{{status}}"}""", "stop"));
+                    }
+                };
+                AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
+                {
+                    step++;
+                    if (step == 1)
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                            new("first", "scan_local_mods", "{}"), new("repeat", "scan_local_mods", "{}"),
+                            new("guess", "scan_local_mods", """{"path":"another"}""")]));
+                    else
+                    {
+                        var definitions = Names(tools);
+                        if (step == 2)
+                        {
+                            check(!definitions.Contains("scan_local_mods") &&
+                                definitions.Contains("import_local_mods") == (status == "ready") &&
+                                definitions.Contains("scan_saves_directory"),
+                                "Only usable Mod choices and independent saves remain after " + status);
+                            check(scans == 1 && history[^1].ToolFailed && history[^2].ToolFailed,
+                                "Repeated Mod scans cannot reopen the picker or replace the preview after " + status);
+                        }
+                        else if (step == 3)
+                            check(definitions.Contains("scan_local_mods"), "New Mod request can retry after " + status);
+                        else
+                            check(tools?.ToJsonString().Contains("1234567890abcdef1234567890abcdef") == true &&
+                                tools.ToJsonString().Contains("m2"), "Ordinal reply retains the original ready Mod after duplicate requests");
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "done"));
+                    }
+                    return Task.CompletedTask;
+                };
+                await retry.SendUserMessageAsync("迁移存档和 Mod", settings, new(), default);
+                await retry.SendUserMessageAsync("重新检查 Mod", settings, new(), default);
+                if (status == "ready") await retry.SendUserMessageAsync("选第二个", settings, new(), default);
+            }
+
             foreach (bool write in new[] { false, true })
             {
                 int previews = 0, confirmations = 0;
@@ -427,6 +477,15 @@ internal static class AiRoutingChecks
         check(turn.Blocked("site_diagnose_error", new() { ["exitCode"] = "0xc0000005", ["query"] = "same" }) is not null &&
             turn.Blocked("site_diagnose_error", new() { ["exitCode"] = "78" }) is null,
             "Empty QA diagnostic results suppress only repeated diagnosis of the same code");
+        foreach (var reason in new[] { "cancelled", "protected_path", "access_denied", "no_mod_folders" })
+        {
+            var stoppedMods = new AiTurnProgress();
+            stoppedMods.ObserveResult("scan_local_mods", new(), false, new JsonObject { ["error"] = reason }.ToJsonString());
+            check(new[] { "file_list", "file_read", "scan_local_mods", "import_local_mods" }.All(name =>
+                    stoppedMods.Unavailable(name) && stoppedMods.Blocked(name, new()) is not null) &&
+                    stoppedMods.Blocked("scan_saves_directory", new()) is null,
+                "No fallback traversal or Mod import after " + reason);
+        }
         var direct = new AiTurnProgress();
         direct.ObserveResult("site_diagnose_error", args, true, """{"qaState":"empty_catalog"}""");
         check(direct.Blocked("site_search_qa_issues", new()) is not null, "Diagnostics also stop a second QA search when the catalog is empty");

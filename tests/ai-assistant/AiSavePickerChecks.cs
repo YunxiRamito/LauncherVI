@@ -239,9 +239,11 @@ internal static class AiSavePickerChecks
                 string request = history.Last(m => m.Role == "user").Content;
                 if (history[^1].Role != "user")
                 {
-                    var scanResult = history.LastOrDefault(m => m.ToolName == scanSave);
+                    var scanResult = history.FirstOrDefault(m => m.ToolName == scanSave);
                     if (request == combined && scanResult is not null)
                     {
+                        check(history.TakeLast(2).All(m => m.Role == "tool" && m.ToolFailed),
+                            "Interleaved repeat scans stop without replacing either local preview");
                         saveReference = JsonNode.Parse(scanResult.Content)?["roots"]?[0]?["root"]?.ToString() ?? "";
                         check(saveReference.StartsWith("save-ref-"), "Provider receives the protected reference from the scan");
                     }
@@ -260,7 +262,9 @@ internal static class AiSavePickerChecks
                 bool hasSave = saveReference.Length != 0 && saveOptions.Contains(saveReference) && saveOptions.Contains(slotId);
                 bool hasMods = modScanId.Length != 0 && modOptions.Contains(modScanId) && modOptions.Contains(readyMod);
                 if (request == combined)
-                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("save-scan", scanSave, "{}"), new("mod-scan", scanMods, "{}")]));
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                        new("save-scan", scanSave, "{}"), new("mod-scan", scanMods, "{}"),
+                        new("save-again", scanSave, "{}"), new("mod-again", scanMods, "{}")]));
                 else if (request == saveFollowUp && saveImports == 0 && !restored)
                 {
                     check(hasSave && System.Text.RegularExpressions.Regex.IsMatch(saveOptions, $@":\s*{slotNumber}\b"),
