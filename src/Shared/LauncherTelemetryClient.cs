@@ -201,7 +201,9 @@ internal static class LauncherTelemetryClient
         return $"{page}?{repo}gpu={Uri.EscapeDataString(gpu.Trim())}&targetFps=30";
     }
 
-    internal static async Task<int> FetchStarScoutDeviceCountAsync(CancellationToken ct = default)
+    internal readonly record struct ScoutTotals(int Accounts, int Devices, int Samples);
+
+    internal static async Task<ScoutTotals> FetchStarScoutTotalsAsync(CancellationToken ct = default)
     {
         try
         {
@@ -212,27 +214,29 @@ internal static class LauncherTelemetryClient
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                return -1;
+                return default;
 
             string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(body))
-                return -1;
+                return default;
 
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return -1;
+                return default;
 
-            if (root.TryGetProperty("totals", out var totals) && totals.ValueKind == JsonValueKind.Object)
-            {
-                if (totals.TryGetProperty("devices", out var dev) && dev.ValueKind == JsonValueKind.Number && dev.TryGetInt32(out int devices) && devices > 0)
-                    return devices;
-            }
-            return -1;
+            if (!root.TryGetProperty("totals", out var totals) || totals.ValueKind != JsonValueKind.Object)
+                return default;
+
+            int Count(string key) => totals.TryGetProperty(key, out var value) &&
+                value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var n) && n > 0 ? n : 0;
+            // Device participation is not an account grant. Keep the three populations separate.
+            int accounts = totals.TryGetProperty("consentedAccounts", out _) ? Count("consentedAccounts") : Count("starScouts");
+            return new ScoutTotals(accounts, Count("devices"), Count("samples"));
         }
         catch
         {
-            return -1;
+            return default;
         }
     }
 

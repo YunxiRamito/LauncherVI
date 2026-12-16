@@ -9,7 +9,8 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private int _starScoutCount = -1;
+    private LauncherTelemetryClient.ScoutTotals _scoutTotals;
+    private TextBlock? _welcomeScoutStats;
     private int _scoutEpoch;
     private readonly SemaphoreSlim _scoutSync = new(1, 1);
 
@@ -35,7 +36,10 @@ public sealed partial class MainWindow
 
         _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
         if (WelcomeHost.Visibility == Visibility.Visible)
-            await ShowWelcomeAsync();
+        {
+            try { await ShowWelcomeAsync(); }
+            finally { _welcomeScoutStats = null; }
+        }
         // A theme-only upgrade must continue normal syncing without changing the existing choice.
         if (!_closed && !WelcomeShowScout && LauncherRuntime.Settings.Telemetry.ConsentState != "unset")
             _ = StartupStepAsync("scout-sync", SyncStarScoutAsync());
@@ -43,15 +47,27 @@ public sealed partial class MainWindow
 
     private async Task RefreshStarScoutCountAsync()
     {
-        int count = await LauncherTelemetryClient.FetchStarScoutDeviceCountAsync(_lifetime.Token).ConfigureAwait(true);
-        if (_closed)
-            return;
+        var totals = await LauncherTelemetryClient.FetchStarScoutTotalsAsync(_lifetime.Token).ConfigureAwait(true);
+        if (_closed) return;
+        _scoutTotals = totals;
+        if (totals.Devices > 0)
+            PreferencesPane.SetStarScoutCount(totals.Devices);
+        RefreshWelcomeScoutStats();
+    }
 
-        if (count >= 0)
+    private void RefreshWelcomeScoutStats()
+    {
+        if (_welcomeScoutStats is not { } label) return;
+        var parts = new List<string>();
+        void Add(string key, int count)
         {
-            _starScoutCount = count;
-            PreferencesPane.SetStarScoutCount(count);
+            if (count > 0) parts.Add(string.Format(_text.Get(key), count));
         }
+        Add("welcomeScoutAccounts", _scoutTotals.Accounts);
+        Add("welcomeScoutDevices", _scoutTotals.Devices);
+        Add("welcomeScoutSamples", _scoutTotals.Samples);
+        label.Text = string.Join("  ·  ", parts);
+        label.Visibility = parts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private StackPanel CreateScoutInformation(LauncherDialogTheme theme, CheckBox? choice = null)
@@ -118,20 +134,14 @@ public sealed partial class MainWindow
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var starScoutBadge = new Border
+        // Preview the same animated rank awarded to the account, with its own motion policy.
+        if (CreateRankBadge("star-scout", null, 15) is { } badge)
         {
-            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(11, 5, 11, 5),
-            CornerRadius = new CornerRadius(5), Background = (Brush)Root.Resources["BadgeBrush"],
-            Child = new TextBlock
-            {
-                Text = _text.Get("rankStarScout"), FontSize = 15, FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)Root.Resources["BadgeLabelBrush"],
-            },
-        };
-        incentiveGrid.Children.Add(starScoutBadge);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            incentiveGrid.Children.Add(badge);
+        }
 
-        var incentiveTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var incentiveTitleRow = new StackPanel { Spacing = 4 };
+        var incentiveTitleRow = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         incentiveTitleRow.Children.Add(new TextBlock
         {
             Text = _text.Get("scoutBadge"), TextWrapping = TextWrapping.Wrap,
@@ -140,20 +150,15 @@ public sealed partial class MainWindow
             Foreground = new SolidColorBrush(theme.Text),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        if (_starScoutCount >= 0)
+        _welcomeScoutStats = new TextBlock
         {
-            incentiveTitleRow.Children.Add(new TextBlock
-            {
-                Text = string.Format(_text.Get("scoutDevices"), _starScoutCount),
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(theme.Muted),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-        }
-        incentiveTextStack.Children.Add(incentiveTitleRow);
-        Grid.SetColumn(incentiveTextStack, 1);
-        incentiveGrid.Children.Add(incentiveTextStack);
+            TextWrapping = TextWrapping.Wrap, FontSize = 12,
+            Foreground = new SolidColorBrush(theme.Muted),
+        };
+        incentiveTitleRow.Children.Add(_welcomeScoutStats);
+        RefreshWelcomeScoutStats();
+        Grid.SetColumn(incentiveTitleRow, 1);
+        incentiveGrid.Children.Add(incentiveTitleRow);
 
         incentiveCard.Child = incentiveGrid;
         bodyStack.Children.Add(incentiveCard);
