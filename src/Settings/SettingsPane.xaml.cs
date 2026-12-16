@@ -1727,8 +1727,6 @@ public sealed partial class SettingsPane : UserControl
         LaunchParamsControl.Visibility = launchParams ? Visibility.Visible : Visibility.Collapsed;
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
         ModsControl.Visibility = mods ? Visibility.Visible : Visibility.Collapsed;
-        if (mods)
-            ModsControl.OnOpened();
         UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
         WorkshopControl.Visibility = workshop ? Visibility.Visible : Visibility.Collapsed;
         if (workshop)
@@ -1757,6 +1755,7 @@ public sealed partial class SettingsPane : UserControl
         var gameDirectory = _selectedIndex == Array.IndexOf(_categories, GameDirectoryButton);
         var launchParams = _selectedIndex == Array.IndexOf(_categories, LaunchParamsButton);
         var precompile = _selectedIndex == Array.IndexOf(_categories, PrecompileButton);
+        var mods = _selectedIndex == Array.IndexOf(_categories, ModsButton);
         var updates = _selectedIndex == Array.IndexOf(_categories, UpdatesButton);
 
         // 「存档」显示存档段；「仓库」显示本地仓库管理（重扫占用 + 播进场动画）。
@@ -1764,6 +1763,8 @@ public sealed partial class SettingsPane : UserControl
             RepositorySettingsControl.ShowSection(true, childReduceMotion);
         else if (repository)
             RepositoryManageControl.Activate(childReduceMotion);
+        else if (mods)
+            RefreshModsCategory();
         EmptySectionMessage.Text = string.Empty;
         EmptySectionIcon.Glyph = "\uE839";
         if (!connection)

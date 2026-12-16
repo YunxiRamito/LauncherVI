@@ -38,6 +38,7 @@ internal static class AiToolProjectionChecks
         check(AiToolProjection.Compact("get_diagnostics", new() { ["keyword"] = "missing" }, payload) == payload &&
             AiToolProjection.Compact("get_diagnostics", new() { ["offset"] = 4 }, payload) == payload,
             "targeted log calls return full tool pages");
+        CheckDiagnosticHistory(check, projected.AsObject());
 
         var row = new JsonObject
         {
@@ -93,5 +94,148 @@ internal static class AiToolProjectionChecks
             AiToolProjection.Compact("get_diagnostics", new(), new string('x', 5000)) == new string('x', 5000) &&
             AiToolProjection.Compact("get_all_settings", new(), "{ \"ok\":true }") == "{ \"ok\":true }",
             "error, unrelated tool, invalid JSON and small results pass through unchanged");
+    }
+
+    private static void CheckDiagnosticHistory(Action<bool, string> check, JsonObject projected)
+    {
+        const string marker = "unchangedFromFirstDiagnostic";
+        string[] stableFields = ["crashArtifacts", "shaderCache", "runtimeHealth"];
+        projected = (JsonObject)projected.DeepClone();
+        projected["crashArtifacts"] = new JsonArray(new JsonObject { ["summary"] = new string('a', 3_000) });
+        projected["shaderCache"] = new JsonObject { ["summary"] = new string('s', 3_000) };
+        projected["runtimeHealth"]!["description"] = new string('r', 3_000);
+        string baseline = projected.ToJsonString();
+        var history = new AiToolProjection.DiagnosticHistory();
+        check(history.Compact(baseline) == baseline, "first complete diagnostic is sent verbatim");
+
+        var page = (JsonObject)projected.DeepClone();
+        page["launcherLogTail"] = new JsonArray(JsonValue.Create("filtered launcher line"));
+        page["watchdogLogTail"] = new JsonArray(JsonValue.Create("filtered watchdog line"));
+        page["logPages"]!["launcher"]!["offset"] = 4;
+        page["logPages"]!["launcher"]!["nextOffset"] = 5;
+        page["runtimeHealth"]!["status"] = "ready";
+        string pagePayload = page.ToJsonString();
+        var reduced = JsonNode.Parse(history.Compact(pagePayload))!.AsObject();
+        check(HasExactly(reduced, "crashArtifacts", "shaderCache") &&
+            JsonNode.DeepEquals(reduced["runtimeHealth"], page["runtimeHealth"]) &&
+            JsonNode.DeepEquals(reduced["launcherLogTail"], page["launcherLogTail"]) &&
+            JsonNode.DeepEquals(reduced["watchdogLogTail"], page["watchdogLogTail"]) &&
+            JsonNode.DeepEquals(reduced["logPages"], page["logPages"]),
+            "repeat diagnostic preserves changing runtime health, filtered log lines and pagination");
+
+        string returned = history.Compact(baseline);
+        check(returned.Length < baseline.Length / 2 &&
+            HasExactly(JsonNode.Parse(returned)!.AsObject(), stableFields),
+            "returning to the first diagnostic omits three identical sections and halves the synthetic request data");
+        check(new AiToolProjection.DiagnosticHistory().Compact(baseline) == baseline,
+            "a different turn does not reuse diagnostic history");
+
+        CheckOversizedDiagnosticHistory(check, projected);
+        var failed = (JsonObject)projected.DeepClone();
+        failed["ok"] = false;
+        var invalid = (JsonObject)projected.DeepClone();
+        invalid["watchdogLogTail"] = new JsonObject();
+        var premarked = (JsonObject)projected.DeepClone();
+        premarked[marker] = new JsonArray(JsonValue.Create("runtimeHealth"));
+        foreach (string ignored in new[] { failed.ToJsonString(), invalid.ToJsonString(), premarked.ToJsonString(), "{broken" })
+        {
+            var freshHistory = new AiToolProjection.DiagnosticHistory();
+            check(freshHistory.Compact(ignored) == ignored && freshHistory.Compact(baseline) == baseline &&
+                freshHistory.Compact(ignored) == ignored && freshHistory.Compact(baseline) == returned,
+                "failed, malformed and already marked diagnostics neither establish nor replace the reference");
+        }
+
+        const string tiny = """{"ok":true,"launcherLogTail":[],"watchdogLogTail":[],"logPages":{},"crashArtifacts":[],"shaderCache":{},"runtimeHealth":{}}""";
+        var tinyHistory = new AiToolProjection.DiagnosticHistory();
+        check(tinyHistory.Compact(tiny) == tiny && tinyHistory.Compact(tiny) == tiny,
+            "small diagnostics stay intact when the reference marker would make them larger");
+
+        bool HasExactly(JsonObject result, params string[] omitted) =>
+            result[marker] is JsonArray names &&
+            names.Select(name => name!.GetValue<string>()).ToHashSet().SetEquals(omitted) &&
+            names.Count == omitted.Length && omitted.All(name => !result.ContainsKey(name));
+    }
+
+    private static void CheckOversizedDiagnosticHistory(Action<bool, string> check, JsonObject baseline)
+    {
+        const int limit = 24_000;
+        const string marker = "unchangedFromFirstDiagnostic";
+        const int offset = 11;
+        var oversized = (JsonObject)baseline.DeepClone();
+        var launcherLines = new JsonArray();
+        var watchdogLines = new JsonArray();
+        for (int i = 0; i < 20; i++)
+        {
+            launcherLines.Add($"launcher {i:00} {new string('l', 900)}");
+            watchdogLines.Add($"watchdog {i:00} {new string('w', 900)}");
+        }
+        oversized["launcherLogTail"] = launcherLines;
+        oversized["watchdogLogTail"] = watchdogLines;
+        var launcherPage = oversized["logPages"]!["launcher"]!;
+        launcherPage["offset"] = offset;
+        launcherPage["nextOffset"] = offset + launcherLines.Count;
+        launcherPage["hasMore"] = false;
+        oversized["logPages"]!["watchdog"] = new JsonObject
+        {
+            ["offset"] = 0, ["nextOffset"] = watchdogLines.Count, ["hasMore"] = false
+        };
+
+        string payload = oversized.ToJsonString();
+        var history = new AiToolProjection.DiagnosticHistory();
+        for (int i = 0; i < 2; i++)
+        {
+            string result = history.Compact(payload);
+            var parsed = JsonNode.Parse(result)!;
+            var keptLauncher = parsed["launcherLogTail"]!.AsArray();
+            var keptWatchdog = parsed["watchdogLogTail"]!.AsArray();
+            check(payload.Length > limit && result.Length <= limit &&
+                keptLauncher.Count is > 0 and < 20 && keptWatchdog.Count > 0 &&
+                JsonNode.DeepEquals(keptLauncher, new JsonArray(launcherLines.TakeLast(keptLauncher.Count)
+                    .Select(line => line!.DeepClone()).ToArray())) &&
+                JsonNode.DeepEquals(keptWatchdog, new JsonArray(watchdogLines.TakeLast(keptWatchdog.Count)
+                    .Select(line => line!.DeepClone()).ToArray())) &&
+                (int?)parsed["logPages"]!["launcher"]!["nextOffset"] == offset + keptLauncher.Count &&
+                (bool?)parsed["logPages"]!["launcher"]!["hasMore"] == true &&
+                parsed[marker] is null && JsonNode.DeepEquals(parsed["runtimeHealth"], oversized["runtimeHealth"]),
+                "each oversized official diagnostic retains whole newest lines, both log sources and accurate pagination");
+        }
+        check(history.Compact(baseline.ToJsonString()) == baseline.ToJsonString(),
+            "an oversized first diagnostic does not become the reference for later static fields");
+        check(new AiToolProjection.DiagnosticHistory(false).Compact(payload) == payload,
+            "custom mode sends its first oversized diagnostic unchanged");
+
+        var nearLimit = (JsonObject)baseline.DeepClone();
+        nearLimit["launcherLogTail"] = new JsonArray(launcherLines.TakeLast(18)
+            .Select(line => line!.DeepClone()).ToArray());
+        string nearLimitPayload = nearLimit.ToJsonString();
+        var referenced = JsonNode.Parse(history.Compact(nearLimitPayload))!;
+        check(nearLimitPayload.Length > limit && referenced.ToJsonString().Length <= limit &&
+            referenced[marker] is JsonArray { Count: 3 } &&
+            JsonNode.DeepEquals(referenced["launcherLogTail"], nearLimit["launcherLogTail"]),
+            "a complete earlier diagnostic permits section references before trimming log lines");
+
+        var escaped = (JsonObject)baseline.DeepClone();
+        string escapedLine = string.Concat(Enumerable.Repeat("\\\"\n汉", 10_000));
+        escaped["launcherLogTail"] = new JsonArray(JsonValue.Create(escapedLine));
+        escaped["watchdogLogTail"] = new JsonArray(JsonValue.Create("watchdog still available"));
+        string escapedResult = new AiToolProjection.DiagnosticHistory().Compact(escaped.ToJsonString());
+        var escapedJson = JsonNode.Parse(escapedResult)!;
+        check(escapedResult.Length <= limit &&
+            escapedJson["launcherLogTail"] is JsonArray { Count: 1 } partial &&
+            ((string?)partial[0]) is { Length: > 0 } fragment && fragment.Length < escapedLine.Length &&
+            (bool?)escapedJson["logPages"]!["launcher"]!["partial"] == true &&
+            JsonNode.DeepEquals(escapedJson["watchdogLogTail"], escaped["watchdogLogTail"]),
+            "an extremely escaped line has a marked partial preview and keeps the other log source");
+
+        var manyArtifacts = (JsonObject)baseline.DeepClone();
+        var artifacts = new JsonArray();
+        for (int i = 0; i < 100; i++)
+            artifacts.Add(new JsonObject { ["summary"] = $"crash {i}: {new string('c', 500)}" });
+        manyArtifacts["crashArtifacts"] = artifacts;
+        string artifactResult = new AiToolProjection.DiagnosticHistory().Compact(manyArtifacts.ToJsonString());
+        var artifactJson = JsonNode.Parse(artifactResult)!;
+        check(artifactResult.Length <= limit && artifactJson["crashArtifacts"] is JsonArray { Count: > 0 and < 100 } &&
+            (bool?)artifactJson["gatewayTruncated"] == true,
+            "oversized artifact arrays retain a subset and expose truncation explicitly");
     }
 }

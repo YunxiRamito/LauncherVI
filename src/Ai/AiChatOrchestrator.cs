@@ -450,6 +450,7 @@ internal sealed class AiChatOrchestrator
 
         var routing = new AiToolRouting(combinedTools, official ? OfficialToolLimit : CustomToolLimit, trimmed, journal, imports);
         var progress = new AiTurnProgress();
+        var diagnostics = new AiToolProjection.DiagnosticHistory(official);
         bool stalled = false;
         int toolRounds = 0;
         while (true)
@@ -652,7 +653,11 @@ internal sealed class AiChatOrchestrator
                     // Keep local proof outside the transcript, including if the next model request fails.
                     callbacks.ImportReceipt?.Observe(call.Name, ok, resultJson);
                     resultJson = progress.ObserveResult(call.Name, parsedArgs, ok, resultJson);
-                    if (ok) resultJson = AiToolProjection.Compact(call.Name, parsedArgs, resultJson);
+                    if (ok)
+                    {
+                        resultJson = AiToolProjection.Compact(call.Name, parsedArgs, resultJson);
+                        if (call.Name == "get_diagnostics") resultJson = diagnostics.Compact(resultJson);
+                    }
                     routing.RemoveUnavailable(progress);
                     if (!ok && resultJson.Contains("\"already_requested\"", StringComparison.Ordinal)) blocked++;
                     TimeSpan toolDuration = System.Diagnostics.Stopwatch.GetElapsedTime(toolStarted);
