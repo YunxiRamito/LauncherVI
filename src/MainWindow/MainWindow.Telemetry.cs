@@ -58,31 +58,7 @@ public sealed partial class MainWindow
     {
         var bodyStack = new StackPanel { Spacing = 12 };
 
-        // 1. Concise intro line
-        bodyStack.Children.Add(new TextBlock
-        {
-            Text = _text.Get("scoutLead"),
-            FontSize = 13,
-            Foreground = new SolidColorBrush(theme.Muted),
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-        });
-
-        // Keep the opt-in next to the upload notice even when the full details need scrolling.
-        if (choice is not null)
-            bodyStack.Children.Add(WelcomeChoiceCard(choice, theme));
-
-        // 2. Structured WinUI 3 subtle info card: scope + privacy promise
-        var scopeCard = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(theme.Line),
-            Background = new SolidColorBrush(_palette.IsDark
-                ? ColorHelper.FromArgb(0x12, 0xFF, 0xFF, 0xFF)
-                : ColorHelper.FromArgb(0x0A, 0x00, 0x00, 0x00)),
-            Padding = new Thickness(13, 11, 13, 11),
-        };
+        // Keep the badge preview and a plain-language upload summary in view.
         var scopeStack = new StackPanel { Spacing = 10 };
 
         scopeStack.Children.Add(MakeTelemetryRow(
@@ -129,10 +105,7 @@ public sealed partial class MainWindow
         promiseGrid.Children.Add(promiseText);
         scopeStack.Children.Add(promiseGrid);
 
-        scopeCard.Child = scopeStack;
-        bodyStack.Children.Add(scopeCard);
-
-        // 3. Use the launcher's accent for the welcome badge.
+        scopeStack.Children.Add(LauncherDialog.Text(_text.Get("scoutBadgeDetail"), theme with { Text = theme.Muted }, fontSize: 12));
         var incentiveCard = new Border
         {
             CornerRadius = new CornerRadius(8),
@@ -147,11 +120,11 @@ public sealed partial class MainWindow
 
         var starScoutBadge = new Border
         {
-            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(7, 3, 7, 3),
+            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(11, 5, 11, 5),
             CornerRadius = new CornerRadius(5), Background = (Brush)Root.Resources["BadgeBrush"],
             Child = new TextBlock
             {
-                Text = _text.Get("rankStarScout"), FontSize = 13, FontWeight = FontWeights.SemiBold,
+                Text = _text.Get("rankStarScout"), FontSize = 15, FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)Root.Resources["BadgeLabelBrush"],
             },
         };
@@ -161,7 +134,7 @@ public sealed partial class MainWindow
         var incentiveTitleRow = new StackPanel { Spacing = 4 };
         incentiveTitleRow.Children.Add(new TextBlock
         {
-            Text = _text.Get("scoutBadge"),
+            Text = _text.Get("scoutBadge"), TextWrapping = TextWrapping.Wrap,
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(theme.Text),
@@ -179,19 +152,29 @@ public sealed partial class MainWindow
             });
         }
         incentiveTextStack.Children.Add(incentiveTitleRow);
-        incentiveTextStack.Children.Add(new TextBlock
-        {
-            Text = _text.Get("scoutBadgeDetail"),
-            FontSize = 12,
-            Foreground = new SolidColorBrush(theme.Muted),
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 17,
-        });
         Grid.SetColumn(incentiveTextStack, 1);
         incentiveGrid.Children.Add(incentiveTextStack);
 
         incentiveCard.Child = incentiveGrid;
         bodyStack.Children.Add(incentiveCard);
+        bodyStack.Children.Add(LauncherDialog.Text(_text.Get("scoutLead"), theme with { Text = theme.Muted }));
+        if (choice is not null)
+            bodyStack.Children.Add(WelcomeChoiceCard(choice, theme));
+        var details = new Expander
+        {
+            Header = _text.Get("welcomeScoutDetails"),
+            Content = scopeStack,
+            IsExpanded = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Foreground = new SolidColorBrush(theme.Text),
+            Background = new SolidColorBrush(theme.Surface),
+            BorderBrush = new SolidColorBrush(theme.Line),
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(details, "WelcomeScoutDetails");
+        details.Expanding += (_, _) => PlayThemeSound("selected");
+        details.Collapsed += (_, _) => PlayThemeSound("back");
+        bodyStack.Children.Add(details);
         LauncherCornerStyle.Sweep(bodyStack, theme.Rounded);
         return bodyStack;
 

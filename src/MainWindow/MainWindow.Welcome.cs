@@ -60,7 +60,7 @@ public sealed partial class MainWindow
         bool showDanmaku = WelcomeShowDanmaku;
         bool defaultDanmaku = showDanmaku && WelcomeDanmakuDefault;
         var danmaku = Choice("WelcomeDanmaku", "welcomeDanmakuEnable", defaultDanmaku);
-        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", false);
+        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", true);
 
         var steps = new List<(string Id, string Title, ScrollViewer Page)>();
         void AddPage(string id, string titleKey, FrameworkElement details, CheckBox? choice = null)
@@ -176,6 +176,13 @@ public sealed partial class MainWindow
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         int index = 0;
+        bool scoutConfirmed = false;
+        bool JoiningScout() => steps[index].Id == "scout" && scout.IsChecked == true;
+        void UpdateNextLabel() => nextButton.Content = _text.Get(JoiningScout() ? "scoutAccept"
+            : index == pages.Length - 1 ? "welcomeFinish" : "extraPageNext");
+        scout.Checked += (_, _) => UpdateNextLabel();
+        scout.Unchecked += (_, _) => UpdateNextLabel();
+
         Storyboard? transition = null;
         void ShowPage(int next)
         {
@@ -201,7 +208,7 @@ public sealed partial class MainWindow
                 dots[i].Opacity = i == index ? 1 : i < index ? .55 : .3;
             }
             back.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
-            nextButton.Content = _text.Get(index == pages.Length - 1 ? "welcomeFinish" : "extraPageNext");
+            UpdateNextLabel();
             if (visited.Add(steps[index].Id))
                 MarkWelcomePageSeen(steps[index].Id);
             DispatcherQueue.TryEnqueue(() =>
@@ -252,6 +259,12 @@ public sealed partial class MainWindow
         {
             if (_welcomeDirectoryBusy || completion.Task.IsCompleted)
                 return;
+            if (steps[index].Id == "scout")
+            {
+                // A double-click on the previous page must not authorize reporting.
+                if (transition is not null) return;
+                scoutConfirmed = JoiningScout();
+            }
             PlayThemeSound("selected");
             if (index == pages.Length - 1)
                 completion.TrySetResult(true);
@@ -277,8 +290,9 @@ public sealed partial class MainWindow
         {
             if (args.Handled || args.Key is not (VirtualKey.Escape or VirtualKey.Back or VirtualKey.Enter))
                 return;
-            if (args.Key == VirtualKey.Enter && FocusManager.GetFocusedElement(content.XamlRoot) is Button)
-                return; // Native button activation, including the directory picker.
+            if (args.Key == VirtualKey.Enter &&
+                (JoiningScout() || FocusManager.GetFocusedElement(content.XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase))
+                return; // Joining requires activation of the explicitly labelled button.
             args.Handled = true;
             if (args.KeyStatus.WasKeyDown)
                 return;
@@ -310,7 +324,7 @@ public sealed partial class MainWindow
         CompleteWelcomePages();
         if (visited.Contains("scout"))
         {
-            bool consent = confirmed && scout.IsChecked == true;
+            bool consent = confirmed && scoutConfirmed && scout.IsChecked == true;
             PreferencesPane.SetStarScoutConsent(consent);
             // This persists the welcome decision synchronously, before network requests start.
             _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
