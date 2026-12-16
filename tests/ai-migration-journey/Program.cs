@@ -48,6 +48,24 @@ var selection = new SaveFolderSelection(saves.Root, incoming, true)
     ConfirmedSourceHash = LauncherSaves.SaveFolderSlotFingerprint(incoming),
     ConfirmedDestinationHash = LauncherSaves.SaveFolderSlotFingerprint(existing)
 };
+// An interrupted ReplaceDirectory leaves the old data beside the exact slot.
+string interrupted = Directory.CreateDirectory(Path.Combine(root, "interrupted")).FullName;
+Write(Path.Combine(interrupted, blob.Replace(slot, "SARC0001~abcdef0123456789")), "unrelated progress");
+var otherSlots = LauncherSaves.ListSlotsReadOnly(interrupted);
+Check(otherSlots.Count == 1 && LauncherSaves.IsValidSaveTarget(interrupted, settings), "valid interrupted profile");
+var empty = LauncherSaves.MapSaveFolderSlot(interrupted, incoming, null, otherSlots, default);
+Check(!empty.Blocked, "unused exact destination");
+string pending = Path.Combine(interrupted, empty.RelativePath) + ".rollback-" + Guid.NewGuid().ToString("N");
+Write(Path.Combine(pending, "v1", "0"), "unrecovered progress");
+string[] interruptedState = Snapshot(interrupted);
+var interruptedResult = await LauncherSaves.ImportSaveFoldersAsync(settings, interrupted,
+    [selection with { ConfirmedDestinationHash = "" }]);
+Check(interruptedResult.FailureOperation == "SaveConflict" &&
+    interruptedState.SequenceEqual(Snapshot(interrupted)) && initial.SequenceEqual(Snapshot(home)),
+    "do not fill an interrupted slot after confirmation " + interruptedResult.FailureOperation);
+Check(LauncherSaves.MapSaveFolderSlot(interrupted, incoming, null, otherSlots, default).Blocked,
+    "exact destination with pending rollback must not be offered");
+
 var scan = Preview();
 Check(scan.Items.Length == 3 && scan.Items.All(i => i.Status == "ready"), "preview");
 string[] ids = scan.Items.Where(i => Path.GetFileName(i.File) != "skip.dll").Select(i => i.ItemId).ToArray();

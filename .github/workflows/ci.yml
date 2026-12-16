@@ -93,6 +93,7 @@ jobs:
             'ai-storage/AiStorageChecks.csproj'
             'mcp-server/save-folders/SaveFolderChecks.csproj'
           )
+          dotnet run --project tests/workshop-store/WorkshopStoreChecks.csproj -c Debug -- --ai-mod-migration
           foreach ($project in $projects) {
             $fixture = Join-Path $fixtureRoot ([IO.Path]::GetFileNameWithoutExtension($project))
             $env:GTAVI_TMP = (New-Item -ItemType Directory -Path $fixture -Force).FullName

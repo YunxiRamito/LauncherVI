@@ -83,6 +83,37 @@ try
             File.Exists(ledger + ".pre-migration.bak"), "missing source, destination or backup");
         Assert(Scan().Items[0].Status == "already_registered" && Scan().Items[3].Status == "conflict", "missed existing file");
     });
+    Check("AI Mod migration skips unsupported files before applying the preview limit", () =>
+    {
+        var source = Directory.CreateDirectory(Path.Combine(testRoot, "mixed-mod-source")).FullName;
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "mixed-mod-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "mixed-mods.json"));
+        var policy = new McpFilePolicy([]);
+        File.WriteAllBytes(Path.Combine(source, "a00.dll.disabled"), [1]);
+        for (int i = 1; i <= 32; i++)
+            File.WriteAllBytes(Path.Combine(source, $"a{i:D2}.disabled"), [1]);
+        File.WriteAllBytes(Path.Combine(source, "b.asi"), [2]);
+        File.WriteAllBytes(Path.Combine(source, "z.dll"), [3]);
+        File.WriteAllBytes(Path.Combine(source, "z.zip"), CreateZipBytes(("mods/other.dll", [4])));
+
+        var scan = LocalModMigration.Scan(McpLocalPath.Parse(source), target, policy, reg, default);
+        var files = scan.Items.Select(item => Path.GetFileName(item.File)).ToArray();
+        Assert(files.SequenceEqual(["z.dll", "z.zip"]), "unexpected preview files: " + string.Join(", ", files));
+        Assert(!scan.Truncated, "unsupported files counted toward the preview limit");
+    });
+    Check("AI Mod migration hides the filename of an explicitly scanned disabled file", () =>
+    {
+        var build = Directory.CreateDirectory(Path.Combine(testRoot, "disabled-mod-target")).FullName;
+        var target = new ModTargetBuild("test/repo", "1", "abc", build);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "disabled-mods.json"));
+        var policy = new McpFilePolicy([]);
+        var input = Path.Combine(testRoot, "explicit-mod.dll.disabled");
+        File.WriteAllBytes(input, [1]);
+
+        var scan = LocalModMigration.Scan(McpLocalPath.Parse(input), target, policy, reg, default);
+        Assert(scan.Items.Length == 0, "single disabled file appeared in the preview");
+    });
     Check("AI Mod migration rolls back the whole batch if a source changes", () =>
     {
         var source = Directory.CreateDirectory(Path.Combine(testRoot, "changed-source")).FullName;

@@ -90,7 +90,8 @@ internal sealed class LocalModMigration
             ct.ThrowIfCancellationRequested();
             if (!McpLocalPath.SafeName(name)) continue;
             string ext = Path.GetExtension(name).ToLowerInvariant();
-            if (folder && ext is not (".zip" or ".dll" or ".asi" or ".disabled")) continue;
+            // The consent dialog covers DLL and ZIP names only, including a single picked file.
+            if (ext is not (".zip" or ".dll")) continue;
             if (items.Count == 32) { truncated = true; break; }
             string file = folder ? Path.Combine(source.Value, name) : source.Value;
             var check = new LocalModMigration(ct) { _item = new($"m{items.Count + 1}", file, "unsupported_layout") };
@@ -98,17 +99,13 @@ internal sealed class LocalModMigration
             {
                 var parsed = McpLocalPath.Parse(file);
                 if (policy.Blocks(parsed)) continue;
-                if (ext is not (".dll" or ".zip")) check.Block("unsupported_format");
+                using var pinned = McpWindowsFiles.Open(tree?.Directory ?? parent.Directory, name, read: true)!;
+                if (pinned.Length is <= 0 or > LauncherWorkshopStore.MaxPackageBytes) check.Block("invalid_size");
+                else if (pinned.Length > remaining) check.Block("scan_limit");
                 else
                 {
-                    using var pinned = McpWindowsFiles.Open(tree?.Directory ?? parent.Directory, name, read: true)!;
-                    if (pinned.Length is <= 0 or > LauncherWorkshopStore.MaxPackageBytes) check.Block("invalid_size");
-                    else if (pinned.Length > remaining) check.Block("scan_limit");
-                    else
-                    {
-                        remaining -= pinned.Length;
-                        LauncherWorkshopStore.ImportLocalModToRepos(file, [target], registry: registry, migration: check);
-                    }
+                    remaining -= pinned.Length;
+                    LauncherWorkshopStore.ImportLocalModToRepos(file, [target], registry: registry, migration: check);
                 }
             }
             catch (Exception e) when (e is McpFileFault or IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
