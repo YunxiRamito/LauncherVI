@@ -113,15 +113,10 @@
 
         <Border x:Name="PaneSurface" Width="400" Margin="0,8,14,14" HorizontalAlignment="Right" VerticalAlignment="Stretch"
                 BorderThickness="1" BorderBrush="{StaticResource AiLineBrush}"
-                CornerRadius="14"
-                RenderTransformOrigin="0.5,0.5">
+                CornerRadius="14" Background="{StaticResource AiSurfaceBrush}">
             <Border.RenderTransform>
-                <CompositeTransform x:Name="PaneTransform" />
+                <TranslateTransform x:Name="PaneOffset" />
             </Border.RenderTransform>
-            <Border.Background>
-                <AcrylicBrush x:Name="PaneAcrylic" TintColor="#FF18141E" TintOpacity="0.88"
-                              TintLuminosityOpacity="0.92" FallbackColor="#F018141E" />
-            </Border.Background>
 
             <Grid>
                 <Grid.RowDefinitions>
@@ -379,10 +374,8 @@
                 </StackPanel>
 
                 <Grid x:Name="IntroMask" Grid.RowSpan="4" Visibility="Collapsed" CornerRadius="13"
+                      Background="{StaticResource AiSurfaceBrush}"
                       AutomationProperties.AccessibilityView="Raw">
-                    <Grid.Background>
-                        <SolidColorBrush x:Name="IntroSurface" />
-                    </Grid.Background>
                     <Grid Width="220" Height="220" HorizontalAlignment="Center" VerticalAlignment="Center"
                           IsHitTestVisible="False">
                         <Ellipse>
