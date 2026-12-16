@@ -401,9 +401,8 @@ public sealed partial class MainWindow
     /// </summary>
     private void PreloadThemeSoundPlayers()
     {
-        LauncherThemePack? pack = _activeThemePack;
         string? profileId = _appearance.SelectedKeySoundProfileId;
-        if (pack is null || string.IsNullOrEmpty(profileId))
+        if (string.IsNullOrEmpty(profileId) || FindThemeSoundPack(profileId) is not { } pack)
             return;
         _ = Task.Run(() => _themeSoundPlayer.Preload(pack, profileId));
     }
@@ -586,9 +585,8 @@ public sealed partial class MainWindow
             ? ItemsControl.ItemsControlFromItemContainer(item) as Selector
             : null) ?? FindVisualAncestor<Selector>(element);
 
-    private LauncherThemePack? FindThemeSoundPack(string profileId) => _installedThemePacks.FirstOrDefault(theme =>
-        ReferenceEquals(theme, _activeThemePack) && theme.ButtonSounds.Any(sound => sound.ProfileId == profileId)) ??
-        _installedThemePacks.FirstOrDefault(theme => theme.ButtonSounds.Any(sound => sound.ProfileId == profileId));
+    private LauncherThemePack? FindThemeSoundPack(string profileId) =>
+        LauncherThemeDefaults.ResolveSoundPack(_installedThemePacks, _activeThemePack, profileId);
 
     private void QueueThemeKeySound(string actionId, Func<bool> didNavigate)
     {

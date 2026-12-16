@@ -62,6 +62,9 @@
     <Page Remove="InfoHost/**/*.xaml" />
     <None Update="assets/launcher-vi.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="assets/themeplayer/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Remove="assets/sounds/gta-vi/*.mp3" />
+    <Content Remove="assets/sounds/gta-vi/*.mp3" />
+    <Content Include="assets/sounds/gta-vi/*.mp3" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- WinUI 和 .NET SDK 都把鲸尾 PNG 归为 Content，前面的 None 规则覆盖不到它。 -->
     <Content Remove="assets/themeplayer/ai/danmaku-whale-level-2.png" />
     <Content Include="assets/themeplayer/ai/danmaku-whale-level-2.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

@@ -50,6 +50,17 @@ public sealed partial class MainWindow
     /// <summary>The plugin host, exposed so the settings 插件 page can manage it.</summary>
     internal LauncherPluginHost? PluginHostForSettings => _pluginHost;
 
+    private bool WelcomeDanmakuDefault => _pluginHost?.WelcomeDanmakuDefault ?? true;
+
+    private void SetWelcomeDanmakuEnabled(bool enabled)
+    {
+        if (_pluginHost is null)
+            return;
+        _pluginHost.SetWelcomeDanmakuEnabled(enabled);
+        ApplyPluginOverlays();
+        PreferencesPane.AttachPluginHost(_pluginHost);
+    }
+
     private void InitializeHomeCanvas()
     {
         _pluginServices = new LauncherPluginServices(() => _text.Language, () => GreetingText.Text);
@@ -59,7 +70,7 @@ public sealed partial class MainWindow
 
         // 插件网络走连接设置里的代理，窗口状态走同一套最小化判定：两者都是「能力」，
         // 在 Start() 之前就要挂上，否则插件在 Initialize 里读到的是空壳。
-        _pluginHost = new LauncherPluginHost(_pluginServices)
+        _pluginHost = new LauncherPluginHost(_pluginServices, LauncherRuntime.Settings.WelcomePending)
         {
             Http = new PluginHttpAccess(),
             Window = _hostWindowState,

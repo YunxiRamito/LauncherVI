@@ -22,7 +22,7 @@ namespace LauncherV.Danmaku;
 ///
 /// 交互原则：
 /// <list type="bullet">
-/// <item>输入栏默认展开、允许发送默认开启，并记住用户的展开/收起偏好；</item>
+/// <item>输入栏初始收起，点击弹幕层以外的区域时收起并保留草稿；</item>
 /// <item>输入栏展开/收起带 Composition 贝塞尔曲线动效，右缘固定；</item>
 /// <item>输入栏收起为简洁对称的「弹」按钮时，上方弹幕流<b>保持显示</b>且继续接收实时推送，不中断不重放；</item>
 /// <item>全面跟随启动器深浅主题、高对比度、主题色与 Win11 圆角 / Win10 方角。</item>
@@ -37,8 +37,6 @@ internal sealed class DanmakuOverlay : IDisposable
         RateLimited,
         Closed,
     }
-
-    internal const string DockExpandedSettingKey = "dockExpanded";
 
     // —— 主页 ControlPanel 几何常数（来自 MainWindow.xaml 与 MainWindow.xaml.cs） ——
     private const double CompactBreakpoint = 600;
@@ -151,7 +149,9 @@ internal sealed class DanmakuOverlay : IDisposable
     private double _dockWidth = ControlPanelWidth;
     private double _dockHeight = 42;
     private double _collapsedDockWidth = 42;
-    private bool _dockExpanded = true;
+    private bool _dockExpanded;
+    private UIElement? _pressRoot;
+    private readonly PointerEventHandler _windowPress;
     private bool _disposed;
 
     private Flyout? _historyFlyout;
@@ -288,7 +288,10 @@ internal sealed class DanmakuOverlay : IDisposable
         _width = Math.Max(0, context.Width);
         _height = Math.Max(0, context.Height);
         _anchorRect = context.AnchorRect;
-        _dockExpanded = context.Settings.GetFlag(DockExpandedSettingKey, true);
+        // 展开是本次输入的临时状态，旧版 dockExpanded 不再决定下次启动时的布局。
+        _windowPress = (_, args) => OnWindowPress(args.OriginalSource as DependencyObject);
+        _root.Loaded += (_, _) => WatchOutsidePress(_dockExpanded);
+        _root.Unloaded += (_, _) => WatchOutsidePress(false);
         _adminFilter = ReadAdminFilter();
 
         _root.Width = _width;
@@ -339,23 +342,21 @@ internal sealed class DanmakuOverlay : IDisposable
     internal bool DockExpanded => _dockExpanded;
 
     /// <summary>展开 / 收起输入栏（带 Composition 贝塞尔曲线动效；绝不隐藏、暂停或重放上方弹幕流）。</summary>
-    internal void SetDockExpanded(bool expanded, bool persist = true, bool playSound = false, bool moveFocus = false)
+    internal void SetDockExpanded(bool expanded, bool playSound = false, bool moveFocus = false)
     {
         if (_disposed || _dockExpanded == expanded)
             return;
 
         _dockExpanded = expanded;
+        WatchOutsidePress(expanded);
         if (playSound)
             _context.PlaySound(expanded ? "selected" : "back");
-        if (persist)
-        {
-            _context.Settings.SetFlag(DockExpandedSettingKey, expanded);
-            _context.Settings.Save();
-        }
 
         if (!expanded)
         {
-            ClearReplyTarget(relayout: false);
+            // 文本、引用和已选 @ 与输入栏一起隐藏，重新展开后可以继续编辑。
+            _quoteBar.Visibility = Visibility.Collapsed;
+            _mentionDebounce?.Stop();
             CloseMentionPopup();
             HideNoticePopup();
             _styleFlyout?.Hide();
@@ -390,6 +391,32 @@ internal sealed class DanmakuOverlay : IDisposable
         }
 
         _context.Log.Info(expanded ? "弹幕输入栏展开（贝塞尔动效）" : "弹幕输入栏收起（贝塞尔动效，弹幕保持显示）");
+    }
+
+    private void WatchOutsidePress(bool watch)
+    {
+        var root = watch && !_disposed ? _root.XamlRoot?.Content : null;
+        if (ReferenceEquals(_pressRoot, root))
+            return;
+        _pressRoot?.RemoveHandler(UIElement.PointerPressedEvent, _windowPress);
+        _pressRoot = root;
+        _pressRoot?.AddHandler(UIElement.PointerPressedEvent, _windowPress, handledEventsToo: true);
+    }
+
+    private void OnWindowPress(DependencyObject? source)
+    {
+        // 只观察主窗口内的按下，不吞掉按钮事件或抢回焦点。弹幕层内的操作以及
+        // 独立 Popup 树中的候选、历史和菜单都不会触发收起。
+        for (var node = source; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (ReferenceEquals(node, _root) || ReferenceEquals(node, _mentionShell))
+                return;
+            if (ReferenceEquals(node, _pressRoot))
+            {
+                SetDockExpanded(false, playSound: true);
+                return;
+            }
+        }
     }
 
     private void FocusDockAfterTransition(bool expanded)
@@ -911,7 +938,7 @@ internal sealed class DanmakuOverlay : IDisposable
         _toggleButton.VerticalContentAlignment = VerticalAlignment.Center;
         _toggleButton.UseSystemFocusVisuals = true;
         AutomationProperties.SetAutomationId(_toggleButton, "DanmakuBubbleButton");
-        _toggleButton.Click += (_, _) => SetDockExpanded(!_dockExpanded, persist: true, playSound: true, moveFocus: true);
+        _toggleButton.Click += (_, _) => SetDockExpanded(!_dockExpanded, playSound: true, moveFocus: true);
         _toggleButton.ContextFlyout = BuildToggleContextMenu();
 
         Grid.SetColumn(_historyButton, 0);
@@ -2958,7 +2985,7 @@ internal sealed class DanmakuOverlay : IDisposable
             }
             if (_dockExpanded)
             {
-                SetDockExpanded(false, persist: true, playSound: true, moveFocus: true);
+                SetDockExpanded(false, playSound: true, moveFocus: true);
                 args.Handled = true;
             }
             return;
@@ -3053,7 +3080,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 Text = _dockExpanded ? DanmakuLocale.CollapseDockTooltip(lang) : DanmakuLocale.ExpandDockTooltip(lang),
                 Icon = new FontIcon { Glyph = _dockExpanded ? "\uE76C" : "\uE76B", FontFamily = _theme.IconFont },
             };
-            expandItem.Click += (_, _) => SetDockExpanded(!_dockExpanded, persist: true, playSound: true, moveFocus: true);
+            expandItem.Click += (_, _) => SetDockExpanded(!_dockExpanded, playSound: true, moveFocus: true);
             menu.Items.Add(expandItem);
 
             menu.Items.Add(new MenuFlyoutSeparator());
@@ -5058,7 +5085,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private void ScheduleMentionSearch()
     {
-        if (_dispatcher is null || _mentionDebounce is null)
+        if (!_dockExpanded || _dispatcher is null || _mentionDebounce is null)
             return;
         string current = _inlineSend.Text ?? string.Empty;
         int caret = Math.Clamp(_inlineSend.SelectionStart, 0, current.Length);
@@ -5117,8 +5144,9 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private async void OnMentionDebounceElapsed(DispatcherQueueTimer sender, object args)
     {
-        if (_disposed || _actions is null)
+        if (_disposed || !_dockExpanded || _actions is null)
             return;
+        int generation = _dockAnimGen;
         try
         {
             string text = _inlineSend.Text ?? string.Empty;
@@ -5135,7 +5163,7 @@ internal sealed class DanmakuOverlay : IDisposable
             ShowMentionLoading();
 
             DanmakuMentionsResult result = await _actions.SearchMentionsAsync(query, _cancel).ConfigureAwait(true);
-            if (_disposed || result.Outcome is DanmakuMentionsOutcome.Superseded)
+            if (_disposed || !_dockExpanded || generation != _dockAnimGen || result.Outcome is DanmakuMentionsOutcome.Superseded)
                 return;
             string current = _inlineSend.Text ?? string.Empty;
             if (MentionAnchor(current, Math.Clamp(_inlineSend.SelectionStart, 0, current.Length)) < 0)
@@ -5165,7 +5193,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             _context.Log.Error("@ 补全查询失败", error);
             // 任何异常都要把「拉取中」收掉，否则弹窗会永久停在加载提示上。
-            if (!_disposed && _mentionLoading)
+            if (!_disposed && _dockExpanded && generation == _dockAnimGen && _mentionLoading)
                 ShowMentionUnavailable(DanmakuLocale.MentionUnavailable(_context.Language));
         }
     }
@@ -5650,6 +5678,7 @@ internal sealed class DanmakuOverlay : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        WatchOutsidePress(false);
         CancelDockAnimation();
 
         try { _lifetime.Cancel(); }

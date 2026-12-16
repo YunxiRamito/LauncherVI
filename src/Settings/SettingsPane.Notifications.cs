@@ -249,6 +249,7 @@ public sealed partial class SettingsPane
             Toggle(Row(panel, label, help), key, label, preferences.Switches.GetValueOrDefault(key, defaultOn),
                 value => preferences.Switches[key] = value, () => preferences.Enabled && preferences.Switches.GetValueOrDefault(group, true));
 
+        Child(master, "ai", LauncherInfoWindowClient.AiReplyId, _text("notice.ai.reply"), true, _text("noticeAiReplyHelp"));
         foreach (var (group, keys) in new[] { ("account","welcome denied timeout failure center"), ("mention","direct all"),
             ("directory","missing exe ambiguous archives"), ("game","retry"), ("nvidia","success failure"),
             ("ports","available check failure done"), ("launcher","check reinstall failure"), ("scout","progress success failure") })

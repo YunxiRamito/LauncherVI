@@ -53,6 +53,14 @@ internal static class AiReplyPresentationChecks
         check(summary.StartsWith("Observed") && summary.EndsWith("Expected") &&
               !new[] { "launcher-actions", "private", "supersecret", "real-key", "person@", "192.168", "ghp_", "secret-cookie" }.Any(summary.Contains),
               "Issue summary keeps prose and redacts sensitive data");
+        string preview = AiReplyPresentation.NotificationPreview("## **检查完成**\n\n- 可以启动。\n" + literal + "\n" + marker);
+        check(preview == "检查完成 可以启动。", "AI preview keeps plain prose without code, line breaks or actions");
+        check(AiReplyPresentation.NotificationPreview(literal + "\n" + marker).Length == 0,
+            "An answer containing only code or actions falls back to the localized notice");
+        check(AiReplyPresentation.NotificationPreview(new string('a', 158) + "🐋b") == new string('a', 158) + "…",
+            "Bounded AI preview never splits a surrogate pair");
+        check(!new[] { "private", "supersecret", "person@", "192.168", "ghp_", "secret-cookie" }
+            .Any(AiReplyPresentation.NotificationPreview(raw).Contains), "AI preview omits paths and known secrets");
         var git = AiReplyPresentation.IssueUri(true, "A & β", "a\nb&submit=yes");
         check(git.Scheme == "https" && git.Host == "github.com" && git.AbsolutePath == "/YunxiRamito/LauncherVI/issues/new" &&
               git.Query.Contains("%26") && !git.Query.Contains("&submit=") && git.Fragment == "", "GitHub uses an encoded prefilled form");
@@ -68,12 +76,12 @@ internal static class AiReplyPresentationChecks
     {
         var file = new AiComposerAttachment("demo.txt", "text/plain", [65], false);
         var send = new AiComposerSubmission("first ", 10, 2, 5, [file]);
-        check(send.StillCurrent(2, 5, [file]) && send.OwnsDraft("first ", 10), "Unchanged submission can clear its input");
+        check(send.StillCurrent(2, [file]) && send.OwnsDraft("first ", 10), "Unchanged submission can clear its input");
         check(!send.OwnsDraft("second", 11) && !send.OwnsDraft("first ", 12) && !send.OwnsDraft("changed", 10),
             "Typing and editing back during preparation protect the current input");
-        check(!send.StillCurrent(3, 5, [file]) && !send.StillCurrent(2, 7, [file]),
-            "Session change or drawer reopen invalidates a pending message");
-        check(!send.StillCurrent(2, 5, []) && !send.StillCurrent(2, 5, [file with { }]),
+        check(!send.StillCurrent(3, [file]) && (send with { Drawer = 7 }).StillCurrent(2, [file]),
+            "A changed conversation invalidates a submission while drawer animation alone does not");
+        check(!send.StillCurrent(2, []) && !send.StillCurrent(2, [file with { }]),
             "Removing or replacing a pending attachment revokes its use");
         check(AiComposerSubmission.CanDiagnose(false, false, false, false, false, false),
             "An idle empty conversation allows one-click diagnosis");

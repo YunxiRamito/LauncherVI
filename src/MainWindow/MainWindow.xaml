@@ -193,7 +193,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition x:Name="CaptionInset" Width="0" />
                 </Grid.ColumnDefinitions>
-                <StackPanel x:Name="TitleBarContent" Orientation="Horizontal" Spacing="11" VerticalAlignment="Center" Margin="26,0,0,0">
+                <StackPanel x:Name="TitleBarContent" Opacity="0" Orientation="Horizontal" Spacing="11" VerticalAlignment="Center" Margin="26,0,0,0">
                     <TextBlock Foreground="{StaticResource TextBrush}" FontSize="22" FontWeight="SemiBold" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
                     <Border x:Name="VersionBadge" VerticalAlignment="Center" Padding="6,3" CornerRadius="4" Background="{StaticResource BadgeBrush}">
                         <TextBlock x:Name="VersionBadgeText" Text="v0.1.1.0" Foreground="{StaticResource BadgeLabelBrush}" FontSize="10" FontWeight="SemiBold" />
@@ -209,7 +209,7 @@
                         </StackPanel>
                     </Button>
                 </StackPanel>
-                <StackPanel x:Name="TitleBarRight" Grid.Column="1" Orientation="Horizontal" Spacing="0"
+                <StackPanel x:Name="TitleBarRight" Opacity="0" Grid.Column="1" Orientation="Horizontal" Spacing="0"
                             VerticalAlignment="Center">
                     <Button x:Name="AiTitleButton" Width="48" Height="36" Padding="0" Background="Transparent"
                             VerticalAlignment="Center" Visibility="Collapsed"
@@ -220,23 +220,7 @@
                             AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
                             Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                        <Viewbox Width="17" Height="17">
-                            <Grid Width="24" Height="24">
-                                <Path Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" Fill="{StaticResource BadgeLabelBrush}" />
-                                <Path x:Name="AiSweep" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" IsHitTestVisible="False" Opacity="0">
-                                    <Path.Fill>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.32">
-                                            <LinearGradientBrush.RelativeTransform>
-                                                <TranslateTransform x:Name="AiSweepOffset" X="-1" />
-                                            </LinearGradientBrush.RelativeTransform>
-                                            <GradientStop Color="#00FFFFFF" Offset="0.24" />
-                                            <GradientStop Color="#FFFFFFFF" Offset="0.50" />
-                                            <GradientStop Color="#00FFFFFF" Offset="0.76" />
-                                        </LinearGradientBrush>
-                                    </Path.Fill>
-                                </Path>
-                            </Grid>
-                        </Viewbox>
+                        <local:AiActivityStar x:Name="TitleStar" Width="17" Height="17" />
                     </Button>
                     <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
                          藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
@@ -285,7 +269,7 @@
                             HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             AutomationProperties.AutomationId="PluginSurfaceHost" />
-            <Grid x:Name="DashboardCardsHost" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="31,22,0,0"
+            <Grid x:Name="DashboardCardsHost" Opacity="0" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="31,22,0,0"
                   Width="300" MaxHeight="326" Visibility="Collapsed" IsHitTestVisible="True"
                   AutomationProperties.AutomationId="DashboardCardsHost">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" IsTabStop="False"
@@ -298,7 +282,7 @@
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
-            <Grid x:Name="BottomDock" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="31,0,22,22" ColumnSpacing="14" RowSpacing="18">
+            <Grid x:Name="BottomDock" Opacity="0" Canvas.ZIndex="2" VerticalAlignment="Bottom" Margin="31,0,22,22" ColumnSpacing="14" RowSpacing="18">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -458,7 +442,7 @@
                                 AutomationProperties.AutomationId="AiAssistantButton" RenderTransformOrigin="0.5,0.5"
                                 Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <Viewbox Width="19" Height="19"><PathIcon Width="24" Height="24" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M9 6 L8 9 L5 10 L8 11 L9 14 L10 11 L13 10 L10 9 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" /></Viewbox>
+                            <local:AiActivityStar x:Name="DockStar" Width="19" Height="19" />
                         </Button>
                         <Button x:Name="SettingsButton" Width="48" Height="48" Padding="0" Background="Transparent"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -612,6 +596,8 @@
            低于 20 就自然被盖住，同时仍高于主界面内容（1–9）。
            键盘：整棵子树不参与方向键导航，否则从仓库按钮按 ↑ 会落到浮层按钮上。
         -->
+        <Grid x:Name="WelcomeHost" Grid.Row="1" Canvas.ZIndex="18" Visibility="Collapsed"
+              Background="{StaticResource SurfaceBrush}" AutomationProperties.AutomationId="LauncherWelcome" />
         <Canvas x:Name="PluginOverlayHost" Grid.Row="1" Canvas.ZIndex="15"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                 IsHitTestVisible="False" Visibility="Collapsed" IsTabStop="False"

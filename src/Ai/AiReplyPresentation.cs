@@ -127,6 +127,16 @@ internal static class AiReplyPresentation
         return Limit(SanitizeIssue(text).Replace("**", "").Replace("`", "").Trim(), BodyLimit);
     }
 
+    // Native text layout applies the two-line limit for the user's DPI and font.
+    // Keep the payload small, plain and free of fenced code, links and action metadata.
+    internal static string NotificationPreview(string answer)
+    {
+        string prose = Regex.Replace(Draft(answer), @"(?m)^[ \t]*[>#*+\-]+[ \t]+", "",
+            RegexOptions.NonBacktracking);
+        prose = Regex.Replace(prose, @"\s+", " ").Trim();
+        return prose.Length <= 160 ? prose : Limit(prose, 159).TrimEnd() + "…";
+    }
+
     private static string SanitizeIssue(string text) => Regex.Replace(AiErrorContextFormatter.SanitizeText(text, 6000),
         @"(?i)(?:https?://|[a-z]:[\\/]|\\\\|/(?:home|Users)/)[^\r\n]*|[\w.+-]+@[\w.-]+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:gh[pousr]_|github_pat_)[\w-]+|(?:cookie|authorization)\s*[:=][^\r\n]*",
         "[…]", RegexOptions.NonBacktracking);

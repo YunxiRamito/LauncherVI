@@ -19,13 +19,21 @@ if (args.Length >= 2 && args[0] == "--mock-host")
     {
         return 42;
     }
-    if (mode is "deliver" or "visible-hang" or "no-visible")
+    if (mode is "deliver" or "visible-hang" or "no-visible" or "ai-preview")
     {
         using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.In);
         client.Connect(5000);
         using var reader = new StreamReader(client, new UTF8Encoding(false));
         string? line = reader.ReadLine();
         if (string.IsNullOrWhiteSpace(line)) return 2;
+        if (mode == "ai-preview")
+        {
+            using var payload = System.Text.Json.JsonDocument.Parse(line);
+            var root = payload.RootElement;
+            if (!root.GetProperty("TwoLinePreview").GetBoolean() ||
+                !root.GetProperty("PlainText").GetBoolean() ||
+                root.GetProperty("Detail").GetString() != "summary") return 4;
+        }
         if (mode == "no-visible")
         {
             Thread.Sleep(20_000);
@@ -98,6 +106,37 @@ static LauncherInfoWindowClient NewClient(Func<Process> factory, int connectTime
     client.Attach(new DispatcherQueue(), new LauncherText(),
         () => new NoticeAppearance("Dark", "Mica", "Windows11", "#FF5C9D", true), () => 1);
     return client;
+}
+
+{
+    int calls = 0;
+    using var client = NewClient(() => { calls++; return MakeSelfHost("ai-preview"); });
+    var settings = LauncherRuntime.Settings.Notifications;
+    void Reply() => client.Enqueue(LauncherInfoWindowClient.AiReplyId, "AI", "summary");
+    settings.DisabledIds.Add(LauncherInfoWindowClient.AiReplyId);
+    Reply();
+    settings.DisabledIds.Clear();
+    settings.Quiet = true;
+    Reply();
+    settings.Quiet = false;
+    Assert(calls == 0 && client.QueuedNoticeCount == 0, "Muted AI replies reached the host");
+    settings.AvoidFullscreen = FullscreenApp.IsActive = true;
+    Reply();
+    client.Enqueue("ports.done", "Other", "keep");
+    Assert(client.QueuedNoticeCount == 2, "AI notice did not defer");
+    client.ClearAiReply();
+    Assert(client.QueuedNoticeCount == 1, "Reopening AI did not clear only its preview");
+    Reply();
+    client.ResetAccount();
+    Assert(client.QueuedNoticeCount == 1 && calls == 0, "Account change retained private AI preview");
+    settings.DisabledIds.Add("ports.done");
+    FullscreenApp.IsActive = false;
+    Reply();
+    Assert(await WaitUntilAsync(() => client.ActiveNoticeVisible, 5000), "Missing two-line plain AI summary");
+    client.ClearAiReply();
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 1800), "Visible AI notice not dismissed");
+    Console.WriteLine("PASS AI preview: opt-out, quiet, deferral, account reset, two-line payload and reopen");
+    if (args.Contains("--ai-only")) return 0;
 }
 
 // 1. Synchronous failure and reentrant callbacks must not recurse into another host launch.

@@ -100,13 +100,19 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.ConfirmShaderCleanup = ConfirmAiShaderCleanupAsync;
         AiChatDrawer.ListInstallableExtras = ListAiInstallableExtras;
         AiChatDrawer.ConfirmExtraInstall = ConfirmAiExtraInstallAsync;
+        AiChatDrawer.BackgroundReplyReady += (_, preview) =>
+        {
+            if (!_closed) ShowLauncherNotice(LauncherInfoWindowClient.AiReplyId, _text.Get("aiResponseAvailable"), preview);
+        };
+        AiChatDrawer.ConversationReset += (_, _) => _infoWindowClient.ClearAiReply();
         AiChatDrawer.Opened += (_, _) =>
         {
+            _infoWindowClient.ClearAiReply();
             SetMainInteractive(false);
-            MarkAiEntrySeen();
         };
+        AiChatDrawer.BusyChanged += (_, _) => UpdateAiEntrySweep();
         AiTitleButton.Loaded += (_, _) => UpdateAiEntrySweep();
-        AiTitleButton.Unloaded += (_, _) => StopAiEntrySweep();
+        AiAssistantButton.Loaded += (_, _) => UpdateAiEntrySweep();
         AiChatDrawer.OpenAiSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiEntry, initialCategory: "aiIntegration");
         AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiEntry);
@@ -336,6 +342,12 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
+        bool startup = _startupHomePending;
+        if (hideCaption && !startup)
+            TransitionHomeChrome(show: false);
+        if (hideCaption && startup && ThemePlayback.HasLauncherRun)
+            WelcomeHost.Visibility = Visibility.Collapsed;
+        ApplyOverlayVisibility();
         ApplySettingsRail();
         if (hideCaption)
         {
@@ -352,6 +364,8 @@ public sealed partial class MainWindow : Window
             {
                 RefreshMainInteractive();
                 OnMaximizeAllowedChanged(IsMaximizeAllowed);
+                if (!startup && !_startupHomePending)
+                    TransitionHomeChrome(show: true);
             }
         });
     }
@@ -528,16 +542,8 @@ public sealed partial class MainWindow : Window
         if (Root.XamlRoot is { } xamlRoot)
             xamlRoot.Changed += ContentRoot_Changed;
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
-        LaunchButton.Focus(FocusState.Programmatic);
+        BeginHomeStartup();
         _greetingTimer.Start();
-
-        if (!_reduceMotion)
-        {
-            AnimateEntrance(TitleBarContent, TimeSpan.Zero, fadeFrom: 1);
-            // Keep the two full-content groups opaque; only translate them on entry.
-            AnimateEntrance(GreetingPanel, TimeSpan.Zero, fadeFrom: 1);
-            AnimateEntrance(ControlPanel, TimeSpan.FromMilliseconds(20), fadeFrom: 1);
-        }
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();
@@ -585,9 +591,8 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("account-session", RestoreAccountAsync());
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
-            _ = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
-            _ = StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
+            _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             ScheduleAutoPruneShaders("startup");
             RunUiProbe();
         });
@@ -806,7 +811,7 @@ public sealed partial class MainWindow : Window
     private bool MainOverlayOpen => PreferencesPane.IsOpen || ConsolePane.IsOpen || ParamsFlyout.IsOpen
         || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
 
-    private bool MainInteractionBlocked => _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen
+    private bool MainInteractionBlocked => _closed || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
         || _customRepositoryDialogOpen || MainOverlayOpen;
 
     private void SetMainInteractive(bool enabled)

@@ -64,12 +64,17 @@ public sealed partial class AiChatDrawerPane : UserControl
 
 
     internal event EventHandler? Opened;
+    internal event EventHandler<bool>? BusyChanged;
+    internal event EventHandler<string>? BackgroundReplyReady;
+    internal event EventHandler? ConversationReset;
     internal event EventHandler? Dismissed;
     internal event EventHandler? OpenAiSettingsRequested;
     internal event EventHandler? OpenAccountSettingsRequested;
     internal event EventHandler<string>? SoundRequested;
 
     internal bool IsOpen => _isOpen;
+    internal bool IsBusy { get; private set; }
+    private bool _scrollOnOpen;
 
     public AiChatDrawerPane()
     {
@@ -279,9 +284,13 @@ public sealed partial class AiChatDrawerPane : UserControl
         _isClosing = false;
         UpdateComposerStatus();
         Visibility = Visibility.Visible;
+        UpdateActivityMotion();
         ApplySurfaceTint();
         if (_activeConversationScope != ConversationScope(_settings))
             _ = ResetConversationAsync();
+        else if (IsBusy || _scrollOnOpen)
+            ScrollToBottom();
+        _scrollOnOpen = false;
         UpdateAdaptiveWidth();
         AnimateDrawer(show: true);
         Opened?.Invoke(this, EventArgs.Empty);
@@ -399,6 +408,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        UpdateActivityMotion();
         // Dismissing the drawer withdraws installation consent, not the conversation.
         _extraInstallCancellation?.Cancel();
         CancelPendingFileApproval();
@@ -667,6 +677,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
         if (_isResettingConversation) return;
         _isResettingConversation = true;
+        _scrollOnOpen = false;
+        ConversationReset?.Invoke(this, EventArgs.Empty);
         int resetGeneration = ++_conversationGeneration;
         NewChatButton.IsEnabled = false;
         try
@@ -799,7 +811,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null)
     {
-        bool persistConversation = diagnostic is null;
+        if (IsBusy || !_isOpen || _isClosing || !IsLoaded) return;
         if (diagnostic is not null && _pendingAttachments.Count != 0) return;
         var submission = new AiComposerSubmission(InputBox.Text, _draftRevision,
             _conversationGeneration, _animationGeneration, _pendingAttachments.ToArray());
@@ -833,6 +845,22 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (_settings.Mode == AiServiceMode.Official && !InputBox.IsEnabled) return;
         InlineStatusInfoBar.IsOpen = false;
         ClearModerationWarning();
+        IsBusy = true;
+        try
+        {
+            BusyChanged?.Invoke(this, true);
+            await SendTurnAsync(submission, text, diagnostic);
+        }
+        finally
+        {
+            IsBusy = false;
+            BusyChanged?.Invoke(this, false);
+        }
+    }
+
+    private async Task SendTurnAsync(AiComposerSubmission submission, string text, AiErrorContext? diagnostic)
+    {
+        bool persistConversation = diagnostic is null;
         if (!_skillsCheckedForConversation)
         {
             int preparationGeneration = _conversationGeneration;
@@ -856,8 +884,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 return;
         }
 
-        if (NeedsAcknowledgement || !_isOpen || _isClosing || !IsLoaded || !InputBox.IsEnabled ||
-            !submission.StillCurrent(_conversationGeneration, _animationGeneration, _pendingAttachments)) return;
+        if (NeedsAcknowledgement || !IsLoaded || !InputBox.IsEnabled ||
+            !submission.StillCurrent(_conversationGeneration, _pendingAttachments)) return;
         if (diagnostic is not null)
         {
             if (!ReferenceEquals(_pendingErrorContext, diagnostic)) return;
@@ -896,7 +924,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _turnCts = new CancellationTokenSource();
-        _turnDrawerGeneration = _animationGeneration;
+        _turnDrawerGeneration = submission.Drawer;
         var ct = _turnCts.Token;
         bool CurrentTurn() => revision == _turnRevision && !ct.IsCancellationRequested &&
             turnGeneration == _conversationGeneration && IsLoaded;
@@ -1018,6 +1046,8 @@ public sealed partial class AiChatDrawerPane : UserControl
                 assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。" );
             ShowActivityTerminal("done");
             LiveAnnouncementText.Text = T("aiResponseAvailable", "AI 回复已就绪。");
+            if ((!_isOpen || _isClosing) && CurrentTurn())
+                NotifyBackgroundReply(turnSettings, turnStart, memes);
         }
         catch (OperationCanceledException)
         {
@@ -1086,6 +1116,27 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _activeTurnCompletion?.TrySetResult();
                 _activeTurnCompletion = null;
             }
+        }
+    }
+
+    private void NotifyBackgroundReply(LauncherAiSettings settings, int turnStart, AiOfficialMemeCatalog memes)
+    {
+        try
+        {
+            if (!LauncherRuntime.Settings.Notifications.Allows(LauncherInfoWindowClient.AiReplyId) ||
+                ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
+            // Use only the final answer, with the same tool/log and key filtering as saved conversations.
+            var turn = AiConversationStore.ProjectTurn(_orchestrator.History, turnStart,
+                settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : null);
+            string answer = turn.Length == 2 ? memes.ParseAssistantReply(settings.Mode, turn[1].Text).Text : "";
+            string preview = AiReplyPresentation.NotificationPreview(answer);
+            BackgroundReplyReady?.Invoke(this, preview.Length > 0 ? preview :
+                T("aiOpenReply", "打开 AI 面板查看回复。"));
+        }
+        catch (Exception ex)
+        {
+            // A failed preview must not turn an already completed answer into a failed request.
+            System.Diagnostics.Trace.TraceWarning("AI reply notification: " + ex.GetType().Name);
         }
     }
 
@@ -1286,7 +1337,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void UpdateActivityMotion()
     {
-        if (_reduceMotion || !_activityActive || ActivityRow.Visibility != Visibility.Visible)
+        if (_reduceMotion || !_activityActive || !_isOpen || _isClosing || ActivityRow.Visibility != Visibility.Visible)
         {
             _activityTimer.Stop();
             _tailFrame = 0;
@@ -1454,6 +1505,11 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void ScrollToBottom()
     {
+        if (!_isOpen || _isClosing)
+        {
+            _scrollOnOpen = true;
+            return;
+        }
         if (_scrollQueued) return;
         _scrollQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {

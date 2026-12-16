@@ -205,7 +205,8 @@ public sealed partial class PluginsPane : UserControl
     private FrameworkElement BuildRow(LoadedPlugin plugin)
     {
         var manifest = plugin.Manifest;
-        string displayName = manifest.Name.Length > 0 ? manifest.Name : manifest.Id;
+        bool danmaku = PluginStartupPolicy.IsBundledDanmaku(manifest, System.IO.Path.GetFileName(plugin.Folder), plugin.IsBuiltIn);
+        string displayName = danmaku ? _text("pluginsDanmakuName") : manifest.Name.Length > 0 ? manifest.Name : manifest.Id;
 
         var card = new Border
         {
@@ -262,7 +263,7 @@ public sealed partial class PluginsPane : UserControl
         {
             info.Children.Add(new TextBlock
             {
-                Text = manifest.Description,
+                Text = danmaku ? _text("pluginsDanmakuDescription") : manifest.Description,
                 FontSize = 11,
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,

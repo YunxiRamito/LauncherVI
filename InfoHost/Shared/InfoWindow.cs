@@ -684,7 +684,7 @@ namespace DeepSeekHarnessLauncher
                 + (t * t * t);
         }
 
-        internal void ShowNotice(string id, string title, string body, bool plainText = true)
+        internal void ShowNotice(string id, string title, string body, bool plainText = true, bool twoLinePreview = false)
         {
             RunOnUi(() =>
             {
@@ -700,8 +700,8 @@ namespace DeepSeekHarnessLauncher
                 ToolTipService.SetToolTip(_title, title);
                 _detail.Text = body ?? "";
                 _detailScroll.Content = plainText ? _detail : NoticeMarkdownRenderer.Create(body);
-                _detail.MaxLines = 0;
-                _detail.TextTrimming = TextTrimming.None;
+                _detail.MaxLines = twoLinePreview ? 2 : 0;
+                _detail.TextTrimming = twoLinePreview ? TextTrimming.CharacterEllipsis : TextTrimming.None;
                 _detailScroll.MaxHeight = 320;
                 _bar.Visibility = Visibility.Collapsed;
                 _barHost.Visibility = Visibility.Collapsed;

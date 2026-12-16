@@ -81,7 +81,7 @@ public sealed partial class AskAiShimmerButton : UserControl
         {
             From = -70,
             To = 220,
-            Duration = TimeSpan.FromMilliseconds(1600),
+            Duration = TimeSpan.FromMilliseconds(1050),
             EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
         };
         Storyboard.SetTarget(anim, ShimmerTranslate);
@@ -89,7 +89,7 @@ public sealed partial class AskAiShimmerButton : UserControl
 
         var sb = new Storyboard
         {
-            Duration = TimeSpan.FromMilliseconds(3400),
+            Duration = TimeSpan.FromSeconds(12),
             RepeatBehavior = RepeatBehavior.Forever
         };
         sb.Children.Add(anim);

@@ -7,9 +7,11 @@ namespace LauncherVI.Ai;
 internal sealed record AiComposerSubmission(string Draft, long Revision,
     int Conversation, int Drawer, AiComposerAttachment[] Attachments)
 {
-    internal bool StillCurrent(int conversation, int drawer, IReadOnlyList<AiComposerAttachment> selected)
+    // Drawer visibility may change while an explicitly submitted message is being prepared.
+    // Its original drawer generation is still required for interactive installation consent.
+    internal bool StillCurrent(int conversation, IReadOnlyList<AiComposerAttachment> selected)
     {
-        if (Conversation != conversation || Drawer != drawer || selected.Count != Attachments.Length) return false;
+        if (Conversation != conversation || selected.Count != Attachments.Length) return false;
         for (int i = 0; i < selected.Count; i++)
             if (!ReferenceEquals(Attachments[i], selected[i])) return false;
         return true;
