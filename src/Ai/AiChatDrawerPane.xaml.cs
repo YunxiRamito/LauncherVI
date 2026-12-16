@@ -43,7 +43,6 @@ public sealed partial class AiChatDrawerPane : UserControl
     private bool _reduceMotion;
     private bool _highContrast;
     private AppearanceMotionEffects _motionEffects = AppearanceMotionEffects.Full;
-    private SolidColorBrush? _paneSpeedTint;
     private bool _introSeen;
     private Storyboard? _introStoryboard;
     private Storyboard? _activeStoryboard;
@@ -101,11 +100,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         _activityTimer = DispatcherQueue.CreateTimer();
         _activityTimer.Interval = TimeSpan.FromMilliseconds(42);
         _activityTimer.Tick += (_, _) => AdvanceActivity();
-        Loaded += (_, _) =>
-        {
-            SubscribeSettingsChanged();
-            ApplySurfaceTint();
-        };
+        Loaded += (_, _) => SubscribeSettingsChanged();
         Unloaded += (_, _) =>
         {
             CancelActiveTurn();
@@ -241,23 +236,15 @@ public sealed partial class AiChatDrawerPane : UserControl
         SetBrush("AiOnAccentSoftBrush", onAccentSoft ?? accent);
         SetBrush("AiAccentTextBrush", accentText);
 
-        Color surfaceColor = surface is SolidColorBrush sb ? sb.Color : (isDark ? Color.FromArgb(255, 24, 20, 30) : Color.FromArgb(255, 252, 248, 251));
-        IntroSurface.Color = Color.FromArgb(255, surfaceColor.R, surfaceColor.G, surfaceColor.B);
         var glow = ((SolidColorBrush)Resources["AiAccentStrongBrush"]).Color;
         IntroGlow.Color = Color.FromArgb(34, glow.R, glow.G, glow.B);
         IntroEdge.Color = Color.FromArgb(0, glow.R, glow.G, glow.B);
-        PaneAcrylic.TintColor = surfaceColor;
-        PaneAcrylic.TintOpacity = highContrast ? 1.0 : (isDark ? 0.86 : 0.84);
-        PaneAcrylic.TintLuminosityOpacity = highContrast ? 1.0 : (isDark ? 0.90 : 0.94);
-        PaneAcrylic.FallbackColor = surfaceColor;
-        ApplySurfaceTint();
     }
 
     internal void SetMotionEffects(AppearanceMotionEffects effects)
     {
         if (_motionEffects != effects) CompleteStatusTransition();
         _motionEffects = effects;
-        ApplySurfaceTint();
     }
 
     internal void SetReduceMotion(bool reduceMotion)
@@ -311,7 +298,6 @@ public sealed partial class AiChatDrawerPane : UserControl
         UpdateComposerStatus();
         Visibility = Visibility.Visible;
         UpdateActivityMotion();
-        ApplySurfaceTint();
         if (_activeConversationScope != ConversationScope(_settings))
             _ = ResetConversationAsync();
         else if (IsBusy || _scrollOnOpen)
@@ -454,28 +440,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         LayoutSessions();
     }
 
-    private void ApplySurfaceTint()
-    {
-        bool useAcrylic = !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
-        if (useAcrylic)
-        {
-            if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
-                PaneSurface.Background = PaneAcrylic;
-            return;
-        }
-        _paneSpeedTint ??= new SolidColorBrush();
-        _paneSpeedTint.Color = LauncherPalette.OpaqueSpeedTint(PaneAcrylic);
-        if (!ReferenceEquals(PaneSurface.Background, _paneSpeedTint))
-            PaneSurface.Background = _paneSpeedTint;
-    }
-
     private void PrepareDrawerIntro()
     {
         if (_introSeen) return;
         _introSeen = true;
         if (_reduceMotion || _highContrast || IsBusy) return;
-        // Only the static backdrop travels with the drawer. At the initial button
-        // scale WinUI would otherwise rasterize both vector stars at a few pixels.
         IntroMask.Visibility = Visibility.Visible;
     }
 
@@ -532,7 +501,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         int gen = ++_animationGeneration;
         // Capture the presented pose before stopping, so rapid toggles can reverse in place.
         bool reversing = _activeStoryboard is not null;
-        double scale = PaneTransform.ScaleX, x = PaneTransform.TranslateX, y = PaneTransform.TranslateY;
+        double x = PaneOffset.X;
         double opacity = OverlayRoot.Opacity;
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
@@ -542,25 +511,12 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
 
-        // The caption lives outside ScaledViewport. Transform its actual centre into
-        // overlay DIPs only after the newly visible panel has completed layout.
-        UpdateLayout();
-        double width = PaneSurface.ActualWidth, height = PaneSurface.ActualHeight;
-        var margin = PaneSurface.Margin;
-        double cx = OverlayRoot.ActualWidth - margin.Right - width / 2;
-        double cy = margin.Top + height / 2;
-        var origin = new Windows.Foundation.Point(cx, margin.Top);
-        if (_returnFocus is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0 } entry
-            && entry != this && entry.XamlRoot == XamlRoot)
-        {
-            origin = entry.TransformToVisual(OverlayRoot).TransformPoint(
-                new Windows.Foundation.Point(entry.ActualWidth / 2, entry.ActualHeight / 2));
-        }
-        double dx = origin.X - cx, dy = origin.Y - cy;
-        double small = Math.Clamp(32 / Math.Max(1, Math.Max(width, height)), .035, .12);
-        if (!reversing && show) (scale, x, y, opacity) = (small, dx, dy, 0);
+        // Keep glyphs at layout size. WinUI can retain low-resolution text
+        // when the entire drawer is first rendered at the entry button's scale.
+        const double slide = 24;
+        if (!reversing && show) (x, opacity) = (slide, 0);
         var sb = new Storyboard();
-        int duration = show ? 320 : 230;
+        int duration = show ? 220 : 160;
         void Tween(DependencyObject target, string property, double start, double end, int ms)
         {
             var animation = new DoubleAnimationUsingKeyFrames();
@@ -578,10 +534,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             Storyboard.SetTargetProperty(animation, property);
             sb.Children.Add(animation);
         }
-        Tween(PaneTransform, "ScaleX", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "ScaleY", scale, show ? 1 : small, duration);
-        Tween(PaneTransform, "TranslateX", x, show ? 0 : dx, duration);
-        Tween(PaneTransform, "TranslateY", y, show ? 0 : dy, duration);
+        Tween(PaneOffset, "X", x, show ? 0 : slide, duration);
         Tween(OverlayRoot, "Opacity", opacity, show ? 1 : 0, show ? 175 : duration);
         sb.Completed += (_, _) => FinishDrawerAnimation(show, gen);
         _activeStoryboard = sb;
@@ -594,8 +547,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         _activeStoryboard?.Stop();
         _activeStoryboard = null;
         OverlayRoot.Opacity = show ? 1 : 0;
-        PaneTransform.ScaleX = PaneTransform.ScaleY = 1;
-        PaneTransform.TranslateX = PaneTransform.TranslateY = 0;
+        PaneOffset.X = 0;
         if (show) PlayDrawerIntro();
         if (!show)
         {
