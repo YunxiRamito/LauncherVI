@@ -413,7 +413,7 @@ internal sealed class DanmakuOverlay : IDisposable
                 return;
             if (ReferenceEquals(node, _pressRoot))
             {
-                SetDockExpanded(false);
+                SetDockExpanded(false, playSound: true);
                 return;
             }
         }

@@ -16,7 +16,7 @@
                     </LinearGradientBrush>
                 </Path.Fill>
             </Path>
-            <Path x:Name="Sweep" Data="{Binding Data, ElementName=Core}" Opacity="0">
+            <Path x:Name="Sweep" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" Opacity="0">
                 <Path.Fill>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.32">
                         <LinearGradientBrush.RelativeTransform>
