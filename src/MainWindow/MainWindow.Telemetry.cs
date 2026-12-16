@@ -34,7 +34,31 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        // Fetch device count quietly in background and update Settings → Account card.
+        // The welcome flow must not depend on a network request or race the old consent dialog.
+        if (LauncherRuntime.Settings.WelcomePending)
+        {
+            _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
+            if (!_hasProtocolActivation && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
+                await ShowWelcomeAsync();
+            return;
+        }
+        await RefreshStarScoutCountAsync();
+        if (_closed)
+            return;
+
+        var settings = LauncherRuntime.Settings;
+        if (string.Equals(settings.Telemetry.ConsentState, "unset", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
+                await ShowTelemetryConsentDialogAsync().ConfigureAwait(true);
+            return;
+        }
+
+        await SyncStarScoutAsync().ConfigureAwait(true);
+    }
+
+    private async Task RefreshStarScoutCountAsync()
+    {
         int count = await LauncherTelemetryClient.FetchStarScoutDeviceCountAsync(_lifetime.Token).ConfigureAwait(true);
         if (_closed)
             return;
@@ -44,29 +68,10 @@ public sealed partial class MainWindow
             _starScoutCount = count;
             PreferencesPane.SetStarScoutCount(count);
         }
-
-        var settings = LauncherRuntime.Settings;
-        if (string.Equals(settings.Telemetry.ConsentState, "unset", StringComparison.OrdinalIgnoreCase))
-        {
-            // Skip auto-popup during automated UI probes so scripted screenshots are not blocked.
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
-                return;
-
-            await ShowTelemetryConsentDialogAsync().ConfigureAwait(true);
-            return;
-        }
-
-        await SyncStarScoutAsync().ConfigureAwait(true);
     }
 
-    private async Task ShowTelemetryConsentDialogAsync()
+    private StackPanel CreateScoutInformation(LauncherDialogTheme theme)
     {
-        if (_closed || _telemetryDialogOpen || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
-            return;
-
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-
         var bodyStack = new StackPanel { Spacing = 12 };
 
         // 1. Concise intro line
@@ -194,6 +199,8 @@ public sealed partial class MainWindow
 
         incentiveCard.Child = incentiveGrid;
         bodyStack.Children.Add(incentiveCard);
+        LauncherCornerStyle.Sweep(bodyStack, theme.Rounded);
+        return bodyStack;
 
         static FrameworkElement MakeTelemetryRow(string glyph, string title, string detail,
             Windows.UI.Color accent, Windows.UI.Color text, Windows.UI.Color muted)
@@ -234,12 +241,20 @@ public sealed partial class MainWindow
             row.Children.Add(stack);
             return row;
         }
+    }
 
+    private async Task ShowTelemetryConsentDialogAsync()
+    {
+        if (_closed || _telemetryDialogOpen || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
+            return;
+
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         var dialog = LauncherDialog.Create(
             xamlRoot,
             theme,
             _text.Get("scoutTitle"),
-            LauncherDialog.Scroll(bodyStack, maxHeight: 380),
+            LauncherDialog.Scroll(CreateScoutInformation(theme), maxHeight: 380),
             primaryButtonText: _text.Get("scoutAccept"),
             closeButtonText: _text.Get("scoutDecline"),
             defaultButton: ContentDialogButton.Primary);

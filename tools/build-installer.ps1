@@ -106,6 +106,8 @@ $forbiddenInZip = @(
 )
 $requiredInZip = @(
     $whaleSprite,
+    'assets/sounds/gta-vi/back.mp3', 'assets/sounds/gta-vi/progress.mp3', 'assets/sounds/gta-vi/select.mp3',
+    'assets/sounds/gta-vi/selected.mp3', 'assets/sounds/gta-vi/toggle.mp3',
     'licenses/fluentui-system-icons.txt',
     'LauncherVI.exe', 'LauncherVI.dll', 'LauncherVI.deps.json', 'LauncherVI.runtimeconfig.json',
     'LauncherVI.pri', 'src/App/App.xbf', 'App.xbf', 'Markdig.dll',

@@ -881,6 +881,7 @@ internal static class Program
             return;
 
         Check("com.launcher.danmaku 可加载", manifest.IsLoadable(out string reason), reason);
+        DanmakuStartupChecks(manifest);
         Check("com.launcher.danmaku 声明了 settings", manifest.Settings is not null);
         var fields = manifest.Settings?.UsableFields() ?? [];
         Check("弹幕插件的 15 个配置项全部可渲染", fields.Count == 15, fields.Count.ToString());
@@ -893,6 +894,29 @@ internal static class Program
                 or "showAvatars" or "showBadges" or "showLikes"));
         Check("数值项都写了上下限", fields.Where(field => field.NormalizedType == PluginSettingTypes.Number)
             .All(field => field.Min is not null && field.Max is not null));
+    }
+
+    private static void DanmakuStartupChecks(PluginManifest manifest)
+    {
+        bool Disabled(bool first = false, bool listed = false, bool? choice = null,
+            bool failed = false, bool builtIn = true, string folder = "com.launcher.danmaku", bool pending = false) =>
+            PluginStartupPolicy.ShouldDisable(manifest, folder, builtIn, first, listed, choice, failed, pending);
+
+        Check("欢迎屏确认前不加载内置弹幕", Disabled(first: true, pending: true) && Disabled(choice: true, pending: true));
+        Check("内置弹幕全新安装默认开启", manifest.DefaultEnabled && !Disabled(first: true) && !Disabled(choice: true));
+        Check("欢迎屏取消勾选后重启仍关闭", Disabled(choice: false));
+        Check("旧版自动禁用弹幕的记录可恢复", !Disabled(listed: true) && !Disabled());
+        Check("弹幕手动关闭后重启仍关闭", Disabled(listed: true, choice: false));
+        Check("禁用列表丢失也保留弹幕手动关闭", Disabled(first: true, choice: false));
+        Check("弹幕手动开启优先于旧禁用列表", !Disabled(listed: true, choice: true));
+        Check("插件设置读取失败时不自动启用弹幕", Disabled(failed: true) && Disabled(listed: true, failed: true));
+        Check("同名用户插件不套用内置弹幕规则", Disabled(first: true, builtIn: false) && Disabled(listed: true, builtIn: false));
+        Check("其他目录不套用内置弹幕规则", Disabled(first: true, folder: "other"));
+        Check("其他插件仍遵循首次禁用规则",
+            PluginStartupPolicy.ShouldDisable(new PluginManifest { Id = "other" }, "other", true, true, false, null, false));
+        manifest.DefaultEnabled = false;
+        Check("回退到旧清单时未操作开关的弹幕保持关闭", Disabled() && !Disabled(choice: true));
+        manifest.DefaultEnabled = true;
     }
 
     /// <summary>从 bin 目录往上找 LauncherVI.csproj：测试的当前目录取决于怎么跑。</summary>

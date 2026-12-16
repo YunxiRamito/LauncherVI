@@ -220,23 +220,7 @@
                             AutomationProperties.AutomationId="AiTitleButton" RenderTransformOrigin="0.5,0.5"
                             Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                         <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                        <Viewbox Width="17" Height="17">
-                            <Grid Width="24" Height="24">
-                                <Path Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" Fill="{StaticResource BadgeLabelBrush}" />
-                                <Path x:Name="AiSweep" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" IsHitTestVisible="False" Opacity="0">
-                                    <Path.Fill>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.32">
-                                            <LinearGradientBrush.RelativeTransform>
-                                                <TranslateTransform x:Name="AiSweepOffset" X="-1" />
-                                            </LinearGradientBrush.RelativeTransform>
-                                            <GradientStop Color="#00FFFFFF" Offset="0.24" />
-                                            <GradientStop Color="#FFFFFFFF" Offset="0.50" />
-                                            <GradientStop Color="#00FFFFFF" Offset="0.76" />
-                                        </LinearGradientBrush>
-                                    </Path.Fill>
-                                </Path>
-                            </Grid>
-                        </Viewbox>
+                        <local:AiActivityStar x:Name="TitleStar" Width="17" Height="17" />
                     </Button>
                     <!-- 运行日志入口从「更多」浮层移到标题栏右侧：日志是随时要看的东西，
                          藏在二级菜单里太深；独立按钮也让「更多」回归它本来的任务列表职责。 -->
@@ -458,7 +442,7 @@
                                 AutomationProperties.AutomationId="AiAssistantButton" RenderTransformOrigin="0.5,0.5"
                                 Click="AiAssistantButton_Click" ToolTipService.ToolTip="AI 助手">
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
-                            <Viewbox Width="19" Height="19"><PathIcon Width="24" Height="24" Data="M9 1 L11.4 7.6 L18 10 L11.4 12.4 L9 19 L6.6 12.4 L0 10 L6.6 7.6 Z M9 6 L8 9 L5 10 L8 11 L9 14 L10 11 L13 10 L10 9 Z M18 13 L19.5 17 L23.5 18.5 L19.5 20 L18 24 L16.5 20 L12.5 18.5 L16.5 17 Z" /></Viewbox>
+                            <local:AiActivityStar x:Name="DockStar" Width="19" Height="19" />
                         </Button>
                         <Button x:Name="SettingsButton" Width="48" Height="48" Padding="0" Background="Transparent"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"

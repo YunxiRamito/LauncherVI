@@ -38,7 +38,7 @@ public sealed partial class SettingsPane
         OpenWorkshopCategoryFiltered("theme");
     }
 
-    private void ThemeStoreSetActiveRequested(string id)
+    internal void ThemeStoreSetActiveRequested(string id)
     {
         if (!_themeControlsReady || string.IsNullOrEmpty(id))
             return;
@@ -159,6 +159,7 @@ public sealed partial class SettingsPane
 
             var sounds = new List<ThemeSoundOption> { new(string.Empty, _text("themeKeySoundOff")) };
             sounds.AddRange(_themePacks.SelectMany(theme => theme.ButtonSounds)
+                .Concat(LauncherThemeDefaults.BuiltInSounds.ButtonSounds)
                 .GroupBy(sound => sound.ProfileId, StringComparer.Ordinal)
                 .Select(group => new ThemeSoundOption(group.Key, SoundProfileLabel(group.First().ProfileLabel, group.Key))));
             if (!string.IsNullOrEmpty(_appearance.SelectedKeySoundProfileId) &&
@@ -170,8 +171,7 @@ public sealed partial class SettingsPane
             ThemeKeySoundComboBox.ItemsSource = sounds;
             ThemeKeySoundComboBox.SelectedValue = sounds.Any(option => option.Id == _appearance.SelectedKeySoundProfileId)
                 ? _appearance.SelectedKeySoundProfileId : string.Empty;
-            ThemeKeySoundComboBox.IsEnabled = _themePacks.Any(theme => theme.ButtonSounds.Count > 0) ||
-                !string.IsNullOrEmpty(_appearance.SelectedKeySoundProfileId);
+            ThemeKeySoundComboBox.IsEnabled = true;
             ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
             ThemePackRemoveButton.IsEnabled = selectedTheme is not null;

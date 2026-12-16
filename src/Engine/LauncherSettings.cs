@@ -372,6 +372,7 @@ internal sealed class LauncherSettings
     internal const int SchemaVersion = 1;
 
     public int Schema { get; set; } = SchemaVersion;
+    public bool WelcomePending { get; set; }
     public string GameDir { get; set; } = string.Empty;
     public string GameExe { get; set; } = string.Empty;
     public string DeployRoot { get; set; } = string.Empty;
@@ -1185,6 +1186,11 @@ internal static class LauncherSettingsStore
                     LauncherPrecompile.LogOldCacheHint(settings);
                     return settings;
                 }
+            }
+            else
+            {
+                // Existing installations (including older documents without this flag) skip onboarding.
+                return new LauncherSettings { WelcomePending = true }.Normalize();
             }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException

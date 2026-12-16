@@ -100,13 +100,19 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.ConfirmShaderCleanup = ConfirmAiShaderCleanupAsync;
         AiChatDrawer.ListInstallableExtras = ListAiInstallableExtras;
         AiChatDrawer.ConfirmExtraInstall = ConfirmAiExtraInstallAsync;
+        AiChatDrawer.BackgroundReplyReady += (_, preview) =>
+        {
+            if (!_closed) ShowLauncherNotice(LauncherInfoWindowClient.AiReplyId, _text.Get("aiResponseAvailable"), preview);
+        };
+        AiChatDrawer.ConversationReset += (_, _) => _infoWindowClient.ClearAiReply();
         AiChatDrawer.Opened += (_, _) =>
         {
+            _infoWindowClient.ClearAiReply();
             SetMainInteractive(false);
-            MarkAiEntrySeen();
         };
+        AiChatDrawer.BusyChanged += (_, _) => UpdateAiEntrySweep();
         AiTitleButton.Loaded += (_, _) => UpdateAiEntrySweep();
-        AiTitleButton.Unloaded += (_, _) => StopAiEntrySweep();
+        AiAssistantButton.Loaded += (_, _) => UpdateAiEntrySweep();
         AiChatDrawer.OpenAiSettingsRequested += (_, _) =>
             OpenSettingsCategory(PreferencesPane.SelectAiIntegrationCategory, AiEntry, initialCategory: "aiIntegration");
         AiChatDrawer.OpenAccountSettingsRequested += (_, _) => OpenAccountSettings(AiEntry);
@@ -336,6 +342,8 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
+        if (hideCaption)
+            TransitionHomeChrome(show: false);
         ApplySettingsRail();
         if (hideCaption)
         {
@@ -352,6 +360,7 @@ public sealed partial class MainWindow : Window
             {
                 RefreshMainInteractive();
                 OnMaximizeAllowedChanged(IsMaximizeAllowed);
+                TransitionHomeChrome(show: true);
             }
         });
     }
@@ -531,13 +540,8 @@ public sealed partial class MainWindow : Window
         LaunchButton.Focus(FocusState.Programmatic);
         _greetingTimer.Start();
 
-        if (!_reduceMotion)
-        {
-            AnimateEntrance(TitleBarContent, TimeSpan.Zero, fadeFrom: 1);
-            // Keep the two full-content groups opaque; only translate them on entry.
-            AnimateEntrance(GreetingPanel, TimeSpan.Zero, fadeFrom: 1);
-            AnimateEntrance(ControlPanel, TimeSpan.FromMilliseconds(20), fadeFrom: 1);
-        }
+        if (!_themePlaybackHidesCaption)
+            TransitionHomeChrome(show: true);
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();

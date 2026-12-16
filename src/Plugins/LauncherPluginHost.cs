@@ -22,8 +22,10 @@ internal sealed class LauncherPluginHost
     private readonly HashSet<string> _disabled = new(StringComparer.OrdinalIgnoreCase);
     private readonly PluginCapabilityPolicyStore _capabilityPolicy;
     private readonly PluginCapabilitySessionRegistry _capabilitySessions = new();
-    // 禁用列表文件这次启动前是否存在：不存在 = 首次运行，默认把所有插件关掉。
+    // 禁用列表不存在时按首次扫描处理，内置弹幕除外。
     private bool _disabledListExisted;
+    private bool _pluginSettingsReadFailed;
+    private bool _awaitingWelcome;
     private readonly LauncherPluginServices _services;
     private readonly PluginAccountService _account;
     private bool _started;
@@ -59,9 +61,10 @@ internal sealed class LauncherPluginHost
     /// <summary>The in-process plugin message bus; one instance per window.</summary>
     internal PluginBus Bus { get; } = new();
 
-    internal LauncherPluginHost(LauncherPluginServices services)
+    internal LauncherPluginHost(LauncherPluginServices services, bool awaitingWelcome = false)
     {
         _services = services;
+        _awaitingWelcome = awaitingWelcome;
         // One instance for the whole session: a plugin may keep the reference it got in
         // Initialize, so replacing the object later would silently stop its Changed event.
         _account = new PluginAccountService();
@@ -148,16 +151,16 @@ internal sealed class LauncherPluginHost
             if (!_disabledListExisted)
                 return;
             using var stream = File.OpenRead(path);
-            if (System.Text.Json.JsonSerializer.Deserialize<List<string>>(stream, PluginJson.Options) is { } ids)
-            {
-                foreach (string id in ids)
-                    if (id.Length > 0)
-                        _disabled.Add(id);
-            }
+            var ids = System.Text.Json.JsonSerializer.Deserialize<List<string>>(stream, PluginJson.Options)
+                ?? throw new System.Text.Json.JsonException();
+            foreach (string id in ids)
+                if (!string.IsNullOrEmpty(id))
+                    _disabled.Add(id);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or System.Text.Json.JsonException)
         {
+            _pluginSettingsReadFailed = true;
             LauncherLog.Write("plugins", $"禁用列表读取失败：{error.Message}");
         }
     }
@@ -194,16 +197,15 @@ internal sealed class LauncherPluginHost
             if (!File.Exists(path))
                 return;
             using var stream = File.OpenRead(path);
-            if (System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, bool>>(stream,
-                    PluginJson.Options) is { } stored)
-            {
-                foreach (var pair in stored)
-                    _prefs[pair.Key] = pair.Value;
-            }
+            var stored = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, bool>>(stream,
+                PluginJson.Options) ?? throw new System.Text.Json.JsonException();
+            foreach (var pair in stored)
+                _prefs[pair.Key] = pair.Value;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or System.Text.Json.JsonException)
         {
+            _pluginSettingsReadFailed = true;
             LauncherLog.Write("plugins", $"插件偏好读取失败：{error.Message}");
         }
     }
@@ -248,6 +250,23 @@ internal sealed class LauncherPluginHost
     /// A <c>defaultEnabled: false</c> plugin stays off until this says otherwise.
     /// </summary>
     private static string EnabledPreferenceKey(string pluginId) => $"plugin:{pluginId}:enabled";
+
+    internal bool WelcomeDanmakuDefault =>
+        GetPreference(EnabledPreferenceKey(PluginStartupPolicy.DanmakuId), !_pluginSettingsReadFailed);
+
+    internal void SetWelcomeDanmakuEnabled(bool enabled)
+    {
+        _awaitingWelcome = false;
+        var plugin = FindPlugin(PluginStartupPolicy.DanmakuId);
+        if (plugin is null || !PluginStartupPolicy.IsBundledDanmaku(plugin.Manifest, Path.GetFileName(plugin.Folder), plugin.IsBuiltIn))
+        {
+            // 缺失内置组件时仍保留拒绝选择，绝不替同名用户插件打开开关。
+            if (!enabled)
+                SetPreference(EnabledPreferenceKey(PluginStartupPolicy.DanmakuId), false);
+            return;
+        }
+        SetEnabled(plugin.Manifest.Id, enabled);
+    }
 
     /// <summary>Preference key for the built-in home canvas being switched on.</summary>
     internal const string CanvasEnabledKey = "canvasEnabled";
@@ -727,20 +746,21 @@ internal sealed class LauncherPluginHost
 
         var loaded = new LoadedPlugin(manifest, folder, isBuiltIn);
 
-        // A plugin the player switched off is remembered by id and never instantiated.
-        if (initiallyDisabled) _disabled.Add(manifest.Id);
-        // 清单声明 defaultEnabled:false 的插件（联网 / 覆盖全窗的那种）装进去先关着，
-        // 由玩家在设置里自己打开；打开过的记录在 plugins-prefs.json，所以它不会
-        // 下一次启动又悄悄自己亮起来。
-        if (!manifest.DefaultEnabled && !GetPreference(EnabledPreferenceKey(manifest.Id), false))
-            _disabled.Add(manifest.Id);
-        if (_disabled.Contains(manifest.Id))
+        bool? explicitChoice = _prefs.TryGetValue(EnabledPreferenceKey(manifest.Id), out bool enabled)
+            ? enabled : null;
+        if (PluginStartupPolicy.ShouldDisable(manifest, name, isBuiltIn, initiallyDisabled,
+                _disabled.Contains(manifest.Id), explicitChoice, _pluginSettingsReadFailed, _awaitingWelcome))
         {
+            _disabled.Add(manifest.Id);
             loaded.UserDisabled = true;
             loaded.Enabled = false;
             _plugins.Add(loaded);
             return;
         }
+
+        // 清除旧版自动禁用记录，不把默认开启伪装成玩家手动选择。
+        if (_disabled.Remove(manifest.Id))
+            SaveDisabledList();
 
         // A manifest-only plugin declares its widgets as data. It has no code to load,
         // which is what makes "drop the folder in and it works" true.

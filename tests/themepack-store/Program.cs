@@ -6,13 +6,17 @@ namespace LauncherVI;
 
 internal static class Program
 {
-    private static async Task<int> Main()
+    private static async Task<int> Main(string[] args)
     {
         var testRoot = Path.Combine(AppContext.BaseDirectory, "theme-store-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(testRoot);
 
         try
         {
+            await CheckWelcomeThemeAsync(testRoot);
+            if (args.Contains("--welcome"))
+                return 0;
+
             LauncherThemePackStore.EnsureRequiredSpace(100, 100, testRoot);
             AssertThrows<LauncherThemePackSpaceException>(
                 () => LauncherThemePackStore.EnsureRequiredSpace(101, 100, testRoot),
@@ -320,6 +324,68 @@ internal static class Program
         {
             Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", null);
             Directory.Delete(testRoot, recursive: true);
+        }
+    }
+
+    private static async Task CheckWelcomeThemeAsync(string root)
+    {
+        var sounds = LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi");
+        Assert(sounds is not null && sounds.ButtonSounds.Count == 5 &&
+               new[] { "select", "selected", "progress", "back", "toggle" }.All(action =>
+                   sounds.ButtonSounds.Any(sound => sound.Id == action &&
+                       new FileInfo(Path.Combine(sounds.RootPath, sound.RelativePath)).Length > 0)),
+            "the five built-in actions resolve without any theme installed");
+        Assert(LauncherThemeDefaults.ResolveSoundPack([], null, null) is null &&
+               LauncherThemeDefaults.ResolveSoundPack([], null, "gta-v") is null,
+            "off and unavailable profiles do not fall back to GTA VI");
+        Console.WriteLine("PASS built-in sound assets and mute");
+
+        Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", Path.Combine(root, "welcome-store"));
+        var store = new LauncherThemePackStore();
+        var cache = Path.Combine(root, "welcome-cache");
+        var path = Path.Combine(root, "welcome.vitheme");
+        CreatePackage(path, "vi-classic", "GTA VI", "intro.webp", "loop.webp");
+        var handler = new ThemeServer(File.ReadAllBytes(path));
+        using var http = new HttpClient(handler);
+        var client = new LauncherThemeCatalogClient(http, "https://example.invalid/theme-packs/themes.json");
+        Task Install(CancellationToken token = default) =>
+            LauncherThemeDefaults.InstallFirstThemeAsync(client, store, cache, null, token);
+        await AssertThrowsAsync<OperationCanceledException>(() => Install(new CancellationToken(true)),
+            "cancelled welcome installation cannot install a theme");
+        handler.BadHash = true;
+        await AssertThrowsAsync<LauncherThemeDownloadException>(() => Install(), "bad SHA-256 blocks the welcome download");
+        Assert(store.LoadInstalled().Count == 0 && !Directory.EnumerateFileSystemEntries(cache).Any(),
+            "corrupt downloads leave no archive, record or staging directory");
+        handler.BadHash = false;
+        await Install();
+        Assert(store.LoadInstalled().Single().Id == "vi-classic" &&
+               new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json")).Version("vi-classic") == "test",
+            "welcome installs the official theme and records its version");
+        await AssertThrowsAsync<LauncherThemePackAlreadyInstalledException>(() => Install(),
+            "a concurrent local import is never replaced");
+        Assert(Directory.EnumerateFileSystemEntries(cache).Count() == 1, "only the install record remains");
+        Console.WriteLine("PASS welcome theme install, version and cache cleanup");
+    }
+
+    private sealed class ThemeServer(byte[] bytes) : HttpMessageHandler
+    {
+        internal bool BadHash { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var item = new
+            {
+                id = "vi-classic", displayName = "GTA VI", gameVariant = "vi", version = "test",
+                sizeBytes = bytes.Length, url = "theme-packs/vi-classic/test/vi-classic.vitheme",
+                sha256 = BadHash ? new string('0', 64) : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+            };
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = request.RequestUri!.AbsolutePath == "/theme-packs/themes.json"
+                    ? new StringContent(JsonSerializer.Serialize(new { packs = new[] { item } }))
+                    : new ByteArrayContent(bytes)
+            });
         }
     }
 

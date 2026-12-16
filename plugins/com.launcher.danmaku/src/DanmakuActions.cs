@@ -30,7 +30,7 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>哦鲸鲸的固定 uid（站点 <c>_danmaku-inspection.js</c> 写死的 0）。</summary>
     internal const int BotUid = 0;
 
-    /// <summary>设置项：允许发送。默认 true（插件本身默认关闭，启用后即可直接发言）。</summary>
+    /// <summary>设置项：允许发送。默认 true，可关闭以只接收弹幕。</summary>
     internal const string SendSettingKey = "allowSend";
 
     /// <summary>

@@ -16,6 +16,7 @@ internal sealed record NoticeAppearance(string Theme, string Material, string Wi
 internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotifications
 {
     internal static LauncherInfoWindowClient? Current { get; private set; }
+    internal const string AiReplyId = "ai.reply";
     private static NotificationSettings Settings => LauncherRuntime.Settings.Notifications;
     private readonly List<Item> _queue = [];
     private readonly CancellationTokenSource _shutdown = new();
@@ -35,6 +36,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
     internal int ConnectTimeoutMs { private get; init; } = 8000;
     internal int DismissGraceMs { private get; init; } = 600;
     internal bool HasActiveNotice => _active is not null;
+    internal bool ActiveNoticeVisible => _active?.Visible == true;
     internal int QueuedNoticeCount => _queue.Count;
     internal int? ActiveNoticePid
     {
@@ -106,11 +108,16 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         });
     }
 
-    internal void ResetAccount() => Dispatch(() =>
+    internal void ClearAiReply() => Dispatch(() => RemoveNotices(item => item.Id == AiReplyId));
+
+    internal void ResetAccount() => Dispatch(() => RemoveNotices(item =>
+        item.Mention || item.Id.StartsWith("account.") || item.Id == AiReplyId));
+
+    private void RemoveNotices(Predicate<Item> match)
     {
-        _queue.RemoveAll(item => item.Mention || item.Id.StartsWith("account."));
-        if (_active is { } item && (item.Mention || item.Id.StartsWith("account."))) Dismiss(item);
-    });
+        _queue.RemoveAll(match);
+        if (_active is { } item && match(item)) Dismiss(item);
+    }
 
     internal void Enqueue(string id, string title, string detail)
     {
@@ -306,6 +313,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
             return;
         }
         var payload = new { Command = "Notice", item.Title, item.Detail, NoticeId = Guid.NewGuid().ToString("N"),
+            TwoLinePreview = item.Id == AiReplyId,
             Sound = sound, Volume = Settings.Volume, SoundOnly = soundOnly, PlainText = true, Muted = sound == "none",
             a.Theme, a.Material, a.WindowStyle, a.Accent, a.ReduceMotion };
         await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload) + "\n"), timeout.Token);

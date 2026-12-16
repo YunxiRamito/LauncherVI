@@ -31,7 +31,8 @@ internal sealed record InfoMessage(
     int Volume = 50,
     bool SoundOnly = false,
     bool PlainText = true,
-    bool ReduceMotion = false);
+    bool ReduceMotion = false,
+    bool TwoLinePreview = false);
 
 internal static class Program
 {
@@ -237,7 +238,7 @@ public sealed partial class InfoApplication : Application
                 }
                 catch (IOException) { }
             };
-            window.ShowNotice(message.NoticeId, message.Title, message.Detail, message.PlainText);
+            window.ShowNotice(message.NoticeId, message.Title, message.Detail, message.PlainText, message.TwoLinePreview);
             window.Show();
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or JsonException or InvalidDataException)
