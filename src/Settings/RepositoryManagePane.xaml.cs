@@ -150,7 +150,19 @@ public sealed partial class RepositoryManagePane : UserControl
     public RepositoryManagePane()
     {
         InitializeComponent();
-        Unloaded += (_, _) => _launchCheck?.Cancel();
+        Unloaded += (_, _) =>
+        {
+            _launchCheck?.Cancel();
+            DeactivateHealthCheck();
+        };
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
+        {
+            if (Visibility != Visibility.Visible)
+            {
+                _launchCheck?.Cancel();
+                DeactivateHealthCheck();
+            }
+        });
         AddHandler(KeyDownEvent, new KeyEventHandler(Pane_KeyDown), true);
         SizeChanged += (_, _) => UpdateSplitLayout();
         DetailCard.SizeChanged += (_, _) => UpdateDetailResponsiveLayout();
@@ -191,6 +203,7 @@ public sealed partial class RepositoryManagePane : UserControl
         ToolTipService.SetToolTip(OpenFolderButton, _loc("repoManageOpenFolder"));
         AutomationProperties.SetName(UninstallButton, _loc("repoManageUninstallRepo"));
         ToolTipService.SetToolTip(UninstallButton, _loc("repoManageUninstallRepo"));
+        ApplyHealthLocalization();
 
         // 第一次只是把文案装上（数据等页面被切到前台时由 Activate 再扫）；
         // 改语言时标题要按新语言重算，这时才重扫一遍。
@@ -255,6 +268,7 @@ public sealed partial class RepositoryManagePane : UserControl
             ? accentColor
             : LauncherPalette.Mix(lineColor, accentColor, 0.55));
 
+        ApplyHealthPalette(isDark, highContrast, surfaceColor);
         RebuildRows();
     }
 
@@ -273,6 +287,7 @@ public sealed partial class RepositoryManagePane : UserControl
     /// <summary>页面被切到前台：重新扫一遍本地状态并播进场动画。</summary>
     internal void Activate(bool reduceMotion)
     {
+        _reduceMotion = reduceMotion;
         ApplyCornerStyle(LauncherDialogTheme.RoundedFromResources(), rebuild: false);
         Reload();
         AnimateEntrance(reduceMotion);
@@ -298,11 +313,15 @@ public sealed partial class RepositoryManagePane : UserControl
         if (_items.Count > 0)
             Add(List);
         Add(ChooseRepositoryButton);
+        Add(EmptyHealthCheckButton);
+        Add(EmptyHealthCheckCancelButton);
         if (DetailCard.Visibility == Visibility.Visible)
         {
             Add(OpenFolderButton);
             Add(UninstallButton);
             Add(DeleteShadersCheckBox);
+            Add(HealthCheckRunButton);
+            Add(HealthCheckCancelButton);
             foreach (var btn in _versionActionButtons)
                 Add(btn);
         }
@@ -761,6 +780,7 @@ public sealed partial class RepositoryManagePane : UserControl
         {
             VersionsHost.Children.Clear();
             _versionActionButtons.Clear();
+            SyncHealthScope(null);
             return;
         }
 
@@ -823,6 +843,7 @@ public sealed partial class RepositoryManagePane : UserControl
         VersionsSectionCount.Text = string.Format(CultureInfo.CurrentCulture,
             _loc("repoManageVersionsCountBadge"), repository.Versions.Count);
         RenderVersionCards(repository, perPort);
+        SyncHealthScope(repository);
         UpdateDetailResponsiveLayout();
     }
 
@@ -1238,6 +1259,27 @@ public sealed partial class RepositoryManagePane : UserControl
             Grid.SetColumn(ShaderMetricBlock, 1);
             Grid.SetColumnSpan(ShaderMetricBlock, 1);
         }
+
+        if (HealthCheckHeaderGrid is not null)
+        {
+            bool stackHealthActions = detailWidth > 0 && detailWidth < 460;
+            if (stackHealthActions)
+            {
+                HealthCheckHeaderCol1.Width = new GridLength(0);
+                Grid.SetRow(HealthCheckHeaderActions, 1);
+                Grid.SetColumn(HealthCheckHeaderActions, 0);
+                Grid.SetColumnSpan(HealthCheckHeaderActions, 2);
+                HealthCheckHeaderActions.HorizontalAlignment = HorizontalAlignment.Left;
+            }
+            else
+            {
+                HealthCheckHeaderCol1.Width = GridLength.Auto;
+                Grid.SetRow(HealthCheckHeaderActions, 0);
+                Grid.SetColumn(HealthCheckHeaderActions, 1);
+                Grid.SetColumnSpan(HealthCheckHeaderActions, 1);
+                HealthCheckHeaderActions.HorizontalAlignment = HorizontalAlignment.Right;
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 交互
@@ -1361,6 +1403,11 @@ public sealed partial class RepositoryManagePane : UserControl
                     MoveDetailFocus(args.Key == VirtualKey.Down ? 1 : -1);
                     return;
                 }
+                if (_items.Count == 0)
+                {
+                    args.Handled = MoveEmptyActionFocus(args.Key == VirtualKey.Down ? 1 : -1);
+                    return;
+                }
                 args.Handled = true;
                 if (!inList)
                     FocusList();
@@ -1396,6 +1443,8 @@ public sealed partial class RepositoryManagePane : UserControl
                 }
                 if (inList)
                     args.Handled = true;
+                else if (_items.Count == 0)
+                    args.Handled = MoveEmptyActionFocus(-1);
                 return;
 
             case VirtualKey.Right:
@@ -1412,6 +1461,10 @@ public sealed partial class RepositoryManagePane : UserControl
                 {
                     args.Handled = true;
                     MoveDetailFocus(1);
+                }
+                else if (_items.Count == 0)
+                {
+                    args.Handled = MoveEmptyActionFocus(1);
                 }
                 return;
 
@@ -1438,6 +1491,8 @@ public sealed partial class RepositoryManagePane : UserControl
         Add(OpenFolderButton);
         Add(UninstallButton);
         Add(DeleteShadersCheckBox);
+        Add(HealthCheckRunButton);
+        Add(HealthCheckCancelButton);
         foreach (var btn in _versionActionButtons)
             Add(btn);
         return list.ToArray();
