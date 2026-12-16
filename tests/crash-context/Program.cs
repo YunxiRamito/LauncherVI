@@ -57,6 +57,24 @@ try
         </Event>
         """;
     var fault = identity.Match(sample);
+    int reads = 0;
+    var delayed = await LauncherNativeFault.ReadRecentAsync(() =>
+        identity.Match(++reads == 1 ? sample.Replace("0x4d2", "0x4d3") : sample), CancellationToken.None);
+    Check(delayed?.Module == "d3d12core.dll" && reads == 2, "retry a late event without accepting an unrelated process");
+    reads = 0;
+    Check(await LauncherNativeFault.ReadRecentAsync(() => { reads++; return null; }, CancellationToken.None)
+        is null && reads == 3, "bound missing event retries");
+    using (var stop = new CancellationTokenSource())
+    {
+        reads = 0;
+        try
+        {
+            await LauncherNativeFault.ReadRecentAsync(() => { reads++; stop.Cancel(); return null; }, stop.Token);
+            throw new Exception("cancellation ignored");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Check(reads == 1, "do not query again after the receipt deadline");
+    }
     Check(fault is { Module: "d3d12core.dll", Offset: "0x00000000ABC01234" }, "named event fields and canonical offset");
     Check(identity.Match(sample.Replace("0x4d2", "1234").Replace("00000000abc01234", "0x1"))?.Offset
         == "0x0000000000000001", "decimal PID and hex-prefixed offset");
@@ -112,6 +130,22 @@ try
     Check(LauncherFailureReport.Create("launch-cache", "", new IOException("private", unchecked((int)0x80070070)),
         null, null, "Write", null, null)!.Type.EndsWith("disk-full"), "disk error reason");
     Check(LauncherFailureReport.Create("private", "", null, null, null, null, null, null) is null, "unrecognized stage");
+    foreach (string operation in new[] { "SaveInvalid", "SaveSourceMissing", "SaveBackup", "SaveCopy", "SavePersist",
+        "SaveConflict", "ArchivesNested", "ArchivesEmpty", "ArchivesPartial" })
+    {
+        string stage = operation.StartsWith("Save", StringComparison.Ordinal) ? "launch-save" : "launch-archives";
+        var classified = LauncherFailureReport.Create(stage, @"D:\private\HTTP 403\DNS", null,
+            null, "owner/port", operation, 1, "0.7.5.1")!;
+        Check(classified.Type == $"launch-failure.{stage}.{operation}" &&
+              classified.Frames.Contains("op=" + operation) && !classified.ToString().Contains("private"),
+            "report stable outcome without private paths " + operation);
+        Check(LauncherFailureReport.Create("launch-process", null, null, null, "owner/port", operation,
+            null, null)!.Type.EndsWith(".unclassified"), "reject outcome outside its stage " + operation);
+    }
+    Check(LauncherFailureReport.Create("launch-save", null, new UnauthorizedAccessException(),
+        null, "owner/port", "SaveCopy", null, null)!.Type.EndsWith(".permission"), "keep concrete failure reason");
+    Check(LauncherFailureReport.Create("launch-save", null, null, null, "owner/port",
+        "SaveConflict/private", null, null)!.Type.EndsWith(".unclassified"), "ignore untrusted save operation");
     Check(LauncherFailureReport.Create("deploy-install", "SHA-256 mismatch", null, null, "owner/port", "Network",
         1, "v1.2")!.Type.EndsWith("integrity"), "checksum mismatch is separate from network");
     Check(tail.Contains("hr=0x80070490 stack=absent uiThread=True"), "stackless COM failure");

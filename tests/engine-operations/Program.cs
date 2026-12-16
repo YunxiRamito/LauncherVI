@@ -153,18 +153,20 @@ void TestShaderCleanup()
     string saveGuardRoot = Path.Combine(root, "saves-guard");
     string guardUser = Path.Combine(saveGuardRoot, "123456", "user1");
     string guardSlotDir = Path.Combine(guardUser, "SARC0001~0123456789abcdef");
-    Directory.CreateDirectory(guardSlotDir);
-    File.WriteAllText(Path.Combine(guardSlotDir, "save.dat"), "x");
+    Directory.CreateDirectory(Path.Combine(guardSlotDir, "v1"));
+    File.WriteAllText(Path.Combine(guardSlotDir, "v1", "0"), "x");
     string victimDir = Path.Combine(root, "victim-dir");
     Directory.CreateDirectory(victimDir);
     File.WriteAllText(Path.Combine(victimDir, "keep.txt"), "x");
 
-    var badSlot = LauncherSaves.DeleteSlot(saveGuardRoot, "../../victim-dir");
-    Check(!badSlot.Ok, "DeleteSlot rejects a slotId containing '..'");
+    SaveOperationResult DeleteGuardSlot(string id) => LauncherSaves.DeleteSelectedSlot(
+        new LauncherSettings(), "owner/guard", saveGuardRoot, saveGuardRoot, id, () => true);
+    var badSlot = DeleteGuardSlot("../../victim-dir");
+    Check(!badSlot.Ok, "DeleteSelectedSlot rejects a slotId containing '..'");
     Check(Directory.Exists(victimDir) && Directory.Exists(guardSlotDir),
         "traversal slotId deletes neither the outside directory nor the real slot");
 
-    var goodSlot = LauncherSaves.DeleteSlot(saveGuardRoot, "SARC0001~0123456789abcdef");
+    var goodSlot = DeleteGuardSlot("SARC0001~0123456789abcdef");
     Check(goodSlot.Ok && !Directory.Exists(guardSlotDir), "a well-formed slotId still deletes normally");
 
     // 清理途中被叫停：玩家在清理多 GB 缓存时点了启动，必须立刻停手。
@@ -355,7 +357,11 @@ try
             return;
         }
     }
-    if (!extrasOnly && !shadersOnly) await TestSaveBackupsAsync();
+    if (!extrasOnly && !shadersOnly)
+    {
+        await TestSaveBackupsAsync();
+        SaveActivationChecks.Run(root, Check, SaveFixture);
+    }
     if (backupsOnly)
     {
         Console.WriteLine($"PASS: {passed} save backup checks");

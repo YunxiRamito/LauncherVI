@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -82,7 +83,9 @@ internal sealed class SaveOperationResult
     internal List<SaveSlot> Slots { get; init; } = [];
     internal List<string> Removed { get; init; } = [];
 
-    internal static SaveOperationResult Fail(string error) => new() { Ok = false, Error = error };
+    internal string? FailureOperation { get; init; }
+    internal static SaveOperationResult Fail(string error, string? operation = null) =>
+        new() { Ok = false, Error = error, FailureOperation = operation };
 }
 
 /// <summary>
@@ -951,33 +954,230 @@ internal static class LauncherSaves
         }
     }
 
+    // A missing override inherits the global selection. An explicit empty override
+    // records a deletion, so the next launch cannot restore a slot from another root.
+    internal static string ActiveSlotFor(LauncherSettings settings, string repo) =>
+        repo.Length > 0 && settings.Saves.ActiveSlots.TryGetValue(repo, out string? slot)
+            ? slot ?? string.Empty : settings.Saves.ActiveSlot;
+
+    internal static string PendingSlotSourceFor(LauncherSettings settings, string repo)
+    {
+        string key = settings.Saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        return settings.Saves.PendingSlotSources.GetValueOrDefault(key) ?? string.Empty;
+    }
+
+    private static bool TryChangeSelection(LauncherSettings settings, Func<bool> persist, Action<SaveSettings> edit)
+    {
+        var saves = settings.Saves;
+        string previous = saves.ActiveSlot;
+        var slots = saves.ActiveSlots;
+        var sources = saves.PendingSlotSources;
+        var intents = saves.PendingSlotActivations;
+        saves.ActiveSlots = new(slots, StringComparer.OrdinalIgnoreCase);
+        saves.PendingSlotSources = new(sources, StringComparer.OrdinalIgnoreCase);
+        saves.PendingSlotActivations = new(intents, StringComparer.OrdinalIgnoreCase);
+        edit(saves);
+        if (TryPersistActivation(persist)) return true;
+        settings.Saves.ActiveSlot = previous;
+        settings.Saves.ActiveSlots = slots;
+        settings.Saves.PendingSlotSources = sources;
+        settings.Saves.PendingSlotActivations = intents;
+        return false;
+    }
+
+    internal static bool TryMarkActiveSlot(LauncherSettings settings, string repo, string source,
+        string slot, Func<bool> persist) => TryChangeSelection(settings, persist, saves =>
+    {
+        // A global pending source is bound to its original slot, even when a
+        // different repository is configured before that request is consumed.
+        if (repo.Length == 0 || !saves.PendingSlotSources.ContainsKey(string.Empty))
+            saves.ActiveSlot = slot;
+        if (repo.Length > 0) saves.ActiveSlots[repo] = slot;
+        QueueSlotSource(settings, repo, source);
+    });
+
+    internal static SaveOperationResult DeleteSelectedSlot(LauncherSettings settings, string repo, string currentRoot,
+        string source, string slot, Func<bool> persist)
+    {
+        if (!IsSafeSlotId(slot) || slot.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            !Path.IsPathFullyQualified(source))
+            return SaveOperationResult.Fail("没有指定存档", "SaveInvalid");
+        string root = CanonicalPath(source);
+        if (Path.GetDirectoryName(root) is null || !TryFindActivationSlot(root, slot, out string? relative) || relative is null)
+            return SaveOperationResult.Fail("无法唯一定位选中的存档。", "SaveConflict");
+
+        var saves = settings.Saves;
+        bool SameSlot(string? value) => string.Equals(value, slot, StringComparison.OrdinalIgnoreCase);
+        bool SameRoot(string path) => string.Equals(root, CanonicalPath(path), StringComparison.OrdinalIgnoreCase);
+        bool Affected(string key) => saves.PendingSlotSources.TryGetValue(key, out string? pending)
+            ? SameRoot(pending)
+            : key.Equals(repo, StringComparison.OrdinalIgnoreCase) && SameRoot(currentRoot);
+        var affected = saves.ActiveSlots.Where(pair => SameSlot(pair.Value) && Affected(pair.Key))
+            .Select(pair => pair.Key).ToList();
+        bool clearGlobal = SameSlot(saves.ActiveSlot) &&
+            (saves.PendingSlotSources.ContainsKey(string.Empty) ? Affected(string.Empty)
+                : Affected(repo) && SameSlot(ActiveSlotFor(settings, repo)));
+        if ((clearGlobal || affected.Count > 0) && !TryChangeSelection(settings, persist, updated =>
+            {
+                foreach (string key in affected)
+                {
+                    updated.ActiveSlots[key] = string.Empty;
+                    updated.PendingSlotSources.Remove(key);
+                    updated.PendingSlotActivations.Remove(key);
+                }
+                if (clearGlobal)
+                {
+                    updated.ActiveSlot = string.Empty;
+                    updated.PendingSlotSources.Remove(string.Empty);
+                    updated.PendingSlotActivations.Remove(string.Empty);
+                }
+            }))
+            return SaveOperationResult.Fail("未能保存存档选择。", "SavePersist");
+
+        // DeleteTree is best-effort. A user-requested delete must report I/O failure.
+        Directory.Delete(Path.Combine(root, relative), recursive: true);
+        return new SaveOperationResult { Ok = true, SavesDir = root };
+    }
+
+    // Even selecting the same slot again constitutes a new user request.
+    internal static void QueueSlotSource(LauncherSettings settings, string key, string source)
+    {
+        settings.Saves.PendingSlotActivations.Remove(key);
+        settings.Saves.PendingSlotSources[key] = source;
+    }
+
+    private static bool TryPersistActivation(Func<bool> persist)
+    {
+        try { return persist(); }
+        catch (Exception) { return false; }
+    }
+
+    // CanonicalPath resolves supported port aliases. Never follow links *inside* the
+    // resolved save tree during backup or replacement, including dangling links.
+    private static bool TryFindActivationSlot(string root, string slot, out string? relative)
+    {
+        relative = null;
+        if (new DirectoryInfo(root).LinkTarget != null) return false;
+        if (!Directory.Exists(root)) return !File.Exists(root);
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.TryPop(out string? dir))
+        {
+            foreach (var item in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+            {
+                if (item.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+                if (item is DirectoryInfo) pending.Push(item.FullName);
+            }
+        }
+        EnsureReplacementsRecovered(root);
+        // Unlike ListSlots, count incomplete containers too. A damaged duplicate
+        // could otherwise be selected first by the copy or timestamp update.
+        foreach (string provider in Directory.EnumerateDirectories(root))
+        {
+            if (!ProviderPattern.IsMatch(Path.GetFileName(provider))) continue;
+            foreach (string user in Directory.EnumerateDirectories(provider))
+            {
+                string dir = Path.Combine(user, slot);
+                if (!Directory.Exists(dir) && !File.Exists(dir)) continue;
+                if (relative != null || ReadSlot(dir) is null) return false;
+                relative = Path.GetRelativePath(root, dir);
+            }
+        }
+        return true;
+    }
+
+    private static string ActivationDigest(params string[] fields) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\0', fields))));
+
+    // Persist a fresh intent before replacing anything. A matching completion digest
+    // allows only the settings commit to be retried, even if the game has since written
+    // new progress. A crash without proof of completion requires explicit reselection.
     internal static SaveOperationResult? ApplyPendingSlot(LauncherSettings settings, string repo,
         string targetSavesDir, Func<bool> persist)
     {
         var saves = settings.Saves;
-        bool hasRepoSlot = saves.ActiveSlots.TryGetValue(repo, out string? repoSlot) && !string.IsNullOrEmpty(repoSlot);
-        string key = hasRepoSlot ? repo : string.Empty;
-        string slot = hasRepoSlot ? repoSlot! : saves.ActiveSlot;
+        string key = saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        string slot = ActiveSlotFor(settings, repo);
         if (!saves.PendingSlotSources.TryGetValue(key, out string? source))
             return null;
-        if (string.IsNullOrWhiteSpace(source) || !SlotPattern.IsMatch(slot))
-            return SaveOperationResult.Fail("待同步的存档路径或槽位无效，请重新选择存档。");
+        if (!IsSafeSlotId(slot) || string.IsNullOrWhiteSpace(source) || !Path.IsPathFullyQualified(source) ||
+            string.IsNullOrWhiteSpace(targetSavesDir) || !Path.IsPathFullyQualified(targetSavesDir) ||
+            slot.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return SaveOperationResult.Fail("待同步的存档路径或槽位无效，请重新选择存档。", "SaveInvalid");
 
-        if (!string.Equals(CanonicalPath(source), CanonicalPath(targetSavesDir), StringComparison.OrdinalIgnoreCase)
-            && ListSlots(targetSavesDir).Any(candidate => string.Equals(candidate.Id, slot, StringComparison.OrdinalIgnoreCase)))
+        static SaveOperationResult Conflict() =>
+            SaveOperationResult.Fail("无法确认存档同步状态，请核对当前游戏进度后重新选择存档。", "SaveConflict");
+        static SaveOperationResult PersistFailed() =>
+            SaveOperationResult.Fail("未能保存存档同步状态，请检查启动器数据目录后重试。", "SavePersist");
+
+        string operation = "SaveInvalid";
+        try
         {
-            var backup = Backup(settings, targetSavesDir, "before-activate", automatic: true);
-            if (!backup.Ok)
-                return backup;
+            string from = CanonicalPath(source);
+            string to = CanonicalPath(targetSavesDir);
+            bool same = string.Equals(from, to, StringComparison.OrdinalIgnoreCase);
+            if (Path.GetDirectoryName(from) is null || Path.GetDirectoryName(to) is null ||
+                (!same && (LauncherPaths.IsInside(from, to) || LauncherPaths.IsInside(to, from))))
+                return Conflict();
+
+            string marker = Path.Combine(LauncherPaths.DataDir, ".vi-slot-" + ActivationDigest(key.ToUpperInvariant()) + ".done");
+            string Proof(string id, string relative) => ActivationDigest(id, slot, from, to, relative);
+            if (!TryFindActivationSlot(to, slot, out string? targetSlot) ||
+                Directory.Exists(marker) || new FileInfo(marker).LinkTarget != null) return Conflict();
+            if (saves.PendingSlotActivations.TryGetValue(key, out string? previous))
+            {
+                var proof = new FileInfo(marker);
+                if (!Guid.TryParseExact(previous, "N", out _) || targetSlot is null ||
+                    !proof.Exists || proof.Length != 64 || File.ReadAllText(marker) != Proof(previous, targetSlot))
+                    return Conflict();
+            }
+            else
+            {
+                string? sourceSlot = targetSlot;
+                if (!same && !TryFindActivationSlot(from, slot, out sourceSlot)) return Conflict();
+                if (sourceSlot is null)
+                    return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。", "SaveSourceMissing");
+                if (!same && targetSlot != null)
+                {
+                    if (!sourceSlot.Equals(targetSlot, StringComparison.OrdinalIgnoreCase)) return Conflict();
+                    operation = "SaveBackup";
+                    var backup = Backup(settings, to, "before-activate", automatic: true);
+                    if (!backup.Ok) return SaveOperationResult.Fail(backup.Error, operation);
+                }
+
+                string id = Guid.NewGuid().ToString("N");
+                saves.PendingSlotActivations[key] = id;
+                if (!TryPersistActivation(persist))
+                {
+                    settings.Saves.PendingSlotActivations.Remove(key);
+                    return PersistFailed();
+                }
+                operation = "SaveCopy";
+                var result = EnsureSlotInSavesDir(from, to, slot);
+                if (!result.Ok) return SaveOperationResult.Fail(result.Error, operation);
+                operation = "SavePersist";
+                LauncherPaths.WriteAllTextAtomic(marker, Proof(id, sourceSlot));
+            }
+
+            // Normalize() can replace dictionaries during either persistence call.
+            string activation = settings.Saves.PendingSlotActivations[key];
+            settings.Saves.PendingSlotSources.Remove(key);
+            settings.Saves.PendingSlotActivations.Remove(key);
+            if (!TryPersistActivation(persist))
+            {
+                settings.Saves.PendingSlotSources[key] = source;
+                settings.Saves.PendingSlotActivations[key] = activation;
+                return PersistFailed();
+            }
+            try { File.Delete(marker); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            return new SaveOperationResult { Ok = true, SavesDir = to };
         }
-        var result = EnsureSlotInSavesDir(source, targetSavesDir, slot);
-        if (!result.Ok)
-            return result;
-        saves.PendingSlotSources.Remove(key);
-        if (persist())
-            return result;
-        saves.PendingSlotSources[key] = source;
-        return SaveOperationResult.Fail("未能保存存档同步状态，请检查启动器数据目录后重试。");
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                                        or NotSupportedException or ArgumentException)
+        {
+            return SaveOperationResult.Fail("存档同步失败，请检查存档目录并重新选择存档。", operation);
+        }
     }
 
     /// <summary>
@@ -1009,29 +1209,6 @@ internal static class LauncherSaves
                     try { File.SetLastWriteTime(file, now); }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
                 }
-                return new SaveOperationResult { Ok = true, SavesDir = savesDir };
-            }
-        }
-        return SaveOperationResult.Fail("没有找到这个存档槽");
-    }
-
-    internal static SaveOperationResult DeleteSlot(string savesDir, string slotId)
-    {
-        // 这里以前只判空：slotId 一旦带上 ".."，Path.Combine 就会指到槽位之外，
-        // 而下面是 DeleteTree —— 删存档的入口必须和 EnsureSlotInSavesDir 用同一把尺子。
-        if (savesDir.Length == 0 || !IsSafeSlotId(slotId))
-            return SaveOperationResult.Fail("没有指定存档");
-
-        foreach (string providerDir in SafeDirectories(savesDir))
-        {
-            if (!ProviderPattern.IsMatch(Path.GetFileName(providerDir)))
-                continue;
-            foreach (string userDir in SafeDirectories(providerDir))
-            {
-                string slotDir = Path.Combine(userDir, slotId);
-                if (!Directory.Exists(slotDir))
-                    continue;
-                LauncherPaths.DeleteTree(slotDir);
                 return new SaveOperationResult { Ok = true, SavesDir = savesDir };
             }
         }

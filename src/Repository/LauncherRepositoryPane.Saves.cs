@@ -285,7 +285,11 @@ public sealed partial class LauncherRepositoryPane
                 string active = ActiveSlotForCurrentRepo();
                 var imported = result.Slots.FirstOrDefault(s => string.Equals(s.Id, active, StringComparison.OrdinalIgnoreCase))
                     ?? result.Slots[0];
-                MarkActiveSlot(result.SavesDir, imported.Id, refreshUi: false);
+                if (!MarkActiveSlot(result.SavesDir, imported.Id, refreshUi: false))
+                {
+                    RefreshSaves();
+                    return;
+                }
             }
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesImportDone"), result.Imported)
@@ -407,25 +411,28 @@ public sealed partial class LauncherRepositoryPane
     }
 
     /// <summary>Queue the selected source for the next launch, when the port's actual save root is known.</summary>
-    internal void MarkActiveSlot(string sourceSavesDir, string slotId, bool refreshUi = true)
+    internal bool MarkActiveSlot(string sourceSavesDir, string slotId, bool refreshUi = true)
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
-        settings.Saves.ActiveSlot = slotId;
-        if (repo.Length > 0)
-            settings.Saves.ActiveSlots[repo] = slotId;
-
-        settings.Saves.PendingSlotSources[repo] = sourceSavesDir;
-
-        LauncherRuntime.Save();
+        if (!LauncherSaves.TryMarkActiveSlot(settings, repo, sourceSavesDir, slotId,
+                () => LauncherSettingsStore.Save(settings)))
+        {
+            ShowSavesNotice("savesSelectionSaveFailed");
+            return false;
+        }
         ShowSavesNoticeText(string.Format(Get("savesActiveDone"), slotId));
         if (refreshUi)
             RefreshSaves();
+        return true;
     }
 
     private async Task DeleteSlotAsync(string sourceSavesDir, string slotId)
     {
         var settings = LauncherRuntime.Settings;
+        string repo = settings.Ui.SelectedRepo;
+        string currentRoot = SavesDirNow();
+        string targetDir = string.IsNullOrEmpty(sourceSavesDir) ? currentRoot : sourceSavesDir;
         var theme = DialogTheme();
         var dialog = LauncherDialog.Create(XamlRoot, theme, Get("savesDeleteTitle"),
             LauncherDialog.Text(string.Format(Get("savesDeleteBody"), slotId), theme),
@@ -438,25 +445,18 @@ public sealed partial class LauncherRepositoryPane
 
         try
         {
-            string targetDir = string.IsNullOrEmpty(sourceSavesDir) ? SavesDirNow() : sourceSavesDir;
-            var result = LauncherSaves.DeleteSlot(targetDir, slotId);
-            if (!result.Ok)
+            if (!ReferenceEquals(settings, LauncherRuntime.Settings) ||
+                !string.Equals(repo, settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase))
             {
-                ShowSavesNoticeText(result.Error ?? Get("savesDeleteFailed"));
+                ShowSavesNotice("savesDeleteFailed");
                 return;
             }
-            if (string.Equals(settings.Saves.ActiveSlot, slotId, StringComparison.OrdinalIgnoreCase))
+            var result = LauncherSaves.DeleteSelectedSlot(settings, repo, currentRoot, targetDir, slotId,
+                () => LauncherSettingsStore.Save(settings));
+            if (!result.Ok)
             {
-                settings.Saves.ActiveSlot = string.Empty;
-                foreach (string key in settings.Saves.ActiveSlots
-                             .Where(pair => string.Equals(pair.Value, slotId, StringComparison.OrdinalIgnoreCase))
-                             .Select(pair => pair.Key).ToList())
-                {
-                    settings.Saves.ActiveSlots.Remove(key);
-                    settings.Saves.PendingSlotSources.Remove(key);
-                }
-                settings.Saves.PendingSlotSources.Remove(string.Empty);
-                LauncherRuntime.Save();
+                ShowSavesNotice(result.FailureOperation == "SavePersist" ? "savesSelectionSaveFailed" : "savesDeleteFailed");
+                return;
             }
             ShowSavesNotice("savesDeleteDone");
             RefreshSaves();
@@ -471,8 +471,6 @@ public sealed partial class LauncherRepositoryPane
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
-        if (repo.Length > 0 && settings.Saves.ActiveSlots.TryGetValue(repo, out string? perRepo) && perRepo.Length > 0)
-            return perRepo;
-        return settings.Saves.ActiveSlot;
+        return LauncherSaves.ActiveSlotFor(settings, repo);
     }
 }

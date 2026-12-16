@@ -294,6 +294,22 @@ internal static class RepositoryExtras
         return key.Length > 0 ? $"{DoneState}:{key}" : DoneState;
     }
 
+    // Older catalogs ship MinGW as optional. Keep the user's choice, but a saved
+    // installation fingerprint cannot attest to the DLLs currently on disk.
+    private static bool IsMinGwFiles(RepositoryExtra extra) =>
+        !extra.IsMod && extra.Id.Equals("mingw-runtime", StringComparison.OrdinalIgnoreCase)
+        && extra.Source is { Kind: "files", Files.Count: > 0 };
+
+    internal static async Task<bool> IsOptionalInstalledForLaunchAsync(string? state, string target,
+        RepositoryExtra extra, string portDir, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!IsMinGwFiles(extra)) return IsInstalled(state, target, extra);
+        if (!string.Equals(state, InstalledState(extra, target), StringComparison.OrdinalIgnoreCase))
+            return false;
+        return (await CheckRequiredFilesAsync(extra, target, token, portDir).ConfigureAwait(false)).Installed;
+    }
+
     /// <summary>启动流程与设置页共用。旧版可能在拒绝无哈希文件前就留下了 marker 和普通 done。</summary>
     internal static bool IsInstalled(string? state, string target, RepositoryExtra extra)
     {
@@ -423,8 +439,8 @@ internal static class RepositoryExtras
         string repo = "", string version = "")
     {
         token.ThrowIfCancellationRequested();
-        if (extra.Required)
-            return await Task.Run(() => InstallRequiredAsync(extra, target, portDir, log, report, token), token)
+        if (extra.Required || IsMinGwFiles(extra))
+            return await Task.Run(() => InstallVerifiedFilesAsync(extra, target, portDir, log, report, token), token)
                 .ConfigureAwait(false);
         if (extra.Id.Length == 0)
             return new(false, "契约里这条 extras 没有 id");
@@ -475,7 +491,7 @@ internal static class RepositoryExtras
     }
 
     // ------------------------------------------------------------------ 启动器下载（source）
-    private static async Task<RepositoryExtraInstallOutcome> InstallRequiredAsync(RepositoryExtra extra, string target,
+    private static async Task<RepositoryExtraInstallOutcome> InstallVerifiedFilesAsync(RepositoryExtra extra, string target,
         string portDir, ExtraLog log, Action<string, double?> report, CancellationToken token)
     {
         try
@@ -500,7 +516,7 @@ internal static class RepositoryExtras
                     if (!download.Ok)
                     {
                         var status = await CheckRequiredFilesAsync(extra, target, token, portDir).ConfigureAwait(false);
-                        return status.Installed ? new(true, "必需组件已校验")
+                        return status.Installed ? new(true, "组件已校验")
                             : download with { IntegrityFailure = download.IntegrityFailure || status.IntegrityFailure };
                     }
                     // LauncherNet 已校验 .part 后才发布到随机暂存文件。原件直到此刻仍然可用。
@@ -519,8 +535,8 @@ internal static class RepositoryExtras
                 }
             }
             var final = await CheckRequiredFilesAsync(extra, target, token, portDir).ConfigureAwait(false);
-            return final.Installed ? new(true, "必需组件已校验")
-                : new(false, "必需组件写入后复核失败") { IntegrityFailure = true };
+            return final.Installed ? new(true, "组件已校验")
+                : new(false, "组件写入后复核失败") { IntegrityFailure = true };
         }
         catch (Exception error) when (IsFileCheckError(error))
         {

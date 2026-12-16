@@ -45,7 +45,12 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             or "launch-executable" or "launch-save" or "launch-process" or "launch-early-exit" or "precompile")) return null;
         var cause = error?.GetBaseException();
         if (cause is OperationCanceledException && operation != "Timeout") return null;
-        string op = operation is "NoRepository" or "NoVersion" or "NoBuild" or "Registration" or "Quota" or "Authorization"
+        // The dialog can include private paths and localized filenames. Keep these
+        // outcomes tied to the actual branch, independent of words in those paths.
+        bool structured = (stage, operation) is
+            ("launch-save", "SaveInvalid" or "SaveSourceMissing" or "SaveBackup" or "SaveCopy" or "SavePersist" or "SaveConflict")
+            or ("launch-archives", "ArchivesNested" or "ArchivesEmpty" or "ArchivesPartial");
+        string op = structured ? operation! : operation is "NoRepository" or "NoVersion" or "NoBuild" or "Registration" or "Quota" or "Authorization"
             or "Network" or "Create" or "Write" or "Missing" or "Invalid" or "XboxTitle" or "Manual" or "Automatic"
             or "Required" or "Optional" or "Custom" or "SeriesS" or "Larp" or "Timeout" or "BeforeWindow"
             or "EarlyExit" ? operation : "none";
@@ -59,7 +64,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
                 @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+)?)\z")
             ? installedVersion : "unknown";
         int? http = (int?)(error as HttpRequestException)?.StatusCode;
-        string text = detail ?? error?.Message ?? "";
+        string text = structured ? "" : detail ?? error?.Message ?? "";
         if (text.Length > 4096) text = text[..4096];
         var match = Regex.Match(text, @"\bHTTP(?:/[12](?:\.\d)?)?[\s:]+([45]\d\d)\b", RegexOptions.IgnoreCase);
         if (!http.HasValue && match.Success) http = int.Parse(match.Groups[1].Value);
