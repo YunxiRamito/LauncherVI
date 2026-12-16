@@ -261,7 +261,7 @@ public sealed partial class MainWindow
             PreferencesPane.SetDismissFocus(enabled ? SettingsRailButton : SettingsButton);
 
         bool overlayOpen = MainOverlayOpen;
-        bool show = enabled && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;
+        bool show = enabled && !_startupHomePending && !overlayOpen && !_launchLoadingScreenOpen && !_themePlaybackHidesCaption;
         SetSettingsRailVisible(show, animate: !overlayOpen);
         UpdateFocusTargets();
         // Fixed cloud sources refresh once per launch (see StartCloudArchiveRefresh).

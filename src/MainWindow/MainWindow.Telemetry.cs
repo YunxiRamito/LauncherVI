@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         if (LauncherRuntime.Settings.WelcomePending)
         {
             _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
-            if (!_hasProtocolActivation && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
+            if (WelcomeHost.Visibility == Visibility.Visible)
                 await ShowWelcomeAsync();
             return;
         }

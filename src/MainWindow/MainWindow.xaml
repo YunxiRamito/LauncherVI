@@ -596,6 +596,8 @@
            低于 20 就自然被盖住，同时仍高于主界面内容（1–9）。
            键盘：整棵子树不参与方向键导航，否则从仓库按钮按 ↑ 会落到浮层按钮上。
         -->
+        <Grid x:Name="WelcomeHost" Grid.Row="1" Canvas.ZIndex="18" Visibility="Collapsed"
+              Background="{StaticResource SurfaceBrush}" AutomationProperties.AutomationId="LauncherWelcome" />
         <Canvas x:Name="PluginOverlayHost" Grid.Row="1" Canvas.ZIndex="15"
                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                 IsHitTestVisible="False" Visibility="Collapsed" IsTabStop="False"

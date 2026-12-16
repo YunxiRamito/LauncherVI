@@ -1,3 +1,4 @@
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -8,6 +9,71 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private Storyboard? _homeMotion;
+    private bool _startupHomePending;
+
+    private void BeginHomeStartup()
+    {
+        bool welcome = LauncherRuntime.Settings.WelcomePending && !_hasProtocolActivation &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE"));
+        bool intro = !_hasProtocolActivation && !_reduceMotion && !_highContrast &&
+            _appearance.UseLauncherIntro && _activeThemePack is not null && !LauncherSingleInstance.NotificationProbe;
+        _startupHomePending = welcome || intro;
+        if (!_startupHomePending)
+        {
+            if (!_themePlaybackHidesCaption)
+            {
+                TransitionHomeChrome(show: true);
+                if (!MainInteractionBlocked) LaunchButton.Focus(FocusState.Programmatic);
+            }
+            return;
+        }
+
+        // Reserve the native caption for dragging and closing. The transparent
+        // home controls must not take clicks or keyboard focus behind the guide.
+        TitleBarRight.IsHitTestVisible = false;
+        SetMainInteractive(false);
+        SetSettingsRailVisible(false, animate: false);
+        if (welcome) WelcomeHost.Visibility = Visibility.Visible;
+    }
+
+    private async Task CompleteHomeStartupAsync()
+    {
+        bool welcome = WelcomeHost.Visibility == Visibility.Visible;
+        try
+        {
+            Task consent = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
+            // Only first-run choices affect which intro to play. Never wait on
+            // the ordinary background Star Scout refresh to display the home UI.
+            if (welcome) await consent;
+            if (_startupHomePending && !_closed)
+                await StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
+        }
+        finally
+        {
+            if (_startupHomePending && !_closed)
+            {
+                _startupHomePending = false;
+                WelcomeHost.Visibility = Visibility.Collapsed;
+                WelcomeHost.Children.Clear();
+                TitleBarRight.IsHitTestVisible = true;
+                if (!_themePlaybackHidesCaption)
+                {
+                    OnMaximizeAllowedChanged(IsMaximizeAllowed);
+                    TransitionHomeChrome(show: true);
+                }
+                ApplySettingsRail();
+                ApplyOverlayVisibility();
+                RefreshMainInteractive();
+                if (welcome && _pendingProtocolRequest is { } request)
+                {
+                    _pendingProtocolRequest = null;
+                    StartProtocolRequest(request);
+                }
+                else if (!MainInteractionBlocked && !_hasProtocolActivation)
+                    LaunchButton.Focus(FocusState.Programmatic);
+            }
+        }
+    }
 
     private void TransitionHomeChrome(bool show)
     {

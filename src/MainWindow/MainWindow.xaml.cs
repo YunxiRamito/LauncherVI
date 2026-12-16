@@ -342,8 +342,12 @@ public sealed partial class MainWindow : Window
             return;
 
         _themePlaybackHidesCaption = hideCaption;
-        if (hideCaption)
+        bool startup = _startupHomePending;
+        if (hideCaption && !startup)
             TransitionHomeChrome(show: false);
+        if (hideCaption && startup && ThemePlayback.HasLauncherRun)
+            WelcomeHost.Visibility = Visibility.Collapsed;
+        ApplyOverlayVisibility();
         ApplySettingsRail();
         if (hideCaption)
         {
@@ -360,7 +364,8 @@ public sealed partial class MainWindow : Window
             {
                 RefreshMainInteractive();
                 OnMaximizeAllowedChanged(IsMaximizeAllowed);
-                TransitionHomeChrome(show: true);
+                if (!startup && !_startupHomePending)
+                    TransitionHomeChrome(show: true);
             }
         });
     }
@@ -537,11 +542,8 @@ public sealed partial class MainWindow : Window
         if (Root.XamlRoot is { } xamlRoot)
             xamlRoot.Changed += ContentRoot_Changed;
         ResizeScaledContent(ContentViewport.ActualWidth, ContentViewport.ActualHeight);
-        LaunchButton.Focus(FocusState.Programmatic);
+        BeginHomeStartup();
         _greetingTimer.Start();
-
-        if (!_themePlaybackHidesCaption)
-            TransitionHomeChrome(show: true);
         UpdateFocusTargets();
         UpdateCaptionInset();
         WireRenderSuspension();
@@ -589,9 +591,8 @@ public sealed partial class MainWindow : Window
             _ = StartupStepAsync("account-session", RestoreAccountAsync());
             _ = StartupStepAsync("configuration", RefreshConfigurationAsync(_lifetime.Token));
             _ = StartupStepAsync("telemetry-install", LauncherTelemetryClient.ReportInstallAsync(LauncherBuildInfo.DisplayVersion, _lifetime.Token));
-            _ = StartupStepAsync("telemetry-consent", InitializeTelemetryConsentAsync());
             _ = StartupStepAsync("dashboard-cards", RefreshDashboardCardsAsync());
-            _ = StartupStepAsync("theme-intro", PlayStartupThemeIntroAsync());
+            _ = StartupStepAsync("home", CompleteHomeStartupAsync());
             ScheduleAutoPruneShaders("startup");
             RunUiProbe();
         });
@@ -810,7 +811,7 @@ public sealed partial class MainWindow : Window
     private bool MainOverlayOpen => PreferencesPane.IsOpen || ConsolePane.IsOpen || ParamsFlyout.IsOpen
         || AiChatDrawer.IsOpen || RepositoryPicker.IsOpen;
 
-    private bool MainInteractionBlocked => _closed || _themePlaybackHidesCaption || _launchLoadingScreenOpen
+    private bool MainInteractionBlocked => _closed || _startupHomePending || _themePlaybackHidesCaption || _launchLoadingScreenOpen
         || _customRepositoryDialogOpen || MainOverlayOpen;
 
     private void SetMainInteractive(bool enabled)
