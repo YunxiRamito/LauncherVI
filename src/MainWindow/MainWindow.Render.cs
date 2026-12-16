@@ -79,6 +79,7 @@ public sealed partial class MainWindow
     private void ApplyThemeSurfaceState(string reason)
     {
         bool minimized = IsWindowMinimized();
+        SyncHomeMotionWithWindow(minimized);
         SetThemeSurfaceSuspended(minimized, $"{reason}·最小化={minimized}");
     }
 
