@@ -47,6 +47,33 @@ try
             Assert(!UpdateHelperLauncher.IsLongHelperPathFailure(executable, 5), "access denied is not a length failure");
         }
         Console.WriteLine("PASS: helper startup diagnostics at 259/260/280, missing file and access denied");
+
+        Assert(UpdateHelperStaging.StagingDirectoryError(206) is UpdateHelperPathTooLongException
+            { InnerException: System.ComponentModel.Win32Exception { NativeErrorCode: 206 } },
+            "staging path errors retain the native error for diagnostics");
+        foreach (int code in new[] { 2, 3, 5 })
+            Assert(UpdateHelperStaging.StagingDirectoryError(code) is System.ComponentModel.Win32Exception e
+                && e.NativeErrorCode == code, "ordinary directory errors retain their native code");
+
+        // A long-path-aware host may create this directory successfully.
+        // Exercise the real Win32 call without requiring a particular machine policy.
+        if (root.Length <= 206)
+        {
+            string parent = Path.Combine(root, new string('p', 207 - root.Length));
+            try
+            {
+                string created = UpdateHelperStaging.CreateUniqueDirectory(parent, "helper-");
+                Assert(created.Length == 248 && Directory.Exists(created), "long path supported");
+                Console.WriteLine("PASS: Windows accepted the 248-character staging directory");
+            }
+            catch (UpdateHelperPathTooLongException error)
+            {
+                Assert(error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 206 },
+                    "only Win32 206 is classified as an overlong staging path");
+                Console.WriteLine("PASS: Windows returned 206 for the 248-character staging directory");
+            }
+        }
+        Console.WriteLine("PASS: staging path error classification");
     }
     if (helperPathOnly) return;
     if (!watchdogOnly && OperatingSystem.IsWindows())

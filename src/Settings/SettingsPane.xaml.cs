@@ -1230,6 +1230,7 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.ApplyCornerRadius(control);
         WorkshopControl.ApplyCornerRadius(control);
         AiIntegrationControl.ApplyCornerRadius(control);
+        LauncherCornerStyle.Sweep(PluginsControl, rounded);
         LauncherCornerStyle.Sweep(AboutPeopleHost, rounded);
         _focusFrost.SyncAllCornerRadii();
 
@@ -1728,6 +1729,8 @@ public sealed partial class SettingsPane : UserControl
         if (workshop)
             WorkshopControl.OnOpened();
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
+        if (plugins)
+            PluginsControl.Refresh();
         AiIntegrationControl.Visibility = aiIntegration ? Visibility.Visible : Visibility.Collapsed;
         if (aiIntegration)
             AiIntegrationControl.Refresh();

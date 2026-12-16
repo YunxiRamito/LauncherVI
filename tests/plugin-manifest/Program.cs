@@ -42,6 +42,8 @@ internal static class Program
         DanmakuManifestSettingsAreRenderable();
         ModsRoundTrip();
         CapabilitiesAreClassified();
+        CapabilityPolicyChecks();
+        CapabilitySessionAndWriteChecks();
         TonesMapToPaletteKeys();
         DeclarativePluginIsLoadable();
 
@@ -145,6 +147,162 @@ internal static class Program
             return;
         }
         Check("可加载", manifest.IsLoadable(out string reason), reason);
+    }
+
+    /// <summary>Session binding, non-inherited extra capabilities, and actual restart protection.</summary>
+    private static void CapabilitySessionAndWriteChecks()
+    {
+        static PluginManifest M(string id, params string[] capabilities) => new()
+        {
+            Id = id,
+            EntryAssembly = "x.dll",
+            EntryType = "X.Plugin",
+            Capabilities = [.. capabilities],
+        };
+
+        var allOn = new CapabilityGrants(true, true, true);
+        var a = M("com.test.session.a", PluginCapabilities.ModsLaunch, PluginCapabilities.ThemeOverride, PluginCapabilities.StorageWrite);
+        var b = M("com.test.session.b", PluginCapabilities.ModsLaunch, PluginCapabilities.ThemeOverride, PluginCapabilities.StorageWrite);
+        const string identity1 = "session-identity-v1";
+        const string identity2 = "session-identity-v2";
+        const string identityB = "session-identity-b";
+        var state = new PluginCapabilityPolicyState();
+        state.Migrate();
+        state.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity1);
+
+        var grown = M(a.Id, PluginCapabilities.ModsLaunch, PluginCapabilities.ThemeOverride, PluginCapabilities.StorageWrite);
+        Check("同身份新增能力不自动继承", !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ThemeOverride, allOn, state, identity1, out _) &&
+              !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.StorageWrite, allOn, state, identity1, out _));
+        state.SetGrant(a.Id, PluginCapabilities.ThemeOverride, true, identity1);
+        Check("只授予本次新增能力，另一新增能力仍拒绝",
+            PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ModsLaunch, allOn, state, identity1, out _) &&
+            PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ThemeOverride, allOn, state, identity1, out _) &&
+            !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.StorageWrite, allOn, state, identity1, out _));
+
+        state.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity2);
+        Check("换身份后只授予本次能力，不继承旧身份能力",
+            PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ModsLaunch, allOn, state, identity2, out _) &&
+            !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ThemeOverride, allOn, state, identity2, out _) &&
+            !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.StorageWrite, allOn, state, identity2, out _));
+        Check("换身份后旧身份不能继续用旧授权", !PluginCapabilityPolicy.Decide(grown, PluginCapabilities.ModsLaunch, allOn, state, identity1, out _) &&
+              state.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identity1) == PluginCapabilityConsentState.IdentityMismatch);
+
+        var shrink = new PluginCapabilityPolicyState();
+        shrink.Migrate();
+        shrink.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity1);
+        shrink.SetGrant(a.Id, PluginCapabilities.StorageWrite, true, identity1);
+        shrink.SetGrant(b.Id, PluginCapabilities.ModsLaunch, true, identityB);
+        Check("清单收缩移除未声明能力授权",
+            shrink.PruneUndeclaredCapabilities(a.Id, identity1, [PluginCapabilities.ModsLaunch]));
+        var reAdded = M(a.Id, PluginCapabilities.ModsLaunch, PluginCapabilities.StorageWrite);
+        Check("被移除能力重新声明后不复活",
+            !PluginCapabilityPolicy.Decide(reAdded, PluginCapabilities.StorageWrite, allOn, shrink, identity1, out _) &&
+            shrink.GetConsentState(a.Id, PluginCapabilities.StorageWrite, identity1) == PluginCapabilityConsentState.Unset);
+        Check("收缩不删除仍声明能力", PluginCapabilityPolicy.Decide(reAdded, PluginCapabilities.ModsLaunch, allOn, shrink, identity1, out _));
+        Check("收缩不影响其他插件", PluginCapabilityPolicy.Decide(b, PluginCapabilities.ModsLaunch, allOn, shrink, identityB, out _));
+        Check("身份失配不误删旧身份记录",
+            !shrink.PruneUndeclaredCapabilities(a.Id, identity2, [PluginCapabilities.ModsLaunch]) &&
+            shrink.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identity1) == PluginCapabilityConsentState.Granted);
+
+        var missingIdentity = new PluginCapabilityPolicyState();
+        missingIdentity.Migrate();
+        Check("空身份不授予受控能力",
+            !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, missingIdentity, "", out string noIdentity) &&
+            noIdentity.Contains("尚未获得", StringComparison.Ordinal));
+        missingIdentity.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity1);
+        Check("空当前身份不借用已有授权",
+            !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, missingIdentity, "", out string emptyIdentity) &&
+            emptyIdentity.Contains("身份证据", StringComparison.Ordinal));
+
+        var sessions = new PluginCapabilitySessionRegistry();
+        object first = new(), second = new();
+        sessions.Activate(first, identity1);
+        Check("会话激活只接受本身份", sessions.IsActive(first, identity1) && !sessions.IsActive(first, identity2));
+        sessions.Activate(second, identity1);
+        Check("同身份重载后旧会话失效", !sessions.IsActive(first, identity1) && sessions.IsActive(second, identity1));
+        sessions.Deactivate(second);
+        Check("停用后新会话同样失效", !sessions.IsActive(second, identity1));
+        object noIdentitySession = new();
+        sessions.Activate(noIdentitySession, "");
+        Check("缺身份会话不能授权受控能力",
+            sessions.IsActive(noIdentitySession, "") &&
+            !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, missingIdentity, "", out _));
+
+        string root = Path.Combine(Path.GetTempPath(), "plugin-policy-session-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Main write blocked, fail-closed marker writable: restart is actually protected.
+            string protectedPath = Path.Combine(root, "protected.json");
+            string protectedMarker = Path.Combine(root, "protected.fail-closed");
+            var protectedStore = new PluginCapabilityPolicyStore(protectedPath, protectedMarker);
+            protectedStore.Load();
+            Check("保护夹具迁移成功", protectedStore.Migrate());
+            Check("基线授权写入为 Saved",
+                protectedStore.SetGrantWithResult(a.Id, PluginCapabilities.ModsLaunch, true, identity1).Protection ==
+                PluginCapabilityWriteProtection.Saved);
+            using (var hold = new FileStream(protectedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var result = protectedStore.SetGrantWithResult(a.Id, PluginCapabilities.ModsLaunch, false, identity1);
+                Check("主文件失败但标记成功返回 FailClosedPersisted",
+                    !result.Saved && result.RestartProtected &&
+                    result.Protection == PluginCapabilityWriteProtection.FailClosedPersisted);
+                Check("标记保护下本次撤销立即生效",
+                    !protectedStore.Decide(grown, PluginCapabilities.ModsLaunch, allOn, identity1, out _) &&
+                    protectedStore.FailClosedOnLoad);
+            }
+            var protectedReload = new PluginCapabilityPolicyStore(protectedPath, protectedMarker);
+            protectedReload.Load();
+            Check("标记保护下重启不复活", protectedReload.FailClosedOnLoad &&
+                  !protectedReload.Decide(grown, PluginCapabilities.ModsLaunch, allOn, identity1, out _));
+
+            // Both the main write and marker write fail: revocation is memory-only.
+            string unprotectedPath = Path.Combine(root, "unprotected.json");
+            string blockedParent = Path.Combine(root, "blocked-parent");
+            File.WriteAllText(blockedParent, "fixture");
+            string unprotectedMarker = Path.Combine(blockedParent, "unprotected.fail-closed");
+            var unprotectedStore = new PluginCapabilityPolicyStore(unprotectedPath, unprotectedMarker);
+            unprotectedStore.Load();
+            Check("无保护夹具迁移成功", unprotectedStore.Migrate());
+            Check("无保护夹具基线授权成功", unprotectedStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity1));
+            using (var hold = new FileStream(unprotectedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var result = unprotectedStore.SetGrantWithResult(a.Id, PluginCapabilities.ModsLaunch, false, identity1);
+                Check("主文件与标记都失败返回 Unprotected",
+                    !result.Saved && !result.RestartProtected &&
+                    result.Protection == PluginCapabilityWriteProtection.Unprotected);
+                Check("无保护时撤销只在当前内存生效",
+                    !unprotectedStore.Decide(grown, PluginCapabilities.ModsLaunch, allOn, identity1, out _) &&
+                    !unprotectedStore.FailClosedOnLoad);
+            }
+            var resurrected = new PluginCapabilityPolicyStore(unprotectedPath, unprotectedMarker);
+            resurrected.Load();
+            Check("无重启保护时旧授权确实可能复活，不能声称安全",
+                !resurrected.FailClosedOnLoad &&
+                resurrected.Decide(grown, PluginCapabilities.ModsLaunch, allOn, identity1, out _));
+
+            // Pruning dormant choices is persisted across restart.
+            string prunePath = Path.Combine(root, "prune.json");
+            string pruneMarker = Path.Combine(root, "prune.fail-closed");
+            var pruneStore = new PluginCapabilityPolicyStore(prunePath, pruneMarker);
+            pruneStore.Load();
+            pruneStore.Migrate();
+            Check("收缩夹具授权写入成功",
+                pruneStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identity1) &&
+                pruneStore.SetGrant(a.Id, PluginCapabilities.StorageWrite, true, identity1));
+            Check("收缩授权持久化成功",
+                pruneStore.PruneUndeclaredCapabilities(a.Id, identity1, [PluginCapabilities.ModsLaunch]).Saved);
+            var pruneReload = new PluginCapabilityPolicyStore(prunePath, pruneMarker);
+            pruneReload.Load();
+            Check("重启后被移除能力不复活且仍声明能力保留",
+                !pruneReload.Decide(grown, PluginCapabilities.StorageWrite, allOn, identity1, out _) &&
+                pruneReload.GetConsentState(a.Id, PluginCapabilities.StorageWrite, identity1) == PluginCapabilityConsentState.Unset &&
+                pruneReload.Decide(grown, PluginCapabilities.ModsLaunch, allOn, identity1, out _));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>
@@ -286,6 +444,184 @@ internal static class Program
 
     }
 
+    /// <summary>
+    /// Per-plugin capability policy: explicit consent, read-only status, failed-grant
+    /// rollback, revocation protection, failed-save restart, and concurrent writes.
+    /// </summary>
+    private static void CapabilityPolicyChecks()
+    {
+        static PluginManifest M(string id, params string[] capabilities) => new()
+        {
+            Id = id,
+            EntryAssembly = "x.dll",
+            EntryType = "X.Plugin",
+            Capabilities = [.. capabilities],
+        };
+
+        var allOn = new CapabilityGrants(true, true, true);
+        var a = M("com.test.policy.a", PluginCapabilities.ThemeOverride, PluginCapabilities.ModsLaunch, PluginCapabilities.StorageWrite);
+        var b = M("com.test.policy.b", PluginCapabilities.ThemeOverride, PluginCapabilities.ModsLaunch, PluginCapabilities.StorageWrite);
+        const string identityA = "identity-a-v1";
+        const string identityA2 = "identity-a-v2";
+        const string identityB = "identity-b";
+
+        var legacy = new PluginCapabilityPolicyState();
+        Check("未建立策略时不授予受控能力", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out _));
+        Check("未建立策略时状态为 Unset 而非身份失配", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+        legacy.Migrate();
+        Check("迁移只建策略不自动授权已有插件", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out _));
+        Check("迁移不自动授权新插件", !PluginCapabilityPolicy.Decide(b, PluginCapabilities.ModsLaunch, allOn, legacy, identityB, out _));
+        Check("新插件状态为 Unset 而非身份失配", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+        Check("缺失记录不以身份失配解释", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out string missingReason) &&
+              missingReason.Contains("尚未获得", StringComparison.Ordinal) && !missingReason.Contains("不一致", StringComparison.Ordinal));
+
+        legacy.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identityA);
+        Check("迁移后显式授权可用", PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out _));
+        Check("显式授权状态为 Granted", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Granted);
+        Check("未授权能力状态为 Unset", legacy.GetConsentState(a.Id, PluginCapabilities.StorageWrite, identityA) == PluginCapabilityConsentState.Unset);
+
+        var themeOff = new CapabilityGrants(false, true, true);
+        Check("全局主题否决压过插件授权", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ThemeOverride, themeOff, legacy, identityA, out _));
+        Check("全局主题否决不影响 Mod 决策", PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, themeOff, legacy, identityA, out _));
+
+        legacy.SetGrant(a.Id, PluginCapabilities.ModsLaunch, false, identityA);
+        Check("撤销 A 的 Mod 授权立即拒绝", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out _));
+        Check("撤销状态为 Revoked", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Revoked);
+        Check("撤销 A 不污染 B", !PluginCapabilityPolicy.Decide(b, PluginCapabilities.ModsLaunch, allOn, legacy, identityB, out _));
+
+        Check("同 ID 不同身份返回 IdentityMismatch", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA2) == PluginCapabilityConsentState.IdentityMismatch);
+        Check("同 ID 不同身份不继承授权", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA2, out _));
+        legacy.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identityA2);
+        Check("同 ID 新身份显式授权只对新身份生效", PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA2, out _));
+        Check("同 ID 新身份授权状态为 Granted", legacy.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA2) == PluginCapabilityConsentState.Granted);
+        Check("同 ID 替换后旧身份授权失效", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, legacy, identityA, out _));
+        Check("同 ID 新身份不会带走旧匹配能力", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.StorageWrite, allOn, legacy, identityA2, out _));
+
+        var unverified = new PluginCapabilityPolicyState();
+        unverified.Migrate();
+        unverified.Plugins[a.Id] = new PluginCapabilityRecord
+        {
+            Identity = string.Empty,
+            Grants = { [PluginCapabilities.ModsLaunch] = true },
+        };
+        Check("缺少身份证据不推断为身份失配", unverified.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+        Check("缺少身份证据不授予能力", !PluginCapabilityPolicy.Decide(a, PluginCapabilities.ModsLaunch, allOn, unverified, identityA, out string missingEvidence) &&
+              missingEvidence.Contains("身份证据", StringComparison.Ordinal));
+
+        var missingDeclaration = M("com.test.policy.b", PluginCapabilities.ModsLaunch, PluginCapabilities.StorageWrite);
+        legacy.SetGrant(b.Id, PluginCapabilities.ThemeOverride, true, identityB);
+        Check("未声明能力即使显式授权仍拒绝", !PluginCapabilityPolicy.Decide(missingDeclaration, PluginCapabilities.ThemeOverride, allOn, legacy, identityB, out _));
+        Check("未知能力始终拒绝", !PluginCapabilityPolicy.Decide(missingDeclaration, "made.up", allOn, legacy, identityB, out _));
+        Check("免费能力不受全局开关影响", PluginCapabilityPolicy.Decide(missingDeclaration, PluginCapabilities.ThemeRead, new CapabilityGrants(false, false, false), legacy, identityB, out _));
+
+        var upgraded = M(a.Id, PluginCapabilities.ThemeOverride, PluginCapabilities.ModsLaunch, PluginCapabilities.StorageWrite);
+        legacy.SetGrant(a.Id, PluginCapabilities.ThemeOverride, true, identityA2);
+        Check("升级新增能力未授权仍拒绝", !PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.StorageWrite, allOn, legacy, identityA2, out _));
+        Check("升级前已授权能力保留", PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.ThemeOverride, allOn, legacy, identityA2, out _));
+        legacy.SetGrant(a.Id, PluginCapabilities.StorageWrite, true, identityA2);
+        Check("显式授权后升级新增能力可用", PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.StorageWrite, allOn, legacy, identityA2, out _));
+        legacy.SetGrant(a.Id, PluginCapabilities.StorageWrite, false, identityA2);
+        Check("新增能力撤销立即拒绝", !PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.StorageWrite, allOn, legacy, identityA2, out _));
+
+        var roundTrip = PluginCapabilityPolicyState.FromJson(legacy.ToJson());
+        Check("授权状态序列化往返保留身份绑定", !PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.StorageWrite, allOn, roundTrip, identityA2, out _) &&
+              PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.ThemeOverride, allOn, roundTrip, identityA2, out _) &&
+              !PluginCapabilityPolicy.Decide(upgraded, PluginCapabilities.ThemeOverride, allOn, roundTrip, identityA, out _));
+
+        string root = Path.Combine(Path.GetTempPath(), "plugin-policy-checks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string statusPath = Path.Combine(root, "status.json");
+            string statusMarker = Path.Combine(root, "status.fail-closed");
+            var statusStore = new PluginCapabilityPolicyStore(statusPath, statusMarker);
+            statusStore.Load();
+            Check("首次加载未迁移不推断状态", !statusStore.Migrated && !statusStore.MigratedThisSession && !statusStore.FailClosedOnLoad);
+            Check("未迁移同意状态为 Unset", statusStore.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+            Check("首次迁移写入成功", statusStore.Migrate());
+            Check("首次迁移只在本会话标记", statusStore.Migrated && statusStore.MigratedThisSession && !statusStore.FailClosedOnLoad);
+            Check("迁移后状态仍为 Unset", statusStore.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+            var restarted = new PluginCapabilityPolicyStore(statusPath, statusMarker);
+            restarted.Load();
+            Check("重启后不误报首次迁移", restarted.Migrated && !restarted.MigratedThisSession && !restarted.FailClosedOnLoad);
+            Check("重启后未授权仍为 Unset", restarted.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+
+            // A failed grant must not become effective in memory, and a restart must fail closed.
+            string grantPath = Path.Combine(root, "grant-fail.json");
+            string grantMarker = Path.Combine(root, "grant-fail.fail-closed");
+            var grantStore = new PluginCapabilityPolicyStore(grantPath, grantMarker);
+            grantStore.Load();
+            Check("授权失败夹具迁移成功", grantStore.Migrate());
+            Check("已授权基线写入成功", grantStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identityA));
+            File.Delete(grantPath);
+            Directory.CreateDirectory(grantPath);
+            Check("新增授权保存失败返回 false", !grantStore.SetGrant(a.Id, PluginCapabilities.StorageWrite, true, identityA));
+            Check("保存失败的新增授权本次运行不生效", !grantStore.Decide(a, PluginCapabilities.StorageWrite, allOn, identityA, out _));
+            Check("保存失败的新增授权状态为 Unset", grantStore.GetConsentState(a.Id, PluginCapabilities.StorageWrite, identityA) == PluginCapabilityConsentState.Unset);
+            Check("新增授权失败不回滚既有授权", grantStore.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _));
+            Check("新增授权失败标记 fail-closed", grantStore.FailClosedOnLoad && File.Exists(grantMarker));
+            var grantReload = new PluginCapabilityPolicyStore(grantPath, grantMarker);
+            grantReload.Load();
+            Check("新增授权失败重启 fail-closed", grantReload.FailClosedOnLoad && !grantReload.Decide(a, PluginCapabilities.StorageWrite, allOn, identityA, out _) &&
+                  !grantReload.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _));
+
+            // A failed revocation must keep the denial in force in memory and across restart.
+            string revokePath = Path.Combine(root, "revoke-fail.json");
+            string revokeMarker = Path.Combine(root, "revoke-fail.fail-closed");
+            var revokeStore = new PluginCapabilityPolicyStore(revokePath, revokeMarker);
+            revokeStore.Load();
+            Check("撤销失败夹具迁移成功", revokeStore.Migrate());
+            Check("撤销前授权写入成功", revokeStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identityA));
+            File.Delete(revokePath);
+            Directory.CreateDirectory(revokePath);
+            Check("撤销保存失败返回 false", !revokeStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, false, identityA));
+            Check("撤销保存失败本次运行仍拒绝", !revokeStore.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _));
+            Check("撤销保存失败状态为 Revoked", revokeStore.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Revoked);
+            Check("撤销保存失败标记 fail-closed", revokeStore.FailClosedOnLoad && File.Exists(revokeMarker));
+            var revokeReload = new PluginCapabilityPolicyStore(revokePath, revokeMarker);
+            revokeReload.Load();
+            Check("撤销保存失败重启不复活", revokeReload.FailClosedOnLoad && !revokeReload.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _));
+
+            // Successful save clears fail-closed and persists the explicit grant.
+            string recoverPath = Path.Combine(root, "recover.json");
+            string recoverMarker = Path.Combine(root, "recover.fail-closed");
+            File.WriteAllText(recoverMarker, "fail-closed\n");
+            var recoverStore = new PluginCapabilityPolicyStore(recoverPath, recoverMarker);
+            recoverStore.Load();
+            Check("fail-closed 启动状态为真", recoverStore.FailClosedOnLoad);
+            Check("fail-closed 后授权写入成功", recoverStore.SetGrant(a.Id, PluginCapabilities.ModsLaunch, true, identityA));
+            Check("成功保存清除 fail-closed 标志", !recoverStore.FailClosedOnLoad && !File.Exists(recoverMarker));
+            Check("成功保存后授权生效且状态 Granted", recoverStore.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _) &&
+                  recoverStore.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Granted);
+
+            string corruptPath = Path.Combine(root, "corrupt.json");
+            string corruptMarker = Path.Combine(root, "corrupt.fail-closed");
+            File.WriteAllText(corruptPath, "{not-json");
+            var corrupt = new PluginCapabilityPolicyStore(corruptPath, corruptMarker);
+            corrupt.Load();
+            Check("损坏配置重启 fail-closed 且不复活", corrupt.FailClosedOnLoad && !corrupt.Decide(a, PluginCapabilities.ModsLaunch, allOn, identityA, out _));
+            Check("损坏配置不推断撤销或身份失配", corrupt.GetConsentState(a.Id, PluginCapabilities.ModsLaunch, identityA) == PluginCapabilityConsentState.Unset);
+
+            // Concurrent writes retain both explicit grants.
+            string concurrentPath = Path.Combine(root, "concurrent.json");
+            string concurrentMarker = Path.Combine(root, "concurrent.fail-closed");
+            var concurrentStore = new PluginCapabilityPolicyStore(concurrentPath, concurrentMarker);
+            concurrentStore.Load();
+            concurrentStore.Migrate();
+            Parallel.Invoke(
+                () => concurrentStore.SetGrant(a.Id, PluginCapabilities.ThemeOverride, true, identityA),
+                () => concurrentStore.SetGrant(a.Id, PluginCapabilities.StorageWrite, true, identityA));
+            var concurrentReload = new PluginCapabilityPolicyStore(concurrentPath, concurrentMarker);
+            concurrentReload.Load();
+            Check("两个并发写操作不丢更新",
+                concurrentReload.Decide(a, PluginCapabilities.ThemeOverride, allOn, identityA, out _) &&
+                concurrentReload.Decide(a, PluginCapabilities.StorageWrite, allOn, identityA, out _));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
     /// <summary>
     /// 只写 JSON 的声明式插件：没有入口程序集时，只要带了 widgets 就必须能加载。
     /// 这条规则曾被 IsLoadable 的「必须有 entryAssembly」判据挡住，导致 README 承诺的

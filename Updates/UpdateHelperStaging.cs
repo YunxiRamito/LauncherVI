@@ -11,6 +11,7 @@ internal sealed class UpdateHelperStaging
     internal const string ActiveLockFileName = ".active.lock";
     internal const long FreeSpaceReserveBytes = 1024 * 1024;
     private const int ErrorAlreadyExists = 183;
+    private const int ErrorFilenameTooLong = 206;
     private const int MaxManifestEntries = 16_384;
     private const long MaxPayloadBytes = 8L * 1024 * 1024 * 1024;
 
@@ -420,7 +421,16 @@ internal sealed class UpdateHelperStaging
         if (CreateDirectoryW(path, IntPtr.Zero)) return true;
         int error = Marshal.GetLastWin32Error();
         if (error == ErrorAlreadyExists) return false;
-        throw new Win32Exception(error, "Could not create the update staging directory.");
+        throw StagingDirectoryError(error);
+    }
+
+    internal static Exception StagingDirectoryError(int error)
+    {
+        var cause = new Win32Exception(error, "Could not create the update staging directory.");
+        return error == ErrorFilenameTooLong
+            ? new UpdateHelperPathTooLongException(cause,
+                $"Windows could not create the update staging directory at its current path (Win32 {error}).")
+            : cause;
     }
 
     private sealed record PayloadFile(string RelativePath, string SourcePath, long Length);

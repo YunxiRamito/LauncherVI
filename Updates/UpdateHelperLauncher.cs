@@ -7,6 +7,9 @@ public sealed class UpdateHelperPathTooLongException : PathTooLongException
 {
     internal UpdateHelperPathTooLongException(Win32Exception cause)
         : base($"Windows could not start the update helper at its current path (Win32 {cause.NativeErrorCode}).", cause) { }
+
+    internal UpdateHelperPathTooLongException(Win32Exception cause, string message)
+        : base(message, cause) { }
 }
 
 public static class UpdateHelperLauncher
