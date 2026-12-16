@@ -11,13 +11,29 @@ namespace LauncherVI;
 public sealed partial class AiChatDrawerPane
 {
     private bool _managedActionBusy;
+    private bool _confirmingExtra;
+    private int _turnDrawerGeneration;
     internal Func<string, Func<bool>, Task<string>>? ConfirmShaderCleanup { get; set; }
+    internal Func<IReadOnlyList<(string Repo, string Build, string ExtraId)>>? ListInstallableExtras { get; set; }
+    internal Func<string, string, string, Func<bool>, CancellationToken, Task<string>>? ConfirmExtraInstall { get; set; }
 
     private void BindManagedActions()
     {
         _orchestrator.ManagedActionDispatch = RequestManagedActionAsync;
         _orchestrator.ListSettingsBackups = ListManagedBackups;
+        _orchestrator.ListInstallableExtras = () =>
+        {
+            if (!DispatcherQueue.HasThreadAccess || ConfirmExtraInstall is null || !CanInstallExtra()) return [];
+            try { return ListInstallableExtras?.Invoke() ?? []; }
+            catch (Exception) { return []; } // A missing local catalog must not prevent ordinary chat.
+        };
     }
+
+    private bool CanInstallExtra() =>
+        IsLoaded && _isOpen && !_isClosing && _turnDrawerGeneration == _animationGeneration && !NeedsAcknowledgement &&
+        _officialConversationUid is > 0 && LauncherAuth.IsSignedIn &&
+        AiManagedAction.ExtraAllowed(_settings) && !ConversationScopeChanged(_settings) &&
+        AiManagedAction.ExtraAllowed(LauncherAiSettingsStore.Load());
 
     private Task<string> RequestManagedActionAsync(AiManagedAction request, CancellationToken cancellation)
     {
@@ -51,6 +67,31 @@ public sealed partial class AiChatDrawerPane
         if (!CanProceed() || XamlRoot is not { } root) return "cancelled";
         var settings = LauncherRuntime.Settings;
         if (Running(settings)) return "game_running";
+        if (request.IsExtraInstall)
+        {
+            if (ConfirmExtraInstall is not { } install || request.Repo is not { } target ||
+                request.Version is not { } build) return "gui_unavailable";
+            bool CanInstall() => !cancellation.IsCancellationRequested && generation == _conversationGeneration &&
+                _turnCts?.Token == cancellation && CanInstallExtra() && !Running(LauncherRuntime.Settings);
+            if (!CanInstall()) return "cancelled";
+            string result = "operation_failed";
+            try
+            {
+                _confirmingExtra = true;
+                result = AiManagedAction.ExtraOutcome(await install(target, build, request.Id, CanInstall, cancellation));
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                result = "cancelled";
+                return result;
+            }
+            finally
+            {
+                _confirmingExtra = false;
+                LauncherLog.Write("ai", $"install_extra: {result}");
+            }
+        }
         if (request.IsShaderCleanup)
         {
             if (ConfirmShaderCleanup is not { } confirm || request.Repo is not { } repo) return "gui_unavailable";

@@ -1426,8 +1426,9 @@ internal sealed class RepositoryDownloader
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
-        string? deployRoot = null)
+        string? deployRoot = null, TimeSpan? idleTimeout = null)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (!asset.IsUsable)
             throw new InvalidDataException("构建缺少可下载资产");
         // 仓库位置没定（没选游戏目录、也没显式指定）时目录是空串：宁可在这里明确拒绝，
@@ -1462,26 +1463,95 @@ internal sealed class RepositoryDownloader
                 File.Delete(part);
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, DownloadUri(asset.AssetId));
+        var uri = DownloadUri(asset.AssetId);
+        TimeSpan timeout = idleTimeout ?? TimeSpan.FromSeconds(30);
+        // Only a verified asset can use an automatic retry. A fresh request always goes
+        // through the original console URL, never a redirect destination.
+        var attempt = await DownloadPartAsync(uri, asset, part, start, accessToken, progress,
+            cancellation, timeout, retry: false).ConfigureAwait(false);
+        if (attempt.Delay is { } delay)
+        {
+            await Task.Delay(delay, cancellation).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            if (attempt.Received > 0 && new FileInfo(part).Length != attempt.Received)
+                throw new InvalidDataException("断点已变化，请重新下载");
+            attempt = await DownloadPartAsync(uri, asset, part, attempt.Received, accessToken, progress,
+                cancellation, timeout, retry: true).ConfigureAwait(false);
+        }
+        if (!await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
+        {
+            File.Delete(part);
+            throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        File.Move(part, destination, overwrite: true);
+        progress?.Report((attempt.Received, attempt.Received));
+        return new RepositoryDownloadOutcome(destination, attempt.Received, false);
+    }
+
+    private static TimeSpan? RetryServiceUnavailable(HttpResponseHeaders headers)
+    {
+        if (!headers.TryGetValues("Retry-After", out var values)) return TimeSpan.FromMilliseconds(500);
+        if (values.Count() != 1) return null;
+        var retry = headers.RetryAfter;
+        TimeSpan? delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow);
+        // Leave long or unparseable server backoffs to an explicit user retry.
+        if (delay is null || delay > TimeSpan.FromSeconds(5)) return null;
+        return delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
+    }
+
+    private static bool IsInterruptedRead(IOException error) =>
+        error is HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded }
+        || error.InnerException is System.Net.Sockets.SocketException
+            { SocketErrorCode: System.Net.Sockets.SocketError.ConnectionReset
+                or System.Net.Sockets.SocketError.ConnectionAborted or System.Net.Sockets.SocketError.TimedOut };
+
+    private async Task<(long Received, TimeSpan? Delay)> DownloadPartAsync(Uri uri, RepositoryBuildAsset asset,
+        string part, long start, string? accessToken, IProgress<(long Received, long Total)>? progress,
+        CancellationToken cancellation, TimeSpan timeout, bool retry)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         Authorize(request, accessToken);
         if (start > 0)
             request.Headers.Range = new RangeHeaderValue(start, null);
 
-        using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)
-            .ConfigureAwait(false);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        async Task<HttpResponseMessage> GetHeadersAsync()
+        {
+            idle.CancelAfter(timeout);
+            try
+            {
+                return await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
+            {
+                throw new IOException("下载响应超时，请重试。");
+            }
+            finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
+        }
+        using var response = await GetHeadersAsync().ConfigureAwait(false);
+        bool mayRetry = !retry && IsSha256(asset.Sha256)
+            && (uri.Scheme == Uri.UriSchemeHttps || uri.IsLoopback);
+        if (mayRetry && response.StatusCode == HttpStatusCode.ServiceUnavailable
+            && RetryServiceUnavailable(response.Headers) is { } delay)
+            return (start, delay);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new RepositoryAuthorizationException("启动器授权已失效，请重新登录");
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            throw await QuotaExceededAsync(response, cancellation).ConfigureAwait(false);
+            throw await QuotaExceededAsync(response, cancellation, timeout).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
-            File.Delete(part);
+            if (!retry) File.Delete(part);
             throw new InvalidDataException("续传位置已失效，请重新下载");
         }
         if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
             throw new HttpRequestException($"下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
 
         bool resuming = response.StatusCode == HttpStatusCode.PartialContent;
+        if (retry && start > 0 && !resuming)
+            throw new InvalidDataException("服务器未接受续传，已保留原断点，请手动重试");
         if (resuming)
         {
             var range = response.Content.Headers.ContentRange;
@@ -1492,16 +1562,42 @@ internal sealed class RepositoryDownloader
         }
 
         long received = resuming ? start : 0;
+        bool CanResume() => mayRetry && received > 0 && received < asset.SizeBytes
+            && (resuming || response.Headers.AcceptRanges.Contains("bytes"));
         if (response.Content.Headers.ContentLength is long length && length != asset.SizeBytes - received)
             throw new InvalidDataException($"下载体积 {length} 与预期剩余 {asset.SizeBytes - received} 不一致");
         await using (var target = new FileStream(part, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write,
                          FileShare.None, 81920, useAsync: true))
         {
-            await using var source = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-            byte[] buffer = new byte[81920];
-            int read;
-            while ((read = await source.ReadAsync(buffer, cancellation).ConfigureAwait(false)) > 0)
+            idle.CancelAfter(timeout);
+            Stream stream;
+            try { stream = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
+                throw new IOException("下载响应超时，请重试。");
+            }
+            await using var source = stream;
+            byte[] buffer = new byte[81920];
+            while (true)
+            {
+                // Scope recovery to the network read only, never file writes or callbacks.
+                int read;
+                idle.CancelAfter(timeout);
+                try
+                {
+                    read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
+                {
+                    if (CanResume()) return (received, TimeSpan.FromMilliseconds(500));
+                    throw new IOException("下载连接超时，可以从已保存的进度重试。");
+                }
+                catch (IOException error) when (CanResume() && IsInterruptedRead(error))
+                {
+                    return (received, TimeSpan.FromMilliseconds(500));
+                }
+                finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
+                if (read == 0) break;
                 if (read > asset.SizeBytes - received)
                     throw new InvalidDataException("下载内容超过目录声明的大小");
                 await target.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
@@ -1510,17 +1606,11 @@ internal sealed class RepositoryDownloader
             }
         }
 
-        if (asset.SizeBytes > 0 && received != asset.SizeBytes)
+        cancellation.ThrowIfCancellationRequested();
+        if (CanResume()) return (received, TimeSpan.FromMilliseconds(500));
+        if (received != asset.SizeBytes)
             throw new InvalidDataException($"下载不完整：{received}/{asset.SizeBytes} 字节，已保留断点");
-        if (!await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
-        {
-            File.Delete(part);
-            throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
-        }
-
-        File.Move(part, destination, overwrite: true);
-        progress?.Report((received, received));
-        return new RepositoryDownloadOutcome(destination, received, false);
+        return (received, null);
     }
 
     private static void Authorize(HttpRequestMessage request, string? accessToken)
@@ -1531,15 +1621,26 @@ internal sealed class RepositoryDownloader
     }
 
     private static async Task<RepositoryQuotaException> QuotaExceededAsync(HttpResponseMessage response,
-        CancellationToken cancellation)
+        CancellationToken cancellation, TimeSpan timeout)
     {
         int retryAfter = 60;
         if (response.Headers.RetryAfter?.Delta is TimeSpan delta && delta.TotalSeconds > 0)
             retryAfter = (int)Math.Ceiling(delta.TotalSeconds);
         else if (response.Headers.RetryAfter?.Date is DateTimeOffset date)
             retryAfter = Math.Max(1, (int)Math.Ceiling((date - DateTimeOffset.UtcNow).TotalSeconds));
-        string body = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-        RepositoryQuota? quota = RepositoryQuota.Parse(body);
+        // The status alone proves the quota refusal. Don't hang on the optional details.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        idle.CancelAfter(timeout);
+        RepositoryQuota? quota = null;
+        try
+        {
+            string body = await response.Content.ReadAsStringAsync(idle.Token).ConfigureAwait(false);
+            quota = RepositoryQuota.Parse(body);
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
+        {
+            // Preserve Retry-After and report the quota without the optional remaining bytes.
+        }
         string message = quota is null
             ? $"下载额度已用尽，约 {retryAfter} 秒后恢复"
             : $"下载额度已用尽（剩余 {FormatBytes(quota.RemainingBytes)}），约 {retryAfter} 秒后恢复";

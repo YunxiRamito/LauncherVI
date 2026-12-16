@@ -78,7 +78,7 @@ public sealed partial class AiIntegrationPane : UserControl
             stops.AddRange([PresetDeepSeekButton, PresetOpenAiButton, PresetAnthropicButton, PresetGeminiButton,
                 PresetOllamaButton, ProtocolComboBox, BaseUrlBox, ApiKeyBox, ClearApiKeyButton, ModelComboBox,
                 FetchModelsButton, SaveCustomButton, TestConnectionButton]);
-        stops.AddRange([ShowQuickButtonToggle, AllowToolsToggle, AllowWebsiteMcpToggle, FileAccessButton,
+        stops.AddRange([ShowQuickButtonToggle, AllowToolsToggle, AllowExtraInstallToggle, AllowWebsiteMcpToggle, FileAccessButton,
             LocalMcpJsonBox, CopyLocalMcpButton, TestLocalMcpButton, RemoteMcpPrimaryBox, CopyRemotePrimaryButton,
             RemoteMcpMirrorBox, CopyRemoteMirrorButton, SkillsDirBox, OpenSkillsDirButton,
             OpenOfficialMemePacksButton, ReloadLocalCapabilitiesButton]);
@@ -157,6 +157,10 @@ public sealed partial class AiIntegrationPane : UserControl
         ShowQuickButtonHint.Text = T("aiShowQuickButtonHint", "开启侧边栏时，入口在底部设置齿轮左侧。关闭侧边栏时，入口在顶栏运行日志左侧。");
         AllowToolsLabel.Text = T("aiAllowToolsLabel", "允许 AI 调用启动器工具");
         AllowToolsHint.Text = T("aiAllowToolsHint", "复用内置 13 个 MCP 工具；修改设置自动创建 .bak 备份，删除仓库强制弹出原生确认窗。");
+        AllowExtraInstallLabel.Text = T("aiAllowExtraInstallLabel", "允许官方 AI 提议安装 MinGW 运行库");
+        AllowExtraInstallHint.Text = T("aiAllowExtraInstallHint", "仅限当前已安装版本的清单，每次安装前都需要你确认。");
+        AutomationProperties.SetName(AllowExtraInstallToggle, AllowExtraInstallLabel.Text);
+        AutomationProperties.SetHelpText(AllowExtraInstallToggle, AllowExtraInstallHint.Text);
         AllowWebsiteMcpLabel.Text = T("aiAllowWebsiteMcpLabel", "允许 AI 查询官网公开资料（FPS / 排障 / 工坊）");
         AllowWebsiteMcpHint.Text = T("aiAllowWebsiteMcpHint", "通过只读 Remote MCP（vi.ramirinko.top/mcp 及镜像回退）获取最新公开信息。");
 
@@ -244,13 +248,22 @@ public sealed partial class AiIntegrationPane : UserControl
 
             ShowQuickButtonToggle.IsOn = _settings.ShowHomeQuickButton;
             AllowToolsToggle.IsOn = _settings.AllowLauncherTools;
+            AllowExtraInstallToggle.IsOn = _settings.AllowExtraInstall;
             AllowWebsiteMcpToggle.IsOn = _settings.AllowWebsiteMcp;
+            SyncExtraInstallControlState();
             UpdateFileAccessUi();
         }
         finally
         {
             _syncing = false;
         }
+    }
+
+    private void SyncExtraInstallControlState()
+    {
+        bool available = _settings.Mode == AiServiceMode.Official && _settings.AllowLauncherTools;
+        AllowExtraInstallToggle.IsEnabled = available;
+        AllowExtraInstallRow.Opacity = available ? 1.0 : 0.6;
     }
 
     private void RefreshLocalMcpAndSkillsPaths()
@@ -562,12 +575,20 @@ public sealed partial class AiIntegrationPane : UserControl
     {
         if (_syncing)
             return;
+        bool canToggleExtra = _settings.Mode == AiServiceMode.Official && AllowToolsToggle.IsOn;
+        if (ReferenceEquals(sender, AllowExtraInstallToggle) && !canToggleExtra)
+        {
+            SyncControlsFromSettings();
+            return;
+        }
         CommitSettings(_settings with
         {
             ShowHomeQuickButton = ShowQuickButtonToggle.IsOn,
             AllowLauncherTools = AllowToolsToggle.IsOn,
+            AllowExtraInstall = canToggleExtra ? AllowExtraInstallToggle.IsOn : _settings.AllowExtraInstall,
             AllowWebsiteMcp = AllowWebsiteMcpToggle.IsOn
         });
+        SyncExtraInstallControlState();
     }
 
     private void CopyLocalMcpButton_Click(object sender, RoutedEventArgs e)

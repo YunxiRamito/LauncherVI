@@ -1,0 +1,139 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using LauncherVI.Engine;
+
+internal static class DownloadRetryChecks
+{
+    internal static async Task RunAsync(string root, Action<bool, string> check)
+    {
+        var data = Enumerable.Range(0, 4096).Select(n => (byte)(n % 251)).ToArray();
+        string hash = Convert.ToHexString(SHA256.HashData(data));
+        foreach (string mode in new[] { "503", "twice", "long", "invalid", "quota", "denied", "tls",
+                     "hash", "disk", "eof", "reset", "ended", "stall", "no-range", "ignored", "wrong",
+                     "416", "cancel", "no-sha", "zero", "read-tls", "timeout", "body-hash", "body-twice",
+                     "quota-stall", "quota-body", "retry-range", "cancel-read" })
+        {
+            string dir = Path.Combine(root, mode);
+            Directory.CreateDirectory(dir);
+            var asset = new RepositoryBuildAsset
+            {
+                AssetId = "example", FileName = "fixture.exe", SizeBytes = data.Length,
+                Sha256 = mode == "no-sha" ? "" : hash,
+            };
+            string destination = Path.Combine(dir, asset.FileName);
+            string part = destination + ".part";
+            File.WriteAllText(destination, "installed");
+            if (mode == "disk") Directory.CreateDirectory(part);
+            if (mode == "retry-range") File.WriteAllBytes(part, data[..1000]);
+            using var cancel = new CancellationTokenSource();
+            int calls = 0;
+            using var handler = new FixtureHttpHandler(async (request, token) =>
+            {
+                calls++;
+                check(request.RequestUri?.AbsoluteUri == "https://fixture.invalid/api/launcher/downloads/example"
+                    && request.Headers.Authorization?.Parameter == "synthetic", mode + " original request");
+                if (mode == "timeout") await Task.Delay(Timeout.Infinite, token);
+                if (mode == "tls")
+                    throw new HttpRequestException("SSL", new AuthenticationException("certificate rejected"));
+                if (mode == "quota") return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                if (mode is "quota-body" or "quota-stall")
+                {
+                    var quota = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                    {
+                        Content = mode == "quota-stall" ? new StalledQuotaBody()
+                            : new StringContent("""{"quota":{"scope":"guest","limitBytes":15000,"remainingBytes":9500}}"""),
+                    };
+                    quota.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+                    return quota;
+                }
+                if (mode == "denied") return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+                if (mode == "retry-range")
+                    check(request.Headers.Range?.Ranges.Single().From == 1000, "503 preserves previous range");
+                if ((mode is "503" or "retry-range" && calls == 1) || mode is "twice" or "long" or "invalid" or "cancel")
+                {
+                    var busy = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                    busy.Headers.TryAddWithoutValidation("Retry-After", mode switch
+                    {
+                        "long" => "90", "invalid" => "nan", "cancel" => "4", _ => "0",
+                    });
+                    if (mode == "cancel") cancel.CancelAfter(50);
+                    return busy;
+                }
+                if (mode is "503" or "hash" or "disk")
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new ByteArrayContent(mode == "hash" ? new byte[data.Length] : data) };
+                if (calls == 1)
+                {
+                    if (mode == "cancel-read") cancel.CancelAfter(100);
+                    var first = new HttpResponseMessage(HttpStatusCode.OK)
+                        { Content = new StreamContent(new InterruptedStream(data, mode)) };
+                    if (mode != "no-range") first.Headers.AcceptRanges.Add("bytes");
+                    return first;
+                }
+                check(request.Headers.Range?.Ranges.Single().From == 1000, mode + " requests only missing bytes");
+                if (mode == "416") return new HttpResponseMessage(HttpStatusCode.RequestedRangeNotSatisfiable);
+                if (mode == "ignored") return new HttpResponseMessage(HttpStatusCode.OK)
+                    { Content = new ByteArrayContent(data) };
+                var rest = new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    Content = mode == "body-twice" ? new StreamContent(new InterruptedStream(data[1000..], "reset"))
+                        : new ByteArrayContent(mode == "body-hash" ? new byte[data.Length - 1000] : data[1000..]),
+                };
+                rest.Content.Headers.ContentRange = new ContentRangeHeaderValue(
+                    mode == "wrong" ? 999 : 1000, data.Length - 1, data.Length);
+                return rest;
+            });
+            using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            var downloader = new RepositoryDownloader(client, "https://fixture.invalid", "https://fixture.invalid/catalog");
+            Exception? fault = null;
+            try
+            {
+                await downloader.DownloadAsync(asset, dir, "synthetic", null, cancel.Token,
+                    idleTimeout: TimeSpan.FromMilliseconds(mode is "stall" or "timeout" or "quota-stall" ? 150 : 5000));
+            }
+            catch (Exception e) { fault = e; }
+            bool success = mode is "503" or "eof" or "reset" or "ended" or "stall" or "retry-range";
+            bool retry = success || mode is "twice" or "ignored" or "wrong" or "416" or "body-hash" or "body-twice";
+            check(calls == (retry ? 2 : 1), mode + " bounded request count");
+            check(success ? fault is null && File.ReadAllBytes(destination).SequenceEqual(data)
+                : fault is not null && File.ReadAllText(destination) == "installed", mode + " verified replacement only");
+            if (mode is "ignored" or "wrong" or "416" or "no-range" or "read-tls" or "no-sha")
+                check(File.Exists(part) && File.ReadAllBytes(part).SequenceEqual(data[..1000]), mode + " preserves partial");
+            if (mode is "hash" or "body-hash") check(!File.Exists(part), mode + " deletes corrupt payload");
+            if (mode is "cancel" or "cancel-read") check(fault is OperationCanceledException, mode + " cancelled");
+            if (mode == "timeout") check(fault is IOException && fault.Message.Contains("超时"), "bounded headers");
+            if (mode == "quota") check(fault is RepositoryQuotaException, "quota classification");
+            if (mode == "quota-stall") check(fault is RepositoryQuotaException { RetryAfterSeconds: 30, Quota: null },
+                "stalled quota body preserves header");
+            if (mode == "quota-body") check(fault is RepositoryQuotaException { RetryAfterSeconds: 30, Quota.RemainingBytes: 9500 },
+                "quota body parsed");
+            if (mode == "denied") check(fault is RepositoryAuthorizationException, "authentication classification");
+        }
+    }
+
+    private sealed class StalledQuotaBody : HttpContent
+    {
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            throw new NotSupportedException();
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellation) =>
+            Task.Delay(Timeout.Infinite, cancellation);
+    }
+
+    private sealed class InterruptedStream(byte[] data, string mode) : MemoryStream(data)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellation = default)
+        {
+            if (mode == "zero") return 0;
+            if (Position == 0) return await base.ReadAsync(buffer[..1000], cancellation);
+            if (mode is "stall" or "cancel-read") await Task.Delay(Timeout.Infinite, cancellation);
+            if (mode == "ended") throw new HttpIOException(HttpRequestError.ResponseEnded);
+            if (mode == "reset") throw new IOException("read", new SocketException((int)SocketError.ConnectionReset));
+            if (mode == "read-tls") throw new IOException("SSL", new AuthenticationException("TLS"));
+            return 0;
+        }
+    }
+}

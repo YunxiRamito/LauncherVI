@@ -12,6 +12,8 @@
     <Compile Include="SaveActivationChecks.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
+    <Compile Include="../../src/Engine/ManagedExtraInstaller.cs" Link="ManagedExtraInstaller.cs" />
+    <Compile Include="ManagedExtraChecks.cs" />
     <Compile Include="LaunchCheckTests.cs" />
     <Compile Include="../../src/Repository/RepositoryLaunchCheck.cs" Link="RepositoryLaunchCheck.cs" />
     <Compile Include="FlyoutIniChecks.cs" />

@@ -13,6 +13,16 @@ internal static class LauncherLog
     internal static void Write(string category, string message) => Console.WriteLine($"[{category}] {message}");
 }
 
+internal sealed class InstalledPort
+{
+    public string Repo { get; init; } = "";
+    public string PortDir { get; init; } = "";
+    public string Version { get; init; } = "";
+    public string Exe { get; init; } = "";
+    public string Source { get; init; } = "";
+    public string DeployedAt { get; init; } = "";
+}
+
 internal sealed class LauncherSettings
 {
     internal SaveSettings Saves { get; } = new();
