@@ -18,7 +18,7 @@ internal static class AiDataMigration
     {
         ["name"] = "migrate_launcher_data",
         ["description"] = "Request migration of launcher data only. The user picks an empty local folder and confirms on this PC. " +
-            "Rollback switches back to retained originals without syncing changes. Both require manual restart. No model paths. Never retry refusal.",
+            "Rollback selects retained originals without syncing changes. Both take effect only after manual restart. Restart before other changes. No model paths. Never retry refusal.",
         ["inputSchema"] = new JsonObject
         {
             ["type"] = "object", ["additionalProperties"] = false,
@@ -38,8 +38,8 @@ internal static class AiDataMigration
 
     internal sealed record Folder(string Path, string Volume, ulong Id, long Created);
     private sealed record Receipt(string Format, Folder Original, Folder Copy);
-    private sealed record Entry(string Name, bool Directory, ulong Id, long Modified, long Size);
-    internal sealed record Plan(Folder Source, Folder Target, int Files, long Bytes, long Free, string Fingerprint, bool Rollback);
+    private sealed record Entry(string Name, bool Directory, ulong Id, long Modified, long Size, uint Links = 1);
+    internal sealed record Plan(Folder Source, Folder Target, int Files, long Bytes, long Free, string Fingerprint, bool Rollback, string ConfigHash = "");
     internal sealed class Refused(string reason) : Exception(reason) { internal string Reason => Message; }
     private static McpLocalPath Local(string path) => McpLocalPath.Parse(Path.TrimEndingDirectorySeparator(path));
     private static McpWindowsFiles.Chain Pin(string path)
@@ -79,10 +79,62 @@ internal static class AiDataMigration
         return names.Where(n => n is not ("." or "..")).Order(Same);
     }
 
+    // The downloader can hard-link identical extras across versions. Account for
+    // all names before copying any bytes. Never permit links to saves, settings,
+    // excluded subtrees or names outside the launcher's port collection.
+    private static McpWindowsFiles.Node OpenSource(McpWindowsFiles.Node parent, string name, string relative, bool read) =>
+        relative.StartsWith(@"ports\", StringComparison.OrdinalIgnoreCase)
+            ? McpWindowsFiles.OpenPortMigrationSource(parent, name, read)
+            : McpWindowsFiles.Open(parent, name, read: read)!;
+
+    // Pin every sibling name while reading shared bytes. Merely recounting links
+    // would miss a swap of one internal alias for an external name after approval.
+    private sealed class PortAliases : IDisposable
+    {
+        private readonly List<IDisposable> _pins = [];
+
+        internal PortAliases(Folder root, Entry selected, IEnumerable<Entry> aliases, CancellationToken ct)
+        {
+            try
+            {
+                int count = 0;
+                foreach (var alias in aliases)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    count++;
+                    if (alias.Name == selected.Name) continue;
+                    var path = Local(Path.Combine(root.Path, alias.Name));
+                    var parent = new McpWindowsFiles.Chain(path, path.Parts.Length - 1);
+                    _pins.Add(parent);
+                    var node = OpenSource(parent.Directory, path.Leaf, alias.Name, read: true);
+                    _pins.Add(node);
+                    if (node.Id != selected.Id || node.Links != selected.Links || !Same.Equals(node.Volume, root.Volume))
+                        throw new Refused("source_changed");
+                }
+                if (count != selected.Links) throw new Refused("external_hard_link");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            for (int i = _pins.Count - 1; i >= 0; i--) _pins[i].Dispose();
+        }
+    }
+
     private static List<Entry> Inventory(Folder root, McpWindowsFiles.Node dir, CancellationToken ct)
     {
         var entries = new List<Entry>();
         Walk(dir, "", 0);
+        foreach (var group in entries.Where(e => e.Links > 1).GroupBy(e => e.Id))
+        {
+            int names = group.Count();
+            if (group.Any(e => e.Links != names)) throw new Refused("external_hard_link");
+        }
         return entries;
 
         void Walk(McpWindowsFiles.Node parent, string prefix, int depth)
@@ -97,9 +149,9 @@ internal static class AiDataMigration
                 if (Same.Equals(Path.Combine(root.Path, relative), Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)))
                     continue; // The default data root may also contain the running app.
                 if (entries.Count >= 100_000) throw new Refused("scan_limit");
-                using var item = McpWindowsFiles.Open(parent, name)!;
+                using var item = OpenSource(parent, name, relative, read: false);
                 entries.Add(new(relative, item.IsDirectory, item.Id,
-                    File.GetLastWriteTimeUtc(item.Handle).Ticks, item.IsDirectory ? 0 : item.Length));
+                    File.GetLastWriteTimeUtc(item.Handle).Ticks, item.IsDirectory ? 0 : item.Length, item.IsDirectory ? 1 : item.Links));
                 if (item.IsDirectory)
                 {
                     using var child = McpWindowsFiles.Open(parent, name, directoryOnly: true)!;
@@ -109,8 +161,8 @@ internal static class AiDataMigration
                 {
                     // Metadata-only opens can succeed even when an exclusive writer
                     // would block the later copy. Check read access before creating files.
-                    using var readable = McpWindowsFiles.Open(parent, name, read: true)!;
-                    if (readable.Id != item.Id) throw new Refused("selection_changed");
+                    using var readable = OpenSource(parent, name, relative, read: true);
+                    if (readable.Id != item.Id || readable.Links != item.Links) throw new Refused("selection_changed");
                 }
             }
         }
@@ -120,9 +172,38 @@ internal static class AiDataMigration
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var row in entries)
-            hash.AppendData(Encoding.UTF8.GetBytes($"{row.Name}\0{row.Directory}:{row.Id}:{row.Modified}:{row.Size}\n"));
+            hash.AppendData(Encoding.UTF8.GetBytes($"{row.Name}\0{row.Directory}:{row.Id}:{row.Modified}:{row.Size}:{row.Links}\n"));
         return Convert.ToHexString(hash.GetHashAndReset());
     }
+
+    // Plan only the launcher-owned path indexes. Persist a digest of the exact
+    // output in the approval, never file contents or arbitrary user documents.
+    private static Dictionary<string, byte[]> Configurations(List<Entry> entries,
+        McpWindowsFiles.Node source, string from, string to, CancellationToken ct)
+    {
+        var files = new Dictionary<string, byte[]>(Same);
+        foreach (var entry in entries)
+        {
+            if (!Same.Equals(entry.Name, "settings.json") && !Same.Equals(entry.Name, "workshop-installed.json") &&
+                !Same.Equals(entry.Name, "launcher-builds.json")) continue;
+            if (entry.Directory || entry.Size is <= 0 or > 32 * 1024 * 1024) throw new Refused("invalid_migration_config");
+            using var file = McpWindowsFiles.Open(source, entry.Name, read: true)!;
+            if (file.Id != entry.Id || file.Length != entry.Size) throw new Refused("source_changed");
+            byte[] input = new byte[(int)entry.Size];
+            for (int offset = 0; offset < input.Length;)
+            {
+                ct.ThrowIfCancellationRequested();
+                int count = RandomAccess.Read(file.Handle, input.AsSpan(offset), offset);
+                if (count == 0) throw new Refused("source_changed");
+                offset += count;
+            }
+            files.Add(entry.Name, AiMigrationPaths.Rewrite(entry.Name, input, from, to) ?? input);
+        }
+        return files;
+    }
+
+    private static string ConfigDigest(Dictionary<string, byte[]> files) =>
+        string.Concat(files.Values.Select(bytes => Convert.ToHexString(SHA256.HashData(bytes))));
 
     private static Receipt ReadReceipt(McpWindowsFiles.Node folder)
     {
@@ -169,9 +250,10 @@ internal static class AiDataMigration
             _ = Local(Path.Combine(from.Value, entry.Name));
             _ = Local(Path.Combine(to.Value, entry.Name));
         }
-        long size = entries.Sum(e => e.Size);
+        var configs = Configurations(entries, parent.Directory, original.Path, next.Path, ct);
+        long size = entries.Sum(e => configs.TryGetValue(e.Name, out var bytes) ? bytes.LongLength : e.Size);
         if (free < size + entries.Count * 4096L + 16 * 1024 * 1024L) throw new Refused("insufficient_space");
-        return new(original, next, entries.Count(e => !e.Directory), size, free, Digest(entries), false);
+        return new(original, next, entries.Count(e => !e.Directory), size, free, Digest(entries), false, ConfigDigest(configs));
     }
 
     // No file may be overwritten. Verify each copy by rereading it. Keep prior and new
@@ -196,6 +278,9 @@ internal static class AiDataMigration
     {
         var entries = Inventory(plan.Source, source, ct);
         if (Digest(entries) != plan.Fingerprint) throw new Refused("source_changed");
+        var configs = Configurations(entries, source, plan.Source.Path, plan.Target.Path, ct);
+        if (ConfigDigest(configs) != plan.ConfigHash) throw new Refused("source_changed");
+        var shared = entries.Where(e => e.Links > 1).ToLookup(e => e.Id);
         var written = new List<Entry>();
         var buffer = new byte[128 * 1024];
         foreach (var entry in entries)
@@ -212,23 +297,35 @@ internal static class AiDataMigration
             }
             var from = Local(Path.Combine(plan.Source.Path, entry.Name));
             using var parent = new McpWindowsFiles.Chain(from, from.Parts.Length - 1);
-            using var file = McpWindowsFiles.Open(parent.Directory, from.Leaf, read: true)!;
-            if (file.Id != entry.Id || file.Length != entry.Size || File.GetLastWriteTimeUtc(file.Handle).Ticks != entry.Modified)
+            using var file = OpenSource(parent.Directory, from.Leaf, entry.Name, read: true);
+            if (file.Id != entry.Id || file.Links != entry.Links || file.Length != entry.Size || File.GetLastWriteTimeUtc(file.Handle).Ticks != entry.Modified)
                 throw new Refused("source_changed");
+            using var aliases = entry.Links > 1 ? new PortAliases(plan.Source, entry, shared[entry.Id], ct) : null;
             byte[] expected;
             using (var output = McpWindowsFiles.Create(dest.Directory, to.Leaf, directory: false))
             {
-                written.Add(new(entry.Name, false, output.Id, 0, entry.Size));
-                expected = Transfer(file, output);
+                if (configs.TryGetValue(entry.Name, out var bytes))
+                {
+                    written.Add(new(entry.Name, false, output.Id, 0, bytes.Length));
+                    RandomAccess.Write(output.Handle, bytes, 0);
+                    expected = SHA256.HashData(bytes);
+                }
+                else
+                {
+                    written.Add(new(entry.Name, false, output.Id, 0, entry.Size));
+                    expected = Transfer(file, output);
+                }
                 RandomAccess.FlushToDisk(output.Handle);
             }
             using var verify = McpWindowsFiles.Open(dest.Directory, to.Leaf, read: true)!;
-            if (verify.Id != written[^1].Id || verify.Length != entry.Size || !expected.AsSpan().SequenceEqual(Transfer(verify, null)))
+            if (verify.Id != written[^1].Id || verify.Length != written[^1].Size || !expected.AsSpan().SequenceEqual(Transfer(verify, null)))
                 throw new Refused("verification_failed");
             written[^1] = written[^1] with { Modified = File.GetLastWriteTimeUtc(verify.Handle).Ticks };
         }
         if (!Inventory(plan.Target, target, ct).Select(e => e.Directory ? e with { Modified = 0 } : e).SequenceEqual(written) ||
-            Digest(Inventory(plan.Source, source, ct)) != plan.Fingerprint) throw new Refused("selection_changed");
+            Digest(Inventory(plan.Source, source, ct)) != plan.Fingerprint ||
+            ConfigDigest(Configurations(entries, source, plan.Source.Path, plan.Target.Path, ct)) != plan.ConfigHash)
+            throw new Refused("selection_changed");
         var receipt = new Receipt("launcher-data-v1", plan.Source, plan.Target);
         var protectedText = LauncherAiSecretStore.ProtectToBase64(JsonSerializer.Serialize(receipt));
         using (var output = McpWindowsFiles.Create(target, ReceiptName, directory: false))

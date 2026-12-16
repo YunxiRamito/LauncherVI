@@ -37,6 +37,7 @@ void Refuses(Action action, string name)
 string current = source;
 void Switch(string path) => current = path;
 AiDataMigration.Plan Plan() => AiDataMigration.Prepare(source, target, false, policy, default);
+RelocationChecks.Run(Check);
 var catalog = new JsonArray();
 string fixedRoot = Folder("default");
 using (AiDataMigration.PinAnchor(fixedRoot, fixedRoot)) Check(true, "default root has no anchor");
@@ -47,6 +48,59 @@ Refuses(() => AiDataMigration.PinAnchor(fixedRoot, target).Dispose(), "unexpecte
 string linked = Folder("linked");
 Check(CreateHardLinkW(Path.Combine(linked, "settings.json"), Path.Combine(occupied, "existing.txt"), IntPtr.Zero), "set up hard link");
 Refuses(() => AiDataMigration.Prepare(linked, target, false, policy, default), "linked source");
+// A settings edit with the same length and timestamp must invalidate consent.
+var prefs = Folder("config-checks");
+var prefsFile = Path.Combine(prefs, "settings.json");
+var prefsTarget = Folder("config-target");
+var workshop = Path.Combine(prefs, "workshop-installed.json");
+File.WriteAllText(prefsFile, """{"flag":1}""");
+File.WriteAllText(workshop, """{"records":false}""");
+AiDataMigration.Plan ConfigPlan() => AiDataMigration.Prepare(prefs, prefsTarget, false, policy, default);
+Refuses(() => ConfigPlan(), "invalid Workshop index rejected during preview");
+File.WriteAllText(workshop, "[]");
+var configPlan = ConfigPlan();
+DateTime stamp = File.GetLastWriteTimeUtc(prefsFile);
+File.WriteAllText(prefsFile, """{"flag":2}""");
+File.SetLastWriteTimeUtc(prefsFile, stamp);
+Refuses(() => AiDataMigration.Execute(configPlan, policy, () => true, Switch, default), "stale config consent");
+Check(current == source && !Directory.EnumerateFileSystemEntries(prefsTarget).Any(), "config refusal before writes");
+// The downloader reuses matching port extras across installed versions.
+// Only a complete group of names below the data root's ports folder can migrate.
+string sharedRoot = Folder("shared");
+File.WriteAllText(Path.Combine(sharedRoot, "settings.json"), "{}");
+string firstExtra = Path.Combine(Folder("shared/ports/demo/v1"), "extra.bin");
+string otherExtra = Path.Combine(Folder("shared/ports/demo/v2"), "extra.bin");
+File.WriteAllBytes(firstExtra, [1, 2, 3, 4]);
+Check(CreateHardLinkW(otherExtra, firstExtra, IntPtr.Zero), "shared port fixture");
+var extraPath = McpLocalPath.Parse(firstExtra);
+using (var chain = new McpWindowsFiles.Chain(extraPath, extraPath.Parts.Length - 1))
+    Refuses(() => McpWindowsFiles.Open(chain.Directory, extraPath.Leaf, read: true)?.Dispose(), "ordinary file access stays blocked");
+string sharedCopy = Folder("shared-copy");
+AiDataMigration.Plan SharedPlan() => AiDataMigration.Prepare(sharedRoot, sharedCopy, false, policy, default);
+var sharedPlan = SharedPlan();
+Check(sharedPlan.Files == 3 && sharedPlan.Bytes == 10, "account for both independent copies");
+var outside = Path.Combine(occupied, "outside.bin");
+Check(CreateHardLinkW(outside, firstExtra, IntPtr.Zero), "external alias after preview");
+Refuses(() => AiDataMigration.Execute(sharedPlan, policy, () => true, Switch, default), "refuse external alias");
+Check(current == source && !Directory.EnumerateFileSystemEntries(sharedCopy).Any(), "external alias stopped before writes");
+File.Delete(outside);
+string crossTree = Path.Combine(Folder("shared/saves"), "other.bin");
+Check(CreateHardLinkW(crossTree, firstExtra, IntPtr.Zero), "alias across data categories");
+Refuses(() => SharedPlan(), "no aliases to saves");
+File.Delete(crossTree);
+File.WriteAllText(firstExtra + ":metadata", "alternate data");
+Refuses(() => SharedPlan(), "alternate stream still refused");
+File.Delete(firstExtra + ":metadata");
+AiDataMigration.Execute(SharedPlan(), policy, () => true, Switch, default);
+string copy1 = Path.Combine(sharedCopy, "ports", "demo", "v1", "extra.bin");
+string copy2 = Path.Combine(sharedCopy, "ports", "demo", "v2", "extra.bin");
+Check(current == sharedCopy && File.ReadAllBytes(copy1).SequenceEqual(File.ReadAllBytes(firstExtra)), "port bytes copied");
+File.WriteAllBytes(copy1, [9]);
+Check(File.ReadAllBytes(copy2).SequenceEqual(new byte[] { 1, 2, 3, 4 }) &&
+    File.ReadAllBytes(otherExtra).SequenceEqual(File.ReadAllBytes(copy2)), "independent destination copies");
+AiDataMigration.Execute(AiDataMigration.Prepare(sharedCopy, null, true, policy, default), policy, () => true, Switch, default);
+Check(current == sharedRoot && File.ReadAllBytes(copy1).Length == 1, "rollback to original shared files");
+current = source;
 AiDataMigration.Advertise(catalog);
 Check(catalog.Count == 1 && catalog[0]?["name"]?.ToString() == "migrate_launcher_data", "tool registration");
 Check(AiDataMigration.Parse(new(), out bool rollback) && !rollback &&
@@ -97,5 +151,8 @@ File.WriteAllText(Path.Combine(Folder("source"), "settings.json"), "{}");
 Refuses(() => AiDataMigration.Prepare(target, null, true, policy, default), "refuse replaced original");
 File.WriteAllText(Directory.EnumerateFiles(target, "*.dpapi").Single(), "tampered");
 Refuses(() => AiDataMigration.Prepare(target, null, true, policy, default), "damaged receipt");
-MigrationRestart.Run(args.Length == 0 ? null : args[1]);
+if (args.Length == 0 && Environment.GetEnvironmentVariable("VI_HOSTED_CROSS_VOLUME") == "github-hosted")
+    MigrationRestart.RunHosted();
+else
+    MigrationRestart.Run(args.Length == 0 ? null : args[1]);
 Console.WriteLine($"PASS: {count} data migration checks");

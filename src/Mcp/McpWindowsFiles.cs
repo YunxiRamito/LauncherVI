@@ -25,6 +25,7 @@ internal static class McpWindowsFiles
         internal bool IsDirectory { get; } = (info.Attributes & DirectoryAttribute) != 0;
         internal bool HasStreamsRisk => !IsDirectory && (ReadInformation(Handle).Links != 1 || HasNamedStreams(Handle));
         internal string Volume => Canonical[..(Canonical.IndexOf('}') + 1)];
+        internal uint Links => info.Links;
         internal long Length => ((long)info.SizeHigh << 32) | info.SizeLow;
         internal ulong Id => ((ulong)info.IndexHigh << 32) | info.IndexLow;
         internal long Created => ((long)info.CreatedHigh << 32) | info.CreatedLow;
@@ -85,7 +86,14 @@ internal static class McpWindowsFiles
         DeleteAccess | (directory ? DirectoryAccess : WriteData), directory ? DirectoryFile : NonDirectoryFile,
         CreateExclusive, missingOk: false)!;
 
-    private static Node? OpenCore(Node parent, string leaf, uint access, uint type, uint disposition, bool missingOk)
+    // Only the confirmed data mover may inspect shared port files. Normal file
+    // tools, all writes and all delete operations retain single-link enforcement.
+    internal static Node OpenPortMigrationSource(Node parent, string leaf, bool read) =>
+        OpenCore(parent, leaf, read ? ReadData : 0, read ? NonDirectoryFile : 0,
+            OpenExisting, missingOk: false, sharedPortSource: true)!;
+
+    private static Node? OpenCore(Node parent, string leaf, uint access, uint type, uint disposition, bool missingOk,
+        bool sharedPortSource = false)
     {
         IntPtr text = Marshal.StringToHGlobalUni(leaf);
         IntPtr namePtr = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeName>());
@@ -99,7 +107,7 @@ internal static class McpWindowsFiles
             };
             int status = NtCreateFile(out SafeFileHandle file, access | ReadAttributes | Synchronize, ref attrs, out _,
                 IntPtr.Zero, 0, type == DirectoryFile ? ShareRead | ShareWrite : ShareRead, disposition, type | SynchronousIo | OpenReparsePoint, IntPtr.Zero, 0);
-            if (status >= 0) return Inspect(file, parent.Canonical + "\\" + leaf);
+            if (status >= 0) return Inspect(file, parent.Canonical + "\\" + leaf, sharedPortSource);
             file?.Dispose();
             if (missingOk && status == NameNotFound) return null;
             throw FromStatus(status);
@@ -112,7 +120,7 @@ internal static class McpWindowsFiles
         }
     }
 
-    private static Node Inspect(SafeFileHandle handle, string expected)
+    private static Node Inspect(SafeFileHandle handle, string expected, bool sharedPortSource = false)
     {
         try
         {
@@ -121,7 +129,7 @@ internal static class McpWindowsFiles
                 throw Fault("unsafe_path", "Links, reparse points, offline files and devices are blocked.");
             if ((info.Attributes & DirectoryAttribute) == 0)
             {
-                if (info.Links != 1 || HasNamedStreams(handle)) throw Fault("unsafe_path", "Hard links and files with alternate streams are blocked.");
+                if (info.Links == 0 || (!sharedPortSource && info.Links != 1) || HasNamedStreams(handle)) throw Fault("unsafe_path", "Hard links and files with alternate streams are blocked.");
             }
             else if (!GetFileInformationByHandleEx(handle, CaseSensitiveInfo, out uint flags, sizeof(uint)) || flags != 0)
                 throw Fault("unsafe_path", "Case-sensitive or unverifiable directories are blocked.");

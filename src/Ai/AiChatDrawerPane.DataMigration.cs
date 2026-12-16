@@ -59,7 +59,7 @@ public sealed partial class AiChatDrawerPane
                 string detail = T("aiFileSource", "来源") + "\n" + plan.Source.Path + "\n\n" +
                     T("aiFileDestination", "目标") + "\n" + plan.Target.Path + "\n\n" + (rollback
                     ? T("aiDataUndoDetail", "切回迁移时保留的原件。新位置的更改不会同步，两个目录都会保留。请手动重启启动器。")
-                    : string.Format(T("aiDataMoveDetail", "共 {0} 个文件，预计复制 {1}，目标可用 {2}。\n旧目录保留。请手动重启启动器。可让助手切回旧目录，新位置的更改不会同步回去。"),
+                    : string.Format(T("aiDataMoveDetail", "共 {0} 个文件，预计复制 {1}，目标可用 {2}。\n保留原件。副本中的存档、仓库和 Mod 路径会随数据目录调整，外部路径不变。重启后生效，可请助手切回。两边的更改不会自动同步。"),
                         plan.Files, LauncherPaths.FormatBytes(plan.Bytes), LauncherPaths.FormatBytes(plan.Free)));
                 var dialog = new ContentDialog
                 {
@@ -93,18 +93,9 @@ public sealed partial class AiChatDrawerPane
                         settings.Saves.Dir, settings.Saves.BackupDir, .. settings.Installed.Values.Select(v => v.PortDir)];
                     // Switch only after verification. The generic copyExisting mode permits overwrites.
                     using var anchor = AiDataMigration.PinAnchor(LauncherPaths.DefaultDataDir, source);
-                    LauncherPaths.SetDataDir(target, copyExisting: false, forbiddenRoots: forbidden);
-                    bool isDefault = string.Equals(target, LauncherPaths.DefaultDataDir, StringComparison.OrdinalIgnoreCase);
-                    if (isDefault && File.Exists(LauncherPaths.DataRootAnchorFile))
-                    {
-                        // RestoreDefaultDataDir can retain the old anchor on an IO error.
-                        // Bring its in-memory root back in sync only if that anchor is intact.
-                        using var retained = AiDataMigration.PinAnchor(LauncherPaths.DefaultDataDir, source);
-                        LauncherPaths.SetDataDir(source, copyExisting: false);
-                        throw new AiDataMigration.Refused("anchor_verification_failed");
-                    }
+                    LauncherPaths.SetDataDir(target, copyExisting: false, forbiddenRoots: forbidden, deferUntilRestart: true);
                     using var verified = AiDataMigration.PinAnchor(LauncherPaths.DefaultDataDir, target);
-                    if (!string.Equals(LauncherPaths.DataDir, target, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(LauncherPaths.DataDir, source, StringComparison.OrdinalIgnoreCase))
                         throw new AiDataMigration.Refused("anchor_verification_failed");
                 }
                 await Task.Run(() =>
@@ -115,9 +106,9 @@ public sealed partial class AiChatDrawerPane
                 }, ct);
                 result.TrySetResult((true, JsonSerializer.Serialize(new
                 {
-                    ok = true, status = rollback ? "switched_back" : "copied_and_switched", files = plan.Files, bytes = plan.Bytes,
-                    restartRequired = true, originalRetained = true, changesSyncedBack = false, rollbackAvailable = !rollback
-                }), T("aiDataSwitched", "已切换数据目录，请手动重启启动器。")));
+                    ok = true, status = rollback ? "rollback_on_restart" : "copied_switch_on_restart", files = plan.Files, bytes = plan.Bytes,
+                    restartRequired = true, activeUntilRestart = "previous_data_directory", originalRetained = true, changesSyncedBack = false, rollbackAvailable = !rollback
+                }), T("aiDataSwitched", "请立即手动重启以切换数据目录。重启前的更改仍写入当前目录。")));
             }
             catch (AiDataMigration.Refused error) { Fail(error.Reason); }
             catch (McpFileFault error) { Fail(error.Code); }
