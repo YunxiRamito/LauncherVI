@@ -97,6 +97,7 @@ internal sealed class AiChatOrchestrator
     /// </summary>
     internal Func<LauncherProtocolRequest, bool>? LocalProtocolDispatch { get; set; }
     internal Func<AiManagedAction, CancellationToken, Task<string>>? ManagedActionDispatch { get; set; }
+    internal Func<IReadOnlyList<(string Repo, string Build, string ExtraId)>>? ListInstallableExtras { get; set; }
     internal Func<JsonObject>? ListSettingsBackups { get; set; }
     internal Func<AiLauncherContext?>? CaptureLauncherContext { get; set; }
     internal Func<CancellationToken, Task<JsonObject?>>? ReadUiState { get; set; }
@@ -263,6 +264,13 @@ internal sealed class AiChatOrchestrator
         // Snapshot the UI once before any asynchronous provider/tool discovery. Never persist it
         // in chat history or re-read controls from a tool continuation on the thread pool.
         JsonObject? turnState = settings.AllowLauncherTools ? CaptureLauncherContext?.Invoke()?.ToModelData() : null;
+        AiManagedAction? offeredExtra = null;
+        if (streamOverride is null && ManagedActionDispatch is not null && AiManagedAction.ExtraAllowed(settings) &&
+            ListInstallableExtras?.Invoke() is { Count: 1 } extras)
+        {
+            var (repo, build, extraId) = extras[0];
+            offeredExtra = AiManagedAction.Extra(repo, build, extraId);
+        }
 
         if (streamOverride is null)
         {
@@ -282,6 +290,9 @@ internal sealed class AiChatOrchestrator
                     if (definition["name"]?.GetValue<string>() == "manage_shader_cache")
                         definition["description"] = "Inspect or preview shader cache cleanup. Deletion requires clear_repo, the exact selected repoId, dryRun=false and native confirmation. Never retry after refusal.";
                 AiManagedAction.Advertise(combinedTools);
+                if (offeredExtra is not null && combinedTools.Count < OfficialToolLimit)
+                    combinedTools.Add(offeredExtra.ExtraDefinition());
+                else offeredExtra = null;
             }
             if (useMemes)
             {
@@ -310,6 +321,7 @@ internal sealed class AiChatOrchestrator
                         foreach (var wt in webTools)
                         {
                             if (combinedTools.Count >= limit) break;
+                            if (wt.Name == AiManagedAction.InstallExtra) continue;
                             websiteToolMap[wt.Name] = wt.RemoteName;
                             combinedTools.Add(new JsonObject
                             {
@@ -482,7 +494,7 @@ internal sealed class AiChatOrchestrator
                     else if (toolOverride is not null)
                         (ok, resultJson, summary) = await toolOverride(call.Name, parsedArgs, ct).ConfigureAwait(false);
                     else
-                        (ok, resultJson, summary) = await ExecuteInProcessToolAsync(call.Name, parsedArgs, settings, websiteToolMap, localCapabilities, fileSession, managedAttempts, ct).ConfigureAwait(false);
+                        (ok, resultJson, summary) = await ExecuteInProcessToolAsync(call.Name, parsedArgs, settings, websiteToolMap, localCapabilities, fileSession, managedAttempts, offeredExtra, ct).ConfigureAwait(false);
 
                     TimeSpan toolDuration = System.Diagnostics.Stopwatch.GetElapsedTime(toolStarted);
                     _history.Add(new AiChatMessage
@@ -533,6 +545,7 @@ internal sealed class AiChatOrchestrator
         AiLocalCapabilitiesSnapshot localCapabilities,
         McpFileSession fileSession,
         HashSet<AiManagedAction> managedAttempts,
+        AiManagedAction? offeredExtra,
         CancellationToken ct)
     {
         // Website public read-only MCP tool
@@ -568,9 +581,19 @@ internal sealed class AiChatOrchestrator
                 return (false, "{\"ok\":false,\"error\":\"gui_unavailable\"}", "需要启动器内确认");
             if (AiManagedAction.Parse(toolName, args) is not { } request)
                 return (false, "{\"ok\":false,\"error\":\"invalid_arguments\"}", "参数无效");
+            // Never accept a guessed tool call, including one from a custom endpoint.
+            if (request.IsExtraInstall)
+            {
+                if (!AiManagedAction.ExtraAllowed(settings) || offeredExtra is null ||
+                    !string.Equals(request.Repo, offeredExtra.Repo, StringComparison.OrdinalIgnoreCase) ||
+                    request.Version != offeredExtra.Version || request.Id != offeredExtra.Id)
+                    return (false, "{\"ok\":false,\"error\":\"invalid_extra\"}", "操作未完成");
+                request = offeredExtra; // Exact catalog spelling for dispatch and replay detection.
+            }
             if (!managedAttempts.Add(request))
                 return (false, "{\"ok\":false,\"error\":\"already_requested\"}", "本轮已请求此操作");
             string outcome = await dispatch(request, ct).ConfigureAwait(false);
+            if (request.IsExtraInstall) outcome = AiManagedAction.ExtraOutcome(outcome);
             if (request.IsRollback && outcome == "completed")
                 LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.ReloadSettings));
             bool success = outcome is "completed" or "unchanged";

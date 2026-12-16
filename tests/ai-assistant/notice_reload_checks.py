@@ -56,6 +56,7 @@ class AiNoticeReloadContracts(unittest.TestCase):
         self.assertRegex(opening, r'if \(_activeConversationScope != ConversationScope\(_settings\)\)\s+_ = ResetConversationAsync\(\)')
         self.assertNotIn('ResetConversationAsync', closing)
         self.assertNotIn('CancelActiveTurn', closing)
+        self.assertIn('_extraInstallCancellation?.Cancel()', closing)
 
     def test_no_fixed_or_stale_banner(self):
         self.assertNotIn('OfficialDisclosureBanner', XAML + DRAWER)

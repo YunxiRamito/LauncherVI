@@ -150,10 +150,10 @@ internal static class RepositoryExtras
     private static bool AcceptFileHash(RepositoryExtraFile file) =>
         CacheKeyOf(file.Sha256).Length > 0 || (AllowUnverifiedExtras && string.IsNullOrWhiteSpace(file.Sha256));
 
-    private readonly record struct RequiredFile(RepositoryExtraFile File, string Path, string Hash);
+    internal readonly record struct RequiredFile(RepositoryExtraFile File, string Path, string Hash);
 
     // GetAttributes 区分「缺文件」与「无权读取」，不把后者误当成允许离线继续的普通缺失。
-    private static bool RequiredPathExists(string path, bool directory)
+    internal static bool RequiredPathExists(string path, bool directory)
     {
         FileAttributes attributes;
         try { attributes = File.GetAttributes(path); }
@@ -188,7 +188,7 @@ internal static class RepositoryExtras
         }
     }
 
-    private static List<RequiredFile> RequiredManifest(RepositoryExtra extra, string target, string? portDir,
+    internal static List<RequiredFile> RequiredManifest(RepositoryExtra extra, string target, string? portDir,
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -250,7 +250,7 @@ internal static class RepositoryExtras
         }
     }, token);
 
-    private static bool IsFileCheckError(Exception error) =>
+    internal static bool IsFileCheckError(Exception error) =>
         error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or System.Security.SecurityException or CryptographicException;
 

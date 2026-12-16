@@ -4,13 +4,50 @@ using LauncherVI.Mcp;
 namespace LauncherVI.Ai;
 
 // GUI-only tools. A request carries identifiers, never a model-provided filesystem path.
-internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? Repo = null, string? Version = null, bool IsRollback = false, bool IsShaderCleanup = false)
+internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? Repo = null, string? Version = null, bool IsRollback = false, bool IsShaderCleanup = false, bool IsExtraInstall = false)
 {
-    internal bool IsRestore => !IsRollback && !IsShaderCleanup && Enabled is null;
-    internal static bool IsKnown(string name) => name is "restore_save_backup" or "set_mod_enabled" or "restore_settings_backup";
+    internal const string InstallExtra = "install_extra";
+    internal bool IsRestore => !IsRollback && !IsShaderCleanup && !IsExtraInstall && Enabled is null;
+    internal static bool IsKnown(string name) => name is "restore_save_backup" or "set_mod_enabled" or "restore_settings_backup" or InstallExtra;
 
     internal static bool Allowed(LauncherAiSettings settings) =>
         settings.AllowLauncherTools && settings.FileAccessMode != McpFileAccessMode.ReadOnly;
+
+    internal static bool ExtraAllowed(LauncherAiSettings settings) =>
+        settings.Mode == AiServiceMode.Official && settings.AllowExtraInstall && Allowed(settings);
+
+    internal static AiManagedAction? Extra(string? repo, string? build, string? extraId)
+    {
+        if (repo is null || repo.Any(char.IsControl) || !LauncherProtocol.IsSafeRepoId(repo) ||
+            build is not { Length: > 0 and <= 128 } || !char.IsAsciiLetterOrDigit(build[0]) ||
+            build.EndsWith('.') || build.Contains("..", StringComparison.Ordinal) ||
+            build.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-' or '+')) ||
+            extraId != "mingw-runtime") return null;
+        return new(extraId, Repo: repo, Version: build, IsExtraInstall: true);
+    }
+
+    internal static string ExtraOutcome(string? outcome) => outcome switch
+    {
+        "completed" or "unchanged" or "cancelled" or "busy" or "target_changed" or "game_running" or
+            "invalid_extra" or "install_failed" or "gui_unavailable" => outcome,
+        _ => "operation_failed"
+    };
+
+    internal JsonObject ExtraDefinition()
+    {
+        static JsonObject Only(string value) => new() { ["type"] = "string", ["enum"] = new JsonArray(value) };
+        return new JsonObject
+        {
+            ["name"] = InstallExtra,
+            ["description"] = "Request a local MinGW runtime repair for the selected build only. Use only for missing or damaged runtime files. Requires separate native user confirmation. Never retry in the same turn, including after a refusal.",
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object", ["additionalProperties"] = false,
+                ["required"] = new JsonArray("repo", "build", "extraId"),
+                ["properties"] = new JsonObject { ["repo"] = Only(Repo!), ["build"] = Only(Version!), ["extraId"] = Only(Id) }
+            }
+        };
+    }
 
     internal static void Advertise(JsonArray tools)
     {
@@ -40,6 +77,8 @@ internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? 
     {
         string? Field(string key) => args[key] is JsonValue node && node.TryGetValue<string>(out var value)
             && !string.IsNullOrWhiteSpace(value) && value.Length <= 255 && !value.Any(char.IsControl) ? value : null;
+        if (name == InstallExtra)
+            return args.Count == 3 ? Extra(Field("repo"), Field("build"), Field("extraId")) : null;
         if (name == "manage_shader_cache" && args.Count == 3 && Field("action") == "clear_repo" &&
             args["dryRun"] is JsonValue dry && dry.TryGetValue<bool>(out var preview) && !preview &&
             Field("repoId") is { } repo && LauncherProtocol.IsSafeRepoId(repo))

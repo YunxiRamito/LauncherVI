@@ -43,6 +43,20 @@ if (args is ["--contracts"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+try
+{
+    await DownloadRetryChecks.RunAsync(removalRoot, Check);
+}
+finally
+{
+    if (args is ["--download-retry"]) Directory.Delete(removalRoot, recursive: true);
+}
+if (args is ["--download-retry"])
+{
+    Console.WriteLine($"Download retry: {passed} passed, {failures} failed");
+    return failures == 0 ? 0 : 1;
+}
+
 // Local argv is one nonblank line per argument, including literal shell metacharacters.
 string[] localArgs = LauncherLocalRepository.ParseArguments("--windowed\r\n\r\n--name=测试 Game\r  literal spaces  \n\"quoted\" & |\n\t\n");
 Check(localArgs.SequenceEqual(["--windowed", "--name=测试 Game", "  literal spaces  ", "\"quoted\" & |"]),

@@ -123,6 +123,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (!IsLoaded) return;
             bool conversationScopeChanged = ConversationScopeChanged(updated) || _conversationMode != updated.Mode;
             if (_settings.FileAccessMode != updated.FileAccessMode ||
+                (AiManagedAction.ExtraAllowed(_settings) && !AiManagedAction.ExtraAllowed(updated)) ||
                 (_settings.AllowLauncherTools && !updated.AllowLauncherTools) ||
                 (_settings.AllowWebsiteMcp && !updated.AllowWebsiteMcp))
                 CancelActiveTurn();
@@ -398,6 +399,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!_isOpen || _isClosing)
             return;
         _isClosing = true;
+        // Dismissing the drawer withdraws installation consent, not the conversation.
+        _extraInstallCancellation?.Cancel();
         CancelPendingFileApproval();
         CloseSessionControls();
         AnimateDrawer(show: false);
@@ -893,6 +896,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         SetStreamingState(true);
         _activeTurnCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _turnCts = new CancellationTokenSource();
+        _turnDrawerGeneration = _animationGeneration;
         var ct = _turnCts.Token;
         bool CurrentTurn() => revision == _turnRevision && !ct.IsCancellationRequested &&
             turnGeneration == _conversationGeneration && IsLoaded;

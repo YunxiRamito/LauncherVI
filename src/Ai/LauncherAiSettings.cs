@@ -38,6 +38,7 @@ internal sealed record LauncherAiSettings
     public string CustomModel { get; init; } = "deepseek-chat";
     public bool ShowHomeQuickButton { get; init; } = true;
     public bool AllowLauncherTools { get; init; } = true;
+    public bool AllowExtraInstall { get; init; }
     public bool AllowWebsiteMcp { get; init; } = true;
     public McpFileAccessMode FileAccessMode { get; init; } = McpFileAccessMode.Ask;
 
@@ -122,6 +123,7 @@ internal sealed record LauncherAiSettings
         ["hasCustomApiKey"] = HasCustomApiKey,
         ["showHomeQuickButton"] = ShowHomeQuickButton,
         ["allowLauncherTools"] = AllowLauncherTools,
+        ["allowExtraInstall"] = AllowExtraInstall,
         ["allowWebsiteMcp"] = AllowWebsiteMcp,
         ["fileAccessMode"] = FileAccessMode.ToString()
     };
