@@ -27,14 +27,29 @@ public sealed partial class MainWindow
                 Content = new TextBlock
                 {
                     Text = _text.Get(key), TextWrapping = TextWrapping.Wrap,
-                    FontSize = 15, FontWeight = FontWeights.SemiBold,
+                    FontSize = 14,
                 },
                 IsChecked = enabled,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
             };
+            if (!_highContrast)
+            {
+                foreach (var (state, brush) in new[]
+                {
+                    ("", "AccentBrush"), ("PointerOver", "LaunchHoverBrush"), ("Pressed", "LaunchPressedBrush"),
+                })
+                {
+                    var accent = (Brush)Root.Resources[brush];
+                    choice.Resources["CheckBoxCheckBackgroundStrokeUnchecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckBackgroundStrokeChecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckBackgroundFillChecked" + state] = accent;
+                    choice.Resources["CheckBoxCheckGlyphForegroundChecked" + state] = Root.Resources["AccentLabelBrush"];
+                    choice.Resources["CheckBoxForeground" + state] = Root.Resources["TextBrush"];
+                }
+            }
             AutomationProperties.SetAutomationId(choice, id);
             AutomationProperties.SetName(choice, _text.Get(key));
-            choice.Click += (_, _) => PlayThemeSound("toggle");
             return choice;
         }
 
@@ -42,133 +57,193 @@ public sealed partial class MainWindow
         bool installed = _installedThemePacks.Any(pack => pack.Id == LauncherThemeDefaults.ThemeId);
         bool canInstall = _themePackStore is not null && !_themeStoreUnavailable && !installed;
         install.IsEnabled = canInstall;
-        var danmaku = Choice("WelcomeDanmaku", "welcomeDanmakuEnable", WelcomeDanmakuDefault);
-        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", false);
+        bool showDanmaku = WelcomeShowDanmaku;
+        bool defaultDanmaku = showDanmaku && WelcomeDanmakuDefault;
+        var danmaku = Choice("WelcomeDanmaku", "welcomeDanmakuEnable", defaultDanmaku);
+        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", true);
 
-        ScrollViewer Page(string glyph, string titleKey, FrameworkElement details, CheckBox? choice = null)
+        var steps = new List<(string Id, string Title, ScrollViewer Page)>();
+        void AddPage(string id, string titleKey, FrameworkElement details, CheckBox? choice = null)
         {
-            var header = new Grid { ColumnSpacing = 16 };
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var icon = new FontIcon
-            {
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                Glyph = glyph, FontSize = 28, Foreground = new SolidColorBrush(theme.Accent),
-            };
-            var tile = new Border
-            {
-                Child = icon, Width = 56, Height = 56, Background = new SolidColorBrush(_palette.AccentSoft),
-            };
-            LauncherCornerStyle.Apply(tile, Border.CornerRadiusProperty, new CornerRadius(14), theme.Rounded);
-            header.Children.Add(tile);
-            var title = new TextBlock
-            {
-                Text = _text.Get(titleKey), FontWeight = FontWeights.SemiBold, FontSize = 28,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = new SolidColorBrush(theme.Title), TextWrapping = TextWrapping.Wrap,
-            };
-            Grid.SetColumn(title, 1);
-            header.Children.Add(title);
             var body = new StackPanel
             {
-                MaxWidth = 680, Spacing = 20, Padding = new Thickness(8, 12, 16, 12),
-                VerticalAlignment = VerticalAlignment.Center,
+                Spacing = 14, Padding = new Thickness(0, 0, 0, 12),
             };
-            body.Children.Add(header);
             body.Children.Add(details);
             if (choice is not null)
-                body.Children.Add(choice);
+                body.Children.Add(WelcomeChoiceCard(choice, theme));
             var page = new ScrollViewer
             {
                 Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                VerticalContentAlignment = VerticalAlignment.Center, IsTabStop = false,
+                VerticalContentAlignment = VerticalAlignment.Top, IsTabStop = false,
             };
             page.RenderTransform = new TranslateTransform();
             page.Visibility = Visibility.Collapsed;
-            return page;
+            steps.Add((id, _text.Get(titleKey), page));
         }
 
-        var themeText = installed ? "themeStoreInstalled" :
-            canInstall ? "welcomeThemeDetail" : "themeStoreUnavailable";
-        ScrollViewer[] pages =
-        [
-            Page("\uE790", "welcomeTheme", LauncherDialog.Text(_text.Get(themeText), theme, fontSize: 16), install),
-            Page("\uE8BD", "pluginsDanmakuName", LauncherDialog.Text(_text.Get("welcomeDanmakuDetail"), theme, fontSize: 16), danmaku),
-            Page("\uE734", "scoutTitle", CreateScoutInformation(theme, scout)),
-            Page("\uE8B7", "welcomeDirectory", CreateWelcomeDirectoryPage(theme)),
-        ];
-        var step = new TextBlock
+        // Freeze this run's sequence before recording any visits. Marking the first
+        // page seen must not renumber later steps or change the Back destination.
+        if (WelcomeShowTheme)
         {
-            FontSize = 14, Foreground = new SolidColorBrush(theme.Muted),
-            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap,
+            var themeText = installed ? "themeStoreInstalled" :
+                canInstall ? "welcomeThemeDetail" : "themeStoreUnavailable";
+            AddPage("theme", "welcomeTheme", LauncherDialog.Text(_text.Get(themeText), theme with { Text = theme.Muted }), install);
+        }
+        if (showDanmaku)
+            AddPage("danmaku", "pluginsDanmakuName", LauncherDialog.Text(_text.Get("welcomeDanmakuDetail"), theme with { Text = theme.Muted }), danmaku);
+        if (WelcomeShowScout)
+            AddPage("scout", "scoutTitle", CreateScoutInformation(theme, scout));
+        if (WelcomeShowDirectory)
+            AddPage("directory", "welcomeDirectory", CreateWelcomeDirectoryPage(theme));
+        if (steps.Count == 0)
+            return;
+
+        var pages = steps.Select(s => s.Page).ToArray();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var title = new TextBlock
+        {
+            FontSize = 24, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(theme.Title),
+        };
+        AutomationProperties.SetAutomationId(title, "WelcomePageTitle");
+        AutomationProperties.SetLiveSetting(title, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var step = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8,
+            Visibility = pages.Length > 1 ? Visibility.Visible : Visibility.Collapsed,
         };
         AutomationProperties.SetAutomationId(step, "WelcomeStep");
-        var fill = new ScaleTransform { ScaleX = 1d / pages.Length };
-        var track = new Border
+        var dots = new Border[pages.Length];
+        for (int i = 0; i < dots.Length; i++)
         {
-            Height = 3, Background = new SolidColorBrush(theme.Line),
-            Child = new Border { Background = new SolidColorBrush(theme.Accent), RenderTransform = fill },
+            dots[i] = new Border { Height = 8, Width = 8, CornerRadius = new CornerRadius(4) };
+            step.Children.Add(dots[i]);
+        }
+        // Title and body share one stationary column. A short directory hint or
+        // long disclosure can no longer recenter either the text or the title.
+        var progress = new TextBlock
+        {
+            FontSize = 12, Foreground = new SolidColorBrush(theme.Muted),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        var host = new Grid();
+        var brand = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Launcher", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Title) },
+                new TextBlock { Text = "VI", Margin = new Thickness(4, 0, 0, 0), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Accent) },
+                new TextBlock
+                {
+                    Text = "  ·  " + _text.Get(LauncherRuntime.Settings.WelcomePending ? "welcomeSetupLabel" : "welcomeUpgradeLabel"),
+                    FontSize = 13, Foreground = new SolidColorBrush(theme.Muted), VerticalAlignment = VerticalAlignment.Center,
+                },
+            },
+        };
+        var indicator = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = step.Visibility, Children = { step, progress },
+        };
+        var masthead = new Grid
+        {
+            Height = 36, Padding = new Thickness(0, 0, 0, 8),
+            BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = new SolidColorBrush(theme.Line),
+            Children = { brand, indicator },
+        };
+        var header = new StackPanel { Spacing = 16, Children = { masthead, title } };
+        var host = new Grid { RowSpacing = 6 };
+        host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        host.Children.Add(header);
+        // Clip only the moving pages. The header and the footer stay outside this viewport.
+        var viewport = new Grid();
+        viewport.SizeChanged += (_, args) => viewport.Clip = new RectangleGeometry
+        {
+            Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height),
+        };
+        Grid.SetRow(viewport, 1);
+        host.Children.Add(viewport);
         foreach (var page in pages)
-            host.Children.Add(page);
+            viewport.Children.Add(page);
         var back = WelcomeButton("WelcomeBack", "back", false);
         var nextButton = WelcomeButton("WelcomeNext", "extraPageNext", true);
         var skip = WelcomeButton("WelcomeSkip", "welcomeSkip", false);
-        var content = BuildWelcomeSurface(theme, step, track, host, skip, back, nextButton);
+        var content = BuildWelcomeSurface(theme, host, skip, back, nextButton);
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         int index = 0;
+        bool scoutConfirmed = false;
+        bool JoiningScout() => steps[index].Id == "scout" && scout.IsChecked == true;
+        void UpdateNextLabel() => nextButton.Content = _text.Get(JoiningScout() ? "scoutAccept"
+            : index == pages.Length - 1 ? "welcomeFinish" : "extraPageNext");
+        scout.Checked += (_, _) => UpdateNextLabel();
+        scout.Unchecked += (_, _) => UpdateNextLabel();
+
         Storyboard? transition = null;
         void ShowPage(int next)
         {
             var outgoing = pages[index];
             var incoming = pages[next];
             double direction = next > index ? 1 : -1;
-            double from = (index + 1d) / pages.Length;
+            int previous = index;
+            bool animate = incoming != outgoing && !_reduceMotion && viewport.ActualWidth > 0;
             transition?.Stop();
+            transition = null;
             foreach (var page in pages)
-                page.Visibility = page == incoming ? Visibility.Visible : Visibility.Collapsed;
+                page.Visibility = page == incoming || (animate && page == outgoing)
+                    ? Visibility.Visible : Visibility.Collapsed;
             incoming.IsEnabled = true;
             index = next;
-            step.Text = string.Format(_text.Get("welcomeStep"), index + 1, pages.Length);
-            fill.ScaleX = (index + 1d) / pages.Length;
+            title.Text = steps[index].Title;
+            progress.Text = $"{index + 1} / {pages.Length}";
+            AutomationProperties.SetName(step, string.Format(_text.Get("welcomeStep"), index + 1, pages.Length));
+            for (int i = 0; i < dots.Length; i++)
+            {
+                dots[i].Width = i == index ? 24 : 8;
+                dots[i].Background = new SolidColorBrush(i == index ? theme.Accent : theme.Muted);
+                dots[i].Opacity = i == index ? 1 : i < index ? .55 : .3;
+            }
             back.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
-            nextButton.Content = _text.Get(index == pages.Length - 1 ? "welcomeFinish" : "extraPageNext");
+            UpdateNextLabel();
+            if (visited.Add(steps[index].Id))
+                MarkWelcomePageSeen(steps[index].Id);
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (!_closed && !completion.Task.IsCompleted && incoming.IsLoaded && incoming.Visibility == Visibility.Visible)
                     (FocusManager.FindFirstFocusableElement(incoming) as Control ?? nextButton).Focus(FocusState.Programmatic);
             });
-            if (incoming == outgoing || _reduceMotion || _appearance.MotionEffects == AppearanceMotionEffects.Speed)
+            if (!animate)
                 return;
 
-            // Keep the previous page visible just for its fade-out, without leaving focusable
-            // controls behind. Rapid Back/Next clicks supersede the unfinished transition.
+            // The two pages travel together, a gutter apart. Their text never overlaps.
+            int duration = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 250 : 400;
+            double travel = (viewport.ActualWidth + 20) * direction;
             var animation = new Storyboard();
             transition = animation;
-            outgoing.Visibility = Visibility.Visible;
             outgoing.IsEnabled = false;
             void Tween(DependencyObject target, string property, double start, double end, int duration)
             {
-                var frames = new DoubleAnimationUsingKeyFrames();
+                var frames = new DoubleAnimationUsingKeyFrames { EnableDependentAnimation = property == "Width" };
                 frames.KeyFrames.Add(new DiscreteDoubleKeyFrame { KeyTime = KeyTime.FromTimeSpan(TimeSpan.Zero), Value = start });
                 frames.KeyFrames.Add(new SplineDoubleKeyFrame
                 {
                     Value = end, KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(duration)),
-                    KeySpline = new KeySpline { ControlPoint1 = new Point(.22, 1), ControlPoint2 = new Point(.36, 1) },
+                    KeySpline = new KeySpline { ControlPoint1 = new Point(.28, .08), ControlPoint2 = new Point(.2, 1) },
                 });
                 Storyboard.SetTarget(frames, target);
                 Storyboard.SetTargetProperty(frames, property);
                 animation.Children.Add(frames);
             }
-            Tween(fill, "ScaleX", from, fill.ScaleX, 240);
-            Tween(outgoing, "Opacity", 1, 0, 110);
-            Tween(outgoing.RenderTransform, "X", 0, -12 * direction, 140);
-            Tween(incoming, "Opacity", 0, 1, 200);
-            Tween(incoming.RenderTransform, "X", 24 * direction, 0, 240);
+            Tween(dots[previous], "Width", 24, 8, duration);
+            Tween(dots[index], "Width", 8, 24, duration);
+            Tween(outgoing.RenderTransform, "X", 0, -travel, duration);
+            Tween(incoming.RenderTransform, "X", travel, 0, duration);
+            Tween(outgoing, "Opacity", 1, .45, duration);
+            Tween(incoming, "Opacity", .65, 1, duration);
             animation.Completed += (_, _) =>
             {
                 if (transition != animation)
@@ -184,6 +259,12 @@ public sealed partial class MainWindow
         {
             if (_welcomeDirectoryBusy || completion.Task.IsCompleted)
                 return;
+            if (steps[index].Id == "scout")
+            {
+                // A double-click on the previous page must not authorize reporting.
+                if (transition is not null) return;
+                scoutConfirmed = JoiningScout();
+            }
             PlayThemeSound("selected");
             if (index == pages.Length - 1)
                 completion.TrySetResult(true);
@@ -209,8 +290,9 @@ public sealed partial class MainWindow
         {
             if (args.Handled || args.Key is not (VirtualKey.Escape or VirtualKey.Back or VirtualKey.Enter))
                 return;
-            if (args.Key == VirtualKey.Enter && FocusManager.GetFocusedElement(content.XamlRoot) is Button)
-                return; // Native button activation, including the directory picker.
+            if (args.Key == VirtualKey.Enter &&
+                (JoiningScout() || FocusManager.GetFocusedElement(content.XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase))
+                return; // Joining requires activation of the explicitly labelled button.
             args.Handled = true;
             if (args.KeyStatus.WasKeyDown)
                 return;
@@ -221,6 +303,7 @@ public sealed partial class MainWindow
             else
                 Skip();
         };
+        AutomationProperties.SetName(content, _text.Get("welcomeTitle"));
         WelcomeHost.Children.Add(content);
         ShowPage(0);
         bool motion = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
@@ -233,16 +316,20 @@ public sealed partial class MainWindow
         content.IsHitTestVisible = false;
         nextButton.IsEnabled = back.IsEnabled = skip.IsEnabled = false;
         pages[index].IsEnabled = false;
-        bool consent = confirmed && scout.IsChecked == true;
-        if (confirmed)
+        if (confirmed && visited.Contains("directory"))
             ApplyWelcomeDirectory();
         // Skipping must never turn a manual opt-out back into a network connection.
-        SetWelcomeDanmakuEnabled(danmaku.IsChecked == true && (confirmed || WelcomeDanmakuDefault));
-        LauncherRuntime.Settings.WelcomePending = false;
-        PreferencesPane.SetStarScoutConsent(consent);
-        // This persists the welcome decision synchronously, before network requests start.
-        _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
-        if (confirmed && canInstall && install.IsChecked == true)
+        if (showDanmaku)
+            SetWelcomeDanmakuEnabled(danmaku.IsChecked == true && (confirmed || defaultDanmaku));
+        CompleteWelcomePages();
+        if (visited.Contains("scout"))
+        {
+            bool consent = confirmed && scoutConfirmed && scout.IsChecked == true;
+            PreferencesPane.SetStarScoutConsent(consent);
+            // This persists the welcome decision synchronously, before network requests start.
+            _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
+        }
+        if (confirmed && visited.Contains("theme") && canInstall && install.IsChecked == true)
             await InstallWelcomeThemeAsync();
         if (!_closed && motion)
         {
@@ -260,11 +347,47 @@ public sealed partial class MainWindow
         }
     }
 
+    private Border WelcomeSettingCard(FrameworkElement child, LauncherDialogTheme theme)
+    {
+        var card = new Border
+        {
+            Child = child, Padding = new Thickness(16, 12, 16, 12),
+            BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(theme.Line),
+            Background = new SolidColorBrush(theme.Surface),
+        };
+        LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, new CornerRadius(8), theme.Rounded);
+        return card;
+    }
+
+    private Border WelcomeChoiceCard(CheckBox choice, LauncherDialogTheme theme)
+    {
+        var card = WelcomeSettingCard(choice, theme);
+        var normal = card.Background;
+        var selected = new SolidColorBrush(_palette.AccentSoft);
+        void Refresh() => card.Background = choice.IsChecked == true ? selected : normal;
+        Refresh();
+        choice.Checked += (_, _) => Refresh();
+        choice.Unchecked += (_, _) => Refresh();
+        choice.Click += (_, _) => PlayThemeSound("toggle");
+        // Keep one native tab stop and extend its hit area through the card padding.
+        card.Tapped += (_, args) =>
+        {
+            if (!ReferenceEquals(args.OriginalSource, card) || !choice.IsEnabled)
+                return;
+            args.Handled = true;
+            choice.Focus(FocusState.Pointer);
+            choice.IsChecked = choice.IsChecked != true;
+            PlayThemeSound("toggle");
+        };
+        return card;
+    }
+
     private Button WelcomeButton(string id, string key, bool primary)
     {
         var button = new Button
         {
-            Content = _text.Get(key), MinHeight = 40, Padding = new Thickness(20, 8, 20, 8),
+            Content = _text.Get(key), MinHeight = 34, MinWidth = primary ? 112 : 76,
+            Padding = new Thickness(14, 5, 14, 5),
             Template = (ControlTemplate)Root.Resources[primary ? "LaunchButtonTemplate" : "SolidSurfaceButtonTemplate"],
             Background = (Brush)Root.Resources[primary ? "AccentBrush" : "SurfaceBrush"],
             BorderBrush = (Brush)Root.Resources[primary ? "LaunchBorderBrush" : "LineBrush"],
@@ -272,44 +395,30 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(1), FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
         };
         AutomationProperties.SetAutomationId(button, id);
-        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(8));
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
         return button;
     }
 
-    private Grid BuildWelcomeSurface(LauncherDialogTheme theme, TextBlock step, Border track,
-        Grid pages, Button skip, Button back, Button next)
+    private Grid BuildWelcomeSurface(LauncherDialogTheme theme, Grid pages, Button skip, Button back, Button next)
     {
-        var background = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
-        background.GradientStops.Add(new GradientStop
+        const double columnWidth = 776;
+        pages.MaxWidth = columnWidth;
+        void Fit(double height) => pages.Padding = new Thickness(28, height > 600 ? 32 : 14, 28, 12);
+        Fit(WelcomeHost.ActualHeight);
+        var surface = new Grid
         {
-            Color = LauncherPalette.Mix(_palette.Background, theme.Accent, _highContrast ? 0 : .13),
-            Offset = 0,
-        });
-        background.GradientStops.Add(new GradientStop { Color = _palette.Background, Offset = .62 });
-        var surface = new Grid { Background = background, TabFocusNavigation = KeyboardNavigationMode.Cycle };
-        var layout = new Grid { MaxWidth = 840 };
-        surface.Children.Add(layout);
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var header = new Grid { ColumnSpacing = 12 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(new TextBlock
-        {
-            Text = _text.Get("welcomeTitle"), FontSize = 18, FontWeight = FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(theme.Title),
-        });
-        Grid.SetColumn(step, 1);
-        header.Children.Add(step);
-        layout.Children.Add(header);
-        Grid.SetRow(track, 1);
-        layout.Children.Add(track);
-        Grid.SetRow(pages, 2);
-        layout.Children.Add(pages);
+            Background = new SolidColorBrush(_palette.Background),
+            TabFocusNavigation = KeyboardNavigationMode.Cycle,
+        };
+        surface.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        surface.SizeChanged += (_, args) => Fit(args.NewSize.Height);
+        surface.Children.Add(pages);
 
-        var footer = new Grid { ColumnSpacing = 8 };
+        var footer = new Grid
+        {
+            MaxWidth = columnWidth, ColumnSpacing = 8, Padding = new Thickness(28, 12, 28, 16),
+        };
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -319,18 +428,13 @@ public sealed partial class MainWindow
         footer.Children.Add(skip);
         footer.Children.Add(back);
         footer.Children.Add(next);
-        Grid.SetRow(footer, 3);
-        layout.Children.Add(footer);
-        void Fit(double width, double height)
+        var footerBar = new Border
         {
-            bool compact = width < 660 || height < 460;
-            layout.Margin = new Thickness(compact ? 20 : 48, compact ? 14 : 34,
-                compact ? 20 : 48, compact ? 16 : 32);
-            layout.RowSpacing = compact ? 10 : 18;
-            skip.Padding = back.Padding = next.Padding = new Thickness(compact ? 10 : 22, 8, compact ? 10 : 22, 8);
-        }
-        Fit(WelcomeHost.ActualWidth, WelcomeHost.ActualHeight);
-        surface.SizeChanged += (_, args) => Fit(args.NewSize.Width, args.NewSize.Height);
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = new SolidColorBrush(theme.Line),
+            Child = footer,
+        };
+        Grid.SetRow(footerBar, 1);
+        surface.Children.Add(footerBar);
         return surface;
     }
 

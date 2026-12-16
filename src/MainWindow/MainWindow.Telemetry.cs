@@ -9,8 +9,8 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
-    private bool _telemetryDialogOpen;
-    private int _starScoutCount = -1;
+    private LauncherTelemetryClient.ScoutTotals _scoutTotals;
+    private TextBlock? _welcomeScoutStats;
     private int _scoutEpoch;
     private readonly SemaphoreSlim _scoutSync = new(1, 1);
 
@@ -34,71 +34,47 @@ public sealed partial class MainWindow
         if (_closed)
             return;
 
-        // The welcome flow must not depend on a network request or race the old consent dialog.
-        if (LauncherRuntime.Settings.WelcomePending)
+        _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
+        if (WelcomeHost.Visibility == Visibility.Visible)
         {
-            _ = StartupStepAsync("scout-count", RefreshStarScoutCountAsync());
-            if (WelcomeHost.Visibility == Visibility.Visible)
-                await ShowWelcomeAsync();
-            return;
+            try { await ShowWelcomeAsync(); }
+            finally { _welcomeScoutStats = null; }
         }
-        await RefreshStarScoutCountAsync();
-        if (_closed)
-            return;
-
-        var settings = LauncherRuntime.Settings;
-        if (string.Equals(settings.Telemetry.ConsentState, "unset", StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LAUNCHER_VI_PROBE")))
-                await ShowTelemetryConsentDialogAsync().ConfigureAwait(true);
-            return;
-        }
-
-        await SyncStarScoutAsync().ConfigureAwait(true);
+        // A theme-only upgrade must continue normal syncing without changing the existing choice.
+        if (!_closed && !WelcomeShowScout && LauncherRuntime.Settings.Telemetry.ConsentState != "unset")
+            _ = StartupStepAsync("scout-sync", SyncStarScoutAsync());
     }
 
     private async Task RefreshStarScoutCountAsync()
     {
-        int count = await LauncherTelemetryClient.FetchStarScoutDeviceCountAsync(_lifetime.Token).ConfigureAwait(true);
-        if (_closed)
-            return;
+        var totals = await LauncherTelemetryClient.FetchStarScoutTotalsAsync(_lifetime.Token).ConfigureAwait(true);
+        if (_closed) return;
+        _scoutTotals = totals;
+        if (totals.Devices > 0)
+            PreferencesPane.SetStarScoutCount(totals.Devices);
+        RefreshWelcomeScoutStats();
+    }
 
-        if (count >= 0)
+    private void RefreshWelcomeScoutStats()
+    {
+        if (_welcomeScoutStats is not { } label) return;
+        var parts = new List<string>();
+        void Add(string key, int count)
         {
-            _starScoutCount = count;
-            PreferencesPane.SetStarScoutCount(count);
+            if (count > 0) parts.Add(string.Format(_text.Get(key), count));
         }
+        Add("welcomeScoutAccounts", _scoutTotals.Accounts);
+        Add("welcomeScoutDevices", _scoutTotals.Devices);
+        Add("welcomeScoutSamples", _scoutTotals.Samples);
+        label.Text = string.Join("  ·  ", parts);
+        label.Visibility = parts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private StackPanel CreateScoutInformation(LauncherDialogTheme theme, CheckBox? choice = null)
     {
         var bodyStack = new StackPanel { Spacing = 12 };
 
-        // 1. Concise intro line
-        bodyStack.Children.Add(new TextBlock
-        {
-            Text = _text.Get("scoutLead"),
-            FontSize = 13,
-            Foreground = new SolidColorBrush(theme.Muted),
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-        });
-
-        // Keep the opt-in next to the upload notice even when the full details need scrolling.
-        if (choice is not null)
-            bodyStack.Children.Add(choice);
-
-        // 2. Structured WinUI 3 subtle info card: scope + privacy promise
-        var scopeCard = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = new SolidColorBrush(theme.Line),
-            Background = new SolidColorBrush(_palette.IsDark
-                ? ColorHelper.FromArgb(0x12, 0xFF, 0xFF, 0xFF)
-                : ColorHelper.FromArgb(0x0A, 0x00, 0x00, 0x00)),
-            Padding = new Thickness(13, 11, 13, 11),
-        };
+        // Keep the badge preview and a plain-language upload summary in view.
         var scopeStack = new StackPanel { Spacing = 10 };
 
         scopeStack.Children.Add(MakeTelemetryRow(
@@ -145,10 +121,7 @@ public sealed partial class MainWindow
         promiseGrid.Children.Add(promiseText);
         scopeStack.Children.Add(promiseGrid);
 
-        scopeCard.Child = scopeStack;
-        bodyStack.Children.Add(scopeCard);
-
-        // 3. Highlighted Star-Scout reward banner with native metallic badge
+        scopeStack.Children.Add(LauncherDialog.Text(_text.Get("scoutBadgeDetail"), theme with { Text = theme.Muted }, fontSize: 12));
         var incentiveCard = new Border
         {
             CornerRadius = new CornerRadius(8),
@@ -161,48 +134,52 @@ public sealed partial class MainWindow
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         incentiveGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        if (CreateRankBadge("star-scout", null, 13) is { } starScoutBadge)
+        // Preview the same animated rank awarded to the account, with its own motion policy.
+        if (CreateRankBadge("star-scout", null, 15) is { } badge)
         {
-            starScoutBadge.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(starScoutBadge, 0);
-            incentiveGrid.Children.Add(starScoutBadge);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            incentiveGrid.Children.Add(badge);
         }
 
-        var incentiveTextStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var incentiveTitleRow = new StackPanel { Spacing = 4 };
+        var incentiveTitleRow = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         incentiveTitleRow.Children.Add(new TextBlock
         {
-            Text = _text.Get("scoutBadge"),
+            Text = _text.Get("scoutBadge"), TextWrapping = TextWrapping.Wrap,
             FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(theme.Text),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        if (_starScoutCount >= 0)
+        _welcomeScoutStats = new TextBlock
         {
-            incentiveTitleRow.Children.Add(new TextBlock
-            {
-                Text = string.Format(_text.Get("scoutDevices"), _starScoutCount),
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 11.5,
-                Foreground = new SolidColorBrush(theme.Muted),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-        }
-        incentiveTextStack.Children.Add(incentiveTitleRow);
-        incentiveTextStack.Children.Add(new TextBlock
-        {
-            Text = _text.Get("scoutBadgeDetail"),
-            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap, FontSize = 12,
             Foreground = new SolidColorBrush(theme.Muted),
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 17,
-        });
-        Grid.SetColumn(incentiveTextStack, 1);
-        incentiveGrid.Children.Add(incentiveTextStack);
+        };
+        incentiveTitleRow.Children.Add(_welcomeScoutStats);
+        RefreshWelcomeScoutStats();
+        Grid.SetColumn(incentiveTitleRow, 1);
+        incentiveGrid.Children.Add(incentiveTitleRow);
 
         incentiveCard.Child = incentiveGrid;
         bodyStack.Children.Add(incentiveCard);
+        bodyStack.Children.Add(LauncherDialog.Text(_text.Get("scoutLead"), theme with { Text = theme.Muted }));
+        if (choice is not null)
+            bodyStack.Children.Add(WelcomeChoiceCard(choice, theme));
+        var details = new Expander
+        {
+            Header = _text.Get("welcomeScoutDetails"),
+            Content = scopeStack,
+            IsExpanded = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Foreground = new SolidColorBrush(theme.Text),
+            Background = new SolidColorBrush(theme.Surface),
+            BorderBrush = new SolidColorBrush(theme.Line),
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(details, "WelcomeScoutDetails");
+        details.Expanding += (_, _) => PlayThemeSound("selected");
+        details.Collapsed += (_, _) => PlayThemeSound("back");
+        bodyStack.Children.Add(details);
         LauncherCornerStyle.Sweep(bodyStack, theme.Rounded);
         return bodyStack;
 
@@ -244,43 +221,6 @@ public sealed partial class MainWindow
             Grid.SetColumn(stack, 1);
             row.Children.Add(stack);
             return row;
-        }
-    }
-
-    private async Task ShowTelemetryConsentDialogAsync()
-    {
-        if (_closed || _telemetryDialogOpen || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
-            return;
-
-        var theme = LauncherDialogTheme.FromPalette(_palette,
-            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        var dialog = LauncherDialog.Create(
-            xamlRoot,
-            theme,
-            _text.Get("scoutTitle"),
-            LauncherDialog.Scroll(CreateScoutInformation(theme), maxHeight: 380),
-            primaryButtonText: _text.Get("scoutAccept"),
-            closeButtonText: _text.Get("scoutDecline"),
-            defaultButton: ContentDialogButton.Primary);
-        AttachDialogBackSound(dialog);
-
-        _telemetryDialogOpen = true;
-        try
-        {
-            var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "telemetry");
-            if (shown is not { } result)
-                return;
-            bool accepted = result == ContentDialogResult.Primary;
-            PreferencesPane.SetStarScoutConsent(accepted);
-            await SetStarScoutChoiceAsync(accepted, initialPrompt: true).ConfigureAwait(true);
-        }
-        catch (Exception error) when (error is InvalidOperationException or UnauthorizedAccessException)
-        {
-            LauncherLog.Write("telemetry", $"隐私授权弹窗未能打开：{error.Message}");
-        }
-        finally
-        {
-            _telemetryDialogOpen = false;
         }
     }
 

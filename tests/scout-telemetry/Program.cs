@@ -307,7 +307,8 @@ Check(await LauncherTelemetryClient.UpdateStarScoutConsentAsync(true, "test", sy
 Check(await LauncherTelemetryClient.UpdateStarScoutConsentAsync(false, "test", syncOnly: false) &&
     !CaptureHandler.Last.GetProperty("consented").GetBoolean(), "withdrawal");
 Check(!await LauncherTelemetryClient.UpdateStarScoutConsentAsync(true, "", syncOnly: false), "no anonymous account change");
-Check(await LauncherTelemetryClient.FetchStarScoutDeviceCountAsync() == 15, "devices separate from grants");
+Check(await LauncherTelemetryClient.FetchStarScoutTotalsAsync() == new LauncherTelemetryClient.ScoutTotals(2, 15, 64),
+    "account grants, devices and samples stay distinct");
 const string page = "https://vi.ramirinko.top/stats/#whatsmyfps";
 Check(LauncherTelemetryClient.BuildScoutAdviceUrl(false, "org/project", "RTX 4080") == page, "no consent, no parameters");
 Check(LauncherTelemetryClient.BuildScoutAdviceUrl(true, null, "RTX 4080") ==
@@ -316,6 +317,7 @@ var link = new Uri(LauncherTelemetryClient.BuildScoutAdviceUrl(true, "org/projec
 Check(link.Query == "" && link.Fragment == "#whatsmyfps?repo=org%2Fproject&gpu=Card%20%231%20%26%20%232&targetFps=30",
     "fragment only with escaped parameters");
 CaptureHandler.Status = HttpStatusCode.ServiceUnavailable;
+Check(await LauncherTelemetryClient.FetchStarScoutTotalsAsync() == default, "unavailable stats are not displayed");
 Check(!await LauncherTelemetryClient.ReportHardwareAsync(new()), "HTTP failure stays retryable");
 Console.WriteLine($"{checks} scout checks passed");
 
@@ -332,7 +334,7 @@ internal sealed class CaptureHandler : HttpMessageHandler
             Last = JsonSerializer.Deserialize<JsonElement>(await request.Content.ReadAsStringAsync(ct));
         return new HttpResponseMessage(Status)
         {
-            Content = new StringContent("""{"ok":true,"starScoutGranted":false,"totals":{"devices":15,"starScouts":2}}""")
+            Content = new StringContent("""{"ok":true,"starScoutGranted":false,"totals":{"devices":15,"starScouts":2,"samples":64,"fpsSamples":30}}""")
         };
     }
 }
