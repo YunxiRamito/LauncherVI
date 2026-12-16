@@ -10,6 +10,12 @@ internal sealed class AiToolRouting
     internal const string Expand = "request_tools";
     private readonly Dictionary<string, JsonObject> _catalog = new(StringComparer.Ordinal);
     private readonly int _limit;
+    internal bool DiagnosticOnly { get; }
+
+    private static bool DiagnosticRead(string name) => name.StartsWith("site_", StringComparison.Ordinal) ||
+        name is "get_launcher_status" or "get_active_context" or "get_diagnostics" or "get_all_settings" or
+            "get_local_hardware" or "get_storage_summary" or "list_repositories" or "list_saves_and_mods" or
+            "get_key_bindings" or "check_updates" or "read_local_skill" or "list_local_skills";
     private readonly List<string> _visible = [];
 
     internal static bool IsGreeting(string text) =>
@@ -20,11 +26,6 @@ internal sealed class AiToolRouting
     internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history)
     {
         _limit = limit;
-        if (tools is null) return;
-        foreach (var item in tools.OfType<JsonObject>())
-            if (item["name"]?.GetValue<string>() is { } name && name != Expand)
-                _catalog.TryAdd(name, item);
-
         // Carry the user's subject through a short follow-up. Never use assistant
         // text, tool payloads or a previous session to select write capabilities.
         static bool FollowUp(string s) => s.Trim().TrimEnd('？','?','。','！','!','.').ToLowerInvariant() is
@@ -34,6 +35,28 @@ internal sealed class AiToolRouting
             "はい" or "続けて" or "他には" or "まだダメ";
         if (FollowUp(prompt) && history?.LastOrDefault(m => m.Role == "user" && !FollowUp(m.Content)) is { } previous)
             prompt = previous.Content;
+
+        DiagnosticOnly = AiErrorContextFormatter.IsDiagnostic(prompt);
+        if (tools is null) return;
+        foreach (var item in tools.OfType<JsonObject>())
+            if (item["name"]?.GetValue<string>() is { } name && name != Expand &&
+                (!DiagnosticOnly || DiagnosticRead(name)))
+                _catalog.TryAdd(name, item);
+
+        // A generated report contains instructions, paths and arbitrary log text.
+        // None of those are a player request to change files or install software.
+        if (DiagnosticOnly)
+        {
+            string[] first = ["site_diagnose_error", "read_local_skill", "get_diagnostics",
+                "get_launcher_status", "get_active_context", "site_search_qa_issues"];
+            if (prompt.Contains("- 部署下载 HTTP 404，", StringComparison.Ordinal))
+                first = [.. first, "site_get_download_info", "site_get_repository_versions", "site_get_site_status"];
+            else
+                first = [.. first, "get_local_hardware", "list_repositories"];
+            _visible.AddRange(first.Where(Contains).Take(limit - 1));
+            return;
+        }
+
         string topic = AiActivityTopic.ForPrompt(prompt, history);
         bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
         var selected = new HashSet<string>(StringComparer.Ordinal);

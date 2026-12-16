@@ -90,7 +90,7 @@ public sealed partial class AiChatDrawerPane
             if (targets.Length != 1) return ModError(targets.Length == 0 ? "no_deployed_target" : "specify_repo_and_version");
             var target = targets[0];
             string title = T("aiModScanTitle", "检查这些本地 Mod？");
-            string? path = Text("path") ?? LauncherPluginFileDialog.Show(App.MainWindowHandle(), PluginPathKind.Folder, title, "", []);
+            string? path = Text("path") ?? LauncherPluginFileDialog.Show(App.MainWindowHandle(), PluginPathKind.Folder, title, "", [], privateSelection: true);
             if (string.IsNullOrWhiteSpace(path)) return ModError("cancelled");
             var source = McpLocalPath.Parse(path.Replace('/', '\\').TrimEnd('\\'));
             var policy = McpLauncherFilePolicy.Load();

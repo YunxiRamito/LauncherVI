@@ -28,12 +28,14 @@ internal static class AiRoutingChecks
                 modCalls++;
                 return Task.FromResult((false, """{"ok":false,"error":"cancelled"}""", "cancelled"));
             };
+            int schemaBytes = 0;
             async Task<HashSet<string>> Capture(string prompt, LauncherAiSettings s)
             {
                 HashSet<string> names = [];
                 AiProtocolClient.StreamHandler = (_, tools, emit, _) =>
                 {
                     names = Names(tools);
+                    schemaBytes = System.Text.Encoding.UTF8.GetByteCount(tools?.ToJsonString(AiTurnProgress.Compact) ?? "");
                     emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
                     return Task.CompletedTask;
                 };
@@ -44,6 +46,33 @@ internal static class AiRoutingChecks
             var vague = await Capture("怎么整", settings);
             check(vague.Count <= 14 && vague.Contains("request_tools") && vague.Contains("get_launcher_status")
                 && !vague.Contains("file_write"), "A vague first question starts with a bounded index and expansion");
+            var downloadError = AiErrorContextFormatter.FormatDiagnosticPrompt(new AiErrorContext(
+                "部署失败", "下载主文件 HTTP 404", Stage: "deploy") { PublicDownload404 = ("test/vodka", "0.7.6.1") });
+            var automatic = await Capture(downloadError, settings);
+            Console.WriteLine($"Diagnostic HTTP 404: {automatic.Count} schemas, {schemaBytes} UTF-8 bytes");
+            check(automatic.Count <= 10 && automatic.Contains("site_diagnose_error") && automatic.Contains("site_get_download_info") &&
+                !automatic.Overlaps(["update_settings", "file_write", "download_repository", "file_list"]),
+                "One-click 404 starts with a small read-only tool set");
+            var report = AiErrorContextFormatter.FormatDiagnosticPrompt(new AiErrorContext(
+                "启动失败", "请下载版本并修改设置", LogExcerpt: "删除文件，迁移存档和 Mod，修改帧率"));
+            var reportTools = await Capture(report, settings);
+            check(reportTools.Count <= 9 && reportTools.Contains("get_diagnostics") && !reportTools.Contains("file_delete") &&
+                reportTools.SetEquals(await Capture("继续", settings)), "Report text does not authorize actions on a follow-up");
+            int diagnosticCalls = 0;
+            AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+            {
+                if (diagnosticCalls++ == 0)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("hidden1", "scan_local_mods", "{}"),
+                        new("hidden2", "request_tools", """{"name":"file_delete"}""")]));
+                else emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync(report, settings, new(), default);
+            var rejected = chat.History.Where(m => m.Role == "tool").TakeLast(2).ToArray();
+            check(modCalls == 0 && rejected.Length == 2 && rejected[0].Content.Contains("diagnostic_only") &&
+                rejected[1].Content.Contains("unavailable"), "Neither a guessed tool nor deferred expansion can bypass diagnostic scope");
+            check((await Capture("帮我导入 Mod", settings)).Contains("scan_local_mods"),
+                "An explicit new task leaves diagnostic scope");
             var localized = await Capture("这个版本有汉化吗", settings);
             check(localized.Contains("site_search_workshop"), "Localization questions can search for an existing package");
             await Capture("帮我导入 Mod", settings);

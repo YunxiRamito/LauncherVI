@@ -25,7 +25,7 @@ public sealed partial class AiChatDrawerPane
                 _managedActionBusy = true;
                 if (!Active()) return;
                 string? selected = LauncherPluginFileDialog.Show(App.MainWindowHandle(), PluginPathKind.Folder,
-                    T("savesFolderAction", "从文件夹导入"), "", []);
+                    T("savesFolderAction", "从文件夹导入"), "", [], privateSelection: true);
                 if (Active()) result.TrySetResult(selected);
             }
             catch (Exception) { result.TrySetResult(null); }

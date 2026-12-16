@@ -62,18 +62,22 @@ internal static class LauncherThemeFilePicker
     private static void RestoreFolder(IFileDialog dialog)
     {
         string? path = _lastSelectedFolder ?? ReadRememberedFolder();
+        _ = TrySetFolder(dialog, path); // Theme history is optional.
+    }
+
+    internal static bool TrySetFolder(IFileDialog dialog, string? path)
+    {
         if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path) || !Directory.Exists(path))
-            return;
+            return false;
 
         Guid itemId = typeof(IShellItem).GUID;
         int result = SHCreateItemFromParsingName(path, IntPtr.Zero, in itemId, out IShellItem? folder);
         if (folder is null)
-            return;
+            return false;
 
         try
         {
-            if (result >= 0)
-                _ = dialog.SetFolder(folder); // Overrides Shell history; on failure the dialog uses its default.
+            return result >= 0 && dialog.SetFolder(folder) >= 0;
         }
         finally
         {

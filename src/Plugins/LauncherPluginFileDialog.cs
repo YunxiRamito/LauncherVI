@@ -20,11 +20,13 @@ internal static class LauncherPluginFileDialog
     private const uint ForceFileSystem = 0x00000040;
     private const uint PathMustExist = 0x00000800;
     private const uint FileMustExist = 0x00001000;
+    private const uint DontAddToRecent = 0x02000000; // FOS_DONTADDTORECENT
     private const uint FileSystemPath = 0x80058000; // SIGDN_FILESYSPATH
 
     /// <summary>Shows the dialog and returns the chosen path, or null when the player cancels.</summary>
     internal static string? Show(IntPtr owner, PluginPathKind kind, string title,
-        string suggestedFileName, IReadOnlyList<string> patterns)
+        string suggestedFileName, IReadOnlyList<string> patterns,
+        bool privateSelection = false, string? initialFolder = null)
     {
         object coclass = kind == PluginPathKind.Save
             ? new FileSaveDialog()
@@ -40,7 +42,10 @@ internal static class LauncherPluginFileDialog
                 options |= OverwritePrompt;
             else
                 options |= FileMustExist;
+            if (privateSelection) options |= DontAddToRecent;
             dialog.SetOptions(options);
+            if (initialFolder != null && !LauncherThemeFilePicker.TrySetFolder(dialog, initialFolder))
+                return null;
 
             if (!string.IsNullOrWhiteSpace(title))
                 dialog.SetTitle(title);

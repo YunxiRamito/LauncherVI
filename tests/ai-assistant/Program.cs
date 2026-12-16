@@ -23,6 +23,13 @@ void Check(bool condition, string name)
     }
 }
 
+if (args.Contains("--routing-only"))
+{
+    await AiRoutingChecks.RunAsync(Check);
+    Console.WriteLine($"Routing: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
+
 if (args.Contains("--save-picker-only"))
 {
     await AiSavePickerChecks.RunAsync(Check);

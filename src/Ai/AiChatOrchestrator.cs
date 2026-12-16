@@ -109,6 +109,7 @@ internal sealed class AiChatOrchestrator
 
     private List<AiChatMessage> _history = [];
     private AiPerformanceSession _performance = new();
+    private AiSavePicker _savePicker = new();
     private McpFileSession? _fileSession;
     internal McpFileApprovalHandler? FileApproval { get; set; }
     internal McpSaveApprovalHandler? SaveApproval { get; set; }
@@ -122,6 +123,7 @@ internal sealed class AiChatOrchestrator
         // Give the new session its own journal, including when restoring a transcript.
         _history = [];
         _performance = new();
+        _savePicker = new();
         _fileSession = null;
         SessionId = Guid.NewGuid().ToString("N");
         SettingsUndo.Clear();
@@ -526,7 +528,12 @@ internal sealed class AiChatOrchestrator
                     bool ok;
                     string resultJson;
                     string summary;
-                    if (progress.Blocked(call.Name, parsedArgs) is { } stopped)
+                    if (routing.DiagnosticOnly && call.Name != AiToolRouting.Expand && !routing.Contains(call.Name))
+                    {
+                        (ok, resultJson, summary) = (false, """{"ok":false,"error":"diagnostic_only","hint":"Answer from the available evidence. Do not perform changes."}""", "诊断模式仅供排查");
+                        blocked++;
+                    }
+                    else if (progress.Blocked(call.Name, parsedArgs) is { } stopped)
                     {
                         (ok, resultJson, summary) = stopped;
                         blocked++;
@@ -620,6 +627,7 @@ internal sealed class AiChatOrchestrator
         string turnSession,
         CancellationToken ct)
     {
+        var savePicker = _savePicker;
         if (turnSession != SessionId) throw new OperationCanceledException(ct);
         // Website public read-only MCP tool
         if (websiteToolMap is not null && websiteToolMap.TryGetValue(toolName, out string? remoteName))
@@ -724,6 +732,8 @@ internal sealed class AiChatOrchestrator
             return outcome;
         }
 
+        bool pickedSource = false;
+        if (toolName == "scan_saves_directory") savePicker.Clear();
         if (toolName == "scan_saves_directory" && args.Count == 0 && settings.AllowLauncherTools && PickSaveFolder is { } picker)
         {
             if (!managedAttempts.Add(new AiManagedAction("save:pick")))
@@ -733,6 +743,7 @@ internal sealed class AiChatOrchestrator
             if (string.IsNullOrWhiteSpace(path))
                 return (false, """{"ok":false,"error":"cancelled"}""", "已取消");
             // Never mutate the model's arguments or duplicate the user's selection in history.
+            pickedSource = true;
             args = new JsonObject { ["path"] = path };
         }
 
@@ -742,6 +753,8 @@ internal sealed class AiChatOrchestrator
         {
             if (!AiManagedAction.Allowed(settings) || SaveApproval is null)
                 return (false, """{"ok":false,"error":"gui_unavailable"}""", "需要启动器内确认");
+            if (toolName == "import_saves_from_directory" && !savePicker.TryResolveImport(args, out args))
+                return (false, """{"ok":false,"error":"scan_required","hint":"The local save reference expired. Ask before scanning again."}""", "请重新选择存档");
             if (!managedAttempts.Add(new AiManagedAction("save:" + toolName)))
                 return (false, """{"ok":false,"error":"already_requested"}""", "本轮已请求此操作");
         }
@@ -866,6 +879,8 @@ internal sealed class AiChatOrchestrator
         var pendingUndo = SettingsUndo.Begin(turnSession, toolName, args);
         McpToolResult mcpRes = await McpToolExecutor.ExecuteAsync(toolName, args, fileSession, ct).ConfigureAwait(false);
         var payloadObject = mcpRes.Payload as JsonObject;
+        if (pickedSource && !mcpRes.IsError && (payloadObject is null || !savePicker.ProtectRoots(payloadObject)))
+            return (false, """{"ok":false,"error":"invalid_scan_result"}""", "无法读取存档预览");
         if (pendingUndo?.Session == SessionId) SettingsUndo.Complete(pendingUndo, !mcpRes.IsError, payloadObject);
         if (!mcpRes.IsError && payloadObject is not null) performance.Observe(toolName, payloadObject);
         if (!mcpRes.IsError && toolName is ("update_settings" or "update_repo_config") &&

@@ -71,14 +71,74 @@ internal static class AiSavePickerChecks
                     "No repeated native picker after " + action);
                 check(denied
                     ? results.Length == 4 && results.Skip(1).All(r => r.Content.Contains("save_access_stopped"))
-                    : results.Length == 1 && JsonNode.Parse(results[0].Content)?["roots"]?[0]?["root"]?.ToString() == @"G:\synthetic",
-                    "Scan returns canonical roots or stops all save writes after " + action);
+                    : results.Length == 1 && JsonNode.Parse(results[0].Content)?["roots"]?[0]?["root"]?.ToString() is { } root &&
+                        (action == "specified" ? root == @"G:\synthetic" : root.StartsWith("save-ref-") && !results[0].Content.Contains("synthetic")),
+                    "Only explicit scans return a full path, denied scans stop save writes: " + action);
             }
             finally
             {
                 McpToolExecutor.ScanSaveTest = null;
                 AiProtocolClient.StreamHandler = null;
             }
+        }
+
+        await VerifyLocalReferenceAsync(check);
+    }
+
+    private static async Task VerifyLocalReferenceAsync(Action<bool, string> check)
+    {
+        const string source = @"G:\private-player\another launcher";
+        var chat = new AiChatOrchestrator
+        {
+            PickSaveFolder = _ => Task.FromResult<string?>(source),
+            SaveApproval = (_, _) => ValueTask.FromResult(false)
+        };
+        var settings = LauncherAiSettings.Defaults with { AllowWebsiteMcp = false, FileAccessMode = McpFileAccessMode.Ask };
+        int imports = 0, round = 0;
+        string? reference = null;
+        try
+        {
+            McpToolExecutor.ScanSaveTest = _ => new(new JsonObject
+            {
+                ["ok"] = true, ["roots"] = new JsonArray(new JsonObject { ["root"] = source + @"\saves", ["slots"] = new JsonArray() },
+                    new JsonObject { ["root"] = source + @"\other", ["slots"] = new JsonArray() })
+            });
+            McpToolExecutor.ImportSaveTest = input =>
+            {
+                imports++;
+                check(input["sourceRoot"]?.ToString() == source + @"\other" && input["slotIds"]?[0]?.ToString() == "slot",
+                    "Only the selected canonical source reaches the local executor");
+                return new(new JsonObject { ["ok"] = false, ["error"] = "confirmation_required" }, true);
+            };
+            AiProtocolClient.StreamHandler = (history, _, emit, _) =>
+            {
+                check(!System.Text.Json.JsonSerializer.Serialize(history).Contains("private-player"),
+                    "Local save path absent from provider transcript");
+                var n = round++;
+                if (n == 0)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("pick1", "scan_saves_directory", "{}")]));
+                else if (n is 2 or 4)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("import" + n, "import_saves_from_directory",
+                        new JsonObject { ["sourceRoot"] = reference, ["slotIds"] = new JsonArray("slot") }.ToJsonString())]));
+                else emit(new(AiStreamEventKind.Delta, DeltaText: "Done"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("扫描存档", settings, new(), default);
+            var roots = JsonNode.Parse(chat.History.Single(m => m.Role == "tool").Content)!["roots"]!;
+            reference = roots[1]!["root"]!.ToString();
+            check(reference != roots[0]!["root"]!.ToString() && reference.StartsWith("save-ref-"), "Distinct save references");
+            await chat.SendUserMessageAsync("导入存档", settings, new(), default);
+            check(imports == 1 && !System.Text.Json.JsonSerializer.Serialize(chat.History).Contains("private-player"),
+                "Local reference survives follow-up without exposing import arguments");
+            chat.RestoreHistory(chat.History.ToArray());
+            await chat.SendUserMessageAsync("导入存档", settings, new(), default);
+            check(imports == 1 && chat.History.Last(m => m.Role == "tool").Content.Contains("scan_required"),
+                "Restoring a transcript does not restore local paths");
+        }
+        finally
+        {
+            McpToolExecutor.ScanSaveTest = McpToolExecutor.ImportSaveTest = null;
+            AiProtocolClient.StreamHandler = null;
         }
     }
 }

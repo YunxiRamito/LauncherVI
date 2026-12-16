@@ -42,7 +42,7 @@ public sealed partial class AiChatDrawerPane
                 if (!rollback)
                 {
                     destination = LauncherPluginFileDialog.Show(App.MainWindowHandle(), PluginPathKind.Folder,
-                        T("gameDirDataLabel", "启动器数据位置"), "", []);
+                        T("gameDirDataLabel", "启动器数据位置"), "", [], privateSelection: true);
                     if (string.IsNullOrWhiteSpace(destination) || !Active()) { Fail("cancelled"); return; }
                     var (_, payload, _) = await AiStorageTools.ExecuteAsync("preview_data_migration", new() { ["targetDir"] = destination }, ct);
                     var check = JsonNode.Parse(payload);
