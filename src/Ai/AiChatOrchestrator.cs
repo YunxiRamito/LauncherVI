@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using LauncherVI.Engine;
 using LauncherVI.Mcp;
 
@@ -158,6 +159,45 @@ internal sealed class AiChatOrchestrator
             _history[i] = _history[i] with { Attachments = previous.Where(a => !AiComposerAttachments.IsLog(a.FileName)).ToArray() };
     }
 
+    // Project only the request. Local history remains available for a later explicit reference.
+    // Never use tool output, automatic diagnostics or saved preferences to select a file.
+    private static List<AiChatMessage> SelectAttachments(List<AiChatMessage> history, string prompt)
+    {
+        int current = history.FindLastIndex(m => m.Role == "user");
+        if (current <= 0) return history;
+        int lastBatch = history.FindLastIndex(current - 1, m => m.Attachments is { Count: > 0 });
+        if (lastBatch < 0) return history;
+
+        var fresh = history[current].Attachments;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (fresh is not null) foreach (var file in fresh) names.Add(file.FileName);
+        bool diagnostic = AiErrorContextFormatter.IsDiagnostic(prompt);
+        bool Mentions(string name) => !diagnostic && prompt.Contains(name, StringComparison.OrdinalIgnoreCase) &&
+            Regex.IsMatch(prompt,
+                @"(?<![a-z0-9_.-])" + Regex.Escape(name) + @"(?![a-z0-9_-]|\.[a-z0-9])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var referenced = history.Take(current).SelectMany(m => m.Attachments ?? [])
+            .Select(f => f.FileName).Where(Mentions).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Has(params string[] cues) => cues.Any(s => prompt.Contains(s, StringComparison.OrdinalIgnoreCase));
+        bool immediate = lastBatch == history.FindLastIndex(current - 1, m => m.Role == "user");
+        bool previous = !diagnostic && referenced.Count == 0 && fresh is not { Count: > 0 } &&
+            (Has("上个附件", "上個附件", "刚才的附件", "剛才的附件", "刚才的文件", "剛才的檔案", "上个文件", "上個檔案",
+                "previous attachment", "previous file", "last attachment", "先ほどの添付", "先ほどのファイル") ||
+             (immediate && (AiActivityTopic.ForPrompt(prompt) == "aiTopicContinue" ||
+                Has("这个文件", "這個檔案", "这个附件", "這個附件", "还是不行", "還是不行",
+                    "this file", "this attachment", "still doesn't work", "このファイル", "まだダメ"))));
+
+        var outbound = new List<AiChatMessage>(history);
+        for (int i = lastBatch; i >= 0; i--)
+        {
+            if (history[i].Attachments is not { Count: > 0 } files) continue;
+            var selected = files.Where(f => !AiComposerAttachments.IsLog(f.FileName) &&
+                ((previous && i == lastBatch) || (referenced.Contains(f.FileName) && names.Add(f.FileName)))).ToArray();
+            outbound[i] = history[i] with { Attachments = selected.Length == 0 ? null : selected };
+        }
+        return outbound;
+    }
+
     // Keep a contiguous suffix of whole turns. A tool result must always travel with
     // its call. Count the model-only data too, including reasoning and binary attachments.
     private static bool TrimHistory(List<AiChatMessage> history, bool official = false)
@@ -281,7 +321,8 @@ internal sealed class AiChatOrchestrator
         bool official = settings.Mode == AiServiceMode.Official;
         bool plainOfficial = official && attachments is not { Count: > 0 };
         bool successReply = plainOfficial && AiToolRouting.IsSuccessReply(trimmed);
-        bool noTools = successReply || (plainOfficial && AiToolRouting.IsGreeting(trimmed));
+        bool greeting = plainOfficial && AiToolRouting.IsGreeting(trimmed);
+        bool noTools = successReply || greeting;
         var performance = _performance;
         bool trimmedHistory = TrimHistory(history, official);
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
@@ -380,7 +421,12 @@ internal sealed class AiChatOrchestrator
             AiLauncherContext.DescribeOfficialStatus(combinedTools, turnState);
         string systemPrompt = BuildByokSystemPrompt(settings, turnState) + "\n\n" + AiHarnessReplyContract.ActionInstructions;
         string decryptedKey = settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : string.Empty;
-        JsonObject? launcherContext = settings.Mode == AiServiceMode.Official ? BuildOfficialLauncherContext(successReply ? null : memes, turnState) : null;
+        JsonObject? launcherContext = official ? BuildOfficialLauncherContext(noTools ? null : memes, turnState) : null;
+        if (greeting)
+        {
+            launcherContext!.Remove("launcherActions");
+            launcherContext.Remove("activeRepo");
+        }
 
         var routing = new AiToolRouting(combinedTools, official ? OfficialToolLimit : CustomToolLimit, trimmed, journal, imports);
         var progress = new AiTurnProgress();
@@ -457,6 +503,10 @@ internal sealed class AiChatOrchestrator
             if (successReply && history.Count >= 3 && history[^3].Role == "user" &&
                 history[^2] is { Role: "assistant", ToolCalls: null })
                 outbound = [history[^3] with { Attachments = null }, history[^2], history[^1]];
+            else if (greeting)
+                outbound = [history[^1]];
+            else if (official)
+                outbound = SelectAttachments(history, trimmed);
             var requestHistory = callbacks.Memory?.ForRequest(outbound, outbound.FindLastIndex(m => m.Role == "user"), official) ?? outbound;
             if (streamOverride is not null)
             {

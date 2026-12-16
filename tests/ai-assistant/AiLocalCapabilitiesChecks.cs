@@ -45,6 +45,70 @@ internal static class AiLocalCapabilitiesChecks
         catch (InvalidDataException) { check(true, "Reject binary log"); }
     }
 
+    private static async Task CheckAttachmentHistoryAsync(Action<bool, string> check)
+    {
+        var original = new AiComposerAttachment("config.ini", "text/plain", "[old]"u8.ToArray(), false);
+        var companion = new AiComposerAttachment("settings.json", "text/plain", "{}"u8.ToArray(), false);
+        var replacement = new AiComposerAttachment("config.ini", "text/plain", "[new]"u8.ToArray(), false);
+        var chat = new AiChatOrchestrator();
+        var settings = LauncherAiSettings.Defaults with { Mode = AiServiceMode.Official, AllowWebsiteMcp = false };
+        AiChatMessage[] sent = [];
+
+        AiComposerAttachment[] SentFiles() =>
+            sent.SelectMany(message => message.Attachments ?? []).ToArray();
+
+        async Task SendAsync(string question, AiComposerAttachment[]? files = null)
+        {
+            sent = [];
+            await chat.SendUserMessageAsync(question, settings, new(), CancellationToken.None, files);
+        }
+
+        try
+        {
+            AiProtocolClient.StreamHandler = (history, _, onEvent, _) =>
+            {
+                sent = history.ToArray();
+                onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await SendAsync("检查这两个文件", [original, companion]);
+            check(SentFiles().SequenceEqual([original, companion]), "Official chat sends both newly attached files");
+            await SendAsync("继续");
+            check(SentFiles().SequenceEqual([original, companion]), "Immediate continuation sends the previous attachment batch");
+            await SendAsync("你好！");
+            check(sent is [{ Role: "user", Content: "你好！" }] && SentFiles().Length == 0,
+                "Official greeting sends only the new message and no attachments");
+            await SendAsync("怎么迁移存档");
+            check(sent.Length > 0 && SentFiles().Length == 0, "Unrelated questions omit historical attachments");
+            await SendAsync("重新看看 CONFIG.ini");
+            check(SentFiles().SequenceEqual([original]), "A filename reference sends only the named historical file");
+            await SendAsync("再看一下上个附件");
+            check(SentFiles().SequenceEqual([original, companion]), "Explicit attachment follow-up sends the most recent upload batch");
+            await SendAsync("怎么添加附件？");
+            check(SentFiles().Length == 0, "Asking how attachments work does not select old files");
+            await SendAsync("检查 other-config.ini 和 config.ini.bak");
+            check(SentFiles().Length == 0, "Filename substrings do not select unrelated files");
+            await SendAsync(AiErrorContextFormatter.FormatDiagnosticPrompt(new("Error", "config.ini")));
+            check(SentFiles().Length == 0, "Generated diagnostic text never selects historical attachments");
+            await SendAsync("Compare config.ini and settings.json.");
+            check(SentFiles().SequenceEqual([original, companion]), "Multiple named files can be compared");
+            await SendAsync("重新看看 CONFIG.ini", [replacement]);
+            check(SentFiles().SequenceEqual([replacement]), "New uploads take precedence over a same-name historical reference");
+            await SendAsync("重新看看 CONFIG.ini");
+            check(SentFiles().SequenceEqual([replacement]), "Filename references select the most recently uploaded matching file");
+            check(chat.History.Where(message => message.Attachments is { Count: > 0 })
+                    .SelectMany(message => message.Attachments!).SequenceEqual([original, companion, replacement]),
+                "Outbound attachment selection does not modify the conversation history");
+
+            chat = new AiChatOrchestrator();
+            settings = settings with { Mode = AiServiceMode.Custom };
+            await SendAsync("检查这两个文件", [original, companion]);
+            await SendAsync("怎么迁移存档");
+            check(SentFiles().SequenceEqual([original, companion]), "Custom chat still sends historical attachments");
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+    }
+
     private static async Task CheckToolLimitsAsync(Action<bool, string> check)
     {
         AiProtocolClient.WebsiteTools = Enumerable.Range(0, 40)
@@ -358,6 +422,7 @@ internal static class AiLocalCapabilitiesChecks
         try
         {
             await CheckLogImportAsync(check, liveDir);
+            await CheckAttachmentHistoryAsync(check);
             await CheckToolLimitsAsync(check);
             await AiLauncherContextChecks.RunAsync(check);
             await CheckReadOnlySessionAsync(check);

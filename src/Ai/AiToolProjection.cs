@@ -13,6 +13,11 @@ internal static class AiToolProjection
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    // Keep the model-visible page and duplicate detection in sync with the MCP default.
+    internal static bool IsDefaultDiagnostics(JsonObject args) =>
+        args.Count == 0 || (args.Count == 1 && args["logLines"] is JsonValue lines &&
+            lines.TryGetValue<int>(out int count) && count == 80);
+
     internal static string Compact(string name, JsonObject args, string payload)
     {
         if (payload.Length < MinimumPayloadLength ||
@@ -29,7 +34,7 @@ internal static class AiToolProjection
             var changes = new JsonObject();
             switch (name)
             {
-                case "get_diagnostics" when args.Count == 0 && result["logPages"] is JsonObject pages:
+                case "get_diagnostics" when IsDefaultDiagnostics(args) && result["logPages"] is JsonObject pages:
                     KeepRecentLines(result, pages, "launcherLogTail", "launcher", changes);
                     KeepRecentLines(result, pages, "watchdogLogTail", "watchdog", changes);
                     break;

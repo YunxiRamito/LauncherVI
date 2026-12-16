@@ -208,11 +208,38 @@ internal static class AiRoutingChecks
             check(moves == 1 && optionLists == 1 && writes == 1, "A declined write cannot re-prompt via rollback or a different key");
             var migration = await Capture("从其他启动器迁移存档和 Mod", settings);
             check(new[] { "scan_saves_directory", "import_saves_from_directory", "scan_local_mods", "import_local_mods" }
-                .All(migration.Contains), "Combined migration advertises both scan and confirmation paths");
+                .All(migration.Contains) && !migration.Contains("migrate_launcher_data"),
+                "Combined save and Mod migration advertises both scan and confirmation paths");
+            foreach (var (prompt, saves, mods, data) in new[]
+            {
+                ("迁移存档", true, false, false),
+                ("Migrate saves from model X in safe mode", true, false, false),
+                ("遷移模組", false, true, false),
+                ("Modを移行", false, true, false),
+                ("Move the launcher data directory", false, false, true),
+                ("啟動器資料換盤", false, false, true),
+                ("回切数据目录", false, false, true),
+                ("ランチャーデータをロールバック", false, false, true),
+                ("迁移启动器数据目录和 Mod", false, true, true),
+                ("迁移", true, true, true)
+            })
+            {
+                var scope = await Capture(prompt, settings);
+                check(scope.Contains("import_saves_from_directory") == saves &&
+                    scope.Contains("import_local_mods") == mods && scope.Contains("migrate_launcher_data") == data &&
+                    !scope.Contains("file_move") && !scope.Contains("undo_ai_settings") &&
+                    scope.Contains(AiToolRouting.Expand), $"Route migration tools for {prompt}");
+            }
             var readOnly = await Capture("移行 セーブと Mod", settings with { FileAccessMode = McpFileAccessMode.ReadOnly });
             check(readOnly.Contains("scan_saves_directory") && !readOnly.Contains("scan_local_mods") &&
                 !readOnly.Contains("import_local_mods") && !readOnly.Contains("import_saves_from_directory"),
                 "Read-only mode removes consent-only mod import and save writes before routing");
+            var restore = await Capture("迁移存档并还原备份", settings);
+            check(restore.Contains("import_saves_from_directory") && restore.Contains("restore_save_backup"),
+                "An explicit save restore remains available during migration");
+            var removeData = await Capture("Remove data from this file", settings);
+            check(!removeData.Contains("file_move") && !removeData.Contains("migrate_launcher_data"),
+                "Remove does not trigger file moves or data migration");
 
             int requests = 0;
             AiProtocolClient.StreamHandler = (_, tools, emit, _) =>
@@ -374,6 +401,22 @@ internal static class AiRoutingChecks
         }
 
         var progress = new AiTurnProgress();
+        var explicitDiagnostics = JsonNode.Parse("""{"logLines":80}""")!.AsObject();
+        check(!progress.DuplicateRead("get_diagnostics", explicitDiagnostics) &&
+            progress.DuplicateRead("get_diagnostics", new()) && explicitDiagnostics["logLines"]!.GetValue<int>() == 80,
+            "The explicit integer diagnostic default deduplicates without changing the request");
+        foreach (string other in new[] { """{"logLines":81}""", """{"logLines":80.0}""", """{"logLines":"80"}""",
+            """{"logLines":null}""", """{"logLines":80,"other":true}""" })
+        {
+            var diagnostics = new AiTurnProgress();
+            diagnostics.DuplicateRead("get_diagnostics", new());
+            check(!diagnostics.DuplicateRead("get_diagnostics", JsonNode.Parse(other)!.AsObject()),
+                $"Keep diagnostic arguments {other}");
+        }
+        check(!progress.DuplicateRead("update_settings", new()) &&
+            !progress.DuplicateRead("get_diagnostics", new()) && progress.DuplicateRead("get_diagnostics", explicitDiagnostics) &&
+            !new AiTurnProgress().DuplicateRead("get_diagnostics", explicitDiagnostics),
+            "Diagnostic default deduplication resets after writes and between turns");
         check(!progress.DuplicateRead("get_all_settings", new()) && progress.DuplicateRead("get_all_settings", new())
             && !progress.DuplicateRead("update_settings", new()) && !progress.DuplicateRead("get_all_settings", new()),
             "A write invalidates cached observations before state verification");
@@ -507,6 +550,10 @@ internal static class AiRoutingChecks
             var available = new AiToolRouting(tools, 40, question, []).Definitions()!;
             check(available.Any(t => t?["name"]?.ToString() == name), $"Select {name} directly");
         }
+        var saveMigration = new AiToolRouting(tools, 40, "迁移存档", []);
+        check(saveMigration.TryExpand(new() { ["name"] = "scan_local_mods" }) &&
+            saveMigration.Definitions()!.Any(t => t?["name"]?.ToString() == "scan_local_mods"),
+            "A focused migration can request another permitted migration tool");
         HashSet<string> RouteNames(string prompt) => new AiToolRouting(tools, 40, prompt, []).Definitions()!
             .Select(t => t?["name"]?.ToString() ?? "").ToHashSet();
         foreach (var (prompts, expected) in new (string[], string[])[] {

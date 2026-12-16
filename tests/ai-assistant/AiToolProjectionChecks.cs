@@ -22,6 +22,9 @@ internal static class AiToolProjectionChecks
         };
         string payload = diagnostics.ToJsonString();
         string compacted = AiToolProjection.Compact("get_diagnostics", new(), payload);
+        check(AiToolProjection.Compact("get_diagnostics", new() { ["logLines"] = 80 }, payload) == compacted &&
+            AiToolProjection.Compact("get_diagnostics", new() { ["logLines"] = 81 }, payload) == payload,
+            "Only the exact default log count uses the same projected page as omitted logLines");
         var projected = JsonNode.Parse(compacted)!;
         var retained = projected["launcherLogTail"]!.AsArray();
         check(compacted.Length < payload.Length / 2 &&

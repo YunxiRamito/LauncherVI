@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using LauncherVI.Mcp;
 
 namespace LauncherVI.Ai;
@@ -87,6 +88,23 @@ internal sealed class AiToolRouting
 
         string topic = AiActivityTopic.ForPrompt(prompt, history);
         bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
+        bool saveSubject = Has("save", "存档", "存檔", "セーブ");
+        bool modSubject = Has("模组", "模組", "工坊", "插件", "workshop", "プラグイン") ||
+            Regex.IsMatch(prompt, @"(?<![a-z0-9_])mods?(?![a-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        bool dataSubject = Has("数据目录", "資料目錄", "數據目錄", "数据搬家", "資料搬家",
+            "启动器数据", "啟動器資料", "啟動器數據", "启动器目录", "啟動器目錄", "回切数据", "回切資料",
+            "data directory", "data folder", "launcher data",
+            "データディレクトリ", "データフォルダ", "ランチャーデータ", "データ移動") ||
+            Regex.IsMatch(prompt, @"(?<![a-z0-9_])move\s+data(?![a-z0-9_])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        bool movingData = Has("搬家", "搬遷", "换盘", "換盤", "换硬盘", "換硬碟", "引っ越し");
+        bool moving = Has("移动", "移動") ||
+            Regex.IsMatch(prompt, @"(?<![a-z0-9_])move(?![a-z0-9_])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        bool migrating = movingData || moving || Has("迁移", "遷移", "migrat", "移行", "transfer");
+        bool unspecifiedMigration = migrating && !saveSubject && !modSubject && !dataSubject &&
+            Has("迁移", "遷移", "migrat", "移行");
+        bool dataMigration = dataSubject || unspecifiedMigration || (movingData && !saveSubject && !modSubject);
+        bool focusedMigration = !unspecifiedMigration && (dataMigration || (migrating && (saveSubject || modSubject)));
         var selected = new HashSet<string>(StringComparer.Ordinal);
         if (imports is not null) selected.UnionWith(imports.SelectionTools(prompt).Where(Contains));
         void Include(params string[] names) => selected.UnionWith(names);
@@ -95,17 +113,24 @@ internal sealed class AiToolRouting
             Include("file_list", "file_read", "get_storage_summary");
             if (Has("创建", "建立", "新建", "创建目录", "create", "作成")) Include("file_create_directory");
             if (Has("复制", "拷贝", "複製", "copy", "コピー")) Include("file_copy");
-            if (Has("移动", "移動", "move")) Include("file_move");
+            if (!focusedMigration && moving) Include("file_move");
             if (Has("删除", "刪除", "delete", "削除")) Include("file_delete");
             if (Has("写入", "寫入", "修改", "write", "書き込")) Include("file_write");
         }
         if (Has("汉化", "漢化", "中文补丁", "中文補丁", "localization", "翻訳"))
             Include("site_search_workshop", "site_get_repository_versions", "site_search_qa_issues", "list_repositories");
-        if (topic == "aiTopicSaves" || Has("save", "存档", "存檔", "セーブ", "迁移", "遷移", "migrate", "移行"))
+        if (focusedMigration && saveSubject)
+        {
+            Include("list_saves_and_mods", "scan_saves_directory", "import_saves_from_directory", "backup_saves");
+            if (Has("恢复", "恢復", "还原", "還原", "復元", "restore")) Include("restore_save_backup");
+        }
+        else if (!focusedMigration && (topic == "aiTopicSaves" || saveSubject || unspecifiedMigration))
             Include("list_saves_and_mods", "scan_saves_directory", "import_saves_from_directory", "backup_saves",
                 "restore_save_backup", "file_list", "get_all_settings", "update_settings", "list_settings_backups",
                 "restore_settings_backup");
-        if (Has("mod", "模组", "模組", "工坊", "插件", "workshop", "プラグイン", "迁移", "遷移", "migrate", "移行"))
+        if (focusedMigration && modSubject)
+            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods");
+        else if (!focusedMigration && (modSubject || unspecifiedMigration))
             Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
                 "site_search_workshop", "file_list", "list_repositories");
         if (topic is "aiTopicError" or "aiTopicShader" or "aiTopicIssue" ||
@@ -147,9 +172,10 @@ internal sealed class AiToolRouting
         if (Has("画面", "畫面", "画质", "画質", "畫質", "显示帧", "顯示幀", "帧率", "幀率", "帧数", "幀數", "fps",
             "overlay", "graphics", "分辨率", "解析度", "フレーム", "グラフィック", "解像度"))
             Include("configure_game_option", "get_all_settings", "update_repo_config");
-        if (Has("迁移", "遷移", "搬家", "换盘", "換盤", "数据目录", "資料目錄", "migrat", "move data", "移行", "データ移動"))
+        if (dataMigration)
             Include("preview_data_migration", "get_storage_summary", "get_all_settings", "migrate_launcher_data");
-        if (Has("撤销", "撤銷", "撤回", "改回", "改回来", "还原", "還原", "恢复设置", "恢復設置", "復原",
+        if ((!dataMigration || unspecifiedMigration || Has("设置", "設定", "设定", "settings")) &&
+            Has("撤销", "撤銷", "撤回", "改回", "改回来", "还原", "還原", "恢复设置", "恢復設置", "復原",
             "恢复刚才", "恢復剛才", "恢复之前", "恢復之前", "恢复先前", "恢復先前", "恢复原", "恢復原", "恢复上", "恢復上",
             "改回去", "回退", "退回去", "退回", "undo", "revert", "roll back", "rollback", "restore previous",
             "restore my", "restore the setting", "restore settings", "set it back", "change it back", "put it back",
@@ -339,6 +365,9 @@ internal sealed class AiTurnProgress
             _reads.Clear();
             return false;
         }
+        // Match the executor's default without changing the dispatched arguments.
+        if (name == "get_diagnostics" && AiToolProjection.IsDefaultDiagnostics(args))
+            args = new JsonObject();
         if (_reads.Any(read => read.Name == name && JsonNode.DeepEquals(read.Arguments, args))) return true;
         _reads.Add((name, args));
         return false;
