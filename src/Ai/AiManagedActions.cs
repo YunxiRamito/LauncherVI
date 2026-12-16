@@ -49,17 +49,41 @@ internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? 
         };
     }
 
+    internal static void AdvertiseOldShaders(JsonArray tools, bool writable)
+    {
+        var fields = new JsonObject { ["repoId"] = Type("string"), ["version"] = Type("string") };
+        if (writable) fields["previewId"] = Type("string");
+        tools.Add(Tool("manage_old_shader_cache",
+            "List old shader caches of the selected repository. Specify a version to preview only that version. Never use manage_shader_cache to clean an old version. " +
+            (writable ? "Pass the exact repoId, version and previewId together to request native confirmation. Never retry a refusal." :
+                "Read-only. Deletion is unavailable."), fields, new JsonArray("repoId")));
+    }
+
+    internal static void AdvertiseLocalMods(JsonArray tools)
+    {
+        tools.Add(Tool("scan_local_mods",
+            "Preview a local Mod folder or .dll/.zip after native consent. Omit path to let the user pick a folder. Defaults to the selected deployed repo. Report conflicts and skipped items. Layout checks do not establish runtime compatibility or trust.",
+            new JsonObject { ["path"] = Type("string"), ["targetRepo"] = Type("string"), ["targetVersion"] = Type("string") },
+            new JsonArray()));
+        tools.Add(Tool("import_local_mods",
+            "Import selected ready items from the latest scan_local_mods preview. No overwrite. Requires game closed and native confirmation. Never retry a refusal. For saves use scan_saves_directory and import_saves_from_directory separately.",
+            new JsonObject { ["scanId"] = Type("string"), ["itemIds"] = new JsonObject {
+                ["type"] = "array", ["items"] = Type("string"), ["minItems"] = 1, ["maxItems"] = 16, ["uniqueItems"] = true } },
+            new JsonArray("scanId", "itemIds")));
+    }
+
+    private static JsonObject Type(string type) => new() { ["type"] = type };
+    private static JsonObject Tool(string name, string description, JsonObject properties, JsonArray required) => new()
+    {
+        ["name"] = name, ["description"] = description,
+        ["inputSchema"] = new JsonObject
+        {
+            ["type"] = "object", ["properties"] = properties, ["required"] = required, ["additionalProperties"] = false
+        }
+    };
+
     internal static void Advertise(JsonArray tools)
     {
-        static JsonObject Type(string type) => new() { ["type"] = type };
-        static JsonObject Tool(string name, string description, JsonObject properties, JsonArray required) => new()
-        {
-            ["name"] = name, ["description"] = description,
-            ["inputSchema"] = new JsonObject
-            {
-                ["type"] = "object", ["properties"] = properties, ["required"] = required, ["additionalProperties"] = false
-            }
-        };
         tools.Add(Tool("restore_save_backup",
             "Restore an existing saves.backups[].name from list_saves_and_mods into active saves after native confirmation and safety backup. Never pass a path. Game must be closed. Do not retry a declined operation.",
             new JsonObject { ["backupName"] = Type("string") }, new JsonArray("backupName")));

@@ -1288,6 +1288,18 @@ internal static class LauncherSettingsStore
         }
     }
 
+    // Serialize a verified on-disk replacement with normal saves, including the final
+    // fingerprint comparison. Invalidate the cache only when replacement succeeded.
+    internal static bool TryReplaceSettings(Func<bool> replace)
+    {
+        lock (Gate)
+        {
+            if (!replace()) return false;
+            _cached = null;
+            return true;
+        }
+    }
+
     internal static LauncherSettings Reset()
     {
         lock (Gate)

@@ -95,10 +95,10 @@ internal static class AiLocalCapabilitiesChecks
             if (history.Last().Role == "user")
             {
                 var catalog = tools!.Select(t => t!["function"]!).ToDictionary(f => f["name"]!.GetValue<string>());
-                check(writes.All(name => catalog.ContainsKey(name)), "Read-only chat retains tool discovery and relies on execution-time permission checks");
+                check(writes.All(name => !catalog.ContainsKey(name)), "Read-only chat never advertises mutating tools");
                 check(catalog.ContainsKey("file_read") && catalog.ContainsKey("get_diagnostics") && catalog.ContainsKey("read_local_skill")
-                    && catalog["manage_shader_cache"]["parameters"]!["properties"]!["dryRun"] is not null,
-                    "Read-only chat keeps diagnostics, Skills and preview parameters");
+                    && catalog["manage_shader_cache"]["parameters"]!["properties"]!["dryRun"] is null,
+                    "Read-only chat keeps diagnostics, Skills and previews without the destructive switch");
                 // Request mutating definitions; the executor double enforces the read-only boundary.
                 var calls = writes.Select(name => new AiToolCall(name, name, """{"repoId":"test/repo"}""")).ToList();
                 calls.Add(new AiToolCall("clear", "manage_shader_cache", """{"action":"clear_all","dryRun":false}"""));
@@ -320,7 +320,8 @@ internal static class AiLocalCapabilitiesChecks
                 catch (OperationCanceledException) { threw = true; }
                 check(threw, "Cancelled scan does not publish a half-built snapshot");
             }
-            string longContent = string.Concat(Enumerable.Repeat("中文排障🧭\n", 1200));
+            // Still requires multiple pages after preserving unescaped Chinese characters.
+            string longContent = string.Concat(Enumerable.Repeat("中文排障🧭\n", 2400));
             AddSkill("long-unicode", longContent);
             var longSnapshot = Scan();
             CheckSkillPages(longSnapshot, "long-unicode", longContent, check);
@@ -410,7 +411,7 @@ internal static class AiLocalCapabilitiesChecks
             await cap.SendUserMessageCoreAsync("bounded loop", LauncherAiSettings.Defaults, new(),
                 (_, _, onEvent, _) =>
                 {
-                    onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "list_local_skills", "{}")] });
+                    onEvent(new AiStreamEvent(AiStreamEventKind.ToolCalls) { ToolCalls = [new AiToolCall("loop", "read_local_skill", new JsonObject { ["id"] = "test", ["offset"] = actualExecutions }.ToJsonString())] });
                     onEvent(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
                     return Task.CompletedTask;
                 },

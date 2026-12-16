@@ -21,8 +21,10 @@ namespace LauncherVI.Mcp
     internal sealed record McpToolResult(JsonObject Payload, bool IsError = false);
     internal static class McpToolExecutor
     {
+        internal static Func<JsonObject, McpToolResult>? ScanSaveTest { get; set; }
         internal static Task<McpToolResult> ExecuteAsync(string name, JsonObject args, McpFileSession session, CancellationToken ct)
         {
+            if (name == "scan_saves_directory" && ScanSaveTest is { } scan) return Task.FromResult(scan(args));
             if (session.Mode == McpFileAccessMode.ReadOnly && !McpToolDefinitions.IsReadOnlyCall(name, args))
                 return Task.FromResult(new McpToolResult(new JsonObject { ["ok"] = false, ["error"] = "read_only" }, IsError: true));
             throw new InvalidOperationException("Unexpected real MCP execution in an AI snapshot test.");
@@ -31,6 +33,15 @@ namespace LauncherVI.Mcp
 }
 namespace LauncherVI.Ai
 {
+    internal static class AiV2Actions
+    {
+        internal static void Advertise(JsonArray tools) => tools.Add(new JsonObject
+        {
+            ["name"] = "get_playability_ranking", ["description"] = "test", ["inputSchema"] = new JsonObject { ["type"] = "object" }
+        });
+        internal static Task<(bool, string, string)> ExecuteAsync(string name, JsonObject args, CancellationToken ct)
+            => Task.FromResult((true, """{"ok":true,"rankings":[]}""", "ok"));
+    }
     internal static class AiOfficialSkillBundleUpdater
     {
         internal static string CachedSkillsRoot => Path.Combine(AppContext.BaseDirectory, "__test_skills_cache__");

@@ -23,6 +23,12 @@ void Check(bool condition, string name)
     }
 }
 
+if (args.Contains("--save-picker-only"))
+{
+    await AiSavePickerChecks.RunAsync(Check);
+    Console.WriteLine($"AI save picker: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
 if (args.Contains("--response-only"))
 {
     await WebsiteCatalogChecksAsync();
@@ -62,6 +68,8 @@ if (!args.Contains("--presentation-only") && !args.Contains("--managed-only"))
 AiReplyPresentationChecks.Run(Check);
 if (args.Contains("--presentation-only")) return failed == 0 ? 0 : 1;
 await AiManagedActionChecks.RunAsync(Check);
+await AiSavePickerChecks.RunAsync(Check);
+await AiSettingsUndoChecks.RunAsync(Check);
 if (args.Contains("--managed-only")) return failed == 0 ? 0 : 1;
 
 // Official credentials may only reach HTTPS origins, except HTTP loopback for local development.
@@ -500,6 +508,7 @@ if (args.Length > 0 && File.Exists(args[0]))
 
 await AiResponseChecks.RunAsync(Check);
 await AiLocalCapabilitiesChecks.RunAsync(Check);
+await AiRoutingChecks.RunAsync(Check);
 
 Console.WriteLine($"AI Assistant Checks: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

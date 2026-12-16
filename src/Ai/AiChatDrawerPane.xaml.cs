@@ -932,6 +932,15 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
         if (_settings.Mode == AiServiceMode.Official && !InputBox.IsEnabled) return;
+        if (diagnostic is null && _pendingAttachments.Count == 0 && _settings.AllowLauncherTools &&
+            text == T("aiQuickPromptDirs", "打开目录设置页") && _orchestrator.LocalProtocolDispatch is { } dispatch)
+        {
+            if (dispatch(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/directories")))
+            {
+                InputBox.Text = string.Empty;
+                return;
+            }
+        }
         InlineStatusInfoBar.IsOpen = false;
         ClearModerationWarning();
         LastReplySucceeded = false;
@@ -951,7 +960,11 @@ public sealed partial class AiChatDrawerPane : UserControl
     private async Task SendTurnAsync(AiComposerSubmission submission, string text, AiErrorContext? diagnostic)
     {
         bool persistConversation = diagnostic is null;
-        if (!_skillsCheckedForConversation)
+        bool localSettings = persistConversation && submission.Attachments.Length == 0 &&
+            _settings.AllowLauncherTools && text == T("aiQuickPromptSettings", "查看当前启动器配置");
+        bool localShaders = persistConversation && submission.Attachments.Length == 0 &&
+            _settings.AllowLauncherTools && text == T("aiQuickPromptShaders", "检查着色器缓存");
+        if (!localSettings && !localShaders && !_skillsCheckedForConversation)
         {
             int preparationGeneration = _conversationGeneration;
             string preparationScope = _activeConversationScope;
@@ -1092,8 +1105,18 @@ public sealed partial class AiChatDrawerPane : UserControl
                 })
             };
 
-            var memes = await LoadMemeCatalogAsync(turnMode, ct);
-            await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
+            var memes = AiOfficialMemeCatalog.Empty;
+            if (localSettings || localShaders)
+            {
+                string replyText = await BuildLocalOverviewAsync(localShaders, ct);
+                if (!CurrentTurn() || ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
+                _orchestrator.AppendLocalTurn(text, replyText, turnMode == AiServiceMode.Official);
+            }
+            else
+            {
+                memes = await LoadMemeCatalogAsync(turnMode, ct);
+                await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
+            }
 
             if (!CurrentTurn()) return;
             // The last UI delta can still be queued when the HTTP task completes.

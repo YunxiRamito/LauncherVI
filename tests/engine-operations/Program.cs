@@ -384,7 +384,12 @@ try
         return;
     }
     TestShaderCleanup();
-    if (shadersOnly) return;
+    if (OperatingSystem.IsWindows()) OldShaderChecks.Run(Check);
+    if (shadersOnly)
+    {
+        Console.WriteLine($"PASS: {passed} shader checks");
+        return;
+    }
     TestGameDirectoryProbe();
     string download = Path.Combine(root, "optional.zip");
     await ServeDownloadAsync(async url =>

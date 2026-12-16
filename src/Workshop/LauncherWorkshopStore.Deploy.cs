@@ -74,7 +74,8 @@ internal static partial class LauncherWorkshopStore
         ModTargetBuild target,
         LauncherWorkshopRegistry registry,
         Func<string, string?>? runningProcessChecker,
-        string language)
+        string language,
+        LocalModMigration? migration = null)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -83,7 +84,8 @@ internal static partial class LauncherWorkshopStore
             ? ResolveAppDataModsDir(target.Repo, id)
             : target.Directory;
 
-        string? running = CheckRunningProcess(target.Directory, target.FileName, runningProcessChecker);
+        bool preview = migration?.Preview == true;
+        string? running = preview ? null : CheckRunningProcess(target.Directory, target.FileName, runningProcessChecker);
         if (!string.IsNullOrEmpty(running))
         {
             return new WorkshopOperationResult(
@@ -93,7 +95,7 @@ internal static partial class LauncherWorkshopStore
                 ProcessLocked: true);
         }
 
-        LauncherPaths.EnsureDir(baseDir);
+        if (!preview) LauncherPaths.EnsureDir(baseDir);
         string baseFull = Path.GetFullPath(baseDir);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
         bool useProxy = deployMode == ResolvedModDeployMode.ProxyRoot;
@@ -106,12 +108,13 @@ internal static partial class LauncherWorkshopStore
                 "Install VISE first. Keep vise_core.dll in either the build root or bin, not both. Select a plugin ZIP.",
                 "VISE を導入し、ルートか bin のどちらか一方に vise_core.dll を置いて、プラグインの ZIP を選択してください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        if (migration is not null && previous is not null)
+            return migration.Block("already_registered");
         var proxySet = new HashSet<string>(proxyFiles, StringComparer.OrdinalIgnoreCase);
 
         // Stage extraction plan into a temporary folder first so we can verify hashes & proxy conflicts BEFORE touching target!
-        string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
-        string tempStage = Path.Combine(stagingDir, $"stage-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempStage);
+        string tempStage = preview ? "" : Path.Combine(LauncherPaths.CacheDir, "workshop-staging", $"stage-{Guid.NewGuid():N}");
+        if (!preview) Directory.CreateDirectory(tempStage);
         var backups = new List<(string Original, string Backup)>();
         var created = new List<string>();
         bool committed = false;
@@ -128,7 +131,7 @@ internal static partial class LauncherWorkshopStore
                     deployMode,
                     visePrefix,
                     proxySet,
-                    plannedFiles);
+                    plannedFiles, migration is not null);
             }
             else
             {
@@ -145,8 +148,8 @@ internal static partial class LauncherWorkshopStore
                     _ => "mods/" + safeFile,
                 };
                 string staged = Path.Combine(tempStage, safeFile);
-                File.Copy(packagePath, staged, overwrite: true);
-                plannedFiles.Add((staged, rel, isProxyFile, ComputeFileSha256(staged)));
+                if (!preview) File.Copy(packagePath, staged, overwrite: true);
+                plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
             }
 
             if (plannedFiles.Count == 0)
@@ -156,6 +159,12 @@ internal static partial class LauncherWorkshopStore
                     "壓縮檔中沒有適用於該倉庫佈局的 Mod 檔案。",
                     "Archive contains no mod files matching this repository layout.",
                     "このリポジトリ配置に適用できる Mod ファイルがアーカイブ内にありません。"));
+            }
+
+            if (migration is not null)
+            {
+                var check = migration.Check(target, registry, packageSha256, deployMode, plannedFiles.Select(p => p.TargetRel).ToArray());
+                if (preview || !check.Ok) return check;
             }
 
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -233,10 +242,15 @@ internal static partial class LauncherWorkshopStore
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
                 string? destParent = Path.GetDirectoryName(destFull);
-                if (!string.IsNullOrEmpty(destParent))
+                if (migration is null && !string.IsNullOrEmpty(destParent))
                     Directory.CreateDirectory(destParent);
-                File.Copy(pf.StagedPath, destFull, overwrite: !vise);
-                if (vise) created.Add(destFull);
+                if (migration is not null)
+                    migration.CreateFile(pf.StagedPath, destFull, pf.Sha256);
+                else
+                {
+                    File.Copy(pf.StagedPath, destFull, overwrite: !vise);
+                    if (vise) created.Add(destFull);
+                }
 
                 trackedRelFiles.Add(pf.TargetRel);
                 if (writeDisabled)
@@ -290,7 +304,7 @@ internal static partial class LauncherWorkshopStore
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
-            LauncherLog.Write("workshop", $"Deploy mod {id} to {target.Repo} failed: {error.Message}");
+            if (!preview) LauncherLog.Write("workshop", $"Deploy mod {id} to {target.Repo} failed: {error.Message}");
             return new WorkshopOperationResult(false, Loc(language,
                 $"部署到 {target.Repo} 失败：{error.Message}",
                 $"部署到 {target.Repo} 失敗：{error.Message}",
@@ -299,7 +313,7 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            if (vise && !committed)
+            if (!preview && vise && !committed)
             {
                 bool restored = true;
                 foreach (string file in created)
@@ -317,7 +331,7 @@ internal static partial class LauncherWorkshopStore
                 else
                     LauncherPaths.DeleteTree(tempStage);
             }
-            else LauncherPaths.DeleteTree(tempStage);
+            else if (!preview) LauncherPaths.DeleteTree(tempStage);
         }
     }
 
@@ -327,9 +341,11 @@ internal static partial class LauncherWorkshopStore
         ResolvedModDeployMode deployMode,
         string? visePrefix,
         HashSet<string> proxySet,
-        List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles)
+        List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles,
+        bool migration = false)
     {
         using var archive = ZipFile.OpenRead(zipPath);
+        if (migration && archive.Entries.Count > 512) throw new InvalidDataException("Too many Mod files.");
         var validEntries = new List<(ZipArchiveEntry Entry, string NormName)>();
         long totalUncompressed = 0;
 
@@ -338,6 +354,8 @@ internal static partial class LauncherWorkshopStore
             if (string.IsNullOrEmpty(entry.Name))
                 continue;
             string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (migration && (entry.FullName[0] is '/' or '\\' || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000 ||
+                !LocalModMigration.SafeRelative(norm))) throw new InvalidDataException("Unsafe Mod package path.");
             if (norm.Length == 0 || norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase))
                 continue;
             totalUncompressed += entry.Length;
@@ -472,7 +490,13 @@ internal static partial class LauncherWorkshopStore
             string cleanRel = targetRel.Replace('\\', '/').TrimStart('/');
             if (cleanRel.Length == 0 || !seenRel.Add(cleanRel))
             {
-                if (vise) throw new InvalidDataException($"Duplicate VISE entry: {cleanRel}");
+                if (vise || migration) throw new InvalidDataException($"Duplicate Mod entry: {cleanRel}");
+                continue;
+            }
+
+            if (tempStage.Length == 0)
+            {
+                plannedFiles.Add(("", cleanRel, isProxy, ""));
                 continue;
             }
 

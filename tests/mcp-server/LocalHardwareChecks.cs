@@ -49,6 +49,35 @@ internal static class LocalHardwareChecks
         result["gpus"]!.AsArray().Clear();
         var cached = await reader.ReadAsync(CancellationToken.None);
         check(calls == 1 && cached["gpus"]!.AsArray().Count == 2, "cached samples cloned, not mutated by callers");
+        const string missingGpu = """{"gpus":[{"model":"Microsoft Basic Render Driver"},{"model":"Virtual GPU"},{"model":"NVIDIA Remote Adapter"},{"model":"RDP Mirror Driver"}]}""";
+        const string pci = @"PCI\VEN_10DE&DEV_1234&SUBSYS_SECRET_ID";
+        int fallbackCalls = 0;
+        var desktop = new LocalHardwareReader("test", "1", _ => Task.FromResult(missingGpu), displayFallback: () =>
+        {
+            fallbackCalls++;
+            return [new("NVIDIA GeForce RTX 4060", pci, 1), new("NVIDIA GeForce RTX 4060", pci, 1),
+                new("NVIDIA Virtual Machine", pci, 1), new("NVIDIA Other", pci, 9), new("NVIDIA Other", pci, 0x04000001),
+                new("NVIDIA Disabled", pci, 0), new("Intel GPU", pci, 1), new("NVIDIA Unknown", @"ROOT\DISPLAY", 1)];
+        });
+        var desktopSample = await desktop.ReadAsync(default);
+        await desktop.ReadAsync(default);
+        check(fallbackCalls == 1 && desktopSample["primaryGpu"]?["model"]?.ToString() == "NVIDIA GeForce RTX 4060" &&
+            desktopSample["primaryGpuDedicatedGib"] is null && !desktopSample.ToJsonString().Contains("SECRET_ID") &&
+            desktopSample["collectionStatus"]?.ToString() == "partial", "Single PCI desktop model is cached without identifiers, VRAM or game-GPU claims");
+        var noGpu = new LocalHardwareReader("test", "1", _ => Task.FromResult(missingGpu),
+            displayFallback: () => [new("NVIDIA RTX 4060", pci, 1), new("AMD Radeon RX 7900 XT", @"PCI\VEN_1002&DEV_1111", 1)]);
+        check((await noGpu.ReadAsync(default))["primaryGpu"] is null &&
+            reader.Normalize("""{"gpus":[{"model":"GeForce RTX 4060","pciDisplay":false}]}""")["primaryGpu"] is null,
+            "Ambiguous fallback models and non-PCI software devices cannot become the primary adapter");
+        var deniedFallback = new LocalHardwareReader("test", "1", _ => Task.FromResult(missingGpu),
+            displayFallback: () => throw new UnauthorizedAccessException("SECRET_ERR"));
+        var safeSample = await deniedFallback.ReadAsync(default);
+        check(safeSample["primaryGpuReason"]?.ToString() == "no_physical_adapter" &&
+            !safeSample.ToJsonString().Contains("SECRET_ERR"), "Display API refusal preserves the sanitized original reason");
+        var preferred = new LocalHardwareReader("test", "1", _ => Task.FromResult(fixture),
+            displayFallback: () => { fallbackCalls++; return []; });
+        await preferred.ReadAsync(default);
+        check(fallbackCalls == 1, "Working CIM samples never trigger another hardware source");
         var summary = LocalHardwareReader.Summarize(cached);
         summary["gpus"]!.AsArray().Clear();
         check(cached["gpus"]!.AsArray().Count == 2 && summary["os"] is null, "compact summary clones facts and omits redundant runtime");

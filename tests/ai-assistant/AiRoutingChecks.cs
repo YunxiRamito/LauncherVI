@@ -1,0 +1,369 @@
+using System.Text.Json.Nodes;
+using LauncherVI.Ai;
+using LauncherVI.Mcp;
+
+internal static class AiRoutingChecks
+{
+    internal static async Task RunAsync(Action<bool, string> check)
+    {
+        await CheckPerformanceAsync(check);
+        await CheckSessionSwitchAsync(check);
+        await CheckStopsAsync(check);
+        var settings = LauncherAiSettings.Defaults;
+        static HashSet<string> Names(JsonArray? tools) =>
+            tools?.Select(t => t!["function"]!["name"]!.GetValue<string>()).ToHashSet() ?? [];
+        AiProtocolClient.WebsiteTools = Enumerable.Range(0, 40).Select(i => $"tool_{i}")
+            .Concat(["diagnose_error", "get_port_archive", "estimate_fps", "search_workshop",
+                "get_repository_versions", "get_download_info", "get_launch_profile", "get_site_status", "list_repositories"])
+            .Select(name => new AiWebsiteToolDef("site_" + name, name, "test", new() { ["type"] = "object" })).ToArray();
+        try
+        {
+            var chat = new AiChatOrchestrator
+            {
+                ManagedActionDispatch = (_, _) => Task.FromResult("cancelled")
+            };
+            int modCalls = 0;
+            chat.LocalModDispatch = (_, _, _) =>
+            {
+                modCalls++;
+                return Task.FromResult((false, """{"ok":false,"error":"cancelled"}""", "cancelled"));
+            };
+            async Task<HashSet<string>> Capture(string prompt, LauncherAiSettings s)
+            {
+                HashSet<string> names = [];
+                AiProtocolClient.StreamHandler = (_, tools, emit, _) =>
+                {
+                    names = Names(tools);
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                    return Task.CompletedTask;
+                };
+                await chat.SendUserMessageAsync(prompt, s, new(), default);
+                return names;
+            }
+            check((await Capture("你好！", settings)).Count == 0, "Greeting needs no tool schemas");
+            var diagnosis = await Capture("游戏闪退 0x80000003", settings);
+            check(diagnosis.Count < 20 && diagnosis.Contains("site_diagnose_error") &&
+                diagnosis.Contains("read_local_skill") && !diagnosis.Contains("file_write"),
+                "Specific error selects diagnostics even after many website definitions");
+            var ranking = await Capture("PortWatch 可玩性排名", settings);
+            check(ranking.Contains("site_get_port_archive") && ranking.Contains("get_playability_ranking") &&
+                ranking.Contains("site_estimate_fps"), "Ranking retains local data, web fallback and performance tools");
+            foreach (var (question, expected) in new[] {
+                ("这个仓库有哪些版本可以下载？", "site_get_repository_versions"),
+                ("我要下載啟動器最新版", "site_get_download_info"),
+                ("官网连接有问题吗", "site_get_site_status"),
+                ("起動オプション", "site_get_launch_profile"),
+                ("Download the new version", "site_list_repositories") })
+                check((await Capture(question, settings)).Contains(expected), $"Direct catalog route for {expected}");
+            var migration = await Capture("从其他启动器迁移存档和 Mod", settings);
+            check(new[] { "scan_saves_directory", "import_saves_from_directory", "scan_local_mods", "import_local_mods" }
+                .All(migration.Contains), "Combined migration advertises both scan and confirmation paths");
+            var readOnly = await Capture("移行 セーブと Mod", settings with { FileAccessMode = McpFileAccessMode.ReadOnly });
+            check(readOnly.Contains("scan_saves_directory") && !readOnly.Contains("scan_local_mods") &&
+                !readOnly.Contains("import_local_mods") && !readOnly.Contains("import_saves_from_directory"),
+                "Read-only mode removes consent-only mod import and save writes before routing");
+
+            int requests = 0;
+            AiProtocolClient.StreamHandler = (_, tools, emit, _) =>
+            {
+                requests++;
+                if (requests == 1) emit(new(AiStreamEventKind.ToolCalls, ToolCalls:
+                    [new("load", AiToolRouting.Expand, """{"name":"get_playability_ranking"}""")]));
+                else if (requests == 2)
+                {
+                    check(Names(tools).Contains("get_playability_ranking"), "Missing capabilities can be loaded on demand");
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("rank", "get_playability_ranking", "{}")]));
+                }
+                else emit(new(AiStreamEventKind.Delta, DeltaText: "ranking complete"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("存档", settings, new(), default);
+            check(chat.History.Last(m => m.Role == "tool").Content.Contains("rankings"), "Expanded ranking dispatched");
+
+            requests = 0;
+            AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
+            {
+                requests++;
+                if (requests == 1)
+                {
+                    check(history.All(m => m.Role != "tool" && m.ToolCalls is null && m.ReasoningContent is null) &&
+                        history[^2].Content == "ranking complete", "Completed turns retain final answer without previous tool JSON");
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls:
+                        [new("a", "scan_local_mods", "{}"), new("b", "scan_local_mods", "{}"), new("c", "import_local_mods", "{}")]));
+                }
+                else emit(new(AiStreamEventKind.Delta, DeltaText: "stopped"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("导入 Mod", settings, new(), default);
+            check(modCalls == 1, "Declining a Mod scan prevents repeat prompts and import for this turn");
+
+            foreach (bool write in new[] { false, true })
+            {
+                int previews = 0, confirmations = 0;
+                chat.OldShaderDispatch = (args, _) =>
+                {
+                    if (args.ContainsKey("previewId")) confirmations++;
+                    else previews++;
+                    return Task.FromResult((false, """{"ok":false,"error":"cancelled"}""", "cancelled"));
+                };
+                AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
+                {
+                    if (history[^1].Role == "user")
+                    {
+                        var schema = tools!.Select(t => t!["function"]!).Single(x => x["name"]!.ToString() == "manage_old_shader_cache");
+                        check((schema["parameters"]!["properties"]!["previewId"] is not null) == write,
+                            "Old shader preview advertises the confirmation token only in writable mode");
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls:
+                            [new("p", "manage_old_shader_cache", """{"repoId":"test/repo"}"""),
+                             new("w", "manage_old_shader_cache", """{"repoId":"test/repo","previewId":"id"}"""),
+                             new("r", "manage_old_shader_cache", """{"repoId":"test/repo","previewId":"again"}""")]));
+                    }
+                    else emit(new(AiStreamEventKind.Delta, DeltaText: "stopped"));
+                    return Task.CompletedTask;
+                };
+                await chat.SendUserMessageAsync("旧版着色器缓存", settings with
+                    { FileAccessMode = write ? McpFileAccessMode.Ask : McpFileAccessMode.ReadOnly }, new(), default);
+                check(previews == 1 && confirmations == (write ? 1 : 0),
+                    "Old shader cache allows preview and at most one authorized native confirmation per turn");
+            }
+
+            requests = 0;
+            AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
+            {
+                if (++requests <= 2)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("same" + requests, "list_local_skills",
+                        requests == 1 ? """{"a":1,"b":2}""" : """{"b":2, "a":1}""")]));
+                else
+                {
+                    check(tools is null && AiProtocolClient.SentContext?["finalAnswerOnly"]?.GetValue<bool>() == true &&
+                        history[^1].Content.Contains("duplicate_read"), "Equivalent read requests force a tool-free summary");
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "done"));
+                }
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("test", settings, new(), default);
+            check(requests == 3, "Duplicate reads do not consume the full six-round budget");
+            requests = 0;
+            AiProtocolClient.StreamHandler = (_, tools, emit, _) =>
+            {
+                if (++requests <= AiChatOrchestrator.MaxToolCallRounds)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("page" + requests, "read_local_skill",
+                        new JsonObject { ["id"] = "test", ["offset"] = requests }.ToJsonString())]));
+                else
+                {
+                    check(tools is null && AiProtocolClient.SentContext?["finalAnswerOnly"]?.GetValue<bool>() == true,
+                        "The seventh provider request cannot start another tool round");
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "complete"));
+                }
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("test", settings, new(), default);
+            check(requests == 7 && chat.History[^1].Content == "complete", "Round cap still permits a final answer");
+            chat.AppendLocalTurn("  你好！ ", "你好呀", true);
+            check(requests == 7 && chat.LastTurnStart == chat.History.Count - 2 &&
+                chat.History[^2].Content == "你好！" && chat.History[^1].Content == "你好呀" &&
+                chat.History.All(m => m.Role != "tool"), "A local exchange is recorded without a model call or stale tools");
+        }
+        finally
+        {
+            AiProtocolClient.StreamHandler = null;
+            AiProtocolClient.WebsiteTools = [];
+        }
+
+        var progress = new AiTurnProgress();
+        check(!progress.DuplicateRead("get_all_settings", new()) && progress.DuplicateRead("get_all_settings", new())
+            && !progress.DuplicateRead("update_settings", new()) && !progress.DuplicateRead("get_all_settings", new()),
+            "A write invalidates cached observations before state verification");
+        const string guide = "# Intro\r\n## 报错\r\n修复步骤 0xC001\r\n### Examples\r\n```\n## code\n```\n## Next\r\nUnrelated";
+        var snapshot = new AiLocalCapabilitiesSnapshot("test", new(), new Dictionary<string, AiLocalCapabilitiesSnapshot.Skill>
+            { ["guide"] = new(guide, DateTime.UtcNow, 256) }, 0, false, []);
+        string Search(string key, string value) => snapshot.ExecuteSkillTool("read_local_skill",
+            new() { ["id"] = "guide", [key] = value }).ResultJson;
+        string hit = Search("query", "0xc001");
+        check(hit.Contains("修复步骤") && !hit.Contains("Intro") && !hit.Contains("Unrelated"),
+            "Literal skill lookup returns a relevant line in compact Unicode JSON");
+        string section = Search("section", "报错");
+        check(section.Contains("修复步骤") && section.Contains("Examples") && section.Contains("code") && !section.Contains("Unrelated"),
+            "Section lookup respects heading level, fenced code and CRLF");
+        check(Search("query", ".*").Contains("\"matches\":[]") && Search("section", " ").Contains("invalid_skill_search"),
+            "Skill searches use literal matching and reject blank criteria");
+    }
+
+    private static async Task CheckSessionSwitchAsync(Action<bool, string> check)
+    {
+        foreach (bool interrupted in new[] { false, true })
+        {
+            var chat = new AiChatOrchestrator();
+            bool cancelled = false;
+            int calls = 0;
+            try
+            {
+                await chat.SendUserMessageCoreAsync("检查目录", LauncherAiSettings.Defaults, new(),
+                    (_, _, emit, _) =>
+                    {
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                            new("old", "file_list", """{"path":"one"}"""),
+                            new("later", "get_launcher_status", "{}")]));
+                        emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                        return Task.CompletedTask;
+                    }, async (_, _, _) =>
+                    {
+                        calls++;
+                        await Task.Yield();
+                        chat.RestoreHistory([new() { Role = "user", Content = "new conversation" }]);
+                        if (interrupted) throw new OperationCanceledException();
+                        return (true, "old conversation", "OK");
+                    }, default);
+            }
+            catch (OperationCanceledException) { cancelled = true; }
+            check(cancelled && calls == 1 && chat.History is [{ Content: "new conversation" }],
+                $"Switching chats isolates tool results and interrupted calls (interrupted={interrupted})");
+        }
+    }
+
+    private static async Task CheckStopsAsync(Action<bool, string> check)
+    {
+        var chat = new AiChatOrchestrator();
+        foreach (string failure in new[] { "access_denied", "approval_required", "protected_path", "not_found" })
+        {
+            int reads = 0, status = 0, steps = 0;
+            await chat.SendUserMessageCoreAsync("检查目录", LauncherAiSettings.Defaults, new(),
+                (_, _, emit, _) =>
+                {
+                    if (steps++ == 0)
+                    {
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                            new("first", "file_list", """{"path":"one"}"""),
+                            new("second", "file_list", """{"path":"two"}"""),
+                            new("status", "get_launcher_status", "{}")]));
+                        emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    }
+                    else if (steps == 2)
+                    {
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("third", "file_read", """{"path":"three"}""")]));
+                        emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    }
+                    else
+                    {
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "done"));
+                        emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                    }
+                    return Task.CompletedTask;
+                }, (name, _, _) =>
+                {
+                    if (name == "get_launcher_status") { status++; return Task.FromResult((true, "{}", "OK")); }
+                    reads++;
+                    return Task.FromResult((false, new JsonObject { ["error"] = failure }.ToJsonString(), "failed"));
+                }, default);
+            var output = chat.History.Where(m => m.ToolName == "file_list").ToArray();
+            bool denied = failure != "not_found";
+            check(reads == (denied ? 1 : 3) && status == 1 && output.Length == 2 &&
+                output[0].Content.Contains("folder picker") == denied &&
+                output[1].Content.Contains("file_access_stopped") == denied,
+                $"File policy distinguishes {failure} within a batch and across steps without blocking status or the next turn");
+        }
+
+        var turn = new AiTurnProgress();
+        turn.ObserveResult("site_search_qa_issues", new(), true, """{"qaState":"no_match"}""");
+        check(turn.Blocked("site_search_qa_issues", new()) is null, "One unmatched query does not imply an empty QA catalog");
+        turn.ObserveResult("site_search_qa_issues", new(), true, """{"qaState":"empty_catalog"}""");
+        var args = new JsonObject { ["exitCode"] = "0xC0000005" };
+        check(turn.Blocked("site_search_qa_issues", new() { ["q"] = "another" })?.ResultJson.Contains("empty_catalog") == true &&
+            turn.Blocked("site_diagnose_error", args) is null, "An empty QA catalog stops searches but permits independent diagnostic guidance");
+        turn.ObserveResult("site_diagnose_error", args, true, """{"qaState":"empty_catalog","matchedGuides":[1]}""");
+        check(turn.Blocked("site_diagnose_error", new() { ["exitCode"] = "0xc0000005", ["query"] = "same" }) is not null &&
+            turn.Blocked("site_diagnose_error", new() { ["exitCode"] = "78" }) is null,
+            "Empty QA diagnostic results suppress only repeated diagnosis of the same code");
+        var direct = new AiTurnProgress();
+        direct.ObserveResult("site_diagnose_error", args, true, """{"qaState":"empty_catalog"}""");
+        check(direct.Blocked("site_search_qa_issues", new()) is not null, "Diagnostics also stop a second QA search when the catalog is empty");
+        var tools = new JsonArray();
+        foreach (string name in new[] { "file_list", "file_read", "scan_saves_directory", "scan_local_mods", "site_search_qa_issues",
+            "get_storage_summary", "get_key_bindings", "preview_data_migration", "undo_ai_settings" })
+            tools.Add(new JsonObject { ["name"] = name });
+        turn.ObserveResult("file_list", new(), false, """{"error":"approval_required"}""");
+        var routing = new AiToolRouting(tools, 40, "存档", []);
+        routing.RemoveUnavailable(turn);
+        check(!routing.Definitions()!.ToJsonString().Contains("file_list") &&
+            !routing.TryExpand(new() { ["name"] = "file_read" }) && !routing.TryExpand(new() { ["name"] = "site_search_qa_issues" }) &&
+            turn.Blocked("scan_local_mods", new()) is null && turn.Blocked("scan_local_mods", new() { ["path"] = "guess" }) is not null,
+            "Deferred tools cannot re-enable denied traversal, but the manual Mod picker remains available");
+        foreach (var (question, name) in new[] { ("磁盘空间", "get_storage_summary"), ("我的键位", "get_key_bindings"),
+            ("迁移数据目录", "preview_data_migration"), ("撤销刚才修改", "undo_ai_settings") })
+        {
+            var available = new AiToolRouting(tools, 40, question, []).Definitions()!;
+            check(available.Any(t => t?["name"]?.ToString() == name), $"Select {name} directly");
+        }
+    }
+
+    private sealed class SampleClock : TimeProvider
+    {
+        internal long Seconds;
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Seconds;
+    }
+
+    private static async Task CheckPerformanceAsync(Action<bool, string> check)
+    {
+        var clock = new SampleClock();
+        var session = new AiPerformanceSession(clock);
+        var request = new JsonObject { ["repo"] = "test/port", ["gpu"] = "NVIDIA GeForce RTX 4060 Laptop GPU", ["resolution"] = "1080p" };
+        var same = new JsonObject { ["resolution"] = "1080P", ["gpu"] = " RTX4060 Mobile ", ["repo"] = "Test/Port" };
+        var turn = new AiTurnProgress();
+        int calls = 0;
+        Task<string> Fetch() { calls++; return Task.FromResult("""{"ok":true,"estimate":{"method":"direct","samples":3}}"""); }
+        await session.EstimateAsync(request, Fetch);
+        string cached = await session.EstimateAsync(same, Fetch);
+        check(!turn.DuplicateRead("site_estimate_fps", request) && turn.DuplicateRead("site_estimate_fps", same) &&
+            cached.Contains("cachedWithinSeconds") && calls == 1, "Equivalent FPS queries share one session sample and one tool turn");
+        foreach (var (field, value) in new (string, JsonNode)[] {
+            ("gpu", "RTX 4060"), ("gpu", "RTX 4060 Ti Laptop"), ("build", "2"), ("gpuVramGb", 8),
+            ("resolution", "4K"), ("rayTracing", "on"), ("repo", "test/other") })
+        {
+            var changed = same.DeepClone().AsObject();
+            changed[field] = value;
+            await session.EstimateAsync(changed, Fetch);
+        }
+        check(calls == 8, "FPS reuse separates mobile, Ti, build, memory, display options and repository");
+        await new AiPerformanceSession(clock).EstimateAsync(request, Fetch);
+        clock.Seconds += 61;
+        await session.EstimateAsync(same, Fetch);
+        check(calls == 10, "Independent sessions and expired observations fetch fresh estimates");
+        var fail = new AiPerformanceSession(clock);
+        Task<string> Offline() { calls++; return Task.FromResult("""{"error":"website_mcp_unreachable"}"""); }
+        await fail.EstimateAsync(same, Offline);
+        same["repo"] = "other/port";
+        check((await fail.EstimateAsync(same, Offline)).Contains("Do not retry") && calls == 11,
+            "A temporary outage stops fan-out to other repositories");
+        clock.Seconds += 16;
+        await fail.EstimateAsync(same, Fetch);
+        check(calls == 12, "An outage cool-down permits recovery");
+        Task<string> NoData() { calls++; return Task.FromResult("""{"ok":true,"estimate":null}"""); }
+        await fail.EstimateAsync(request, NoData);
+        check((await fail.EstimateAsync(request, NoData)).Contains("Insufficient") && calls == 13,
+            "A lack of samples is remembered without inferring a numeric result");
+        foreach (string invalid in new[] { "Microsoft Basic Render Driver", "RDP Display", "no_physical_adapter" })
+        {
+            same["gpu"] = invalid;
+            check((await fail.EstimateAsync(same, Fetch)).Contains("gpu_unknown") && calls == 13,
+                "Software or unknown GPU never triggers an estimate");
+        }
+        var missing = new JsonObject { ["hardwareSummary"] = new JsonObject { ["primaryGpuReason"] = "no_physical_adapter" } };
+        session.Observe("get_launcher_status", missing);
+        JsonArray Tools() => [new JsonObject { ["name"] = "site_estimate_fps" }];
+        var tools = Tools();
+        session.Describe(tools, true);
+        check(missing["gpuGuidance"] is not null && tools.ToJsonString().Contains("ask for the exact model"),
+            "Hardware failure tells the model to use a known player GPU or ask instead of probing again");
+        session.Observe("list_repositories", new JsonObject { ["performanceGpu"] = "RTX 4060" });
+        session.Describe(tools, true);
+        var disabled = Tools();
+        session.Describe(disabled, false);
+        check(tools.ToJsonString().Contains("RTX 4060") && !disabled.ToJsonString().Contains("RTX 4060"),
+            "Reuse the catalog hardware sample only when the launcher exposes local tools");
+        clock.Seconds += 61;
+        var expired = Tools();
+        session.Describe(expired, true);
+        check(!expired.ToJsonString().Contains("RTX 4060"), "The hardware hint expires within one minute");
+    }
+}

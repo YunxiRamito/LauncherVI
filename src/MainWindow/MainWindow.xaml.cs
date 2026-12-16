@@ -99,6 +99,7 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.CheckUpdateRequested = () => CheckForUpdatesAsync(interactive: true);
         AiChatDrawer.RefreshRepositoriesRequested = RefreshCloudArchiveAsync;
         AiChatDrawer.ConfirmShaderCleanup = ConfirmAiShaderCleanupAsync;
+        AiChatDrawer.ManageOldShaderCache = ManageAiOldShaderCacheAsync;
         AiChatDrawer.ListInstallableExtras = ListAiInstallableExtras;
         AiChatDrawer.ConfirmExtraInstall = ConfirmAiExtraInstallAsync;
         AiChatDrawer.BackgroundReplyReady += (_, preview) =>

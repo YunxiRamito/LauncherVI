@@ -142,7 +142,7 @@ internal sealed record ModMigrationSummary(
 /// fully backward-compatible with v1 root-array files) so multi-repo installs, toggles, migrations,
 /// updates, and uninstalls only touch tracked files and never damage user-placed mod files.
 /// </summary>
-internal sealed class LauncherWorkshopRegistry
+internal sealed partial class LauncherWorkshopRegistry
 {
     internal const int CurrentSchemaVersion = 2;
 
@@ -1039,7 +1039,8 @@ internal static partial class LauncherWorkshopStore
         string? displayNameOverride = null,
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null,
-        string language = "zh-CN")
+        string language = "zh-CN",
+        LocalModMigration? migration = null)
     {
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
@@ -1154,7 +1155,8 @@ internal static partial class LauncherWorkshopStore
                 target: target,
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
-                language: language);
+                language: language,
+                migration: migration);
             if (res.Ok)
                 installedCount++;
             else

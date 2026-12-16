@@ -1,0 +1,242 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LauncherVI.Mcp;
+
+namespace LauncherVI.Ai;
+
+// Routing only changes the schemas sent to the model. Permissions are checked again at dispatch.
+internal sealed class AiToolRouting
+{
+    internal const string Expand = "request_tools";
+    private readonly Dictionary<string, JsonObject> _catalog = new(StringComparer.Ordinal);
+    private readonly int _limit;
+    private readonly List<string> _visible = [];
+
+    internal static bool IsGreeting(string text) =>
+        text.Trim().TrimEnd('！', '!', '。', '.', '?', '？', '～', '~').ToLowerInvariant() is
+            "你好" or "你好呀" or "早上好" or "晚上好" or "嗨" or "在吗" or "在嗎" or "谢谢" or "謝謝" or
+            "hi" or "hello" or "thanks" or "thank you" or "こんにちは" or "ありがとう";
+
+    internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history)
+    {
+        _limit = limit;
+        if (tools is null) return;
+        foreach (var item in tools.OfType<JsonObject>())
+            if (item["name"]?.GetValue<string>() is { } name && name != Expand)
+                _catalog.TryAdd(name, item);
+
+        string topic = AiActivityTopic.ForPrompt(prompt, history);
+        bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
+        var selected = new HashSet<string>(StringComparer.Ordinal);
+        void Include(params string[] names) => selected.UnionWith(names);
+        if (topic == "aiTopicSaves" || Has("save", "存档", "存檔", "セーブ", "迁移", "遷移", "migrate", "移行"))
+            Include("list_saves_and_mods", "scan_saves_directory", "import_saves_from_directory", "backup_saves",
+                "restore_save_backup", "file_list", "get_all_settings", "update_settings", "list_settings_backups",
+                "restore_settings_backup");
+        if (Has("mod", "模组", "模組", "工坊", "插件", "workshop", "プラグイン", "迁移", "遷移", "migrate", "移行"))
+            Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
+                "site_search_workshop", "file_list", "list_repositories");
+        if (topic is "aiTopicError" or "aiTopicShader" or "aiTopicIssue" ||
+            Has("故障", "闪退", "閃退", "错误", "錯誤", "退出码", "退出碼", "0x", "crash", "error", "エラー", "诊断", "診斷"))
+            Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_diagnostics",
+                "get_all_settings", "get_local_hardware", "manage_shader_cache", "list_repositories", "check_updates",
+                "update_settings", "update_repo_config", AiManagedAction.InstallExtra);
+        if (topic is "aiTopicRepo" or "aiTopicFps" ||
+            Has("推荐", "推薦", "排名", "排行", "榜单", "榜單", "可玩", "portwatch", "ranking", "おすすめ", "ランキング", "性能"))
+            Include("get_playability_ranking", "site_get_port_archive", "site_estimate_fps", "site_get_star_scout_stats",
+                "get_local_hardware", "list_repositories", "check_updates", "download_repository", "delete_repository",
+                "get_all_settings", "update_repo_config", "update_settings");
+        if (Has("设置", "設定", "设定", "settings", "画质", "畫質", "画質", "分辨率", "参数", "參數"))
+            Include("get_all_settings", "update_settings", "update_repo_config", "list_settings_backups", "restore_settings_backup");
+        if (Has("更新", "升级", "升級", "update", "アップデート"))
+            Include("check_updates", "site_get_launcher_changelog", "list_repositories", "download_repository");
+        if (Has("版本", "下载", "下載", "最新版", "version", "download", "バージョン", "ダウンロード", "更新", "升级", "升級"))
+            Include("site_get_repository_versions", "site_get_download_info", "site_list_repositories",
+                "list_repositories", "download_repository", "site_get_launcher_changelog", "check_updates");
+        if (Has("连接", "連接", "连不上", "連不上", "官网", "官網", "镜像", "鏡像", "站点", "site status", "connection", "接続"))
+            Include("site_get_site_status", "site_get_download_info", "get_all_settings", "get_diagnostics");
+        if (Has("参数", "參數", "启动项", "啟動項", "launch profile", "launch option", "launch param", "起動オプション"))
+            Include("site_get_launch_profile", "site_get_repository_versions", "list_repositories",
+                "get_all_settings", "update_repo_config");
+        if (topic == "aiTopicShader" || Has("着色器", "著色器", "缓存", "快取", "旧版", "舊版", "shader", "cache",
+            "old version", "old build", "シェーダ", "キャッシュ", "旧バージョン"))
+            Include("manage_old_shader_cache", "manage_shader_cache", "list_repositories", "get_all_settings");
+        if (Has("磁盘", "磁碟", "硬盘", "硬碟", "空间", "空間", "占用", "佔用", "存储", "儲存", "disk", "storage", "容量", "ストレージ"))
+            Include("get_storage_summary", "get_all_settings", "manage_old_shader_cache", "manage_shader_cache");
+        if (Has("按键", "按鍵", "键位", "鍵位", "快捷键", "快捷鍵", "热键", "熱鍵", "keybind", "key bind", "hotkey", "shortcut", "キー配置", "キー設定"))
+            Include("get_key_bindings", "get_all_settings");
+        if (Has("迁移", "遷移", "搬家", "换盘", "換盤", "数据目录", "資料目錄", "migrat", "move data", "移行", "データ移動"))
+            Include("preview_data_migration", "get_storage_summary", "get_all_settings");
+        if (Has("撤销", "撤銷", "撤回", "改回", "改回来", "还原", "還原", "恢复设置", "復原", "undo", "revert", "元に戻"))
+            Include("undo_ai_settings", "get_all_settings", "list_settings_backups", "restore_settings_backup");
+
+        if (selected.Count > 0)
+            Include("get_launcher_status", "get_active_context", "open_launcher_page", "read_local_skill",
+                "list_local_skills", AiTurnMemory.Tool);
+        // Unknown or mixed requests get the broad catalog. Keep the most useful web fallbacks
+        // reachable even if local capabilities have filled the old first-come-first-served budget.
+        var candidates = _catalog.Keys.Where(n => selected.Count == 0 || selected.Contains(n))
+            .OrderByDescending(n => n is "site_diagnose_error" or "site_get_port_archive" or "get_playability_ranking"
+                or "site_estimate_fps" or "site_search_qa_issues" or "site_search_workshop" or AiManagedAction.InstallExtra);
+        _visible.AddRange(candidates.Take(_catalog.Count > limit ? limit - 1 : limit));
+    }
+
+    internal bool Contains(string name) => _catalog.ContainsKey(name);
+    private bool Deferred(string name) => Contains(name) && !_visible.Contains(name);
+
+    internal void RemoveUnavailable(AiTurnProgress progress)
+    {
+        foreach (string name in _catalog.Keys.Where(progress.Unavailable).ToArray())
+        {
+            _visible.Remove(name);
+            _catalog.Remove(name);
+        }
+    }
+
+    internal bool TryExpand(JsonObject args)
+    {
+        if (args.Count != 1 || args["name"] is not JsonValue value || !value.TryGetValue<string>(out var name)
+            || name is null || !Deferred(name)) return false;
+        if (_visible.Count >= _limit - 1 && _catalog.Count > _limit) _visible.RemoveAt(_visible.Count - 1);
+        _visible.Insert(0, name);
+        return true;
+    }
+
+    internal JsonArray? Definitions()
+    {
+        if (_catalog.Count == 0) return null;
+        var definitions = new JsonArray(_visible.Select(n => _catalog[n].DeepClone()).ToArray());
+        if (_visible.Count < _catalog.Count)
+        {
+            var names = new JsonArray();
+            foreach (string name in _catalog.Keys.Where(Deferred)) names.Add(name);
+            definitions.Add(new JsonObject
+            {
+                ["name"] = Expand,
+                ["description"] = "Make a missing tool available on the next step. Request only if needed. Does not execute it.",
+                ["inputSchema"] = new JsonObject
+                {
+                    ["type"] = "object", ["additionalProperties"] = false,
+                    ["properties"] = new JsonObject { ["name"] = new JsonObject { ["type"] = "string", ["enum"] = names } },
+                    ["required"] = new JsonArray("name")
+                }
+            });
+        }
+        return definitions;
+    }
+}
+
+internal sealed class AiTurnProgress
+{
+    private readonly List<(string Name, JsonObject Arguments)> _reads = [];
+    private readonly HashSet<string> _fpsQueries = new(StringComparer.Ordinal);
+    private bool _fileAccessStopped, _saveAccessStopped, _emptyQa;
+    private readonly HashSet<string> _diagnosed = new(StringComparer.OrdinalIgnoreCase);
+    private const string FileHint = "Stop file searches and do not guess another path. Suggest the launcher's local folder picker (Settings > Saves for saves, scan_local_mods without path for Mods if available). Respect a refusal.";
+
+    private static bool FileAccess(string name) => name.StartsWith("file_", StringComparison.Ordinal) || name == "scan_saves_directory";
+    internal bool Unavailable(string name) =>
+        _fileAccessStopped && FileAccess(name) ||
+        _saveAccessStopped && name == "import_saves_from_directory" ||
+        _emptyQa && name == "site_search_qa_issues";
+
+    private static string Diagnosis(JsonObject args)
+    {
+        foreach (string field in new[] { "exitCode", "symptom", "query" })
+            if (args[field] is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s))
+                return s.Trim();
+        return "";
+    }
+
+    internal (bool Ok, string ResultJson, string Summary)? Blocked(string name, JsonObject args)
+    {
+        if (_saveAccessStopped && (FileAccess(name) || name == "import_saves_from_directory" ||
+            name == "update_settings" && args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir")))
+            return (false, """{"ok":false,"error":"save_access_stopped","hint":"Do not prompt again or try another path."}""",
+                "本轮已停止访问存档");
+        if (_fileAccessStopped && (FileAccess(name) ||
+            name == "scan_local_mods" && args.ContainsKey("path")))
+            return (false, new JsonObject { ["ok"] = false, ["error"] = "file_access_stopped", ["hint"] = FileHint }.ToJsonString(),
+                "本轮已停止查找文件，请在启动器中选择文件夹");
+        if (_emptyQa && (name == "site_search_qa_issues" ||
+            name == "site_diagnose_error" && _diagnosed.Contains(Diagnosis(args))))
+            return (true, """{"qaState":"empty_catalog","hint":"No public issues. Use existing guides and do not repeat QA searches."}""",
+                "帮助中心暂无公开问题");
+        return null;
+    }
+
+    internal string ObserveResult(string name, JsonObject args, bool ok, string payload)
+    {
+        bool file = FileAccess(name) && !ok;
+        if (!file && name is not ("site_search_qa_issues" or "site_diagnose_error")) return payload;
+        try
+        {
+            if (JsonNode.Parse(payload) is not JsonObject data) return payload;
+            if (file && data["error"]?.ToString() is "access_denied" or "approval_required" or
+                "confirmation_required" or "protected_path" or "unsafe_path" or "unsafe_directory" or "cancelled")
+            {
+                _fileAccessStopped = true;
+                _saveAccessStopped |= name == "scan_saves_directory";
+                data["hint"] = _saveAccessStopped ? "Stop. Do not prompt again, guess another path or import saves this turn." : FileHint;
+                return data.ToJsonString(Compact);
+            }
+            if (!file && ok && data["qaState"]?.ToString() == "empty_catalog")
+            {
+                _emptyQa = true;
+                if (name == "site_diagnose_error" && Diagnosis(args) is { Length: > 0 } topic) _diagnosed.Add(topic);
+                data["hint"] = "No public issues. Do not repeat QA searches. Use matching guides or local evidence.";
+                return data.ToJsonString(Compact);
+            }
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
+        { /* A malformed result is not evidence of a denial or an empty catalog. */ }
+        return payload;
+    }
+
+    internal bool DuplicateRead(string name, JsonObject args)
+    {
+        if (name == "site_estimate_fps") return !_fpsQueries.Add(AiPerformanceSession.Key(args));
+        // Live job polling and UI verification must remain fresh. A write can invalidate any read.
+        if (name == "get_active_context" && args.ContainsKey("jobId")) return false;
+        bool oldShaderPreview = name == "manage_old_shader_cache" && !args.ContainsKey("previewId");
+        if (name is "open_launcher_page" or "check_updates" ||
+            (!oldShaderPreview && !McpToolDefinitions.IsReadOnlyCall(name, args) && !name.StartsWith("site_", StringComparison.Ordinal) &&
+             name is not ("read_local_skill" or "list_local_skills" or "list_settings_backups" or
+                 "list_official_memes" or "get_playability_ranking" or "get_storage_summary" or "get_key_bindings" or
+                 "preview_data_migration")))
+        {
+            _reads.Clear();
+            return false;
+        }
+        if (_reads.Any(read => read.Name == name && JsonNode.DeepEquals(read.Arguments, args))) return true;
+        _reads.Add((name, args));
+        return false;
+    }
+
+    // Only compact completed turns. An interrupted operation needs its paired results on recovery.
+    internal static List<AiChatMessage> CompactHistory(IReadOnlyList<AiChatMessage> history)
+    {
+        var copy = new List<AiChatMessage>();
+        int start = 0;
+        while (start < history.Count)
+        {
+            int end = start + 1;
+            while (end < history.Count && history[end].Role != "user") end++;
+            if (history[start].Role == "user" && history[end - 1] is { Role: "assistant", ToolCalls: null } final
+                && !string.IsNullOrWhiteSpace(final.Content))
+            {
+                copy.Add(history[start]);
+                copy.Add(final with { ReasoningContent = null });
+            }
+            else for (int i = start; i < end; i++) copy.Add(history[i]);
+            start = end;
+        }
+        return copy;
+    }
+
+    // These strings are JSON payloads inside a chat message, never inserted into HTML.
+    internal static readonly JsonSerializerOptions Compact = new(JsonSerializerOptions.Default)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+}
