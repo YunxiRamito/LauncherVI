@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <Import Project="../EngineShared.projitems" />
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="EngineTestStubs.cs" />
+    <Compile Include="../../src/Engine/LauncherHealthCheck.cs" Link="LauncherHealthCheck.cs" />
+    <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
+    <Compile Include="../../src/Engine/LauncherGameDirProbe.cs" Link="LauncherGameDirProbe.cs" />
+    <Compile Include="../../src/Engine/LauncherArchive.cs" Link="LauncherArchive.cs" />
+    <Compile Include="../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
+    <Compile Include="../../src/Engine/LauncherDownloaderExtras.cs" Link="LauncherDownloaderExtras.cs" />
+  </ItemGroup>
+</Project>

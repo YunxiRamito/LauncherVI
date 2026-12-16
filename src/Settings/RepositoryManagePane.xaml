@@ -25,6 +25,14 @@
         <SolidColorBrush x:Key="RepoDangerPressedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoDangerBorderBrush" Color="Transparent" />
         <SolidColorBrush x:Key="RepoFocusBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthPassBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthPassBgBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthWarnBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthWarnBgBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthErrorBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthErrorBgBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthUnknownBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="RepoHealthUnknownBgBrush" Color="Transparent" />
 
         <Style x:Key="RepoCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="18,14" />
@@ -561,13 +569,130 @@
                                        TextAlignment="Center"
                                        TextWrapping="Wrap"
                                        MaxWidth="340" />
-                            <Button x:Name="ChooseRepositoryButton"
-                                    Style="{StaticResource RepoAccentButtonStyle}"
-                                    HorizontalAlignment="Center"
-                                    Margin="0,4,0,0"
-                                    Click="ChooseRepository_Click"
-                                    AutomationProperties.AutomationId="RepositoryManageChoose" />
+                            <StackPanel x:Name="EmptyActionsPanel"
+                                        Orientation="Horizontal"
+                                        HorizontalAlignment="Center"
+                                        Spacing="8"
+                                        Margin="0,4,0,0">
+                                <Button x:Name="ChooseRepositoryButton"
+                                        Style="{StaticResource RepoAccentButtonStyle}"
+                                        Click="ChooseRepository_Click"
+                                        AutomationProperties.AutomationId="RepositoryManageChoose" />
+                                <Button x:Name="EmptyHealthCheckButton"
+                                        Style="{StaticResource RepoSecondaryButtonStyle}"
+                                        Visibility="Collapsed"
+                                        Click="EmptyHealthCheckRun_Click"
+                                        AutomationProperties.AutomationId="RepositoryManageEmptyHealthRun">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE9D9;"
+                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="12" />
+                                        <TextBlock x:Name="EmptyHealthCheckButtonText" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="EmptyHealthCheckCancelButton"
+                                        Style="{StaticResource RepoSecondaryButtonStyle}"
+                                        Visibility="Collapsed"
+                                        Click="HealthCheckCancel_Click"
+                                        AutomationProperties.AutomationId="RepositoryManageEmptyHealthCancel">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE711;"
+                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="11" />
+                                        <TextBlock x:Name="EmptyHealthCheckCancelButtonText" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
+
+                        <!-- 无仓库场景下的只读运行环境健康检查结果 -->
+                        <Border x:Name="EmptyHealthCard"
+                                Visibility="Collapsed"
+                                Background="{StaticResource RepoSurfaceBrush}"
+                                BorderBrush="{StaticResource RepoLineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="14,12"
+                                AutomationProperties.AutomationId="RepositoryManageEmptyHealthCard">
+                            <StackPanel Spacing="10">
+                                <StackPanel Spacing="2">
+                                    <TextBlock x:Name="EmptyHealthHeading"
+                                               FontSize="13.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{StaticResource RepoTextBrush}"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.HeadingLevel="Level3" />
+                                    <TextBlock x:Name="EmptyHealthSubtitle"
+                                               FontSize="11.5"
+                                               Foreground="{StaticResource RepoMutedBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel x:Name="EmptyHealthProgressPanel"
+                                            Visibility="Collapsed"
+                                            Spacing="6"
+                                            AutomationProperties.AutomationId="RepositoryManageEmptyHealthProgress">
+                                    <TextBlock x:Name="EmptyHealthProgressText"
+                                               FontSize="12"
+                                               Foreground="{StaticResource RepoTextBrush}"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <ProgressBar x:Name="EmptyHealthProgressBar"
+                                                 Height="4"
+                                                 IsIndeterminate="False"
+                                                 Foreground="{StaticResource RepoAccentBrush}" />
+                                </StackPanel>
+
+                                <Border x:Name="EmptyHealthSummaryBanner"
+                                        Visibility="Collapsed"
+                                        Background="{StaticResource RepoCardBrush}"
+                                        BorderBrush="{StaticResource RepoLineBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="11,9"
+                                        AutomationProperties.AutomationId="RepositoryManageEmptyHealthSummary">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon x:Name="EmptyHealthSummaryIcon"
+                                                  Glyph="&#xE946;"
+                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="13"
+                                                  VerticalAlignment="Top"
+                                                  Margin="0,2,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="3">
+                                            <TextBlock x:Name="EmptyHealthSummaryText"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource RepoTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       AutomationProperties.LiveSetting="Polite" />
+                                            <TextBlock x:Name="EmptyHealthSummaryMetaText"
+                                                       Visibility="Collapsed"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource RepoMutedBrush}"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock x:Name="EmptyHealthGuidanceText"
+                                                       Visibility="Collapsed"
+                                                       FontSize="11.5"
+                                                       Foreground="{StaticResource RepoMutedBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <StackPanel x:Name="EmptyHealthResultsHost"
+                                            Visibility="Collapsed"
+                                            Spacing="8"
+                                            AutomationProperties.AutomationId="RepositoryManageEmptyHealthResults">
+                                    <StackPanel.RenderTransform>
+                                        <TranslateTransform x:Name="EmptyHealthResultsMotion" />
+                                    </StackPanel.RenderTransform>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 
@@ -744,6 +869,144 @@
                                                FontSize="11.5"
                                                Foreground="{StaticResource RepoMutedBrush}"
                                                TextWrapping="Wrap" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 完整健康检查（只读诊断：当前选中仓库与运行环境） -->
+                        <Border x:Name="HealthCheckCard"
+                                Background="{StaticResource RepoSurfaceBrush}"
+                                BorderBrush="{StaticResource RepoLineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="14,12"
+                                AutomationProperties.AutomationId="RepositoryManageHealthCard">
+                            <StackPanel Spacing="10">
+                                <Grid x:Name="HealthCheckHeaderGrid" ColumnSpacing="10" RowSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition x:Name="HealthCheckHeaderCol1" Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="3" MinWidth="0">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE9D9;"
+                                                      FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                      FontSize="13"
+                                                      Foreground="{StaticResource RepoAccentBrush}"
+                                                      VerticalAlignment="Center" />
+                                            <TextBlock x:Name="HealthCheckHeading"
+                                                       FontSize="13.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource RepoTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       AutomationProperties.HeadingLevel="Level3" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="HealthCheckSubtitle"
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource RepoMutedBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="HealthCheckHeaderActions"
+                                                Grid.Row="0"
+                                                Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                Spacing="6"
+                                                VerticalAlignment="Top"
+                                                HorizontalAlignment="Right">
+                                        <Button x:Name="HealthCheckRunButton"
+                                                Style="{StaticResource RepoAccentButtonStyle}"
+                                                Click="HealthCheckRun_Click"
+                                                AutomationProperties.AutomationId="RepositoryManageHealthRun">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE9D9;"
+                                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                          FontSize="12" />
+                                                <TextBlock x:Name="HealthCheckRunButtonText" FontSize="12" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="HealthCheckCancelButton"
+                                                Style="{StaticResource RepoSecondaryButtonStyle}"
+                                                Visibility="Collapsed"
+                                                Click="HealthCheckCancel_Click"
+                                                AutomationProperties.AutomationId="RepositoryManageHealthCancel">
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <FontIcon Glyph="&#xE711;"
+                                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                          FontSize="11" />
+                                                <TextBlock x:Name="HealthCheckCancelButtonText" FontSize="12" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel x:Name="HealthCheckProgressPanel"
+                                            Visibility="Collapsed"
+                                            Spacing="6"
+                                            AutomationProperties.AutomationId="RepositoryManageHealthProgress">
+                                    <TextBlock x:Name="HealthCheckProgressText"
+                                               FontSize="12"
+                                               Foreground="{StaticResource RepoTextBrush}"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                    <ProgressBar x:Name="HealthCheckProgressBar"
+                                                 Height="4"
+                                                 IsIndeterminate="False"
+                                                 Foreground="{StaticResource RepoAccentBrush}" />
+                                </StackPanel>
+
+                                <Border x:Name="HealthCheckSummaryBanner"
+                                        Visibility="Collapsed"
+                                        Background="{StaticResource RepoCardBrush}"
+                                        BorderBrush="{StaticResource RepoLineBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="11,9"
+                                        AutomationProperties.AutomationId="RepositoryManageHealthSummary">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon x:Name="HealthCheckSummaryIcon"
+                                                  Glyph="&#xE946;"
+                                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="13"
+                                                  VerticalAlignment="Top"
+                                                  Margin="0,2,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="3">
+                                            <TextBlock x:Name="HealthCheckSummaryText"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{StaticResource RepoTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       AutomationProperties.LiveSetting="Polite" />
+                                            <TextBlock x:Name="HealthCheckSummaryMetaText"
+                                                       Visibility="Collapsed"
+                                                       FontSize="11"
+                                                       Foreground="{StaticResource RepoMutedBrush}"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock x:Name="HealthCheckGuidanceText"
+                                                       Visibility="Collapsed"
+                                                       FontSize="11.5"
+                                                       Foreground="{StaticResource RepoMutedBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <StackPanel x:Name="HealthCheckResultsHost"
+                                            Visibility="Collapsed"
+                                            Spacing="8"
+                                            AutomationProperties.AutomationId="RepositoryManageHealthResults">
+                                    <StackPanel.RenderTransform>
+                                        <TranslateTransform x:Name="HealthResultsMotion" />
+                                    </StackPanel.RenderTransform>
                                 </StackPanel>
                             </StackPanel>
                         </Border>

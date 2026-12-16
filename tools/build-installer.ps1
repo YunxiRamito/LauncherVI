@@ -72,6 +72,11 @@ if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6（winget
 & $iscc "/DAppVersion=$Version" "/DAppFiles=$appDir" "/DOutputDir=$setupDir" `
     "/DPrereqExe=$prereqDir\LauncherVI.Prereq.exe" (Join-Path $root 'bootstrap\installer\installer.iss') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "安装包构建失败（退出码 $LASTEXITCODE）" }
+$setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $setupDir "LauncherVI-Setup-$Version.exe"))
+# Inno Setup 为版本字符串预留定长空间，读取时忽略末尾填充空格。
+if ($setupInfo.FileVersion.TrimEnd() -cne $Version -or $setupInfo.ProductVersion.TrimEnd() -cne $Version) {
+    throw "安装包文件版本或产品版本与项目的四段 FileVersion 不一致。"
+}
 
 Write-Host "== 4/5 自更新包（zip，只放启动器自己的东西）"
 . (Join-Path $PSScriptRoot 'LauncherPayload.ps1')

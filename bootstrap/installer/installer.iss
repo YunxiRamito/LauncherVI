@@ -6,7 +6,7 @@
 ; LauncherVI.Prereq.exe 只补齐仍需系统安装的 .NET / VC++ 组件。
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0-alpha.1"
+  #define AppVersion "0.1.0.1"
 #endif
 #ifndef AppFiles
   #define AppFiles "..\..\.preview\publish\alpha1"
@@ -48,7 +48,8 @@ SetupIconFile={#AppIcon}
 DisableWelcomePage=no
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=0.1.0.1
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
 VersionInfoProductName=Launcher VI
 VersionInfoDescription=Launcher VI 安装程序
 
