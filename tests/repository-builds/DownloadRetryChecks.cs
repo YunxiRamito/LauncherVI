@@ -11,6 +11,71 @@ internal static class DownloadRetryChecks
     {
         var data = Enumerable.Range(0, 4096).Select(n => (byte)(n % 251)).ToArray();
         string hash = Convert.ToHexString(SHA256.HashData(data));
+        foreach (string mode in new[] { "complete", "complete-cancel", "complete-bad", "complete-none", "complete-long", "complete-link", "destination-link" })
+        {
+            string dir = Directory.CreateDirectory(Path.Combine(root, mode)).FullName;
+            var asset = new RepositoryBuildAsset
+            {
+                AssetId = "example", FileName = "fixture.exe", SizeBytes = data.Length,
+                Sha256 = mode == "complete-none" ? "" : hash.ToLowerInvariant(),
+            };
+            string destination = Path.Combine(dir, asset.FileName);
+            string part = destination + ".part";
+            File.WriteAllText(destination, "installed");
+            string original = Path.Combine(root, "external.bin");
+            if (mode is "complete-link" or "destination-link")
+            {
+                File.WriteAllBytes(original, data);
+                if (mode == "destination-link") File.Delete(destination);
+                try { File.CreateSymbolicLink(mode == "destination-link" ? destination : part, original); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                {
+                    Console.WriteLine("SKIP file symlink creation unavailable");
+                    continue;
+                }
+            }
+            else File.WriteAllBytes(part, mode switch
+            {
+                "complete-bad" => new byte[data.Length],
+                "complete-long" => new byte[data.Length + 1],
+                _ => data,
+            });
+            int calls = 0;
+            using var client = new HttpClient(new FixtureHttpHandler((request, token) =>
+            {
+                calls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            }));
+            var downloader = new RepositoryDownloader(client, "https://fixture.invalid");
+            Exception? fault = null;
+            RepositoryDownloadOutcome outcome = default;
+            try
+            {
+                outcome = await downloader.DownloadAsync(asset, dir, null, null,
+                    new CancellationToken(mode == "complete-cancel"), deployRoot: root);
+            }
+            catch (Exception e) { fault = e; }
+            if (mode == "complete")
+            {
+                check(calls == 0 && fault is null && outcome.Reused && outcome.Bytes == data.Length
+                    && !File.Exists(part) && File.ReadAllBytes(destination).SequenceEqual(data), "verified complete partial reused offline");
+                continue;
+            }
+            if (mode == "destination-link")
+            {
+                check(calls == 0 && fault is InvalidDataException && new FileInfo(destination).LinkTarget != null
+                    && File.ReadAllBytes(original).SequenceEqual(data), "reject a linked final target even on a cache hit");
+                continue;
+            }
+            check(File.ReadAllText(destination) == "installed", mode + " preserves previous installation");
+            if (mode == "complete-cancel")
+                check(calls == 0 && fault is OperationCanceledException && File.Exists(part), "cancel preserves full partial");
+            else if (mode == "complete-link")
+                check(calls == 0 && fault is InvalidDataException && File.Exists(part)
+                    && File.ReadAllBytes(original).SequenceEqual(data), "do not promote a linked partial");
+            else
+                check(calls == 1 && fault is HttpRequestException, mode + " needs fresh download");
+        }
         foreach (string mode in new[] { "503", "twice", "long", "invalid", "quota", "denied", "tls",
                      "hash", "disk", "eof", "reset", "ended", "stall", "no-range", "ignored", "wrong",
                      "416", "cancel", "no-sha", "zero", "read-tls", "timeout", "body-hash", "body-twice",
@@ -97,7 +162,7 @@ internal static class DownloadRetryChecks
             catch (Exception e) { fault = e; }
             bool success = mode is "503" or "eof" or "reset" or "ended" or "stall" or "retry-range";
             bool retry = success || mode is "twice" or "ignored" or "wrong" or "416" or "body-hash" or "body-twice";
-            check(calls == (retry ? 2 : 1), mode + " bounded request count");
+            check(calls == (mode == "disk" ? 0 : retry ? 2 : 1), mode + " bounded request count");
             check(success ? fault is null && File.ReadAllBytes(destination).SequenceEqual(data)
                 : fault is not null && File.ReadAllText(destination) == "installed", mode + " verified replacement only");
             if (mode is "ignored" or "wrong" or "416" or "no-range" or "read-tls" or "no-sha")

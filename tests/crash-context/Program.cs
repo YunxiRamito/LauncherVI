@@ -148,6 +148,24 @@ try
         "SaveConflict/private", null, null)!.Type.EndsWith(".unclassified"), "ignore untrusted save operation");
     Check(LauncherFailureReport.Create("deploy-install", "SHA-256 mismatch", null, null, "owner/port", "Network",
         1, "v1.2")!.Type.EndsWith("integrity"), "checksum mismatch is separate from network");
+    var secure = new HttpRequestException(HttpRequestError.SecureConnectionError, "private.invalid",
+        new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset));
+    foreach (string stage in new[] { "deploy-catalog", "deploy-download" })
+    {
+        var interrupted = LauncherFailureReport.Create(stage, null, secure, null, "owner/port", "Network", 1, "v1.2")!;
+        Check(interrupted.Type == $"deploy-failure.{stage}.tls" && interrupted.Message.Contains("http=-")
+            && !interrupted.ToString().Contains("private.invalid"), "structured TLS survives socket and localized text " + stage);
+    }
+    var authFailure = new IOException("private", new System.Security.Authentication.AuthenticationException("private"));
+    Check(LauncherFailureReport.Create("deploy-download", null, authFailure, null, "owner/port", "Network",
+        1, "v1.2")!.Type.EndsWith(".tls"), "stream authentication failure is classified as TLS");
+    Check(LauncherFailureReport.Create("deploy-download", null,
+        new HttpRequestException("connection", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionReset)),
+        null, "owner/port", "Network", 1, "v1.2")!.Type.EndsWith(".socket-ConnectionReset"), "plain reset retains socket classification");
+    Check(LauncherFailureReport.Create("deploy-download", null, secure, null, "owner/port", "Quota",
+        1, "v1.2")!.Type.EndsWith(".quota"), "quota takes priority over transport");
+    Check(LauncherFailureReport.Create("launch-save", null, authFailure, null, "owner/port", "SaveCopy",
+        1, "v1.2")!.Type.EndsWith(".SaveCopy"), "unrelated operation is not diagnosed as TLS");
     Check(tail.Contains("hr=0x80070490 stack=absent uiThread=True"), "stackless COM failure");
     Check(tail.Contains("Settings/ConnectionButton") && tail.Contains("Tap/Other"), "recent UI actions");
     Check(tail.Split("Focus/TextBox").Length == 11, "12 entry ring");
