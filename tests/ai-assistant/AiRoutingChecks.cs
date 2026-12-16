@@ -4,8 +4,89 @@ using LauncherVI.Mcp;
 
 internal static class AiRoutingChecks
 {
+    private static async Task CheckFeedbackAsync(Action<bool, string> check)
+    {
+        var settings = LauncherAiSettings.Defaults;
+        var chat = new AiChatOrchestrator();
+        var report = AiErrorContextFormatter.FormatDiagnosticPrompt(new("闪退", "启动时退出", -1073741819,
+            LogExcerpt: "LOG-CANARY\n```\n" + new string('x', 1024)));
+        int calls = 0;
+        AiProtocolClient.StreamHandler = (messages, tools, emit, _) =>
+        {
+            calls++;
+            var text = messages[^1].Content;
+            if (text == report)
+                check(text.Contains("LOG-CANARY"), "Initial diagnosis receives its evidence");
+            else if (text is "没解决" or "還是不行" or "Still not working!" or "まだ解決していません。")
+            {
+                var earlier = messages.First(m => m.Role == "user");
+                check(AiErrorContextFormatter.IsDiagnostic(earlier.Content) && earlier.Content.Contains("0xC0000005")
+                    && earlier.Content.Contains("启动时退出") && !earlier.Content.Contains("LOG-CANARY"),
+                    "Completed diagnostic keeps evidence summary without replaying inline log: " + text);
+                check(tools?.ToJsonString().Contains("file_delete") == false &&
+                    tools.ToJsonString().Contains("get_diagnostics"), "Diagnostic retry keeps read-only scope: " + text);
+            }
+            else if (text is "解决了，谢谢！" or "已解決" or "That worked!" or "解決しました")
+            {
+                check(tools is null && messages.Count == 3 && messages[^2].Content == "prior answer" &&
+                    messages[^3].Role == "user" && messages.All(m => m.Attachments is not { Count: > 0 }),
+                    "Short success sends a tool-free latest exchange: " + text);
+            }
+            else if (text == "解决了" && messages[^1].Attachments is { Count: > 0 })
+                check(tools?.Count > 0, "A new attachment prevents the acknowledgement shortcut");
+            else if (text == "解决了，但还有闪退" || text == "解决了？")
+                check(tools?.Count > 0, "Mixed and uncertain feedback retains tools: " + text);
+            emit(new(AiStreamEventKind.Delta, DeltaText: "prior answer"));
+            return Task.CompletedTask;
+        };
+        try
+        {
+            var incomplete = new AiChatMessage { Role = "user", Content = report };
+            check(AiTurnProgress.CompactHistory([incomplete])[0].Content == report,
+                "Interrupted diagnostic retains its log");
+            foreach (string text in new[] { report, "没解决", "還是不行", "Still not working!", "まだ解決していません。" })
+                await chat.SendUserMessageAsync(text, settings, new(), default);
+            var attachment = new AiComposerAttachment("fixture.json", "text/plain", "{}"u8.ToArray(), false);
+            await chat.SendUserMessageAsync("解决了", settings, new(), default, [attachment]);
+            foreach (string text in new[] { "解决了，谢谢！", "已解決", "That worked!", "解決しました", "解决了，但还有闪退", "解决了？" })
+                await chat.SendUserMessageAsync(text, settings, new(), default);
+            check(calls == 12 && chat.History.Count == 24, "Feedback preserves the local conversation and one server call per turn");
+            AiProtocolClient.StreamHandler = (messages, tools, emit, _) =>
+            {
+                check(messages.Count == 25 && tools?.Count > 0, "A later question still receives the prior conversation");
+                emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("继续排查闪退", settings, new(), default);
+
+            // Custom endpoints do not implement the official acknowledgement protocol.
+            var custom = new AiChatOrchestrator();
+            custom.RestoreHistory(chat.History.Take(4).ToArray());
+            AiProtocolClient.StreamHandler = (messages, tools, emit, _) =>
+            {
+                check(messages.Count == 5 && tools?.Count > 0, "Custom providers keep full context for success replies");
+                emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await custom.SendUserMessageAsync("解决了", settings with { Mode = AiServiceMode.Custom }, new(), default);
+            int attempts = 0;
+            chat.LocalModDispatch = (_, _, _) => { attempts++; throw new InvalidOperationException(); };
+            AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("unexpected", "scan_local_mods", "{}")]));
+                return Task.CompletedTask;
+            };
+            int before = chat.History.Count;
+            await chat.SendUserMessageAsync("That worked!", settings, new(), default);
+            check(attempts == 0 && chat.History.Count == before + 2 && chat.History[^1].ToolCalls is null,
+                "A success reply cannot dispatch an unsolicited operation");
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+    }
+
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        await CheckFeedbackAsync(check);
         await CheckPerformanceAsync(check);
         await CheckSessionSwitchAsync(check);
         await CheckStopsAsync(check);

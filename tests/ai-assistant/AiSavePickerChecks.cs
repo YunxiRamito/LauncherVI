@@ -123,15 +123,37 @@ internal static class AiSavePickerChecks
         }
         check(!Definitions("迁移").Contains(reference), "Do not duplicate fresh scan results in the same turn");
         previews.BeginTurn();
-        foreach (var choice in new[] { "选第一个", "選第一個", "the first one", "一つ目" })
+        foreach (var choice in new[] { "选第一个", "選第一個", "the first one", "一つ目",
+                     "全选", "全選", "import all", "全部インポート",
+                     "选第一个吧", "第二个", "選第 ３ 個", "选第 3 个", "the second one", "2つ目" })
         {
             var defs = Definitions(choice);
             check(defs.Contains(reference) && defs.Contains(scanId) && defs.Contains(id) &&
                 !defs.Contains("private-player") && !defs.Contains("untrusted"), "Short selection sees IDs only: " + choice);
         }
+        foreach (var choice in new[] { "m2", "导入 m2", "只导入 m2、m3", "只匯入 M2、M3", "import only m2 and m3", "m2、m3だけインポート" })
+        {
+            var defs = Definitions(choice);
+            check(defs.Contains(scanId) && !defs.Contains(reference) &&
+                previews.SelectionTools(choice).SequenceEqual(new[] { "import_local_mods" }),
+                "Explicit Mod IDs only activate the Mod import tool: " + choice);
+        }
+        foreach (var text in new[] { "2", "第三十三个", "第33个", "第二个？", "the second one?", "不要选第二个", "m2 是什么", "m2.exe", "2つ目は何？" })
+            check(!previews.SelectionTools(text).Any(), "Other intents omit preview routing: " + text);
+        check(!new AiImportPreviews(clock).SelectionTools("第二个").Any() &&
+            !new AiImportPreviews(clock).SelectionTools("m2").Any(), "Selections require a pending preview");
+        string replacementId = Guid.NewGuid().ToString("N");
+        previews.RememberMods(new JsonObject { ["scanId"] = replacementId, ["items"] = new JsonArray(
+            new JsonObject { ["itemId"] = "m2", ["status"] = "ready" }) }.ToJsonString());
+        check(!Definitions("m2").Contains(scanId) && !Definitions("m2").Contains(replacementId),
+            "A new scan does not attach old or duplicate current IDs");
+        previews.BeginTurn();
+        check(Definitions("m2").Contains(replacementId) && !Definitions("m2").Contains(scanId),
+            "The next turn only sees the replacement scan");
         check(!Definitions("查看画质设置").Contains(reference), "Unrelated questions omit import options");
         clock.Now = clock.Now.AddMinutes(10);
-        check(!Definitions("迁移").Contains(reference) && !Definitions("迁移").Contains(scanId) &&
+        check(!Definitions("迁移").Contains(reference) && !Definitions("迁移").Contains(replacementId) &&
+            !previews.SelectionTools("第二个").Any() && !previews.SelectionTools("m2").Any() &&
             !previews.Saves.TryResolveImport(request, out _), "Expired local references are unusable, including mid-turn");
         previews.BeginTurn();
         check(!previews.SelectionTools("选第一个").Any(), "Expired selections do not activate import routing");

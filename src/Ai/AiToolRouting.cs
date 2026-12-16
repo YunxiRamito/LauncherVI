@@ -23,16 +23,44 @@ internal sealed class AiToolRouting
             "你好" or "你好呀" or "早上好" or "晚上好" or "嗨" or "在吗" or "在嗎" or "谢谢" or "謝謝" or
             "hi" or "hello" or "thanks" or "thank you" or "こんにちは" or "ありがとう";
 
+    // Only optimize standalone acknowledgements. Attribution and voting belong
+    // to the official service, including when there is no matching solution.
+    internal static bool IsSuccessReply(string text)
+    {
+        if (text.Length > 120) return false;
+        string reply = text.Trim().TrimEnd('。', '.', '!', '！', '~', '～').ToLowerInvariant();
+        foreach (string thanks in new[] { "谢谢", "謝謝", "thanks", "thank you", "ありがとう", "ありがとうございます" })
+        {
+            if (!reply.EndsWith(thanks, StringComparison.Ordinal)) continue;
+            reply = reply[..^thanks.Length].TrimEnd(' ', '。', '.', '!', '！', ',', '，', '、');
+            break;
+        }
+        return reply is "解决了" or "解決了" or "已解决" or "已解決" or "问题解决了" or "問題解決了" or
+            "修好了" or "修复了" or "修復了" or "搞定了" or "没问题了" or "沒問題了" or "成功了" or
+            "fixed" or "solved" or "resolved" or "it worked" or "that worked" or "this worked" or "it works now" or
+            "problem solved" or "that fixed it" or "直った" or "直りました" or "解決しました" or "解決した" or "復旧しました";
+    }
+
+    // A retry can refer to a read-only report. Retain that scope even across
+    // consecutive failures, without treating new instructions as a retry.
+    private static bool FollowUp(string text) => text.Length <= 120 &&
+        text.Trim().TrimEnd('？', '?', '。', '！', '!', '.').ToLowerInvariant() is
+            "继续" or "繼續" or "还有吗" or "還有嗎" or "然后呢" or "然後呢" or "可以" or "好" or "好的" or
+            "试试" or "試試" or "就这个" or "就這個" or "怎么整" or "怎么做" or "怎麼做" or
+            "还是不行" or "還是不行" or "不行" or "没解决" or "沒解決" or "未解决" or "未解決" or
+            "没有解决" or "沒有解決" or "还是没解决" or "還是沒解決" or "没用" or "沒用" or "无效" or "無效" or
+            "还是一样" or "還是一樣" or "还是报错" or "還是報錯" or "不起作用" or "换个方法" or "換個方法" or
+            "ok" or "yes" or "next" or "go on" or "continue" or "anything else" or "do it" or
+            "still failing" or "still not working" or "still broken" or "didn't work" or "did not work" or
+            "not fixed" or "not solved" or "same error" or "same problem" or "no change" or
+            "はい" or "続けて" or "他には" or "まだダメ" or "まだだめ" or "まだ直りません" or "直りません" or
+            "解決していません" or "まだ解決していません" or "解決しません" or "効果がない";
+
     internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history, AiImportPreviews? imports = null)
     {
         _limit = limit;
         // Carry the user's subject through a short follow-up. Never use assistant
         // text, tool payloads or a previous session to select write capabilities.
-        static bool FollowUp(string s) => s.Trim().TrimEnd('？','?','。','！','!','.').ToLowerInvariant() is
-            "继续" or "繼續" or "还有吗" or "還有嗎" or "然后呢" or "然後呢" or "可以" or "好" or "好的" or
-            "试试" or "試試" or "还是不行" or "還是不行" or "就这个" or "就這個" or "怎么整" or "怎么做" or "怎麼做" or
-            "ok" or "yes" or "next" or "go on" or "continue" or "anything else" or "still failing" or "do it" or
-            "はい" or "続けて" or "他には" or "まだダメ";
         if (FollowUp(prompt) && history?.LastOrDefault(m => m.Role == "user" && !FollowUp(m.Content)) is { } previous)
             prompt = previous.Content;
 
@@ -289,7 +317,9 @@ internal sealed class AiTurnProgress
             if (history[start].Role == "user" && history[end - 1] is { Role: "assistant", ToolCalls: null } final
                 && !string.IsNullOrWhiteSpace(final.Content))
             {
-                copy.Add(history[start]);
+                var user = history[start];
+                string content = AiErrorContextFormatter.WithoutCompletedLog(user.Content);
+                copy.Add(ReferenceEquals(user.Content, content) ? user : user with { Content = content });
                 copy.Add(final with { ReasoningContent = null });
             }
             else for (int i = start; i < end; i++) copy.Add(history[i]);

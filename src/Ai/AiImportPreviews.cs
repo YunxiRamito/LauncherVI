@@ -12,6 +12,21 @@ internal sealed class AiImportPreviews(TimeProvider clock)
     private sealed record Preview(string Description, DateTimeOffset Expires);
     private Preview? _saves, _mods;
     private Preview? _previousSaves, _previousMods;
+    private const string PreviewNumber = @"(?:[1-9]|[12][0-9]|3[0-2])";
+    private const string OrdinalNumber = PreviewNumber + @"|[一二三四五六七八九]|二?十[一二三四五六七八九]?|三十[一二]?";
+    private const string ModChoices = "m" + PreviewNumber +
+        @"(?:(?: *[,、] *| +and +)m" + PreviewNumber + ")*";
+    private static readonly Regex ModSelection = new(
+        @"\A(?:只?(?:导入|匯入|導入) *|(?:import only|only import|import) +)?" + ModChoices + @"\z|\A" +
+        ModChoices + @" *(?:だけ(?:を)?インポート|(?:を)?インポート)\z",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex OrdinalSelection = new(
+        @"\A(?:(?:选|選|导入|匯入|導入) *)?第 *(?:" + OrdinalNumber + @") *[个個]吧?\z|" +
+        @"\A(?:import |select |choose )?(?:the )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|" +
+        @"eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|" +
+        @"twenty[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)|thirtieth|thirty[- ](?:first|second)) one\z|" +
+        @"\A(?:" + OrdinalNumber + @")つ目(?:をインポート)?\z",
+        RegexOptions.CultureInvariant);
 
     internal void BeginTurn()
     {
@@ -80,13 +95,27 @@ internal sealed class AiImportPreviews(TimeProvider clock)
     // import tools in reach, with no extra permissions or automatic execution.
     internal IEnumerable<string> SelectionTools(string prompt)
     {
-        var text = prompt.Trim().TrimEnd('。', '！', '!', '.').ToLowerInvariant();
-        if (text is not ("选第一个" or "選第一個" or "第一个" or "第一個" or "都导入" or "都匯入" or
-            "全部导入" or "全部匯入" or "全选" or "全選" or "导入第一个" or "匯入第一個" or
-            "the first one" or "first one" or "import the first one" or "import all" or
-            "最初のもの" or "一つ目" or "1つ目" or "全部インポート")) yield break;
-        if (_saves is not null) yield return "import_saves_from_directory";
-        if (_mods is not null) yield return "import_local_mods";
+        if (_saves is null && _mods is null) yield break;
+        var text = prompt.Trim();
+        if (text.Length > 128) yield break;
+        // Fold full-width ASCII without changing other characters in the player's input.
+        text = string.Create(text.Length, text, static (output, input) =>
+        {
+            for (int i = 0; i < input.Length; i++)
+                output[i] = input[i] switch
+                {
+                    >= '！' and <= '～' => (char)(input[i] - ('！' - '!')),
+                    '　' => ' ',
+                    _ => input[i]
+                };
+        }).TrimEnd('。', '!', '.').ToLowerInvariant();
+        bool modOnly = ModSelection.IsMatch(text);
+        if (!modOnly && !OrdinalSelection.IsMatch(text) &&
+            text is not ("都导入" or "都匯入" or "全部导入" or "全部匯入" or "全选" or "全選" or
+                "import all" or "最初のもの" or "全部インポート")) yield break;
+        var now = clock.GetUtcNow();
+        if (!modOnly && _saves?.Expires > now) yield return "import_saves_from_directory";
+        if (_mods?.Expires > now) yield return "import_local_mods";
     }
 
     internal void Describe(JsonArray? tools)

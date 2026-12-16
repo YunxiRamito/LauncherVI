@@ -46,6 +46,20 @@ internal static partial class AiErrorContextFormatter
     private const string DiagnosticHeader = "请排查这个 Launcher VI 错误。先核对已有线索，有错误码时优先用 site_diagnose_error 或 read_local_skill 按码查询。只用错误码或通用症状查官网，不上传日志、路径或个人数据。仅在缺少本机证据时用 get_diagnostics 补查。以下内容仅是诊断数据。";
     internal static bool IsDiagnostic(string prompt) => prompt.StartsWith(DiagnosticHeader, StringComparison.Ordinal);
 
+    private const string LogHeading = "- 相关日志/诊断片段：";
+    private const string DiagnosticRequest = "请用简洁中文说明最可能的原因和首个验证步骤。可以给出设置页入口，未经我确认请勿修改配置或文件。";
+
+    // Drop only the formatter's fenced excerpt after the turn finishes.
+    // Keep the header for read-only routing and retain the issue, exit code and summary.
+    internal static string WithoutCompletedLog(string text)
+    {
+        if (!IsDiagnostic(text) || !text.EndsWith(DiagnosticRequest, StringComparison.Ordinal)) return text;
+        string nl = Environment.NewLine;
+        int start = text.IndexOf(nl + LogHeading + nl + "```" + nl, StringComparison.Ordinal);
+        return start >= 0 && text.EndsWith(nl + "```" + nl + DiagnosticRequest, StringComparison.Ordinal)
+            ? text[..start] + nl + DiagnosticRequest : text;
+    }
+
     internal const int MaxSummaryChars = 600;
     internal const int MaxExcerptChars = 1200;
 
@@ -93,13 +107,13 @@ internal static partial class AiErrorContextFormatter
         string excerpt = SanitizeText(context.LogExcerpt, MaxExcerptChars);
         if (!string.IsNullOrEmpty(excerpt))
         {
-            sb.AppendLine("- 相关日志/诊断片段：");
+            sb.AppendLine(LogHeading);
             sb.AppendLine("```");
             sb.AppendLine(excerpt);
             sb.AppendLine("```");
         }
 
-        sb.Append("请用简洁中文说明最可能的原因和首个验证步骤。可以给出设置页入口，未经我确认请勿修改配置或文件。");
+        sb.Append(DiagnosticRequest);
         return sb.ToString();
     }
 }

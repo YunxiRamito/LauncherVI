@@ -279,7 +279,9 @@ internal sealed class AiChatOrchestrator
         });
 
         bool official = settings.Mode == AiServiceMode.Official;
-        bool greeting = official && attachments is not { Count: > 0 } && AiToolRouting.IsGreeting(trimmed);
+        bool plainOfficial = official && attachments is not { Count: > 0 };
+        bool successReply = plainOfficial && AiToolRouting.IsSuccessReply(trimmed);
+        bool noTools = successReply || (plainOfficial && AiToolRouting.IsGreeting(trimmed));
         var performance = _performance;
         bool trimmedHistory = TrimHistory(history, official);
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
@@ -296,14 +298,14 @@ internal sealed class AiChatOrchestrator
         // in chat history or re-read controls from a tool continuation on the thread pool.
         JsonObject? turnState = settings.AllowLauncherTools ? CaptureLauncherContext?.Invoke()?.ToModelData() : null;
         AiManagedAction? offeredExtra = null;
-        if (!greeting && streamOverride is null && ManagedActionDispatch is not null && AiManagedAction.ExtraAllowed(settings) &&
+        if (!noTools && streamOverride is null && ManagedActionDispatch is not null && AiManagedAction.ExtraAllowed(settings) &&
             ListInstallableExtras?.Invoke() is { Count: 1 } extras)
         {
             var (repo, build, extraId) = extras[0];
             offeredExtra = AiManagedAction.Extra(repo, build, extraId);
         }
 
-        if (!greeting && streamOverride is null)
+        if (!noTools && streamOverride is null)
         {
             combinedTools = await BuildActiveToolsAsync(settings, localCapabilities, ct).ConfigureAwait(false);
             if (combinedTools is not null && PickSaveFolder is not null) AiSavePicker.Advertise(combinedTools);
@@ -378,7 +380,7 @@ internal sealed class AiChatOrchestrator
             AiLauncherContext.DescribeOfficialStatus(combinedTools, turnState);
         string systemPrompt = BuildByokSystemPrompt(settings, turnState) + "\n\n" + AiHarnessReplyContract.ActionInstructions;
         string decryptedKey = settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : string.Empty;
-        JsonObject? launcherContext = settings.Mode == AiServiceMode.Official ? BuildOfficialLauncherContext(memes, turnState) : null;
+        JsonObject? launcherContext = settings.Mode == AiServiceMode.Official ? BuildOfficialLauncherContext(successReply ? null : memes, turnState) : null;
 
         var routing = new AiToolRouting(combinedTools, official ? OfficialToolLimit : CustomToolLimit, trimmed, journal, imports);
         var progress = new AiTurnProgress();
@@ -449,7 +451,13 @@ internal sealed class AiChatOrchestrator
                 }
             }
 
-            var requestHistory = callbacks.Memory?.ForRequest(history, history.FindLastIndex(m => m.Role == "user"), official) ?? history;
+            // The server needs the exact previous answer to attribute a vote.
+            // Scope this to the outbound request. A later question still has the full journal.
+            var outbound = history;
+            if (successReply && history.Count >= 3 && history[^3].Role == "user" &&
+                history[^2] is { Role: "assistant", ToolCalls: null })
+                outbound = [history[^3] with { Attachments = null }, history[^2], history[^1]];
+            var requestHistory = callbacks.Memory?.ForRequest(outbound, outbound.FindLastIndex(m => m.Role == "user"), official) ?? outbound;
             if (streamOverride is not null)
             {
                 await streamOverride(requestHistory, roundTools, HandleEvent, ct).ConfigureAwait(false);
@@ -487,7 +495,7 @@ internal sealed class AiChatOrchestrator
                 arguments.Add(ParseArgsObject(call.ArgumentsJson));
             }
 
-            if (pendingToolCalls.Count > 0 && (finalOnly || greeting))
+            if (pendingToolCalls.Count > 0 && (finalOnly || noTools))
             {
                 callbacks.Memory?.Discard();
                 string capNotice = "\n\n[已停止继续调用工具，本次请求未完成。]";
