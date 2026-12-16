@@ -979,6 +979,9 @@ internal sealed class AiChatOrchestrator
         {
             ["launcherVersion"] = LauncherBuildInfo.DisplayVersion,
             ["launcherActions"] = "v2",
+            // The actions protocol also shipped in 0.5.0. Keep assistant usage
+            // attribution independent of both the protocol and release number.
+            ["jingjingVersion"] = 2,
             ["officialMemes"] = memes?.GetPromptCatalogJson(AiServiceMode.Official) ?? "[]"
         };
         if (turnState?["locale"] is JsonValue locale) context["locale"] = locale.DeepClone();

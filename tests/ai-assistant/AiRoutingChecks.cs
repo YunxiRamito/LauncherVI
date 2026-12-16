@@ -205,6 +205,8 @@ internal static class AiRoutingChecks
                         requests == 1 ? """{"a":1,"b":2}""" : """{"b":2, "a":1}""")]));
                 else
                 {
+                    check(AiProtocolClient.SentContext?["jingjingVersion"]?.GetValue<int>() == 2,
+                        "The forced final round keeps the assistant generation");
                     check(tools is null && AiProtocolClient.SentContext?["finalAnswerOnly"]?.GetValue<bool>() == true &&
                         history[^1].Content.Contains("duplicate_read"), "Equivalent read requests force a tool-free summary");
                     emit(new(AiStreamEventKind.Delta, DeltaText: "done"));
