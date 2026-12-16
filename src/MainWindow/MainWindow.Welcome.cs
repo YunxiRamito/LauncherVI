@@ -134,8 +134,8 @@ public sealed partial class MainWindow
             Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = "Launcher ", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Title) },
-                new TextBlock { Text = "VI", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Accent) },
+                new TextBlock { Text = "Launcher", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Title) },
+                new TextBlock { Text = "VI", Margin = new Thickness(4, 0, 0, 0), FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(theme.Accent) },
                 new TextBlock
                 {
                     Text = "  ·  " + _text.Get(LauncherRuntime.Settings.WelcomePending ? "welcomeSetupLabel" : "welcomeUpgradeLabel"),
@@ -159,11 +159,16 @@ public sealed partial class MainWindow
         host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         host.Children.Add(header);
-        foreach (var page in pages)
+        // Clip only the moving pages. The header and the footer stay outside this viewport.
+        var viewport = new Grid();
+        viewport.SizeChanged += (_, args) => viewport.Clip = new RectangleGeometry
         {
-            Grid.SetRow(page, 1);
-            host.Children.Add(page);
-        }
+            Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height),
+        };
+        Grid.SetRow(viewport, 1);
+        host.Children.Add(viewport);
+        foreach (var page in pages)
+            viewport.Children.Add(page);
         var back = WelcomeButton("WelcomeBack", "back", false);
         var nextButton = WelcomeButton("WelcomeNext", "extraPageNext", true);
         var skip = WelcomeButton("WelcomeSkip", "welcomeSkip", false);
@@ -178,9 +183,12 @@ public sealed partial class MainWindow
             var incoming = pages[next];
             double direction = next > index ? 1 : -1;
             int previous = index;
+            bool animate = incoming != outgoing && !_reduceMotion && viewport.ActualWidth > 0;
             transition?.Stop();
+            transition = null;
             foreach (var page in pages)
-                page.Visibility = page == incoming ? Visibility.Visible : Visibility.Collapsed;
+                page.Visibility = page == incoming || (animate && page == outgoing)
+                    ? Visibility.Visible : Visibility.Collapsed;
             incoming.IsEnabled = true;
             index = next;
             title.Text = steps[index].Title;
@@ -201,14 +209,14 @@ public sealed partial class MainWindow
                 if (!_closed && !completion.Task.IsCompleted && incoming.IsLoaded && incoming.Visibility == Visibility.Visible)
                     (FocusManager.FindFirstFocusableElement(incoming) as Control ?? nextButton).Focus(FocusState.Programmatic);
             });
-            if (incoming == outgoing || _reduceMotion || _appearance.MotionEffects == AppearanceMotionEffects.Speed)
+            if (!animate)
                 return;
 
-            // Keep the previous page visible just for its fade-out, without leaving focusable
-            // controls behind. Rapid Back/Next clicks supersede the unfinished transition.
+            // The two pages travel together, a gutter apart. Their text never overlaps.
+            int duration = _appearance.MotionEffects == AppearanceMotionEffects.Speed ? 250 : 400;
+            double travel = (viewport.ActualWidth + 20) * direction;
             var animation = new Storyboard();
             transition = animation;
-            outgoing.Visibility = Visibility.Visible;
             outgoing.IsEnabled = false;
             void Tween(DependencyObject target, string property, double start, double end, int duration)
             {
@@ -217,18 +225,18 @@ public sealed partial class MainWindow
                 frames.KeyFrames.Add(new SplineDoubleKeyFrame
                 {
                     Value = end, KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(duration)),
-                    KeySpline = new KeySpline { ControlPoint1 = new Point(.22, 1), ControlPoint2 = new Point(.36, 1) },
+                    KeySpline = new KeySpline { ControlPoint1 = new Point(.28, .08), ControlPoint2 = new Point(.2, 1) },
                 });
                 Storyboard.SetTarget(frames, target);
                 Storyboard.SetTargetProperty(frames, property);
                 animation.Children.Add(frames);
             }
-            Tween(dots[previous], "Width", 24, 8, 240);
-            Tween(dots[index], "Width", 8, 24, 240);
-            Tween(outgoing, "Opacity", 1, 0, 110);
-            Tween(outgoing.RenderTransform, "X", 0, -32 * direction, 140);
-            Tween(incoming, "Opacity", 0, 1, 200);
-            Tween(incoming.RenderTransform, "X", 48 * direction, 0, 240);
+            Tween(dots[previous], "Width", 24, 8, duration);
+            Tween(dots[index], "Width", 8, 24, duration);
+            Tween(outgoing.RenderTransform, "X", 0, -travel, duration);
+            Tween(incoming.RenderTransform, "X", travel, 0, duration);
+            Tween(outgoing, "Opacity", 1, .45, duration);
+            Tween(incoming, "Opacity", .65, 1, duration);
             animation.Completed += (_, _) =>
             {
                 if (transition != animation)
