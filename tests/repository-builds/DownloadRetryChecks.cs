@@ -108,7 +108,7 @@ internal static class DownloadRetryChecks
                 {
                     var quota = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
                     {
-                        Content = mode == "quota-stall" ? new StalledQuotaBody()
+                        Content = mode == "quota-stall" ? new StalledBody()
                             : new StringContent("""{"quota":{"scope":"guest","limitBytes":15000,"remainingBytes":9500}}"""),
                     };
                     quota.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
@@ -179,7 +179,7 @@ internal static class DownloadRetryChecks
         }
     }
 
-    private sealed class StalledQuotaBody : HttpContent
+    internal sealed class StalledBody : HttpContent
     {
         protected override bool TryComputeLength(out long length) { length = 0; return false; }
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>

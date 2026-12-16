@@ -135,10 +135,11 @@ public sealed partial class MainWindow
 
     private void TransitionHomeChrome(bool show)
     {
+        if (_closed) return;
         _homeMotion?.Stop();
         _homeMotion = null;
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
-        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full && !IsWindowMinimized();
         // Native caption buttons live outside XAML. Animate the matching system glyphs with
         // the whole bar, then let Windows handle the real caption (including Snap Layouts).
         bool entering = show && animate && AppWindowTitleBar.IsCustomizationSupported();
@@ -150,6 +151,7 @@ public sealed partial class MainWindow
                 ? "\uE923" : "\uE922";
             MaximizeMark.Opacity = IsMaximizeAllowed ? 1 : .4;
             CaptionInset.Width = new GridLength(MinimizeMark.Width * 3);
+            UpdateCaptionInset();
         }
         OnMaximizeAllowedChanged(IsMaximizeAllowed);
         TitleBarContent.Opacity = TitleBarRight.Opacity = show ? 1 : 0;
@@ -157,7 +159,11 @@ public sealed partial class MainWindow
         Move(TitleBarContainer, -48);
         Move(DashboardCardsHost, -Math.Max(64, DashboardCardsHost.ActualHeight + 24));
         Move(BottomDock, Math.Max(112, BottomDock.ActualHeight + 24));
-        if (!animate) return;
+        if (!animate)
+        {
+            SyncOverlayGeometry();
+            return;
+        }
         _homeMotion = motion;
         motion.Completed += (_, _) =>
         {
@@ -179,10 +185,10 @@ public sealed partial class MainWindow
 
     private void TransitionHomeWidgets(bool show)
     {
-        if (!_homeCanvasInitialized) return;
+        if (_closed || !_homeCanvasInitialized) return;
         _widgetMotion?.Stop();
         _widgetMotion = null;
-        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
+        bool animate = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full && !IsWindowMinimized();
         var motion = new Storyboard { FillBehavior = FillBehavior.Stop };
         if (_widgetsSurface is not null && ReferenceEquals(PluginSurfaceHost.Content, _widgetsSurface))
             AddHomeMove(motion, _widgetsSurface, -176, show, animate);
@@ -203,11 +209,36 @@ public sealed partial class MainWindow
         motion.Begin();
     }
 
+    private void SyncHomeMotionWithWindow(bool minimized)
+    {
+        if (_closed) return;
+        if (!minimized)
+        {
+            if (_titleBarUpdateDeferredWhileMinimized)
+                OnMaximizeAllowedChanged(IsMaximizeAllowed);
+            return;
+        }
+
+        // Stop 恢复已写入的终态。只有被打断的入场动画才需要交还标题栏。
+        _homeMotion?.Stop();
+        _homeMotion = null;
+        _widgetMotion?.Stop();
+        _widgetMotion = null;
+        if (CaptionEntrance.Visibility == Visibility.Visible)
+        {
+            CaptionEntrance.Visibility = Visibility.Collapsed;
+            _holdNativeCaption = false;
+            _titleBarUpdateDeferredWhileMinimized = true;
+        }
+    }
+
     private static void AddHomeMove(Storyboard motion, FrameworkElement element, double distance, bool show, bool animate)
     {
         // Commit final values first so interrupted playback cannot strand
         // the homepage offscreen or expose it under the fading scene.
         element.Opacity = show ? 1 : 0;
+        if (element.RenderTransform is TranslateTransform existing)
+            existing.Y = 0;
         if (!animate) return;
         if (element.RenderTransform is not TranslateTransform offset)
             element.RenderTransform = offset = new TranslateTransform();

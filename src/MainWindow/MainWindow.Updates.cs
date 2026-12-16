@@ -212,7 +212,8 @@ public sealed partial class MainWindow
         _availableUpdate = null;
         _availableUpdateNotes = null;
         _availableUpdateNotesFailed = false;
-        UpdateUiActivity resultActivity = UpdateUiActivity.UpToDate;
+        // 只有成功检查且没有新版时才发布 UpToDate，取消则回到待检查状态。
+        UpdateUiActivity resultActivity = UpdateUiActivity.Idle;
         PublishUpdateState(new UpdateUiSnapshot(UpdateUiActivity.Checking, IsWorking: true, SourceConfigured: true));
         try
         {
@@ -282,11 +283,9 @@ public sealed partial class MainWindow
             or InvalidDataException or System.Security.Cryptography.CryptographicException or JsonException or ArgumentException)
         {
             LauncherLog.Write("update", $"检查更新失败：{error.Message}");
+            resultActivity = UpdateUiActivity.Failed;
             if (!_closed && interactive)
-            {
-                resultActivity = UpdateUiActivity.Failed;
                 ShowLauncherNotice("launcher.check", _text.Get("updates"), _text.Get("updateFailed"));
-            }
         }
         finally
         {
