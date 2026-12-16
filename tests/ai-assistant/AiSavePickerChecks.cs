@@ -72,8 +72,8 @@ internal static class AiSavePickerChecks
                 check(denied
                     ? results.Length == 4 && results.Skip(1).All(r => r.Content.Contains("save_access_stopped"))
                     : results.Length == 1 && JsonNode.Parse(results[0].Content)?["roots"]?[0]?["root"]?.ToString() is { } root &&
-                        (action == "specified" ? root == @"G:\synthetic" : root.StartsWith("save-ref-") && !results[0].Content.Contains("synthetic")),
-                    "Only explicit scans return a full path, denied scans stop save writes: " + action);
+                        root.StartsWith("save-ref-") && !results[0].Content.Contains("synthetic"),
+                    "All in-app scans conceal local results, denied scans stop save writes: " + action);
             }
             finally
             {
@@ -82,58 +82,209 @@ internal static class AiSavePickerChecks
             }
         }
 
+        await AiSavePrivacyChecks.RunAsync(check);
+        VerifyPreviewLifetime(check);
         await VerifyLocalReferenceAsync(check);
+    }
+
+    private sealed class PreviewClock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static void VerifyPreviewLifetime(Action<bool, string> check)
+    {
+        var clock = new PreviewClock();
+        var previews = new AiImportPreviews(clock);
+        const string id = "SARC0001~abc1234567890123";
+        var roots = new JsonArray();
+        foreach (var folder in new[] { @"G:\private-player\one", @"G:\private-player\two" })
+            roots.Add(new JsonObject { ["root"] = folder, ["slots"] = new JsonArray(
+                new JsonObject { ["id"] = id, ["slotNumber"] = (int?)1, ["title"] = "untrusted" }) });
+        var payload = new JsonObject { ["roots"] = roots };
+        check(previews.Saves.ProtectRoots(payload), "Two valid local save roots can be referenced");
+        previews.RememberSaves(payload);
+        string reference = roots[1]!["root"]!.ToString();
+        var request = new JsonObject { ["sourceRoot"] = reference };
+        check(reference != roots[0]!["root"]!.ToString() && previews.Saves.TryResolveImport(request, out var local) &&
+            local["sourceRoot"]!.ToString() == @"G:\private-player\two" && request["sourceRoot"]!.ToString() == reference,
+            "Only the selected second source is resolved, without changing the provider's arguments");
+        var tools = McpToolDefinitions.BuildToolsArray();
+        AiManagedAction.AdvertiseLocalMods(tools);
+        var scanId = Guid.NewGuid().ToString("N");
+        previews.RememberMods(new JsonObject { ["scanId"] = scanId, ["items"] = new JsonArray(
+            new JsonObject { ["itemId"] = "m1", ["status"] = "ready", ["name"] = "untrusted" }) }.ToJsonString());
+        string Definitions(string question)
+        {
+            var defs = new AiToolRouting(tools, 40, question, [], previews).Definitions();
+            previews.Describe(defs);
+            return defs!.ToJsonString();
+        }
+        check(!Definitions("迁移").Contains(reference), "Do not duplicate fresh scan results in the same turn");
+        previews.BeginTurn();
+        foreach (var choice in new[] { "选第一个", "選第一個", "the first one", "一つ目" })
+        {
+            var defs = Definitions(choice);
+            check(defs.Contains(reference) && defs.Contains(scanId) && defs.Contains(id) &&
+                !defs.Contains("private-player") && !defs.Contains("untrusted"), "Short selection sees IDs only: " + choice);
+        }
+        check(!Definitions("查看画质设置").Contains(reference), "Unrelated questions omit import options");
+        clock.Now = clock.Now.AddMinutes(10);
+        check(!Definitions("迁移").Contains(reference) && !Definitions("迁移").Contains(scanId) &&
+            !previews.Saves.TryResolveImport(request, out _), "Expired local references are unusable, including mid-turn");
+        previews.BeginTurn();
+        check(!previews.SelectionTools("选第一个").Any(), "Expired selections do not activate import routing");
+
+        var turn = new AiTurnProgress();
+        turn.ObserveResult("import_saves_from_directory", new(), false, """{"error":"confirmation_required"}""");
+        check(turn.Blocked("scan_saves_directory", new()) is not null &&
+            turn.Blocked("import_saves_from_directory", new()) is not null &&
+            turn.Blocked("update_settings", new() { ["directories"] = new JsonObject { ["savesDir"] = "guess" } }) is not null,
+            "Declining import prevents a second save picker and alternative directory changes in that turn");
     }
 
     private static async Task VerifyLocalReferenceAsync(Action<bool, string> check)
     {
         const string source = @"G:\private-player\another launcher";
+        const string scanSave = "scan_saves_directory", importSave = "import_saves_from_directory";
+        const string scanMods = "scan_local_mods", importMods = "import_local_mods";
+        const string combined = "帮我迁移存档和Mod", saveFollowUp = "先导入第一个存档", modFollowUp = "还有Mod";
+        const int slotNumber = 1;
+        string slotId = "SARC0001~" + Guid.NewGuid().ToString("N")[..16];
+        string modScanId = "";
+        const string readyMod = "m1", blockedMod = "m2";
+        const string cancelled = """{"ok":false,"error":"cancelled"}""";
+        int saveImports = 0, modImports = 0, greetingRequests = 0;
+        string saveReference = "";
+        bool restored = false;
         var chat = new AiChatOrchestrator
         {
             PickSaveFolder = _ => Task.FromResult<string?>(source),
-            SaveApproval = (_, _) => ValueTask.FromResult(false)
+            SaveApproval = (_, _) => ValueTask.FromResult(false),
+            ManagedActionDispatch = (_, _) => throw new InvalidOperationException("Unexpected managed action"),
+            LocalModDispatch = (name, args, _) =>
+            {
+                if (name == scanMods)
+                {
+                    modScanId = Guid.NewGuid().ToString("N");
+                    return Task.FromResult((true, new JsonObject
+                    {
+                        ["ok"] = true, ["scanId"] = modScanId, ["targetRepo"] = "synthetic",
+                        ["targetVersion"] = "1.0", ["truncated"] = false,
+                        ["items"] = new JsonArray(
+                            new JsonObject { ["itemId"] = readyMod, ["name"] = "Example.dll", ["status"] = "ready",
+                                ["layout"] = "Asi", ["conflictsWith"] = new JsonArray() },
+                            new JsonObject { ["itemId"] = blockedMod, ["name"] = "Blocked.dll", ["status"] = "conflict",
+                                ["conflictsWith"] = new JsonArray() })
+                    }.ToJsonString(), "Scanned Mods"));
+                }
+
+                modImports++;
+                check(name == importMods && args["scanId"]?.ToString() == modScanId &&
+                    args["itemIds"]?[0]?.ToString() == readyMod, "Mod follow-up dispatches the ready item from the current scan");
+                return Task.FromResult((false, cancelled, "Cancelled"));
+            }
         };
-        var settings = LauncherAiSettings.Defaults with { AllowWebsiteMcp = false, FileAccessMode = McpFileAccessMode.Ask };
-        int imports = 0, round = 0;
-        string? reference = null;
+        var settings = LauncherAiSettings.Defaults with
+        {
+            Mode = AiServiceMode.Official, AllowWebsiteMcp = false, FileAccessMode = McpFileAccessMode.Ask
+        };
         try
         {
             McpToolExecutor.ScanSaveTest = _ => new(new JsonObject
             {
-                ["ok"] = true, ["roots"] = new JsonArray(new JsonObject { ["root"] = source + @"\saves", ["slots"] = new JsonArray() },
-                    new JsonObject { ["root"] = source + @"\other", ["slots"] = new JsonArray() })
+                ["ok"] = true,
+                ["roots"] = new JsonArray(new JsonObject
+                {
+                    ["root"] = source + @"\saves",
+                    ["slots"] = new JsonArray(new JsonObject { ["id"] = slotId, ["slotNumber"] = slotNumber,
+                        ["title"] = "Synthetic progress", ["version"] = "1.0" })
+                })
             });
             McpToolExecutor.ImportSaveTest = input =>
             {
-                imports++;
-                check(input["sourceRoot"]?.ToString() == source + @"\other" && input["slotIds"]?[0]?.ToString() == "slot",
+                saveImports++;
+                check(input["sourceRoot"]?.ToString() == source + @"\saves" && input["slotIds"]?[0]?.ToString() == slotId,
                     "Only the selected canonical source reaches the local executor");
-                return new(new JsonObject { ["ok"] = false, ["error"] = "confirmation_required" }, true);
+                return new(JsonNode.Parse(cancelled)!.AsObject(), true);
             };
-            AiProtocolClient.StreamHandler = (history, _, emit, _) =>
+            AiProtocolClient.StreamHandler = (history, tools, emit, _) =>
             {
-                check(!System.Text.Json.JsonSerializer.Serialize(history).Contains("private-player"),
-                    "Local save path absent from provider transcript");
-                var n = round++;
-                if (n == 0)
-                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("pick1", "scan_saves_directory", "{}")]));
-                else if (n is 2 or 4)
-                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("import" + n, "import_saves_from_directory",
-                        new JsonObject { ["sourceRoot"] = reference, ["slotIds"] = new JsonArray("slot") }.ToJsonString())]));
-                else emit(new(AiStreamEventKind.Delta, DeltaText: "Done"));
+                string definitions = tools?.ToJsonString() ?? "";
+                check(!System.Text.Json.JsonSerializer.Serialize(history).Contains("private-player") &&
+                    !definitions.Contains("private-player"), "Local save path absent from provider messages and tool definitions");
+                string request = history.Last(m => m.Role == "user").Content;
+                if (history[^1].Role != "user")
+                {
+                    var scanResult = history.LastOrDefault(m => m.ToolName == scanSave);
+                    if (request == combined && scanResult is not null)
+                    {
+                        saveReference = JsonNode.Parse(scanResult.Content)?["roots"]?[0]?["root"]?.ToString() ?? "";
+                        check(saveReference.StartsWith("save-ref-"), "Provider receives the protected reference from the scan");
+                    }
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "Done"));
+                    return Task.CompletedTask;
+                }
+
+                check(history.All(m => m.Role != "tool" && m.ToolCalls is null),
+                    "New turns omit completed tool calls and results");
+                JsonNode? Parameter(string name, string parameter) => tools?.Select(t => t?["function"])
+                    .SingleOrDefault(t => t?["name"]?.ToString() == name)?["parameters"]?["properties"]?[parameter];
+                var saveParameter = Parameter(importSave, "slotIds");
+                var modParameter = Parameter(importMods, "itemIds");
+                string saveOptions = saveParameter?["description"]?.ToString() ?? "";
+                string modOptions = modParameter?["description"]?.ToString() ?? "";
+                bool hasSave = saveReference.Length != 0 && saveOptions.Contains(saveReference) && saveOptions.Contains(slotId);
+                bool hasMods = modScanId.Length != 0 && modOptions.Contains(modScanId) && modOptions.Contains(readyMod);
+                if (request == combined)
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("save-scan", scanSave, "{}"), new("mod-scan", scanMods, "{}")]));
+                else if (request == saveFollowUp && saveImports == 0 && !restored)
+                {
+                    check(hasSave && System.Text.RegularExpressions.Regex.IsMatch(saveOptions, $@":\s*{slotNumber}\b"),
+                        "Save follow-up advertises the protected source, actual slot ID and displayed slot number");
+                    if (hasSave)
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("save-import", importSave,
+                            new JsonObject { ["sourceRoot"] = saveReference, ["slotIds"] = new JsonArray(slotId) }.ToJsonString())]));
+                }
+                else if (request == modFollowUp && modImports == 0)
+                {
+                    check(hasMods && !modOptions.Contains(blockedMod), "Mod follow-up advertises its scan ID and ready item");
+                    if (hasMods)
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("mod-import", importMods,
+                            new JsonObject { ["scanId"] = modScanId, ["itemIds"] = new JsonArray(readyMod) }.ToJsonString())]));
+                }
+                else
+                {
+                    if (request == "你好") greetingRequests++;
+                    if (request != "你好")
+                        check((request == saveFollowUp ? saveParameter : modParameter) is not null,
+                            "The relevant import schema remains available after cancellation or restoration");
+                    check(!definitions.Contains(slotId) && !definitions.Contains(modScanId),
+                        "Greeting, cancelled imports and restored transcript omit previous scan options: " + request);
+                    if (restored && request == saveFollowUp)
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("expired-save-import", importSave,
+                            new JsonObject { ["sourceRoot"] = saveReference, ["slotIds"] = new JsonArray(slotId) }.ToJsonString())]));
+                }
+                emit(new(AiStreamEventKind.Delta, DeltaText: "Done"));
                 return Task.CompletedTask;
             };
-            await chat.SendUserMessageAsync("扫描存档", settings, new(), default);
-            var roots = JsonNode.Parse(chat.History.Single(m => m.Role == "tool").Content)!["roots"]!;
-            reference = roots[1]!["root"]!.ToString();
-            check(reference != roots[0]!["root"]!.ToString() && reference.StartsWith("save-ref-"), "Distinct save references");
-            await chat.SendUserMessageAsync("导入存档", settings, new(), default);
-            check(imports == 1 && !System.Text.Json.JsonSerializer.Serialize(chat.History).Contains("private-player"),
-                "Local reference survives follow-up without exposing import arguments");
+            Task Send(string request) => chat.SendUserMessageAsync(request, settings, new(), default);
+            await Send(combined);
+            await Send(saveFollowUp);
+            await Send(modFollowUp);
+            await Send(saveFollowUp);
+            await Send("导入Mod");
+            await Send(combined);
+            await Send("你好");
+            check(saveImports == 1 && modImports == 1 && greetingRequests == 1,
+                "Both migration follow-ups and the unrelated greeting reach the provider");
             chat.RestoreHistory(chat.History.ToArray());
-            await chat.SendUserMessageAsync("导入存档", settings, new(), default);
-            check(imports == 1 && chat.History.Last(m => m.Role == "tool").Content.Contains("scan_required"),
+            restored = true;
+            await Send(saveFollowUp);
+            check(saveImports == 1 && chat.History.LastOrDefault(m => m.Role == "tool")?.Content.Contains("scan_required") == true,
                 "Restoring a transcript does not restore local paths");
+            await Send("导入Mod");
         }
         finally
         {

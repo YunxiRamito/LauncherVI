@@ -23,8 +23,10 @@ namespace LauncherVI.Mcp
     {
         internal static Func<JsonObject, McpToolResult>? ImportSaveTest { get; set; }
         internal static Func<JsonObject, McpToolResult>? ScanSaveTest { get; set; }
+        internal static Func<McpToolResult>? SaveInventoryTest { get; set; }
         internal static Task<McpToolResult> ExecuteAsync(string name, JsonObject args, McpFileSession session, CancellationToken ct)
         {
+            if (name == "list_saves_and_mods" && SaveInventoryTest is { } inventory) return Task.FromResult(inventory());
             if (name == "scan_saves_directory" && ScanSaveTest is { } scan) return Task.FromResult(scan(args));
             if (session.Mode == McpFileAccessMode.ReadOnly && !McpToolDefinitions.IsReadOnlyCall(name, args))
                 return Task.FromResult(new McpToolResult(new JsonObject { ["ok"] = false, ["error"] = "read_only" }, IsError: true));

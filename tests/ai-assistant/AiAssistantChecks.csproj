@@ -19,7 +19,9 @@
     <Compile Include="AiReasoningCapabilitiesChecks.cs" />
     <Compile Include="AiManagedActionChecks.cs" />
     <Compile Include="../../src/Ai/AiManagedActions.cs" Link="AiManagedActions.cs" />
+    <Compile Include="../../src/Ai/AiImportPreviews.cs" Link="AiImportPreviews.cs" />
     <Compile Include="../../src/Ai/AiSavePicker.cs" Link="AiSavePicker.cs" />
+    <Compile Include="AiSavePrivacyChecks.cs" />
     <Compile Include="AiSavePickerChecks.cs" />
     <Compile Include="../../src/Ai/AiSettingsBackup.cs" Link="AiSettingsBackup.cs" />
     <Compile Include="../../src/Ai/AiSettingsUndo.cs" Link="AiSettingsUndo.cs" />

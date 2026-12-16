@@ -109,7 +109,7 @@ internal sealed class AiChatOrchestrator
 
     private List<AiChatMessage> _history = [];
     private AiPerformanceSession _performance = new();
-    private AiSavePicker _savePicker = new();
+    private AiImportPreviews _imports = new(TimeProvider.System);
     private McpFileSession? _fileSession;
     internal McpFileApprovalHandler? FileApproval { get; set; }
     internal McpSaveApprovalHandler? SaveApproval { get; set; }
@@ -123,7 +123,7 @@ internal sealed class AiChatOrchestrator
         // Give the new session its own journal, including when restoring a transcript.
         _history = [];
         _performance = new();
-        _savePicker = new();
+        _imports = new(TimeProvider.System);
         _fileSession = null;
         SessionId = Guid.NewGuid().ToString("N");
         SettingsUndo.Clear();
@@ -268,6 +268,8 @@ internal sealed class AiChatOrchestrator
         // Later continuations must preserve the journal of already executed operations.
         string turnSession = SessionId;
         var journal = _history;
+        var imports = _imports;
+        imports.BeginTurn();
         var history = AiTurnProgress.CompactHistory(journal);
         history.Add(new AiChatMessage
         {
@@ -378,7 +380,7 @@ internal sealed class AiChatOrchestrator
         string decryptedKey = settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : string.Empty;
         JsonObject? launcherContext = settings.Mode == AiServiceMode.Official ? BuildOfficialLauncherContext(memes, turnState) : null;
 
-        var routing = new AiToolRouting(combinedTools, official ? OfficialToolLimit : CustomToolLimit, trimmed, journal);
+        var routing = new AiToolRouting(combinedTools, official ? OfficialToolLimit : CustomToolLimit, trimmed, journal, imports);
         var progress = new AiTurnProgress();
         bool stalled = false;
         int toolRounds = 0;
@@ -389,6 +391,7 @@ internal sealed class AiChatOrchestrator
             bool finalOnly = stalled || toolRounds >= MaxToolCallRounds;
             var roundTools = finalOnly ? null : routing.Definitions();
             performance.Describe(roundTools, settings.AllowLauncherTools);
+            imports.Describe(roundTools);
             var advertised = roundTools?.Select(t => t!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
             if (finalOnly && launcherContext is not null) launcherContext["finalAnswerOnly"] = true;
             var assistantText = new StringBuilder();
@@ -627,7 +630,8 @@ internal sealed class AiChatOrchestrator
         string turnSession,
         CancellationToken ct)
     {
-        var savePicker = _savePicker;
+        var imports = _imports;
+        var savePicker = imports.Saves;
         if (turnSession != SessionId) throw new OperationCanceledException(ct);
         // Website public read-only MCP tool
         if (websiteToolMap is not null && websiteToolMap.TryGetValue(toolName, out string? remoteName))
@@ -726,14 +730,18 @@ internal sealed class AiChatOrchestrator
             if (managedAttempts.Contains(declined) ||
                 toolName == "import_local_mods" && !managedAttempts.Add(new AiManagedAction("mods:import")))
                 return (false, """{"ok":false,"error":"already_requested"}""", "本轮已请求此操作");
+            imports.ForgetMods();
             var outcome = await dispatchMods(toolName, args, ct).ConfigureAwait(false);
+            if (outcome.Ok && toolName == "scan_local_mods")
+                imports.RememberMods(outcome.ResultJson);
             if (!outcome.Ok && JsonNode.Parse(outcome.ResultJson)?["error"]?.ToString() == "cancelled")
                 managedAttempts.Add(declined);
             return outcome;
         }
 
-        bool pickedSource = false;
-        if (toolName == "scan_saves_directory") savePicker.Clear();
+        if (!savePicker.TryResolveDirectory(toolName, args, out args))
+            return (false, """{"ok":false,"error":"directory_reference_unavailable","hint":"Use a current save directory reference only for scanning or a confirmed save directory change."}""", "请重新查看存档目录");
+        if (toolName == "scan_saves_directory") imports.ForgetSaves();
         if (toolName == "scan_saves_directory" && args.Count == 0 && settings.AllowLauncherTools && PickSaveFolder is { } picker)
         {
             if (!managedAttempts.Add(new AiManagedAction("save:pick")))
@@ -743,7 +751,6 @@ internal sealed class AiChatOrchestrator
             if (string.IsNullOrWhiteSpace(path))
                 return (false, """{"ok":false,"error":"cancelled"}""", "已取消");
             // Never mutate the model's arguments or duplicate the user's selection in history.
-            pickedSource = true;
             args = new JsonObject { ["path"] = path };
         }
 
@@ -755,6 +762,7 @@ internal sealed class AiChatOrchestrator
                 return (false, """{"ok":false,"error":"gui_unavailable"}""", "需要启动器内确认");
             if (toolName == "import_saves_from_directory" && !savePicker.TryResolveImport(args, out args))
                 return (false, """{"ok":false,"error":"scan_required","hint":"The local save reference expired. Ask before scanning again."}""", "请重新选择存档");
+            if (toolName == "import_saves_from_directory") imports.ForgetSaves();
             if (!managedAttempts.Add(new AiManagedAction("save:" + toolName)))
                 return (false, """{"ok":false,"error":"already_requested"}""", "本轮已请求此操作");
         }
@@ -879,8 +887,20 @@ internal sealed class AiChatOrchestrator
         var pendingUndo = SettingsUndo.Begin(turnSession, toolName, args);
         McpToolResult mcpRes = await McpToolExecutor.ExecuteAsync(toolName, args, fileSession, ct).ConfigureAwait(false);
         var payloadObject = mcpRes.Payload as JsonObject;
-        if (pickedSource && !mcpRes.IsError && (payloadObject is null || !savePicker.ProtectRoots(payloadObject)))
-            return (false, """{"ok":false,"error":"invalid_scan_result"}""", "无法读取存档预览");
+        if (!mcpRes.IsError && toolName == "scan_saves_directory")
+        {
+            if (payloadObject is null || !savePicker.ProtectRoots(payloadObject))
+                return (false, """{"ok":false,"error":"invalid_scan_result"}""", "无法读取存档预览");
+            imports.RememberSaves(payloadObject);
+        }
+        if (!mcpRes.IsError && payloadObject is not null)
+        {
+            if (toolName == "list_saves_and_mods") savePicker.ProtectInventory(payloadObject);
+            if (toolName == "backup_saves") AiSavePicker.ProtectBackups(payloadObject);
+            if (toolName == "get_all_settings") AiSavePicker.ProtectSaveSettings(payloadObject);
+            if (toolName == "update_settings" && args["directories"] is JsonObject changed && changed.ContainsKey("savesDir"))
+                payloadObject.Remove("settingsBackupPath");
+        }
         if (pendingUndo?.Session == SessionId) SettingsUndo.Complete(pendingUndo, !mcpRes.IsError, payloadObject);
         if (!mcpRes.IsError && payloadObject is not null) performance.Observe(toolName, payloadObject);
         if (!mcpRes.IsError && toolName is ("update_settings" or "update_repo_config") &&

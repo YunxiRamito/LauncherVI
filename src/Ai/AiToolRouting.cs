@@ -23,7 +23,7 @@ internal sealed class AiToolRouting
             "你好" or "你好呀" or "早上好" or "晚上好" or "嗨" or "在吗" or "在嗎" or "谢谢" or "謝謝" or
             "hi" or "hello" or "thanks" or "thank you" or "こんにちは" or "ありがとう";
 
-    internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history)
+    internal AiToolRouting(JsonArray? tools, int limit, string prompt, IReadOnlyList<AiChatMessage> history, AiImportPreviews? imports = null)
     {
         _limit = limit;
         // Carry the user's subject through a short follow-up. Never use assistant
@@ -60,6 +60,7 @@ internal sealed class AiToolRouting
         string topic = AiActivityTopic.ForPrompt(prompt, history);
         bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
         var selected = new HashSet<string>(StringComparer.Ordinal);
+        if (imports is not null) selected.UnionWith(imports.SelectionTools(prompt).Where(Contains));
         void Include(params string[] names) => selected.UnionWith(names);
         if (Has("文件", "檔案", "目录", "目錄", "文件夹", "資料夾", "路径", "路徑", "file", "folder", "directory", "ファイル", "フォルダ"))
         {
@@ -228,7 +229,9 @@ internal sealed class AiTurnProgress
 
     internal string ObserveResult(string name, JsonObject args, bool ok, string payload)
     {
-        bool file = FileAccess(name) && !ok;
+        bool save = name is "scan_saves_directory" or "import_saves_from_directory" ||
+            name == "update_settings" && args["directories"] is JsonObject dirs && dirs.ContainsKey("savesDir");
+        bool file = !ok && (save || FileAccess(name));
         if (!file && name is not ("site_search_qa_issues" or "site_diagnose_error")) return payload;
         try
         {
@@ -237,7 +240,7 @@ internal sealed class AiTurnProgress
                 "confirmation_required" or "protected_path" or "unsafe_path" or "unsafe_directory" or "cancelled")
             {
                 _fileAccessStopped = true;
-                _saveAccessStopped |= name == "scan_saves_directory";
+                _saveAccessStopped |= save;
                 data["hint"] = _saveAccessStopped ? "Stop. Do not prompt again, guess another path or import saves this turn." : FileHint;
                 return data.ToJsonString(Compact);
             }
