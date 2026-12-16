@@ -37,8 +37,7 @@ internal static class PluginServiceBindings
             if (binding.Service != service)
                 continue;
 
-            if (binding.Capability is { } capability
-                && !PluginCapabilityPolicy.Decide(facade.Manifest, capability, facade.OwnerGrants))
+            if (binding.Capability is { } capability && !facade.AllowsCapability(capability))
             {
                 return null;
             }

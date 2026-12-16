@@ -61,6 +61,8 @@ public sealed partial class PluginsPane : UserControl
         EmptyText.Text = _text("pluginsEmpty");
         PermissionsHeading.Text = _text("pluginsPermissionsHeading");
         PermissionsHint.Text = _text("pluginsPermissionsHint");
+        NonSandboxTitle.Text = _text("pluginsNotSandboxTitle");
+        NonSandboxBody.Text = _text("pluginsNotSandboxBody");
         AllowModsToggle.Header = _text("pluginsAllowMods");
         AllowThemeToggle.Header = _text("pluginsAllowTheme");
         AllowStorageToggle.Header = _text("pluginsAllowStorage");
@@ -122,9 +124,19 @@ public sealed partial class PluginsPane : UserControl
         var plugins = _host?.Plugins ?? [];
         EmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SyncPermissions();
+        UpdatePolicyBanner(plugins);
 
-        foreach (var plugin in plugins)
-            PluginList.Children.Add(BuildRow(plugin));
+        _syncingPermissions = true;
+        try
+        {
+            foreach (var plugin in plugins)
+                PluginList.Children.Add(BuildRow(plugin));
+        }
+        finally
+        {
+            _syncingPermissions = false;
+        }
+        LauncherCornerStyle.Sweep(PermissionsCard);
     }
 
     internal Control[] FocusStops()
@@ -184,6 +196,7 @@ public sealed partial class PluginsPane : UserControl
         SoundRequested?.Invoke(this, "toggle");
         apply(value);
         StatusText.Text = _text(statusKey);
+        Refresh();
         // A capability switch can change what a running plugin is allowed to do, so the
         // shell re-mounts surfaces on the same path as enabling or disabling one.
         PluginsChanged?.Invoke(this, EventArgs.Empty);
@@ -349,7 +362,12 @@ public sealed partial class PluginsPane : UserControl
         Grid.SetColumn(actions, 1);
         grid.Children.Add(actions);
 
-        card.Child = grid;
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(grid);
+        if (BuildCapabilitiesSection(plugin, displayName) is { } capabilitySection)
+            body.Children.Add(capabilitySection);
+
+        card.Child = body;
         LauncherCornerStyle.Sweep(card);
         return card;
     }

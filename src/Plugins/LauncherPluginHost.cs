@@ -20,6 +20,8 @@ internal sealed class LauncherPluginHost
     private readonly List<LoadedPlugin> _plugins = [];
     private readonly Dictionary<string, IPluginSettings> _settings = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _disabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly PluginCapabilityPolicyStore _capabilityPolicy;
+    private readonly PluginCapabilitySessionRegistry _capabilitySessions = new();
     // 禁用列表文件这次启动前是否存在：不存在 = 首次运行，默认把所有插件关掉。
     private bool _disabledListExisted;
     private readonly LauncherPluginServices _services;
@@ -65,6 +67,10 @@ internal sealed class LauncherPluginHost
         _account = new PluginAccountService();
         LoadDisabledList();
         LoadPreferences();
+        _capabilityPolicy = new PluginCapabilityPolicyStore(
+            Path.Combine(LauncherPaths.DataDir, "plugins-capabilities.json"),
+            Path.Combine(LauncherPaths.DataDir, "plugins-capabilities.fail-closed"));
+        _capabilityPolicy.Load();
     }
 
     /// <summary>
@@ -217,6 +223,14 @@ internal sealed class LauncherPluginHost
         }
     }
 
+    private void EnsureCapabilityPolicyMigrated()
+    {
+        if (_capabilityPolicy.Migrated) return;
+        bool saved = _capabilityPolicy.Migrate();
+        LauncherLog.Write("plugins", saved
+            ? "能力授权策略已建立：不自动授予已有插件能力"
+            : $"能力授权初始化写入失败（{_capabilityPolicy.LastWriteResult.Protection}）");
+    }
     internal bool GetPreference(string key, bool fallback) =>
         _prefs.TryGetValue(key, out bool value) ? value : fallback;
 
@@ -255,7 +269,11 @@ internal sealed class LauncherPluginHost
 
     internal void SetAllowMods(bool value) => SetPreference(AllowModsKey, value);
 
-    internal void SetAllowThemeOverrides(bool value) => SetPreference(AllowThemeOverridesKey, value);
+    internal void SetAllowThemeOverrides(bool value)
+    {
+        SetPreference(AllowThemeOverridesKey, value);
+        if (!value) ClearAllBrushOverrides();
+    }
 
     internal void SetAllowStorage(bool value) => SetPreference(AllowStorageKey, value);
 
@@ -279,6 +297,7 @@ internal sealed class LauncherPluginHost
             if (plugin.Enabled) return true;
             string folder = plugin.Folder;
             bool isBuiltIn = plugin.IsBuiltIn;
+            _capabilitySessions.Deactivate(plugin);
             plugin.ReleaseReferences();
             _plugins.Remove(plugin);
             LoadOne(folder, isBuiltIn: isBuiltIn);
@@ -291,6 +310,7 @@ internal sealed class LauncherPluginHost
         SaveDisabledList();
         plugin.UserDisabled = true;
         plugin.Enabled = false;
+        _capabilitySessions.Deactivate(plugin);
         // Unload the assembly as well, so "disabled" also means "not resident".
         plugin.ReleaseReferences();
         return true;
@@ -389,6 +409,7 @@ internal sealed class LauncherPluginHost
             // Drop the live plugin first: unloading frees the assembly so the files can be
             // deleted right away instead of waiting for the next start.
             string folder = plugin.Folder;
+            _capabilitySessions.Deactivate(plugin);
             plugin.ReleaseReferences();
             plugin.Enabled = false;
 
@@ -582,6 +603,7 @@ internal sealed class LauncherPluginHost
     /// </summary>
     internal List<LoadedPlugin> ScanForNew(bool initiallyDisabled = false)
     {
+        EnsureCapabilityPolicyMigrated();
         var added = new List<LoadedPlugin>();
         foreach (var (root, isBuiltIn) in PluginScanRoots())
         {
@@ -724,6 +746,11 @@ internal sealed class LauncherPluginHost
         // which is what makes "drop the folder in and it works" true.
         if (manifest.EntryAssembly.Length == 0)
         {
+            loaded.Identity = PluginIdentity(manifest, folder);
+            if (loaded.Identity.Length > 0)
+                PruneDormantCapabilities(loaded);
+            else
+                LauncherLog.Write("plugins", $"{name}：清单身份不可验证，受控能力保持拒绝");
             loaded.DeclarativeWidgets.AddRange(manifest.Widgets);
             loaded.Enabled = true;
             _plugins.Add(loaded);
@@ -748,6 +775,12 @@ internal sealed class LauncherPluginHost
             LauncherLog.Write("plugins", $"{name}：{loaded.Error}");
             return;
         }
+
+        loaded.Identity = PluginIdentity(manifest, folder);
+        if (loaded.Identity.Length > 0)
+            PruneDormantCapabilities(loaded);
+        else
+            LauncherLog.Write("plugins", $"{name}：入口程序集身份不可验证，受控能力保持拒绝");
 
         try
         {
@@ -801,16 +834,25 @@ internal sealed class LauncherPluginHost
             if (instance is ILaunchObserver launchObserver)
                 loaded.LaunchObserver = launchObserver;
 
-            var facade = new PluginHostFacade(manifest, _services, _settings, this);
+            var facade = new PluginHostFacade(manifest, _services, _settings, this, loaded.Identity, loaded);
             facade.RefreshRequested += (_, id) => WidgetRefreshRequested?.Invoke(this, id);
             loaded.Theme = facade.ThemeService;
 
-            instance.Initialize(facade);
-            _plugins.Add(loaded);
+            _capabilitySessions.Activate(loaded, loaded.Identity);
+            try
+            {
+                instance.Initialize(facade);
+                _plugins.Add(loaded);
+            }
+            catch
+            {
+                _capabilitySessions.Deactivate(loaded);
+                throw;
+            }
 
             // A theme plugin's brushes must be back in place before the next paint, and the
             // values live in its settings, so restoring never needs the plugin to be asked.
-            RestoreBrushOverrides(manifest, SettingsFor(manifest.Id));
+            RestoreBrushOverrides(manifest, SettingsFor(manifest.Id), loaded);
 
             LauncherLog.Write("plugins",
                 $"{name}：已加载（{loaded.CodeWidgets.Count} 个组件，{loaded.Commands.Count} 个命令）");
@@ -821,6 +863,7 @@ internal sealed class LauncherPluginHost
         {
             loaded.Enabled = false;
             loaded.Error = error.Message;
+            _capabilitySessions.Deactivate(loaded);
             // 加载中途抛错（Initialize / RestoreBrushOverrides）时实例可能已经登记过，
             // 再 Add 一份会让按 id 查找拿到错误条目。
             if (!_plugins.Contains(loaded))
@@ -907,6 +950,7 @@ internal sealed class LauncherPluginHost
 
         string folder = plugin.Folder;
         bool isBuiltIn = plugin.IsBuiltIn;
+        _capabilitySessions.Deactivate(plugin);
         plugin.ReleaseReferences();
         _plugins.Remove(plugin);
         LoadOne(folder, isBuiltIn: isBuiltIn);
@@ -975,18 +1019,171 @@ internal sealed class LauncherPluginHost
             string.Equals(plugin.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Folder
         ?? string.Empty;
 
-    /// <summary>The switches this host currently presents to <see cref="PluginCapabilityPolicy"/>.</summary>
+    /// <summary>The global switches; per-plugin choices are evaluated below them.</summary>
     internal CapabilityGrants CurrentGrants => new(AllowThemeOverrides, AllowMods, AllowStorage);
 
+    private LoadedPlugin? ActivePlugin(PluginManifest manifest)
+    {
+        return _plugins.FirstOrDefault(plugin =>
+            ReferenceEquals(plugin.Manifest, manifest) &&
+            plugin.Enabled &&
+            _capabilitySessions.IsActive(plugin, plugin.Identity));
+    }
+
+    internal bool CanUse(PluginManifest manifest, string identity, LoadedPlugin session,
+        string capability, out string reason)
+    {
+        if (!session.Enabled || !ReferenceEquals(session.Manifest, manifest) ||
+            !_capabilitySessions.IsActive(session, identity))
+        {
+            reason = "插件会话未处于可授权状态";
+            return false;
+        }
+        return _capabilityPolicy.Decide(manifest, capability, CurrentGrants, identity, out reason);
+    }
+
+    internal bool CanUse(PluginManifest manifest, string capability, out string reason)
+    {
+        var session = ActivePlugin(manifest);
+        if (session is null)
+        {
+            reason = "插件会话未处于可授权状态";
+            return false;
+        }
+        return CanUse(manifest, session.Identity, session, capability, out reason);
+    }
+
     internal bool CanThemeOverride(PluginManifest manifest, out string reason) =>
-        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.ThemeOverride, CurrentGrants, out reason);
+        CanUse(manifest, PluginCapabilities.ThemeOverride, out reason);
+
+    internal bool CanThemeOverride(PluginManifest manifest, string identity, LoadedPlugin session,
+        out string reason) =>
+        CanUse(manifest, identity, session, PluginCapabilities.ThemeOverride, out reason);
 
     internal bool CanLoadMods(PluginManifest manifest, out string reason) =>
-        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.ModsLaunch, CurrentGrants, out reason);
+        CanUse(manifest, PluginCapabilities.ModsLaunch, out reason);
+
+    internal bool CanLoadMods(PluginManifest manifest, string identity, LoadedPlugin session,
+        out string reason) =>
+        CanUse(manifest, identity, session, PluginCapabilities.ModsLaunch, out reason);
 
     internal bool CanUseStorage(PluginManifest manifest, out string reason) =>
-        PluginCapabilityPolicy.Decide(manifest, PluginCapabilities.StorageWrite, CurrentGrants, out reason);
+        CanUse(manifest, PluginCapabilities.StorageWrite, out reason);
 
+    internal bool CanUseStorage(PluginManifest manifest, string identity, LoadedPlugin session,
+        out string reason) =>
+        CanUse(manifest, identity, session, PluginCapabilities.StorageWrite, out reason);
+
+    /// <summary>Read-only host status for UI integration; unavailable facts stay explicit.</summary>
+    internal PluginCapabilityStatus GetPluginCapabilityStatus(string pluginId, string capability)
+    {
+        var plugin = FindPlugin(pluginId);
+        return new PluginCapabilityStatus(
+            Consent: plugin is null
+                ? PluginCapabilityConsentState.Unset
+                : _capabilityPolicy.GetConsentState(pluginId, capability, plugin.Identity),
+            PluginFound: plugin is not null,
+            PluginEnabled: plugin?.Enabled ?? false,
+            UserDisabled: plugin?.UserDisabled ?? false,
+            LoadRejected: plugin is not null && !plugin.Enabled && !plugin.UserDisabled && plugin.Error.Length > 0,
+            PolicyMigrated: _capabilityPolicy.Migrated,
+            MigratedThisSession: _capabilityPolicy.MigratedThisSession,
+            FailClosedOnLoad: _capabilityPolicy.FailClosedOnLoad)
+        {
+            IdentityUnavailable = plugin is not null && plugin.Enabled && plugin.Identity.Length == 0,
+        };
+    }
+
+    internal bool CapabilityPolicyFailClosedOnLoad => _capabilityPolicy.FailClosedOnLoad;
+    internal bool CapabilityPolicyMigratedThisSession => _capabilityPolicy.MigratedThisSession;
+    internal PluginCapabilityWriteResult LastCapabilityWriteResult => _capabilityPolicy.LastWriteResult;
+
+    /// <summary>Returns the actual saved / restart-protection outcome for UI hints.</summary>
+    internal PluginCapabilityWriteResult SetPluginCapabilityWithResult(string pluginId,
+        string capability, bool granted)
+    {
+        var plugin = FindPlugin(pluginId);
+        if (plugin is null || !plugin.Enabled || plugin.Identity.Length == 0 ||
+            !plugin.Manifest.HasCapability(capability) ||
+            !PluginCapabilityPolicyState.IsGated(capability))
+            return new PluginCapabilityWriteResult(false, true, PluginCapabilityWriteProtection.Rejected);
+        PluginCapabilityWriteResult result = _capabilityPolicy.SetGrantWithResult(
+            plugin.Manifest.Id, capability, granted, plugin.Identity);
+        if (!granted && PluginCapabilityPolicyState.Canonical(capability) == PluginCapabilities.ThemeOverride)
+            ClearBrushOverrides(plugin.Manifest.Id, SettingsFor(plugin.Manifest.Id));
+        return result;
+    }
+
+    /// <summary>Drop grants for capabilities a plugin no longer declares.</summary>
+    private void PruneDormantCapabilities(LoadedPlugin plugin)
+    {
+        PluginCapabilityWriteResult result = _capabilityPolicy.PruneUndeclaredCapabilities(
+            plugin.Manifest.Id, plugin.Identity, plugin.Manifest.Capabilities);
+        if (!result.Saved)
+            LauncherLog.Write("plugins",
+                $"{plugin.Manifest.Id}：已收缩的能力授权未能持久化（{result.Protection}）");
+    }
+
+    /// <summary>
+    /// Identity is the manifest identity fields plus a streaming hash of the entry
+    /// assembly (or of the declarative manifest without its capability list). A
+    /// missing/unreadable/unsafe file yields an empty identity; such a plugin is
+    /// loaded but can never satisfy a controlled-capability session check.
+    /// </summary>
+    private static string PluginIdentity(PluginManifest manifest, string folder)
+    {
+        var material = new System.Text.StringBuilder();
+        material.Append("plugin-v2\0").Append(manifest.Id).Append('\0')
+            .Append(manifest.Name).Append('\0').Append(manifest.Author).Append('\0')
+            .Append(manifest.EntryAssembly).Append('\0').Append(manifest.EntryType);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(manifest.EntryAssembly))
+            {
+                if (!LauncherPaths.TryResolveFileInside(Path.GetFullPath(folder),
+                        manifest.EntryAssembly, out string entry))
+                    return string.Empty;
+                using var stream = new FileStream(entry, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 131072, FileOptions.SequentialScan);
+                using var hash = System.Security.Cryptography.SHA256.Create();
+                material.Append('\0').Append(Convert.ToHexString(hash.ComputeHash(stream)));
+            }
+            else
+            {
+                // Declarative plugins have no code; their manifest is the payload. Exclude
+                // the capability list so removing/re-adding a permission keeps the same
+                // identity and the dormant grant can be pruned instead of reviving.
+                if (!LauncherPaths.TryResolveFileInside(Path.GetFullPath(folder),
+                        PluginContract.ManifestFileName, out string manifestPath))
+                    return string.Empty;
+                using var stream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 65536, FileOptions.SequentialScan);
+                System.Text.Json.Nodes.JsonNode? node = System.Text.Json.Nodes.JsonNode.Parse(
+                    stream, documentOptions: new System.Text.Json.JsonDocumentOptions
+                    {
+                        CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+                        AllowTrailingCommas = true,
+                    });
+                if (node is not System.Text.Json.Nodes.JsonObject obj)
+                    return string.Empty;
+                foreach (string key in obj.Select(pair => pair.Key)
+                             .Where(key => string.Equals(key, "capabilities", StringComparison.OrdinalIgnoreCase))
+                             .ToList())
+                    obj.Remove(key);
+                material.Append('\0').Append(Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(obj.ToJsonString()))));
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                          or ArgumentException or NotSupportedException
+                                          or System.Security.SecurityException)
+        {
+            return string.Empty;
+        }
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(material.ToString())));
+    }
     // ---- theme overrides --------------------------------------------------------
 
     private static string OverrideSettingKey(string brushKey) => "theme.brush." + brushKey;
@@ -1086,6 +1283,20 @@ internal sealed class LauncherPluginHost
         return true;
     }
 
+    private void ClearAllBrushOverrides()
+    {
+        string[] pluginIds;
+        lock (_overridesGate)
+        {
+            pluginIds = _brushOverrides.Values
+                .Select(entry => entry.PluginId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        foreach (string pluginId in pluginIds)
+            ClearBrushOverrides(pluginId, SettingsFor(pluginId));
+    }
+
     internal void ClearBrushOverrides(string pluginId, IPluginSettings settings)
     {
         string[] mine;
@@ -1123,9 +1334,10 @@ internal sealed class LauncherPluginHost
     }
 
     /// <summary>Reads the overrides a theme plugin stored last time, without waking the plugin.</summary>
-    internal void RestoreBrushOverrides(PluginManifest manifest, IPluginSettings settings)
+    internal void RestoreBrushOverrides(PluginManifest manifest, IPluginSettings settings,
+        LoadedPlugin session)
     {
-        if (!AllowThemeOverrides || !manifest.HasCapability(PluginCapabilities.ThemeOverride))
+        if (!CanThemeOverride(manifest, session.Identity, session, out _))
             return;
         if (settings is not PluginSettingsStore store)
             return;
@@ -1244,7 +1456,7 @@ internal sealed class LauncherPluginHost
         {
             if (!plugin.Enabled || plugin.ModProvider is null)
                 continue;
-            if (!CanLoadMods(plugin.Manifest, out string reason))
+            if (!CanLoadMods(plugin.Manifest, plugin.Identity, plugin, out string reason))
             {
                 LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：不参与本次启动 —— {reason}");
                 continue;
@@ -1425,6 +1637,7 @@ internal sealed class LoadedPlugin
 
     internal PluginManifest Manifest { get; }
     internal string Folder { get; }
+    internal string Identity { get; set; } = string.Empty;
     internal bool IsBuiltIn { get; }
     internal bool Enabled { get; set; }
 

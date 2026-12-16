@@ -98,14 +98,18 @@ internal sealed class PluginThemeService : IThemeService
     private readonly LauncherPluginHost _owner;
     private readonly IPluginHostBridge _bridge;
     private readonly IPluginSettings _settings;
+    private readonly string _identity;
+    private readonly LoadedPlugin _session;
 
     internal PluginThemeService(PluginManifest manifest, LauncherPluginHost owner,
-        IPluginHostBridge bridge, IPluginSettings settings)
+        IPluginHostBridge bridge, IPluginSettings settings, string identity, LoadedPlugin session)
     {
         _manifest = manifest;
         _owner = owner;
         _bridge = bridge;
         _settings = settings;
+        _identity = identity;
+        _session = session;
     }
 
     public ThemeSnapshot Current => _bridge.SnapshotTheme();
@@ -128,7 +132,7 @@ internal sealed class PluginThemeService : IThemeService
 
     public bool ActivateThemePack(string themePackId)
     {
-        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"切换主题包被拒绝：{reason}");
             return false;
@@ -143,7 +147,7 @@ internal sealed class PluginThemeService : IThemeService
 
     public async Task<ThemePackInfo?> InstallThemePackAsync(string archivePath)
     {
-        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"安装主题包被拒绝：{reason}");
             return null;
@@ -171,7 +175,7 @@ internal sealed class PluginThemeService : IThemeService
 
     public bool UninstallThemePack(string themePackId)
     {
-        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"卸载主题包被拒绝：{reason}");
             return false;
@@ -189,7 +193,7 @@ internal sealed class PluginThemeService : IThemeService
 
     public bool OverrideBrush(string brushKey, Color color)
     {
-        if (!_owner.CanThemeOverride(_manifest, out string reason))
+        if (!_owner.CanThemeOverride(_manifest, _identity, _session, out string reason))
         {
             _owner.LogFor(_manifest.Id).Warn($"改主题被拒绝：{reason}");
             return false;

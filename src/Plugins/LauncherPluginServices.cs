@@ -323,6 +323,8 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     private readonly LauncherPluginServices _services;
     private readonly Dictionary<string, IPluginSettings> _settings;
     private readonly LauncherPluginHost _owner;
+    private readonly string _identity;
+    private readonly LoadedPlugin _session;
 
     private PluginNotifications? _notifications;
     internal PluginNotifications Notifications => _notifications ??= new(Manifest);
@@ -333,13 +335,16 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     private PluginRankBadgeService? _badges;
 
     internal PluginHostFacade(PluginManifest manifest, LauncherPluginServices services,
-        Dictionary<string, IPluginSettings> settings, LauncherPluginHost owner)
+        Dictionary<string, IPluginSettings> settings, LauncherPluginHost owner,
+        string identity, LoadedPlugin session)
     {
         Manifest = manifest;
         Log = new PluginLogger(manifest.Id);
         _services = services;
         _settings = settings;
         _owner = owner;
+        _identity = identity;
+        _session = session;
     }
 
     public PluginManifest Manifest { get; }
@@ -356,14 +361,14 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     public IPluginAccount Account => _owner.Account;
 
     public IThemeService Theme =>
-        _theme ??= new PluginThemeService(Manifest, _owner, Bridge, SettingsFor());
+        _theme ??= new PluginThemeService(Manifest, _owner, Bridge, SettingsFor(), _identity, _session);
 
     /// <summary>Same instance as <see cref="Theme"/>, typed so the host can raise changes.</summary>
     internal PluginThemeService ThemeService => (PluginThemeService)Theme;
 
     public IStorageService Storage =>
         _storage ??= new PluginStorageService(Manifest.Id, () => _owner.FolderFor(Manifest.Id),
-            () => PluginCapabilityPolicy.Decide(Manifest, PluginCapabilities.StorageWrite, _owner.CurrentGrants));
+            () => _owner.CanUseStorage(Manifest, _identity, _session, out _));
 
     public ISystemService System => _system ??= new PluginSystemService(_services.ReadLoad);
 
@@ -388,13 +393,16 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
     /// <summary>The capability switches this plugin's host currently presents.</summary>
     internal CapabilityGrants OwnerGrants => _owner.CurrentGrants;
 
+    internal bool AllowsCapability(string capability) =>
+        _owner.CanUse(Manifest, _identity, _session, capability, out _);
+
     public void ShowNotice(string title, string detail) =>
         Notifications.Show("general", title, detail);
 
     public void CopyToClipboard(string text) => Bridge.CopyText(text ?? string.Empty);
 
     public bool HasCapability(string capability) =>
-        PluginCapabilityPolicy.Decide(Manifest, capability, _owner.CurrentGrants);
+        _owner.CanUse(Manifest, _identity, _session, capability, out _);
 
     internal event EventHandler<string>? RefreshRequested;
 
