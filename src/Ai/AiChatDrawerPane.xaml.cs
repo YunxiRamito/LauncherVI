@@ -1013,6 +1013,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         _suppressActivityTerminal = false;
         _outputSpeed = null;
         bool turnEnded = false;
+        var imports = new AiImportReceipt();
         var timeline = new TurnTimeline(this, toolStack, text);
         timeline.Think();
         var streamedBuffer = new AiStreamPreview();
@@ -1053,6 +1054,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             var callbacks = new AiTurnCallbacks
             {
                 Memory = memory,
+                ImportReceipt = imports,
                 OnContextTrimmed = () => dispatcher.TryEnqueue(() =>
                 {
                     if (ActiveTurn()) timeline.Trimmed();
@@ -1126,10 +1128,10 @@ public sealed partial class AiChatDrawerPane : UserControl
             string finalText = string.Concat(_orchestrator.History.Skip(turnStart)
                 .Where(message => message.Role == "assistant").Select(message => message.Content));
             if (finalText.Length == 0) finalText = streamedBuffer.Snapshot();
-            if (finalText.Length != 0)
+            if (finalText.Length != 0 || imports.HasResults)
             {
                 var reply = memes.ParseAssistantReply(turnMode, finalText);
-                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text));
+                RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
             if (actionStack.Children.Count > 0 && actionStack.Parent is StackPanel bubble) bubble.Visibility = Visibility.Visible;
@@ -1210,6 +1212,13 @@ public sealed partial class AiChatDrawerPane : UserControl
             {
                 previewTimer.Stop();
                 previewTimer.Tick -= RenderPreview;
+                // A committed import survives an empty answer, cancellation or an upstream failure.
+                if (revision == _turnRevision && turnGeneration == _conversationGeneration && IsLoaded &&
+                    actionStack.Children.Count == 0 && imports.HasResults)
+                {
+                    CleanAssistantTextAndRenderActions("", actionStack, imports: imports);
+                    if (actionStack.Parent is StackPanel receiptBubble) receiptBubble.Visibility = Visibility.Visible;
+                }
                 timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
                 StopActivity();
                 SetStreamingState(false);

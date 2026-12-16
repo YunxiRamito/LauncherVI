@@ -139,3 +139,63 @@ internal sealed class AiImportPreviews(TimeProvider clock)
             parameter["description"] = current.Description;
     }
 }
+
+internal sealed class AiImportReceipt
+{
+    private readonly List<int> _saveSlots = [];
+    internal IReadOnlyList<int> SaveSlots => _saveSlots;
+    internal bool CheckSaves { get; private set; }
+    internal bool Mods { get; private set; }
+    internal bool HasResults => _saveSlots.Count > 0 || CheckSaves || Mods;
+
+    internal void Observe(string name, bool ok, string json)
+    {
+        if (!ok || name is not ("import_saves_from_directory" or "import_local_mods") ||
+            string.IsNullOrWhiteSpace(json)) return;
+        try
+        {
+            if (JsonNode.Parse(json) is not JsonObject result ||
+                result.ContainsKey("error") || result["ok"] is not JsonValue success ||
+                !success.TryGetValue<bool>(out bool completed) || !completed)
+                return;
+
+            if (name == "import_local_mods")
+            {
+                if (Text(result["status"]) == "completed" && result["imported"] is JsonArray { Count: >= 1 and <= 16 } mods)
+                {
+                    var ids = new HashSet<string>(StringComparer.Ordinal);
+                    Mods |= mods.All(item => Text(item) is { } id &&
+                        Regex.IsMatch(id, @"\Am(?:[1-9]|[12][0-9]|3[0-2])\z") && ids.Add(id));
+                }
+                return;
+            }
+
+            if (result["imported"] is not JsonValue count || !count.TryGetValue<int>(out int imported) ||
+                imported is < 1 or > 64) return;
+            var slots = new List<int>();
+            int written = 0;
+            if (result["mappings"] is JsonArray mappings)
+                foreach (var item in mappings.OfType<JsonObject>())
+                {
+                    if (Text(item["action"]) is not ("added" or "replaced")) continue;
+                    written++;
+                    if (item["verified"] is JsonValue verified && verified.TryGetValue<bool>(out bool readBack) && readBack &&
+                        item["targetSlot"] is JsonValue target && target.TryGetValue<int>(out int slot) &&
+                        slot is >= 0 and <= 14 && !slots.Contains(slot))
+                        slots.Add(slot);
+                }
+
+            CheckSaves |= imported != written || imported != slots.Count;
+            if (slots.Count > imported) return;
+            foreach (int slot in slots)
+                if (!_saveSlots.Contains(slot)) _saveSlots.Add(slot);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
+        {
+            // A malformed local result cannot establish a successful import.
+        }
+    }
+
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+}

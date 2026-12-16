@@ -146,7 +146,7 @@ internal static class McpToolDefinitions
                 }, ["path"]), readOnly: true),
 
             Tool("import_saves_from_directory",
-                "Import after native confirmation and safety backup with the game closed. Omit target and conflict fields to allocate the lowest free manual slots. Specify targetSlot or targetSlots to choose destinations. Autosave destinations are forbidden. Do not retry a refusal.",
+                "Import after native confirmation and safety backup with the game closed. Omit target and conflict fields to allocate the lowest free manual slots. Specify targetSlot or targetSlots to choose destinations. Never target autosaves or retry a refusal. Report verified targetSlot numbers, not IDs. Import does not select the default or verify gameplay. Use the saves page to set or reapply a default.",
                 Obj(new JsonObject
                 {
                     ["sourceRoot"] = new JsonObject { ["type"] = "string", ["maxLength"] = McpLocalPath.MaxLength },

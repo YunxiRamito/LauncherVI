@@ -86,6 +86,7 @@ internal static class AiRoutingChecks
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        await CheckImportReceiptsAsync(check);
         await CheckFeedbackAsync(check);
         await CheckPerformanceAsync(check);
         await CheckSessionSwitchAsync(check);
@@ -433,6 +434,61 @@ internal static class AiRoutingChecks
             "Section lookup respects heading level, fenced code and CRLF");
         check(Search("query", ".*").Contains("\"matches\":[]") && Search("section", " ").Contains("invalid_skill_search"),
             "Skill searches use literal matching and reject blank criteria");
+    }
+
+    private static async Task CheckImportReceiptsAsync(Action<bool, string> check)
+    {
+        const string saves = """{"ok":true,"imported":2,"mappings":[{"targetSlot":8,"action":"added","verified":true},{"targetSlot":0,"action":"replaced","verified":true},{"targetSlot":2,"action":"skipped","verified":true}]}""";
+        const string mods = """{"ok":true,"status":"completed","imported":["m1"]}""";
+        var receipt = new AiImportReceipt();
+        receipt.Observe("import_saves_from_directory", true, saves);
+        receipt.Observe("import_saves_from_directory", true, saves);
+        receipt.Observe("import_local_mods", true, mods);
+        check(receipt.SaveSlots.SequenceEqual(new[] { 8, 0 }) && !receipt.CheckSaves && receipt.Mods,
+            "Local import receipt preserves verified save slot order and recognizes completed Mods");
+
+        var interrupted = new AiImportReceipt();
+        int sends = 0;
+        try
+        {
+            await new AiChatOrchestrator().SendUserMessageCoreAsync("迁移存档和 Mod", LauncherAiSettings.Defaults,
+                new() { ImportReceipt = interrupted }, (_, _, emit, _) =>
+                {
+                    if (++sends == 2) throw new AiApiException(503, "upstream_failed", "offline fixture");
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                        new("save", "import_saves_from_directory", "{}"), new("mod", "import_local_mods", "{}")]));
+                    emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    return Task.CompletedTask;
+                }, (name, _, _) => Task.FromResult((true, name == "import_local_mods" ? mods : saves, "ok")), default);
+            check(false, "Expected final provider failure");
+        }
+        catch (AiApiException e) when (e.ErrorCode == "upstream_failed")
+        {
+            check(interrupted.SaveSlots.SequenceEqual(new[] { 8, 0 }) && interrupted.Mods && !interrupted.CheckSaves,
+                "A provider failure after local imports preserves the turn's independent receipt");
+        }
+
+        var partial = new AiImportReceipt();
+        partial.Observe("import_saves_from_directory", true, """{"ok":true,"imported":4,"mappings":[{"targetSlot":3,"action":"added","verified":true},{"targetSlot":4,"action":"added","verified":"true"},{"targetSlot":15,"action":"replaced","verified":true}]}""");
+        check(partial.SaveSlots.SequenceEqual(new[] { 3 }) && partial.CheckSaves,
+            "Only verified manual save slots are shown when some writes lack trustworthy readback");
+        var mismatch = new AiImportReceipt();
+        mismatch.Observe("import_saves_from_directory", true, """{"ok":true,"imported":1,"mappings":[{"targetSlot":1,"action":"added","verified":true},{"targetSlot":2,"action":"added","verified":true}]}""");
+        check(mismatch.SaveSlots.Count == 0 && mismatch.CheckSaves,
+            "Excess verified mappings do not establish which claimed save slots were written");
+
+        var ignored = new AiImportReceipt();
+        ignored.Observe("import_saves_from_directory", false, saves);
+        ignored.Observe("import_local_mods", false, mods);
+        ignored.Observe("scan_local_mods", true, mods);
+        ignored.Observe("import_saves_from_directory", true, """{"ok":true,"imported":0,"mappings":[{"targetSlot":8,"action":"added","verified":true}]}""");
+        foreach (string json in new[] { "", "{", "[]", """{"ok":true,"ok":false,"status":"completed","imported":["m1"]}""",
+            """{"ok":true,"status":"completed","imported":[]}""", """{"ok":true,"status":"completed","imported":[{}]}""",
+            """{"ok":true,"status":"completed","imported":["m01"]}""", """{"ok":true,"status":"completed","imported":["m1"],"error":"cancelled"}""",
+            """{"ok":false,"status":"completed","imported":["m1"]}""" })
+            ignored.Observe("import_local_mods", true, json);
+        check(ignored.SaveSlots.Count == 0 && !ignored.CheckSaves && !ignored.Mods,
+            "Failed, irrelevant, empty, malformed or contradictory payloads do not produce import receipts");
     }
 
     private static async Task CheckSessionSwitchAsync(Action<bool, string> check)

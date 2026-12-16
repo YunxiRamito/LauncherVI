@@ -55,6 +55,7 @@ internal sealed record AiToolExecutionUpdate(
 internal sealed record AiTurnCallbacks
 {
     internal AiTurnMemory? Memory { get; init; }
+    internal AiImportReceipt? ImportReceipt { get; init; }
     public Action? OnContextTrimmed { get; init; }
     public Action<long?, double?>? OnUsage { get; init; }
     public Action<string>? OnTextDelta { get; init; }
@@ -648,6 +649,8 @@ internal sealed class AiChatOrchestrator
                         (ok, resultJson, summary) = await ExecuteInProcessToolAsync(call.Name, parsedArgs, settings, websiteToolMap, localCapabilities, fileSession, managedAttempts, offeredExtra, performance, turnSession, ct).ConfigureAwait(false);
 
                     if (turnSession != SessionId) throw new OperationCanceledException(ct);
+                    // Keep local proof outside the transcript, including if the next model request fails.
+                    callbacks.ImportReceipt?.Observe(call.Name, ok, resultJson);
                     resultJson = progress.ObserveResult(call.Name, parsedArgs, ok, resultJson);
                     if (ok) resultJson = AiToolProjection.Compact(call.Name, parsedArgs, resultJson);
                     routing.RemoveUnavailable(progress);

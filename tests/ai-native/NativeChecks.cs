@@ -96,7 +96,11 @@ public static class Program
             bool backedUp = Directory.Exists(settings.Saves.BackupDir) &&
                 Directory.EnumerateFiles(settings.Saves.BackupDir, "*.zip", SearchOption.AllDirectories).Any();
             if (backedUp != allow) throw new Exception("Unexpected backup");
-            Record("PASS save import and backup " + allow);
+            var receipt = new AiImportReceipt();
+            receipt.Observe("import_saves_from_directory", !reply.IsError, reply.Payload.ToJsonString());
+            if (receipt.HasResults != allow || receipt.CheckSaves || (allow && !receipt.SaveSlots.SequenceEqual([0])))
+                throw new Exception("Save receipt did not match the committed import");
+            Record("PASS save import, receipt and backup " + allow);
         }
     }
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -165,8 +169,8 @@ public sealed partial class AiChatDrawerPane
     }
     internal async Task CheckNativeAsync(Button entry)
     {
-        string? target = null;
-        BindProtocolDispatch(req => target = req.Target);
+        var dispatched = new List<string?>();
+        BindProtocolDispatch(req => dispatched.Add(req.Target));
         ApplyLocalization(new LauncherText(CultureInfo.GetCultureInfo("zh-CN"), "zh-CN"));
         Open(entry, true, false);
         await Until(() => IsLoaded && InputBox.IsEnabled && !_isResettingConversation && _isOpen, "native drawer open");
@@ -181,7 +185,8 @@ public sealed partial class AiChatDrawerPane
                 throw new Exception("Unexpected local response");
         }
         Press(QuickPrompt4);
-        await Until(() => target == "settings/directories" && !IsBusy, "directory navigation");
+        await Until(() => dispatched.LastOrDefault() == "settings/directories" && !IsBusy, "directory navigation");
+        await CheckImportReceiptsAsync((Panel)entry.Parent, dispatched);
         var draft = ShowIssueDraftAsync("### 测试问题\n界面复现步骤和实际结果");
         await Until(() => _visibleAiDialog is { IsLoaded:true }, "issue dialog visible");
         var dialog = _visibleAiDialog!;
@@ -191,6 +196,78 @@ public sealed partial class AiChatDrawerPane
         await draft;
         await Until(() => !_issueDialogOpen && _visibleAiDialog is null, "issue cancelled");
         await CheckConsentAsync();
+    }
+
+    private async Task CheckImportReceiptsAsync(Panel host, List<string?> dispatched)
+    {
+        const string saveTool = "import_saves_from_directory";
+        const string modTool = "import_local_mods";
+        const string saved = """{"ok":true,"imported":1,"mappings":[{"targetSlot":4,"verified":true,"action":"added"}]}""";
+        const string installed = """{"ok":true,"status":"completed","imported":["m1"]}""";
+        const string aliases = """[[launcher-actions]]{"actions":[{"type":"page","target":"settings/saves"},{"type":"page","target":"settings/mods"},{"type":"page","target":"settings/saves"},{"type":"page","target":"settings/mods"}]}[[/launcher-actions]]""";
+        var actions = new StackPanel();
+        host.Children.Add(actions);
+        try
+        {
+            await Until(() => actions.IsLoaded, "native receipt panel loaded");
+            var receipt = new AiImportReceipt();
+            receipt.Observe(saveTool, true, saved);
+            receipt.Observe(modTool, true, installed);
+            int before = dispatched.Count;
+            foreach (string message in new[] { "", "已经导入。\n" + aliases })
+            {
+                string cleaned = CleanAssistantTextAndRenderActions(message, actions, imports: receipt);
+                if (cleaned.Trim() != (message.Length == 0 ? "" : "已经导入。"))
+                    throw new Exception("Unexpected import reply text");
+                var buttons = VisualDescendants<Button>(actions).ToArray();
+                if (buttons.Length != 2)
+                    throw new Exception("Expected two unique import receipt buttons");
+                var slots = VisualDescendants<TextBlock>(actions)
+                    .Single(b => AutomationProperties.GetAutomationId(b) == "AiImportedSlots");
+                if (!slots.Text.Contains('4') || dispatched.Count != before)
+                    throw new Exception("Missing slot 4 or unexpected navigation while rendering");
+                foreach (string page in new[] { "saves", "mods" })
+                {
+                    var button = buttons.Single(b => AutomationProperties.GetAutomationId(b) == "AiSuggestedAction_Page_" + page);
+                    Press(button);
+                    await Until(() => dispatched.Count == before + 1 && dispatched[^1] == page,
+                        "native receipt navigation " + page);
+                    before++;
+                }
+            }
+
+            var denied = new AiImportReceipt();
+            denied.Observe(saveTool, false, saved);
+            denied.Observe(modTool, false, installed);
+            var skipped = new AiImportReceipt();
+            skipped.Observe(saveTool, true, """{"ok":true,"imported":0,"skipped":1,"mappings":[{"targetSlot":4,"action":"skipped"}]}""");
+            skipped.Observe(modTool, true, """{"ok":true,"status":"completed","imported":[],"skipped":["m1"]}""");
+            foreach (var noImport in new[] { denied, skipped })
+            {
+                CleanAssistantTextAndRenderActions("", actions, imports: noImport);
+                if (VisualDescendants<Button>(actions).Any() ||
+                    VisualDescendants<TextBlock>(actions).Any(b => AutomationProperties.GetAutomationId(b) == "AiImportedSlots") ||
+                    dispatched.Count != before)
+                    throw new Exception("Denied or skipped import produced a receipt");
+            }
+            Program.Record("PASS native import receipts");
+        }
+        finally
+        {
+            host.Children.Remove(actions);
+        }
+    }
+
+    private static IEnumerable<T> VisualDescendants<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+                yield return match;
+            foreach (var descendant in VisualDescendants<T>(child))
+                yield return descendant;
+        }
     }
 
     private static Button? FindButton(DependencyObject parent, string name)
@@ -370,7 +447,14 @@ public sealed partial class AiChatDrawerPane
             if (File.Exists(destination)) throw new Exception("Preview modified target");
             var args = new JsonObject { ["scanId"] = scan["scanId"]!.ToString(),
                 ["itemIds"] = new JsonArray(scan["items"]![0]!["itemId"]!.ToString()) };
-            await RunAction("import_local_mods", args, allow);
+            var outcome = await RunAction("import_local_mods", args, allow);
+            var receipt = new AiImportReceipt();
+            receipt.Observe("import_local_mods", allow, outcome.ToJsonString());
+            var registered = LauncherWorkshopRegistry.Default().Load()
+                .Where(r => r.TargetRepo == "test/larp" && r.TargetVersion == "1").ToArray();
+            if (receipt.Mods != allow || (allow ? registered is not [{ Enabled: true }] : registered.Length != 0))
+                throw new Exception("Mod receipt or fresh registry readback mismatch");
+            Program.Record("PASS Mod receipt and registry readback " + allow);
             if (File.ReadAllText(source) != "fixture only" || File.Exists(destination) != allow ||
                 (allow && File.ReadAllText(destination) != "fixture only")) throw new Exception("Mod file mismatch");
             var retry = await RequestLocalModAsync("import_local_mods", args, ct);

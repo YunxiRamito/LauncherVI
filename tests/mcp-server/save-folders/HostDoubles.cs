@@ -76,10 +76,10 @@ namespace LauncherVI.Engine
         public string BackupDir { get; set; } = "";
         public int KeepBackups { get; set; } = 10;
         public bool AutoBackup { get; set; }
-        internal string ActiveSlot { get; set; } = "";
-        internal Dictionary<string, string> ActiveSlots { get; set; } = [];
-        internal Dictionary<string, string> PendingSlotSources { get; set; } = [];
-        internal Dictionary<string, string> PendingSlotActivations { get; set; } = [];
+        public string ActiveSlot { get; set; } = "";
+        public Dictionary<string, string> ActiveSlots { get; set; } = [];
+        public Dictionary<string, string> PendingSlotSources { get; set; } = [];
+        public Dictionary<string, string> PendingSlotActivations { get; set; } = [];
     }
     internal static class LauncherRuntime
     {
