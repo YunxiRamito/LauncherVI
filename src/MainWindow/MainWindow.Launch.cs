@@ -556,11 +556,11 @@ public sealed partial class MainWindow
             await ResolveNestedGameDirectoryAsync(job).ConfigureAwait(true);
         if (LauncherRuntime.GameReady())
         {
-            string? archiveError = await DescribeArchiveProblemAsync(job).ConfigureAwait(true);
-            if (archiveError is not null)
+            if (await DescribeArchiveProblemAsync(job).ConfigureAwait(true) is { } problem)
             {
+                string archiveError = problem.Message;
                 // 端口还没拉起来：任务标记失败 + 应用内错误框，和缓存预检失败同一条收尾。
-                ReportLaunchJobFailure(job, "launch-archives", archiveError);
+                ReportLaunchJobFailure(job, "launch-archives", operation: problem.Operation);
                 job.Finish(LauncherJobState.Failed, null, archiveError);
                 await FailAsync(_text.Get("launchGameArchivesTitle"), archiveError).ConfigureAwait(true);
                 return false;
@@ -594,7 +594,7 @@ public sealed partial class MainWindow
     /// 时不拦：那是给知道自己目录结构的用户留的口子，端口本身也认这个开关。
     /// </para>
     /// </summary>
-    private async Task<string?> DescribeArchiveProblemAsync(LauncherJob job)
+    private async Task<(string Operation, string Message)?> DescribeArchiveProblemAsync(LauncherJob job)
     {
         var settings = LauncherRuntime.Settings;
         string gameExe = LauncherRuntime.GameExePath();
@@ -649,20 +649,20 @@ public sealed partial class MainWindow
         if (check.ArchiveDir.Length > 0)
         {
             job.Log($"启动前预检未通过：{gameDir} 里没有归档，整套 .rpf 在 {check.ArchiveDir}", "error");
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesNestedFormat"),
-                check.ArchiveDir, gameDir) + dllNote;
+            return ("ArchivesNested", string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesNestedFormat"),
+                check.ArchiveDir, gameDir) + dllNote);
         }
 
         if (check.Missing.Count == LauncherGameAssets.Archives.Length)
         {
             job.Log($"启动前预检未通过：{gameDir} 里一个游戏归档都没有", "error");
-            return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesEmptyFormat"), gameDir) + dllNote;
+            return ("ArchivesEmpty", string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesEmptyFormat"), gameDir) + dllNote);
         }
 
         string list = string.Join("、", check.Missing);
         job.Log($"启动前预检未通过：{gameDir} 缺 {check.Missing.Count} 个归档 —— {list}", "error");
-        return string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesPartialFormat"),
-            check.Missing.Count, list, gameDir) + dllNote;
+        return ("ArchivesPartial", string.Format(CultureInfo.CurrentCulture, _text.Get("launchGameArchivesPartialFormat"),
+            check.Missing.Count, list, gameDir) + dllNote);
     }
 
     /// <summary>用户在启动参数里关掉了端口的归档检查吗（<c>DARNER_ARCHIVE_CHECK=0</c>）。</summary>
@@ -1159,17 +1159,15 @@ public sealed partial class MainWindow
             }
 
             failureStage = "launch-save";
-            string activeSlot = settings.Saves.ActiveSlots.TryGetValue(repo, out string? repoSlot) && repoSlot.Length > 0
-                ? repoSlot
-                : settings.Saves.ActiveSlot;
+            string activeSlot = LauncherSaves.ActiveSlotFor(settings, repo);
             string runtimeSavesDir = LauncherSaves.ResolveRuntimeSavesDir(plan.Env, LauncherPaths.DataDir);
             token.ThrowIfCancellationRequested();
             var pendingSave = LauncherSaves.ApplyPendingSlot(settings, repo, runtimeSavesDir,
                 () => LauncherSettingsStore.Save(settings));
             if (pendingSave is { Ok: false })
             {
-                ReportLaunchJobFailure(job, "launch-save", pendingSave.Error);
-                await FailAsync(_text.Get("launchFailedTitle"), pendingSave.Error ?? "同步存档失败")
+                ReportLaunchJobFailure(job, "launch-save", operation: pendingSave.FailureOperation);
+                await FailAsync(_text.Get("launchFailedTitle"), SaveFailureGuidance(pendingSave.FailureOperation, pendingSave.Error))
                     .ConfigureAwait(true);
                 return;
             }
@@ -1275,7 +1273,8 @@ public sealed partial class MainWindow
             _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
-                benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow, runVersion: runVersion);
+                benchmarkFpsObserver: benchmarkFpsObserver, exitedBeforeWindow: exitedBeforeWindow, runVersion: runVersion,
+                runContract: contractVersion, runPortDir: installed.PortDir);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || failureStage != "deploy-install")
         {
@@ -2113,7 +2112,7 @@ public sealed partial class MainWindow
 
             string state = ExtraState(settings, repo, extra.Id);
             bool isSeedExtra = RepositoryExtras.IsPipelineSeedExtra(extra);
-            if (RepositoryExtras.IsInstalled(state, target, extra))
+            if (await RepositoryExtras.IsOptionalInstalledForLaunchAsync(state, target, extra, installed.PortDir, token))
             {
                 job.Log($"可选文件 {extra.Id}：已就绪（{target}）", "debug");
                 if (!isSeedExtra && extra.Source is not { Files.Count: > 0 }
@@ -2411,7 +2410,8 @@ public sealed partial class MainWindow
     private async Task WatchGameExitAsync(Process process, LaunchPlan? plan, string repo,
         LauncherLarpLaunch.Output? larpOutput = null, GpuAdapter? larpGpu = null, bool larpRetried = false,
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null,
-        FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null)
+        FallbackFpsCollector? benchmarkFpsObserver = null, bool exitedBeforeWindow = false, string? runVersion = null,
+        RepositoryVersion? runContract = null, string? runPortDir = null)
     {
         bool forceStopped = false;
         int code = 0;
@@ -2581,6 +2581,16 @@ public sealed partial class MainWindow
             string reason = diagnosis.Hint.Length > 0 ? diagnosis.Hint : diagnosis.Title;
             if (diagnosis.Hint.Length > 0)
                 detail += $"\n{diagnosis.Hint}";
+            if (code == unchecked((int)0xC0000135) && runContract != null && runPortDir != null)
+            {
+                // Use the version actually started. An observed missing file is a lead,
+                // not proof that it was the particular DLL the loader requested.
+                string? key = await RuntimeEvidenceAsync(runContract, runPortDir, _lifetime.Token);
+                if (_closed) return;
+                if (key is "repoCheckRuntimeMissing" or "repoCheckRuntimeFailed")
+                    reason = _text.Get(key == "repoCheckRuntimeFailed" ? "launchRuntimeCheckFailed" : key);
+                if (key != null) detail += $"\n{_text.Get(key)}";
+            }
             if (larpFailures.HasFlag(LauncherLarpLaunch.Failure.DriverCapability))
             {
                 reason = _text.Get("launchLarpDriverCapability");

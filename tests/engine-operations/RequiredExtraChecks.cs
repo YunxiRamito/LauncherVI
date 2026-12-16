@@ -83,7 +83,19 @@ internal static class RequiredExtraChecks
             && await Ensure(flow, Offline, _ => RequiredExtraChoice.Cancel, "v2") == RequiredExtraResult.Cancelled,
             "no override across launches or versions");
         string path = Path.Combine(directory, "run.dll");
+        var mingw = Parse(spec.Replace("runtime", "mingw-runtime").Replace("true", "false")).Extras.Single();
+        string state = RepositoryExtras.InstalledState(mingw, directory);
+        Task<bool> Ready(string? saved) => RepositoryExtras.IsOptionalInstalledForLaunchAsync(
+            saved, directory, mingw, directory, default);
+        check(!mingw.Required && !await Ready(state), "missing optional MinGW returns to component selection");
+        File.WriteAllBytes(path, contents);
+        check(await Ready(state) && !await Ready(null), "only matching recorded MinGW files are ready");
+        var verified = await RepositoryExtras.EnsureAsync(mingw, directory, "test.exe", directory,
+            new Dictionary<string, string>(), (_, _) => { }, (_, _) => { }, default);
+        check(verified.Ok, "reinstall reuses verified MinGW DLLs without downloading");
         File.WriteAllBytes(path, [3, 2, 1]);
+        check(!await Ready(state) && File.ReadAllBytes(path).SequenceEqual(new byte[] { 3, 2, 1 }),
+            "on-disk MinGW corruption overrides a matching state without modifying files during inspection");
         check(await Ensure(flow, Offline, Force) == RequiredExtraResult.Cancelled
             && prompts[^1] == RequiredExtraPrompt.Integrity, "corruption supersedes prior override");
         File.Delete(path);

@@ -961,10 +961,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
 
         string selectedRepo = settings.Ui.SelectedRepo;
-        string pendingSourceDir = selectedRepo.Length > 0
-            && settings.Saves.PendingSlotSources.TryGetValue(selectedRepo, out string? pendingSrc)
-            ? LauncherSaves.CanonicalPath(pendingSrc)
-            : string.Empty;
+        string pendingSourceDir = LauncherSaves.CanonicalPath(LauncherSaves.PendingSlotSourceFor(settings, selectedRepo));
         string activeSlotId = ActiveSlotForCurrentRepo();
         bool activeRootHasActiveSlot = activeSlotId.Length > 0 && activeSlots.Any(s =>
             string.Equals(s.Id, activeSlotId, StringComparison.OrdinalIgnoreCase));

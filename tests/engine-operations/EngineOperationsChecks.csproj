@@ -9,6 +9,7 @@
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="SaveActivationChecks.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />
     <Compile Include="LaunchCheckTests.cs" />

@@ -339,6 +339,7 @@ internal sealed class SaveSettings
     public string ActiveSlot { get; set; } = string.Empty;
     public Dictionary<string, string> ActiveSlots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> PendingSlotSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PendingSlotActivations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool ApplyOnLaunch { get; set; }
 }
 
@@ -1075,9 +1076,14 @@ internal sealed class LauncherSettings
         Saves.BackupDir = Clean(Saves.BackupDir);
         Saves.KeepBackups = Math.Clamp(Saves.KeepBackups, 0, 200);
         Saves.ActiveSlot = Clean(Saves.ActiveSlot);
-        Saves.ActiveSlots ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var activeSlots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in Saves.ActiveSlots ?? [])
+            activeSlots[pair.Key] = pair.Value ?? string.Empty;
+        Saves.ActiveSlots = activeSlots;
         Saves.PendingSlotSources = new Dictionary<string, string>(
             Saves.PendingSlotSources ?? [], StringComparer.OrdinalIgnoreCase);
+        Saves.PendingSlotActivations = new Dictionary<string, string>(
+            Saves.PendingSlotActivations ?? [], StringComparer.OrdinalIgnoreCase);
 
         Clones ??= new Dictionary<string, CloneEntry>(StringComparer.OrdinalIgnoreCase);
         Installed ??= new Dictionary<string, InstalledPort>(StringComparer.OrdinalIgnoreCase);

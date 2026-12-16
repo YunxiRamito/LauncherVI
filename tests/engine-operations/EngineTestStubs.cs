@@ -70,8 +70,9 @@ internal sealed class SaveSettings
     internal bool AutoBackup { get; set; } = true;
     internal int KeepBackups { get; set; } = 10;
     internal string ActiveSlot { get; set; } = string.Empty;
-    internal Dictionary<string, string> ActiveSlots { get; } = new(StringComparer.OrdinalIgnoreCase);
-    internal Dictionary<string, string> PendingSlotSources { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, string> ActiveSlots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, string> PendingSlotSources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, string> PendingSlotActivations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 internal readonly record struct ProcessResult(int ExitCode, string Output, string Error)

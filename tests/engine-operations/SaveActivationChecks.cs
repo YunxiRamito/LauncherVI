@@ -1,0 +1,174 @@
+using System.IO.Compression;
+using LauncherVI.Engine;
+
+internal static class SaveActivationChecks
+{
+    private const string Slot = "SARC0015~f3ad35e1a05a7da0";
+
+    internal static void Run(string root, Action<bool, string> check, Func<string, string, string, string> fixture)
+    {
+        string work = Path.Combine(root, "activation");
+        check(LauncherPaths.IsInside(root, LauncherPaths.DataDir), "activation checks stay inside the isolated data directory");
+        foreach (int keep in new[] { 1, 10 })
+        foreach (bool throws in new[] { false, true })
+        {
+            string repo = $"Test/Port-{keep}-{throws}";
+            string dir = Path.Combine(work, repo);
+            string origin = Path.Combine(dir, "origin"), game = Path.Combine(dir, "game");
+            string current = fixture(game, Slot, "A");
+            string source = fixture(origin, Slot, "B");
+            var settings = new LauncherSettings();
+            settings.Saves.ActiveSlots[repo] = Slot;
+            settings.Saves.BackupDir = Path.Combine(dir, "archive");
+            settings.Saves.KeepBackups = keep;
+            settings.Saves.PendingSlotSources[repo] = origin; // 0.4.2 settings have no activation id.
+            LauncherSettings? disk = null;
+            int calls = 0;
+            bool Persist()
+            {
+                // Match Normalize replacing dictionaries even when the following write fails.
+                var saves = settings.Saves;
+                saves.PendingSlotSources = new(saves.PendingSlotSources, StringComparer.OrdinalIgnoreCase);
+                saves.PendingSlotActivations = new(saves.PendingSlotActivations, StringComparer.OrdinalIgnoreCase);
+                if (++calls == 1)
+                {
+                    check(File.ReadAllText(current) == "A", "intent is persisted before replacing the runtime slot");
+                    disk = new LauncherSettings();
+                    disk.Saves.ActiveSlots[repo] = Slot;
+                    disk.Saves.BackupDir = saves.BackupDir;
+                    disk.Saves.KeepBackups = keep;
+                    disk.Saves.PendingSlotSources[repo] = saves.PendingSlotSources[repo];
+                    disk.Saves.PendingSlotActivations[repo] = saves.PendingSlotActivations[repo];
+                    return true;
+                }
+                if (throws) throw new IOException("simulated write failure");
+                return false;
+            }
+            var failed = LauncherSaves.ApplyPendingSlot(settings, repo, game, Persist);
+            check(failed is { Ok: false, FailureOperation: "SavePersist" } && calls == 2 &&
+                settings.Saves.PendingSlotSources[repo] == origin &&
+                settings.Saves.PendingSlotActivations[repo] == disk!.Saves.PendingSlotActivations[repo] &&
+                File.ReadAllText(current) == "B", "final settings failure preserves activation proof and pending state");
+            string archive = Directory.GetFiles(settings.Saves.BackupDir, "*.zip").Single();
+            File.WriteAllText(current, "C");
+            File.Delete(source);
+            var retry = throws ? settings : disk!;
+            check(LauncherSaves.ApplyPendingSlot(retry, repo, Path.Combine(dir, "other"), () => true)
+                is { FailureOperation: "SaveConflict" }, "never finalize a different runtime directory");
+            var owner = Directory.GetParent(current)!.Parent!.Parent!;
+            string user = owner.FullName;
+            string other = user + "-other";
+            Directory.Move(user, other);
+            check(LauncherSaves.ApplyPendingSlot(retry, repo, game, () => true) is { FailureOperation: "SaveConflict" },
+                "a different owner with the same slot cannot consume the completion proof");
+            Directory.Move(other, user);
+            var done = LauncherSaves.ApplyPendingSlot(retry, repo, game, () => true);
+            check(done is { Ok: true } && !retry.Saves.PendingSlotSources.ContainsKey(repo) &&
+                !retry.Saves.PendingSlotActivations.ContainsKey(repo) && File.ReadAllText(current) == "C",
+                $"keep={keep} retry (reloaded={!throws}) preserves newer progress even when original source disappeared");
+            check(Directory.GetFiles(settings.Saves.BackupDir, "*.zip").Single() == archive &&
+                ReadArchive(archive) == "A", "pending retry preserves original backup bytes");
+            check(LauncherSaves.ApplyPendingSlot(retry, repo, game, () => throw new Exception()) is null,
+                "ordinary startup with no pending choice does not write");
+            File.WriteAllText(source, "D");
+            LauncherSaves.QueueSlotSource(retry, repo, origin);
+            check(LauncherSaves.ApplyPendingSlot(retry, repo, game, () => true) is { Ok: true } &&
+                File.ReadAllText(current) == "D", "explicitly reselecting the same slot is a new request");
+        }
+
+        var test = new LauncherSettings();
+        const string key = ""; // Global selection, inherited by a repository with no override.
+        string target = Path.Combine(work, "target"), from = Path.Combine(work, "from");
+        string runtimeFile = fixture(target, Slot, "original");
+        test.Saves.ActiveSlot = Slot;
+        test.Saves.BackupDir = Path.Combine(work, "backup");
+        SaveOperationResult? Apply(Func<bool> persist) => LauncherSaves.ApplyPendingSlot(test, "Other/Port", target, persist);
+        LauncherSaves.QueueSlotSource(test, key, "../relative");
+        check(Apply(() => true)?.FailureOperation == "SaveInvalid", "reject relative save path");
+        LauncherSaves.QueueSlotSource(test, key, from);
+        check(Apply(() => true)?.FailureOperation == "SaveSourceMissing" &&
+            test.Saves.PendingSlotActivations.Count == 0, "missing source can be retried without stale intent");
+        fixture(from, Slot, "replacement");
+        File.WriteAllText(test.Saves.BackupDir, "block");
+        check(Apply(() => true)?.FailureOperation == "SaveBackup" && test.Saves.PendingSlotActivations.Count == 0,
+            "backup failure does not start activation");
+        File.Delete(test.Saves.BackupDir);
+        check(Apply(() => false)?.FailureOperation == "SavePersist" && test.Saves.PendingSlotActivations.Count == 0 &&
+            File.ReadAllText(runtimeFile) == "original", "intent write failure leaves original slot untouched");
+        test.Saves.PendingSlotActivations[key] = Guid.NewGuid().ToString("N");
+        check(Apply(() => true)?.FailureOperation == "SaveConflict" && File.ReadAllText(runtimeFile) == "original",
+            "interrupted intent alone neither replays nor claims success");
+        LauncherSaves.QueueSlotSource(test, key, from);
+        check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
+            "explicit reselection after interrupted intent permits activation");
+        var provider = Directory.GetParent(runtimeFile)!.Parent!.Parent!.Parent!.Name;
+        Directory.CreateDirectory(Path.Combine(from, provider, "another-user", Slot, "v1"));
+        LauncherSaves.QueueSlotSource(test, key, from);
+        check(Apply(() => throw new Exception())?.FailureOperation == "SaveConflict" &&
+            test.Saves.PendingSlotActivations.Count == 0 && File.ReadAllText(runtimeFile) == "replacement",
+            "an empty duplicate slot cannot win source selection");
+        LauncherSaves.QueueSlotSource(test, key, target);
+        check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
+            "selecting the existing runtime slot can still touch and finalize it");
+        TestSelection(work, check, fixture);
+    }
+
+    private static void TestSelection(string work, Action<bool, string> check, Func<string, string, string, string> fixture)
+    {
+        const string a = "Owner/A", b = "Owner/B", other = "SARC0020~f3ad35e1a05a7da0";
+        string first = Path.Combine(work, "first"), second = Path.Combine(work, "second");
+        string original = fixture(first, Slot, "first");
+        string foreign = fixture(second, Slot, "second");
+        var settings = new LauncherSettings();
+        var saves = settings.Saves;
+        bool Select(string repo, string root, string slot) =>
+            LauncherSaves.TryMarkActiveSlot(settings, repo, root, slot, () => true);
+        SaveOperationResult Delete(string root, Func<bool> save) =>
+            LauncherSaves.DeleteSelectedSlot(settings, "owner/a", first, root, Slot, save);
+        Select(a, first, Slot);
+        saves.PendingSlotActivations[a] = "intent";
+        Select(b, second, other);
+        bool Fail()
+        {
+            saves.ActiveSlots = new(saves.ActiveSlots, StringComparer.OrdinalIgnoreCase);
+            saves.PendingSlotSources = new(saves.PendingSlotSources, StringComparer.OrdinalIgnoreCase);
+            saves.PendingSlotActivations = new(saves.PendingSlotActivations, StringComparer.OrdinalIgnoreCase);
+            throw new IOException();
+        }
+        bool StillSelected() => saves.ActiveSlot == other && saves.ActiveSlots[a] == Slot &&
+            saves.PendingSlotSources[a] == first && saves.PendingSlotActivations[a] == "intent";
+        check(!LauncherSaves.TryMarkActiveSlot(settings, a, second, other, Fail) && StillSelected(),
+            "failed selection restores the former slot, source and in-flight id");
+        check(Delete(first, () => false).FailureOperation == "SavePersist" && StillSelected() && File.Exists(original) &&
+            Delete(first, Fail).FailureOperation == "SavePersist" && StillSelected() && File.Exists(original),
+            "failed deletion settings commit never deletes the slot or forgets a pending activation");
+        bool persistedBeforeDelete = false;
+        check(Delete(first, () => persistedBeforeDelete = File.Exists(original) && !saves.PendingSlotSources.ContainsKey(a)).Ok &&
+            persistedBeforeDelete && !File.Exists(original) && !saves.PendingSlotActivations.ContainsKey(a) &&
+            LauncherSaves.ActiveSlotFor(settings, a) == "" && LauncherSaves.ActiveSlotFor(settings, b) == other &&
+            saves.ActiveSlot == other && saves.PendingSlotSources[b] == second,
+            "deleting A/X preserves B/Y and prevents A from inheriting Y");
+        fixture(first, Slot, "new");
+        Select(a, first, Slot);
+        Select(b, second, Slot);
+        Select("", second, Slot);
+        check(Delete(first, () => true).Ok && File.Exists(foreign) && LauncherSaves.ActiveSlotFor(settings, a) == "" &&
+            saves.ActiveSlots[b] == Slot && saves.PendingSlotSources[b] == second &&
+            LauncherSaves.PendingSlotSourceFor(settings, "Other/Port") == second &&
+            LauncherSaves.ApplyPendingSlot(settings, a, first, () => true) is null,
+            "same-id selections from another root survive, including global requests, without reviving the deleted slot");
+        fixture(first, Slot, "new");
+        Select(a, second, Slot);
+        check(Delete(first, () => false).Ok && saves.PendingSlotSources[a] == second,
+            "deleting unrelated same-id progress needs no settings write");
+        check(Delete(second, () => true).Ok && saves.ActiveSlot == "" && saves.PendingSlotSources.Count == 0 &&
+            !File.Exists(foreign), "deleting the shared source clears the bound global and per-repository requests");
+    }
+
+    private static string ReadArchive(string file)
+    {
+        using var zip = ZipFile.OpenRead(file);
+        using var input = new StreamReader(zip.Entries.Single(e => e.FullName.EndsWith("/0")).Open());
+        return input.ReadToEnd();
+    }
+}

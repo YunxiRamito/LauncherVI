@@ -25,14 +25,30 @@ internal readonly record struct LauncherNativeFault(int ProcessId, DateTime Star
     {
         if (!Eligible || !OperatingSystem.IsWindows() || !Reader.Wait(0)) return null;
         var identity = this;
-        var read = Task.Run(() =>
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+        CancellationToken token = timeout.Token;
+        var read = Task.Run(async () =>
         {
-            try { return identity.Query(); }
+            try { return await ReadRecentAsync(identity.Query, token).ConfigureAwait(false); }
             catch (Exception) { return null; } // Diagnostics must never suppress an ordinary receipt.
             finally { Reader.Release(); }
         });
-        try { return await read.WaitAsync(TimeSpan.FromMilliseconds(900)).ConfigureAwait(false); }
-        catch (TimeoutException) { return null; }
+        try { return await read.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return null; }
+    }
+
+    // Event 1000 can be published just after the process handle is signalled.
+    // Reopen the query for each snapshot without widening the identity/time filter.
+    internal static async Task<NativeFault?> ReadRecentAsync(Func<NativeFault?> query, CancellationToken token)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(attempt * 200, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (query() is { } fault) return fault;
+        }
+        return null;
     }
 
     private DateTime Earliest => ExitedUtc - StartedUtc > TimeSpan.FromSeconds(15)
