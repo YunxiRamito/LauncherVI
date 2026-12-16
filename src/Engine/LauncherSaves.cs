@@ -94,8 +94,9 @@ internal sealed class SaveOperationResult
     internal List<string> Removed { get; init; } = [];
 
     internal string? FailureOperation { get; init; }
-    internal static SaveOperationResult Fail(string error, string? operation = null) =>
-        new() { Ok = false, Error = error, FailureOperation = operation };
+    internal string? DiagnosticReason { get; init; }
+    internal static SaveOperationResult Fail(string error, string? operation = null, string? diagnosticReason = null) =>
+        new() { Ok = false, Error = error, FailureOperation = operation, DiagnosticReason = diagnosticReason };
 }
 
 /// <summary>
@@ -1127,6 +1128,20 @@ internal static partial class LauncherSaves
         settings.Saves.PendingSlotSources[key] = source;
     }
 
+    /// <summary>清除当前仓库（或继承的全局）待同步存档请求，保留磁盘上已有存档不动。</summary>
+    internal static bool ClearPendingSlot(LauncherSettings settings, string repo, Func<bool> persist)
+    {
+        string key = settings.Saves.ActiveSlots.ContainsKey(repo) ? repo : string.Empty;
+        if (!settings.Saves.PendingSlotSources.ContainsKey(key)
+            && !settings.Saves.PendingSlotActivations.ContainsKey(key))
+            return true;
+        return TryChangeSelection(settings, persist, saves =>
+        {
+            saves.PendingSlotSources.Remove(key);
+            saves.PendingSlotActivations.Remove(key);
+        });
+    }
+
     private static bool TryPersistActivation(Func<bool> persist)
     {
         try { return persist(); }
@@ -1135,18 +1150,38 @@ internal static partial class LauncherSaves
 
     // CanonicalPath resolves supported port aliases. Never follow links *inside* the
     // resolved save tree during backup or replacement, including dangling links.
-    private static bool TryFindActivationSlot(string root, string slot, out string? relative)
+    private static bool TryFindActivationSlot(string root, string slot, out string? relative) =>
+        TryFindActivationSlot(root, slot, out relative, out _);
+
+    private static bool TryFindActivationSlot(string root, string slot, out string? relative, out string? failureReason)
     {
         relative = null;
-        if (new DirectoryInfo(root).LinkTarget != null) return false;
-        if (!Directory.Exists(root)) return !File.Exists(root);
+        failureReason = null;
+        if (new DirectoryInfo(root).LinkTarget != null)
+        {
+            failureReason = "root-link";
+            return false;
+        }
+        if (!Directory.Exists(root))
+        {
+            if (File.Exists(root))
+            {
+                failureReason = "root-is-file";
+                return false;
+            }
+            return true;
+        }
         var pending = new Stack<string>();
         pending.Push(root);
         while (pending.TryPop(out string? dir))
         {
             foreach (var item in new DirectoryInfo(dir).EnumerateFileSystemInfos())
             {
-                if (item.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+                if (item.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    failureReason = "tree-reparse-point";
+                    return false;
+                }
                 if (item is DirectoryInfo) pending.Push(item.FullName);
             }
         }
@@ -1159,7 +1194,16 @@ internal static partial class LauncherSaves
             {
                 string dir = Path.Combine(user, slot);
                 if (!Directory.Exists(dir) && !File.Exists(dir)) continue;
-                if (relative != null || ReadSlot(dir) is null) return false;
+                if (relative != null)
+                {
+                    failureReason = "duplicate-slot";
+                    return false;
+                }
+                if (ReadSlot(dir) is null)
+                {
+                    failureReason = "incomplete-slot";
+                    return false;
+                }
                 relative = Path.GetRelativePath(root, dir);
             }
         }
@@ -1183,10 +1227,13 @@ internal static partial class LauncherSaves
         if (!IsSafeSlotId(slot) || string.IsNullOrWhiteSpace(source) || !Path.IsPathFullyQualified(source) ||
             string.IsNullOrWhiteSpace(targetSavesDir) || !Path.IsPathFullyQualified(targetSavesDir) ||
             slot.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-            return SaveOperationResult.Fail("待同步的存档路径或槽位无效，请重新选择存档。", "SaveInvalid");
+            return SaveOperationResult.Fail("待同步的存档路径或槽位无效，请重新选择存档。", "SaveInvalid", "invalid-input");
 
-        static SaveOperationResult Conflict() =>
-            SaveOperationResult.Fail("无法确认存档同步状态，请核对当前游戏进度后重新选择存档。", "SaveConflict");
+        SaveOperationResult Conflict(string reason)
+        {
+            LauncherLog.Write("saves", $"存档同步冲突（{reason}）：slot={slot}");
+            return SaveOperationResult.Fail("无法确认存档同步状态，请核对当前游戏进度后重新选择存档。", "SaveConflict", reason);
+        }
         static SaveOperationResult PersistFailed() =>
             SaveOperationResult.Fail("未能保存存档同步状态，请检查启动器数据目录后重试。", "SavePersist");
 
@@ -1196,30 +1243,35 @@ internal static partial class LauncherSaves
             string from = CanonicalPath(source);
             string to = CanonicalPath(targetSavesDir);
             bool same = string.Equals(from, to, StringComparison.OrdinalIgnoreCase);
-            if (Path.GetDirectoryName(from) is null || Path.GetDirectoryName(to) is null ||
-                (!same && (LauncherPaths.IsInside(from, to) || LauncherPaths.IsInside(to, from))))
-                return Conflict();
+            if (Path.GetDirectoryName(from) is null || Path.GetDirectoryName(to) is null)
+                return Conflict("volume-root");
+            if (!same && (LauncherPaths.IsInside(from, to) || LauncherPaths.IsInside(to, from)))
+                return Conflict("overlapping-paths");
 
             string marker = Path.Combine(LauncherPaths.DataDir, ".vi-slot-" + ActivationDigest(key.ToUpperInvariant()) + ".done");
             string Proof(string id, string relative) => ActivationDigest(id, slot, from, to, relative);
-            if (!TryFindActivationSlot(to, slot, out string? targetSlot) ||
-                Directory.Exists(marker) || new FileInfo(marker).LinkTarget != null) return Conflict();
+            if (!TryFindActivationSlot(to, slot, out string? targetSlot, out string? targetFailure))
+                return Conflict("target-" + (targetFailure ?? "invalid"));
+            if (Directory.Exists(marker) || new FileInfo(marker).LinkTarget != null)
+                return Conflict("marker-invalid");
             if (saves.PendingSlotActivations.TryGetValue(key, out string? previous))
             {
                 var proof = new FileInfo(marker);
                 if (!Guid.TryParseExact(previous, "N", out _) || targetSlot is null ||
                     !proof.Exists || proof.Length != 64 || File.ReadAllText(marker) != Proof(previous, targetSlot))
-                    return Conflict();
+                    return Conflict("interrupted-intent");
             }
             else
             {
                 string? sourceSlot = targetSlot;
-                if (!same && !TryFindActivationSlot(from, slot, out sourceSlot)) return Conflict();
+                if (!same && !TryFindActivationSlot(from, slot, out sourceSlot, out string? sourceFailure))
+                    return Conflict("source-" + (sourceFailure ?? "invalid"));
                 if (sourceSlot is null)
-                    return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。", "SaveSourceMissing");
+                    return SaveOperationResult.Fail("在选中的来源目录找不到该存档槽。", "SaveSourceMissing", "source-missing");
                 if (!same && targetSlot != null)
                 {
-                    if (!sourceSlot.Equals(targetSlot, StringComparison.OrdinalIgnoreCase)) return Conflict();
+                    if (!sourceSlot.Equals(targetSlot, StringComparison.OrdinalIgnoreCase))
+                        return Conflict("cross-user-slot");
                     operation = "SaveBackup";
                     var backup = Backup(settings, to, "before-activate", automatic: true);
                     if (!backup.Ok) return SaveOperationResult.Fail(backup.Error, operation);

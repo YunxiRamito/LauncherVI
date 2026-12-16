@@ -21,6 +21,7 @@ public sealed partial class MainWindow
     private const double VersionBadgeDesignCornerRadius = 4;
 
     private int _cornerRadiiSynced;
+    private readonly HashSet<FrameworkElement> _pendingCornerSync = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// 窗口风格的总出口：资源级 + 代码级 + 元素级一次改完。
@@ -153,7 +154,7 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// 面板刚展开时它的视觉子树还没建起来（UserControl 的模板要等第一次布局），
-    /// 所以先补一遍，再挂一次性 LayoutUpdated 等布局落地后补第二遍。
+    /// 所以先补一遍，再挂一次性 LayoutUpdated 等布局落地后延后一帧补第二遍（避免在 LayoutUpdated 内同步改 DP 触发 LayoutCycle）。
     /// </summary>
     internal void SyncCornerRadiiAfterLayout(FrameworkElement? pane)
     {
@@ -165,14 +166,26 @@ public sealed partial class MainWindow
         if (!LauncherCornerStyle.Rounded)
             LauncherLog.Write("appearance", $"{pane.GetType().Name} 直角补扫：{swept} 个元素");
 
+        if (!_pendingCornerSync.Add(pane))
+            return;
+
         EventHandler<object>? handler = null;
         handler = (_, _) =>
         {
             pane.LayoutUpdated -= handler;
-            int afterLayout = LauncherCornerStyle.Sweep(pane);
-            _cornerRadiiSynced += afterLayout;
-            if (afterLayout > 0 && !LauncherCornerStyle.Rounded)
-                LauncherLog.Write("appearance", $"{pane.GetType().Name} 直角补扫（布局后）：{afterLayout} 个元素");
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    _pendingCornerSync.Remove(pane);
+                    if (_closed || !pane.IsLoaded)
+                        return;
+                    int afterLayout = LauncherCornerStyle.Sweep(pane);
+                    _cornerRadiiSynced += afterLayout;
+                    if (afterLayout > 0 && !LauncherCornerStyle.Rounded)
+                        LauncherLog.Write("appearance", $"{pane.GetType().Name} 直角补扫（布局后）：{afterLayout} 个元素");
+                }))
+            {
+                _pendingCornerSync.Remove(pane);
+            }
         };
         pane.LayoutUpdated += handler;
     }

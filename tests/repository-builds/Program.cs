@@ -3746,7 +3746,8 @@ Check(!LauncherLaunchMerge.LeonidaRayTracingEnabled(string.Empty), "光追空值
 // ---- 端口 registry：四张表合并后不能丢项 -------------------------------------------
 // 这四张表以前分散在四个文件里，新增端口要同时命中才算「完整支持」。
 // 合并时最容易出的事故是漏项——而且不会报错，只是某个功能静默失效。
-Check(LauncherPortRegistry.KnownProcessNames.Length == 12, "端口进程名表 12 项");
+Check(LauncherPortRegistry.KnownProcessNames.Length == 13, "端口进程名表 13 项");
+Check(LauncherPortRegistry.KnownProcessNames.Contains("victory-amd"), "进程名表包含 victory-amd");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("foxhound"), "进程名表保留 foxhound");
 Check(LauncherPortRegistry.KnownProcessNames.Contains("game_scarlett_master"), "进程名表保留 game_scarlett_master");
 Check(LauncherPortRegistry.KnownSaveHomes.Length == 9, "存档 home 表 9 项");

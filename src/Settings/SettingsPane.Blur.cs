@@ -1,3 +1,5 @@
+using Microsoft.UI.Xaml;
+
 namespace LauncherVI;
 
 public sealed partial class SettingsPane
@@ -7,7 +9,8 @@ public sealed partial class SettingsPane
     private void EnsureHomeBlur()
     {
         _homeBlur ??= new LauncherOverlayBlur(HomeBlur, Backdrop, "Settings", PaneSurface);
-        _homeBlur.Update(_appearance.MotionEffects == AppearanceMotionEffects.Full && !_highContrast,
+        _homeBlur.Update(Visibility == Visibility.Visible && HomeBlur.IsLoaded
+            && _appearance.MotionEffects == AppearanceMotionEffects.Full && !_highContrast,
             BackdropAcrylic.TintColor);
     }
 

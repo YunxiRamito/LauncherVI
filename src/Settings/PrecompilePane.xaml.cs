@@ -406,18 +406,26 @@ public sealed partial class PrecompilePane : UserControl
         bool reported = false;
         try
         {
-            var (ok, error, cacheDir, exitCode) = contractPlan is not null
+            var precompileResult = contractPlan is not null
                 ? await LauncherPrecompile.RunPlanAsync(job, contractPlan, token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true)
                 : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                     LauncherRuntime.GameExePath(), token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true);
+            bool ok = precompileResult.Ok;
+            string error = precompileResult.Error;
+            string cacheDir = precompileResult.CacheDir;
+            string exitText = precompileResult.ExitCode is { } code
+                ? code.ToString(CultureInfo.InvariantCulture)
+                : "未启动";
             // 面板上没有日志页，但失败排查全靠这一行：写进日志文件，别只留在界面上。
-            LauncherLog.Write("precompile", $"预编译进程退出码 {exitCode.ToString(CultureInfo.InvariantCulture)}（缓存 {cacheDir}）");
+            LauncherLog.Write("precompile", $"预编译进程退出码 {exitText}（缓存 {cacheDir}）");
             if (!ok && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
             {
                 reported = true;
-                MainWindow.ReportLaunchFailure("precompile", error, exitCode: exitCode, repo: repo, operation: "Manual",
+                MainWindow.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
+                    exitCode: precompileResult.ExitCode, repo: repo,
+                    operation: precompileResult.FailureOperation ?? "Manual",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
             }
             completed = ok;

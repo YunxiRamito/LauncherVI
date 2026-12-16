@@ -240,7 +240,8 @@ internal sealed class LauncherThemeSoundPlayer : IDisposable
     }
 
     private static bool IsPlaybackError(Exception error) => error is InvalidOperationException or IOException or
-        UnauthorizedAccessException or COMException or ArgumentException or TimeoutException or NotSupportedException;
+        UnauthorizedAccessException or COMException or ArgumentException or TimeoutException or NotSupportedException or
+        InvalidCastException or NotImplementedException or ObjectDisposedException;
 
     /// <summary>
     /// 一个音效文件对应一个长期存活的播放器。MediaSource 只挂一次，

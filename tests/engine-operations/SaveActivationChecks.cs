@@ -96,17 +96,31 @@ internal static class SaveActivationChecks
         check(Apply(() => false)?.FailureOperation == "SavePersist" && test.Saves.PendingSlotActivations.Count == 0 &&
             File.ReadAllText(runtimeFile) == "original", "intent write failure leaves original slot untouched");
         test.Saves.PendingSlotActivations[key] = Guid.NewGuid().ToString("N");
-        check(Apply(() => true)?.FailureOperation == "SaveConflict" && File.ReadAllText(runtimeFile) == "original",
-            "interrupted intent alone neither replays nor claims success");
+        var interrupted = Apply(() => true);
+        check(interrupted?.FailureOperation == "SaveConflict" && interrupted?.DiagnosticReason == "interrupted-intent" &&
+            File.ReadAllText(runtimeFile) == "original",
+            "interrupted intent alone neither replays nor claims success and records diagnostic reason");
+        check(!LauncherSaves.ClearPendingSlot(test, "Other/Port", () => false) &&
+            test.Saves.PendingSlotSources.ContainsKey(key) && test.Saves.PendingSlotActivations.ContainsKey(key),
+            "ClearPendingSlot rolls back when settings persistence fails");
+        check(LauncherSaves.ClearPendingSlot(test, "Other/Port", () => true) &&
+            !test.Saves.PendingSlotSources.ContainsKey(key) && !test.Saves.PendingSlotActivations.ContainsKey(key) &&
+            test.Saves.ActiveSlot == Slot && File.ReadAllText(runtimeFile) == "original" &&
+            Apply(() => true) is null,
+            "ClearPendingSlot clears stuck pending activation without deleting active slot or save files");
         LauncherSaves.QueueSlotSource(test, key, from);
         check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
             "explicit reselection after interrupted intent permits activation");
         var provider = Directory.GetParent(runtimeFile)!.Parent!.Parent!.Parent!.Name;
         Directory.CreateDirectory(Path.Combine(from, provider, "another-user", Slot, "v1"));
         LauncherSaves.QueueSlotSource(test, key, from);
-        check(Apply(() => throw new Exception())?.FailureOperation == "SaveConflict" &&
+        var duplicateSource = Apply(() => throw new Exception());
+        check(duplicateSource?.FailureOperation == "SaveConflict" &&
+            duplicateSource?.DiagnosticReason is "source-duplicate-slot" or "source-incomplete-slot" &&
             test.Saves.PendingSlotActivations.Count == 0 && File.ReadAllText(runtimeFile) == "replacement",
             "an empty duplicate slot cannot win source selection");
+        check(LauncherPortRegistry.KnownProcessNames.Contains("victory-amd", StringComparer.OrdinalIgnoreCase),
+            "KnownProcessNames includes victory-amd");
         LauncherSaves.QueueSlotSource(test, key, target);
         check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
             "selecting the existing runtime slot can still touch and finalize it");

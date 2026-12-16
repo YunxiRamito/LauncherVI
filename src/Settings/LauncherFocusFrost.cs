@@ -76,12 +76,16 @@ internal sealed class LauncherFocusFrost
 
     private static void SyncEntryGeometry(FrostEntry entry)
     {
-        entry.FrostLayer.CornerRadius = InnerCornerRadius(entry.Button.CornerRadius, entry.Button.BorderThickness);
+        var corner = InnerCornerRadius(entry.Button.CornerRadius, entry.Button.BorderThickness);
+        if (entry.FrostLayer.CornerRadius != corner)
+            entry.FrostLayer.CornerRadius = corner;
         // Bordered buttons already draw their own outer rounded border; adding a second inner border
         // on FrostLayer creates a bright seam/double-border gap between the outer stroke and fill.
-        entry.FrostLayer.BorderThickness = HasBorder(entry.Button.BorderThickness)
+        var border = HasBorder(entry.Button.BorderThickness)
             ? new Thickness(0)
             : new Thickness(entry.IsPrimaryAccent ? 1.5 : 1);
+        if (entry.FrostLayer.BorderThickness != border)
+            entry.FrostLayer.BorderThickness = border;
     }
 
     private static void SaveOriginalBorderBrush(FrostEntry entry)

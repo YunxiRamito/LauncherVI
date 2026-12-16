@@ -28,6 +28,7 @@ internal static class LauncherPortRegistry
         "minixs",
         "darner",
         "victory",
+        "victory-amd",
         "revictory",
         "leonida",
         "vida",

@@ -166,6 +166,16 @@ try
         1, "v1.2")!.Type.EndsWith(".quota"), "quota takes priority over transport");
     Check(LauncherFailureReport.Create("launch-save", null, authFailure, null, "owner/port", "SaveCopy",
         1, "v1.2")!.Type.EndsWith(".SaveCopy"), "unrelated operation is not diagnosed as TLS");
+    var avBlocked = LauncherFailureReport.Create("precompile", "blocked",
+        new System.ComponentModel.Win32Exception(225), null, "ByBogdy/victory-bogdy", "Optional", 0.002, "2.4.0")!;
+    Check(avBlocked.Type == "launch-failure.precompile.antivirus-blocked"
+        && avBlocked.Message.Contains("win32=225 ") && avBlocked.Message.Contains("exit=- "),
+        "precompile AV block reports win32=225 instead of fake exit-FFFFFFFF");
+    var precompileMissing = LauncherFailureReport.Create("precompile", @"预编译程序不存在：D:\private\victory-amd.exe",
+        null, null, "ByBogdy/victory-bogdy", "Missing", 0.001, "2.4.0")!;
+    Check(precompileMissing.Type == "launch-failure.precompile.missing"
+        && precompileMissing.Message.Contains("exit=- ") && !precompileMissing.ToString().Contains("private"),
+        "precompile missing executable reports missing with null exit");
     Check(tail.Contains("hr=0x80070490 stack=absent uiThread=True"), "stackless COM failure");
     Check(tail.Contains("Settings/ConnectionButton") && tail.Contains("Tap/Other"), "recent UI actions");
     Check(tail.Split("Focus/TextBox").Length == 11, "12 entry ring");

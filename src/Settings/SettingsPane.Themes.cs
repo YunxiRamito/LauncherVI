@@ -130,9 +130,9 @@ public sealed partial class SettingsPane
         {
             var options = new List<ThemePackOption> { new(string.Empty, _text("themePackNone")) };
             options.AddRange(_themePacks.Select(theme => new ThemePackOption(theme.Id, theme.DisplayName)));
-            ActiveThemePackComboBox.ItemsSource = options;
-            ActiveThemePackComboBox.SelectedValue = options.Any(option => option.Id == _appearance.ActiveThemePackId)
-                ? _appearance.ActiveThemePackId : string.Empty;
+            string selectedPackId = options.Any(option => option.Id == _appearance.ActiveThemePackId)
+                ? _appearance.ActiveThemePackId ?? string.Empty : string.Empty;
+            SyncComboBoxOptions(ActiveThemePackComboBox, options, selectedPackId);
 
             var selectedTheme = _themePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
             ThemeIntroToggle.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
@@ -168,9 +168,9 @@ public sealed partial class SettingsPane
                 sounds.Add(new ThemeSoundOption(_appearance.SelectedKeySoundProfileId,
                     string.Format(_text("themeKeySoundUnavailableFormat"), _appearance.SelectedKeySoundProfileId)));
             }
-            ThemeKeySoundComboBox.ItemsSource = sounds;
-            ThemeKeySoundComboBox.SelectedValue = sounds.Any(option => option.Id == _appearance.SelectedKeySoundProfileId)
-                ? _appearance.SelectedKeySoundProfileId : string.Empty;
+            string selectedSoundId = sounds.Any(option => option.Id == _appearance.SelectedKeySoundProfileId)
+                ? _appearance.SelectedKeySoundProfileId ?? string.Empty : string.Empty;
+            SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSoundId);
             ThemeKeySoundComboBox.IsEnabled = true;
             ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
@@ -210,7 +210,6 @@ public sealed partial class SettingsPane
             UseThemeColorOverride = hasColor,
             UseGameLoadingScreen = hasLoading
         });
-        UpdateThemePackControls();
     }
 
     private void ThemeIntroToggle_Toggled(object sender, RoutedEventArgs args)
