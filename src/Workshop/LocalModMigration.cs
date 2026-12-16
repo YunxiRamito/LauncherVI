@@ -71,6 +71,39 @@ internal sealed class LocalModMigration
         static bool Exists(string path) => File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
     }
 
+    internal static (McpLocalPath[] Folders, bool Truncated) FindModFolders(
+        McpLocalPath source, McpFilePolicy policy, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (policy.Blocks(source)) throw new InvalidDataException();
+        using var root = new McpWindowsFiles.Chain(source, source.Parts.Length);
+        if (source.Leaf.Equals("mods", StringComparison.OrdinalIgnoreCase)) return ([source], false);
+
+        // Probe only a fixed child name under each pinned directory. Never enumerate
+        // package names or open files until the player chooses a candidate.
+        var (names, truncated) = McpWindowsFiles.Enumerate(root.Directory, 512, ct);
+        List<McpLocalPath> folders = [];
+        foreach (string? name in names.Order(StringComparer.OrdinalIgnoreCase).Prepend<string?>(null))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (name is not null && (!McpLocalPath.SafeName(name) ||
+                name.Equals("mods", StringComparison.OrdinalIgnoreCase))) continue;
+            try
+            {
+                var parentPath = name is null ? source.Value : Path.Combine(source.Value, name);
+                var candidate = McpLocalPath.Parse(Path.Combine(parentPath, "mods"));
+                if (policy.Blocks(candidate)) continue;
+                using var parent = name is null ? null : McpWindowsFiles.Open(root.Directory, name, directoryOnly: true);
+                using var mods = McpWindowsFiles.Open(parent ?? root.Directory, "mods", directoryOnly: true, missingOk: true);
+                if (mods is null) continue;
+                if (folders.Count == 32) { truncated = true; break; }
+                folders.Add(candidate);
+            }
+            catch (McpFileFault) { /* Skip non-directories, links and inaccessible entries. */ }
+        }
+        return (folders.ToArray(), truncated);
+    }
+
     internal static LocalModScan Scan(McpLocalPath source, ModTargetBuild target, McpFilePolicy policy,
         LauncherWorkshopRegistry registry, CancellationToken ct)
     {

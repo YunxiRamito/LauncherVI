@@ -56,9 +56,62 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    Check("AI Mod discovery only offers shallow, permitted mods directories in stable order", () =>
+    {
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "old-launcher")).FullName;
+        string Folder(string relative) => Directory.CreateDirectory(Path.Combine(root, relative)).FullName;
+        var direct = Folder("mods");
+        var last = Folder(@"z\mods");
+        var first = Folder(@"A\MoDs");
+        Folder(@"deep\nested\mods");
+        Folder(@".git\mods");
+        var blocked = Folder(@"excluded\mods");
+        File.WriteAllBytes(Path.Combine(root, "ordinary.dll"), [1]);
+        File.WriteAllBytes(Path.Combine(Folder("fake"), "mods"), [2]);
+        var policy = new McpFilePolicy([], protectedTrees: [blocked]);
+        var (folders, truncated) = LocalModMigration.FindModFolders(McpLocalPath.Parse(root), policy, default);
+        Assert(!truncated && folders.Select(f => f.Value).SequenceEqual([direct, first, last], StringComparer.OrdinalIgnoreCase),
+            "unexpected discovery order or scope");
+        var self = LocalModMigration.FindModFolders(McpLocalPath.Parse(first), policy, default);
+        Assert(!self.Truncated && self.Folders.Single().Value == first, "explicit mods directory lost");
+        try
+        {
+            LocalModMigration.FindModFolders(McpLocalPath.Parse(blocked), policy, default);
+            throw new InvalidOperationException("protected root accepted");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            LocalModMigration.FindModFolders(McpLocalPath.Parse(Path.Combine(root, "ordinary.dll")), policy, default);
+            throw new InvalidOperationException("file root accepted");
+        }
+        catch (McpFileFault) { }
+    });
+    Check("AI Mod discovery bounds entries and candidates and honors cancellation", () =>
+    {
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "many-builds")).FullName;
+        var path = McpLocalPath.Parse(root);
+        var policy = new McpFilePolicy([]);
+        for (int i = 0; i < 33; i++)
+            Directory.CreateDirectory(Path.Combine(root, $"build{i:D2}", "mods"));
+        var result = LocalModMigration.FindModFolders(path, policy, default);
+        Assert(result.Truncated && result.Folders.Length == 32 && result.Folders[^1].Parent == Path.Combine(root, "build31"),
+            "candidate limit failed");
+        try
+        {
+            LocalModMigration.FindModFolders(path, policy, new CancellationToken(true));
+            throw new InvalidOperationException("cancellation ignored");
+        }
+        catch (OperationCanceledException) { }
+        var crowded = Directory.CreateDirectory(Path.Combine(testRoot, "many-files")).FullName;
+        for (int i = 0; i < 513; i++) File.WriteAllBytes(Path.Combine(crowded, $"{i}.dll"), []);
+        var empty = LocalModMigration.FindModFolders(McpLocalPath.Parse(crowded), policy, default);
+        Assert(empty.Truncated && empty.Folders.Length == 0, "entry limit failed");
+    });
     Check("AI Mod migration previews layout and never overwrites or moves originals", () =>
     {
-        var source = Directory.CreateDirectory(Path.Combine(testRoot, "import-source")).FullName;
+        var legacy = Path.Combine(testRoot, "import-source");
+        var source = Directory.CreateDirectory(Path.Combine(legacy, "build", "mods")).FullName;
         var build = Directory.CreateDirectory(Path.Combine(testRoot, "import-target")).FullName;
         var target = new ModTargetBuild("test/repo", "1", "abc", build);
         var ledger = Path.Combine(testRoot, "migration.json");
@@ -70,7 +123,8 @@ try
         File.WriteAllBytes(Path.Combine(source, "b.zip"), CreateZipBytes(("mods/b.dll", [3]), ("mods/sub/file.ini", [4])));
         File.WriteAllBytes(Path.Combine(source, "c.zip"), CreateZipBytes(("mods/../escape.dll", [5])));
         File.WriteAllBytes(Path.Combine(source, "d.zip"), CreateZipBytes(("mods/a.dll", [7])));
-        LocalModScan Scan() => LocalModMigration.Scan(McpLocalPath.Parse(source), target, policy, reg, default);
+        var selected = LocalModMigration.FindModFolders(McpLocalPath.Parse(legacy), policy, default).Folders.Single();
+        LocalModScan Scan() => LocalModMigration.Scan(selected, target, policy, reg, default);
         var scan = Scan();
         Assert(scan.Items.Length == 4 && scan.Items[0].Status == "ready" && scan.Items[1].Status == "ready" &&
             scan.Items[2].Status != "ready", "unexpected preview " + string.Join(",",scan.Items.Select(i => i.Status)));

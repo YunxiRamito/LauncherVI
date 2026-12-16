@@ -62,7 +62,7 @@ internal sealed record AiManagedAction(string Id, bool? Enabled = null, string? 
     internal static void AdvertiseLocalMods(JsonArray tools)
     {
         tools.Add(Tool("scan_local_mods",
-            "Preview a local Mod folder or .dll/.zip after native consent. Omit path to let the user pick a folder. Defaults to the selected deployed repo. Report conflicts and skipped items. Layout checks do not establish runtime compatibility or trust.",
+            "Preview .dll/.zip mods with consent. Omit path for the picker. In an old launcher folder the user can choose Find mods, then select one folder. Defaults to selected build. Report conflicts and skips. Never assume compatibility or trust.",
             new JsonObject { ["path"] = Type("string"), ["targetRepo"] = Type("string"), ["targetVersion"] = Type("string") },
             new JsonArray()));
         tools.Add(Tool("import_local_mods",

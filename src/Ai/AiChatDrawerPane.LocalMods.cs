@@ -6,6 +6,8 @@ using LauncherVI.Engine;
 using LauncherVI.Mcp;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -39,6 +41,7 @@ public sealed partial class AiChatDrawerPane
     private (bool, string, string) ModError(string code) =>
         (false, JsonSerializer.Serialize(new { ok = false, error = code }),
             code == "rollback_incomplete" ? T("aiModIncomplete", "回退未完成，请检查目标目录和 Mod 列表。") :
+            code == "no_mod_folders" ? T("aiModFindEmpty", "未找到可访问的 mods 文件夹，请直接选择 Mod 所在的文件夹。") :
             code == "cancelled" ? T("cancel", "取消") : T("aiModStopped", "Mod 操作未完成"));
 
     private async Task<(bool, string, string)> HandleLocalModAsync(string name, JsonObject args, CancellationToken ct)
@@ -51,23 +54,49 @@ public sealed partial class AiChatDrawerPane
         bool Running() => _orchestrator.CaptureLauncherContext?.Invoke()?.TrackedGameRunning == true ||
             McpToolHelpers.DetectRunningGameProcesses(LauncherRuntime.Settings).Running;
         if (!Active() || XamlRoot is not { } root) return ModError("cancelled");
-        async Task<bool> Approve(string title, string detail)
+        async Task<ContentDialogResult> Confirm(string title, string detail, bool offerSearch = false, ComboBox? choices = null)
         {
-            if (!Active()) return false;
+            if (!Active()) return ContentDialogResult.None;
+            var description = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            var scroll = new ScrollViewer
+            {
+                MaxHeight = 300, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
             var dialog = new ContentDialog
             {
-                XamlRoot = root, Title = title,
-                Content = new ScrollViewer
-                {
-                    MaxHeight = 300, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
-                },
-                PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+                XamlRoot = root, Title = title, Content = scroll,
+                PrimaryButtonText = offerSearch ? T("aiModHere", "检查当前") : T("aiFileOnce", "仅允许本次"),
+                SecondaryButtonText = offerSearch ? T("aiModFind", "查找 mods") : "",
                 CloseButtonText = T("cancel", "取消"), DefaultButton = ContentDialogButton.Close
             };
+            if (choices is not null)
+            {
+                // Display the full path below the picker even when the closed item is elided.
+                var pathText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+                AutomationProperties.SetLiveSetting(pathText, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+                var panel = new StackPanel { Spacing = 10 };
+                if (!_reduceMotion)
+                    panel.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 3 } };
+                panel.Children.Add(description);
+                panel.Children.Add(choices);
+                panel.Children.Add(pathText);
+                scroll.Content = panel;
+                dialog.IsPrimaryButtonEnabled = false;
+                choices.SelectionChanged += (_, _) =>
+                {
+                    pathText.Text = choices.SelectedItem as string ?? "";
+                    dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0;
+                };
+            }
+            else scroll.Content = description;
             _fileApprovalDialog = dialog;
             using var cancel = ct.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
-            try { return Active() && await ShowAiDialogAsync(dialog) == ContentDialogResult.Primary && Active(); }
+            try
+            {
+                if (!Active()) return ContentDialogResult.None;
+                var answer = await ShowAiDialogAsync(dialog);
+                return Active() ? answer : ContentDialogResult.None;
+            }
             finally { _fileApprovalDialog = null; }
         }
         string? Text(string key) => args[key] is JsonValue v && v.TryGetValue<string>(out var s) &&
@@ -95,8 +124,32 @@ public sealed partial class AiChatDrawerPane
             var source = McpLocalPath.Parse(path.Replace('/', '\\').TrimEnd('\\'));
             var policy = McpLauncherFilePolicy.Load();
             if (policy.Blocks(source)) return ModError("protected_path");
-            if (!await Approve(title, T("aiModScanDetail", "仅检查所选文件或文件夹第一层的 DLL 和 ZIP。助手会收到文件名和布局检查结果，不会收到文件内容。") +
-                "\n\n" + source.Value + "\n→ " + target.Repo + " · " + target.Version)) return ModError("cancelled");
+            string scope = T("aiModScanDetail", "仅检查所选文件或文件夹第一层的 DLL 和 ZIP。助手会收到文件名和布局检查结果，不会收到文件内容。");
+            string targetLabel = "\n→ " + target.Repo + " · " + target.Version;
+            bool offerSearch = !source.Leaf.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
+                (Text("path") is null || Path.GetExtension(source.Leaf).ToLowerInvariant() is not (".dll" or ".zip"));
+            string find = offerSearch ? "\n\n" + T("aiModFindDetail", "选了旧启动器目录？可在本机查找两层以内名为 mods 的文件夹，再选择要检查的一个。") : "";
+            var answer = await Confirm(title, scope + find + "\n\n" + source.Value + targetLabel, offerSearch);
+            if (answer == ContentDialogResult.Secondary && offerSearch)
+            {
+                var found = await Task.Run(() => LocalModMigration.FindModFolders(source, policy, ct), ct);
+                if (!Active()) return ModError("cancelled");
+                if (found.Folders.Length == 0) return ModError("no_mod_folders");
+                var choices = new ComboBox
+                {
+                    PlaceholderText = T("aiModChoose", "选择 Mod 来源文件夹"),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    ItemsSource = found.Folders.Select(f => f.Value).ToArray(), SelectedIndex = -1
+                };
+                AutomationProperties.SetAutomationId(choices, "AiModSourceFolder");
+                AutomationProperties.SetName(choices, choices.PlaceholderText);
+                string limit = found.Truncated ? "\n" + T("aiModFindLimit", "仅列出部分结果。找不到目标时，请直接选择对应的 mods 文件夹。") : "";
+                answer = await Confirm(choices.PlaceholderText, scope + limit + targetLabel, choices: choices);
+                if (answer != ContentDialogResult.Primary || choices.SelectedIndex < 0) return ModError("cancelled");
+                source = found.Folders[choices.SelectedIndex];
+            }
+            if (answer != ContentDialogResult.Primary) return ModError("cancelled");
+            policy = McpLauncherFilePolicy.Load();
             var scan = await Task.Run(() => LocalModMigration.Scan(source, target, policy, LauncherWorkshopRegistry.Default(), ct), ct);
             if (!Active()) return ModError("cancelled");
             _modPreview = (session, scan);
@@ -130,7 +183,8 @@ public sealed partial class AiChatDrawerPane
             "\n\n" + preview.Source + "\n→ " + preview.Target.Repo + " · " + preview.Target.Version + "\n" + preview.Target.Directory +
             "\n\n" + string.Join("\n\n", selected.Select(i => Path.GetFileName(i.File) + " · SHA256 " + i.Sha256[..12] +
                 "\n" + string.Join("\n", i.Destinations!.Select(p => "→ " + p))));
-        if (!await Approve(T("aiModImportTitle", "将这些 Mod 导入启动器？"), detail)) return ModError("cancelled");
+        if (await Confirm(T("aiModImportTitle", "将这些 Mod 导入启动器？"), detail) != ContentDialogResult.Primary)
+            return ModError("cancelled");
         using var operation = LauncherRuntime.PortOperation.TryEnter();
         if (operation is null) return ModError("busy");
         if (!SameTarget()) return ModError("target_changed");

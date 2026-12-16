@@ -280,15 +280,73 @@ public sealed partial class AiChatDrawerPane
 
     private async Task CheckModsAsync(CancellationToken ct)
     {
-        var folder = Directory.CreateDirectory(Path.Combine(Program.Root, "旧启动器", "mods")).FullName;
+        var oldLauncher = Path.Combine(Program.Root, "旧启动器");
+        var folder = Directory.CreateDirectory(Path.Combine(oldLauncher, "mods")).FullName;
+        var nestedFolder = Directory.CreateDirectory(Path.Combine(oldLauncher, "larp", "mods")).FullName;
         var source = Path.Combine(folder, "example.dll");
+        var rootMod = Path.Combine(oldLauncher, "root.dll");
+        var nestedMod = Path.Combine(nestedFolder, "only.dll");
         var build = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "ports", "larp")).FullName;
         var destination = Path.Combine(build, "mods", "example.dll");
         File.WriteAllText(source, "fixture only");
+        File.WriteAllText(rootMod, "root fixture");
+        File.WriteAllText(nestedMod, "nested fixture");
         File.WriteAllText(Path.Combine(build, "test.exe"), "fixture only");
         File.WriteAllText(LauncherInstalledBuilds.StoreFile, JsonSerializer.Serialize(new[] {
             new InstalledBuild { Repo = "test/larp", Version = "1", BuildId = "abc", Directory = build, FileName = "test.exe" }
         }));
+        foreach (bool allow in new[] { false, true })
+        {
+            var result = RequestLocalModAsync("scan_local_mods",
+                new() { ["path"] = oldLauncher, ["targetRepo"] = "test/larp" }, ct);
+            await Until(() => _visibleAiDialog is { IsLoaded: true } || result.IsCompleted, "old launcher consent");
+            if (result.IsCompleted) throw new Exception("Old launcher scan completed before consent");
+            var consent = _visibleAiDialog!;
+            if (consent.DefaultButton != ContentDialogButton.Close || consent.Content is not ScrollViewer
+                { Content: TextBlock detail } || !detail.Text.Contains(oldLauncher) || !detail.Text.Contains("test/larp"))
+                throw new Exception("Missing old launcher consent information");
+            await Until(() => FindButton(consent, "SecondaryButton") is { IsEnabled: true }, "find mods available");
+            Press(FindButton(consent, "SecondaryButton")!);
+
+            await Until(() => (_visibleAiDialog is { IsLoaded: true } next && next != consent) ||
+                result.IsCompleted, "nested mod directory selection");
+            if (result.IsCompleted) throw new Exception("Old launcher scan completed before directory selection");
+            var selection = _visibleAiDialog!;
+            if (selection.Content is not ScrollViewer { Content: StackPanel choices })
+                throw new Exception("Missing nested mod directory choices");
+            var picker = choices.Children.OfType<ComboBox>().Single();
+            if (picker.ItemsSource is not string[] paths || !paths.Contains(folder) ||
+                !paths.Contains(nestedFolder) || picker.SelectedIndex != -1 ||
+                selection.IsPrimaryButtonEnabled)
+                throw new Exception("Unexpected nested mod directory choices");
+            if (allow)
+            {
+                picker.SelectedIndex = Array.IndexOf(paths, nestedFolder);
+                await Until(() => selection.IsPrimaryButtonEnabled, "selected mod directory can be confirmed");
+            }
+            await ClickDialogAsync(selection, allow);
+            var (ok, payload, _) = await result;
+            var parsed = JsonNode.Parse(payload)!.AsObject();
+            if (ok != allow || parsed.ToJsonString().Contains(JsonSerializer.Serialize(oldLauncher)[1..^1],
+                StringComparison.OrdinalIgnoreCase) ||
+                payload.Contains("root.dll") || payload.Contains("example.dll"))
+                throw new Exception("Unexpected nested mod scan response");
+            if (allow)
+            {
+                if (parsed["scanId"] is null || parsed["items"] is not JsonArray { Count: 1 } items ||
+                    items[0]?["name"]?.GetValue<string>() != "only.dll")
+                    throw new Exception("Nested mod scan did not return the selected directory's only DLL");
+            }
+            else if (parsed["error"]?.ToString() != "cancelled" || parsed["scanId"] is not null ||
+                parsed["items"] is not null || _modPreview is not null)
+                throw new Exception("Cancelling directory selection produced a mod scan");
+            if (Directory.Exists(Path.Combine(build, "mods")) ||
+                File.ReadAllText(source) != "fixture only" || File.ReadAllText(rootMod) != "root fixture" ||
+                File.ReadAllText(nestedMod) != "nested fixture")
+                throw new Exception("Nested mod preview modified the fixture");
+            Program.Record("PASS nested Mod directory selection " + allow);
+        }
+
         async Task<JsonObject> RunAction(string tool, JsonObject args, bool allow)
         {
             var result = RequestLocalModAsync(tool, args, ct);
