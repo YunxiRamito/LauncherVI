@@ -15,6 +15,6 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <UseWindowsForms>false</UseWindowsForms>
-    <Version>0.4.8</Version>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 </Project>
