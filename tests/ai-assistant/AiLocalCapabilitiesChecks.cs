@@ -86,6 +86,17 @@ internal static class AiLocalCapabilitiesChecks
             check(SentFiles().SequenceEqual([original, companion]), "Explicit attachment follow-up sends the most recent upload batch");
             await SendAsync("怎么添加附件？");
             check(SentFiles().Length == 0, "Asking how attachments work does not select old files");
+            foreach (string refusal in new[] { "不要看 config.ini，改查存档", "先不看上個附件", "Don't open config.ini",
+                "Please ignore the previous attachment", "config.ini を読まないで", "报错提示找不到 config.ini", "config.ini" })
+            {
+                await SendAsync(refusal);
+                check(SentFiles().Length == 0, $"An incidental or negative reference never resends a file: {refusal}");
+            }
+            foreach (string recall in new[] { "請檢查 config.ini", "Please review config.ini.", "config.ini を確認してください" })
+            {
+                await SendAsync(recall);
+                check(SentFiles().SequenceEqual([original]), $"Explicitly requested file is available: {recall}");
+            }
             await SendAsync("检查 other-config.ini 和 config.ini.bak");
             check(SentFiles().Length == 0, "Filename substrings do not select unrelated files");
             await SendAsync(AiErrorContextFormatter.FormatDiagnosticPrompt(new("Error", "config.ini")));

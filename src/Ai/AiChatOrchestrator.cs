@@ -171,21 +171,40 @@ internal sealed class AiChatOrchestrator
         var fresh = history[current].Attachments;
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (fresh is not null) foreach (var file in fresh) names.Add(file.FileName);
-        bool diagnostic = AiErrorContextFormatter.IsDiagnostic(prompt);
-        bool Mentions(string name) => !diagnostic && prompt.Contains(name, StringComparison.OrdinalIgnoreCase) &&
-            Regex.IsMatch(prompt,
-                @"(?<![a-z0-9_.-])" + Regex.Escape(name) + @"(?![a-z0-9_-]|\.[a-z0-9])",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var referenced = history.Take(current).SelectMany(m => m.Attachments ?? [])
-            .Select(f => f.FileName).Where(Mentions).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool Has(params string[] cues) => cues.Any(s => prompt.Contains(s, StringComparison.OrdinalIgnoreCase));
-        bool immediate = lastBatch == history.FindLastIndex(current - 1, m => m.Role == "user");
-        bool previous = !diagnostic && referenced.Count == 0 && fresh is not { Count: > 0 } &&
-            (Has("上个附件", "上個附件", "刚才的附件", "剛才的附件", "刚才的文件", "剛才的檔案", "上个文件", "上個檔案",
-                "previous attachment", "previous file", "last attachment", "先ほどの添付", "先ほどのファイル") ||
-             (immediate && (AiActivityTopic.ForPrompt(prompt) == "aiTopicContinue" ||
-                Has("这个文件", "這個檔案", "这个附件", "這個附件", "还是不行", "還是不行",
-                    "this file", "this attachment", "still doesn't work", "このファイル", "まだダメ"))));
+        // Only explicit requests may bring back historical content. A filename in an
+        // error, an instruction to ignore it, or a mixed request is not a request to read it.
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool previous = false;
+        if (prompt.Length <= 512 && !AiErrorContextFormatter.IsDiagnostic(prompt))
+        {
+            const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+            string text = prompt.Trim().TrimEnd('。', '.', '?', '？', '!', '！').TrimEnd();
+            const string verbs = @"^(?:(?:请|請|帮我|幫我|麻烦|麻煩|再|重新|继续|繼續|please\b)\s*)*" +
+                @"(?:查看|看看|看|检查|檢查|比较|比較|对比|對比|分析|读取|讀取|打开|打開|回看|再看|(?:check|compare|read|review|inspect|open|reopen|look at|take another look at)\b)(?:一下|下)?\s*";
+            string request = Regex.Replace(text, verbs, "", options);
+            request = Regex.Replace(request, @"\s*(?:を|の内容を)\s*(?:もう一度)?(?:確認|比較|分析|見て|読んで)(?:して)?(?:ください)?$", "", options);
+            bool immediate = lastBatch == history.FindLastIndex(current - 1, m => m.Role == "user");
+            previous = fresh is not { Count: > 0 } &&
+                (request.ToLowerInvariant() is "上个附件" or "上個附件" or "刚才的附件" or "剛才的附件" or
+                    "刚才的文件" or "剛才的檔案" or "上个文件" or "上個檔案" or "previous attachment" or
+                    "previous file" or "last attachment" or "the previous attachment" or "the previous file" or
+                    "先ほどの添付" or "先ほどのファイル" ||
+                (immediate && (AiActivityTopic.ForPrompt(prompt) == "aiTopicContinue" ||
+                    request.ToLowerInvariant() is "这个文件" or "這個檔案" or "这个附件" or "這個附件" or
+                        "还是不行" or "還是不行" or "this file" or "this attachment" or "still doesn't work" or "このファイル" or "まだダメ")));
+            if (!previous && request != text)
+            {
+                var known = history.Take(current).SelectMany(m => m.Attachments ?? [])
+                    .Select(f => f.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (known.Contains(request)) referenced.Add(request);
+                else
+                {
+                    foreach (string item in Regex.Split(request, @"\s*(?:、|,|，|和|与|與|と|\band\b)\s*", options))
+                        referenced.Add(item.Trim(' ', '"', '\x60', '「', '」'));
+                    if (!referenced.IsSubsetOf(known)) referenced.Clear();
+                }
+            }
+        }
 
         var outbound = new List<AiChatMessage>(history);
         for (int i = lastBatch; i >= 0; i--)
