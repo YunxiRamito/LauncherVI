@@ -27,7 +27,8 @@ public sealed partial class MainWindow
     /// 部署 / 启动失败的应用内弹窗：提供「复制」、「可选诊断报告」和「关闭」按钮，
     /// 关掉之后按钮回到默认状态（调用方负责收尾）。
     /// </summary>
-    private async Task ShowErrorDialogAsync(string title, string detail, string? diagnosticReport = null)
+    private async Task ShowErrorDialogAsync(string title, string detail, string? diagnosticReport = null,
+        (string Repo, string Version)? publicDownload404 = null)
     {
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
@@ -53,8 +54,11 @@ public sealed partial class MainWindow
                 Title: title,
                 Summary: detail,
                 Stage: "launcher_error",
-                RepoId: SelectedRepository,
-                LogExcerpt: diagnosticReport);
+                RepoId: publicDownload404?.Repo ?? SelectedRepository,
+                LogExcerpt: diagnosticReport)
+            {
+                PublicDownload404 = publicDownload404,
+            };
             dialog.Hide();
         };
         // Esc / 「关闭」= 取消这次提示，发返回音效；「复制」是操作，不接。

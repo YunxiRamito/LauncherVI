@@ -37,7 +37,10 @@ internal sealed class AiToolRouting
             Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
                 "site_search_workshop", "file_list", "list_repositories");
         if (topic is "aiTopicError" or "aiTopicShader" or "aiTopicIssue" ||
-            Has("故障", "闪退", "閃退", "错误", "錯誤", "退出码", "退出碼", "0x", "crash", "error", "エラー", "诊断", "診斷"))
+            Has("故障", "闪退", "閃退", "错误", "錯誤", "退出码", "退出碼", "0x", "crash", "error", "エラー", "诊断", "診斷",
+                "404", "下载失败", "下載失敗", "下载不了", "下載不了", "下载出错", "下載出錯", "下载异常", "下載異常",
+                "download fail", "failed to download", "cannot download", "can't download", "download error",
+                "ダウンロード失敗", "ダウンロードできない", "ダウンロードエラー"))
             Include("site_diagnose_error", "site_search_qa_issues", "site_get_qa_issue", "get_diagnostics",
                 "get_all_settings", "get_local_hardware", "manage_shader_cache", "list_repositories", "check_updates",
                 "update_settings", "update_repo_config", AiManagedAction.InstallExtra);
@@ -63,11 +66,22 @@ internal sealed class AiToolRouting
             Include("manage_old_shader_cache", "manage_shader_cache", "list_repositories", "get_all_settings");
         if (Has("磁盘", "磁碟", "硬盘", "硬碟", "空间", "空間", "占用", "佔用", "存储", "儲存", "disk", "storage", "容量", "ストレージ"))
             Include("get_storage_summary", "get_all_settings", "manage_old_shader_cache", "manage_shader_cache");
-        if (Has("按键", "按鍵", "键位", "鍵位", "快捷键", "快捷鍵", "热键", "熱鍵", "keybind", "key bind", "hotkey", "shortcut", "キー配置", "キー設定"))
-            Include("get_key_bindings", "get_all_settings");
+        if (Has("按键", "按鍵", "键位", "鍵位", "快捷键", "快捷鍵", "热键", "熱鍵", "手柄", "手把", "键鼠", "鍵鼠",
+            "鼠标", "滑鼠", "键盘", "鍵盤", "控制器", "改键", "改鍵", "keybind", "key bind", "hotkey", "shortcut",
+            "controller", "gamepad", "joystick", "mouse", "keyboard", "rebind", "button mapping",
+            "キー配置", "キー設定", "コントローラー", "ゲームパッド", "ジョイスティック", "マウス", "キーボード",
+            "キー割り当て", "キー変更", "ボタン割り当て"))
+            Include("get_key_bindings", "get_all_settings", "configure_game_option");
+        if (Has("画面", "畫面", "画质", "画質", "畫質", "显示帧", "顯示幀", "帧率", "幀率", "帧数", "幀數", "fps",
+            "overlay", "graphics", "分辨率", "解析度", "フレーム", "グラフィック", "解像度"))
+            Include("configure_game_option", "get_all_settings", "update_repo_config");
         if (Has("迁移", "遷移", "搬家", "换盘", "換盤", "数据目录", "資料目錄", "migrat", "move data", "移行", "データ移動"))
-            Include("preview_data_migration", "get_storage_summary", "get_all_settings");
-        if (Has("撤销", "撤銷", "撤回", "改回", "改回来", "还原", "還原", "恢复设置", "復原", "undo", "revert", "元に戻"))
+            Include("preview_data_migration", "get_storage_summary", "get_all_settings", "migrate_launcher_data");
+        if (Has("撤销", "撤銷", "撤回", "改回", "改回来", "还原", "還原", "恢复设置", "恢復設置", "復原",
+            "恢复刚才", "恢復剛才", "恢复之前", "恢復之前", "恢复先前", "恢復先前", "恢复原", "恢復原", "恢复上", "恢復上",
+            "改回去", "回退", "退回去", "退回", "undo", "revert", "roll back", "rollback", "restore previous",
+            "restore my", "restore the setting", "restore settings", "set it back", "change it back", "put it back",
+            "元に戻", "元へ戻", "前に戻", "前の設定", "設定を戻", "戻して", "取り消", "ロールバック"))
             Include("undo_ai_settings", "get_all_settings", "list_settings_backups", "restore_settings_backup");
 
         if (selected.Count > 0)

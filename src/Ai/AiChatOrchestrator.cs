@@ -99,6 +99,8 @@ internal sealed class AiChatOrchestrator
     internal Func<AiManagedAction, CancellationToken, Task<string>>? ManagedActionDispatch { get; set; }
     internal Func<string, JsonObject, CancellationToken, Task<(bool Ok, string ResultJson, string Summary)>>? LocalModDispatch { get; set; }
     internal Func<JsonObject, CancellationToken, Task<(bool Ok, string ResultJson, string Summary)>>? OldShaderDispatch { get; set; }
+    internal Func<JsonObject, CancellationToken, Task<(bool Ok, string ResultJson, string Summary)>>? DataMigrationDispatch { get; set; }
+    internal Func<JsonObject, CancellationToken, Task<(bool Ok, string ResultJson, string Summary)>>? DeepSettingsDispatch { get; set; }
     internal Func<IReadOnlyList<(string Repo, string Build, string ExtraId)>>? ListInstallableExtras { get; set; }
     internal Func<JsonObject>? ListSettingsBackups { get; set; }
     internal AiSettingsUndo SettingsUndo { get; } = new();
@@ -321,6 +323,8 @@ internal sealed class AiChatOrchestrator
                 AiManagedAction.Advertise(combinedTools);
                 if (SettingsUndo.Available(turnSession)) combinedTools.Add(AiSettingsUndo.Definition());
                 if (LocalModDispatch is not null) AiManagedAction.AdvertiseLocalMods(combinedTools);
+                if (DataMigrationDispatch is not null) AiDataMigration.Advertise(combinedTools);
+                if (DeepSettingsDispatch is not null) AiDeepSettings.Advertise(combinedTools);
                 if (offeredExtra is not null && combinedTools.Count < OfficialToolLimit)
                     combinedTools.Add(offeredExtra.ExtraDefinition());
                 else offeredExtra = null;
@@ -558,6 +562,7 @@ internal sealed class AiChatOrchestrator
 
                     if (turnSession != SessionId) throw new OperationCanceledException(ct);
                     resultJson = progress.ObserveResult(call.Name, parsedArgs, ok, resultJson);
+                    if (ok) resultJson = AiToolProjection.Compact(call.Name, parsedArgs, resultJson);
                     routing.RemoveUnavailable(progress);
                     if (!ok && resultJson.Contains("\"already_requested\"", StringComparison.Ordinal)) blocked++;
                     TimeSpan toolDuration = System.Diagnostics.Stopwatch.GetElapsedTime(toolStarted);
@@ -672,7 +677,7 @@ internal sealed class AiChatOrchestrator
 
         // Refusal or a changed file must not lead to a second prompt or a direct settings
         // write as a fallback. Successful undo also ends settings edits for this turn.
-        if (toolName is "undo_ai_settings" or "restore_settings_backup" or "update_repo_config" or "update_settings" &&
+        if (toolName is "undo_ai_settings" or "restore_settings_backup" or "update_repo_config" or "update_settings" or "configure_game_option" &&
             managedAttempts.Contains(new AiManagedAction("undo_ai_settings")))
             return (false, """{"ok":false,"error":"already_requested","hint":"Stop editing settings this turn."}""", "本轮已请求撤销设置");
 
@@ -685,6 +690,24 @@ internal sealed class AiChatOrchestrator
             if (undoResult.Ok)
                 LocalProtocolDispatch?.Invoke(new LauncherProtocolRequest(LauncherProtocolActivation.ReloadSettings));
             return undoResult;
+        }
+
+        if (toolName is "migrate_launcher_data" or "configure_game_option")
+        {
+            bool migration = toolName == "migrate_launcher_data";
+            var dispatch = migration ? DataMigrationDispatch : DeepSettingsDispatch;
+            if (!AiManagedAction.Allowed(settings) || ManagedActionDispatch is null || dispatch is null)
+                return (false, """{"ok":false,"error":"gui_unavailable"}""", "需要启动器内确认");
+            // A discovery call is allowed before setting a value. A refused change cannot
+            // be retried via an alternate slot, a different parameter or a rollback.
+            if ((migration || args.ContainsKey("value")) && !managedAttempts.Add(new AiManagedAction(toolName)))
+                return (false, """{"ok":false,"error":"already_requested"}""", "本轮已请求此操作");
+            var outcome = await dispatch(args, ct).ConfigureAwait(false);
+            if (turnSession != SessionId) throw new OperationCanceledException(ct);
+            if (outcome.Ok && (migration || args.ContainsKey("value"))) SettingsUndo.Clear();
+            if (!migration && args.ContainsKey("value") && !outcome.Ok)
+                managedAttempts.Add(new AiManagedAction("undo_ai_settings"));
+            return outcome;
         }
 
         if (toolName is "scan_local_mods" or "import_local_mods")

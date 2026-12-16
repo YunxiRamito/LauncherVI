@@ -1508,7 +1508,8 @@ public sealed partial class MainWindow
                 or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
             ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString());
             job.Log(result.Message, "error");
-            await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result)).ConfigureAwait(true);
+            await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result), result.PublicDownload404)
+                .ConfigureAwait(true);
             return null;
         }
 
@@ -2331,7 +2332,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>失败收尾：先收回加载动画，再弹应用内错误框（复制 / 关闭），最后回到默认按钮状态。</summary>
-    private async Task FailAsync(string title, string detail)
+    private async Task FailAsync(string title, string detail, (string Repo, string Version)? publicDownload404 = null)
     {
         // 失败必须落盘（issue #39 建议 5 / #43 建议 5）：预编译退出、缓存不可写、启动计划缺失
         // 这些以前只活在弹窗里，用户把窗口一关就什么都不剩。日志写不进去时
@@ -2342,7 +2343,7 @@ public sealed partial class MainWindow
         SetLaunchHint(null);
         UpdateLaunchAvailability();
         if (!_closed)
-            await ShowErrorDialogAsync(title, detail).ConfigureAwait(true);
+            await ShowErrorDialogAsync(title, detail, publicDownload404: publicDownload404).ConfigureAwait(true);
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]

@@ -94,6 +94,7 @@ public sealed partial class MainWindow : Window
         ParamsFlyout.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.SoundRequested += (_, id) => PlayThemeSound(id);
         AiChatDrawer.BindProtocolDispatch(HandleProtocolRequest);
+        AiChatDrawer.DeepSettingsPane = PreferencesPane;
         AiChatDrawer.BindLauncherContext(CaptureAiLauncherContext);
         AiChatDrawer.BindLiveState(ReadAiUiState);
         AiChatDrawer.CheckUpdateRequested = () => CheckForUpdatesAsync(interactive: true);

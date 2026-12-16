@@ -111,4 +111,5 @@ snapshot.TopBuilds = [new() { Name = longName, Repo = longName, Reached = longNa
 var single = JsonNode.Parse(AiV2Actions.Serialize(snapshot))!["topBuilds"]!.AsArray();
 Check(single.Count == 1 && new[] { "name", "repo", "reached", "status" }.All(k => single[0]![k]!.ToString().Length == 100),
     "No padding for sparse rankings and no unbounded display fields");
+DeepSettingsChecks.Run(Check);
 Console.WriteLine($"AI V2 context checks: {checks} passed.");

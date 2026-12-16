@@ -3,10 +3,68 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using LauncherVI.Ai;
 using LauncherVI.Engine;
 
 internal static class DownloadRetryChecks
 {
+    internal static async Task CheckPublicDownload404Async(Action<bool, string> check)
+    {
+        const string repo = "fixture/Vodka";
+        const string version = "0.7.6.1";
+        const string olderVersion = "0.7.5.1";
+        var build = new RepositoryBuild
+        {
+            Id = "default",
+            Asset = new RepositoryBuildAsset
+            {
+                AssetId = "main", FileName = "fixture.exe", SizeBytes = 42, Sha256 = new string('a', 64),
+            },
+        };
+        var catalog = new RepositoryCatalog
+        {
+            Repositories = [new RepositoryRecord
+            {
+                Repo = repo,
+                Versions = [
+                    new RepositoryVersion { Name = olderVersion, BuiltAt = "2026-12-01", Builds = [build] },
+                    new RepositoryVersion { Name = version, BuiltAt = "2026-12-02", Builds = [build] },
+                ],
+            }],
+        };
+        foreach (var (finalUrl, httpStatus, publicMissing, wanted) in new (string?, HttpStatusCode, bool, string?)[]
+        {
+            ("https://dl.ramirinko.top/build/main.exe?token=private-fixture", HttpStatusCode.NotFound, true, ""),
+            ("https://dl.ramirinko.top/build/main.exe", HttpStatusCode.NotFound, true, olderVersion),
+            ("https://console.vi.ramirinko.top/api/launcher/downloads/main", HttpStatusCode.NotFound, false, null),
+            ("https://console.vi.ramirinko.top/api/launcher/downloads/main", HttpStatusCode.ServiceUnavailable, false, null),
+            ("https://dl.ramirinko.top.fixture.invalid/build/main.exe", HttpStatusCode.NotFound, false, null),
+            (null, HttpStatusCode.NotFound, false, null),
+        })
+        {
+            using var finalRequest = finalUrl is null ? null : new HttpRequestMessage(HttpMethod.Get, finalUrl);
+            using var client = new HttpClient(new FixtureHttpHandler((_, _) =>
+                Task.FromResult(new HttpResponseMessage(httpStatus) { RequestMessage = finalRequest })));
+            var result = await LauncherRepositoryInstall.InstallAsync(catalog,
+                new LauncherSettings(), new RepositoryDownloader(client),
+                repo, wanted, null, null, CancellationToken.None);
+            check(result.Failure == RepositoryInstallFailure.Network &&
+                result.Cause is HttpRequestException error && error.StatusCode == httpStatus &&
+                result.Message == $"下载失败 HTTP {(int)httpStatus}", "download preserves error behavior");
+            string expectedVersion = wanted is { Length: > 0 } ? wanted : version;
+            (string Repo, string Version)? expected = publicMissing ? (repo, expectedVersion) : null;
+            check(result.PublicDownload404 == expected,
+                "only a public file 404 marks the explicit version or automatically selected latest version");
+            var prompt = AiErrorContextFormatter.FormatDiagnosticPrompt(new AiErrorContext("部署失败", result.Message)
+            {
+                PublicDownload404 = result.PublicDownload404,
+            });
+            check(prompt.Contains($"部署下载 HTTP 404，当前仓库 Vodka，目标版本 {expectedVersion}，下载源 r2，资源类型 main")
+                == publicMissing && !prompt.Contains("private-fixture") && !prompt.Contains(finalUrl ?? "null"),
+                "prompt adds only bounded public facts");
+        }
+    }
+
     internal static async Task RunAsync(string root, Action<bool, string> check)
     {
         var data = Enumerable.Range(0, 4096).Select(n => (byte)(n % 251)).ToArray();

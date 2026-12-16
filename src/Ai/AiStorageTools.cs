@@ -25,7 +25,7 @@ internal static class AiStorageTools
         Add("get_storage_summary",
             "Estimate Launcher VI data, managed ports, cache and backup usage per drive, deduplicating nested folders and hard links. Read-only. Incomplete scans are lower bounds, not reclaimable space.", new());
         Add("preview_data_migration",
-            "Estimate copying the launcher data directory only. Optionally check a user-provided targetDir. Never moves data. The user must confirm in settings/directories and restart. Keep original data.",
+            "Estimate copying launcher data only. Optionally check a user-provided targetDir. This preview changes nothing. For a requested move, use migrate_launcher_data if offered or settings/directories. Local confirmation and restart required.",
             new JsonObject { ["targetDir"] = new JsonObject { ["type"] = "string", ["maxLength"] = McpLocalPath.MaxLength } });
     }
 

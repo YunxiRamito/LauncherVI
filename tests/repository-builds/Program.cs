@@ -32,6 +32,17 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--download-404"])
+{
+    try
+    {
+        await DownloadRetryChecks.CheckPublicDownload404Async(Check);
+        Console.WriteLine($"Public download 404: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--contracts"])
 {
     try

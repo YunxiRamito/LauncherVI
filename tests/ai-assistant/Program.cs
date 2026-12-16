@@ -509,6 +509,7 @@ if (args.Length > 0 && File.Exists(args[0]))
 await AiResponseChecks.RunAsync(Check);
 await AiLocalCapabilitiesChecks.RunAsync(Check);
 await AiRoutingChecks.RunAsync(Check);
+AiToolProjectionChecks.Run(Check);
 
 Console.WriteLine($"AI Assistant Checks: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

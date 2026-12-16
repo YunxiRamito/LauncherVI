@@ -1230,6 +1230,11 @@ internal sealed class RepositoryAuthorizationException : Exception
 
 internal readonly record struct RepositoryDownloadOutcome(string File, long Bytes, bool Reused);
 
+internal sealed class RepositoryPublicDownloadNotFoundException()
+    : HttpRequestException("下载失败 HTTP 404", null, HttpStatusCode.NotFound)
+{
+}
+
 /// <summary>
 /// 启动前对比云端仓库契约的结果：
 /// <list type="bullet">
@@ -1589,6 +1594,13 @@ internal sealed class RepositoryDownloader
             if (!retry) File.Delete(part);
             throw new InvalidDataException("续传位置已失效，请重新下载");
         }
+        // The console can return its own 404. Only a response from the public file
+        // origin after following an official download redirect identifies R2.
+        if (response.StatusCode == HttpStatusCode.NotFound &&
+            string.Equals(uri.GetLeftPart(UriPartial.Authority), ConsoleBase, StringComparison.OrdinalIgnoreCase) &&
+            response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } finalUri &&
+            string.Equals(finalUri.GetLeftPart(UriPartial.Authority), "https://dl.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+            throw new RepositoryPublicDownloadNotFoundException();
         if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
             throw new HttpRequestException($"下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
 

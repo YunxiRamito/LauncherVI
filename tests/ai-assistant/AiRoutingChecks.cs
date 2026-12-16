@@ -55,6 +55,38 @@ internal static class AiRoutingChecks
                 ("起動オプション", "site_get_launch_profile"),
                 ("Download the new version", "site_list_repositories") })
                 check((await Capture(question, settings)).Contains(expected), $"Direct catalog route for {expected}");
+            int moves = 0, optionLists = 0, writes = 0;
+            chat.DataMigrationDispatch = (_, _) =>
+            {
+                moves++;
+                return Task.FromResult((false, """{"error":"cancelled"}""", "cancelled"));
+            };
+            chat.DeepSettingsDispatch = (a, _) =>
+            {
+                if (!a.ContainsKey("value")) { optionLists++; return Task.FromResult((true, "{}", "preview")); }
+                writes++;
+                return Task.FromResult((false, """{"error":"cancelled"}""", "cancelled"));
+            };
+            var managed = await Capture("迁移数据目录和改键", settings);
+            check(managed.Contains("migrate_launcher_data") && managed.Contains("configure_game_option"),
+                "Native configuration and migration are reachable in writable mode");
+            var safe = await Capture("迁移数据目录和改键", settings with { FileAccessMode = McpFileAccessMode.ReadOnly });
+            check(!safe.Contains("migrate_launcher_data") && !safe.Contains("configure_game_option"),
+                "Read-only mode hides both native write actions");
+            int editRounds = 0;
+            AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+            {
+                if (editRounds++ == 0) emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [
+                    new("move", "migrate_launcher_data", "{}"),
+                    new("back", "migrate_launcher_data", """{"action":"rollback"}"""),
+                    new("list", "configure_game_option", """{"kind":"keybind"}"""),
+                    new("edit", "configure_game_option", """{"kind":"keybind","value":"F"}"""),
+                    new("again", "configure_game_option", """{"kind":"keybind","value":"E"}""")]));
+                else emit(new(AiStreamEventKind.Delta, DeltaText: "OK"));
+                return Task.CompletedTask;
+            };
+            await chat.SendUserMessageAsync("迁移数据目录和改键", settings, new(), default);
+            check(moves == 1 && optionLists == 1 && writes == 1, "A declined write cannot re-prompt via rollback or a different key");
             var migration = await Capture("从其他启动器迁移存档和 Mod", settings);
             check(new[] { "scan_saves_directory", "import_saves_from_directory", "scan_local_mods", "import_local_mods" }
                 .All(migration.Contains), "Combined migration advertises both scan and confirmation paths");
@@ -278,8 +310,9 @@ internal static class AiRoutingChecks
         direct.ObserveResult("site_diagnose_error", args, true, """{"qaState":"empty_catalog"}""");
         check(direct.Blocked("site_search_qa_issues", new()) is not null, "Diagnostics also stop a second QA search when the catalog is empty");
         var tools = new JsonArray();
-        foreach (string name in new[] { "file_list", "file_read", "scan_saves_directory", "scan_local_mods", "site_search_qa_issues",
-            "get_storage_summary", "get_key_bindings", "preview_data_migration", "undo_ai_settings" })
+        foreach (string name in new[] { "file_list", "file_read", "scan_saves_directory", "scan_local_mods",
+            "site_search_qa_issues", "site_diagnose_error", "get_storage_summary", "get_key_bindings",
+            "preview_data_migration", "undo_ai_settings" })
             tools.Add(new JsonObject { ["name"] = name });
         turn.ObserveResult("file_list", new(), false, """{"error":"approval_required"}""");
         var routing = new AiToolRouting(tools, 40, "存档", []);
@@ -294,6 +327,21 @@ internal static class AiRoutingChecks
             var available = new AiToolRouting(tools, 40, question, []).Definitions()!;
             check(available.Any(t => t?["name"]?.ToString() == name), $"Select {name} directly");
         }
+        HashSet<string> RouteNames(string prompt) => new AiToolRouting(tools, 40, prompt, []).Definitions()!
+            .Select(t => t?["name"]?.ToString() ?? "").ToHashSet();
+        foreach (var (prompts, expected) in new (string[], string[])[] {
+            (["下载 404", "下載失敗", "Download failed with 404", "ダウンロード失敗"],
+                ["site_diagnose_error", "site_search_qa_issues"]),
+            (["手柄怎么设置", "鍵鼠設定", "controller button mapping", "コントローラーのキー設定"],
+                ["get_key_bindings"]),
+            (["恢复刚才的设置", "恢復剛才的設定", "restore previous settings", "前の設定に戻して"],
+                ["undo_ai_settings"])
+        })
+            foreach (string prompt in prompts)
+            {
+                var names = RouteNames(prompt);
+                check(expected.All(names.Contains), $"Direct route for {prompt} selects {string.Join("/", expected)}");
+            }
     }
 
     private sealed class SampleClock : TimeProvider

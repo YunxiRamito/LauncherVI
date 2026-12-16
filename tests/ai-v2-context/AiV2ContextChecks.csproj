@@ -11,5 +11,11 @@
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="../../src/Widgets/PortWatchModels.cs" Link="PortWatchModels.cs" />
     <Compile Include="../../src/Ai/AiV2Projection.cs" Link="AiV2Projection.cs" />
+    <Compile Include="../../src/Ai/AiDeepSettings.cs" Link="AiDeepSettings.cs" />
+    <Compile Include="../../src/Ai/AiProfileFile.cs" Link="AiProfileFile.cs" />
+    <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
+    <Compile Include="../../src/Mcp/McpFilePolicy.cs" Link="McpFilePolicy.cs" />
+    <Compile Include="../../src/Mcp/McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />
+    <EmbeddedResource Include="../../launch-profiles.json" LogicalName="AiV2ContextChecks.Profiles" />
   </ItemGroup>
 </Project>

@@ -22,6 +22,8 @@ public sealed partial class AiChatDrawerPane
         _orchestrator.ManagedActionDispatch = RequestManagedActionAsync;
         _orchestrator.OldShaderDispatch = RequestOldShaderCacheAsync;
         _orchestrator.LocalModDispatch = RequestLocalModAsync;
+        _orchestrator.DataMigrationDispatch = RequestDataMigrationAsync;
+        _orchestrator.DeepSettingsDispatch = RequestDeepSettingsAsync;
         _orchestrator.SaveApproval = RequestSaveApprovalAsync;
         _orchestrator.PickSaveFolder = PickSaveFolderAsync;
         _orchestrator.ListSettingsBackups = ListManagedBackups;

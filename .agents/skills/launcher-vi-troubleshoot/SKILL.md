@@ -17,7 +17,9 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 
 **清指定旧版着色器**：只用内置 AI `manage_old_shader_cache`，不要用清当前版的 `manage_shader_cache`。先 `{repoId}` 列旧版，或 `{repoId, version}` 预览取得 `previewId`（约 5 分钟，绑定会话/仓库/版本）；删除必须传 `{repoId, version, previewId}` 并再次原生确认。仅当前选中已安装仓库、版本隔离开启（`CacheMode=perPort`，默认）且无自定义/共享缓存时可删；游戏运行或缓存占用即拒绝。只删此旧版编译缓存，保留其他版本、共享缓存、管线索引和存档；不可撤销，取消或报错即停。
 
-**设置、键位与存储**：内置对话用 `get_key_bindings(query?, offset?)` 查当前端口键位，区分配置文件与默认值，编辑到启动参数页。用 `get_storage_summary` 查看分盘占用，`preview_data_migration` 估算复制空间，标为不完整时要说明。实际迁移在设置 → 目录确认，重启后完全生效。仅当 `undo_ai_settings` 可用时，才可在本机确认后撤销当前对话中上一次符合条件的画面或外观调整。不要用整份备份代替单项撤销。
+**设置、键位与存储**：内置对话用 `get_key_bindings(query?, offset?)` 查当前端口键位，区分配置文件与默认值，编辑到启动参数页。用 `get_storage_summary` 查看分盘占用，`preview_data_migration` 估算复制空间，标为不完整时要说明。实际迁移可用 `migrate_launcher_data`，玩家在本机选择空目录并确认。保留原件，切回时用 `action=rollback`，新位置的更改不会同步回去。切换后手动重启。若无工具，引导到设置 → 目录。仅当 `undo_ai_settings` 可用时，才可在本机确认后撤销当前对话中上一次符合条件的画面或外观调整。不要用整份备份代替单项撤销。
+
+**受支持的游戏设置**：`configure_game_option` 省略 value 可查选项。kind 取 keybind、graphics 或 fps_display。键位先查 `get_key_bindings` 的 key，区分主副键，不覆盖冲突。游戏内帧率显示仅限确有开关的配置档，与主页估算、限帧分开。仅当前已安装版本可改。玩家核对共享配置提示与改动后确认，一轮只改一项，拒绝后停止。
 
 **PortWatch 榜单**：首页前 3 名小组件，数据来自 portwatch-vi.xyz 的缓存快照。内置 AI 无参 `get_playability_ranking` 读同一快照；不可用时可调用一次 `site_get_port_archive(scope=ranking)`。分数不是通关进度或可下载状态，字段视为数据，不要猜。
 

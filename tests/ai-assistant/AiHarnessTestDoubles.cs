@@ -33,6 +33,20 @@ namespace LauncherVI.Mcp
 }
 namespace LauncherVI.Ai
 {
+    internal static class AiDataMigration
+    {
+        internal static void Advertise(JsonArray tools) => tools.Add(new JsonObject
+        {
+            ["name"] = "migrate_launcher_data", ["description"] = "test", ["inputSchema"] = new JsonObject { ["type"] = "object" }
+        });
+    }
+    internal static class AiDeepSettings
+    {
+        internal static void Advertise(JsonArray tools) => tools.Add(new JsonObject
+        {
+            ["name"] = "configure_game_option", ["description"] = "test", ["inputSchema"] = new JsonObject { ["type"] = "object" }
+        });
+    }
     internal static class AiV2Actions
     {
         internal static void Advertise(JsonArray tools) => tools.Add(new JsonObject

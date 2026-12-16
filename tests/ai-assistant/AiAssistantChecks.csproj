@@ -31,6 +31,8 @@
     <Compile Include="../../src/Ai/AiWebsiteToolCache.cs" Link="AiWebsiteToolCache.cs" />
     <Compile Include="AiLocalCapabilitiesChecks.cs" />
     <Compile Include="AiRoutingChecks.cs" />
+    <Compile Include="AiToolProjectionChecks.cs" />
+    <Compile Include="../../src/Ai/AiToolProjection.cs" Link="AiToolProjection.cs" />
     <Compile Include="AiHarnessTestDoubles.cs" />
     <Compile Include="../../src/Mcp/McpFileSession.cs" Link="McpFileSession.cs" />
     <Compile Include="../../src/Ai/AiOfficialMemes.cs" Link="AiOfficialMemes.cs" />

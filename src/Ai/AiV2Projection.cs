@@ -26,6 +26,8 @@ internal static partial class AiKeyBindings
             string[]? tokens = raw?.Split(',', StringSplitOptions.TrimEntries);
             string label = a.Label(locale);
             return new { action = label.Length <= 80 ? label : label[..80],
+                key = a.Key.Length is > 0 and <= 48 &&
+                    a.Key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or ' ' or '.') ? a.Key : null,
                 primary = Token(tokens is null ? a.DefaultBinding : tokens[0]),
                 secondary = schema.DualSlot ? Token(tokens is null ? a.DefaultSecondary : tokens.ElementAtOrDefault(1)) : null,
                 source = raw is null ? "profile_default" : "controls_ini" };
