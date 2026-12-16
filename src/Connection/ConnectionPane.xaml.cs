@@ -184,19 +184,55 @@ public sealed partial class ConnectionPane : UserControl
         // The selector always shows the route that is actually in effect: the saved manual pick when
         // automatic routing is off, the resolved best route when it is on. Automatic mode locks manual picks.
         var displayed = decision.EffectiveSource;
-        SourceSelector.Items.Clear();
-        ComboBoxItem? selected = null;
-        foreach (var route in LauncherConnectionRoutes.All)
+        var routes = LauncherConnectionRoutes.All;
+        bool canUpdateInPlace = SourceSelector.Items.Count == routes.Count;
+        if (canUpdateInPlace)
         {
-            var status = FormatProbe(route.Source);
-            var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed ? $"{route.Label} · {status}" : route.Label;
-            var item = new ComboBoxItem { Content = label, Tag = route.Source };
-            AutomationProperties.SetName(item, label);
-            SourceSelector.Items.Add(item);
-            if (route.Source == displayed)
-                selected = item;
+            for (int i = 0; i < routes.Count; i++)
+            {
+                if (SourceSelector.Items[i] is not ComboBoxItem existing ||
+                    existing.Tag is not LauncherConnectionSource tag || tag != routes[i].Source)
+                {
+                    canUpdateInPlace = false;
+                    break;
+                }
+            }
         }
-        SourceSelector.SelectedItem = selected;
+
+        ComboBoxItem? selected = null;
+        if (canUpdateInPlace)
+        {
+            // Mutating ComboBox.Items via Clear() during SelectionChanged or while a latency probe
+            // finishes with the dropdown open throws WinUI 3 COMException (0x80070490).
+            for (int i = 0; i < routes.Count; i++)
+            {
+                var route = routes[i];
+                var item = (ComboBoxItem)SourceSelector.Items[i];
+                var status = FormatProbe(route.Source);
+                var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed ? $"{route.Label} · {status}" : route.Label;
+                if (!Equals(item.Content, label))
+                    item.Content = label;
+                AutomationProperties.SetName(item, label);
+                if (route.Source == displayed)
+                    selected = item;
+            }
+        }
+        else
+        {
+            SourceSelector.Items.Clear();
+            foreach (var route in routes)
+            {
+                var status = FormatProbe(route.Source);
+                var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed ? $"{route.Label} · {status}" : route.Label;
+                var item = new ComboBoxItem { Content = label, Tag = route.Source };
+                AutomationProperties.SetName(item, label);
+                SourceSelector.Items.Add(item);
+                if (route.Source == displayed)
+                    selected = item;
+            }
+        }
+        if (!ReferenceEquals(SourceSelector.SelectedItem, selected))
+            SourceSelector.SelectedItem = selected;
         SourceSelector.IsEnabled = !decision.Automatic;
         string hint = decision.Automatic ? Text(decision.Measured ? "autoLockedHint" : "autoFallbackHint") : string.Empty;
         AutoHint.Text = hint;

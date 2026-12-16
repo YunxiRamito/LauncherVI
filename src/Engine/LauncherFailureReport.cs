@@ -18,6 +18,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
         if (operation == "Quota" || status == 429) return "quota";
         if (operation == "Authorization" || status is 401 or 403) return "authorization";
         if (status is not null) return $"http-{status}";
+        if (win32 is 225 or 226 || Has("包含病毒") || Has("virus") || Has("potentially unwanted")) return "antivirus-blocked";
         if (cause is UnauthorizedAccessException || win32 is 5 or 740 || Has("拒绝访问") || Has("Access denied")) return "permission";
         if (win32 is 32 or 33 || Has("另一进程") || Has("另一个进程") || Has("being used by another process")) return "file-in-use";
         if (win32 is 39 or 112 || Has("磁盘空间") || Has("not enough space")) return "disk-full";

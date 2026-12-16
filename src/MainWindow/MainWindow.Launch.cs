@@ -1043,14 +1043,13 @@ public sealed partial class MainWindow
             if (needsCompile)
             {
                 failureStage = "precompile";
-                if (!await CompileShadersAsync(job, adapter, settings, installed, token).ConfigureAwait(true))
+                var precompileOutcome = await CompileShadersAsync(job, adapter, settings, installed, token).ConfigureAwait(true);
+                if (precompileOutcome == PrecompileOutcome.Aborted)
                     return;
 
-                // 按钮写着「编译着色器」就只编译：不启动游戏，也不弹窗。
-                // 编译完按钮会自己变成「启动游戏」。
-                // 只有"这一趟本来就是为了翻译着色器"才停在这里；补管线预热的那一趟翻译早就
-                // 完成了，用户点的就是「启动游戏」，不能点完什么都不发生。
-                if (!needsInstall && !shadersTranslated)
+                // 按钮写着「编译着色器」且本次预编译真的成功完成时，才停在这里等待用户点「启动游戏」；
+                // 若可选预编译失败或被跳过，继续进入启动流程，避免按钮永远卡在「编译着色器」的静默死循环里。
+                if (precompileOutcome == PrecompileOutcome.Succeeded && !needsInstall && !shadersTranslated)
                 {
                     job.Finish(LauncherJobState.Done);
                     await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1166,10 +1165,22 @@ public sealed partial class MainWindow
                 () => LauncherSettingsStore.Save(settings));
             if (pendingSave is { Ok: false })
             {
+                if (!string.IsNullOrEmpty(pendingSave.DiagnosticReason))
+                    job.Log($"存档同步被拦截（{pendingSave.FailureOperation ?? "unknown"} / {pendingSave.DiagnosticReason}）", "warn");
                 ReportLaunchJobFailure(job, "launch-save", operation: pendingSave.FailureOperation);
-                await FailAsync(_text.Get("launchFailedTitle"), SaveFailureGuidance(pendingSave.FailureOperation, pendingSave.Error))
-                    .ConfigureAwait(true);
-                return;
+                string guidance = SaveFailureGuidance(pendingSave.FailureOperation, pendingSave.Error);
+                if (pendingSave.FailureOperation is "SaveConflict" or "SaveSourceMissing" or "SaveInvalid")
+                {
+                    bool skipped = await HandleRecoverableSaveFailureAsync(job, settings, repo, guidance, token)
+                        .ConfigureAwait(true);
+                    if (!skipped)
+                        return;
+                }
+                else
+                {
+                    await FailAsync(_text.Get("launchFailedTitle"), guidance).ConfigureAwait(true);
+                    return;
+                }
             }
             if (pendingSave is { Ok: true })
                 job.Log($"已从选中的来源同步存档：{activeSlot} → {runtimeSavesDir}");
@@ -1575,11 +1586,18 @@ public sealed partial class MainWindow
         _ => result.Message.Length > 0 ? result.Message : _text.Get("launchNoDeploySource"),
     };
 
+    private enum PrecompileOutcome
+    {
+        Aborted,
+        Succeeded,
+        Skipped,
+    }
+
     /// <summary>
     /// 着色器段：进度来自预编译进程的控制台回执（文件 12 / 345 这类计数），
     /// 汇总到按钮进度的 30–95 之间。
     /// </summary>
-    private async Task<bool> CompileShadersAsync(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
+    private async Task<PrecompileOutcome> CompileShadersAsync(LauncherJob job, LauncherAdapter? adapter, LauncherSettings settings,
         InstalledPort installed, CancellationToken token)
     {
         string repo = installed.Repo;
@@ -1612,7 +1630,7 @@ public sealed partial class MainWindow
             job.Log("未设置游戏目录，跳过着色器预热（在「设置 → 游戏目录」里指定后会自动补上）", "warn");
             UpdateStageCaption("未设置游戏目录，跳过着色器预热");
             // 这里不能算「已就绪」：ShadersReady 保持 false，状态行因此显示「着色器未预热（缺游戏目录）」。
-            return true;
+            return PrecompileOutcome.Skipped;
         }
 
         if (contract is null)
@@ -1636,14 +1654,14 @@ public sealed partial class MainWindow
                     LauncherRuntime.Save();
                     job.Log($"该版本声明不支持着色器缓存，已记为「无需预热」，后续启动直接进游戏");
                 }
-                return true;
+                return PrecompileOutcome.Skipped;
             }
 
             var support = LauncherPrecompile.Support(adapter);
             if (!support.Supported)
             {
                 job.Log(support.Reason + "（本次跳过着色器预热）", "warn");
-                return true;
+                return PrecompileOutcome.Skipped;
             }
         }
 
@@ -1714,32 +1732,41 @@ public sealed partial class MainWindow
             pipelines: true);
         // 第三项曾经是 CacheDir，被当成退出码打进日志（"预编译进程退出码 C:\…\home\cache"），
         // 现场只能猜那一趟到底跑没跑。真正的退出码在第四项里。
-        var (ok, error, cacheDir, exitCode) = contract is not null
+        var precompileResult = contract is not null
             ? await LauncherPrecompile.RunPlanAsync(job, contract, token, progress, showConsole).ConfigureAwait(true)
             : await LauncherPrecompile.RunAsync(job, adapter!, settings, installed,
                 LauncherRuntime.GameExePath(), token, progress, showConsole).ConfigureAwait(true);
+        bool ok = precompileResult.Ok;
+        string error = precompileResult.Error;
+        string cacheDir = precompileResult.CacheDir;
+        string exitText = precompileResult.ExitCode is { } code
+            ? code.ToString(CultureInfo.InvariantCulture)
+            : "未启动";
         // 退出码写进日志：以前端口自己报错退出 0，我们当成功，界面上什么都不留。
-        job.Log($"预编译进程退出码 {exitCode.ToString(CultureInfo.InvariantCulture)}（缓存 {cacheDir}）", "info");
+        job.Log($"预编译进程退出码 {exitText}（缓存 {cacheDir}）", "info");
         if (!ok)
         {
             // 用户按 Esc 取消不是失败：不弹错误框，状态交给流程的 finally 收尾。
             if (token.IsCancellationRequested)
-                return false;
+                return PrecompileOutcome.Aborted;
             // 预编译是优化而不是启动前置条件：默认记 warn 并继续启动游戏，不把「已预热」写进状态；
             // 只有契约显式声明 requireBeforeLaunch=true 时才拦住启动。
             bool requireBeforeLaunch = contract?.RequireBeforeLaunch == true;
             if (requireBeforeLaunch)
             {
-                ReportLaunchJobFailure(job, "precompile", error, exitCode: exitCode, operation: "Required");
+                ReportLaunchJobFailure(job, "precompile", error, error: precompileResult.Cause,
+                    exitCode: precompileResult.ExitCode, operation: precompileResult.FailureOperation ?? "Required");
                 await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
-                return false;
+                return PrecompileOutcome.Aborted;
             }
             // An optional compiler failure does not consume a subsequent launch failure.
             if (ReferenceEquals(_launchJob, job) && !_closed && !_forceStoppedByUser && job.State != LauncherJobState.Cancelled)
-                ReportLaunchFailure("precompile", error, exitCode: exitCode, repo: repo, operation: "Optional",
+                ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
+                    exitCode: precompileResult.ExitCode, repo: repo,
+                    operation: precompileResult.FailureOperation ?? "Optional",
                     elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
             job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
-            return true;
+            return PrecompileOutcome.Skipped;
         }
 
         LauncherPipelineWarmup.ClearIncomplete(cacheDir.Length > 0 ? cacheDir : targetCacheDir);
@@ -1756,9 +1783,9 @@ public sealed partial class MainWindow
         // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。
         if (!produced.Produced && isLarpRepo && LauncherPrecompile.LastLarpPreloadCompleted)
             produced = PipelineWarmupOutput(settings, repo, null);
-        // VODKA `prepare-shaders --prepare-mode balanced/full` 直接在驱动侧预热管线并把着色器落盘到 shaders/，
-        // 不会写 blobs/warm-manifest；收到明确管线预热计数后按当前索引指纹登记，后续游玩更新 drawn-pipelines.txt 时仍会自动补热。
-        if (!produced.Produced && isLarpRepo && LauncherPrecompile.LastVodkaPrepared is { Done: > 0, Pipelines: > 0 } vodkaPrepared)
+        // VODKA / VIctory Bogdy 等 `prepare` / `prepare-shaders` 直接在驱动侧预热管线并把着色器落盘到 shaders/，
+        // 不会写 blobs/warm-manifest；收到明确管线预热计数后按当前索引指纹登记，后续游玩更新清单时仍会自动补热。
+        if (!produced.Produced && LauncherPrecompile.LastVodkaPrepared is { Done: > 0, Pipelines: > 0 } vodkaPrepared)
         {
             string evidence = $"prepare-shaders（预热 {vodkaPrepared.Pipelines} 条管线，{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器）";
             produced = new LauncherPipelineWarmup.WarmOutput(true, evidence, cacheDir.Length > 0 ? cacheDir : targetCacheDir);
@@ -1768,7 +1795,7 @@ public sealed partial class MainWindow
             settings.MarkPipelineWarmed(repo, installed.Version);
             job.Log($"管线预热产出：{produced.Evidence}（{produced.Dir}）");
         }
-        else if (isLarpRepo && LauncherPrecompile.LastVodkaPrepared is { Done: > 0 } vodkaShadersOnly)
+        else if (LauncherPrecompile.LastVodkaPrepared is { Done: > 0 } vodkaShadersOnly)
         {
             job.Log($"着色器预编译完成：{vodkaShadersOnly.Done}/{vodkaShadersOnly.Total}（本次未包含管线预热）");
         }
@@ -1796,7 +1823,7 @@ public sealed partial class MainWindow
         LauncherRuntime.Save();
         if (!isLarpRepo)
             WriteWarmupMarker(installed);
-        return true;
+        return PrecompileOutcome.Succeeded;
     }
 
     /// <summary>
@@ -2329,6 +2356,96 @@ public sealed partial class MainWindow
         return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal)
             ? fallback
             : value;
+    }
+
+    /// <summary>
+    /// 存档冲突 / 来源缺失时允许用户显式跳过本次待同步请求并直接启动（不覆盖任何现有存档），
+    /// 避免待同步状态卡死后无法进入游戏。
+    /// </summary>
+    private async Task<bool> HandleRecoverableSaveFailureAsync(LauncherJob job, LauncherSettings settings, string repo,
+        string detail, CancellationToken token)
+    {
+        string title = _text.Get("launchFailedTitle");
+        LauncherLog.Write("launch",
+            $"失败：{title} —— {detail.Replace("\r", string.Empty).Replace("\n", " / ")}");
+        await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
+        if (_closed || Root.XamlRoot is not { } xamlRoot)
+        {
+            SetLaunchHint(null);
+            UpdateLaunchAvailability();
+            return false;
+        }
+
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        LauncherVI.Ai.AiErrorContext? askAiContext = null;
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(LauncherDialog.Scroll(LauncherDialog.Text(detail, theme, monospace: true)));
+        var askAiButton = new AskAiShimmerButton { HorizontalAlignment = HorizontalAlignment.Left };
+        askAiButton.ApplyCornerStyle(theme.Rounded);
+        content.Children.Add(askAiButton);
+
+        string skipLabel = _text.Get("launchSaveSkipSyncAction");
+        if (string.IsNullOrWhiteSpace(skipLabel) || string.Equals(skipLabel, "launchSaveSkipSyncAction", StringComparison.Ordinal))
+            skipLabel = "跳过同步并直接启动";
+
+        var dialog = LauncherDialog.Create(xamlRoot, theme, title, content,
+            primaryButtonText: skipLabel,
+            secondaryButtonText: _text.Get("errorDialogCopy"),
+            closeButtonText: _text.Get("errorDialogClose"),
+            defaultButton: ContentDialogButton.Close);
+        askAiButton.Click += (_, _) =>
+        {
+            askAiContext = new LauncherVI.Ai.AiErrorContext(
+                Title: title,
+                Summary: detail,
+                Stage: "launcher_error",
+                RepoId: repo);
+            dialog.Hide();
+        };
+        AttachDialogBackSound(dialog);
+
+        ContentDialogResult answer = ContentDialogResult.None;
+        _errorDialogOpen = true;
+        try
+        {
+            answer = await LauncherDialog.ShowSerializedAsync(dialog, "ui");
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or InvalidOperationException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("ui", $"存档失败弹窗异常：{error.Message}");
+        }
+        finally
+        {
+            _errorDialogOpen = false;
+        }
+
+        if (askAiContext is not null)
+        {
+            SetLaunchHint(null);
+            UpdateLaunchAvailability();
+            _ = AiChatDrawer.OpenWithErrorContextAsync(askAiContext, LaunchButton, _reduceMotion);
+            return false;
+        }
+
+        if (answer == ContentDialogResult.Primary && !_closed && !token.IsCancellationRequested)
+        {
+            bool cleared = LauncherSaves.ClearPendingSlot(settings, repo, () => LauncherSettingsStore.Save(settings));
+            job.Log(cleared
+                ? "用户已跳过冲突的待同步存档并直接启动游戏（未覆盖任何存档文件）"
+                : "用户选择跳过本次待同步存档直接启动（设置保存未完成，已按当前存档继续）", "warn");
+            await BeginGameLaunchLoadingAsync().ConfigureAwait(true);
+            StartStage(_text.Get("launchStarting"));
+            return true;
+        }
+
+        if (answer == ContentDialogResult.Secondary)
+            CopyToClipboard($"{title}\n{detail}");
+        SetLaunchHint(null);
+        UpdateLaunchAvailability();
+        LaunchButton.Focus(FocusState.Keyboard);
+        return false;
     }
 
     /// <summary>失败收尾：先收回加载动画，再弹应用内错误框（复制 / 关闭），最后回到默认按钮状态。</summary>

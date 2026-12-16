@@ -143,10 +143,10 @@
 
         <!-- Layer 1: Stage 2 GTA 6 frosted sub-page gliding out from behind the left parent drawer
              and filling the full remaining width cleanly (no back button inside Stage 2). -->
-        <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-              SizeChanged="DetailHost_SizeChanged">
+        <Grid x:Name="DetailHost" Canvas.ZIndex="1" Margin="264,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+              Visibility="Collapsed" SizeChanged="DetailHost_SizeChanged">
             <Grid.Clip><RectangleGeometry x:Name="DetailPaneClip" /></Grid.Clip>
-            <Border x:Name="DetailPane" HorizontalAlignment="Stretch" Visibility="Collapsed"
+            <Border x:Name="DetailPane" HorizontalAlignment="Left" Visibility="Collapsed"
                     BorderThickness="0">
                 <Border.Background>
                     <AcrylicBrush x:Name="DetailPaneAcrylic" TintColor="#FF16121A" TintOpacity="0.88" TintLuminosityOpacity="0.92" FallbackColor="#F216121A" />
@@ -1208,7 +1208,7 @@
                 <Border x:Name="NavigationSurface" Grid.RowSpan="2">
                     <Border.Background><AcrylicBrush x:Name="PaneAcrylic" TintColor="#FF16121A" TintOpacity="0.86" TintLuminosityOpacity="0.90" FallbackColor="#F216121A" /></Border.Background>
                 </Border>
-                <Grid x:Name="PaneHeader" Margin="16,10,14,4">
+                <Grid x:Name="PaneHeader" Margin="16,11,14,6">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                     <Button x:Name="BackButton" Width="34" Height="34" Margin="0,0,10,0" Padding="0"
                             Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}"

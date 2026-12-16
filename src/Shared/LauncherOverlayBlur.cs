@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.UI.Composition;
@@ -33,7 +34,7 @@ internal sealed class LauncherOverlayBlur(
         }
 
         SetBaseColor(baseColor);
-        if (_brush is not null || _unavailable)
+        if (_brush is not null || _unavailable || host.XamlRoot is null)
             return;
         try
         {
@@ -51,15 +52,23 @@ internal sealed class LauncherOverlayBlur(
 
     internal void SetBaseColor(Color color)
     {
-        if (_base is not null)
+        if (_base is null)
+            return;
+        try
+        {
             _base.Color = color;
+        }
+        catch (Exception error) when (error is ObjectDisposedException or COMException or InvalidOperationException)
+        {
+            Release();
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void CreateCore(Color baseColor)
     {
         var compositor = ElementCompositionPreview.GetElementVisual(host).Compositor;
-        var blur = new GaussianBlurEffect
+        using var blur = new GaussianBlurEffect
         {
             BlurAmount = BlurAmount,
             BorderMode = EffectBorderMode.Hard,
@@ -67,7 +76,7 @@ internal sealed class LauncherOverlayBlur(
         };
         // Mica may leave transparent pixels. Fill them before compositing over
         // the live view so the original sharp text cannot show through twice.
-        var result = new CompositeEffect
+        using var result = new CompositeEffect
         {
             Sources = { new CompositionEffectSourceParameter("Base"), blur },
         };
@@ -102,19 +111,45 @@ internal sealed class LauncherOverlayBlur(
 
     internal void Release()
     {
-        if (_visual is not null)
-        {
-            ElementCompositionPreview.SetElementChildVisual(host, null);
-            _visual.Dispose();
-            _visual = null;
-        }
-        _clip?.Dispose();
+        var visual = _visual;
+        var clip = _clip;
+        var brush = _brush;
+        var backdrop = _backdrop;
+        var baseBrush = _base;
+        _visual = null;
         _clip = null;
-        _brush?.Dispose();
         _brush = null;
-        _backdrop?.Dispose();
         _backdrop = null;
-        _base?.Dispose();
         _base = null;
+
+        if (visual is not null)
+        {
+            try
+            {
+                visual.StopAnimation("Opacity");
+                clip?.StopAnimation("LeftInset");
+                visual.Clip = null;
+                visual.Brush = null;
+                ElementCompositionPreview.SetElementChildVisual(host, null);
+            }
+            catch (Exception error) when (error is ObjectDisposedException or COMException or InvalidOperationException)
+            {
+            }
+            SafeDispose(visual);
+        }
+        SafeDispose(clip);
+        SafeDispose(brush);
+        SafeDispose(backdrop);
+        SafeDispose(baseBrush);
+    }
+
+    private static void SafeDispose(IDisposable? disposable)
+    {
+        if (disposable is null)
+            return;
+        try { disposable.Dispose(); }
+        catch (Exception error) when (error is ObjectDisposedException or COMException or InvalidOperationException)
+        {
+        }
     }
 }

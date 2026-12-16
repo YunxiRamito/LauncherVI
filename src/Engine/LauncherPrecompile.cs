@@ -685,8 +685,16 @@ internal static class LauncherPrecompile
     internal static string DescribeExitFailure(int exitCode, IReadOnlyList<string>? outputLines = null) =>
         LauncherPrecompileParsing.DescribeExitFailure(exitCode, outputLines);
 
+    internal readonly record struct PrecompileRunResult(
+        bool Ok,
+        string Error,
+        string CacheDir,
+        int? ExitCode,
+        Exception? Cause = null,
+        string? FailureOperation = null);
+
     /// <summary>Run the precompile step for one deployed port.</summary>
-    internal static async Task<(bool Ok, string Error, string CacheDir, int ExitCode)> RunAsync(LauncherJob job,
+    internal static async Task<PrecompileRunResult> RunAsync(LauncherJob job,
         LauncherAdapter adapter,
         LauncherSettings settings, InstalledPort installed, string gameExe, CancellationToken cancellation,
         IProgress<PrecompileProgress>? progress = null, bool showConsole = false)
@@ -698,7 +706,7 @@ internal static class LauncherPrecompile
         }
         catch (InvalidOperationException error)
         {
-            return (false, error.Message, string.Empty, -1);
+            return new PrecompileRunResult(false, error.Message, string.Empty, null, Cause: error);
         }
 
         return await RunPlanAsync(job, plan, cancellation, progress, showConsole).ConfigureAwait(false);
@@ -715,12 +723,13 @@ internal static class LauncherPrecompile
     /// 按已展开好的契约计划运行预编译。version.json 路径先把占位符展开成
     /// <see cref="PrecompilePlan"/> 再走这里，进度解析与日志行为与适配器路径完全一致。
     /// </summary>
-    internal static async Task<(bool Ok, string Error, string CacheDir, int ExitCode)> RunPlanAsync(LauncherJob job,
+    internal static async Task<PrecompileRunResult> RunPlanAsync(LauncherJob job,
         PrecompilePlan plan, CancellationToken cancellation, IProgress<PrecompileProgress>? progress = null,
         bool showConsole = false)
     {
         if (!File.Exists(plan.Exe))
-            return (false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, -1);
+            return new PrecompileRunResult(false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, null,
+                FailureOperation: "Missing");
 
         LauncherPaths.EnsureDir(plan.CacheDir);
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(job.Repo)
@@ -882,11 +891,12 @@ internal static class LauncherPrecompile
         catch (OperationCanceledException)
         {
             LauncherJob.KillTree(process);
-            return (false, "已取消", plan.CacheDir, -1);
+            return new PrecompileRunResult(false, "已取消", plan.CacheDir, null);
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return (false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, -1);
+            return new PrecompileRunResult(false, $"无法启动预编译程序：{error.Message}", plan.CacheDir, null,
+                Cause: error);
         }
         finally
         {
@@ -901,9 +911,9 @@ internal static class LauncherPrecompile
             if (hint.Length > 0)
             {
                 job.Log(hint, "warn");
-                return (false, $"{hint}（退出码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
+                return new PrecompileRunResult(false, $"{hint}（退出码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
             }
-            return (false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
+            return new PrecompileRunResult(false, $"预编译进程退出（代码 {process.ExitCode}）{detail}", plan.CacheDir, process.ExitCode);
         }
 
         LastLarpPreloadCompleted = sawLarpPreloadDone;
@@ -929,7 +939,7 @@ internal static class LauncherPrecompile
 
         job.SetProgress(100, "预编译完成", plan.CacheDir);
         job.Log("预编译完成，缓存已就绪");
-        return (true, string.Empty, plan.CacheDir, process.ExitCode);
+        return new PrecompileRunResult(true, string.Empty, plan.CacheDir, process.ExitCode);
     }
 
     private static double Ramp2(double elapsedSeconds) => 1 - Math.Exp(-elapsedSeconds / 180);

@@ -89,6 +89,8 @@ public sealed partial class SettingsPane : UserControl
     private int _pageTransitionGeneration;
     private bool _pageCompositionPrepared;
     private (double Width, double Height, bool NavigationOnly)? _lastResponsiveLayout;
+    private (double Width, double Height)? _lastDetailResponsiveLayout;
+    private bool _updatingResponsiveLayout;
     private bool _focusDetailAfterTransition;
     private bool _appearanceReady;
     private bool _trayCloseSyncing;
@@ -206,6 +208,12 @@ public sealed partial class SettingsPane : UserControl
         Unloaded += (_, _) =>
         {
             PluginNotifications.Changed -= RefreshNotifications;
+            StopSliderRepeatSound();
+            _activeStoryboard?.Stop();
+            _activeStoryboard = null;
+            _pageStoryboard?.Stop();
+            _pageStoryboard = null;
+            ReleaseHomeBlur();
             CancelPendingDismissal();
         };
         PluginsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
@@ -758,7 +766,8 @@ public sealed partial class SettingsPane : UserControl
         _pageStoryboard?.Stop();
         _pageStoryboard = null;
         _pageTransitionGeneration++;
-        ResetDetailComposition();
+        if (_pageCompositionPrepared || _selectedIndex >= 0)
+            ResetDetailComposition();
         DetailPane.Opacity = 1;
         PageTranslation.X = 0;
         var wasVisible = _isOpen;
@@ -790,7 +799,9 @@ public sealed partial class SettingsPane : UserControl
         if (!Equals(_categoryTextSource, text))
             SetCategoryText();
         CategoryHeading.Text = _selectedIndex >= 0 ? _text((string)_categories[_selectedIndex].Tag) : string.Empty;
-        DetailPane.Visibility = _selectedIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
+        var detailVisibility = _selectedIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailHost.Visibility = detailVisibility;
+        DetailPane.Visibility = detailVisibility;
         // 先只切可见性，让正确的分类页立刻出现（内容在第二段填充）。
         UpdateCategoryVisibility();
         // 响应式布局只做尺寸计算与属性赋值（无 IO、无集合重建），留在第一段
@@ -1004,7 +1015,7 @@ public sealed partial class SettingsPane : UserControl
         [new LauncherPreferenceOption(string.Empty, _text("launcherAccentFollowCurrent")),
             .. LauncherPalette.AccentPresetIds.Select(id => new LauncherPreferenceOption(id, _text(LauncherPreferenceLabels.Color(id))))];
 
-    /// <summary>重建主题色列表并回显当前选择；重建期间屏蔽 SelectionChanged，避免把回显当成用户改动。</summary>
+    /// <summary>重建主题色列表并回显当前选择；选项内容未变时不重置 ItemsSource，避免 SelectionChanged 期间触发 WinUI ComboBox COMException。</summary>
     private void ApplyThemeColorOptions()
     {
         bool ready = _appearanceReady;
@@ -1013,13 +1024,21 @@ public sealed partial class SettingsPane : UserControl
         {
             var options = ThemeColorOptions();
             string selected = _appearance.LauncherAccentId ?? string.Empty;
-            ThemeColorComboBox.ItemsSource = AccountLauncherAccentComboBox.ItemsSource = options;
-            ThemeColorComboBox.SelectedValue = AccountLauncherAccentComboBox.SelectedValue = selected;
+            SyncComboBoxOptions(ThemeColorComboBox, options, selected);
+            SyncComboBoxOptions(AccountLauncherAccentComboBox, options, selected);
         }
         finally
         {
             _appearanceReady = ready;
         }
+    }
+
+    private static void SyncComboBoxOptions<T>(ComboBox comboBox, IReadOnlyList<T> options, string selectedValue)
+    {
+        if (comboBox.ItemsSource is not IReadOnlyList<T> existing || !existing.SequenceEqual(options))
+            comboBox.ItemsSource = options;
+        if (!Equals(comboBox.SelectedValue, selectedValue))
+            comboBox.SelectedValue = selectedValue;
     }
 
     private CheckBox[] SettingsRailPageCheckBoxes() => [RailGeneralCheckBox, RailAccountCheckBox, RailPersonalizationCheckBox,
@@ -1287,76 +1306,118 @@ public sealed partial class SettingsPane : UserControl
         storyboard.Begin();
     }
 
+    private void UpdateDetailPaneClip(double width, double height)
+    {
+        if (DetailHost.Visibility != Visibility.Visible || !double.IsFinite(width) || !double.IsFinite(height))
+            return;
+        double safeW = Math.Max(0, width);
+        double safeH = Math.Max(0, height);
+        var current = DetailPaneClip.Rect;
+        if (current.X == 0 && current.Y == 0 && Math.Abs(current.Width - safeW) < 0.5 && Math.Abs(current.Height - safeH) < 0.5)
+            return;
+        DetailPaneClip.Rect = new Windows.Foundation.Rect(0, 0, safeW, safeH);
+    }
+
     private void UpdateResponsiveLayout()
     {
-        if (ActualWidth <= 0)
+        if (_updatingResponsiveLayout || ActualWidth <= 0)
             return;
 
-        bool navigationOnly = _selectedIndex < 0;
+        bool navigationOnly = _selectedIndex < 0 && DetailPane.Visibility != Visibility.Visible;
         if (_lastResponsiveLayout is { } cached &&
             Math.Abs(cached.Width - ActualWidth) < 0.5 &&
             Math.Abs(cached.Height - ActualHeight) < 0.5 &&
             cached.NavigationOnly == navigationOnly)
             return;
-        _lastResponsiveLayout = (ActualWidth, ActualHeight, navigationOnly);
-        double availableWidth = Math.Max(0, ActualWidth);
-        // Keep the Stage 1 left drawer at a steady width; Stage 2 glides out from behind it
-        // and fills the full remaining right area seamlessly without a blank trailing margin.
-        double navigationWidth = Math.Min(availableWidth, Math.Clamp(availableWidth - 320, 210, NavigationPaneWidth));
-        double remaining = Math.Max(0, availableWidth - navigationWidth);
-        PaneSurface.MaxWidth = availableWidth;
-        PaneSurface.Width = navigationWidth;
-        PaneTranslation.X = 0;
-        DetailHost.Margin = new Thickness(navigationWidth, 0, 0, 0);
-        // 宽屏时详情页不再一路铺到窗口右缘：给它一个上限，紧挨一级栏右侧显示，
-        // 右边留出窗口底色。窄窗口仍然铺满，否则卡片会被挤成一列。
-        double detailHostWidth = Math.Min(remaining, MaxDetailPaneWidth);
-        // 注意：XAML 里 DetailHost/DetailPane 是 Stretch，一旦给了 Width，
-        // Stretch + 固定宽度在 WinUI 里是按"居中"处理的 —— 看起来就是
-        // "在一级菜单剩下的空间里居中"，而不是贴着它。所以这里显式改成靠左。
-        DetailHost.HorizontalAlignment = HorizontalAlignment.Left;
-        DetailPane.HorizontalAlignment = HorizontalAlignment.Left;
-        DetailHost.Width = detailHostWidth;
-        DetailPane.Width = detailHostWidth;
-        DetailPaneClip.Rect = new Windows.Foundation.Rect(0, 0, detailHostWidth, Math.Max(0, ActualHeight));
-        if (!_isOpen)
-            DrawerTranslation.X = -(navigationWidth + (DetailPane.Visibility == Visibility.Visible ? detailHostWidth : 0));
-        bool shortPane = ActualHeight is > 0 and < 445;
-        // 左边小、右边大：详情页要贴着一级栏的右缘开始，而不是整体居中 ——
-        // 居中会让宽屏下左边凭空多出一块空白，看着像「页面还是窄」。
-        double leftMargin = detailHostWidth < 900 ? 24 : 32;
-        double rightMargin = detailHostWidth < 900 ? 32 : detailHostWidth < 1300 ? 56 : 72;
-        ContentArea.Margin = new Thickness(leftMargin, 30, rightMargin, 30);
-        double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin);
-        bool stackCards = !navigationOnly && detailWidth < 450;
-        UpdateAboutAndPortResponsiveLayout(detailWidth);
-        PaneHeader.Margin = new Thickness(16, shortPane ? 8 : 11, 14, shortPane ? 4 : 6);
-        PersonalizationContent.Spacing = shortPane ? 10 : 14;
-        // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
-        foreach (var card in _appearanceCards.Concat(_generalAppearanceCards))
+
+        _updatingResponsiveLayout = true;
+        try
         {
-            card.Padding = shortPane ? new Thickness(16, 9, 16, 9) : new Thickness(16, 13, 16, 13);
-            card.MinHeight = shortPane ? 56 : 64;
-            if (card.Child is not Grid row)
-                continue;
-            row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : detailWidth < 540 ? 132 : 168);
-            row.ColumnSpacing = stackCards ? 0 : 12;
-            row.RowSpacing = stackCards ? 5 : 0;
-            if (row.Children[0] is FrameworkElement label && row.Children[1] is FrameworkElement field)
+            _lastResponsiveLayout = (ActualWidth, ActualHeight, navigationOnly);
+            double availableWidth = Math.Max(0, ActualWidth);
+            // Keep the Stage 1 left drawer at a steady width; Stage 2 glides out from behind it
+            // and fills the full remaining right area seamlessly without a blank trailing margin.
+            double navigationWidth = Math.Min(availableWidth, Math.Clamp(availableWidth - 320, 210, NavigationPaneWidth));
+            double remaining = Math.Max(0, availableWidth - navigationWidth);
+            if (Math.Abs(PaneSurface.MaxWidth - availableWidth) >= 0.5)
+                PaneSurface.MaxWidth = availableWidth;
+            if (Math.Abs(PaneSurface.Width - navigationWidth) >= 0.5)
+                PaneSurface.Width = navigationWidth;
+            PaneTranslation.X = 0;
+
+            bool shortPane = ActualHeight is > 0 and < 445;
+            var headerMargin = new Thickness(16, shortPane ? 8 : 11, 14, shortPane ? 4 : 6);
+            if (PaneHeader.Margin != headerMargin)
+                PaneHeader.Margin = headerMargin;
+
+            double detailHostWidth = Math.Min(remaining, MaxDetailPaneWidth);
+            if (!_isOpen)
+                DrawerTranslation.X = -(navigationWidth + (DetailPane.Visibility == Visibility.Visible ? detailHostWidth : 0));
+
+            // 一级导航展开且二级详情页折叠时跳过详情树尺寸与卡片改写，避免 gen=1 首次布局在折叠子树上触发 LayoutCycle。
+            if (navigationOnly)
+                return;
+
+            if (_lastDetailResponsiveLayout is { } detailCached &&
+                Math.Abs(detailCached.Width - ActualWidth) < 0.5 &&
+                Math.Abs(detailCached.Height - ActualHeight) < 0.5)
+                return;
+            _lastDetailResponsiveLayout = (ActualWidth, ActualHeight);
+
+            var detailMargin = new Thickness(navigationWidth, 0, 0, 0);
+            if (DetailHost.Margin != detailMargin)
+                DetailHost.Margin = detailMargin;
+            // 注意：宽屏时详情页紧挨一级栏右侧显示，靠左对齐。
+            if (DetailHost.HorizontalAlignment != HorizontalAlignment.Left)
+                DetailHost.HorizontalAlignment = HorizontalAlignment.Left;
+            if (DetailPane.HorizontalAlignment != HorizontalAlignment.Left)
+                DetailPane.HorizontalAlignment = HorizontalAlignment.Left;
+            if (Math.Abs(DetailHost.Width - detailHostWidth) >= 0.5)
+                DetailHost.Width = detailHostWidth;
+            if (Math.Abs(DetailPane.Width - detailHostWidth) >= 0.5)
+                DetailPane.Width = detailHostWidth;
+            UpdateDetailPaneClip(detailHostWidth, Math.Max(0, ActualHeight));
+
+            // 左边小、右边大：详情页要贴着一级栏的右缘开始，而不是整体居中。
+            double leftMargin = detailHostWidth < 900 ? 24 : 32;
+            double rightMargin = detailHostWidth < 900 ? 32 : detailHostWidth < 1300 ? 56 : 72;
+            var contentMargin = new Thickness(leftMargin, 30, rightMargin, 30);
+            if (ContentArea.Margin != contentMargin)
+                ContentArea.Margin = contentMargin;
+            double detailWidth = Math.Max(0, detailHostWidth - leftMargin - rightMargin);
+            bool stackCards = detailWidth < 450;
+            UpdateAboutAndPortResponsiveLayout(detailWidth);
+            PersonalizationContent.Spacing = shortPane ? 10 : 14;
+            // 通用页的两张外观卡片（左侧快捷栏、窗口比例）沿用同样的内边距与窄屏堆叠规则。
+            foreach (var card in _appearanceCards.Concat(_generalAppearanceCards))
             {
-                Grid.SetColumnSpan(label, stackCards ? 2 : 1);
-                Grid.SetColumn(field, stackCards ? 0 : 1);
-                Grid.SetColumnSpan(field, stackCards ? 2 : 1);
-                Grid.SetRow(field, stackCards ? 1 : 0);
+                card.Padding = shortPane ? new Thickness(16, 9, 16, 9) : new Thickness(16, 13, 16, 13);
+                card.MinHeight = shortPane ? 56 : 64;
+                if (card.Child is not Grid row)
+                    continue;
+                row.ColumnDefinitions[1].Width = new GridLength(stackCards ? 0 : detailWidth < 540 ? 132 : 168);
+                row.ColumnSpacing = stackCards ? 0 : 12;
+                row.RowSpacing = stackCards ? 5 : 0;
+                if (row.Children[0] is FrameworkElement label && row.Children[1] is FrameworkElement field)
+                {
+                    Grid.SetColumnSpan(label, stackCards ? 2 : 1);
+                    Grid.SetColumn(field, stackCards ? 0 : 1);
+                    Grid.SetColumnSpan(field, stackCards ? 2 : 1);
+                    Grid.SetRow(field, stackCards ? 1 : 0);
+                }
             }
+            Grid.SetColumn(ScaleValuePanel, stackCards ? 0 : 1);
+            Grid.SetColumnSpan(ScaleValuePanel, stackCards ? 2 : 1);
+            Grid.SetRow(ScaleValuePanel, stackCards ? 2 : 1);
         }
-        Grid.SetColumn(ScaleValuePanel, stackCards ? 0 : 1);
-        Grid.SetColumnSpan(ScaleValuePanel, stackCards ? 2 : 1);
-        Grid.SetRow(ScaleValuePanel, stackCards ? 2 : 1);
+        finally
+        {
+            _updatingResponsiveLayout = false;
+        }
     }
     private void Pane_SizeChanged(object sender, SizeChangedEventArgs args) => UpdateResponsiveLayout();
     private void DetailHost_SizeChanged(object sender, SizeChangedEventArgs args) =>
-        DetailPaneClip.Rect = new Windows.Foundation.Rect(0, 0, args.NewSize.Width, args.NewSize.Height);
+        UpdateDetailPaneClip(args.NewSize.Width, args.NewSize.Height);
 
     private void CategoryButton_Click(object sender, RoutedEventArgs args)
     {
@@ -1398,8 +1459,9 @@ public sealed partial class SettingsPane : UserControl
         CategoryHeading.Text = _text((string)_categories[index].Tag);
         UpdateCategoryContent(suppressChildEntrance: !_reduceMotion);
         UpdateSelectionVisuals();
-        UpdateResponsiveLayout();
+        DetailHost.Visibility = Visibility.Visible;
         DetailPane.Visibility = Visibility.Visible;
+        UpdateResponsiveLayout();
         AutomationProperties.SetName(BackButton, _text("back"));
         AnimatePageTransition(show: true, switchingTab: switchingTab, direction: previousIndex >= 0 && index < previousIndex ? -1 : 1);
     }
@@ -1522,15 +1584,21 @@ public sealed partial class SettingsPane : UserControl
 
     private void ResetDetailComposition()
     {
-        EnsurePageCompositionPrepared();
-        var detailVisual = ElementCompositionPreview.GetElementVisual(DetailPane);
-        detailVisual.StopAnimation("Translation.X");
-        detailVisual.Properties.InsertVector3("Translation", Vector3.Zero);
-        var contentVisual = ElementCompositionPreview.GetElementVisual(ContentArea);
-        contentVisual.StopAnimation("Translation.Y");
-        contentVisual.StopAnimation("Opacity");
-        contentVisual.Properties.InsertVector3("Translation", Vector3.Zero);
-        contentVisual.Opacity = 1f;
+        try
+        {
+            EnsurePageCompositionPrepared();
+            var detailVisual = ElementCompositionPreview.GetElementVisual(DetailPane);
+            detailVisual.StopAnimation("Translation.X");
+            detailVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+            var contentVisual = ElementCompositionPreview.GetElementVisual(ContentArea);
+            contentVisual.StopAnimation("Translation.Y");
+            contentVisual.StopAnimation("Opacity");
+            contentVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+            contentVisual.Opacity = 1f;
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+        }
         ContentArea.Opacity = 1;
         PageTranslation.X = 0;
     }
@@ -1621,7 +1689,7 @@ public sealed partial class SettingsPane : UserControl
                     CompletePageTransition(show, generation);
             };
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or ObjectDisposedException or System.Runtime.InteropServices.COMException)
         {
             System.Diagnostics.Debug.WriteLine($"Settings page transition could not start: {ex}");
             ResetDetailComposition();
@@ -1640,6 +1708,8 @@ public sealed partial class SettingsPane : UserControl
         _pageTransitionGeneration++;
         ResetDetailComposition();
         _selectedIndex = -1;
+        DetailHost.Visibility = Visibility.Collapsed;
+        DetailPane.Visibility = Visibility.Collapsed;
         CategoryHeading.Text = string.Empty;
         AutomationProperties.SetName(BackButton, _text("close"));
         UpdateCategoryContent();
@@ -1654,7 +1724,9 @@ public sealed partial class SettingsPane : UserControl
         if (generation != _pageTransitionGeneration)
             return;
         LauncherCrashContext.Record(LauncherCrashContext.Action.Ready);
-        DetailPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        var detailVisibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DetailHost.Visibility = detailVisibility;
+        DetailPane.Visibility = detailVisibility;
         var storyboard = _pageStoryboard;
         _pageStoryboard = null;
         storyboard?.Stop();
@@ -2024,29 +2096,36 @@ public sealed partial class SettingsPane : UserControl
             _categoryChevrons[i].Opacity = selected ? 0.92 : 0.42;
             var marker = _categoryMarkers[i];
             float targetOpacity = selected ? 1f : 0f;
-            var markerVisual = ElementCompositionPreview.GetElementVisual(marker);
-            if (!_markerInitialized[i])
+            try
             {
-                _markerInitialized[i] = true;
-                markerVisual.Opacity = 0f;
-                marker.Opacity = 1;
+                var markerVisual = ElementCompositionPreview.GetElementVisual(marker);
+                if (!_markerInitialized[i])
+                {
+                    _markerInitialized[i] = true;
+                    markerVisual.Opacity = 0f;
+                    marker.Opacity = 1;
+                }
+                if (_reduceMotion)
+                {
+                    markerVisual.StopAnimation("Opacity");
+                    markerVisual.Opacity = targetOpacity;
+                    continue;
+                }
+
+                if (Math.Abs(markerVisual.Opacity - targetOpacity) < 0.01f)
+                    continue;
+
+                var compositor = markerVisual.Compositor;
+                var anim = compositor.CreateScalarKeyFrameAnimation();
+                anim.InsertKeyFrame(0f, markerVisual.Opacity);
+                anim.InsertKeyFrame(1f, targetOpacity, compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f)));
+                anim.Duration = TimeSpan.FromMilliseconds(150);
+                markerVisual.StartAnimation("Opacity", anim);
             }
-            if (_reduceMotion)
+            catch (Exception ex) when (ex is ObjectDisposedException or System.Runtime.InteropServices.COMException or InvalidOperationException)
             {
-                markerVisual.StopAnimation("Opacity");
-                markerVisual.Opacity = targetOpacity;
-                continue;
+                marker.Opacity = targetOpacity;
             }
-
-            if (Math.Abs(markerVisual.Opacity - targetOpacity) < 0.01f)
-                continue;
-
-            var compositor = markerVisual.Compositor;
-            var anim = compositor.CreateScalarKeyFrameAnimation();
-            anim.InsertKeyFrame(0f, markerVisual.Opacity);
-            anim.InsertKeyFrame(1f, targetOpacity, compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f)));
-            anim.Duration = TimeSpan.FromMilliseconds(150);
-            markerVisual.StartAnimation("Opacity", anim);
         }
     }
     private void FocusSelectedCategory()
@@ -2595,6 +2674,7 @@ public sealed partial class SettingsPane : UserControl
         // 毛玻璃的两层（左侧抽屉 / 二级页底板）在这里只是被折叠，全程没有参与过 alpha 动画。
         PaneTranslation.X = 0;
         PageTranslation.X = 0;
+        DetailHost.Visibility = Visibility.Collapsed;
         DetailPane.Visibility = Visibility.Collapsed;
         AiIntegrationControl.Visibility = Visibility.Collapsed;
         DrawerTranslation.X = -PaneWidth;

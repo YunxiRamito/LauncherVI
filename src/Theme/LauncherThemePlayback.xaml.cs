@@ -738,8 +738,20 @@ public sealed partial class LauncherThemePlayback : UserControl
         run.Core = core;
         run.ResourceRequest = (_, args) => ServeRendererFile(core, args, files);
         core.WebResourceRequested += run.ResourceRequest;
-        core.AddWebResourceRequestedFilter(RendererOrigin + "/*", CoreWebView2WebResourceContext.All,
-            CoreWebView2WebResourceRequestSourceKinds.Document);
+        try
+        {
+            core.AddWebResourceRequestedFilter(RendererOrigin + "/*", CoreWebView2WebResourceContext.All,
+                CoreWebView2WebResourceRequestSourceKinds.Document);
+        }
+        catch (Exception error) when (error is InvalidCastException or NotImplementedException or COMException)
+        {
+            // Older Evergreen WebView2 Runtimes lack ICoreWebView2_22 (E_NOINTERFACE / 0x80004002);
+            // fall back to the universal 2-arg filter so theme playback never crashes launch.
+#pragma warning disable CS0618
+            core.AddWebResourceRequestedFilter(RendererOrigin + "/*", CoreWebView2WebResourceContext.All);
+#pragma warning restore CS0618
+            ThemeLog($"WebView2 缺少 ICoreWebView2_22，已回退兼容资源过滤：{error.GetType().Name} (0x{error.HResult:X8})");
+        }
 
         string themeBase = Uri.EscapeDataString($"https://{ThemeAssetHost}/");
         run.DocumentUri = new Uri($"{RendererOrigin}/index.html?themeBase={themeBase}" +
@@ -1187,7 +1199,8 @@ public sealed partial class LauncherThemePlayback : UserControl
     }
 
     private static bool IsPlaybackError(Exception error) => error is InvalidOperationException or IOException or
-        UnauthorizedAccessException or COMException or ArgumentException or TimeoutException or NotSupportedException;
+        UnauthorizedAccessException or COMException or ArgumentException or TimeoutException or NotSupportedException or
+        InvalidCastException or NotImplementedException or ObjectDisposedException;
 
     private static string[] ResolveFrames(LauncherThemePack theme, IReadOnlyList<string> frames) =>
         frames.Select(frame => ResolvePath(theme, frame)).ToArray();

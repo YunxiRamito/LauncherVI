@@ -108,7 +108,10 @@ internal static class LauncherScan
             if (files.Any(file => string.Equals(Path.GetFileName(file), GameExeName, StringComparison.OrdinalIgnoreCase)))
             {
                 result.Found.Add(dir);
-                continue;
+                // Only stop descending when the complete archive set sits beside the exe;
+                // an exe-only parent folder must not hide a complete nested game copy.
+                if (LauncherGameAssets.MissingArchives(dir).Count == 0)
+                    continue;
             }
 
             if (depth >= maxDepth)
@@ -123,6 +126,9 @@ internal static class LauncherScan
                 queue.Enqueue((child, depth + 1));
             }
         }
+
+        if (result.Found.Count > 1)
+            result.Found.Sort((a, b) => LauncherGameAssets.MissingArchives(a).Count.CompareTo(LauncherGameAssets.MissingArchives(b).Count));
 
         return result;
     }
