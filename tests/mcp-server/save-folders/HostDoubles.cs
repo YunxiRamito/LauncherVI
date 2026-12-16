@@ -93,7 +93,7 @@ namespace LauncherVI.Engine
         internal static string SaveHomeFor(string? _) => "";
     }
     internal static class LauncherScan { internal const string GameExeName = "fake.exe"; }
-    internal static class LauncherIntegrity { internal static bool IsLow => false; }
+    internal static class LauncherIntegrity { internal static bool IsLow { get; set; } }
     internal static class LauncherArchive
     {
         internal const int MaxEntries = 60000;

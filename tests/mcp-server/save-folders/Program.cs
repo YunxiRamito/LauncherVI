@@ -76,6 +76,12 @@ static string? Error(McpToolResult result) => (string?)result.Payload["error"];
 
 Check(Error(await McpSaveTools.ImportAsync(Import(first), new(McpFileAccessMode.ReadOnly), default)) == "read_only", "read-only call");
 Check(Error(await McpSaveTools.ImportAsync(Import(second), new(McpFileAccessMode.FullAccess), default)) == "confirmation_required", "missing UI");
+LauncherIntegrity.IsLow = true;
+Check(Error(await Run(Import(first))) == "low_integrity", "do not blame the source folder when Windows blocks saves");
+Check(Error(await McpSaveTools.ChangeDirectoryAsync(Change(source), session, default)) == "low_integrity" &&
+      calls == 0 && McpSaveTools.ReadSettings().Saves.Dir == target, "no prompt or switch in low integrity");
+Check(!McpSaveTools.Scan(new() { ["path"] = source }, default).IsError, "read-only preview still works");
+LauncherIntegrity.IsLow = false;
 Check(Error(await Run(Import(first, first.ToUpperInvariant()))) == "invalid_arguments", "duplicate");
 Check(Error(await Run(Import())) == "invalid_arguments", "empty selection");
 var fake = Import(first);

@@ -3,6 +3,12 @@ using System.Runtime.InteropServices;
 using LauncherVI.Ai;
 using LauncherVI.Mcp;
 
+if (args.Length != 0 && args is not ["--second-volume", _])
+{
+    MigrationRestart.Phase(args);
+    return;
+}
+
 string root = Path.Combine(Environment.GetEnvironmentVariable("GTAVI_TMP") ?? throw new InvalidOperationException("Run with workspace.ps1."), "data-checks");
 string Folder(string name) => Directory.CreateDirectory(Path.Combine(root, name)).FullName;
 string source = Folder("source"), target = Folder("target"), occupied = Folder("occupied");
@@ -91,4 +97,5 @@ File.WriteAllText(Path.Combine(Folder("source"), "settings.json"), "{}");
 Refuses(() => AiDataMigration.Prepare(target, null, true, policy, default), "refuse replaced original");
 File.WriteAllText(Directory.EnumerateFiles(target, "*.dpapi").Single(), "tampered");
 Refuses(() => AiDataMigration.Prepare(target, null, true, policy, default), "damaged receipt");
+MigrationRestart.Run(args.Length == 0 ? null : args[1]);
 Console.WriteLine($"PASS: {count} data migration checks");

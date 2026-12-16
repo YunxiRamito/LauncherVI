@@ -91,5 +91,99 @@ internal static class DeepSettingsChecks
         check(updated.Apply(approved, () => true) && File.ReadAllText(path) == "# keep\nHeadlights = F11\nOther = Z\n",
             "Atomic edit preserves comments and other bindings");
         File.Delete(path);
+        CheckNextLaunch(catalog, scratch, check);
+    }
+
+    private static void CheckNextLaunch(IReadOnlyDictionary<string, PortLaunchProfile> catalog,
+        string scratch, Action<bool, string> check)
+    {
+        var dataDir = Directory.CreateDirectory(Path.Combine(scratch, "deep-settings-data")).FullName;
+        var installDir = Directory.CreateDirectory(Path.Combine(scratch, "deep-settings-install")).FullName;
+        var gameDir = Directory.CreateDirectory(Path.Combine(scratch, "deep-settings-game")).FullName;
+        var basePlan = new LaunchPlan { Exe = Path.Combine(installDir, "fixture.exe"), Workdir = installDir };
+        IReadOnlyDictionary<string, string> ReadValues(PortLaunchProfile profile) =>
+            LauncherSettingsStore.Load(persistMigration: false).PortProfileValuesFor(profile.Id);
+        void SaveValue(PortLaunchProfile profile, string key, string? value)
+        {
+            bool saved = LauncherSettingsStore.TryReplaceSettings(() =>
+            {
+                var settings = LauncherSettingsStore.Load(persistMigration: false);
+                settings.SetPortProfileValue(profile.Id, key, value);
+                return LauncherSettingsStore.Save(settings);
+            });
+            check(saved, profile.Id + " saves " + key);
+        }
+        LaunchPlan Plan(PortLaunchProfile profile) =>
+            LauncherPortProfiles.ApplyToLaunchPlan(profile, basePlan, ReadValues(profile), installDir, dataDir, gameDir,
+                applySidecars: false);
+
+        foreach (var (id, env, defaultValue) in new (string, string, string?)[]
+        {
+            ("vodka", "LARP_PERF_OVERLAY", "0"),
+            ("mandy", "LEONIDA_FPS_LINE", null),
+            ("larp-upstream", "LARP_PERF_OVERLAY", null)
+        })
+        {
+            var profile = catalog[id];
+            var enable = new Request("fps_display", "", "on", false);
+            var options = Options(profile, enable);
+            var pending = Graphics(enable, profile, options, ReadValues(profile), null, "en").Pending!;
+            check(Plan(profile).Env.GetValueOrDefault(env) == defaultValue, id + " preview leaves launch plan unchanged");
+            SaveValue(profile, pending.Key, pending.After);
+            check(Plan(profile).Env.GetValueOrDefault(env) == "1", id + " enabled display reaches game environment");
+            var disable = Graphics(enable with { Value = "off" }, profile, options, ReadValues(profile), null, "en").Pending!;
+            SaveValue(profile, disable.Key, disable.Remove ? null : disable.After);
+            check(Plan(profile).Env.GetValueOrDefault(env) == defaultValue, id + " disabled display restores launch default");
+        }
+
+        var vodka = catalog["vodka"];
+        var resolution = new Request("graphics", "resolution", "1920x1080", false);
+        var resolutionChange = Graphics(resolution, vodka, Options(vodka, resolution), ReadValues(vodka), null, "en").Pending!;
+        SaveValue(vodka, resolutionChange.Key, resolutionChange.After);
+        check(Plan(vodka).Env.GetValueOrDefault("LARP_RESOLUTION") == "1920x1080",
+            "Graphics choice reaches the next launch environment");
+        var values = ReadValues(vodka);
+
+        string settingsPath = AiProfileFile.Resolve(vodka, false, dataDir, installDir);
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        const string initialSettings = "# keep\n[picture]\nhdr = off\n[untested]\nextra = unchanged\n";
+        File.WriteAllText(settingsPath, initialSettings);
+        var snapshot = AiProfileFile.Read(settingsPath);
+        var hdr = new Request("graphics", "hdr", "on", false);
+        var hdrOptions = Options(vodka, hdr);
+        var hdrChange = Graphics(hdr, vodka, hdrOptions, values, snapshot.Parse(), "en").Pending!;
+        check(!snapshot.Apply(hdrChange, () => false) && File.ReadAllText(settingsPath) == initialSettings,
+            "Cancelled graphics change preserves settings.ini");
+        File.AppendAllText(settingsPath, "# concurrent edit\n");
+        check(!snapshot.Apply(hdrChange, () => true) &&
+            File.ReadAllText(settingsPath) == initialSettings + "# concurrent edit\n",
+            "Stale graphics confirmation preserves concurrent change");
+        check(AiProfileFile.Read(settingsPath).Apply(hdrChange, () => true), "Save approved HDR setting");
+        _ = Plan(vodka);
+        var settings = LauncherPortIniStore.LoadSettings(vodka, dataDir, installDir);
+        check(LauncherPortProfiles.ResolveEffectiveValue(vodka, hdrOptions.Single(), values, settings) == "on" &&
+            File.ReadAllText(settingsPath) == initialSettings.Replace("hdr = off", "hdr = on") + "# concurrent edit\n",
+            "Next launch reads the updated INI and preserves unrelated configuration");
+        var restore = Graphics(hdr with { Value = "default" }, vodka, hdrOptions, values, settings, "en").Pending!;
+        check(restore.Remove && AiProfileFile.Read(settingsPath).Apply(restore, () => true) &&
+            LauncherPortIniStore.LoadSettings(vodka, dataDir, installDir).Get("picture", "hdr") == null,
+            "Restoring HDR default removes only the INI override");
+
+        var larp = catalog["larp-d"];
+        string bindingsPath = AiProfileFile.Resolve(larp, true, dataDir, installDir);
+        File.WriteAllText(bindingsPath, "MoveUp = W\n");
+        var bindings = AiProfileFile.Read(bindingsPath);
+        var binding = Binding(new("keybind", "MoveUp", "F11", false), larp, bindings.Parse(), "en").Pending!;
+        check(bindings.Apply(binding, () => true), "Save approved Larp-D binding");
+        foreach (var profile in new[] { vodka, larp })
+        {
+            var launch = Plan(profile);
+            check(launch.Env.TryGetValue("LARP_MNK_BINDINGS", out var deliveredPath) &&
+                deliveredPath == bindingsPath && PortIniDocument.Load(deliveredPath).Get("", "MoveUp") == "F11",
+                profile.Id + " launch points to the updated shared bindings file");
+        }
+        SaveValue(larp, "mnkEnabled", "false");
+        check(!Plan(larp).Env.ContainsKey("LARP_MNK_BINDINGS"),
+            "Larp-D does not send the shared binding when keyboard mapping is disabled");
     }
 }

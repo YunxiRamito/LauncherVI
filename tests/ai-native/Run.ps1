@@ -1,0 +1,62 @@
+# Run only via the managed workspace runner. Never instrument the shipping executable.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
+if (!$env:GTAVI_TMP -or !$env:GTAVI_ROOT) { throw 'Use the workspace runner.' }
+$tmp = (Resolve-Path -LiteralPath $env:GTAVI_TMP).Path
+if (![IO.Path]::IsPathFullyQualified($tmp) -or $tmp.StartsWith("C:", [StringComparison]::OrdinalIgnoreCase) -or
+    ![IO.Path]::GetRelativePath($env:GTAVI_ROOT, $tmp).StartsWith('.tmp\')) { throw 'Expected an isolated workspace temp directory.' }
+$test = Join-Path $tmp 'native'
+$data = Join-Path $tmp 'fixture'
+New-Item -ItemType Directory -Path $test,$data | Out-Null
+$env:LAUNCHER_VI_DATA = $data
+$env:LAUNCHER_APPEARANCE_DIR = $data
+$env:MSBUILDDISABLENODEREUSE = '1'
+$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $tmp 'webview'
+# Work from tracked app sources and compiled resources. No user data, plugins,
+# publishing hooks, single instance, tray, protocol registration or updater.
+$files = git -C $root -c core.quotePath=false ls-files -- src Resources/compiled LauncherVI.PluginApi Updates LauncherVI.csproj app.manifest assets/launcher-vi.ico 'tools/*.targets'
+if ($LASTEXITCODE) { throw 'Cannot read source manifest' }
+foreach ($name in $files) {
+    if ($name -match '^(Updates/(test|UpdateHelper)/|src/App/(Program|App.xaml).cs$)') { continue }
+    $src = Join-Path $root $name
+    $dest = Join-Path $test $name
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+    [IO.File]::Copy($src, $dest)
+}
+$csproj = Join-Path $test 'LauncherVI.csproj'
+[xml]$xml = Get-Content -LiteralPath $csproj -Raw
+foreach ($item in $xml.SelectNodes('//Target|//ProjectReference[@ReferenceOutputAssembly="false"]|//Content|//None')) {
+    [void]$item.ParentNode.RemoveChild($item)
+}
+$xml.Save($csproj)
+Copy-Item -LiteralPath "$PSScriptRoot/NativeChecks.cs" -Destination "$test/src/App/App.xaml.cs"
+Set-Location -LiteralPath $test
+dotnet build LauncherVI.csproj -c Debug -p:Platform=x64 -p:NuGetAudit=false -p:UseSharedCompilation=false --disable-build-servers --verbosity quiet
+if ($LASTEXITCODE) { throw 'Isolated WinUI build failed.' }
+$exe = (Resolve-Path -LiteralPath 'bin/x64/Debug/net8.0-windows10.0.22621.0/LauncherVI.exe').Path
+if (!$exe.StartsWith($test + '\')) { throw 'Expected isolated test host.' }
+# Use the installed .NET runtime. On a low-integrity drive the generated
+# apphost cannot reach the normal save approval flow.
+$runtime = Join-Path $env:ProgramFiles 'dotnet/dotnet.exe'
+$assembly = [IO.Path]::ChangeExtension($exe, '.dll')
+& $runtime exec $assembly --save-tools
+if ($LASTEXITCODE) {
+    Get-Content -LiteralPath (Join-Path $tmp 'native-result.txt') -ErrorAction SilentlyContinue
+    throw 'Isolated save tool test failed.'
+}
+# XAML resolves resources relative to the apphost, not dotnet.exe.
+$child = Start-Process -FilePath $exe -WorkingDirectory $test -WindowStyle Hidden -PassThru
+try {
+    if (!$child.WaitForExit(55000)) {
+        $child.Kill($true)
+        $child.WaitForExit()
+        throw 'Isolated UI test timed out.'
+    }
+} finally {
+    $report = Join-Path $tmp 'native-result.txt'
+    if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
+}
+if ($child.ExitCode -or !(Test-Path -LiteralPath $report) -or (Get-Content -LiteralPath $report -Tail 1) -ne 'PASS native UI') {
+    throw "Isolated UI test failed ($($child.ExitCode))."
+}

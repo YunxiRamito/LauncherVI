@@ -7,7 +7,9 @@
   </PropertyGroup>
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
-    <Compile Include="../engine-operations/EngineTestStubs.cs" Link="EngineTestStubs.cs" />
+    <Compile Include="../../src/Engine/LauncherSettings.cs" Link="LauncherSettings.cs" />
+    <Compile Include="../../src/Engine/NotificationSettings.cs" Link="NotificationSettings.cs" />
+    <Compile Include="../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="../../src/Widgets/PortWatchModels.cs" Link="PortWatchModels.cs" />
     <Compile Include="../../src/Ai/AiV2Projection.cs" Link="AiV2Projection.cs" />

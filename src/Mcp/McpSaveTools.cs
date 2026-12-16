@@ -324,6 +324,9 @@ internal static class McpSaveTools
         ct.ThrowIfCancellationRequested();
         if (LauncherAiSettingsStore.Load().FileAccessMode == McpFileAccessMode.ReadOnly)
             return McpToolResult.Fail("read_only", "Save changes are disabled.");
+        // Trying another source cannot change the launcher's process integrity.
+        if (LauncherIntegrity.IsLow)
+            return McpToolResult.Fail("low_integrity", "Windows is running Launcher VI at low integrity. Stop save changes. Reinstall the launcher in a normal per-user location and reopen it. Do not rescan or ask for another folder.");
         return McpToolHelpers.DetectRunningGameProcesses(settings).Running
             ? McpToolResult.Fail("game_running", "Close the game before changing saves.") : null;
     }

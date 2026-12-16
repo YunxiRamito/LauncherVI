@@ -3,6 +3,15 @@ using LauncherVI;
 using LauncherVI.Ai;
 using LauncherVI.Engine;
 
+var scratch = Environment.GetEnvironmentVariable("GTAVI_TMP");
+if (string.IsNullOrWhiteSpace(scratch) || !Path.IsPathFullyQualified(scratch) || !Directory.Exists(scratch))
+    throw new InvalidOperationException("Run with workspace.ps1.");
+
+var settingsDir = Directory.CreateDirectory(Path.Combine(scratch, "launcher-settings")).FullName;
+Environment.SetEnvironmentVariable("LAUNCHER_VI_DATA", settingsDir);
+if (LauncherPaths.SettingsFile != Path.Combine(settingsDir, "settings.json"))
+    throw new InvalidOperationException("Launcher settings must stay within the managed test directory.");
+
 int checks = 0;
 void Check(bool condition, string label)
 {

@@ -7,6 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="../../src/Ai/AiDataMigration.cs" Link="AiDataMigration.cs" />
     <Compile Include="../../src/Ai/LauncherAiSecretStore.cs" Link="LauncherAiSecretStore.cs" />
     <Compile Include="../../src/Mcp/McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />

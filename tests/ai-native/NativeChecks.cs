@@ -1,0 +1,323 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LauncherVI.Ai;
+using LauncherVI.Engine;
+using LauncherVI.Mcp;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.Windows.ApplicationModel.DynamicDependency;
+
+namespace LauncherVI;
+
+// Only compiled into the temporary UI host by Run.ps1. There is no test switch
+// in the public application and this process never constructs MainWindow.
+public static class Program
+{
+    internal static readonly string Root = Environment.GetEnvironmentVariable("GTAVI_TMP") ?? throw new InvalidOperationException();
+    internal static void Record(string text) => File.AppendAllText(Path.Combine(Root, "native-result.txt"), text + "\n");
+    internal static void Fail(Exception e)
+    {
+        Record($"FAIL {e.GetType().Name} {e.HResult:X8} {e.Message}\n{e.StackTrace}");
+        Environment.Exit(1);
+    }
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (!Path.IsPathFullyQualified(Root) || Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA") != Path.Combine(Root, "fixture")
+            || !AppContext.BaseDirectory.StartsWith(Path.Combine(Root, "native") + "\\", StringComparison.OrdinalIgnoreCase)) return 2;
+        try {
+            if (args is ["--save-tools"])
+            {
+                CheckSaveToolsAsync().GetAwaiter().GetResult();
+                return 0;
+            }
+            if (!Bootstrap.TryInitialize(Microsoft.WindowsAppSDK.Release.MajorMinor, Microsoft.WindowsAppSDK.Release.VersionTag,
+                new PackageVersion(Microsoft.WindowsAppSDK.Runtime.Version.UInt64), Bootstrap.InitializeOptions.None, out int hr))
+            {
+                Record($"Runtime unavailable {hr:X8}");
+                return 3;
+            }
+            Run();
+        } catch (Exception e) { Fail(e); }
+        return 0;
+    }
+    private static async Task CheckSaveToolsAsync()
+    {
+        if (LauncherPaths.DataDir != Path.Combine(Root, "fixture")) throw new Exception("Isolation check");
+        LauncherAiSettingsStore.Save(LauncherAiSettings.Defaults with { Mode = AiServiceMode.Custom,
+            AllowWebsiteMcp = false, AllowLauncherTools = true, FileAccessMode = McpFileAccessMode.Ask });
+        var folder = Path.Combine(Program.Root, "旧启动器", "7952987A", "saves");
+        var target = Path.Combine(Program.Root, "new", "7952987A", "saves");
+        string slot = "SARC0000~abcdef0123456789";
+        var path = Path.Combine("0009000000000001", "test-user", slot, "v1", "0");
+        foreach (var root in new[] { folder, target })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, path))!);
+            File.WriteAllText(Path.Combine(root, path), root == folder ? "incoming" : "existing");
+        }
+        var settings = LauncherRuntime.Settings;
+        settings.Saves.Dir = target;
+        settings.Saves.BackupDir = Path.Combine(Program.Root, "backups");
+        if (!LauncherSettingsStore.Save(settings) || McpSaveTools.ActiveRoot(McpSaveTools.ReadSettings()) != target)
+            throw new Exception("Unexpected active root");
+        bool accept = false;
+        int prompts = 0;
+        var session = new McpFileSession(McpFileAccessMode.Ask, approveSave: (preview, _) =>
+        {
+            prompts++;
+            File.WriteAllText(Path.Combine(Root, "preview.json"), JsonSerializer.Serialize(preview));
+            return ValueTask.FromResult(accept);
+        });
+        var request = new JsonObject { ["sourceRoot"] = folder, ["slotIds"] = new JsonArray(slot), ["conflictMode"] = "replace" };
+        if (!McpToolHelpers.TryValidateDirectoryPath(target, "savesDir", out var normalized, out var error) || normalized != target)
+            throw new Exception("Target validation " + error);
+        if (!LauncherSaves.IsValidSaveTarget(target, settings)) throw new Exception("Invalid save layout");
+        var scan = McpSaveTools.Scan(new JsonObject { ["path"] = folder }, default);
+        if (scan.IsError || scan.Payload["roots"]?[0]?["slots"]?[0]?["id"]?.ToString() != slot)
+            throw new Exception("Unexpected save scan " + scan.Payload);
+        foreach (bool allow in new[] { false, true })
+        {
+            accept = allow;
+            var reply = await McpSaveTools.ImportAsync(request, session, default);
+            if (prompts != (allow ? 2 : 1)) throw new Exception("Missing save approval");
+            if (reply.IsError == allow || (allow ? reply.Payload["replaced"]?.ToString() != "1" :
+                reply.Payload["error"]?.ToString() != "confirmation_required"))
+                throw new Exception("Unexpected save consent " + reply.Payload);
+            if (File.ReadAllText(Path.Combine(folder, path)) != "incoming" ||
+                File.ReadAllText(Path.Combine(target, path)) != (allow ? "incoming" : "existing"))
+                throw new Exception("Unexpected save data");
+            bool backedUp = Directory.Exists(settings.Saves.BackupDir) &&
+                Directory.EnumerateFiles(settings.Saves.BackupDir, "*.zip", SearchOption.AllDirectories).Any();
+            if (backedUp != allow) throw new Exception("Unexpected backup");
+            Record("PASS save import and backup " + allow);
+        }
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void Run()
+    {
+        WinRT.ComWrappersSupport.InitializeComWrappers();
+        Application.Start(_ =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+            new App();
+        });
+    }
+}
+
+public partial class App : Application
+{
+    internal static bool HasUnhandledCrashOccurred => false;
+    internal static Exception? StartupResourceError => null;
+    internal static bool HandleUnhandledCrash(string source, Exception? error, bool triggerRollbackIfPending) => false;
+    private Window? _host;
+    internal static nint MainWindowHandle() => Current is App { _host: { } host } ? WinRT.Interop.WindowNative.GetWindowHandle(host) : 0;
+    public App()
+    {
+        UnhandledException += (_, e) => Program.Fail(e.Exception);
+        InitializeComponent();
+    }
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try {
+            Program.Record(LauncherIntegrity.Describe());
+            if (LauncherPaths.DataDir != Path.Combine(Program.Root, "fixture")) throw new Exception("Isolation check");
+            LauncherAiSettingsStore.Save(LauncherAiSettings.Defaults with {
+                Mode = AiServiceMode.Custom, CustomBaseUrl = "http://127.0.0.1:1",
+                CustomModel = "offline", AllowWebsiteMcp = false, AllowLauncherTools = true
+            });
+            _host = new Window();
+            var pane = new AiChatDrawerPane();
+            var entry = new Button();
+            _host.Content = new Grid { Children = { entry, pane } };
+            _host.AppWindow.IsShownInSwitchers = false;
+            _host.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(-30000, -30000, 1040, 760));
+            _host.AppWindow.Show(false);
+            await pane.CheckNativeAsync(entry);
+            Program.Record("PASS native UI");
+            _host.Close();
+            Exit();
+        } catch (Exception e) { Program.Fail(e); }
+    }
+}
+
+public sealed partial class AiChatDrawerPane
+{
+    private static async Task Until(Func<bool> condition, string name)
+    {
+        for (int i = 0; i < 120; i++)
+        {
+            if (condition()) { Program.Record("PASS " + name); return; }
+            await Task.Delay(40);
+        }
+        throw new TimeoutException(name);
+    }
+    private static void Press(Button button)
+    {
+        var peer = FrameworkElementAutomationPeer.CreatePeerForElement(button) ?? new ButtonAutomationPeer(button);
+        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+    internal async Task CheckNativeAsync(Button entry)
+    {
+        string? target = null;
+        BindProtocolDispatch(req => target = req.Target);
+        ApplyLocalization(new LauncherText(CultureInfo.GetCultureInfo("zh-CN"), "zh-CN"));
+        Open(entry, true, false);
+        await Until(() => IsLoaded && InputBox.IsEnabled && !_isResettingConversation && _isOpen, "native drawer open");
+        foreach (var chip in new[] { QuickPrompt2, QuickPrompt3 })
+        {
+            int count = _orchestrator.History.Count;
+            Press(chip);
+            await Until(() => !IsBusy && _orchestrator.History.Count == count + 2, "native quick action " + chip.Name);
+            var history = _orchestrator.History;
+            if (history[^2].Content != chip.Content.ToString() || history[^1].Role != "assistant" ||
+                !history[^1].Content.Contains("[[launcher-actions]]") || history[^1].Content.Contains(Program.Root))
+                throw new Exception("Unexpected local response");
+        }
+        Press(QuickPrompt4);
+        await Until(() => target == "settings/directories" && !IsBusy, "directory navigation");
+        var draft = ShowIssueDraftAsync("### 测试问题\n界面复现步骤和实际结果");
+        await Until(() => _visibleAiDialog is { IsLoaded:true }, "issue dialog visible");
+        var dialog = _visibleAiDialog!;
+        if (AutomationProperties.GetAutomationId(dialog) != "AiIssueDraft" || dialog.DefaultButton != ContentDialogButton.Close)
+            throw new Exception("Unsafe issue default");
+        await ClickDialogAsync(dialog, false);
+        await draft;
+        await Until(() => !_issueDialogOpen && _visibleAiDialog is null, "issue cancelled");
+        await CheckConsentAsync();
+    }
+
+    private static Button? FindButton(DependencyObject parent, string name)
+    {
+        if (parent is Button b && b.Name == name) return b;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            if (FindButton(VisualTreeHelper.GetChild(parent, i), name) is { } child) return child;
+        return null;
+    }
+
+    private async Task CheckConsentAsync()
+    {
+        using var turn = new CancellationTokenSource();
+        _turnCts = turn;
+        _turnDrawerGeneration = _animationGeneration;
+        // The isolated .NET process captured this exact preview via the production
+        // import callback. The apphost on a low-integrity volume can show dialogs
+        // but Windows does not permit it to exercise normal directory changes.
+        var request = JsonSerializer.Deserialize<McpSaveApprovalRequest>(
+            File.ReadAllText(Path.Combine(Program.Root, "preview.json")))!;
+        if (LauncherIntegrity.IsLow)
+        {
+            var session = new McpFileSession(McpFileAccessMode.Ask, approveSave: RequestSaveApprovalAsync);
+            var blocked = await McpSaveTools.ChangeDirectoryAsync(new JsonObject {
+                ["directories"] = new JsonObject { ["savesDir"] = request.SourceRoot }
+            }, session, turn.Token);
+            if (blocked.Payload["error"]?.ToString() != "low_integrity" || _visibleAiDialog != null)
+                throw new Exception("Unexpected low-integrity result");
+            Program.Record("PASS low-integrity explanation without prompt");
+        }
+        foreach (bool allow in new[] { false, true })
+        {
+            var approval = RequestSaveApprovalAsync(request, turn.Token);
+            await Until(() => _visibleAiDialog is { IsLoaded: true }, "native save consent");
+            var dialog = _visibleAiDialog!;
+            if (dialog.DefaultButton != ContentDialogButton.Close || dialog.Content is not ScrollViewer
+                { Content: TextBlock block } || !block.Text.Contains(request.SourceRoot) || !block.Text.Contains(request.TargetRoot))
+                throw new Exception("Save consent lacks target or safe default");
+            await ClickDialogAsync(dialog, allow);
+            if (await approval != allow) throw new Exception("Unexpected save consent");
+            await Until(() => _visibleAiDialog == null && !_managedActionBusy, "save consent " + allow);
+        }
+        await CheckModsAsync(turn.Token);
+        await CheckProfileAsync(turn.Token);
+        _turnCts = null;
+    }
+
+    private async Task CheckProfileAsync(CancellationToken ct)
+    {
+        const string repo = "skuza-oss/vodka";
+        var dir = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "ports", "vodka")).FullName;
+        File.WriteAllText(Path.Combine(dir, "vodka.exe"), "fixture only");
+        var settings = LauncherRuntime.Settings;
+        settings.Ui.SelectedRepo = repo;
+        settings.Ui.SelectedVersion = "1";
+        settings.MarkInstalled(new InstalledPort { Repo = repo, Version = "1", PortDir = dir, Exe = "vodka.exe" });
+        if (!LauncherSettingsStore.Save(settings)) throw new Exception("Fixture settings");
+        var initial = File.ReadAllBytes(LauncherPaths.SettingsFile);
+        DeepSettingsPane = new SettingsPane();
+        foreach (bool allow in new[] { false, true })
+        {
+            var result = RequestDeepSettingsAsync(new() { ["kind"] = "fps_display", ["value"] = "on" }, ct);
+            await Until(() => _visibleAiDialog is { IsLoaded: true } || result.IsCompleted, "FPS display request");
+            if (result.IsCompleted) throw new Exception("Unexpected profile response " + (await result).Item2);
+            var dialog = _visibleAiDialog!;
+            if (dialog.DefaultButton != ContentDialogButton.Close || dialog.Content is not ScrollViewer
+                { Content: TextBlock block } || !block.Text.Contains(repo) || !block.Text.Contains("perfOverlay"))
+                throw new Exception("Missing profile change information");
+            await ClickDialogAsync(dialog, allow);
+            var (ok, payload, _) = await result;
+            if (ok != allow || !payload.Contains(allow ? "saved" : "cancelled")) throw new Exception("Profile " + payload);
+            if (!allow && !initial.SequenceEqual(File.ReadAllBytes(LauncherPaths.SettingsFile)))
+                throw new Exception("Cancelled profile change modified settings");
+            if (allow && (!initial.SequenceEqual(File.ReadAllBytes(LauncherSettingsPaths.Backup("settings.json"))) ||
+                !LauncherSettingsStore.Load(persistMigration: false).PortProfileValuesFor(repo).TryGetValue("perfOverlay", out var value) ||
+                value != "true")) throw new Exception("Profile save or backup");
+            Program.Record("PASS profile change " + allow);
+        }
+    }
+
+    private static async Task ClickDialogAsync(ContentDialog dialog, bool allow)
+    {
+        string name = allow ? "PrimaryButton" : "CloseButton";
+        await Until(() => FindButton(dialog, name) is { IsEnabled: true }, name + " available");
+        Press(FindButton(dialog, name)!);
+    }
+
+    private async Task CheckModsAsync(CancellationToken ct)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Program.Root, "旧启动器", "mods")).FullName;
+        var source = Path.Combine(folder, "example.dll");
+        var build = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "ports", "larp")).FullName;
+        var destination = Path.Combine(build, "mods", "example.dll");
+        File.WriteAllText(source, "fixture only");
+        File.WriteAllText(Path.Combine(build, "test.exe"), "fixture only");
+        File.WriteAllText(LauncherInstalledBuilds.StoreFile, JsonSerializer.Serialize(new[] {
+            new InstalledBuild { Repo = "test/larp", Version = "1", BuildId = "abc", Directory = build, FileName = "test.exe" }
+        }));
+        async Task<JsonObject> RunAction(string tool, JsonObject args, bool allow)
+        {
+            var result = RequestLocalModAsync(tool, args, ct);
+            await Until(() => _visibleAiDialog is { IsLoaded: true } || result.IsCompleted, tool + " started");
+            if (result.IsCompleted) throw new Exception(tool + " unexpected early result " + (await result).Item2);
+            var dialog = _visibleAiDialog!;
+            if (dialog.DefaultButton != ContentDialogButton.Close || dialog.Content is not ScrollViewer
+                { Content: TextBlock block } || !block.Text.Contains(folder) || !block.Text.Contains("test/larp") ||
+                (tool == "import_local_mods" && (!block.Text.Contains("SHA256") || !block.Text.Contains(build))))
+                throw new Exception("Missing mod consent information");
+            await ClickDialogAsync(dialog, allow);
+            var (ok, payload, _) = await result;
+            var parsed = JsonNode.Parse(payload)!.AsObject();
+            if (allow != ok || (!allow && parsed["error"]?.ToString() != "cancelled") || payload.Contains(Program.Root))
+                throw new Exception("Mod response mismatch " + parsed["error"]);
+            return parsed;
+        }
+        foreach (bool allow in new[] { false, true })
+        {
+            var scan = await RunAction("scan_local_mods", new() { ["path"] = folder, ["targetRepo"] = "test/larp" }, true);
+            if (File.Exists(destination)) throw new Exception("Preview modified target");
+            var args = new JsonObject { ["scanId"] = scan["scanId"]!.ToString(),
+                ["itemIds"] = new JsonArray(scan["items"]![0]!["itemId"]!.ToString()) };
+            await RunAction("import_local_mods", args, allow);
+            if (File.ReadAllText(source) != "fixture only" || File.Exists(destination) != allow ||
+                (allow && File.ReadAllText(destination) != "fixture only")) throw new Exception("Mod file mismatch");
+            var retry = await RequestLocalModAsync("import_local_mods", args, ct);
+            if (retry.Item1 || !retry.Item2.Contains("scan_required")) throw new Exception("Replayed consent");
+            Program.Record("PASS Mod import " + allow + " and replay rejected");
+        }
+    }
+}
