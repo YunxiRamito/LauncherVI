@@ -25,10 +25,30 @@ internal sealed class AiToolRouting
             if (item["name"]?.GetValue<string>() is { } name && name != Expand)
                 _catalog.TryAdd(name, item);
 
+        // Carry the user's subject through a short follow-up. Never use assistant
+        // text, tool payloads or a previous session to select write capabilities.
+        static bool FollowUp(string s) => s.Trim().TrimEnd('？','?','。','！','!','.').ToLowerInvariant() is
+            "继续" or "繼續" or "还有吗" or "還有嗎" or "然后呢" or "然後呢" or "可以" or "好" or "好的" or
+            "试试" or "試試" or "还是不行" or "還是不行" or "就这个" or "就這個" or "怎么整" or "怎么做" or "怎麼做" or
+            "ok" or "yes" or "next" or "go on" or "continue" or "anything else" or "still failing" or "do it" or
+            "はい" or "続けて" or "他には" or "まだダメ";
+        if (FollowUp(prompt) && history?.LastOrDefault(m => m.Role == "user" && !FollowUp(m.Content)) is { } previous)
+            prompt = previous.Content;
         string topic = AiActivityTopic.ForPrompt(prompt, history);
         bool Has(params string[] words) => words.Any(word => prompt.Contains(word, StringComparison.OrdinalIgnoreCase));
         var selected = new HashSet<string>(StringComparer.Ordinal);
         void Include(params string[] names) => selected.UnionWith(names);
+        if (Has("文件", "檔案", "目录", "目錄", "文件夹", "資料夾", "路径", "路徑", "file", "folder", "directory", "ファイル", "フォルダ"))
+        {
+            Include("file_list", "file_read", "get_storage_summary");
+            if (Has("创建", "建立", "新建", "创建目录", "create", "作成")) Include("file_create_directory");
+            if (Has("复制", "拷贝", "複製", "copy", "コピー")) Include("file_copy");
+            if (Has("移动", "移動", "move")) Include("file_move");
+            if (Has("删除", "刪除", "delete", "削除")) Include("file_delete");
+            if (Has("写入", "寫入", "修改", "write", "書き込")) Include("file_write");
+        }
+        if (Has("汉化", "漢化", "中文补丁", "中文補丁", "localization", "翻訳"))
+            Include("site_search_workshop", "site_get_repository_versions", "site_search_qa_issues", "list_repositories");
         if (topic == "aiTopicSaves" || Has("save", "存档", "存檔", "セーブ", "迁移", "遷移", "migrate", "移行"))
             Include("list_saves_and_mods", "scan_saves_directory", "import_saves_from_directory", "backup_saves",
                 "restore_save_backup", "file_list", "get_all_settings", "update_settings", "list_settings_backups",
@@ -45,7 +65,7 @@ internal sealed class AiToolRouting
                 "get_all_settings", "get_local_hardware", "manage_shader_cache", "list_repositories", "check_updates",
                 "update_settings", "update_repo_config", AiManagedAction.InstallExtra);
         if (topic is "aiTopicRepo" or "aiTopicFps" ||
-            Has("推荐", "推薦", "排名", "排行", "榜单", "榜單", "可玩", "portwatch", "ranking", "おすすめ", "ランキング", "性能"))
+            Has("推荐", "推薦", "排名", "排行", "榜单", "榜單", "可玩", "portwatch", "ranking", "recommend", "おすすめ", "ランキング", "性能"))
             Include("get_playability_ranking", "site_get_port_archive", "site_estimate_fps", "site_get_star_scout_stats",
                 "get_local_hardware", "list_repositories", "check_updates", "download_repository", "delete_repository",
                 "get_all_settings", "update_repo_config", "update_settings");
@@ -84,11 +104,15 @@ internal sealed class AiToolRouting
             "元に戻", "元へ戻", "前に戻", "前の設定", "設定を戻", "戻して", "取り消", "ロールバック"))
             Include("undo_ai_settings", "get_all_settings", "list_settings_backups", "restore_settings_backup");
 
+        // An unclear question starts with a small read-only index. request_tools
+        // still exposes every permitted name, without sending all schemas each round.
+        if (selected.Count == 0 && topic != "aiTopicTools" && !Has("read only", "read-only", "只读", "唯讀", "読み取り専用"))
+            Include("get_diagnostics", "site_diagnose_error", "site_search_qa_issues",
+                "site_get_port_archive", "list_repositories", "get_all_settings", "list_official_memes");
         if (selected.Count > 0)
             Include("get_launcher_status", "get_active_context", "open_launcher_page", "read_local_skill",
                 "list_local_skills", AiTurnMemory.Tool);
-        // Unknown or mixed requests get the broad catalog. Keep the most useful web fallbacks
-        // reachable even if local capabilities have filled the old first-come-first-served budget.
+        // An explicit tools overview retains the broad catalog and the provider cap.
         var candidates = _catalog.Keys.Where(n => selected.Count == 0 || selected.Contains(n))
             .OrderByDescending(n => n is "site_diagnose_error" or "site_get_port_archive" or "get_playability_ranking"
                 or "site_estimate_fps" or "site_search_qa_issues" or "site_search_workshop" or AiManagedAction.InstallExtra);

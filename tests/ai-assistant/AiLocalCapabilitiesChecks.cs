@@ -61,7 +61,7 @@ internal static class AiLocalCapabilitiesChecks
                     onEvent(new AiStreamEvent(AiStreamEventKind.Delta, DeltaText: "OK"));
                     return Task.CompletedTask;
                 };
-                await new AiChatOrchestrator().SendUserMessageAsync("test", settings, new(), CancellationToken.None);
+                await new AiChatOrchestrator().SendUserMessageAsync("列出所有可用工具", settings, new(), CancellationToken.None);
                 return sent;
             }
 

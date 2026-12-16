@@ -41,6 +41,15 @@ internal static class AiRoutingChecks
                 return names;
             }
             check((await Capture("你好！", settings)).Count == 0, "Greeting needs no tool schemas");
+            var vague = await Capture("怎么整", settings);
+            check(vague.Count <= 14 && vague.Contains("request_tools") && vague.Contains("get_launcher_status")
+                && !vague.Contains("file_write"), "A vague first question starts with a bounded index and expansion");
+            var localized = await Capture("这个版本有汉化吗", settings);
+            check(localized.Contains("site_search_workshop"), "Localization questions can search for an existing package");
+            await Capture("帮我导入 Mod", settings);
+            var follow = await Capture("继续", settings);
+            check(follow.Contains("scan_local_mods") && follow.Contains("import_local_mods"),
+                "A terse follow-up retains the last user task");
             var diagnosis = await Capture("游戏闪退 0x80000003", settings);
             check(diagnosis.Count < 20 && diagnosis.Contains("site_diagnose_error") &&
                 diagnosis.Contains("read_local_skill") && !diagnosis.Contains("file_write"),
