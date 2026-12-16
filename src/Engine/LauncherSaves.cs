@@ -266,28 +266,34 @@ internal static partial class LauncherSaves
         };
     }
 
-    /// <summary>Slots inside one saves directory, newest first.</summary>
-    private static readonly HashSet<string> RecoveredSavesRoots = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// Once per process per root: repair slots left behind by an interrupted save-container
-    /// replacement. Without this they stay invisible (the slot patterns match <c>&lt;id&gt;</c>,
-    /// not <c>&lt;id&gt;.rollback-…</c>) and the player just sees the slot vanish.
-    /// </summary>
-    private static void EnsureReplacementsRecovered(string savesDir)
+    // Only the interactive listing repairs missing slots. Scans and MCP previews stay read-only.
+    internal static void EnsureReplacementsRecovered(string savesDir)
     {
-        if (string.IsNullOrWhiteSpace(savesDir) || !RecoveredSavesRoots.Add(savesDir))
-            return;
-        LauncherPaths.RecoverInterruptedReplacements(savesDir);
+        if (!TryLocalSavePath(savesDir, out string root) || InsideSaveContainer(root)) return;
+        // A named mutex is reentrant on one thread. Do not recover a pending delete
+        // during a settings notification, or race another launcher operation.
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null) return;
+        try
+        {
+            using var mutex = new Mutex(false, SaveMutationMutex);
+            if (!TryAcquireSaveMutex(mutex)) return;
+            try { RecoverSaveSlots(root); }
+            finally { mutex.ReleaseMutex(); }
+        }
+        catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+        {
+            LauncherLog.Write("saves", $"存档恢复未完成：{error.Message}");
+        }
     }
 
-    internal static List<SaveSlot> ListSlots(string savesDir)
+    internal static List<SaveSlot> ListSlots(string savesDir, bool recover = false)
     {
         var slots = new List<SaveSlot>();
         if (string.IsNullOrWhiteSpace(savesDir) || !Directory.Exists(savesDir))
             return slots;
 
-        EnsureReplacementsRecovered(savesDir);
+        if (recover) EnsureReplacementsRecovered(savesDir);
 
         foreach (string providerDir in SafeDirectories(savesDir))
         {
@@ -876,7 +882,7 @@ internal static partial class LauncherSaves
 
     /// <summary>Export one slot set (or the whole saves folder) as a zip.</summary>
     internal static SaveOperationResult Export(LauncherSettings settings, string? savesDir, string destination,
-        IReadOnlyCollection<string>? slotIds = null)
+        IReadOnlyCollection<string>? slotIds = null, string? selectedDirectory = null)
     {
         string target = savesDir ?? ResolveSavesDir(settings);
         if (target.Length == 0 || !Directory.Exists(target))
@@ -887,6 +893,8 @@ internal static partial class LauncherSaves
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads",
                 $"VI-saves-{UniqueStamp(DateTime.Now)}.zip");
 
+        if (selectedDirectory is not null && slotIds?.Count != 1)
+            return SaveOperationResult.Fail("请选择一个具体的存档槽。", "SaveConflict");
         if (slotIds is null || slotIds.Count == 0)
         {
             int totalSlots = ListSlots(target).Count;
@@ -908,7 +916,10 @@ internal static partial class LauncherSaves
         try
         {
             var wanted = new HashSet<string>(slotIds, StringComparer.OrdinalIgnoreCase);
-            int exportedCount = 0;
+            // Bind a card export to its provider/user/slot, even when two players use the same number.
+            var exported = new HashSet<string>(SavePathComparer);
+            string? selected = selectedDirectory is null ? null : Path.GetFullPath(selectedDirectory);
+            var budget = new FolderBudget(default, false);
             foreach (string providerDir in SafeDirectories(target))
             {
                 string provider = Path.GetFileName(providerDir);
@@ -921,10 +932,14 @@ internal static partial class LauncherSaves
                     foreach (string slotDir in SafeDirectories(userDir))
                     {
                         string name = Path.GetFileName(slotDir);
-                        if (!SlotPattern.IsMatch(name) || !wanted.Contains(name))
+                        if (!IsSafeSlotId(name) || !wanted.Contains(name) ||
+                            (selected is not null && !SavePathComparer.Equals(selected, Path.GetFullPath(slotDir))))
                             continue;
                         try
                         {
+                            if (!exported.Add(name) || LauncherPaths.HasReparsePoint(target, slotDir))
+                                return SaveOperationResult.Fail("无法唯一定位选中的存档。", "SaveConflict");
+                            ValidateBackupTree(new(slotDir), budget);
                             CopyTree(slotDir, Path.Combine(stage, provider, userName, name));
                         }
                         catch (Exception error) when (error is IOException or UnauthorizedAccessException
@@ -932,7 +947,6 @@ internal static partial class LauncherSaves
                         {
                             return SaveOperationResult.Fail($"导出存档 {name} 失败：{error.Message}");
                         }
-                        exportedCount++;
                         matchedInUser = true;
                     }
                     if (matchedInUser)
@@ -944,6 +958,9 @@ internal static partial class LauncherSaves
                                 continue;
                             try
                             {
+                                if (LauncherPaths.HasReparsePoint(target, siblingDir))
+                                    return SaveOperationResult.Fail("玩家资料路径无效。", "SaveConflict");
+                                ValidateBackupTree(new(siblingDir), budget);
                                 CopyTree(siblingDir, Path.Combine(stage, provider, userName, siblingName));
                             }
                             catch (Exception error) when (error is IOException or UnauthorizedAccessException
@@ -955,7 +972,7 @@ internal static partial class LauncherSaves
                     }
                 }
             }
-            if (exportedCount == 0)
+            if (!exported.SetEquals(wanted))
                 return SaveOperationResult.Fail("没有找到选中的存档槽");
             var slotResult = ZipDirectory(stage, file);
             if (!slotResult.Ok)
@@ -965,9 +982,13 @@ internal static partial class LauncherSaves
                 Ok = true,
                 File = slotResult.File,
                 Bytes = slotResult.Bytes,
-                Imported = exportedCount,
+                Imported = exported.Count,
                 SavesDir = target,
             };
+        }
+        catch (InvalidDataException error)
+        {
+            return SaveOperationResult.Fail(error.Message, "SaveInvalid");
         }
         finally
         {
@@ -1023,6 +1044,24 @@ internal static partial class LauncherSaves
         if (!IsSafeSlotId(slot) || slot.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
             !Path.IsPathFullyQualified(source))
             return SaveOperationResult.Fail("没有指定存档", "SaveInvalid");
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
+        try
+        {
+            using var mutex = new Mutex(false, SaveMutationMutex);
+            if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
+            try { return DeleteSlotLocked(settings, repo, currentRoot, source, slot, persist); }
+            finally { mutex.ReleaseMutex(); }
+        }
+        catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+        {
+            return SaveOperationResult.Fail(error.Message, "SaveDelete");
+        }
+    }
+
+    private static SaveOperationResult DeleteSlotLocked(LauncherSettings settings, string repo, string currentRoot,
+        string source, string slot, Func<bool> persist)
+    {
         string root = CanonicalPath(source);
         if (Path.GetDirectoryName(root) is null || !TryFindActivationSlot(root, slot, out string? relative) || relative is null)
             return SaveOperationResult.Fail("无法唯一定位选中的存档。", "SaveConflict");
@@ -1038,7 +1077,21 @@ internal static partial class LauncherSaves
         bool clearGlobal = SameSlot(saves.ActiveSlot) &&
             (saves.PendingSlotSources.ContainsKey(string.Empty) ? Affected(string.Empty)
                 : Affected(repo) && SameSlot(ActiveSlotFor(settings, repo)));
-        if ((clearGlobal || affected.Count > 0) && !TryChangeSelection(settings, persist, updated =>
+        string directory = Path.Combine(root, relative);
+        // Fail before touching the selection or any files when a game, sync tool or editor owns a blob.
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            if (file.IsReadOnly) return SaveOperationResult.Fail("存档文件为只读。", "SaveDelete");
+            using var probe = file.Open(FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+
+        // Only the detached copy may be recursively deleted. A failed settings write restores the whole slot.
+        string pending = directory + $".rollback-{Guid.NewGuid():N}";
+        Directory.Move(directory, pending);
+        bool committed = false;
+        try
+        {
+            committed = !(clearGlobal || affected.Count > 0) || TryChangeSelection(settings, persist, updated =>
             {
                 foreach (string key in affected)
                 {
@@ -1052,11 +1105,18 @@ internal static partial class LauncherSaves
                     updated.PendingSlotSources.Remove(string.Empty);
                     updated.PendingSlotActivations.Remove(string.Empty);
                 }
-            }))
-            return SaveOperationResult.Fail("未能保存存档选择。", "SavePersist");
+            });
+        }
+        finally
+        {
+            if (!committed) Directory.Move(pending, directory);
+        }
+        if (!committed) return SaveOperationResult.Fail("未能保存存档选择。", "SavePersist");
 
-        // DeleteTree is best-effort. A user-requested delete must report I/O failure.
-        Directory.Delete(Path.Combine(root, relative), recursive: true);
+        // A partially cleaned directory must never be mistaken for a recoverable slot.
+        string trash = Path.Combine(Path.GetDirectoryName(directory)!, $".vi-deleted-{Guid.NewGuid():N}");
+        Directory.Move(pending, trash);
+        LauncherPaths.DeleteTree(trash);
         return new SaveOperationResult { Ok = true, SavesDir = root };
     }
 
@@ -1090,7 +1150,6 @@ internal static partial class LauncherSaves
                 if (item is DirectoryInfo) pending.Push(item.FullName);
             }
         }
-        EnsureReplacementsRecovered(root);
         // Unlike ListSlots, count incomplete containers too. A damaged duplicate
         // could otherwise be selected first by the copy or timestamp update.
         foreach (string provider in Directory.EnumerateDirectories(root))

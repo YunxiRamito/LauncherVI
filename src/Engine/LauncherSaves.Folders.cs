@@ -74,7 +74,7 @@ internal static partial class LauncherSaves
         ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private static bool IsTemporaryContainer(string name) =>
-        name.StartsWith(".vi-save-", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(StagePrefix, StringComparison.OrdinalIgnoreCase) ||
         name.Contains(".rollback-", StringComparison.OrdinalIgnoreCase);
 
     // Check ancestors from the drive down, so a selected path cannot bypass a
@@ -258,7 +258,9 @@ internal static partial class LauncherSaves
                 !SavePathComparer.Equals(leaf.Name, "saves"))) return false;
         try
         {
-            return !Directory.EnumerateFileSystemEntries(full).Any() &&
+            // A crash before the first commit can leave an otherwise empty saves root.
+            // Discovery only inspects it. Cleanup runs later under the import mutex.
+            return leaf.EnumerateFileSystemInfos().All(item => item is DirectoryInfo dir && IsEmptyImportStage(dir)) &&
                 (SavePathComparer.Equals(Path.GetFileName(full), "saves") ||
                  (TryLocalSavePath(settings.Saves.Dir, out var configured) && SavePathComparer.Equals(configured, full)));
         }
@@ -390,10 +392,30 @@ internal static partial class LauncherSaves
         return result;
     }
 
+    // Scanning lists the newest progress, but importing rewrites every version. Validate before
+    // offering a checkbox, and retain the failing version for the localized preview.
+    internal static string? InvalidImportSource(SaveSlot slot, CancellationToken ct)
+    {
+        if (slot.SlotNumber is not (>= 0 and <= ManualSlotCount) ||
+            !SavePathComparer.Equals(slot.Id, SaveFolderSlotId(slot.SlotNumber.Value))) return slot.Id;
+        string location = slot.Id;
+        try
+        {
+            CheckVersionManifests(CheckedSlotPath(slot), slot.Id[..8], null, ct,
+                version => location = Path.Combine(slot.Id, version));
+            return null;
+        }
+        catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+        {
+            return location;
+        }
+    }
+
     // VODKA stores u32 LE byte lengths followed by UTF-8 strings: container,
     // display, then blob names. Only alter staged manifest bytes. Internal ASAV
     // identifiers and checksums in numbered payloads must remain untouched.
-    private static void CheckVersionManifests(string directory, string expected, string? rewrite, CancellationToken ct)
+    private static void CheckVersionManifests(string directory, string expected, string? rewrite, CancellationToken ct,
+        Action<string>? inspecting = null)
     {
         var budget = new FolderBudget(ct);
         var strict = new UTF8Encoding(false, true);
@@ -401,6 +423,7 @@ internal static partial class LauncherSaves
         foreach (var version in budget.Read(new DirectoryInfo(directory)).OfType<DirectoryInfo>())
         {
             if (!VersionPattern.IsMatch(version.Name)) continue;
+            inspecting?.Invoke(version.Name);
             if (!SafeSaveEntry(version) || version.Name[0] != 'v' || version.Name[1] == '0')
                 throw new InvalidDataException("无效的版本目录。");
             var files = budget.Read(version);
@@ -595,9 +618,8 @@ internal static partial class LauncherSaves
             if (lease is null) return FolderBusy();
             try
             {
-                using var mutex = new Mutex(false, @"Local\LauncherVI.SaveFolderImport");
-                try { if (!mutex.WaitOne(0)) return FolderBusy(); }
-                catch (AbandonedMutexException) { /* Owner died. Preflight still checks for leftover staging. */ }
+                using var mutex = new Mutex(false, SaveMutationMutex);
+                if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
                 try { return ImportFolderBatch(settings, target, snapshot, ct, preserveArchive); }
                 finally { mutex.ReleaseMutex(); }
             }
@@ -606,6 +628,62 @@ internal static partial class LauncherSaves
                 return SaveOperationResult.Fail($"存档导入失败：{ex.Message}", "SaveCopy");
             }
         }, ct);
+    }
+
+    private const string SaveMutationMutex = @"Local\LauncherVI.SaveFolderImport";
+
+    private static bool TryAcquireSaveMutex(Mutex mutex)
+    {
+        try { return mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { return true; }
+    }
+
+    // ReplaceDirectory leaves its old copy beside the slot under provider/user.
+    // Never guess between two copies, replace an existing path or remove a backup.
+    private static void RecoverSaveSlots(string root)
+    {
+        const string marker = ".rollback-";
+        var budget = new FolderBudget(default);
+        foreach (var provider in FolderChildren(new(root), budget).Where(d => ProviderPattern.IsMatch(d.Name)))
+        foreach (var user in FolderChildren(provider, budget).Where(d => !ContainerPattern.IsMatch(d.Name)))
+        {
+            var candidates = budget.Read(user).OfType<DirectoryInfo>()
+                .Where(d => d.Name.Length > marker.Length + 32 &&
+                    d.Name.AsSpan(d.Name.Length - 32 - marker.Length, marker.Length).Equals(marker, StringComparison.OrdinalIgnoreCase) &&
+                    Guid.TryParseExact(d.Name.AsSpan(d.Name.Length - 32), "N", out _))
+                .GroupBy(d => d.Name[..^(marker.Length + 32)], SavePathComparer);
+            foreach (var group in candidates)
+            {
+                if (!IsSafeSlotId(group.Key) || group.Count() != 1) continue;
+                string target = Path.Combine(user.FullName, group.Key);
+                var copy = group.First();
+                if (!SafeSaveEntry(copy) || Path.Exists(target) || ReadFolderSlot(copy, budget) is null) continue;
+                ValidateBackupTree(copy, budget);
+                if (McpToolHelpers.DetectRunningGameProcesses(LauncherRuntime.Settings).Running) return;
+                Directory.Move(copy.FullName, target);
+                LauncherLog.Write("saves", $"已恢复中断的存档槽：{group.Key}");
+            }
+        }
+    }
+
+    // Only an empty, precisely named staging directory can be removed automatically.
+    // A nonempty stage may be the only copy of a save. Preserve it for manual review.
+    private const string StagePrefix = ".vi-save-";
+
+    private static bool IsEmptyImportStage(DirectoryInfo stage) =>
+        SafeSaveEntry(stage) && stage.Name.StartsWith(StagePrefix, StringComparison.OrdinalIgnoreCase) &&
+        stage.Name.Length == StagePrefix.Length + 32 &&
+        Guid.TryParseExact(stage.Name.AsSpan(StagePrefix.Length), "N", out _) &&
+        !stage.EnumerateFileSystemInfos().Any();
+
+    private static string? PendingImport(string root)
+    {
+        foreach (var stage in new DirectoryInfo(root).EnumerateDirectories(StagePrefix + "*"))
+        {
+            if (!IsEmptyImportStage(stage)) return stage.FullName;
+            stage.Delete(recursive: false);
+        }
+        return null;
     }
 
     private static SaveOperationResult FolderBusy() =>
@@ -627,7 +705,7 @@ internal static partial class LauncherSaves
         var validation = new FolderBudget(ct, false);
         var sources = new HashSet<string>(SavePathComparer);
         var writes = new List<FolderWrite>();
-        string staging = Path.Combine(root, $".vi-save-{Guid.NewGuid():N}");
+        string staging = Path.Combine(root, $"{StagePrefix}{Guid.NewGuid():N}");
         foreach (var selection in selections)
         {
             ct.ThrowIfCancellationRequested();
@@ -665,6 +743,8 @@ internal static partial class LauncherSaves
         if (profiles.Count > 1 && selections.Any(s => s.TargetSlot is not null))
             return SaveOperationResult.Fail("不能在一次分配中写入多个档案。", "SaveConflict");
         if (writes.Count == 0) return new SaveOperationResult { Ok = true, SavesDir = root, Slots = existing };
+        if (Directory.Exists(root) && PendingImport(root) is { } interrupted)
+            return SaveOperationResult.Fail(interrupted, "SaveRecovery");
         string backupFile = "";
         if (existing.Count > 0)
         {
