@@ -73,7 +73,7 @@ public sealed partial class MainWindow
         [
             Page("\uE790", "welcomeTheme", LauncherDialog.Text(_text.Get(themeText), theme), install),
             Page("\uE8BD", "pluginsDanmakuName", LauncherDialog.Text(_text.Get("welcomeDanmakuDetail"), theme), danmaku),
-            Page("\uE734", "scoutTitle", CreateScoutInformation(theme), scout),
+            Page("\uE734", "scoutTitle", CreateScoutInformation(theme, scout)),
             Page("\uE8B7", "welcomeDirectory", CreateWelcomeDirectoryPage(theme)),
         ];
         var step = LauncherDialog.Text("", theme, fontSize: 12);

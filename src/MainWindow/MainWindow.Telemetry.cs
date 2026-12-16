@@ -70,7 +70,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private StackPanel CreateScoutInformation(LauncherDialogTheme theme)
+    private StackPanel CreateScoutInformation(LauncherDialogTheme theme, CheckBox? choice = null)
     {
         var bodyStack = new StackPanel { Spacing = 12 };
 
@@ -83,6 +83,10 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 20,
         });
+
+        // Keep the opt-in next to the upload notice even when the full details need scrolling.
+        if (choice is not null)
+            bodyStack.Children.Add(choice);
 
         // 2. Structured WinUI 3 subtle info card: scope + privacy promise
         var scopeCard = new Border
