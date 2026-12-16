@@ -163,7 +163,10 @@ public sealed partial class LauncherRepositoryPane
             }, ct));
             if (scan.Rows.Count == 0)
             {
-                ShowSavesNotice(scan.Overlaps.Count > 0 ? "savesFolderOverlap" : "savesFolderNoSlots");
+                if (scan.Invalid.Count > 0)
+                    ShowSavesNoticeText(string.Format(Get("savesInvalidSourceVersion"), scan.Invalid[0]));
+                else
+                    ShowSavesNotice(scan.Overlaps.Count > 0 ? "savesFolderOverlap" : "savesFolderNoSlots");
                 return;
             }
             var selected = await PreviewFolderImportAsync(target, scan, path, extraction);
@@ -189,6 +192,7 @@ public sealed partial class LauncherRepositoryPane
                     "SaveInvalid" => Get("savesFolderInvalid"),
                     "SaveArchiveOverlap" => Get("savesFolderOverlap"),
                     "SaveBackup" => Get("savesFolderBackupFailed"),
+                    "SaveRecovery" => string.Format(Get("savesPendingImport"), result.Error),
                     "SaveCopy" => Get("savesFolderCopyFailed"),
                     _ => string.Format(Get("savesFolderFailed"), result.Error),
                 });
@@ -275,7 +279,7 @@ public sealed partial class LauncherRepositoryPane
         return await LauncherDialog.ShowSerializedAsync(dialog, "saves") == ContentDialogResult.Primary ? choice : null;
     }
 
-    private sealed record FolderPreview(List<SaveFolderSelection> Rows, List<string> Overlaps, string LooseRoot);
+    private sealed record FolderPreview(List<SaveFolderSelection> Rows, List<string> Overlaps, List<string> Invalid, string LooseRoot);
     private static string RelativeSlot(SaveSlot slot) => Path.Combine(slot.Provider, slot.User, slot.Id);
 
     private static FolderPreview PrepareFolderImport(string path, string target, string loose, CancellationToken ct)
@@ -283,6 +287,7 @@ public sealed partial class LauncherRepositoryPane
         string destination = LauncherSaves.CanonicalPath(target);
         var rows = new List<SaveFolderSelection>();
         var overlaps = new List<string>();
+        var invalid = new List<string>();
         var roots = LauncherSaves.ScanSaveFolders(path, ct);
         if (roots.Count == 0)
         {
@@ -300,12 +305,19 @@ public sealed partial class LauncherRepositoryPane
                 continue;
             }
             foreach (var slot in root.Slots)
+            {
+                if (LauncherSaves.InvalidImportSource(slot, ct) is { } problem)
+                {
+                    invalid.Add(Path.Combine(slot.Provider, slot.User, problem));
+                    continue;
+                }
                 rows.Add(new SaveFolderSelection(root.Root, slot, false)
                 {
                     ConfirmedSourceHash = LauncherSaves.SaveFolderSlotFingerprint(slot, ct),
                 });
+            }
         }
-        return new FolderPreview(rows, overlaps, loose);
+        return new FolderPreview(rows, overlaps, invalid, loose);
     }
 
     private TextBlock FolderLabel(string text, double size = 12, bool muted = false) => new()
@@ -509,6 +521,8 @@ public sealed partial class LauncherRepositoryPane
         string picked, string? extraction)
     {
         var list = SlotList();
+        foreach (string problem in scan.Invalid)
+            list.Children.Add(FolderLabel(string.Format(Get("savesInvalidSourceVersion"), problem)));
         if (scan.Overlaps.Count > 0)
             list.Children.Add(FolderLabel(Get("savesFolderOverlap") + "\n" + string.Join("\n", scan.Overlaps)));
         var summary = FolderLabel(string.Empty, 13);

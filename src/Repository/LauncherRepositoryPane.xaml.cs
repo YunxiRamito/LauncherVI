@@ -894,6 +894,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
         _saveRowStops.Clear();
         _saveCards.Clear();
         var settings = LauncherRuntime.Settings;
+        // A custom root with only a displaced slot is invisible to read-only discovery.
+        if (settings.Saves.Dir.Length > 0)
+            LauncherSaves.EnsureReplacementsRecovered(settings.Saves.Dir);
         var roots = LauncherSaves.DiscoverRoots(settings);
         var slots = new List<(SaveRoot Root, SaveSlot Slot)>();
         string currentSavesDir = SavesDirNow();
@@ -905,7 +908,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
 
         // 优先展示当前仓库实际生效的 saves 目录；未手动锁定存档目录时，再补充其它根中不同槽位或不同进度的存档
         // （按 SlotId + Title + Size 去重，既避免导入/同步后出现两份完全相同的副本，也能及时看到游戏内新建或跨仓库的存档）。
-        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir) : [];
+        var activeSlots = activeRoot is not null ? LauncherSaves.ListSlots(activeRoot.SavesDir, recover: settings.Saves.Dir.Length == 0) : [];
         var seenSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (activeRoot is not null)
         {
@@ -924,7 +927,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
                     continue;
                 try
                 {
-                    foreach (var slot in LauncherSaves.ListSlots(root.SavesDir))
+                    foreach (var slot in LauncherSaves.ListSlots(root.SavesDir, recover: true))
                     {
                         if (seenSignatures.Add($"{slot.Id}|{slot.Title}|{slot.Size}"))
                             slots.Add((root, slot));

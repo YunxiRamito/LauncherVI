@@ -142,8 +142,27 @@ internal static class SaveActivationChecks
         check(Delete(first, () => false).FailureOperation == "SavePersist" && StillSelected() && File.Exists(original) &&
             Delete(first, Fail).FailureOperation == "SavePersist" && StillSelected() && File.Exists(original),
             "failed deletion settings commit never deletes the slot or forgets a pending activation");
+        string version = Path.GetDirectoryName(original)!;
+        foreach (string name in new[] { "manifest", "1", "blobs" })
+            File.WriteAllText(Path.Combine(version, name), name);
         bool persistedBeforeDelete = false;
-        check(Delete(first, () => persistedBeforeDelete = File.Exists(original) && !saves.PendingSlotSources.ContainsKey(a)).Ok &&
+        using (File.OpenRead(original))
+        {
+            check(!Delete(first, () => persistedBeforeDelete = true).Ok && !persistedBeforeDelete &&
+                StillSelected() && Directory.GetFiles(version).Length == 4 && File.ReadAllText(original) == "first",
+                "locked deletion preserves every file and the original pending activation");
+        }
+        using (LauncherRuntime.PortOperation.TryEnter())
+            check(Delete(first, () => true).FailureOperation == "SaveBusy" && StillSelected() && File.Exists(original),
+                "a concurrent port operation prevents deletion");
+        string user = Directory.GetParent(version)!.Parent!.FullName;
+        bool PersistWithRollback()
+        {
+            var staged = Directory.GetDirectories(user, Slot + ".rollback-*").Single();
+            return persistedBeforeDelete = File.ReadAllText(Path.Combine(staged, "v1", "0")) == "first" &&
+                !saves.PendingSlotSources.ContainsKey(a);
+        }
+        check(Delete(first, PersistWithRollback).Ok &&
             persistedBeforeDelete && !File.Exists(original) && !saves.PendingSlotActivations.ContainsKey(a) &&
             LauncherSaves.ActiveSlotFor(settings, a) == "" && LauncherSaves.ActiveSlotFor(settings, b) == other &&
             saves.ActiveSlot == other && saves.PendingSlotSources[b] == second,
