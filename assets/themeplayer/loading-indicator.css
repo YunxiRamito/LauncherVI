@@ -8,12 +8,14 @@
 @font-face { font-family: VI-SC; src: url('https://theme-assets.local/media/fonts/noto_sans_sc_regular.ttf'); font-display: swap; }
 @font-face { font-family: VI-TC; src: url('https://theme-assets.local/media/fonts/noto_sans_tc_extra_bold.ttf'); font-display: swap; }
 @font-face { font-family: VI-JP; src: url('https://theme-assets.local/media/fonts/noto_sans_jp_extra_bold.ttf'); font-display: swap; }
+@font-face { font-family: Minecraft-AE; src: url('https://theme-assets.local/media/fonts/minecraft-ae.woff2'); font-display: swap; }
 
 :root { color-scheme: dark; background: #000; }
 html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 body { display: grid; place-items: center; }
 #stage { position: relative; width: min(100vw, 177.777778vh); aspect-ratio: 16 / 9; container-type: inline-size; }
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#loading-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 [hidden] { display: none !important; }
 
 /* The authored caption/cue, in the game's picture bounds, not launcher chrome. */
@@ -66,7 +68,7 @@ body { display: grid; place-items: center; }
   background: rgb(0 0 0 / var(--hud-black-alpha, .706)); transform: translateY(-50%);
 }
 #loading-indicator[data-variant='v-legacy'] #loading-caption { --chalet: V-Legacy-Chalet; }
-#loading-indicator:not([data-variant='iv'], [data-variant='vi']) #loading-caption {
+#loading-indicator:not([data-variant='iv'], [data-variant='vi'], [data-variant='video'], [data-variant='minecraft']) #loading-caption {
   font: 500 clamp(10px, 1.015625cqw, 16px)/1.25 var(--chalet, V-Chalet), 'Segoe UI', sans-serif;
   text-shadow: 0 1px 4px #000;
 }
@@ -92,3 +94,51 @@ body { display: grid; place-items: center; }
 [data-variant='vi'] #loading-caption:lang(ja) { --caption-cjk: VI-JP, VI-SC; }
 [data-variant='vi'] #loading-spinner { width: 1.67cqw; min-width: 12px; aspect-ratio: 1; }
 [data-variant='vi'] #loading-spinner > canvas { display: block; width: 100%; height: 100%; }
+
+/* Video themes carry their own artwork, without requiring any GTA cue/font. */
+#loading-indicator[data-variant='video'] { max-width: 85%; }
+[data-variant='video'] #loading-caption {
+  font: 500 clamp(12px, 1.2cqw, 20px)/1.4 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft JhengHei UI', 'Yu Gothic UI', sans-serif;
+  text-shadow: 0 1px 4px #000, 0 0 12px #000;
+}
+
+/* Minecraft: pixel text above an outlined, inset white progress bar. */
+#loading-indicator[data-variant='minecraft'] {
+  left: 50%; top: auto; right: auto; bottom: 14.5%;
+  translate: -50% 0; transform-origin: center bottom;
+  width: 62%; max-width: 90%; flex-direction: column; align-items: stretch;
+  gap: clamp(10px, 1.04cqw, 20px);
+  animation: minecraft-hud-in .28s var(--hud-ease) backwards;
+  transition: opacity .2s var(--hud-ease), transform .2s var(--hud-ease);
+}
+[data-variant='minecraft'] #loading-caption {
+  width: 100%; text-align: center;
+  font: 400 clamp(13px, 1.67cqw, 32px)/1.25 Minecraft-AE, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft JhengHei UI', 'Yu Gothic UI', sans-serif;
+  text-shadow: 2px 2px #0008;
+}
+#loading-progress {
+  --pixel: clamp(2px, .26cqw, 6px);
+  box-sizing: border-box; height: calc(9 * var(--pixel));
+  border: var(--pixel) solid #fff; border-radius: 0; padding: var(--pixel);
+  background: rgb(0 0 0 / .24); box-shadow: 0 var(--pixel) #0005;
+}
+/* Clip the moving segment inside the padding, including the first and last frame. */
+#loading-progress-track {
+  display: block; height: 100%; overflow: hidden;
+}
+#loading-progress-fill {
+  display: block; height: 100%; background: #fff;
+  width: calc(var(--loading-progress, 0) * 100%);
+  transition: width .28s var(--hud-ease);
+}
+[data-variant='minecraft'][data-determinate='false'] #loading-progress-fill {
+  width: 24%; animation: minecraft-progress-scan 1.55s cubic-bezier(.4,0,.6,1) infinite;
+  transition: none;
+}
+#loading-indicator[data-variant='minecraft'][data-stopped='true'] { opacity: 0; }
+@keyframes minecraft-progress-scan { from { translate: -105% 0; } to { translate: 425% 0; } }
+@keyframes minecraft-hud-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  #loading-indicator[data-variant='minecraft'], [data-variant='minecraft'] #loading-progress-fill { animation: none; transition: none; }
+  [data-variant='minecraft'][data-determinate='false'] #loading-progress-fill { animation: none; translate: 158% 0; opacity: .7; }
+}

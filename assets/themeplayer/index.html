@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; script-src-attr 'none'; connect-src https://theme-assets.local; img-src https://theme-assets.local; style-src 'self'; style-src-attr 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; font-src https://theme-assets.local; media-src 'none'; manifest-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; script-src-attr 'none'; connect-src https://theme-assets.local; img-src https://theme-assets.local; style-src 'self'; style-src-attr 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; font-src https://theme-assets.local; media-src https://theme-assets.local; manifest-src 'none'">
   <title>Launcher theme playback</title>
   <link rel="stylesheet" href="./loading-indicator.css">
 </head>
@@ -13,6 +13,9 @@
     <div id="loading-indicator" role="status" hidden>
       <span id="loading-caption"></span>
       <span id="loading-spinner" aria-hidden="true"></span>
+      <div id="loading-progress" role="progressbar" aria-labelledby="loading-caption" aria-valuemin="0" aria-valuemax="100" hidden>
+        <span id="loading-progress-track"><span id="loading-progress-fill"></span></span>
+      </div>
     </div>
   </main>
   <script type="module" src="./main.js"></script>

@@ -34,6 +34,15 @@ function formatCaption({ layout, information, percentage, entering }) {
   }
 }
 
+export function minecraftLoadingStatus({ information, percentage }) {
+  const determinate = Number.isFinite(percentage) && percentage >= 0 && percentage <= 100;
+  const info = typeof information === "string" ? information.trim().replace(/(?:\.{3}|…)+$/, "") : "";
+  return {
+    caption: `${determinate ? `(${Math.round(percentage)}%) ` : ""}${info}...`,
+    percentage: determinate ? percentage : null,
+  };
+}
+
 // A status line carries its own progress counters — "(已完成 20000)",
 // "(2 MB / 14 MB)", "· 约 3 分钟" — so the raw text changes on every tick while
 // the phase stays the same. Compare only the words that name the phase:
@@ -63,7 +72,12 @@ export function createLoadingIndicator(variant, themeBase) {
   const root = document.getElementById("loading-indicator");
   const caption = document.getElementById("loading-caption");
   const spinner = document.getElementById("loading-spinner");
+  const progress = variant === "minecraft" ? document.getElementById("loading-progress") : null;
   root.dataset.variant = variant;
+  if (progress) {
+    progress.hidden = false;
+    root.dataset.determinate = "false";
+  }
 
   let stopped = false;
   let visible = false;
@@ -148,11 +162,19 @@ export function createLoadingIndicator(variant, themeBase) {
       if (stopped) return;
       visible = true;
       root.hidden = false;
+      root.dataset.stopped = "false";
       schedule();
     },
     setStatus(data) {
       if (stopped) return;
-      const message = formatCaption(data);
+      const minecraft = progress ? minecraftLoadingStatus(data) : null;
+      const message = minecraft?.caption ?? formatCaption(data);
+      if (progress) {
+        root.dataset.determinate = String(minecraft.percentage !== null);
+        if (minecraft.percentage === null) progress.removeAttribute("aria-valuenow");
+        else progress.setAttribute("aria-valuenow", String(minecraft.percentage));
+        root.style.setProperty("--loading-progress", String((minecraft.percentage ?? 0) / 100));
+      }
       if (caption.textContent !== message) {
         caption.textContent = message;
         // Refresh a changed status in place. A progress update must not reset
@@ -199,6 +221,7 @@ export function createLoadingIndicator(variant, themeBase) {
     },
     stop() {
       stopped = true;
+      root.dataset.stopped = "true";
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
       root.dataset.suspended = "true";

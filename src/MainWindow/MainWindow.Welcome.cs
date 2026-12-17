@@ -53,10 +53,6 @@ public sealed partial class MainWindow
             return choice;
         }
 
-        var install = Choice("WelcomeTheme", "welcomeThemeInstall", false);
-        bool installed = _installedThemePacks.Any(pack => pack.Id == LauncherThemeDefaults.ThemeId);
-        bool canInstall = _themePackStore is not null && !_themeStoreUnavailable && !installed;
-        install.IsEnabled = canInstall;
         var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", true);
 
         var steps = new List<(string Id, string Title, ScrollViewer Page)>();
@@ -84,11 +80,9 @@ public sealed partial class MainWindow
         // Freeze this run's sequence before recording any visits. Marking the first
         // page seen must not renumber later steps or change the Back destination.
         if (WelcomeShowTheme)
-        {
-            var themeText = installed ? "themeStoreInstalled" :
-                canInstall ? "welcomeThemeDetail" : "themeStoreUnavailable";
-            AddPage("theme", "welcomeTheme", LauncherDialog.Text(_text.Get(themeText), theme with { Text = theme.Muted }), install);
-        }
+            AddPage("theme", "welcomeTheme", _themePackStore is null || _themeStoreUnavailable
+                ? LauncherDialog.Text(_text.Get("themeStoreUnavailable"), theme with { Text = theme.Muted })
+                : CreateWelcomeThemePicker(theme));
         if (WelcomeShowScout)
             AddPage("scout", "scoutTitle", CreateScoutInformation(theme, scout));
         if (WelcomeShowDirectory)
@@ -304,7 +298,9 @@ public sealed partial class MainWindow
         bool motion = !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full;
         if (motion)
             AnimateEntrance(content, TimeSpan.Zero);
-        bool confirmed = await completion.Task.WaitAsync(_lifetime.Token);
+        bool confirmed;
+        try { confirmed = await completion.Task.WaitAsync(_lifetime.Token); }
+        finally { StopWelcomeThemePicker(); }
         transition?.Stop();
         if (_closed)
             return;
@@ -321,8 +317,8 @@ public sealed partial class MainWindow
             // This persists the welcome decision synchronously, before network requests start.
             _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
         }
-        if (confirmed && visited.Contains("theme") && canInstall && install.IsChecked == true)
-            await InstallWelcomeThemeAsync();
+        if (confirmed && visited.Contains("theme") && !_themeStoreUnavailable)
+            await InstallWelcomeThemesAsync();
         if (!_closed && motion)
         {
             var fade = new DoubleAnimationUsingKeyFrames();
@@ -430,73 +426,92 @@ public sealed partial class MainWindow
         return surface;
     }
 
-    private async Task InstallWelcomeThemeAsync()
+    private async Task InstallWelcomeThemesAsync()
     {
         if (_closed || Root.XamlRoot is not { } root || _themePackStore is not { } store)
             return;
+
+        var pending = WelcomeThemeDownloads.ToList();
+        var applyId = WelcomeApplyThemeId;
         var theme = LauncherDialogTheme.FromPalette(_palette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
-        var status = LauncherDialog.Text(_text.Get("themeStoreLoading"), theme);
-        var bar = new ProgressBar { IsIndeterminate = true, Minimum = 0, Maximum = 100 };
-        var body = new StackPanel { Spacing = 12, Children = { status, bar } };
-        var dialog = LauncherDialog.Create(root, theme, _text.Get("welcomeTheme"), body,
-            closeButtonText: _text.Get("cancel"), defaultButton: ContentDialogButton.Close);
-        AutomationProperties.SetAutomationId(dialog, "WelcomeThemeDownload");
-        AttachDialogBackSound(dialog);
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        bool finished = false;
-        var progress = new Progress<LauncherThemeDownloadProgress>(p =>
+        var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
+        while (pending.Count > 0 && !_closed)
         {
-            if (_closed || finished || cancel.IsCancellationRequested || p.Total <= 0)
-                return;
-            bar.IsIndeterminate = false;
-            bar.Value = Math.Clamp(100d * p.Received / p.Total, 0, 100);
-            status.Text = p.Received == p.Total ? _text.Get("themePackInstalling") :
-                string.Format(_text.Get("updateDialogDownloadingFormat"), (int)bar.Value);
-        });
-
-        async Task DownloadAsync()
-        {
-            try
+            var errors = new List<LauncherThemeCatalogEntry>();
+            var status = LauncherDialog.Text(_text.Get("themeStoreLoading"), theme);
+            var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
+            var detail = LauncherDialog.Text("", theme with { Text = theme.Muted });
+            var body = new StackPanel { Spacing = 12, Children = { status, bar, detail } };
+            var dialog = LauncherDialog.Create(root, theme, _text.Get("welcomeTheme"), body,
+                closeButtonText: _text.Get("cancel"), defaultButton: ContentDialogButton.Close);
+            AutomationProperties.SetAutomationId(dialog, "WelcomeThemeDownload");
+            AttachDialogBackSound(dialog);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            bool completed = false;
+            async Task DownloadAsync()
             {
-                var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
-                await LauncherThemeDefaults.InstallFirstThemeAsync(client, store,
-                    Path.Combine(LauncherPaths.CacheDir, "theme-packs"), progress, cancel.Token);
-                finished = true;
-                if (_closed)
-                    return;
-                ApplyThemePackStoreChange();
-                if (!cancel.IsCancellationRequested)
+                long total = pending.Sum(entry => entry.SizeBytes), received = 0;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < pending.Count; i++)
                 {
-                    PreferencesPane.ThemeStoreSetActiveRequested(LauncherThemeDefaults.ThemeId);
-                    dialog.Hide();
+                    if (_closed || cancel.IsCancellationRequested) return;
+                    var entry = pending[i];
+                    bool active = true;
+                    status.Text = string.Format(_text.Get("welcomeThemeProgress"), i + 1, pending.Count, entry.DisplayName);
+                    void Update(long current)
+                    {
+                        if (!active || _closed || cancel.IsCancellationRequested) return;
+                        long bytes = received + current;
+                        bar.Value = Math.Clamp(100d * bytes / total, 0, 100);
+                        detail.Text = string.Format(_text.Get("welcomeThemeBytes"), bytes / 1e6, total / 1e6,
+                            bytes / 1e6 / Math.Max(.1, clock.Elapsed.TotalSeconds));
+                    }
+                    Update(0);
+                    var progress = new Progress<LauncherThemeDownloadProgress>(p => Update(p.Received));
+                    try
+                    {
+                        await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry,
+                            Path.Combine(LauncherPaths.CacheDir, "theme-packs"), progress, cancel.Token);
+                        received += entry.SizeBytes;
+                    }
+                    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+                    catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException or
+                        InvalidOperationException or LauncherThemeCatalogException or LauncherThemeDownloadException)
+                    {
+                        errors.Add(entry);
+                        LauncherLog.Write("themes", $"Welcome theme {entry.Id} failed ({error.GetType().Name}).");
+                    }
+                    finally { active = false; }
                 }
+                if (_closed || cancel.IsCancellationRequested) return;
+                completed = true;
+                dialog.Hide();
             }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-            catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException or
-                InvalidOperationException or LauncherThemeCatalogException or LauncherThemeDownloadException)
-            {
-                finished = true;
-                if (_closed || cancel.IsCancellationRequested)
-                    return;
-                LauncherLog.Write("themes", $"Welcome theme installation failed ({error.GetType().Name}).");
-                bar.Visibility = Visibility.Collapsed;
-                status.Text = _text.Get(error switch
-                {
-                    LauncherThemePackSpaceException => "themePackNoSpace",
-                    LauncherThemeDownloadException { Failure: LauncherThemeDownloadFailure.HashMismatch or
-                        LauncherThemeDownloadFailure.SizeMismatch } => "themeStoreVerifyFailed",
-                    _ => "welcomeThemeFailed"
-                });
-                dialog.CloseButtonText = _text.Get("close");
-            }
+
+            Task download = Task.CompletedTask;
+            dialog.Opened += (_, _) => download = DownloadAsync();
+            dialog.Closing += (_, _) => cancel.Cancel();
+            await LauncherDialog.TryShowSerializedAsync(dialog, "themes");
+            cancel.Cancel();
+            await download;
+            if (_closed) return;
+            ApplyThemePackStoreChange();
+            if (!completed) return;
+            if (errors.Count == 0) break;
+
+            var failedNames = string.Join(", ", errors.Select(entry => entry.DisplayName));
+            var retry = LauncherDialog.Create(root, theme, _text.Get("welcomeTheme"),
+                LauncherDialog.Text(string.Format(_text.Get("welcomeThemeFailed"), failedNames), theme),
+                primaryButtonText: _text.Get("themeStoreRetry"), closeButtonText: _text.Get("close"));
+            AttachDialogBackSound(retry);
+            if (await LauncherDialog.TryShowSerializedAsync(retry, "themes") != ContentDialogResult.Primary)
+                break;
+            pending = errors;
         }
 
-        Task download = Task.CompletedTask;
-        dialog.Opened += (_, _) => download = DownloadAsync();
-        dialog.Closing += (_, _) => cancel.Cancel();
-        await LauncherDialog.TryShowSerializedAsync(dialog, "themes");
-        cancel.Cancel();
-        await download;
+        // A download-only selection never changes the active pack or key sounds.
+        if (!_closed && applyId is not null && _installedThemePacks.Any(pack => pack.Id == applyId))
+            PreferencesPane.ApplyWelcomeTheme(applyId, WelcomeUseThemeSounds);
     }
 }

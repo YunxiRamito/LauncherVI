@@ -125,6 +125,10 @@ jobs:
           $helper = (Resolve-Path "Updates/UpdateHelper/bin/Debug/net8.0-windows10.0.22621.0/win-x64").Path
           dotnet run --project Updates/test/UpdateChecks.csproj -c Debug -- $env:RUNNER_TEMP --watchdog-only $helper
 
+      - name: Verify loading video playback and Minecraft progress HUD
+        shell: pwsh
+        run: node --test tests/theme-player/video-renderer.test.mjs tests/theme-player/minecraft-loading.test.mjs
+
       - name: Run Node server and update-feed tests
         shell: pwsh
         run: |

@@ -43,7 +43,7 @@ const MAX_CATALOG_BYTES = 1024 * 1024;
 const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
 const VERIFY_PREFIX_BYTES = 64;
-const VARIANTS = new Set(['iv', 'v', 'v-legacy', 'v-new', 'ol', 'vi']);
+const VARIANTS = new Set(['iv', 'v', 'v-legacy', 'v-new', 'ol', 'vi', 'minecraft']);
 const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
 const PREVIEW_EXTENSIONS = new Set(['.webp', '.png', '.jpg', '.jpeg']);
@@ -392,7 +392,13 @@ function normalizePack(raw, index) {
     throw new Error(`spec.previewImage 只能是 webp / png / jpg：${preview}`);
   }
 
-  return { id, version, displayName, gameVariant, file, preview, description };
+  const minLauncherVersion = raw.minLauncherVersion === undefined ? '' :
+    requireString(raw.minLauncherVersion, 'minLauncherVersion', 32).replace(/^v/i, '');
+  if (minLauncherVersion && (!/^\d+(?:\.\d+){1,3}$/.test(minLauncherVersion) ||
+      minLauncherVersion.split('.').some(part => Number(part) > 2147483647))) {
+    throw new Error('Invalid minLauncherVersion');
+  }
+  return { id, version, displayName, gameVariant, file, preview, description, minLauncherVersion };
 }
 
 function normalizeSpec(spec) {
@@ -471,6 +477,7 @@ async function inspectPack(pack, publicOrigin) {
   }
 
   if (Object.keys(pack.description).length) entry.description = pack.description;
+  if (pack.minLauncherVersion) entry.minLauncherVersion = pack.minLauncherVersion;
 
   return {
     entry,

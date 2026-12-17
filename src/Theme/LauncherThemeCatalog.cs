@@ -97,7 +97,7 @@ internal sealed class LauncherThemeCatalogEntry
     internal string Author { get; }
     internal string MinLauncherVersion { get; }
 
-    /// <summary>Optional preview artwork; parsed for forward compatibility, not fetched by the launcher.</summary>
+    /// <summary>Optional same-origin artwork displayed by the welcome theme picker.</summary>
     internal string? PreviewImage { get; }
     internal IReadOnlyDictionary<string, string> Description { get; }
 
@@ -133,7 +133,7 @@ internal sealed class LauncherThemeCatalog
 
     private static readonly HashSet<string> SupportedVariants = new(StringComparer.Ordinal)
     {
-        "iv", "v", "v-legacy", "v-new", "ol", "vi"
+        "iv", "v", "v-legacy", "v-new", "ol", "vi", "minecraft"
     };
 
     private static readonly string[] PreviewExtensions = [".webp", ".png", ".jpg", ".jpeg"];
