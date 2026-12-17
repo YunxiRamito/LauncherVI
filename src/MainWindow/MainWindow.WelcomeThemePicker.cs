@@ -167,7 +167,8 @@ public sealed partial class MainWindow
             preview.SizeChanged += (_, args) =>
             {
                 preview.Height = Math.Clamp(args.NewSize.Width * 9 / 16, 96, 186);
-                image.RenderTransformOrigin = new Point(.5, .5);
+                // ScaleTransition uses the composition transform stack.
+                image.CenterPoint = new System.Numerics.Vector3((float)args.NewSize.Width / 2, (float)preview.Height / 2, 0);
             };
             var card = WelcomeSettingCard(content, theme);
             if (entry.Label(_text.Language) is { Length: > 0 } text) ToolTipService.SetToolTip(preview, text);

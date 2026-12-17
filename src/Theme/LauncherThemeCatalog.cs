@@ -97,7 +97,7 @@ internal sealed class LauncherThemeCatalogEntry
     internal string Author { get; }
     internal string MinLauncherVersion { get; }
 
-    /// <summary>Optional preview artwork; parsed for forward compatibility, not fetched by the launcher.</summary>
+    /// <summary>Optional same-origin artwork displayed by the welcome theme picker.</summary>
     internal string? PreviewImage { get; }
     internal IReadOnlyDictionary<string, string> Description { get; }
 
