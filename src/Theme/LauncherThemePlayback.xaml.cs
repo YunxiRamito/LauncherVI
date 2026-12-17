@@ -23,7 +23,7 @@ public sealed partial class LauncherThemePlayback : UserControl
     private const string ThemeAssetHost = "theme-assets.local";
     private static readonly string[] RendererFiles =
         ["index.html", "main.js", "loading-indicator.css", "loading-indicator.js", "iv-renderer.js",
-         "v-renderer.js", "edition-renderers.js", "vi-renderer.js"];
+         "v-renderer.js", "edition-renderers.js", "vi-renderer.js", "video-renderer.js"];
 
     private const string StopWebFrames = "window.stopThemePlayback?.();";
     private static readonly TimeSpan WebStartupTimeout = TimeSpan.FromSeconds(20);
@@ -392,7 +392,7 @@ public sealed partial class LauncherThemePlayback : UserControl
                     $"reduceMotion={reduceMotion} highContrast={_highContrast}");
                 ShowStatusPanel("themeLoadingFallbackTitle");
             }
-            else if (theme.SupportsLayeredScenePlayback)
+            else if (theme.GameLaunchLoopVideo is not null || theme.SupportsLayeredScenePlayback)
             {
                 await StartWebRendererAsync(run, theme);
             }
@@ -754,9 +754,12 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
 
         string themeBase = Uri.EscapeDataString($"https://{ThemeAssetHost}/");
+        string loadingVideo = !run.IsIntro && theme.GameLaunchLoopVideo is { } loopVideo
+            ? "&gameLaunchLoopVideo=" + Uri.EscapeDataString(loopVideo)
+            : string.Empty;
         run.DocumentUri = new Uri($"{RendererOrigin}/index.html?themeBase={themeBase}" +
             $"&mode={run.Mode}&variant={Uri.EscapeDataString(theme.GameVariant)}" +
-            $"&lang={Uri.EscapeDataString(CaptionLanguage)}&run={Guid.NewGuid():N}");
+            $"&lang={Uri.EscapeDataString(CaptionLanguage)}&run={Guid.NewGuid():N}{loadingVideo}");
         renderer.NavigationStarting += ThemeRenderer_NavigationStarting;
         renderer.NavigationCompleted += ThemeRenderer_NavigationCompleted;
         renderer.CoreProcessFailed += ThemeRenderer_ProcessFailed;

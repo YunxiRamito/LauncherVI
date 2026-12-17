@@ -29,6 +29,7 @@ internal sealed class LauncherThemePack
     public LauncherThemeLoadingTextLayout LoadingTextLayout { get; }
     public int FrameDurationMilliseconds { get; }
     public string? LauncherIntroVideo { get; }
+    public string? GameLaunchLoopVideo { get; }
     public string? LauncherIntroAudio { get; }
     public IReadOnlyList<string> GameLaunchAudioTracks { get; }
     public IReadOnlyList<string> LauncherIntroFrames { get; }
@@ -63,7 +64,8 @@ internal sealed class LauncherThemePack
         IEnumerable<string> gameLaunchIntroFrames,
         IEnumerable<string> gameLaunchLoopFrames,
         IEnumerable<LauncherThemeSound> buttonSounds,
-        string rootPath)
+        string rootPath,
+        string? gameLaunchLoopVideo = null)
     {
         Id = id;
         DisplayName = displayName;
@@ -73,6 +75,7 @@ internal sealed class LauncherThemePack
         LoadingTextLayout = loadingTextLayout;
         FrameDurationMilliseconds = frameDurationMilliseconds;
         LauncherIntroVideo = launcherIntroVideo;
+        GameLaunchLoopVideo = gameLaunchLoopVideo;
         LauncherIntroAudio = launcherIntroAudio;
         GameLaunchAudioTracks = Array.AsReadOnly(gameLaunchAudioTracks.ToArray());
         LauncherIntroFrames = Array.AsReadOnly(launcherIntroFrames.ToArray());
@@ -105,6 +108,8 @@ internal sealed class LauncherThemeManifest
     public string? LoadingTextLayout { get; init; }
     [JsonPropertyName("launcherIntroVideo")]
     public string? LauncherIntroVideo { get; init; }
+    [JsonPropertyName("gameLaunchLoopVideo")]
+    public string? GameLaunchLoopVideo { get; init; }
     [JsonPropertyName("launcherIntroAudio")]
     public string? LauncherIntroAudio { get; init; }
     [JsonPropertyName("gameLaunchAudioTracks")]
@@ -218,7 +223,7 @@ internal sealed class LauncherThemePackStore
 
     private static readonly HashSet<string> SupportedGameVariants = new(StringComparer.Ordinal)
     {
-        "iv", "v", "v-legacy", "v-new", "ol", "vi"
+        "iv", "v", "v-legacy", "v-new", "ol", "vi", "minecraft"
     };
 
     private static readonly JsonSerializerOptions ManifestJsonOptions = new()
@@ -938,6 +943,8 @@ internal sealed class LauncherThemePackStore
             referencedFiles.Add(sound.RelativePath);
         if (validated.LauncherIntroVideo is { } video && !referencedFiles.Add(video))
             throw Validation($"launcherIntroVideo entry '{video}' is already referenced by another playback field.", manifestPath);
+        if (validated.GameLaunchLoopVideo is { } loopVideo && !referencedFiles.Add(loopVideo))
+            throw Validation($"gameLaunchLoopVideo entry '{loopVideo}' is already referenced by another playback field.", manifestPath);
         if (validated.LauncherIntroAudio is { } introAudio && !referencedFiles.Add(introAudio))
             throw Validation($"launcherIntroAudio entry '{introAudio}' is already referenced by another playback field.", manifestPath);
         foreach (var track in validated.GameLaunchAudioTracks)
@@ -982,7 +989,7 @@ internal sealed class LauncherThemePackStore
             validated.LauncherIntroVideo, validated.LauncherIntroAudio, validated.GameLaunchAudioTracks,
             validated.LauncherIntroFrames, validated.OptionalFiles,
             validated.GameLaunchIntroFrames, validated.GameLaunchLoopFrames, validated.ButtonSounds,
-            Path.GetFullPath(packageRoot));
+            Path.GetFullPath(packageRoot), validated.GameLaunchLoopVideo);
     }
 
     // Keep installed stock packs and their saved IDs usable without rewriting their manifests.
@@ -1010,7 +1017,7 @@ internal sealed class LauncherThemePackStore
         if (!IsDisplayText(manifest.DisplayName, maxLength: 128))
             throw Validation("displayName must be non-empty, at most 128 characters, and contain no control characters.", manifestPath);
         if (manifest.GameVariant is null || !SupportedGameVariants.Contains(manifest.GameVariant))
-            throw Validation("gameVariant must be one of iv, v, v-legacy, v-new, ol, or vi.", manifestPath);
+            throw Validation("gameVariant must be one of iv, v, v-legacy, v-new, ol, vi, or minecraft.", manifestPath);
         if (manifest.DanmakuColorId is not null && !IsAsciiSlug(manifest.DanmakuColorId, maxLength: 64))
             throw Validation("danmakuColorId, when present, must be a lowercase ASCII slug.", manifestPath);
         if (manifest.DanmakuAccent is not null && !IsRgbHexColor(manifest.DanmakuAccent))
@@ -1044,6 +1051,7 @@ internal sealed class LauncherThemePackStore
 
         var launcherFrames = ValidateFrameList(manifest.LauncherIntroFrames ?? new List<string?>(), "launcherIntroFrames", packageRoot, allowEmpty: true);
         var launcherIntroVideo = ValidateOptionalVideoPath(manifest.LauncherIntroVideo, packageRoot, manifestPath);
+        var gameLaunchLoopVideo = ValidateOptionalVideoPath(manifest.GameLaunchLoopVideo, packageRoot, manifestPath, "gameLaunchLoopVideo");
         var launcherIntroAudio = ValidateAudioPath(manifest.LauncherIntroAudio, packageRoot, manifestPath);
         if (launcherIntroVideo is not null && launcherIntroAudio is not null)
             throw Validation("launcherIntroAudio cannot be combined with launcherIntroVideo (which carries its own audio).", manifestPath);
@@ -1088,20 +1096,20 @@ internal sealed class LauncherThemePackStore
                 optionalFiles = Array.AsReadOnly(optionalFiles.Where(path => !promotedFiles.Contains(path)).ToArray());
         }
 
-        if (launcherFrames.Count == 0 && launcherIntroVideo is null && !hasLayeredScenePlayback)
+        if (launcherFrames.Count == 0 && launcherIntroVideo is null && gameLaunchLoopVideo is null && !hasLayeredScenePlayback)
             throw Validation("A launcher intro video, launcher intro frames, or a supported layered scene timeline must be provided.", manifestPath);
         var gameIntroFrames = ValidateFrameList(manifest.GameLaunchIntroFrames ?? new List<string?>(), "gameLaunchIntroFrames", packageRoot, allowEmpty: true);
         var gameLoopFrames = ValidateFrameList(manifest.GameLaunchLoopFrames ?? new List<string?>(), "gameLaunchLoopFrames", packageRoot,
-            allowEmpty: hasLayeredScenePlayback);
-        if (gameLoopFrames.Count == 0 && !hasLayeredScenePlayback)
-            throw Validation("gameLaunchLoopFrames must contain at least one frame unless the theme includes a supported layered scene timeline.", manifestPath);
+            allowEmpty: hasLayeredScenePlayback || gameLaunchLoopVideo is not null);
+        if (gameLoopFrames.Count == 0 && !hasLayeredScenePlayback && gameLaunchLoopVideo is null)
+            throw Validation("gameLaunchLoopFrames must contain at least one frame unless the theme includes a loading video or supported layered scene timeline.", manifestPath);
         var buttonSounds = ValidateSounds(manifest.ButtonSounds, packageRoot, manifestPath);
 
         return new ValidatedManifest(
             manifest.Id!, manifest.DisplayName!, manifest.GameVariant, manifest.DanmakuColorId,
             manifest.DanmakuAccent, loadingTextLayout, manifest.FrameDurationMilliseconds,
             launcherIntroVideo, launcherIntroAudio, gameLaunchAudioTracks, launcherFrames, optionalFiles,
-            gameIntroFrames, gameLoopFrames, buttonSounds);
+            gameIntroFrames, gameLoopFrames, buttonSounds, gameLaunchLoopVideo);
     }
 
     private static bool TryGetLayeredSceneManifest(string gameVariant, out string? relativePath)
@@ -1463,13 +1471,18 @@ internal sealed class LauncherThemePackStore
         }
     }
 
-    private static string? ValidateOptionalVideoPath(string? relativePath, string packageRoot, string manifestPath)
+    private static string? ValidateOptionalVideoPath(string? relativePath, string packageRoot, string manifestPath,
+        string propertyName = "launcherIntroVideo")
     {
         if (relativePath is null)
             return null;
         ValidateRelativePath(relativePath, packageRoot);
         if (relativePath == ManifestFileName)
-            throw Validation("launcherIntroVideo cannot reference theme.json.", manifestPath);
+            throw Validation($"{propertyName} cannot reference theme.json.", manifestPath);
+        // The WebView resolves this path as a URL. Reject escapes and fragments rather
+        // than allowing a filename to address a different resource after URL parsing.
+        if (propertyName == "gameLaunchLoopVideo" && relativePath.IndexOfAny(['%', '#']) >= 0)
+            throw Validation("gameLaunchLoopVideo must not contain URL escapes or fragments.", manifestPath);
         ValidateVideoExtension(relativePath, manifestPath);
         return relativePath;
     }
@@ -1497,7 +1510,7 @@ internal sealed class LauncherThemePackStore
     private static void ValidateVideoExtension(string relativePath, string sourcePath)
     {
         if (!string.Equals(Path.GetExtension(relativePath), ".mp4", StringComparison.OrdinalIgnoreCase))
-            throw Validation($"launcherIntroVideo '{relativePath}' must use the .mp4 extension.", sourcePath);
+            throw Validation($"Theme video '{relativePath}' must use the .mp4 extension.", sourcePath);
     }
 
     /// <summary>按钮音效支持的扩展名。</summary>
@@ -1645,7 +1658,8 @@ internal sealed class LauncherThemePackStore
         pack.GameLaunchIntroFrames,
         pack.GameLaunchLoopFrames,
         pack.ButtonSounds,
-        Path.GetFullPath(rootPath));
+        Path.GetFullPath(rootPath),
+        pack.GameLaunchLoopVideo);
 
     private static bool TryGetAttributes(string path, out FileAttributes attributes)
     {
@@ -1888,5 +1902,6 @@ internal sealed class LauncherThemePackStore
         IReadOnlyList<string> OptionalFiles,
         IReadOnlyList<string> GameLaunchIntroFrames,
         IReadOnlyList<string> GameLaunchLoopFrames,
-        IReadOnlyList<LauncherThemeSound> ButtonSounds);
+        IReadOnlyList<LauncherThemeSound> ButtonSounds,
+        string? GameLaunchLoopVideo);
 }

@@ -5,6 +5,7 @@ const themeBase = params.get("themeBase");
 const mode = params.get("mode");
 const variant = params.get("variant");
 const language = params.get("lang");
+const gameLaunchLoopVideo = mode === "game" ? params.get("gameLaunchLoopVideo") : null;
 const canvas = document.getElementById("scene");
 const bridge = window.chrome?.webview;
 const post = (type, details = {}) => bridge?.postMessage({
@@ -78,7 +79,7 @@ window.cancelAnimationFrame = (id) => {
 };
 
 if (["en", "ja", "zh-CN", "zh-Hant"].includes(language)) document.documentElement.lang = language;
-const indicator = mode === "game" ? createLoadingIndicator(variant, themeBase) : null;
+const indicator = mode === "game" ? createLoadingIndicator(gameLaunchLoopVideo !== null && variant !== "minecraft" ? "video" : variant, themeBase) : null;
 let rendererStop;
 let stopped = false;
 let firstFrame = false;
@@ -106,6 +107,7 @@ function onHostMessage(event) {
 // 让渲染器重置时间戳基准并重新排队。不新增任何 rAF 节流 / 取消逻辑。
 function nudgePlayback() {
   lastThemeFrame = 0;
+  rendererStop?.nudge?.();
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
@@ -115,9 +117,10 @@ function startHeartbeat() {
   return window.setInterval(() => {
     if (stopped) return;
     const state = indicator?.debugState?.();
-    const timeline = globalThis.__launcherThemeState;
+    const videoState = rendererStop?.debugState?.();
+    const timeline = videoState ?? globalThis.__launcherThemeState;
     post("heartbeat", {
-      frames: drawnFrames,
+      frames: videoState?.frames ?? drawnFrames,
       hidden: Boolean(document.hidden),
       cueFrames: state?.cueFrames ?? -1,
       cueSuspended: state?.suspended ?? false,
@@ -153,6 +156,11 @@ onVisibilityChanged();
 heartbeatTimer = startHeartbeat();
 
 try {
+  if (gameLaunchLoopVideo !== null) {
+    const { startVideoThemePlayback } = await import("./video-renderer.js");
+    if (!stopped) rendererStop = startVideoThemePlayback(canvas, themeBase, gameLaunchLoopVideo, onFirstFrame,
+      (error) => { if (!stopped) post("error", { message: errorMessage(error) }); stop(); });
+  } else
   // A bad renderer must not take down the unrelated editions' module graphs.
   switch (variant) {
     case "iv": {

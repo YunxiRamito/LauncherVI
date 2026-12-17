@@ -199,13 +199,26 @@ public sealed partial class SettingsPane
             return;
         string? selectedId = string.IsNullOrEmpty(id) ? null : id;
         var theme = _themePacks.FirstOrDefault(item => item.Id == selectedId);
+        ApplySelectedTheme(theme, useSounds: false);
+    }
+
+    internal void ApplyWelcomeTheme(string id, bool useSounds)
+    {
+        if (_themePacks.FirstOrDefault(pack => pack.Id == id) is { } theme)
+            ApplySelectedTheme(theme, useSounds);
+    }
+
+    private void ApplySelectedTheme(LauncherThemePack? theme, bool useSounds)
+    {
         bool hasIntro = theme is not null && (theme.LauncherIntroFrames.Count > 0 || theme.LauncherIntroVideo is not null || theme.SupportsLayeredScenePlayback);
         bool hasColor = theme?.DanmakuAccent is not null;
-        bool hasLoading = theme is not null && (theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
+        bool hasLoading = theme is not null && (theme.GameLaunchLoopVideo is not null || theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
         ThemePackStatus.Text = string.Empty;
         Commit(_appearance with
         {
-            ActiveThemePackId = selectedId,
+            ActiveThemePackId = theme?.Id,
+            SelectedKeySoundProfileId = useSounds && theme?.ButtonSounds.FirstOrDefault() is { } sound
+                ? sound.ProfileId : _appearance.SelectedKeySoundProfileId,
             UseLauncherIntro = hasIntro,
             UseThemeColorOverride = hasColor,
             UseGameLoadingScreen = hasLoading

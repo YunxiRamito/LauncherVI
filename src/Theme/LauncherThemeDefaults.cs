@@ -3,7 +3,6 @@ namespace LauncherVI;
 internal static class LauncherThemeDefaults
 {
     internal const string SoundProfileId = "gta-vi";
-    internal const string ThemeId = "vi-classic";
 
     // This audio-only source is never added to the installed list or used for scene playback.
     internal static LauncherThemePack BuiltInSounds { get; } = new(
@@ -24,23 +23,19 @@ internal static class LauncherThemeDefaults
         return installed.FirstOrDefault(Provides) ?? (profileId == SoundProfileId ? BuiltInSounds : null);
     }
 
-    internal static async Task InstallFirstThemeAsync(LauncherThemeCatalogClient client,
-        LauncherThemePackStore store, string cache, IProgress<LauncherThemeDownloadProgress>? progress,
-        CancellationToken cancellation)
+    internal static async Task InstallWelcomeThemeAsync(LauncherThemeCatalogClient client,
+        LauncherThemePackStore store, LauncherThemeCatalogEntry entry, string cache,
+        IProgress<LauncherThemeDownloadProgress>? progress, CancellationToken cancellation)
     {
-        var catalog = await client.FetchAsync(cancellation).ConfigureAwait(false);
-        var entry = catalog.Packs.FirstOrDefault(pack => pack.Id == ThemeId && pack.GameVariant == "vi")
-            ?? throw new LauncherThemeCatalogException("GTA VI is missing from the theme catalogue.");
-
         // Keep the workshop's cached archives separate. A concurrent import is never replaced.
         string staging = Path.Combine(cache, $"first-theme-{Guid.NewGuid():N}");
         string? archive = null;
         try
         {
             archive = await client.DownloadAsync(entry, staging, progress, cancellation).ConfigureAwait(false);
-            await store.InstallArchiveAsync(archive, ThemeId, cancellation).ConfigureAwait(false);
+            await store.InstallArchiveAsync(archive, entry.Id, cancellation).ConfigureAwait(false);
             new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json"))
-                .Record(ThemeId, entry.Version, DateTimeOffset.UtcNow);
+                .Record(entry.Id, entry.Version, DateTimeOffset.UtcNow);
         }
         finally
         {

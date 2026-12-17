@@ -42,11 +42,16 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
-        var testRoot = Path.Combine(AppContext.BaseDirectory, "theme-store-test-" + Guid.NewGuid().ToString("N"));
+        var testRoot = Path.Combine(Environment.GetEnvironmentVariable("GTAVI_TMP") ?? AppContext.BaseDirectory,
+            "theme-store-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(testRoot);
 
         try
         {
+            if (!args.Contains("--welcome"))
+                await CheckLoadingVideoAsync(testRoot);
+            if (args.Contains("--loading-video"))
+                return 0;
             CheckWelcomePlan();
             await CheckWelcomeThemeAsync(testRoot);
             if (args.Contains("--welcome"))
@@ -362,6 +367,110 @@ internal static class Program
         }
     }
 
+    private static async Task CheckLoadingVideoAsync(string root)
+    {
+        var storeRoot = Path.Combine(root, "video-store");
+        Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", storeRoot);
+        var store = new LauncherThemePackStore();
+        var videoBytes = new byte[] { 0, 0, 0, 24 }; // Store validates inventory, decoding belongs to the renderer.
+        Dictionary<string, object?> Manifest(string? video = "media/loading.mp4") => new()
+        {
+            ["schemaVersion"] = 1, ["id"] = "minecraft-loading", ["displayName"] = "Minecraft",
+            ["gameVariant"] = "minecraft", ["loadingTextLayout"] = "VI", ["frameDurationMilliseconds"] = 42,
+            ["gameLaunchLoopVideo"] = video, ["gameLaunchAudioTracks"] = new[] { "media/music.m4a" },
+            ["buttonSounds"] = Array.Empty<object>()
+        };
+        string Package(string name, Dictionary<string, object?> manifest, bool includeVideo = true,
+            bool extra = false, string videoEntry = "media/loading.mp4")
+        {
+            var path = Path.Combine(root, name + ".vitheme");
+            using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+            using (var writer = new StreamWriter(archive.CreateEntry("theme.json").Open(), new UTF8Encoding(false)))
+                writer.Write(JsonSerializer.Serialize(manifest));
+            if (includeVideo)
+                using (var media = archive.CreateEntry(videoEntry).Open()) media.Write(videoBytes);
+            using (var audio = archive.CreateEntry("media/music.m4a").Open()) audio.WriteByte(1);
+            if (extra)
+                using (var unused = archive.CreateEntry("unused.mp4").Open()) unused.WriteByte(1);
+            return path;
+        }
+
+        var archivePath = Package("loading-video", Manifest());
+        var installed = await store.InstallArchiveAsync(archivePath);
+        Assert(installed.GameVariant == "minecraft" && installed.GameLaunchLoopVideo == "media/loading.mp4" &&
+            installed.LauncherIntroFrames.Count == 0 && installed.LauncherIntroVideo is null &&
+            installed.GameLaunchLoopFrames.Count == 0 && installed.GameLaunchAudioTracks.Single() == "media/music.m4a",
+            "loading-only theme installs with independent audio and no fake intro or frame sequence");
+        Assert(installed.RootPath == Path.Combine(storeRoot, installed.Id) &&
+            store.LoadInstalled().Single().GameLaunchLoopVideo == installed.GameLaunchLoopVideo,
+            "published pack copy and reload retain the loading-video field");
+        var upgraded = await store.UpgradeArchiveAsync(archivePath, installed.Id);
+        Assert(upgraded.GameLaunchLoopVideo == installed.GameLaunchLoopVideo,
+            "transactional reinstall retains the loading-video field");
+        var exported = Path.Combine(root, "exported-video.vitheme");
+        ZipFile.CreateFromDirectory(upgraded.RootPath, exported);
+        Assert(store.Uninstall(installed.Id), "video theme uninstalls");
+        var reimported = await store.InstallArchiveAsync(exported);
+        Assert(reimported.GameLaunchLoopVideo == "media/loading.mp4" &&
+            File.ReadAllBytes(Path.Combine(reimported.RootPath, "media", "loading.mp4")).SequenceEqual(videoBytes),
+            "exported theme inventory and video survive reimport");
+        Assert(store.Uninstall(installed.Id), "exported video theme uninstalls");
+
+        var badPaths = new[] { "../escape.mp4", "/absolute.mp4", "C:/outside.mp4",
+            "https://example.invalid/video.mp4", "media/../loading.mp4", "media/loading.mp4?query=1",
+            "media/%2e%2e/loading.mp4", "media/loading#part.mp4", "theme.json", "media/script.js", "" };
+        for (var index = 0; index < badPaths.Length; index++)
+        {
+            // These two names are legal Windows files: provide matching entries so
+            // rejection proves URL ambiguity is blocked, not merely a missing file.
+            var entry = badPaths[index].Contains('%') || badPaths[index].Contains('#')
+                ? badPaths[index] : "media/loading.mp4";
+            var bad = Package("invalid-video-" + index, Manifest(badPaths[index]), videoEntry: entry);
+            await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(bad),
+                "unsafe loading-video reference " + index);
+        }
+        var missing = Package("missing-video", Manifest(), includeVideo: false);
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(missing),
+            "missing loading video cannot install");
+        var duplicate = Manifest();
+        duplicate["launcherIntroVideo"] = "media/loading.mp4";
+        var duplicatePath = Package("duplicate-video", duplicate);
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(duplicatePath),
+            "loading video cannot share the intro playback reference");
+        duplicate = Manifest();
+        duplicate["optionalFiles"] = new[] { "media/loading.mp4" };
+        duplicatePath = Package("duplicate-optional", duplicate);
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(duplicatePath),
+            "loading video cannot be duplicated as an optional file");
+        var unusedPath = Package("unused-video", Manifest(), extra: true);
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(unusedPath),
+            "video mode still rejects unreferenced package files");
+        var emptyPath = Package("missing-playback", Manifest(null));
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(emptyPath),
+            "video mode does not permit a package without any playback source");
+        var introOnly = Manifest(null);
+        introOnly["launcherIntroVideo"] = "media/loading.mp4";
+        var introOnlyPath = Package("intro-without-loop", introOnly);
+        await AssertThrowsAsync<LauncherThemePackValidationException>(() => store.InstallArchiveAsync(introOnlyPath),
+            "an intro video still cannot replace the required game loading sequence");
+        var oldPath = Path.Combine(root, "old-frames.vitheme");
+        CreateSmallPackage(oldPath);
+        Assert((await store.InstallArchiveAsync(oldPath)).GameLaunchLoopVideo is null,
+            "existing frame themes remain installable");
+        AssertNoStagingDirectories(storeRoot, "video validation failures leave no staging directories");
+
+        var catalogJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            packs = new[] { new { id = "minecraft-loading", displayName = "Minecraft", gameVariant = "minecraft",
+                version = "test", sizeBytes = 100, sha256 = new string('a', 64),
+                url = "theme-packs/minecraft-loading/test/minecraft.vitheme" } }
+        });
+        Assert(LauncherThemeCatalog.Parse(catalogJson, new Uri("https://example.invalid/")).Packs.Single().GameVariant == "minecraft",
+            "catalog accepts the Minecraft variant");
+        Console.WriteLine("PASS loading-video install/reload/reinstall/export/reimport, path and inventory safety, legacy compatibility and catalog");
+    }
+
     private static async Task CheckWelcomeThemeAsync(string root)
     {
         var sounds = LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi");
@@ -383,8 +492,11 @@ internal static class Program
         var handler = new ThemeServer(File.ReadAllBytes(path));
         using var http = new HttpClient(handler);
         var client = new LauncherThemeCatalogClient(http, "https://example.invalid/theme-packs/themes.json");
-        Task Install(CancellationToken token = default) =>
-            LauncherThemeDefaults.InstallFirstThemeAsync(client, store, cache, null, token);
+        async Task Install(CancellationToken token = default)
+        {
+            var entry = (await client.FetchAsync(token)).Packs.Single();
+            await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, null, token);
+        }
         await AssertThrowsAsync<OperationCanceledException>(() => Install(new CancellationToken(true)),
             "cancelled welcome installation cannot install a theme");
         handler.BadHash = true;
@@ -399,27 +511,41 @@ internal static class Program
         await AssertThrowsAsync<LauncherThemePackAlreadyInstalledException>(() => Install(),
             "a concurrent local import is never replaced");
         Assert(Directory.EnumerateFileSystemEntries(cache).Count() == 1, "only the install record remains");
-        Console.WriteLine("PASS welcome theme install, version and cache cleanup");
+        var second = Path.Combine(root, "second.vitheme");
+        CreatePackage(second, "second", "Second", "intro.webp", "loop.webp");
+        handler.Id = "second";
+        handler.Package = File.ReadAllBytes(second);
+        handler.BadHash = true;
+        await AssertThrowsAsync<LauncherThemeDownloadException>(() => Install(), "a failed second pack is isolated");
+        Assert(store.LoadInstalled().Single().Id == "vi-classic", "the first installation survives");
+        handler.BadHash = false;
+        await Install();
+        Assert(store.LoadInstalled().Select(p => p.Id).Order().SequenceEqual(new[] { "second", "vi-classic" }) &&
+               new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json")).Version("second") == "test",
+            "retry installs only the selected second pack");
+        Console.WriteLine("PASS welcome theme selection, partial failure, retry, version and cache cleanup");
     }
 
     private sealed class ThemeServer(byte[] bytes) : HttpMessageHandler
     {
         internal bool BadHash { get; set; }
+        internal string Id { get; set; } = "vi-classic";
+        internal byte[] Package { get; set; } = bytes;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = new
             {
-                id = "vi-classic", displayName = "GTA VI", gameVariant = "vi", version = "test",
-                sizeBytes = bytes.Length, url = "theme-packs/vi-classic/test/vi-classic.vitheme",
-                sha256 = BadHash ? new string('0', 64) : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))
+                id = Id, displayName = Id, gameVariant = "vi", version = "test",
+                sizeBytes = Package.Length, url = $"theme-packs/{Id}/test/{Id}.vitheme",
+                sha256 = BadHash ? new string('0', 64) : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Package))
             };
             return Task.FromResult(new HttpResponseMessage
             {
                 Content = request.RequestUri!.AbsolutePath == "/theme-packs/themes.json"
                     ? new StringContent(JsonSerializer.Serialize(new { packs = new[] { item } }))
-                    : new ByteArrayContent(bytes)
+                    : new ByteArrayContent(Package)
             });
         }
     }

@@ -133,7 +133,7 @@ internal sealed class LauncherThemeCatalog
 
     private static readonly HashSet<string> SupportedVariants = new(StringComparer.Ordinal)
     {
-        "iv", "v", "v-legacy", "v-new", "ol", "vi"
+        "iv", "v", "v-legacy", "v-new", "ol", "vi", "minecraft"
     };
 
     private static readonly string[] PreviewExtensions = [".webp", ".png", ".jpg", ".jpeg"];
