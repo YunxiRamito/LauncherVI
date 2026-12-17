@@ -244,6 +244,22 @@ internal sealed class LauncherThemePackStore
         _rootPath = ResolveRootPath();
     }
 
+    // UI callers must distinguish an unreadable store from a genuinely empty one.
+    // An incomplete snapshot must never drive an install, uninstall or record pruning.
+    internal bool TryLoadInstalled(out IReadOnlyList<LauncherThemePack> packs)
+    {
+        try
+        {
+            packs = LoadInstalled();
+            return true;
+        }
+        catch (Exception error) when (IsStoreReadError(error))
+        {
+            packs = Array.Empty<LauncherThemePack>();
+            return false;
+        }
+    }
+
     /// <summary>
     /// Loads immediate child theme directories in ID order. Returns an empty list if the root does not exist.
     /// A malformed child fails the call with LauncherThemePackValidationException; filesystem access errors
@@ -709,7 +725,7 @@ internal sealed class LauncherThemePackStore
             File.Delete(owner);
             Directory.Delete(path);
         }
-        catch (Exception error) when (IsRecoverySkipError(error))
+        catch (Exception error) when (IsStoreReadError(error))
         {
             // An active lease or a blocked payload keeps its proof for the next load.
         }
@@ -1709,7 +1725,7 @@ internal sealed class LauncherThemePackStore
 
     private sealed record StagingCandidate(string Path, string Id);
 
-    private static bool IsRecoverySkipError(Exception error) =>
+    private static bool IsStoreReadError(Exception error) =>
         error is LauncherThemePackStoreException or IOException or UnauthorizedAccessException
             or ArgumentException or InvalidDataException or NotSupportedException or System.Security.SecurityException;
 
@@ -1738,7 +1754,7 @@ internal sealed class LauncherThemePackStore
                 var pack = LoadPackFromDirectory(path, expectedDirectoryId: null);
                 result.Add(new StagingCandidate(path, pack.Id));
             }
-            catch (Exception error) when (IsRecoverySkipError(error))
+            catch (Exception error) when (IsStoreReadError(error))
             {
                 // Insufficient evidence that this reserved folder belongs to an
                 // interrupted operation; never guess-delete it.
@@ -1779,7 +1795,7 @@ internal sealed class LauncherThemePackStore
                 _ = LoadPackFromDirectory(destination, expectedDirectoryId: candidate.Id);
                 TryDeleteStagingDirectory(candidate.Path);
             }
-            catch (Exception error) when (IsRecoverySkipError(error))
+            catch (Exception error) when (IsStoreReadError(error))
             {
                 // Retry on the next load. A damaged destination must never cost the user their backup.
             }

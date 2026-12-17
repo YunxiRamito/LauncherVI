@@ -43,17 +43,8 @@ public sealed partial class MainWindow
     {
         try
         {
-            var store = new LauncherThemePackStore();
-            _themePackStore = store;
-            try
-            {
-                _installedThemePacks = store.LoadInstalled();
-            }
-            catch (Exception error) when (IsThemeStoreError(error))
-            {
-                _themeStoreUnavailable = true;
-                _installedThemePacks = Array.Empty<LauncherThemePack>();
-            }
+            _themePackStore = new LauncherThemePackStore();
+            _themeStoreUnavailable = !_themePackStore.TryLoadInstalled(out _installedThemePacks);
         }
         catch (Exception error) when (IsThemeStoreError(error))
         {
@@ -314,6 +305,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyThemePackStoreChange()
     {
+        PreserveKeySoundSource();
         string? activeId = _appearance.ActiveThemePackId;
         RefreshInstalledThemePacks();
         // A failed enumeration does not mean that an active theme was uninstalled.
@@ -377,17 +369,9 @@ public sealed partial class MainWindow
             return;
         }
 
-        try
-        {
-            _installedThemePacks = store.LoadInstalled();
-            _themeStoreUnavailable = false;
-        }
-        catch (Exception error) when (IsThemeStoreError(error))
-        {
-            _installedThemePacks = Array.Empty<LauncherThemePack>();
-            _themeStoreUnavailable = true;
+        _themeStoreUnavailable = !store.TryLoadInstalled(out _installedThemePacks);
+        if (_themeStoreUnavailable)
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
-        }
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         PreferencesPane.SetThemePacks(_installedThemePacks);
         ThemePlayback.SetPalette(_palette, _highContrast,
@@ -420,12 +404,14 @@ public sealed partial class MainWindow
             return;
         }
         args.Handled = true;
-        if (!args.KeyStatus.WasKeyDown)
-        {
-            PlayThemeSound("back");
+        // 预览与真实启动共用加载层。收起动画期间预览计时器已清空，
+        // 连按返回也不能把仍在运行的游戏当成待取消的启动。
+        if (args.KeyStatus.WasKeyDown || _returningFromLaunchLoading)
+            return;
+        PlayThemeSound("back");
+        if (_themePreviewCancellation is null && _launchInFlight)
             CancelPendingLaunch();
-            _ = ReturnFromLaunchLoadingAsync();
-        }
+        _ = ReturnFromLaunchLoadingAsync();
     }
 
     /// <summary>
@@ -585,12 +571,22 @@ public sealed partial class MainWindow
             ? ItemsControl.ItemsControlFromItemContainer(item) as Selector
             : null) ?? FindVisualAncestor<Selector>(element);
 
+    private void PreserveKeySoundSource()
+    {
+        if (_themeStoreUnavailable || _appearance.SelectedKeySoundPackId is not null)
+            return;
+        var pinned = _appearance.KeySound.Pin(_installedThemePacks, _activeThemePack);
+        if (pinned.PackId is not null)
+            AppearanceChanged(this, _appearance.WithKeySound(pinned));
+    }
+
     private LauncherThemePack? FindThemeSoundPack(string profileId) =>
-        LauncherThemeDefaults.ResolveSoundPack(_installedThemePacks, _activeThemePack, profileId);
+        LauncherThemeDefaults.ResolveSoundPack(_installedThemePacks, _activeThemePack, profileId,
+            _appearance.SelectedKeySoundPackId);
 
     private void QueueThemeKeySound(string actionId, Func<bool> didNavigate)
     {
-        if (_appearance.SelectedKeySoundProfileId is not { } profileId || FindThemeSoundPack(profileId) is not { } soundTheme)
+        if (_appearance.SelectedKeySoundProfileId is not { } profileId || FindThemeSoundPack(profileId) is null)
         {
             ThemeKeySoundDiag($"跳过 {actionId}：档位={_appearance.SelectedKeySoundProfileId ?? "无"}");
             return;
@@ -605,7 +601,7 @@ public sealed partial class MainWindow
                 return;
             _pendingThemeKeySound = null;
             if (_appearance.SelectedKeySoundProfileId == profileId && didNavigate())
-                _themeSoundPlayer.Play(FindThemeSoundPack(profileId) ?? soundTheme, profileId, actionId);
+                _themeSoundPlayer.Play(FindThemeSoundPack(profileId), profileId, actionId);
         }))
             _pendingThemeKeySound = null;
     }

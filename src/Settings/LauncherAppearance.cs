@@ -26,6 +26,11 @@ internal sealed record LauncherAppearanceSettings(AppearanceTheme Theme, Appeara
     bool UseGameLoadingScreen, string? SelectedKeySoundProfileId, int LoadingStatusBarScalePercent,
     bool EnableSettingsRail, string[] PinnedSettingsPages, string? LauncherAccentId, bool RememberWindowBounds = true)
 {
+    public string? SelectedKeySoundPackId { get; init; }
+    internal ThemeSoundSelection KeySound => new(SelectedKeySoundProfileId, SelectedKeySoundPackId);
+    internal LauncherAppearanceSettings WithKeySound(ThemeSoundSelection sound) =>
+        this with { SelectedKeySoundProfileId = sound.ProfileId, SelectedKeySoundPackId = sound.PackId };
+
     internal const int MinimumUiScale = 75;
     internal const int MaximumUiScale = 125;
     internal static readonly string[] DefaultPinnedSettingsPages = ["general", "account", "personalization", "widgets", "connection", "updates", "about"];
@@ -109,6 +114,7 @@ internal static class LauncherAppearanceFile
     {
         // Absent uses the built-in set. An explicit null is how the Off option is persisted.
         public string? SelectedKeySoundProfileId { get; init; } = LauncherThemeDefaults.SoundProfileId;
+        public string? SelectedKeySoundPackId { get; init; }
     }
 
     internal static LauncherAppearanceSettings Load()
@@ -137,7 +143,11 @@ internal static class LauncherAppearanceFile
                 stored.EnableSettingsRail ?? defaults.EnableSettingsRail,
                 LauncherAppearanceSettings.NormalizePinnedSettingsPages(stored.PinnedSettingsPages),
                 LauncherPalette.IsValidAccentPreset(stored.LauncherAccentId) ? stored.LauncherAccentId : defaults.LauncherAccentId,
-                stored.RememberWindowBounds ?? defaults.RememberWindowBounds);
+                stored.RememberWindowBounds ?? defaults.RememberWindowBounds)
+            {
+                SelectedKeySoundPackId = stored.SelectedKeySoundProfileId is { Length: > 0 and <= 64 } &&
+                    stored.SelectedKeySoundPackId is { Length: > 0 and <= 64 } packId ? packId : null
+            };
         }
         catch (Exception error) when (IsPathError(error) || error is JsonException)
         {
