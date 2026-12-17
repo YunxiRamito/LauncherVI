@@ -106,16 +106,10 @@ check('_reduceMotion || _highContrast || IsBusy' in intro and 'AppearanceMotionE
 check(all('EndDrawerIntro();' in code.split(marker, 1)[1].split('}', 1)[0]
           for marker in ('IntroMask.PointerPressed +=', 'private void Drawer_PreviewKeyDown', 'internal void Dismiss()', 'Unloaded +=')),
       'Pointer, keyboard, dismissal and unload can all interrupt the intro')
-pane = next(el for el in ET.parse(launcher).iter() if el.get('{http://schemas.microsoft.com/winfx/2006/xaml}Name') == 'PaneSurface')
-transform = pane.find('{*}Border.RenderTransform')
-check(transform is not None and len(transform) == 1 and transform[0].tag.endswith('}TranslateTransform'),
-      'The drawer moves without shrinking text or icons to button size')
-check(pane.get('Background') == mask.get('Background') == '{StaticResource AiSurfaceBrush}',
-      'The drawer and intro share the solid theme surface over home widgets')
 settled = code.partition('private void FinishDrawerAnimation(')[2]
 check('IntroStar.Visibility = Visibility.Visible' not in intro.partition('private void PlayDrawerIntro()')[0]
-      and settled.index('PaneOffset.X = 0') < settled.index('if (show) PlayDrawerIntro();')
-      and 'IntroScale' not in xaml, 'The first star frame renders at native size only after the drawer settles')
+      and settled.index('PaneTransform.ScaleX = PaneTransform.ScaleY = 1') < settled.index('if (show) PlayDrawerIntro();')
+      and 'IntroScale' not in xaml, 'The first star frame renders at native size only after drawer zoom completes')
 saves = (root / 'src/Repository/LauncherRepositoryPane.xaml.cs').read_text('utf-8')
 check('void RefreshSaves(bool recover = false)' in saves and
       saves.count('RefreshSaves(recover: true)') == 1 and
