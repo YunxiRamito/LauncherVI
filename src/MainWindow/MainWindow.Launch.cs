@@ -1998,6 +1998,26 @@ public sealed partial class MainWindow
                 await ShowErrorDialogAsync(_text.Get("requiredExtraTitle"), _text.Get("requiredExtraInvalid"));
             return false;
         }
+        if (installed.IsAdopted)
+        {
+            var missingNames = new List<string>();
+            foreach (var (extra, target) in required)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_closed) return false;
+                var check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, installed.PortDir);
+                token.ThrowIfCancellationRequested();
+                if (!check.Installed)
+                    missingNames.Add(Localized(extra.Titles, extra.Id));
+            }
+            if (missingNames.Count == 0)
+                return true;
+
+            string list = string.Join("、", missingNames);
+            job.Log($"已纳管的本地版本缺少必需运行库（{list}），为避免覆盖手动文件，不自动写入", "warn");
+            return await AskAdoptedMissingExtrasAsync(list, token);
+        }
+
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
         var environment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
         if (version.Extras.Any(item => !item.Required)
@@ -2041,6 +2061,31 @@ public sealed partial class MainWindow
                 MarkExtraState(LauncherRuntime.Settings, repo, extra.Id, state);
         }
         return true;
+    }
+
+    private async Task<bool> AskAdoptedMissingExtrasAsync(string missingList, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_closed || Root.XamlRoot is not { } root)
+            return false;
+        using var scope = EnterPreLaunchDialogScope();
+        var theme = LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        string body = string.Format(CultureInfo.CurrentCulture, _text.Get("adoptedExtraMissingBody"), missingList);
+        var dialog = LauncherDialog.Create(root, theme, _text.Get("adoptedExtraMissingTitle"),
+            LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
+            primaryButtonText: _text.Get("requiredExtraOnce"),
+            closeButtonText: _text.Get("cancel"));
+        var dispatcher = DispatcherQueue;
+        void Dismiss()
+        {
+            try { dialog.Hide(); }
+            catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+        }
+        dialog.Opened += (_, _) => { if (token.IsCancellationRequested || _closed) Dismiss(); };
+        using var registration = token.Register(() => dispatcher.TryEnqueue(Dismiss));
+        var result = await LauncherDialog.ShowSerializedAsync(dialog, "extras");
+        token.ThrowIfCancellationRequested();
+        return !_closed && result == ContentDialogResult.Primary;
     }
 
     private async Task<RequiredExtraChoice> AskRequiredExtraAsync(string name, RequiredExtraPrompt prompt,

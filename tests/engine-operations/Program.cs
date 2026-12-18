@@ -852,6 +852,7 @@ async Task TestExtrasAsync()
     RequiredExtraChecks.Run(Check);
     await ManagedExtraChecks.RunAsync(root, Check);
     await LaunchCheckTests.RunAsync(root, Check);
+    PortAdoptionChecks.Run(root, Check);
     await TestRequiredFilesAsync();
     // ------------------------------------------------------------------ extras P0-1 & P0-2（目录 marker + 同分卷硬链接）
     string extrasRoot = Path.Combine(root, "extras-p0");
