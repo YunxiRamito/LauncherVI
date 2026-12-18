@@ -16,6 +16,8 @@
     <Compile Include="../../src/Engine/ManagedExtraInstaller.cs" Link="ManagedExtraInstaller.cs" />
     <Compile Include="ManagedExtraChecks.cs" />
     <Compile Include="LaunchCheckTests.cs" />
+    <Compile Include="PortAdoptionChecks.cs" />
+    <Compile Include="../../src/Engine/LauncherPortAdoption.cs" Link="LauncherPortAdoption.cs" />
     <Compile Include="../../src/Repository/RepositoryLaunchCheck.cs" Link="RepositoryLaunchCheck.cs" />
     <Compile Include="FlyoutIniChecks.cs" />
     <Compile Include="../../src/Settings/LaunchParamsFlyoutPane.Ini.cs" Link="LaunchParamsFlyoutPane.Ini.cs" />

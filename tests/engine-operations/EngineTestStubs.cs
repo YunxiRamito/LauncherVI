@@ -21,15 +21,37 @@ internal sealed class InstalledPort
     public string Exe { get; init; } = "";
     public string Source { get; init; } = "";
     public string DeployedAt { get; init; } = "";
+    public long SizeBytes { get; init; }
+    public string AdapterId { get; init; } = "";
+    public AdapterLaunch? Launch { get; init; }
+    public AdapterPreload? Preload { get; init; }
+    internal bool IsAdopted => string.Equals(Source, "adopt", StringComparison.OrdinalIgnoreCase);
+}
+
+internal sealed class AdapterLaunch { }
+internal sealed class AdapterPreload { }
+internal sealed class LauncherAdapter
+{
+    internal string Id { get; init; } = "";
+    internal AdapterLaunch? Launch { get; init; }
+    internal AdapterPreload? Preload { get; init; }
 }
 
 internal sealed class LauncherSettings
 {
     internal SaveSettings Saves { get; } = new();
     internal UiSettings Ui { get; } = new();
+    internal Dictionary<string, InstalledPort> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal InstalledPort? FindInstalled(string repo) => Installed.GetValueOrDefault(repo);
 
     // LauncherSaves 现在也会扫游戏目录（PR #47），桩里得有这个字段。
     internal string GameDir { get; set; } = string.Empty;
+}
+
+internal static class LauncherSettingsStore
+{
+    internal static LauncherSettings Current { get; } = new();
+    internal static void SaveInstallation(InstalledPort port) => Current.Installed[port.Repo] = port;
 }
 
 internal sealed class UiSettings
@@ -42,10 +64,33 @@ internal static class LauncherRuntime
 {
     internal static LauncherPortOperation PortOperation { get; } = new();
     internal static LauncherSettings Settings { get; } = new();
+    internal static LauncherAdapter? AdapterFor(string repo) => null;
+    internal static InstalledPort RegisterInstalledPort(LauncherSettings settings, string repo,
+        InstalledBuild build, LauncherAdapter? adapter)
+    {
+        var port = new InstalledPort
+        {
+            Repo = repo,
+            PortDir = build.Directory,
+            Exe = build.FileName,
+            Version = build.Version,
+            DeployedAt = build.InstalledAt,
+            SizeBytes = build.SizeBytes,
+            AdapterId = adapter?.Id ?? string.Empty,
+            Source = string.IsNullOrWhiteSpace(build.Source) ? "repository" : build.Source,
+        };
+        settings.Installed[repo] = port;
+        return port;
+    }
 }
 
 internal static class LauncherExe
 {
+    internal static string? Find(string dir) =>
+        Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir, "*.exe", SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+    internal static string RelativeExe(string root, string exe) => Path.GetRelativePath(root, exe);
     internal static Process StartTracked(string fileName, IEnumerable<string> arguments, string workdir,
         IReadOnlyDictionary<string, string> environment, Action<string> onLine, bool logMode) =>
         throw new NotSupportedException("Stub does not spawn port commands.");

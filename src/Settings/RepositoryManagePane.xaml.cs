@@ -185,12 +185,17 @@ public sealed partial class RepositoryManagePane : UserControl
         DescriptionText.Text = _loc("repoManageDescription");
         SearchBox.PlaceholderText = _loc("repoManageSearch");
         AutomationProperties.SetName(SearchBox, SearchBox.PlaceholderText);
+        ImportLocalButtonText.Text = _loc("repoAdoptButtonShort");
+        AutomationProperties.SetName(ImportLocalButton, _loc("repoAdoptButton"));
+        ToolTipService.SetToolTip(ImportLocalButton, _loc("repoAdoptButton"));
         RefreshButtonText.Text = _loc("repoManageRefreshShort");
         AutomationProperties.SetName(RefreshButton, _loc("repoManageRefresh"));
         ToolTipService.SetToolTip(RefreshButton, _loc("repoManageRefresh"));
         ListHeadingText.Text = _loc("repoManageListHeading");
         ChooseRepositoryButton.Content = _loc("repoManageChooseRepository");
         AutomationProperties.SetName(ChooseRepositoryButton, _loc("repoManageChooseRepository"));
+        EmptyImportLocalButton.Content = _loc("repoAdoptButton");
+        AutomationProperties.SetName(EmptyImportLocalButton, _loc("repoAdoptButton"));
         EmptyTitle.Text = _loc("repoManageEmptyTitle");
         EmptyBody.Text = _loc("repoManageEmptyBody");
         InstallSizeLabel.Text = _loc("repoManageInstallSize");
@@ -309,10 +314,12 @@ public sealed partial class RepositoryManagePane : UserControl
         }
 
         Add(SearchBox);
+        Add(ImportLocalButton);
         Add(RefreshButton);
         if (_items.Count > 0)
             Add(List);
         Add(ChooseRepositoryButton);
+        Add(EmptyImportLocalButton);
         Add(EmptyHealthCheckButton);
         Add(EmptyHealthCheckCancelButton);
         if (DetailCard.Visibility == Visibility.Visible)
@@ -666,12 +673,14 @@ public sealed partial class RepositoryManagePane : UserControl
             EmptyBody.Text = searching ? string.Empty : _loc("repoManageEmptyBody");
             EmptyBody.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
             ChooseRepositoryButton.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
+            EmptyImportLocalButton.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
             List.SelectedIndex = -1;
             _focusRepo = string.Empty;
         }
         else
         {
             ChooseRepositoryButton.Visibility = Visibility.Collapsed;
+            EmptyImportLocalButton.Visibility = Visibility.Collapsed;
             if (previousRepo is not null && TryRestore(previousRepo))
             {
                 // 保持原选中仓库

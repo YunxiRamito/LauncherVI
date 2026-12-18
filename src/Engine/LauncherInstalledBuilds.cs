@@ -14,6 +14,7 @@ internal sealed class InstalledBuild
     public long SizeBytes { get; set; }
     public string Sha256 { get; set; } = string.Empty;
     public string InstalledAt { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
 
     /// <summary>
     /// 该版本已落盘的 extras 文件清单（按 extra id 索引）。

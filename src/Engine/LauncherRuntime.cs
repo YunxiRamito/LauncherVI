@@ -31,7 +31,7 @@ internal static class LauncherRuntime
                 : build.InstalledAt,
             SizeBytes = build.SizeBytes,
             AdapterId = adapter?.Id ?? settings.FindInstalled(repo)?.AdapterId ?? string.Empty,
-            Source = "repository",
+            Source = string.IsNullOrWhiteSpace(build.Source) ? "repository" : build.Source,
             Launch = adapter?.Launch,
             Preload = adapter?.Preload,
         };

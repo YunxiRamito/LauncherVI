@@ -381,6 +381,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBox x:Name="SearchBox"
                                  MinHeight="34"
@@ -388,8 +389,22 @@
                                  XYFocusKeyboardNavigation="Disabled"
                                  TextChanged="SearchBox_TextChanged"
                                  AutomationProperties.AutomationId="RepositoryManageSearch" />
-                        <Button x:Name="RefreshButton"
+                        <Button x:Name="ImportLocalButton"
                                 Grid.Column="1"
+                                Style="{StaticResource RepoSecondaryButtonStyle}"
+                                MinHeight="34"
+                                Padding="12,5"
+                                Click="ImportLocal_Click"
+                                AutomationProperties.AutomationId="RepositoryManageImportLocal">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8E5;"
+                                          FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                          FontSize="12" />
+                                <TextBlock x:Name="ImportLocalButtonText" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RefreshButton"
+                                Grid.Column="2"
                                 Style="{StaticResource RepoSecondaryButtonStyle}"
                                 MinHeight="34"
                                 Padding="12,5"
@@ -578,6 +593,10 @@
                                         Style="{StaticResource RepoAccentButtonStyle}"
                                         Click="ChooseRepository_Click"
                                         AutomationProperties.AutomationId="RepositoryManageChoose" />
+                                <Button x:Name="EmptyImportLocalButton"
+                                        Style="{StaticResource RepoSecondaryButtonStyle}"
+                                        Click="ImportLocal_Click"
+                                        AutomationProperties.AutomationId="RepositoryManageEmptyImportLocal" />
                                 <Button x:Name="EmptyHealthCheckButton"
                                         Style="{StaticResource RepoSecondaryButtonStyle}"
                                         Visibility="Collapsed"
