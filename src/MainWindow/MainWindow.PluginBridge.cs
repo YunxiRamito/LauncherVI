@@ -87,6 +87,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         if (string.Equals(_appearance.ActiveThemePackId, themePackId, StringComparison.Ordinal))
             return true;
 
+        PreserveKeySoundSource();
         _appearance = _appearance with { ActiveThemePackId = themePackId };
         LauncherAppearanceFile.Save(_appearance);
         RefreshInstalledThemePacks();

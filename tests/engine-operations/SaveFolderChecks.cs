@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using LauncherVI.Engine;
 using LauncherVI.Mcp;
 
@@ -210,6 +211,51 @@ internal static class SaveFolderChecks
             File.ReadAllText(Path.Combine(autoTarget, "v1", "0")) == "auto",
             "replace backs up existing root, counts actual writes and preserves unselected saves");
         await MappedSlots(scratch, check);
+        await CheckSaveZipAsync(scratch, check);
+    }
+
+    private static async Task CheckSaveZipAsync(string scratch, Action<bool, string> check)
+    {
+        string zip = Path.Combine(scratch, "dated.ZIP");
+        string target = Path.Combine(scratch, "restored");
+        string preview = Path.Combine(scratch, "zip-preview");
+        var settings = new LauncherSettings();
+        settings.Saves.BackupDir = Path.Combine(scratch, "zip-backups");
+        var newest = new DateTime(2021, 2, 1, 12, 0, 0, DateTimeKind.Local);
+        var oldest = newest.AddDays(-3);
+        string first = LauncherSaves.SaveFolderSlotId(0), second = LauncherSaves.SaveFolderSlotId(1);
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            // Write the newest first so using extraction time would invert the ordering.
+            foreach (var (id, date) in new[] { (second, newest), (first, oldest) })
+            {
+                var entry = archive.CreateEntry($"0009000000000001/test-user/{id}/v1/0", CompressionLevel.NoCompression);
+                entry.LastWriteTime = date;
+                using var payload = entry.Open();
+                payload.Write(id == first ? "earlier-save"u8 : "recent-save"u8);
+            }
+        }
+        bool CorrectTimes(IReadOnlyList<SaveSlot> slots) => slots.Count == 2 &&
+            slots[0].Id == second && slots[1].Id == first &&
+            (slots[0].Modified - newest.ToUniversalTime()).Duration() <= TimeSpan.FromSeconds(2) &&
+            (slots[1].Modified - oldest.ToUniversalTime()).Duration() <= TimeSpan.FromSeconds(2);
+        await LauncherSaves.ExtractSaveArchiveAsync(zip, preview, default);
+        check(CorrectTimes(LauncherSaves.ScanSaveFolders(preview).Single().Slots),
+            "save ZIP preview preserves original timestamps and order");
+        var restored = await LauncherSaves.RestoreBackupAsync(settings, zip, target, null, default);
+        check(restored.Ok && CorrectTimes(restored.Slots), "full restore preserves original timestamps and order");
+
+        byte[] damaged = File.ReadAllBytes(zip);
+        damaged[damaged.AsSpan().IndexOf("recent-save"u8)] ^= 1;
+        File.WriteAllBytes(zip, damaged);
+        bool rejected = false;
+        try { await LauncherSaves.ExtractSaveArchiveAsync(zip, Path.Combine(scratch, "bad-preview"), default); }
+        catch (InvalidDataException) { rejected = true; }
+        check(rejected, "same-length ZIP corruption stops the slot picker before scanning");
+        var imported = await LauncherSaves.ImportArchiveAsync(settings, zip, target, null, default);
+        check(!imported.Ok && !Directory.Exists(settings.Saves.BackupDir) &&
+            File.ReadAllText(Path.Combine(restored.Slots[0].Dir, "v1", "0")) == "recent-save",
+            "damaged archive cannot replace a save or rotate backups during import");
     }
 
     private static async Task MappedSlots(string scratch, Action<bool, string> check)

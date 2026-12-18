@@ -352,22 +352,48 @@ public sealed partial class LauncherRepositoryPane
     {
         if (_savesBusy)
             return;
+        _savesBusy = true;
         try
         {
             var settings = LauncherRuntime.Settings;
+            string repo = settings.Ui.SelectedRepo;
+            string target = SavesDirNow();
+            bool StillCurrent() => ReferenceEquals(settings, LauncherRuntime.Settings) &&
+                repo == settings.Ui.SelectedRepo && string.Equals(target, SavesDirNow(), StringComparison.OrdinalIgnoreCase);
+            if (PortInUse?.Invoke() == true)
+            {
+                ShowSavesNotice("shaderCleanupBusy");
+                return;
+            }
             string? archive = await PickOpenFileAsync([".zip"], LauncherSaves.BackupDirOf(settings));
             if (archive is null)
                 return;
 
-            _savesBusy = true;
-            string target = SavesDirNow();
+            if (!StillCurrent())
+            {
+                ShowSavesNotice("savesFolderChanged");
+                return;
+            }
+            if (PortInUse?.Invoke() == true)
+            {
+                ShowSavesNotice("shaderCleanupBusy");
+                return;
+            }
             if (!CanWriteSaveArchive(settings, target))
                 return;
             ShowSavesNotice("savesRestoreWorking");
-            var result = await LauncherSaves.RestoreBackupAsync(settings, archive, target, null, CancellationToken.None).ConfigureAwait(true);
+            var result = await LauncherSaves.RestoreBackupAsync(settings, archive, target, null, CancellationToken.None,
+                StillCurrent).ConfigureAwait(true);
             ShowSavesNoticeText(result.Ok
                 ? string.Format(Get("savesRestoreDone"), result.Imported)
-                : result.Error ?? string.Empty);
+                : result.FailureOperation switch
+                {
+                    "SaveBusy" => Get("shaderCleanupBusy"),
+                    "SaveChanged" => Get("savesFolderChanged"),
+                    "SaveInvalid" => Get("savesRestoreInvalidTarget"),
+                    "SaveBackup" => Get("savesRestoreBackupFailed"),
+                    _ => result.Error,
+                });
             RefreshSaves();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

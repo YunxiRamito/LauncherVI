@@ -20,7 +20,7 @@ public sealed partial class MainWindow
         var theme = LauncherDialogTheme.FromPalette(_palette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
 
-        CheckBox Choice(string id, string key, bool enabled)
+        CheckBox Choice(string id, string key, bool isChecked)
         {
             var choice = new CheckBox
             {
@@ -29,7 +29,7 @@ public sealed partial class MainWindow
                     Text = _text.Get(key), TextWrapping = TextWrapping.Wrap,
                     FontSize = 14,
                 },
-                IsChecked = enabled,
+                IsChecked = isChecked,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
             };
@@ -53,7 +53,8 @@ public sealed partial class MainWindow
             return choice;
         }
 
-        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", true);
+        var scoutChoice = new WelcomeScoutChoice();
+        var scout = Choice("WelcomeStarScout", "welcomeScoutJoin", scoutChoice.Selected);
 
         var steps = new List<(string Id, string Title, ScrollViewer Page)>();
         void AddPage(string id, string titleKey, FrameworkElement details, CheckBox? choice = null)
@@ -165,12 +166,16 @@ public sealed partial class MainWindow
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         int index = 0;
-        bool scoutConfirmed = false;
-        bool JoiningScout() => steps[index].Id == "scout" && scout.IsChecked == true;
+        bool JoiningScout() => steps[index].Id == "scout" && scoutChoice.Selected;
         void UpdateNextLabel() => nextButton.Content = _text.Get(JoiningScout() ? "scoutAccept"
             : index == pages.Length - 1 ? "welcomeFinish" : "extraPageNext");
-        scout.Checked += (_, _) => UpdateNextLabel();
-        scout.Unchecked += (_, _) => UpdateNextLabel();
+        void ScoutChanged(object sender, RoutedEventArgs args)
+        {
+            scoutChoice.SetSelected(scout.IsChecked == true);
+            UpdateNextLabel();
+        }
+        scout.Checked += ScoutChanged;
+        scout.Unchecked += ScoutChanged;
 
         Storyboard? transition = null;
         void ShowPage(int next)
@@ -187,6 +192,8 @@ public sealed partial class MainWindow
                     ? Visibility.Visible : Visibility.Collapsed;
             incoming.IsEnabled = true;
             index = next;
+            if (index != previous && steps[index].Id == "scout")
+                scoutChoice.EnterPage(Environment.TickCount64);
             title.Text = steps[index].Title;
             progress.Text = $"{index + 1} / {pages.Length}";
             AutomationProperties.SetName(step, string.Format(_text.Get("welcomeStep"), index + 1, pages.Length));
@@ -248,12 +255,8 @@ public sealed partial class MainWindow
         {
             if (_welcomeDirectoryBusy || completion.Task.IsCompleted)
                 return;
-            if (steps[index].Id == "scout")
-            {
-                // A double-click on the previous page must not authorize reporting.
-                if (transition is not null) return;
-                scoutConfirmed = JoiningScout();
-            }
+            if (steps[index].Id == "scout" && (transition is not null || !scoutChoice.TryContinue(Environment.TickCount64)))
+                return;
             PlayThemeSound("selected");
             if (index == pages.Length - 1)
                 completion.TrySetResult(true);
@@ -279,12 +282,15 @@ public sealed partial class MainWindow
         {
             if (args.Handled || args.Key is not (VirtualKey.Escape or VirtualKey.Back or VirtualKey.Enter))
                 return;
+            if (args.KeyStatus.WasKeyDown)
+            {
+                args.Handled = true;
+                return;
+            }
             if (args.Key == VirtualKey.Enter &&
                 (JoiningScout() || FocusManager.GetFocusedElement(content.XamlRoot) is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase))
                 return; // Joining requires activation of the explicitly labelled button.
             args.Handled = true;
-            if (args.KeyStatus.WasKeyDown)
-                return;
             if (args.Key == VirtualKey.Enter)
                 Next();
             else if (index > 0)
@@ -312,7 +318,7 @@ public sealed partial class MainWindow
         CompleteWelcomePages();
         if (visited.Contains("scout"))
         {
-            bool consent = confirmed && scoutConfirmed && scout.IsChecked == true;
+            bool consent = scoutChoice.Accepted(confirmed);
             PreferencesPane.SetStarScoutConsent(consent);
             // This persists the welcome decision synchronously, before network requests start.
             _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
@@ -433,6 +439,9 @@ public sealed partial class MainWindow
 
         var pending = WelcomeThemeDownloads.ToList();
         var applyId = WelcomeApplyThemeId;
+        // An interrupted batch may leave installed packs behind before the first refresh.
+        if (pending.Count > 0)
+            PreserveKeySoundSource();
         var theme = LauncherDialogTheme.FromPalette(_palette,
             _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
         var client = new LauncherThemeCatalogClient(LauncherHttpAccess.Client);
@@ -451,29 +460,27 @@ public sealed partial class MainWindow
             bool completed = false;
             async Task DownloadAsync()
             {
-                long total = pending.Sum(entry => entry.SizeBytes), received = 0;
+                long total = pending.Sum(entry => entry.SizeBytes);
                 var clock = System.Diagnostics.Stopwatch.StartNew();
+                void Update(long bytes)
+                {
+                    if (completed || _closed || cancel.IsCancellationRequested) return;
+                    bar.Value = Math.Clamp(100d * bytes / total, 0, 100);
+                    detail.Text = string.Format(_text.Get("welcomeThemeBytes"), bytes / 1e6, total / 1e6,
+                        bytes / 1e6 / Math.Max(.1, clock.Elapsed.TotalSeconds));
+                }
+                Update(0);
+                var progress = new WelcomeThemeDownloadProgress(new Progress<long>(Update));
                 for (int i = 0; i < pending.Count; i++)
                 {
                     if (_closed || cancel.IsCancellationRequested) return;
                     var entry = pending[i];
-                    bool active = true;
+                    progress.BeginItem();
                     status.Text = string.Format(_text.Get("welcomeThemeProgress"), i + 1, pending.Count, entry.DisplayName);
-                    void Update(long current)
-                    {
-                        if (!active || _closed || cancel.IsCancellationRequested) return;
-                        long bytes = received + current;
-                        bar.Value = Math.Clamp(100d * bytes / total, 0, 100);
-                        detail.Text = string.Format(_text.Get("welcomeThemeBytes"), bytes / 1e6, total / 1e6,
-                            bytes / 1e6 / Math.Max(.1, clock.Elapsed.TotalSeconds));
-                    }
-                    Update(0);
-                    var progress = new Progress<LauncherThemeDownloadProgress>(p => Update(p.Received));
                     try
                     {
                         await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry,
                             Path.Combine(LauncherPaths.CacheDir, "theme-packs"), progress, cancel.Token);
-                        received += entry.SizeBytes;
                     }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
                     catch (Exception error) when (IsThemeStoreError(error) || error is InvalidDataException or
@@ -482,7 +489,6 @@ public sealed partial class MainWindow
                         errors.Add(entry);
                         LauncherLog.Write("themes", $"Welcome theme {entry.Id} failed ({error.GetType().Name}).");
                     }
-                    finally { active = false; }
                 }
                 if (_closed || cancel.IsCancellationRequested) return;
                 completed = true;

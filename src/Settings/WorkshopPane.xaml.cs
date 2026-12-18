@@ -22,6 +22,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private LauncherPluginHost? _pluginHost;
     private LauncherThemePackStore? _themeStore;
+    private bool _themeReadFailed;
     private LauncherThemeInstallRecords? _themeRecords;
     private LauncherThemeCatalogClient? _themeClient;
     private CancellationToken _lifetime;
@@ -242,9 +243,11 @@ public sealed partial class WorkshopPane : UserControl
         _installedRecords = LauncherWorkshopRegistry.Default().Load();
         _installedThemeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _themeRecordMap = new Dictionary<string, RecordedInstall>(StringComparer.OrdinalIgnoreCase);
+        _themeReadFailed = false;
         if (_themeStore is not null)
         {
-            foreach (var pack in _themeStore.LoadInstalled())
+            _themeReadFailed = !_themeStore.TryLoadInstalled(out var packs);
+            foreach (var pack in packs)
                 _installedThemeIds.Add(pack.Id);
         }
         if (_themeRecords is not null)
@@ -270,22 +273,22 @@ public sealed partial class WorkshopPane : UserControl
                 ? T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。")
                 : null;
             ReloadLocalState();
-            RenderList();
         }
         catch (OperationCanceledException)
         {
             // Closing
+            return;
         }
         catch (Exception ex)
         {
             _catalogNotice = $"{T("workshopLoadFailed", "读取创意工坊目录失败：")} {ex.Message}";
-            RenderList();
         }
         finally
         {
             _loading = false;
             RefreshButton.IsEnabled = true;
         }
+        RenderList();
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
@@ -373,6 +376,9 @@ public sealed partial class WorkshopPane : UserControl
         string q = _searchQuery.Trim();
         var filtered = _items.Where(item =>
         {
+            // Do not offer to install an already installed theme when its state is unknown.
+            if (_themeReadFailed && string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
+                return false;
             if (_kindFilter != "all" && !string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase))
                 return false;
             var state = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds);
@@ -392,7 +398,10 @@ public sealed partial class WorkshopPane : UserControl
         .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
         .ToList();
 
-        if (!string.IsNullOrEmpty(_catalogNotice))
+        if (_themeReadFailed)
+            StatusText.Text = T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。")
+                + (string.IsNullOrEmpty(_catalogNotice) ? "" : Environment.NewLine + _catalogNotice);
+        else if (!string.IsNullOrEmpty(_catalogNotice))
             StatusText.Text = _catalogNotice;
         else if (_loading)
             StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
@@ -964,7 +973,7 @@ public sealed partial class WorkshopPane : UserControl
                 {
                     if (_installedThemeIds.Contains(dep.Id))
                         continue;
-                    if (_themeStore is null || _themeClient is null || dep.ThemeEntry is null)
+                    if (_themeReadFailed || _themeStore is null || _themeClient is null || dep.ThemeEntry is null)
                     {
                         state.IsError = true;
                         state.Message = string.Format(CultureInfo.CurrentCulture,
@@ -1154,7 +1163,7 @@ public sealed partial class WorkshopPane : UserControl
         {
             if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
             {
-                if (_themeStore is null || _themeClient is null || item.ThemeEntry is null)
+                if (_themeReadFailed || _themeStore is null || _themeClient is null || item.ThemeEntry is null)
                 {
                     state.IsError = true;
                     state.Message = T("workshopThemeUnavailable", "主题包商店暂不可用。");
@@ -1281,15 +1290,16 @@ public sealed partial class WorkshopPane : UserControl
         {
             if (string.Equals(item.Kind, "theme", StringComparison.OrdinalIgnoreCase))
             {
-                if (_themeStore is not null)
+                if (!_themeReadFailed && _themeStore is not null)
                 {
                     bool removed = _themeStore.Uninstall(item.Id);
-                    _themeRecords?.Prune(_themeStore.LoadInstalled().Select(p => p.Id));
+                    ReloadLocalState();
+                    if (!_themeReadFailed)
+                        _themeRecords?.Prune(_installedThemeIds);
                     state.IsError = !removed;
                     state.Message = removed
                         ? T("workshopUninstalledOk", "已卸载。")
                         : T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。");
-                    ReloadLocalState();
                     ThemePackInstalled?.Invoke(this, EventArgs.Empty);
                 }
             }

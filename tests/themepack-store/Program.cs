@@ -37,6 +37,23 @@ internal static class Program
         seen.Clear();
         Assert(!Plan(consent: "accepted", available: false).Any, "unavailable store");
         Assert(Plan(consent: "accepted").Theme, "offer when available");
+
+        var choice = new WelcomeScoutChoice();
+        Assert(!choice.Selected, "new Star Scout consent starts unchecked");
+        choice.EnterPage(1000);
+        Assert(!choice.TryContinue(1100), "a double click cannot skip the page with animations disabled");
+        Assert(choice.TryContinue(1500) && !choice.Accepted(completed: true), "navigation alone never grants consent");
+        choice.EnterPage(2000);
+        choice.SetSelected(true);
+        Assert(!choice.Accepted(completed: true), "a check alone does not grant consent");
+        Assert(choice.TryContinue(2500) && choice.Accepted(completed: true) && !choice.Accepted(completed: false),
+            "an explicit opt-in takes effect only after completing the guide");
+        choice.EnterPage(3000);
+        Assert(!choice.TryContinue(3100) && !choice.Accepted(completed: true), "returning requires confirmation again");
+        choice.SetSelected(false);
+        Assert(!choice.Accepted(completed: true), "unchecking revokes confirmation");
+        choice.SetSelected(true);
+        Assert(!choice.Accepted(completed: true), "a revised choice needs confirmation again");
         Console.WriteLine("PASS: new, interrupted, skipped, theme-only, scout-only, combined and repeat onboarding");
     }
 
@@ -471,8 +488,48 @@ internal static class Program
         Console.WriteLine("PASS loading-video install/reload/reinstall/export/reimport, path and inventory safety, legacy compatibility and catalog");
     }
 
+    private static void CheckSoundSources()
+    {
+        const string profile = LauncherThemeDefaults.SoundProfileId;
+        static LauncherThemePack Pack(string id) => new(
+            id, id, "vi", null, null, LauncherThemeLoadingTextLayout.Vi, 0,
+            null, null, [], [], [], [], [], [new LauncherThemeSound(profile, "VI", "selected", "Click", "click.wav")], id);
+        var first = Pack("first");
+        var second = Pack("second");
+        var collision = Pack("launcher-ui");
+        LauncherThemePack[] installed = [first, second, collision];
+        LauncherThemePack? Resolve(ThemeSoundSelection choice) =>
+            LauncherThemeDefaults.ResolveSoundPack(installed, first, choice.ProfileId, choice.PackId);
+
+        var legacy = new ThemeSoundSelection(profile, null);
+        var builtIn = legacy.Pin([], null);
+        Assert(Resolve(builtIn) == LauncherThemeDefaults.BuiltInSounds,
+            "download alone cannot replace built-in sounds with an incomplete profile");
+        Assert(Resolve(builtIn.Apply(first, useSounds: false)) == LauncherThemeDefaults.BuiltInSounds,
+            "applying visuals without audio preserves the old provider");
+        Assert(Resolve(builtIn.Apply(second, useSounds: true)) == second, "explicit audio sync selects its own source");
+        Assert(Resolve(legacy.Pin(installed, second)) == second && Resolve(legacy.Pin(installed, null)) == first,
+            "legacy preferences retain active-first and then installed source priority");
+        Assert(Resolve(default) is null && Resolve(default(ThemeSoundSelection).Apply(first, false)) is null,
+            "Off remains silent until explicitly changed");
+        var chosen = ThemeSoundSelection.From(collision, profile);
+        Assert(chosen.Key != builtIn.Key && Resolve(chosen) == collision,
+            "even a package named launcher-ui is separately selectable");
+        Assert(LauncherThemeDefaults.ResolveSoundPack([first], first, profile, chosen.PackId) is null,
+            "removing the selected provider does not silently substitute a different package");
+        var restored = JsonSerializer.Deserialize<ThemeSoundSelection>(JsonSerializer.Serialize(chosen));
+        Assert(Resolve(restored) == collision, "persisted source resolves again on reinstall");
+        Console.WriteLine("PASS: legacy, built-in, duplicate, explicitly synced and missing sound providers");
+    }
+
+    private sealed class ByteLog : List<long>, IProgress<long>
+    {
+        public void Report(long value) => Add(value);
+    }
+
     private static async Task CheckWelcomeThemeAsync(string root)
     {
+        CheckSoundSources();
         var sounds = LauncherThemeDefaults.ResolveSoundPack([], null, "gta-vi");
         Assert(sounds is not null && sounds.ButtonSounds.Count == 5 &&
                new[] { "select", "selected", "progress", "back", "toggle" }.All(action =>
@@ -492,10 +549,13 @@ internal static class Program
         var handler = new ThemeServer(File.ReadAllBytes(path));
         using var http = new HttpClient(handler);
         var client = new LauncherThemeCatalogClient(http, "https://example.invalid/theme-packs/themes.json");
+        var bytes = new ByteLog();
+        var batch = new WelcomeThemeDownloadProgress(bytes);
         async Task Install(CancellationToken token = default)
         {
             var entry = (await client.FetchAsync(token)).Packs.Single();
-            await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, null, token);
+            batch.BeginItem();
+            await LauncherThemeDefaults.InstallWelcomeThemeAsync(client, store, entry, cache, batch, token);
         }
         await AssertThrowsAsync<OperationCanceledException>(() => Install(new CancellationToken(true)),
             "cancelled welcome installation cannot install a theme");
@@ -505,6 +565,20 @@ internal static class Program
             "corrupt downloads leave no archive, record or staging directory");
         handler.BadHash = false;
         await Install();
+        long size = handler.Package.Length;
+        Assert(bytes.SequenceEqual(new[] { size, 2 * size }),
+            "a fully downloaded pack that failed validation still counts towards transferred bytes");
+        batch.BeginItem();
+        batch.Report(new(70, 100));
+        batch.Report(new(35, 100)); // Out-of-order parallel callbacks.
+        batch.BeginItem(); // Network failure after a partial transfer.
+        batch.Report(new(10, 200));
+        Assert(bytes.TakeLast(2).SequenceEqual(new[] { 2 * size + 70, 2 * size + 80 }),
+            "a partial transfer and out-of-order reports cannot rewind the batch");
+        batch = new WelcomeThemeDownloadProgress(bytes);
+        batch.BeginItem();
+        batch.Report(new(1, 200));
+        Assert(bytes[^1] == 1, "a retry starts a fresh attempt");
         Assert(store.LoadInstalled().Single().Id == "vi-classic" &&
                new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json")).Version("vi-classic") == "test",
             "welcome installs the official theme and records its version");

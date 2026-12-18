@@ -626,7 +626,8 @@ internal static partial class LauncherSaves
     private static readonly object BackupGate = new();
 
     /// <summary>Stage a complete archive beside its destination before replacing an export or publishing a backup.</summary>
-    private static SaveOperationResult ZipDirectory(string sourceDir, string file, bool backup = false, bool automatic = false)
+    private static SaveOperationResult ZipDirectory(string sourceDir, string file, bool backup = false, bool automatic = false,
+        Func<SaveOperationResult?>? beforePublish = null)
     {
         string? temporary = null;
         try
@@ -650,9 +651,10 @@ internal static partial class LauncherSaves
                     if (prior.At < now.AddMinutes(-1)) break;
                     if (prior.At > now || !BackupNamePattern.IsMatch(prior.Name)) continue;
                     if (SameBackupContent(staging, prior.File))
-                        return new SaveOperationResult { Ok = true, File = prior.File, Bytes = prior.Bytes };
+                        return beforePublish?.Invoke() ?? new SaveOperationResult { Ok = true, File = prior.File, Bytes = prior.Bytes };
                 }
             }
+            if (beforePublish?.Invoke() is { } failure) return failure;
             File.Move(staging, file, overwrite: !backup);
             temporary = null;
             return new SaveOperationResult { Ok = true, File = file, Bytes = new FileInfo(file).Length };
@@ -672,7 +674,7 @@ internal static partial class LauncherSaves
     }
 
     internal static SaveOperationResult Backup(LauncherSettings settings, string? savesDir = null, string label = "",
-        bool automatic = false, string? preserveArchive = null)
+        bool automatic = false, string? preserveArchive = null, Func<SaveOperationResult?>? beforePublish = null)
     {
         string source = savesDir ?? ResolveSavesDir(settings);
         if (source.Length == 0 || !Directory.Exists(source))
@@ -685,7 +687,7 @@ internal static partial class LauncherSaves
         {
             string name = $"saves-{UniqueStamp(DateTime.Now)}{(label.Length > 0 ? $"-{label}" : string.Empty)}.zip";
             string target = Path.Combine(dir, name);
-            var result = ZipDirectory(source, target, backup: true, automatic: automatic);
+            var result = ZipDirectory(source, target, backup: true, automatic: automatic, beforePublish: beforePublish);
             if (!result.Ok) return result;
             return new SaveOperationResult
             {
@@ -805,9 +807,9 @@ internal static partial class LauncherSaves
             onProgress?.Invoke("正在解压存档包…");
             try
             {
-                await LauncherArchive.ExtractAsync(archive, work, null, cancellation).ConfigureAwait(false);
+                await ExtractSaveArchiveAsync(archive, work, cancellation).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
                                               or NotSupportedException or OperationCanceledException)
             {
                 return SaveOperationResult.Fail($"解压失败：{error.Message}");
@@ -1312,6 +1314,46 @@ internal static partial class LauncherSaves
         }
     }
 
+    // Older settings only recorded a slot ID. A skipped request is still a request
+    // for this launch. On subsequent launches, even an unreadable slot owns its path.
+    internal static bool TryMigrateLegacySlot(LauncherSettings settings, string repo, string targetSavesDir,
+        SaveOperationResult? pending)
+    {
+        if (pending is not null) return false;
+        string slot = ActiveSlotFor(settings, repo);
+        if (!IsSafeSlotId(slot) || slot.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            !Path.IsPathFullyQualified(targetSavesDir)) return false;
+
+        IEnumerable<string> Sources()
+        {
+            yield return ResolveSavesDirFor(settings, repo);
+            foreach (var root in DiscoverRoots(settings)) yield return root.SavesDir;
+        }
+
+        try
+        {
+            string target = CanonicalPath(targetSavesDir);
+            if (Path.GetDirectoryName(target) is null ||
+                !TryFindActivationSlot(target, slot, out var existing) || existing is not null) return false;
+            foreach (string candidate in Sources())
+            {
+                if (!Path.IsPathFullyQualified(candidate)) continue;
+                string source = CanonicalPath(candidate);
+                if (Path.GetDirectoryName(source) is null || SavePathsOverlap(source, target)) continue;
+                if (!TryFindActivationSlot(source, slot, out var relative)) return false;
+                if (relative is null) continue;
+                string destination = Path.Combine(target, relative);
+                if (HasPendingSlotRollback(destination) || File.Exists(destination + ".gone")) return false;
+                return EnsureSlotInSavesDir(source, target, slot, createOnly: true).Ok;
+            }
+        }
+        catch (Exception error) when (SaveIoError(error) || error is InvalidDataException)
+        {
+            LauncherLog.Write("saves", $"已跳过旧存档迁移：{error.Message}");
+        }
+        return false;
+    }
+
     /// <summary>
     /// Make a slot the one the game offers first.
     /// The load menu sorts by the timestamp the ports write from the file mtime,
@@ -1351,7 +1393,8 @@ internal static partial class LauncherSaves
     /// 把选中的存档槽（以及同用户下缺失的 Player / SettingsProfileSettings 语言配置目录）
     /// 同步到游戏实际运行使用的 <paramref name="targetSavesDir"/> 并刷新时间戳，保证进游戏直接识别并优先载入。
     /// </summary>
-    internal static SaveOperationResult EnsureSlotInSavesDir(string sourceSavesDir, string targetSavesDir, string slotId)
+    internal static SaveOperationResult EnsureSlotInSavesDir(string sourceSavesDir, string targetSavesDir, string slotId,
+        bool createOnly = false)
     {
         if (string.IsNullOrWhiteSpace(targetSavesDir) || !IsSafeSlotId(slotId))
             return SaveOperationResult.Fail("没有指定存档");
@@ -1375,7 +1418,7 @@ internal static partial class LauncherSaves
                     string targetSlot = Path.Combine(targetUser, slotId);
                     try
                     {
-                        ReplaceSaveContainer(sourceSlot, targetSlot);
+                        ReplaceSaveContainer(sourceSlot, targetSlot, createOnly);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                                       or NotSupportedException or ArgumentException)
@@ -1395,7 +1438,7 @@ internal static partial class LauncherSaves
                         {
                             try
                             {
-                                ReplaceSaveContainer(siblingDir, targetSibling);
+                                ReplaceSaveContainer(siblingDir, targetSibling, createOnly: true);
                             }
                             catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                                               or NotSupportedException or ArgumentException)
@@ -1417,7 +1460,7 @@ internal static partial class LauncherSaves
     /// 把 <paramref name="source"/> 整个复制成 <paramref name="destination"/>。
     /// 复制失败时抛出（不吞异常），并清掉半份副本 —— 旧存档在这之后才可能被替换。
     /// </summary>
-    private static void ReplaceSaveContainer(string source, string destination)
+    private static void ReplaceSaveContainer(string source, string destination, bool createOnly = false)
     {
         string staged = destination + ".incoming-" + Guid.NewGuid().ToString("N");
         try
@@ -1432,7 +1475,9 @@ internal static partial class LauncherSaves
 
         try
         {
-            LauncherPaths.ReplaceDirectory(staged, destination);
+            // A competing writer may have created the slot after our probe.
+            if (createOnly) Directory.Move(staged, destination);
+            else LauncherPaths.ReplaceDirectory(staged, destination);
         }
         finally
         {
@@ -1440,9 +1485,20 @@ internal static partial class LauncherSaves
         }
     }
 
-    // ZipArchive on .NET 8 does not verify payload checksums. Only a requested restore
-    // reads the staged files. Listing backups always stays metadata-only.
-    private static async Task VerifyRestoreAsync(string archive, string work, CancellationToken cancellation)
+    // All save ZIP entry points validate the staged bytes before preview or replacement.
+    // Keep the ZIP open for reading across extraction and verification so the two passes
+    // see the same file. Other archive formats retain the external extractor's behavior.
+    internal static async Task ExtractSaveArchiveAsync(string archive, string work, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        using var source = archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ? File.OpenRead(archive) : null;
+        await LauncherArchive.ExtractAsync(archive, work, null, cancellation).ConfigureAwait(false);
+        if (source is not null)
+            await VerifySaveZipAsync(source, work, cancellation).ConfigureAwait(false);
+    }
+
+    // ZipArchive on .NET 8 does not verify payload checksums. Listing backups stays metadata-only.
+    private static async Task VerifySaveZipAsync(Stream source, string work, CancellationToken cancellation)
     {
         var table = new uint[256];
         for (uint i = 0; i < table.Length; i++)
@@ -1452,7 +1508,7 @@ internal static partial class LauncherSaves
                 value = (value >> 1) ^ ((value & 1) != 0 ? 0xEDB88320u : 0u);
             table[i] = value;
         }
-        using var zip = ZipFile.OpenRead(archive);
+        using var zip = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true);
         byte[] buffer = new byte[65536];
         foreach (var entry in zip.Entries)
         {
@@ -1462,49 +1518,88 @@ internal static partial class LauncherSaves
             string file = Path.GetFullPath(Path.Combine(work, relative));
             if (!LauncherPaths.IsInside(work, file))
                 throw new InvalidDataException("备份中包含无效路径。");
-            using var input = File.OpenRead(file);
-            if (input.Length != entry.Length) throw new InvalidDataException("备份内容不完整。");
             uint crc = uint.MaxValue;
-            int count;
-            while ((count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
-                for (int i = 0; i < count; i++)
-                    crc = table[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
+            using (var input = File.OpenRead(file))
+            {
+                if (input.Length != entry.Length) throw new InvalidDataException("备份内容不完整。");
+                int count;
+                while ((count = await input.ReadAsync(buffer, cancellation).ConfigureAwait(false)) != 0)
+                    for (int i = 0; i < count; i++)
+                        crc = table[(crc ^ buffer[i]) & 255] ^ (crc >> 8);
+            }
             if (~crc != entry.Crc32) throw new InvalidDataException("备份内容损坏，未改动当前存档。");
+            // Slot selection and ordering use the payload's write time. Restore it only
+            // for saves, after validation, including ZIPs extracted by external tools.
+            File.SetLastWriteTimeUtc(file, entry.LastWriteTime.UtcDateTime);
         }
+    }
+
+    // A restore replaces the entire tree, including profiles and incomplete slots that
+    // ListSlots cannot see. Count the root itself to distinguish missing and empty.
+    private static List<(string Path, long Modified, string? Hash)> SnapshotRestoreTarget(string target,
+        CancellationToken cancellation)
+    {
+        if (!TryLocalSavePath(target, out var root, allowMissing: true) || InsideSaveContainer(root))
+            throw new InvalidDataException("存档目录不可用。");
+        var entries = new List<(string, long, string?)>();
+        var budget = new FolderBudget(cancellation, discovery: false);
+        void Visit(DirectoryInfo dir, int depth)
+        {
+            if (depth > 20) throw new InvalidDataException("目标目录层级异常，无法安全备份。");
+            entries.Add((dir.FullName, dir.LastWriteTimeUtc.Ticks, null));
+            foreach (var item in budget.Read(dir).OrderBy(e => e.Name, StringComparer.Ordinal))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!SafeSaveEntry(item) || IsTemporaryContainer(item.Name))
+                    throw new InvalidDataException("目标含链接或未完成的替换，请先检查并保全存档。");
+                if (item is DirectoryInfo child) Visit(child, depth + 1);
+                else
+                {
+                    var file = (FileInfo)item;
+                    budget.CountBytes(file.Length);
+                    using var input = file.OpenRead();
+                    entries.Add((file.FullName, file.LastWriteTimeUtc.Ticks, Convert.ToHexString(SHA256.HashData(input))));
+                }
+            }
+        }
+        if (Directory.Exists(root)) Visit(new DirectoryInfo(root), 0);
+        return entries;
     }
 
     /// <summary>Restore a backup zip over the current saves, backing the current ones up first.</summary>
     internal static async Task<SaveOperationResult> RestoreBackupAsync(LauncherSettings settings, string archive,
-        string? savesDir, Action<string>? onProgress, CancellationToken cancellation)
+        string? savesDir, Action<string>? onProgress, CancellationToken cancellation, Func<bool>? stillCurrent = null)
     {
-        if (!File.Exists(archive))
-            return SaveOperationResult.Fail("备份文件不存在");
+        using var lease = LauncherRuntime.PortOperation.TryEnter();
+        if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running) return FolderBusy();
+        if (!archive.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || !File.Exists(archive))
+            return SaveOperationResult.Fail("请选择有效的 ZIP 备份文件。");
 
-        string target = savesDir ?? ResolveSavesDir(settings);
-        if (target.Length == 0)
-            return SaveOperationResult.Fail("还没有存档目录");
+        string configured = settings.Saves.Dir;
+        string repo = settings.Ui.SelectedRepo;
+        string backupDir = BackupDirOf(settings);
+        if (!TryLocalSavePath(savesDir ?? ResolveSavesDir(settings), out string target, allowMissing: true) ||
+            InsideSaveContainer(target) || LauncherPaths.IsInside(target, archive))
+            return SaveOperationResult.Fail("存档目录不可用，或备份文件位于待替换的存档目录内。", "SaveInvalid");
 
         var info = InspectBackup(archive);
         if (info.Status != "ok")
             return SaveOperationResult.Fail(info.SuspiciouslyEmpty
                 ? "这份备份没有游戏进度，无法还原。" : "备份文件损坏或无法读取。");
 
-        string workRoot = Path.Combine(Path.GetDirectoryName(target) ?? LauncherPaths.DataDir, ".vi-launcher-saves");
-        string work = Path.Combine(workRoot, $"restore-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}");
-        LauncherPaths.EnsureDir(work);
+        string workRoot = Path.Combine(Path.GetDirectoryName(target)!, ".vi-launcher-saves");
+        string work = Path.Combine(workRoot, $"restore-{Guid.NewGuid():N}");
         try
         {
+            var initial = await Task.Run(() => SnapshotRestoreTarget(target, cancellation), cancellation)
+                .ConfigureAwait(false);
+            bool needsBackup = initial.Count > 1;
+            if (needsBackup && (ListSlots(target).Count == 0 ||
+                !TryLocalSavePath(backupDir, out var backupRoot, allowMissing: true) || SavePathsOverlap(target, backupRoot)))
+                return SaveOperationResult.Fail("无法为非空存档目录建立安全备份，已中止还原。请先检查并保全原文件。", "SaveBackup");
+
             onProgress?.Invoke("正在解压备份…");
-            try
-            {
-                await LauncherArchive.ExtractAsync(archive, work, null, cancellation).ConfigureAwait(false);
-                await VerifyRestoreAsync(archive, work, cancellation).ConfigureAwait(false);
-            }
-            catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
-                                              or NotSupportedException or OperationCanceledException)
-            {
-                return SaveOperationResult.Fail($"解压失败：{error.Message}");
-            }
+            await ExtractSaveArchiveAsync(archive, work, cancellation).ConfigureAwait(false);
 
             string source = LocateSavesIn(work);
             if (source.Length == 0)
@@ -1514,33 +1609,55 @@ internal static partial class LauncherSaves
             if (slots.Count == 0)
                 return SaveOperationResult.Fail("备份里没有可识别的存档槽");
 
-            // Validate the incoming data before rotating anything. Keep the selected
-            // restore source even if the retention limit is a single backup.
-            if (cancellation.IsCancellationRequested) return SaveOperationResult.Fail("已取消还原存档。");
-            if (Directory.Exists(target) && ListSlots(target).Count > 0)
+            SaveOperationResult? CheckTarget()
             {
-                onProgress?.Invoke("正在备份当前存档…");
-                var safety = Backup(settings, target, "before-restore", automatic: true, preserveArchive: archive);
-                if (!safety.Ok)
-                    return SaveOperationResult.Fail($"恢复前自动备份失败，已中止（当前存档未改动）：{safety.Error}");
+                cancellation.ThrowIfCancellationRequested();
+                if (!initial.SequenceEqual(SnapshotRestoreTarget(target, cancellation)) ||
+                    settings.Saves.Dir != configured || settings.Ui.SelectedRepo != repo ||
+                    BackupDirOf(settings) != backupDir || stillCurrent?.Invoke() == false ||
+                    (savesDir is null && !SavePathComparer.Equals(target, ResolveSavesDir(settings))))
+                    return SaveOperationResult.Fail("目录或存档已变化，请重新确认。", "SaveChanged");
+                return Mcp.McpToolHelpers.DetectRunningGameProcesses(settings).Running ? FolderBusy() : null;
             }
 
-            if (cancellation.IsCancellationRequested) return SaveOperationResult.Fail("已取消还原存档。");
+            // The shared mutex is thread-affine. No awaits between acquisition and release.
+            using var mutex = new Mutex(false, SaveMutationMutex);
+            if (!TryAcquireSaveMutex(mutex)) return FolderBusy();
             try
             {
-                LauncherPaths.ReplaceDirectory(source, target);
+                if (needsBackup) onProgress?.Invoke("正在备份当前存档…");
+                if (CheckTarget() is { } failure) return failure;
+                if (needsBackup)
+                {
+                    // Recheck after compression, before publishing the backup or pruning history.
+                    var safety = Backup(settings, target, "before-restore", automatic: true, preserveArchive: archive,
+                        beforePublish: CheckTarget);
+                    if (!safety.Ok)
+                        return safety.FailureOperation is not null ? safety :
+                            SaveOperationResult.Fail($"恢复前自动备份失败，已中止（当前存档未改动）：{safety.Error}", "SaveBackup");
+                    // Publishing and pruning backups can take time even with the launcher lock held.
+                    if (CheckTarget() is { } changed) return changed;
+                }
+                cancellation.ThrowIfCancellationRequested();
+                if (initial.Count == 0) Directory.Move(source, target);
+                else LauncherPaths.ReplaceDirectory(source, target);
+                return new SaveOperationResult
+                {
+                    Ok = true,
+                    Imported = slots.Count,
+                    SavesDir = target,
+                    Slots = ListSlots(target),
+                };
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                return SaveOperationResult.Fail($"恢复存档失败：{error.Message}");
-            }
-            return new SaveOperationResult
-            {
-                Ok = true,
-                Imported = slots.Count,
-                SavesDir = target,
-                Slots = ListSlots(target),
-            };
+            finally { mutex.ReleaseMutex(); }
+        }
+        catch (OperationCanceledException)
+        {
+            return SaveOperationResult.Fail("已取消还原存档。");
+        }
+        catch (Exception error) when (SaveIoError(error) || error is InvalidDataException or InvalidOperationException)
+        {
+            return SaveOperationResult.Fail($"还原存档失败：{error.Message}");
         }
         finally
         {
