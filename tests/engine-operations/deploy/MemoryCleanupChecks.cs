@@ -51,5 +51,14 @@ internal static class MemoryCleanupChecks
         check(LauncherMemoryCleanup.RunHelper([.. args, "extra"], Purge) != 0 && purges == 0, "No other arguments");
         check(LauncherMemoryCleanup.RunHelper(args, Purge) == 0 && purges == 1, "Only the requested operation");
         check(LauncherMemoryCleanup.RunHelper(args, Purge) != 0 && purges == 1, "No replay");
+
+        var commands = new List<int>();
+        check(LauncherMemoryCleanup.RunMemoryListCommands(cmd => { commands.Add(cmd); return 0; })
+            && commands.SequenceEqual([LauncherMemoryCleanup.CommandTrimWorkingSets, LauncherMemoryCleanup.CommandPurgeStandbyList]),
+            "Trims working sets (2) then purges full standby list (4)");
+        commands.Clear();
+        check(!LauncherMemoryCleanup.RunMemoryListCommands(cmd => { commands.Add(cmd); return cmd == LauncherMemoryCleanup.CommandTrimWorkingSets ? unchecked((int)0xC0000022) : 0; })
+            && commands.Count == 2,
+            "Still attempts standby purge if trim fails, and reports failure");
     }
 }
