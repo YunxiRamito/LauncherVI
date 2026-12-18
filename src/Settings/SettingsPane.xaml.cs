@@ -1372,9 +1372,10 @@ public sealed partial class SettingsPane : UserControl
                 DetailHost.HorizontalAlignment = HorizontalAlignment.Left;
             if (DetailPane.HorizontalAlignment != HorizontalAlignment.Left)
                 DetailPane.HorizontalAlignment = HorizontalAlignment.Left;
-            if (Math.Abs(DetailHost.Width - detailHostWidth) >= 0.5)
+            // 两层容器初始宽度为 Auto (NaN)，首次布局时必须显式赋值。
+            if (double.IsNaN(DetailHost.Width) || Math.Abs(DetailHost.Width - detailHostWidth) >= 0.5)
                 DetailHost.Width = detailHostWidth;
-            if (Math.Abs(DetailPane.Width - detailHostWidth) >= 0.5)
+            if (double.IsNaN(DetailPane.Width) || Math.Abs(DetailPane.Width - detailHostWidth) >= 0.5)
                 DetailPane.Width = detailHostWidth;
             UpdateDetailPaneClip(detailHostWidth, Math.Max(0, ActualHeight));
 
