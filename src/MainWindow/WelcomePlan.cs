@@ -25,3 +25,34 @@ internal readonly record struct WelcomePlan(bool Theme, bool Scout, bool Directo
         if (Directory) seen.Add("directory");
     }
 }
+
+// Navigation (including a second click on Next with animations off) cannot
+// opt in. Only changing the checkbox can arm the explicit confirmation.
+internal sealed class WelcomeScoutChoice
+{
+    internal bool Selected { get; private set; }
+    private bool _confirmed;
+    private long _allowNextAt;
+
+    // Keep the same double-click guard when the 400 ms page animation is disabled.
+    internal void EnterPage(long now)
+    {
+        _confirmed = false;
+        _allowNextAt = now + 400;
+    }
+
+    internal void SetSelected(bool selected)
+    {
+        Selected = selected;
+        _confirmed = false;
+    }
+
+    internal bool TryContinue(long now)
+    {
+        if (now < _allowNextAt) return false;
+        _confirmed = Selected;
+        return true;
+    }
+
+    internal bool Accepted(bool completed) => completed && _confirmed && Selected;
+}

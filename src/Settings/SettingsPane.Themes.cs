@@ -157,20 +157,28 @@ public sealed partial class SettingsPane
                 ThemePackColorValue.Visibility = selectedTheme is null ? Visibility.Collapsed : Visibility.Visible;
             }
 
-            var sounds = new List<ThemeSoundOption> { new(string.Empty, _text("themeKeySoundOff")) };
-            sounds.AddRange(_themePacks.SelectMany(theme => theme.ButtonSounds)
-                .Concat(LauncherThemeDefaults.BuiltInSounds.ButtonSounds)
-                .GroupBy(sound => sound.ProfileId, StringComparer.Ordinal)
-                .Select(group => new ThemeSoundOption(group.Key, SoundProfileLabel(group.First().ProfileLabel, group.Key))));
-            if (!string.IsNullOrEmpty(_appearance.SelectedKeySoundProfileId) &&
-                sounds.All(option => option.Id != _appearance.SelectedKeySoundProfileId))
+            var sounds = new List<ThemeSoundOption> { new(default, _text("themeKeySoundOff")) };
+            var profiles = _themePacks.Append(LauncherThemeDefaults.BuiltInSounds)
+                .SelectMany(pack => pack.ButtonSounds.DistinctBy(sound => sound.ProfileId)
+                    .Select(sound => (Pack: pack, Sound: sound)));
+            foreach (var group in profiles.GroupBy(item => item.Sound.ProfileId))
             {
-                sounds.Add(new ThemeSoundOption(_appearance.SelectedKeySoundProfileId,
-                    string.Format(_text("themeKeySoundUnavailableFormat"), _appearance.SelectedKeySoundProfileId)));
+                bool showSource = group.Count() > 1;
+                foreach (var (pack, sound) in group)
+                {
+                    var selection = ThemeSoundSelection.From(pack, sound.ProfileId);
+                    string label = SoundProfileLabel(sound.ProfileLabel, sound.ProfileId);
+                    if (showSource)
+                        label += " · " + (selection.PackId == ThemeSoundSelection.BuiltInPackId
+                            ? _text("pluginsBuiltInBadge") : pack.DisplayName);
+                    sounds.Add(new ThemeSoundOption(selection, label));
+                }
             }
-            string selectedSoundId = sounds.Any(option => option.Id == _appearance.SelectedKeySoundProfileId)
-                ? _appearance.SelectedKeySoundProfileId ?? string.Empty : string.Empty;
-            SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSoundId);
+            var selectedSound = _appearance.KeySound.Pin(_themePacks, selectedTheme);
+            if (sounds.All(option => option.Id != selectedSound.Key))
+                sounds.Add(new ThemeSoundOption(selectedSound,
+                    string.Format(_text("themeKeySoundUnavailableFormat"), selectedSound.ProfileId)));
+            SyncComboBoxOptions(ThemeKeySoundComboBox, sounds, selectedSound.Key);
             ThemeKeySoundComboBox.IsEnabled = true;
             ThemePackPreviewIntroButton.IsEnabled = selectedTheme is not null && (selectedTheme.LauncherIntroFrames.Count > 0 || selectedTheme.LauncherIntroVideo is not null || selectedTheme.SupportsLayeredScenePlayback);
             ThemePackPreviewLoadingButton.IsEnabled = selectedTheme is not null;
@@ -213,12 +221,11 @@ public sealed partial class SettingsPane
         bool hasIntro = theme is not null && (theme.LauncherIntroFrames.Count > 0 || theme.LauncherIntroVideo is not null || theme.SupportsLayeredScenePlayback);
         bool hasColor = theme?.DanmakuAccent is not null;
         bool hasLoading = theme is not null && (theme.GameLaunchLoopVideo is not null || theme.GameLaunchIntroFrames.Count > 0 || theme.GameLaunchLoopFrames.Count > 0 || theme.SupportsLayeredScenePlayback);
+        var sound = _appearance.KeySound.Pin(_themePacks, SelectedThemePack).Apply(theme, useSounds);
         ThemePackStatus.Text = string.Empty;
-        Commit(_appearance with
+        Commit(_appearance.WithKeySound(sound) with
         {
             ActiveThemePackId = theme?.Id,
-            SelectedKeySoundProfileId = useSounds && theme?.ButtonSounds.FirstOrDefault() is { } sound
-                ? sound.ProfileId : _appearance.SelectedKeySoundProfileId,
             UseLauncherIntro = hasIntro,
             UseThemeColorOverride = hasColor,
             UseGameLoadingScreen = hasLoading
@@ -242,9 +249,9 @@ public sealed partial class SettingsPane
 
     private void ThemeKeySoundComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (!_themeControlsReady || ThemeKeySoundComboBox.SelectedValue is not string id)
+        if (!_themeControlsReady || ThemeKeySoundComboBox.SelectedItem is not ThemeSoundOption option)
             return;
-        Commit(_appearance with { SelectedKeySoundProfileId = string.IsNullOrEmpty(id) ? null : id });
+        Commit(_appearance.WithKeySound(option.Selection));
     }
 
     private void ThemeStatusBarScaleSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs args)
@@ -283,5 +290,8 @@ public sealed partial class SettingsPane
     };
 
     private sealed record ThemePackOption(string Id, string Label);
-    private sealed record ThemeSoundOption(string Id, string Label);
+    private sealed record ThemeSoundOption(ThemeSoundSelection Selection, string Label)
+    {
+        public string Id => Selection.Key;
+    }
 }

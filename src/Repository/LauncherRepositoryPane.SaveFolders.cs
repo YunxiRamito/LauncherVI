@@ -158,7 +158,7 @@ public sealed partial class LauncherRepositoryPane
             var scan = await WithFolderProgressAsync("savesFolderScanning", ct => Task.Run(async () =>
             {
                 if (extraction is not null)
-                    await LauncherArchive.ExtractAsync(path, extraction, null, ct).ConfigureAwait(false);
+                    await LauncherSaves.ExtractSaveArchiveAsync(path, extraction, ct).ConfigureAwait(false);
                 return PrepareFolderImport(extraction ?? path, target, loose, ct);
             }, ct));
             if (scan.Rows.Count == 0)
@@ -198,7 +198,7 @@ public sealed partial class LauncherRepositoryPane
                 });
         }
         catch (OperationCanceledException) { ShowSavesNotice("savesFolderCanceled"); }
-        catch (InvalidDataException) { ShowSavesNotice("savesFolderInvalid"); }
+        catch (InvalidDataException) { ShowSavesNotice(fromArchive ? "savesArchiveInvalid" : "savesFolderInvalid"); }
         catch (Exception error) when (IsFolderError(error))
         {
             ShowSavesNoticeText(string.Format(Get("savesFolderFailed"), error.Message));

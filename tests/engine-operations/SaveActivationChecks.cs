@@ -124,7 +124,50 @@ internal static class SaveActivationChecks
         LauncherSaves.QueueSlotSource(test, key, target);
         check(Apply(() => true) is { Ok: true } && File.ReadAllText(runtimeFile) == "replacement",
             "selecting the existing runtime slot can still touch and finalize it");
+        TestSkippedActivation(work, check, fixture);
         TestSelection(work, check, fixture);
+    }
+
+    private static void TestSkippedActivation(string work, Action<bool, string> check, Func<string, string, string, string> fixture)
+    {
+        const string repo = "Owner/Skip";
+        string dir = Path.Combine(work, "skip");
+        string source = Path.Combine(dir, "source"), target = Path.Combine(dir, "target");
+        var settings = new LauncherSettings();
+        settings.Saves.Dir = source;
+        settings.Saves.BackupDir = Path.Combine(dir, "backups");
+        fixture(source, Slot, "replacement");
+        string original = fixture(target, Slot, "original");
+        string container = Directory.GetParent(original)!.Parent!.FullName;
+        string incomplete = Path.Combine(Directory.CreateDirectory(Path.Combine(container, "v2")).FullName, "0");
+        File.WriteAllText(incomplete, "");
+        var files = Directory.GetFiles(target, "*", SearchOption.AllDirectories)
+            .ToDictionary(f => f, f => (File.ReadAllText(f), File.GetLastWriteTimeUtc(f)));
+        bool Unchanged() => files.Count == Directory.GetFiles(target, "*", SearchOption.AllDirectories).Length &&
+            files.All(entry => File.Exists(entry.Key) &&
+                (File.ReadAllText(entry.Key), File.GetLastWriteTimeUtc(entry.Key)) == entry.Value) &&
+            !Directory.Exists(settings.Saves.BackupDir);
+
+        LauncherSaves.TryMarkActiveSlot(settings, repo, source, Slot, () => true);
+        var failed = LauncherSaves.ApplyPendingSlot(settings, repo, target, () => true);
+        check(failed?.DiagnosticReason == "target-incomplete-slot" &&
+            LauncherSaves.ClearPendingSlot(settings, repo, () => true) &&
+            !LauncherSaves.TryMigrateLegacySlot(settings, repo, target, failed) && Unchanged(),
+            "skipping a conflict ends this launch's save writes");
+        var next = LauncherSaves.ApplyPendingSlot(settings, repo, target, () => true);
+        check(next is null && !LauncherSaves.TryMigrateLegacySlot(settings, repo, target, next) && Unchanged(),
+            "next launch keeps the older version and empty latest version byte-for-byte with timestamps");
+
+        string rollback = container + $".rollback-{Guid.NewGuid():N}";
+        Directory.Move(container, rollback);
+        check(!LauncherSaves.TryMigrateLegacySlot(settings, repo, target, null) && Directory.Exists(rollback) &&
+            !Directory.Exists(container), "a displaced slot is not a free legacy migration destination");
+        string fresh = Path.Combine(dir, "fresh");
+        check(!LauncherSaves.TryMigrateLegacySlot(settings, repo, fresh, failed) && !Directory.Exists(fresh),
+            "a skipped request cannot fall through even when the runtime slot is genuinely missing");
+        check(LauncherSaves.TryMigrateLegacySlot(settings, repo, fresh, null) &&
+            File.ReadAllText(Path.Combine(fresh, Path.GetRelativePath(target, original))) == "replacement",
+            "legacy settings can still populate a genuinely empty slot");
     }
 
     private static void TestSelection(string work, Action<bool, string> check, Func<string, string, string, string> fixture)

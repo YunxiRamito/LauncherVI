@@ -82,4 +82,36 @@ Assert(launchCs.Contains("gameGeneration == _stageGeneration") && launchCs.Conta
 foreach (string source in new[] { "download", "shader", "extra" })
     Assert(launchCs.Contains(source + "Generation != _stageGeneration"), "late " + source + " callback must not overwrite next stage");
 
+// 7. WinUI 接线约束。目前测试项目不加载 Windows App SDK，按方法限定检查范围。
+static string MethodBody(string source, string signature)
+{
+    int start = source.IndexOf(signature, StringComparison.Ordinal);
+    Assert(start >= 0, "missing " + signature);
+    int end = source.IndexOf("\n    }", start, StringComparison.Ordinal);
+    Assert(end > start, "missing method body for " + signature);
+    return source[start..end];
+}
+
+string back = MethodBody(themesCs, "void InlineLaunch_PreviewKeyDown(");
+Assert(back.Contains("VirtualKey.Escape or VirtualKey.Back") &&
+    Regex.IsMatch(back, @"if \(args\.KeyStatus\.WasKeyDown \|\| _returningFromLaunchLoading\)\s*return;"),
+    "Esc and Backspace must ignore key repeat and the entire dismissal animation");
+Assert(Regex.IsMatch(back, @"if \(_themePreviewCancellation is null && _launchInFlight\)\s*CancelPendingLaunch\(\);") &&
+    back.Contains("ReturnFromLaunchLoadingAsync()"), "only a real, pending launch may cancel the tracked process");
+string preview = MethodBody(themesCs, "Task ShowGameLoadingPreviewAsync(");
+Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelPendingLaunch()"),
+    "preview timeout must only dismiss playback");
+
+string playback = File.ReadAllText(Path.Combine(repoRoot, "src", "Theme", "LauncherThemePlayback.xaml.cs"));
+string show = MethodBody(playback, "Task<bool> ShowGameLaunchAsync(");
+Assert(!show.Contains("Task.Delay(") && Regex.Matches(show, @"OpenSurfaceAsync\(run\)").Count == 1,
+    "text fallback must return without polling for media or reopening the surface");
+string first = MethodBody(playback, "void MarkFirstFrame(");
+Assert(first.Contains("PublishLoadingStatus(run)") && first.Contains("run.FirstFrame.TrySetResult()"),
+    "the renderer must receive the current status at first frame");
+Assert(MethodBody(playback, "bool TryStartFrames(").Contains("first.ImageOpened += (_, _) => MarkFirstFrame(run)") &&
+    first.Contains("!IsActive(run)") && Regex.IsMatch(first, @"if \(_frames\.Length != 0\)\s*_renderClock\.Start\(\);") &&
+    MethodBody(playback, "void ClearFrames(").Contains("_renderClock.Stop()"),
+    "only the active run's decoded first bitmap starts its clock, and cleanup stops it before reuse");
+
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

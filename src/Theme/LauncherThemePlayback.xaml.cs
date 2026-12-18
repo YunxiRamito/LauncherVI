@@ -75,7 +75,6 @@ public sealed partial class LauncherThemePlayback : UserControl
     {
         InitializeComponent();
         _renderClock.Tick += RenderClock_Tick;
-        SceneFront.ImageOpened += Frame_ImageOpened;
         SceneFront.ImageFailed += Frame_ImageFailed;
         SceneBack.ImageFailed += Frame_ImageFailed;
         _frameWatchdog = DispatcherQueue.CreateTimer();
@@ -424,20 +423,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             }
         }
 
-        // Readiness or a real fallback can present; cancellation retires the run instead.
-        if (IsActive(run))
-            await OpenSurfaceAsync(run);
-        // 首帧未就绪时 PublishLoadingStatus 会丢掉状态，主题页就会一直停在「正在准备」；
-        // 这里等它就绪（最多 5 秒）再补推一次当前值。
-        for (int attempt = 0; attempt < 50 && IsActive(run); attempt++)
-        {
-            if (run.FirstFrame.Task.IsCompletedSuccessfully)
-            {
-                PublishLoadingStatus(run);
-                break;
-            }
-            await Task.Delay(100);
-        }
+        // WebView 首帧到达时 MarkFirstFrame 会补推当前状态。纯文字回退没有首帧。
         return true;
     }
 
@@ -583,8 +569,6 @@ public sealed partial class LauncherThemePlayback : UserControl
         IsTabStop = true;
         IsHitTestVisible = true;
         PlaybackPresentationChanged?.Invoke(true);
-        if (!run.IsIntro && _frames.Length != 0)
-            _renderClock.Start();
         if (!run.SoundtrackSuspended)
             SetSoundtrackSuspended(run, false);
         if (!Focus(FocusState.Programmatic))
@@ -963,6 +947,9 @@ public sealed partial class LauncherThemePlayback : UserControl
         if (!IsActive(run) || !run.FirstFrame.TrySetResult())
             return;
         HideStatusPanel();
+        // 播放层已在装载素材前打开，逐帧主题从本次播放的首图解码完成时起计时。
+        if (_frames.Length != 0)
+            _renderClock.Start();
         if (!run.IsIntro)
             PublishLoadingStatus(run);
         if (!run.SoundtrackSuspended)
@@ -1222,18 +1209,13 @@ public sealed partial class LauncherThemePlayback : UserControl
         _frames = frames;
         _loopStartIndex = intro.Length;
         _frameDurationMilliseconds = Math.Clamp(intervalMilliseconds > 0 ? intervalMilliseconds : DefaultFrameDurationMilliseconds, 16, 10_000);
-        if (!run.IsIntro)
-        {
-            // Bind readiness to this run's bitmap, not to events on the shared Image control.
-            var first = new BitmapImage();
-            first.ImageOpened += (_, _) => MarkFirstFrame(run);
-            first.ImageFailed += (_, args) => ReportFrameFailure(run, args.ErrorMessage);
-            _frameBitmaps.Add(frames[0], first);
-            RenderFrameBlend(0, 0, 0);
-            first.UriSource = new Uri(frames[0], UriKind.Absolute);
-            return true;
-        }
+        // Bind readiness to this run's bitmap, not to events on the shared Image control.
+        var first = new BitmapImage();
+        first.ImageOpened += (_, _) => MarkFirstFrame(run);
+        first.ImageFailed += (_, args) => ReportFrameFailure(run, args.ErrorMessage);
+        _frameBitmaps.Add(frames[0], first);
         RenderFrameBlend(0, 0, 0);
+        first.UriSource = new Uri(frames[0], UriKind.Absolute);
         return true;
     }
 
@@ -1271,14 +1253,6 @@ public sealed partial class LauncherThemePlayback : UserControl
 
         int frame = (int)position;
         RenderFrameBlend(frame, Math.Min(frame + 1, _frames.Length - 1), FadeFraction(position - frame));
-    }
-
-    private void Frame_ImageOpened(object sender, RoutedEventArgs args)
-    {
-        if (_frames.Length == 0 || _renderClock.IsRunning || _run is not { IsIntro: true } run || !IsActive(run))
-            return;
-        MarkFirstFrame(run);
-        _renderClock.Start();
     }
 
     private void Frame_ImageFailed(object sender, ExceptionRoutedEventArgs args)

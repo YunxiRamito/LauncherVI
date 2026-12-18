@@ -95,7 +95,7 @@ jobs:
             'ai-storage/AiStorageChecks.csproj'
             'mcp-server/save-folders/SaveFolderChecks.csproj'
           )
-          dotnet run --project tests/workshop-store/WorkshopStoreChecks.csproj -c Debug -- --ai-mod-migration
+          dotnet run --project tests/workshop-store/WorkshopStoreChecks.csproj -c Debug
           foreach ($project in $projects) {
             $fixture = Join-Path $fixtureRoot ([IO.Path]::GetFileNameWithoutExtension($project))
             $env:GTAVI_TMP = (New-Item -ItemType Directory -Path $fixture -Force).FullName
@@ -105,6 +105,9 @@ jobs:
       - name: Run C# contract, parameter pass-through, and engine checks
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet run --project tests/launch-progress/LaunchProgressChecks.csproj -c Debug
           dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
           dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
           dotnet run --project tests/precompile-progress/PrecompileProgressChecks.csproj -c Debug

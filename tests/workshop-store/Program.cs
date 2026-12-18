@@ -292,6 +292,34 @@ try
         Assert(themeDownloads["vice-sunset"] == 42, "themeDownloads mismatch");
     });
 
+    Check("Workshop theme refresh distinguishes damage from an empty store and recovers after repair", () =>
+    {
+        string root = Path.Combine(testRoot, "theme-refresh");
+        string? previous = Environment.GetEnvironmentVariable("LAUNCHER_THEME_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", root);
+            var store = new LauncherThemePackStore();
+            Assert(store.TryLoadInstalled(out var empty) && empty.Count == 0, "an empty store should be readable");
+            string theme = Directory.CreateDirectory(Path.Combine(root, "demo")).FullName;
+            string manifest = Path.Combine(theme, "theme.json");
+            Assert(!store.TryLoadInstalled(out _), "missing manifest must not escape local refresh");
+            File.WriteAllText(manifest, "{");
+            Assert(!store.TryLoadInstalled(out _), "unreadable JSON must not escape local refresh");
+            File.WriteAllText(manifest, """
+                {"schemaVersion":1,"id":"demo","displayName":"Demo","gameVariant":"minecraft",
+                 "loadingTextLayout":"VI","frameDurationMilliseconds":42,"gameLaunchLoopVideo":"loop.mp4","buttonSounds":[]}
+                """);
+            Assert(!store.TryLoadInstalled(out _), "missing resource must mark the store unreadable");
+            File.WriteAllBytes(Path.Combine(theme, "loop.mp4"), [0, 0, 0, 24]);
+            Assert(store.TryLoadInstalled(out var restored) && restored.Single().Id == "demo", "repair must allow retry");
+            Directory.CreateDirectory(Path.Combine(root, "incomplete"));
+            Assert(!store.TryLoadInstalled(out var partial) && partial.Count == 0, "never publish partial install state");
+            Assert(File.Exists(manifest), "failed refresh must not delete installed themes");
+        }
+        finally { Environment.SetEnvironmentVariable("LAUNCHER_THEME_DIR", previous); }
+    });
+
     Check("MergeWithThemes combines extensions with R2 themes.json packs and attaches download counts", () =>
     {
         const string themesJson = """

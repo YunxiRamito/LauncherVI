@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using LauncherVI.Engine;
+using LauncherVI.Mcp;
 using Microsoft.Win32.SafeHandles;
 
 bool focused = args.Length == 2 && args[1] == "--downloads-and-saves";
@@ -316,6 +317,90 @@ async Task TestSaveBackupsAsync()
           Directory.GetFiles(dir, "*before-restore.zip").Length == 1, "restore protects both the selected and safety backups");
     Check(File.Exists(profile) && File.Exists(broken) && !Directory.GetFiles(dir, "*.tmp").Any(),
         "rotation preserves unrelated archives and temporary files are cleaned up");
+    await TestRestoreSafetyAsync(first.File);
+}
+
+async Task TestRestoreSafetyAsync(string archive)
+{
+    const string id = "SARC0001~1111111111111111";
+    string dir = Path.Combine(root, "restore-guards");
+    var config = new LauncherSettings();
+    config.Saves.BackupDir = Directory.CreateDirectory(Path.Combine(dir, "history")).FullName;
+    config.Saves.KeepBackups = 1;
+    string prior = Path.Combine(config.Saves.BackupDir, "saves-20200101-000000.zip");
+    File.Copy(archive, prior);
+    bool HistoryIntact() => Directory.GetFileSystemEntries(config.Saves.BackupDir).SequenceEqual([prior]) &&
+        File.ReadAllBytes(prior).SequenceEqual(File.ReadAllBytes(archive));
+    Task<SaveOperationResult> Restore(string target, Action<string>? progress = null) =>
+        LauncherSaves.RestoreBackupAsync(config, archive, target, progress, CancellationToken.None);
+
+    string damaged = Path.Combine(dir, "damaged");
+    string healthy = SaveFixture(damaged, id, "recoverable");
+    string v2 = Path.Combine(Directory.GetParent(healthy)!.Parent!.FullName, "v2");
+    string empty = Path.Combine(Directory.CreateDirectory(v2).FullName, "0");
+    File.WriteAllText(empty, "");
+    Check(!(await Restore(damaged)).Ok && File.ReadAllText(healthy) == "recoverable" &&
+        new FileInfo(empty).Length == 0 && HistoryIntact(), "restore protects older progress behind an empty latest version");
+    string profileOnly = Path.Combine(dir, "profile");
+    string profile = SaveFixture(profileOnly, "Player~0011223344556677", "player");
+    Check(!(await Restore(profileOnly)).Ok && File.ReadAllText(profile) == "player" && HistoryIntact(),
+        "restore preserves a profile-only destination");
+    string interrupted = Path.Combine(dir, "interrupted");
+    string displaced = SaveFixture(interrupted, id + $".rollback-{Guid.NewGuid():N}", "recover me");
+    Check(!(await Restore(interrupted)).Ok && File.ReadAllText(displaced) == "recover me" && HistoryIntact(),
+        "restore preserves an interrupted rollback directory");
+
+    string target = Path.Combine(dir, "occupied");
+    string current = SaveFixture(target, id, "current");
+    bool Untouched() => File.ReadAllText(current) == "current" && HistoryIntact();
+    using (LauncherRuntime.PortOperation.TryEnter())
+        Check((await Restore(target)).FailureOperation == "SaveBusy" && Untouched(),
+            "a competing port operation blocks restore and backup rotation");
+    using var acquired = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var holder = Task.Factory.StartNew(() =>
+    {
+        using var mutex = new Mutex(false, @"Local\LauncherVI.SaveFolderImport");
+        if (!mutex.WaitOne(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+        try { acquired.Set(); release.Wait(TimeSpan.FromSeconds(20)); }
+        finally { mutex.ReleaseMutex(); }
+    }, TaskCreationOptions.LongRunning);
+    try
+    {
+        Check(acquired.Wait(TimeSpan.FromSeconds(10)) && (await Restore(target)).FailureOperation == "SaveBusy" &&
+            Untouched(), "a different thread holding the shared save mutex blocks restore");
+    }
+    finally { release.Set(); await holder; }
+    try
+    {
+        McpToolHelpers.Running = true;
+        Check((await Restore(target)).FailureOperation == "SaveBusy" && Untouched(),
+            "a running game blocks restore and automatic backup");
+        McpToolHelpers.Running = false;
+        int checks = 0;
+        McpToolHelpers.OnCheck = () => McpToolHelpers.Running = ++checks == 3;
+        Check((await Restore(target)).FailureOperation == "SaveBusy" && Untouched(),
+            "a game starting during backup stops restore before publishing or rotating backups");
+    }
+    finally { McpToolHelpers.Running = false; McpToolHelpers.OnCheck = null; }
+    Check((await Restore(target, _ => config.Saves.Dir = damaged)).FailureOperation == "SaveChanged" && Untouched(),
+        "changing the configured destination invalidates the restore request");
+    config.Saves.Dir = "";
+    DateTime stamp = File.GetLastWriteTimeUtc(current);
+    var changed = await Restore(target, _ =>
+    {
+        File.WriteAllText(current, "updated");
+        File.SetLastWriteTimeUtc(current, stamp);
+    });
+    Check(changed.FailureOperation == "SaveChanged" && File.ReadAllText(current) == "updated" && HistoryIntact(),
+        "same-size progress changed during extraction is preserved even with the same timestamp");
+    foreach (bool exists in new[] { true, false })
+    {
+        string vacant = Path.Combine(dir, exists ? "empty" : "absent");
+        if (exists) Directory.CreateDirectory(vacant);
+        Check((await Restore(vacant)).Ok && File.ReadAllText(Path.Combine(vacant, Path.GetRelativePath(target, current))) == "aaa" &&
+            HistoryIntact(), "a genuinely " + (exists ? "empty" : "missing") + " directory needs no safety backup");
+    }
 }
 
 try

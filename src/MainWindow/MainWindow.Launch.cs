@@ -1184,23 +1184,8 @@ public sealed partial class MainWindow
             }
             if (pendingSave is { Ok: true })
                 job.Log($"已从选中的来源同步存档：{activeSlot} → {runtimeSavesDir}");
-            else if (activeSlot.Length > 0 && runtimeSavesDir.Length > 0
-                     && !LauncherSaves.ListSlots(runtimeSavesDir).Any(s => string.Equals(s.Id, activeSlot, StringComparison.OrdinalIgnoreCase)))
-            {
-                // Older settings only stored a slot ID. Try the configured root before discovery
-                // when the game has no copy yet, and leave existing game progress alone.
-                var candidates = LauncherSaves.DiscoverRoots(LauncherRuntime.Settings).Select(root => root.SavesDir)
-                    .Prepend(LauncherSaves.ResolveSavesDirFor(settings, repo));
-                foreach (string sourceSavesDir in candidates)
-                {
-                    if (!LauncherSaves.ListSlots(sourceSavesDir).Any(s => string.Equals(s.Id, activeSlot, StringComparison.OrdinalIgnoreCase)))
-                        continue;
-                    var saveApplied = LauncherSaves.EnsureSlotInSavesDir(sourceSavesDir, runtimeSavesDir, activeSlot);
-                    if (saveApplied.Ok)
-                        job.Log($"已同步存档：{activeSlot} → {runtimeSavesDir}");
-                    break;
-                }
-            }
+            else if (LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
+                job.Log($"已同步存档：{activeSlot} → {runtimeSavesDir}");
 
             await CleanMemoryBeforeGameAsync(token);
             // Capture the port's output so a refusal ("invalid value for --res", a missing
