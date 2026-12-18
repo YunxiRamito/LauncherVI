@@ -889,7 +889,7 @@ public sealed partial class MainWindow
         var result = await LauncherMemoryCleanup.BeforeGameAsync(enabled, token);
         token.ThrowIfCancellationRequested();
         if (!enabled) return;
-        LauncherLog.Write("launch", $"Low-priority standby cleanup: {result}");
+        LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
         if (_inlineLaunchLoading || _launchLoadingScreenOpen)
             StartStage(_text.Get("launchStarting"));
     }

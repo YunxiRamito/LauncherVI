@@ -12,7 +12,9 @@ internal enum MemoryCleanupResult { Disabled, Completed, Declined, Unavailable, 
 /// <summary>One best-effort request at the game process boundary. Never elevate the game or its launch plan.</summary>
 internal static class LauncherMemoryCleanup
 {
-    internal const string Switch = "--purge-low-priority-standby";
+    internal const string Switch = "--clean-system-memory";
+    internal const int CommandTrimWorkingSets = 2;
+    internal const int CommandPurgeStandbyList = 4;
     private static string EventName(Guid ticket) => $@"Local\LauncherVI.Memory.{ticket:N}";
 
     internal static async Task<MemoryCleanupResult> BeforeGameAsync(bool enabled, CancellationToken token,
@@ -74,7 +76,7 @@ internal static class LauncherMemoryCleanup
         {
             using var gate = EventWaitHandle.OpenExisting(EventName(ticket));
             if (!gate.WaitOne(0)) return 2;
-            return (purge?.Invoke() ?? PurgeLowPriorityStandby()) ? 0 : 1;
+            return (purge?.Invoke() ?? CleanSystemMemory()) ? 0 : 1;
         }
         catch (Exception) { return 1; }
     }
@@ -88,8 +90,15 @@ internal static class LauncherMemoryCleanup
         internal uint Attributes;
     }
 
+    internal static bool RunMemoryListCommands(Func<int, int> invoke)
+    {
+        int trimStatus = invoke(CommandTrimWorkingSets);
+        int purgeStatus = invoke(CommandPurgeStandbyList);
+        return trimStatus >= 0 && purgeStatus >= 0;
+    }
+
     [SupportedOSPlatform("windows")]
-    private static bool PurgeLowPriorityStandby()
+    private static bool CleanSystemMemory()
     {
         const uint AdjustPrivileges = 0x20, Enabled = 2;
         if (!OpenProcessToken(new IntPtr(-1), AdjustPrivileges, out var token)) return false;
@@ -102,10 +111,13 @@ internal static class LauncherMemoryCleanup
             };
             if (!AdjustTokenPrivileges(token, false, ref privilege, 0, IntPtr.Zero, IntPtr.Zero) ||
                 Marshal.GetLastPInvokeError() != 0) return false;
-            // Optional NT operation. Never fall back to trimming running apps or dropping all standby pages.
+            // Trim system-wide process working sets first, then purge the full standby list.
             const int SystemMemoryListInformation = 80;
-            int purgeLowPriorityStandbyList = 5;
-            return NtSetSystemInformation(SystemMemoryListInformation, ref purgeLowPriorityStandbyList, sizeof(int)) == 0;
+            return RunMemoryListCommands(command =>
+            {
+                int cmd = command;
+                return NtSetSystemInformation(SystemMemoryListInformation, ref cmd, sizeof(int));
+            });
         }
     }
 
