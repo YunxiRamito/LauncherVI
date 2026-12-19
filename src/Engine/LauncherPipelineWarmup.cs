@@ -66,8 +66,23 @@ internal static class LauncherPipelineWarmup
         return $"{Describe(LarpCreatedPipelinesFile)}，{Describe("created-shaders.bin")}";
     }
 
-    /// <summary>larp v1.2.4+ 预热完成后写出的管线预热清单。</summary>
+    /// <summary>larp v1.2.4+ 预热完成后写出的管线预热清单（v1）。</summary>
     internal const string LarpWarmManifestFile = "warm-manifest-v1.bin";
+
+    /// <summary>VODKA 0.7.x+ 按身份哈希分文件写出的管线预热清单前缀（<c>warm-manifest-v2-&lt;identity&gt;.bin</c>）。</summary>
+    internal const string LarpWarmManifestV2Prefix = "warm-manifest-v2-";
+
+    /// <summary>是否为 larp/VODKA 的管线预热清单文件（兼容 v1 与按配置哈希命名的 v2）。</summary>
+    internal static bool IsLarpWarmManifestFile(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName))
+            return false;
+        if (string.Equals(fileName, LarpWarmManifestFile, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return fileName.StartsWith(LarpWarmManifestV2Prefix, StringComparison.OrdinalIgnoreCase)
+            && fileName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
+            && fileName.Length > LarpWarmManifestV2Prefix.Length + ".bin".Length;
+    }
 
     /// <summary>larp 存放已编译管线驱动 blob 的子目录。</summary>
     internal const string LarpBlobsDir = "blobs";
@@ -248,6 +263,23 @@ internal static class LauncherPipelineWarmup
                                               or NotSupportedException or PathTooLongException)
             {
             }
+
+            try
+            {
+                foreach (string filePath in Directory.EnumerateFiles(dir, LarpWarmManifestV2Prefix + "*.bin", SearchOption.TopDirectoryOnly))
+                {
+                    string fileName = Path.GetFileName(filePath);
+                    if (!IsLarpWarmManifestFile(fileName))
+                        continue;
+                    var info = new FileInfo(filePath);
+                    if (info.Exists && info.Length > 0 && (since is null || info.LastWriteTimeUtc >= since.Value))
+                        return new WarmOutput(true, fileName, dir);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                              or NotSupportedException or PathTooLongException)
+            {
+            }
             return WarmOutput.None(dir);
         }
 
@@ -260,7 +292,7 @@ internal static class LauncherPipelineWarmup
             {
                 foreach (string blob in Directory.EnumerateFiles(blobDir, "*", SearchOption.AllDirectories))
                 {
-                    if (string.Equals(Path.GetFileName(blob), LarpWarmManifestFile, StringComparison.OrdinalIgnoreCase))
+                    if (IsLarpWarmManifestFile(Path.GetFileName(blob)))
                         continue;
                     var info = new FileInfo(blob);
                     if (info.Length <= 0)

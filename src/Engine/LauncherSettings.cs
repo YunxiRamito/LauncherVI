@@ -110,7 +110,11 @@ internal sealed class LaunchParamsSettings
 internal sealed class PrecompileSettings
 {
     public bool OnLaunch { get; set; } = true;
-    public string CacheMode { get; set; } = "perPort";
+    /// <summary>
+    /// 缓存目录隔离模式：<c>shared</c>（默认）= 按仓库隔离、同仓库跨版本共用；
+    /// <c>perPort</c> = 按版本隔离（每个版本号独立一套缓存目录）。
+    /// </summary>
+    public string CacheMode { get; set; } = "shared";
     /// <summary>旧字段：曾被当成第二套缓存目录，读取时并入 ShaderRoot 后清空。</summary>
     public string CacheDir { get; set; } = string.Empty;
     public int Jobs { get; set; }
@@ -410,13 +414,79 @@ internal sealed class LauncherSettings
     [JsonIgnore]
     internal bool HasGameDirectory => !string.IsNullOrWhiteSpace(GameDir);
 
-    /// <summary>仓库位置的默认值：游戏位置下的 repo 子目录。没选游戏目录就没有默认位置（空串）。</summary>
+    /// <summary>
+    /// 仓库位置的默认值：优先放在游戏目录同级的 <c>LauncherVI-Ports</c>，避免内嵌进游戏目录
+    /// 污染扫描（如离线着色器扫描递归扫进 <c>repo/</c>）；若游戏目录位于系统受保护父目录或系统盘根目录，
+    /// 则回落到启动器数据目录。没选游戏目录时返回空串。
+    /// </summary>
     internal static string DefaultDeployRootFor(string? gameDir) =>
-        string.IsNullOrWhiteSpace(gameDir) ? string.Empty : Path.Combine(gameDir.Trim(), "repo");
+        DefaultExternalRootFor(gameDir, "LauncherVI-Ports", "ports");
 
-    /// <summary>着色器位置的默认值：游戏位置下的 cache 子目录。没选游戏目录就没有默认位置（空串）。</summary>
+    /// <summary>
+    /// 着色器位置的默认值：优先放在游戏目录同级的 <c>LauncherVI-Cache</c>，避免内嵌进游戏目录
+    /// 导致离线扫描误扫几十万缓存文件；没选游戏目录时返回空串。
+    /// </summary>
     internal static string DefaultShaderRootFor(string? gameDir) =>
-        string.IsNullOrWhiteSpace(gameDir) ? string.Empty : Path.Combine(gameDir.Trim(), "cache");
+        DefaultExternalRootFor(gameDir, "LauncherVI-Cache", "shader-cache");
+
+    private static string DefaultExternalRootFor(string? gameDir, string siblingFolder, string dataDirFallbackFolder)
+    {
+        if (string.IsNullOrWhiteSpace(gameDir))
+            return string.Empty;
+
+        string trimmed = gameDir.Trim();
+        string? root = Path.GetPathRoot(trimmed);
+        string normalized = !string.IsNullOrEmpty(root)
+            && string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        string? parent = Path.GetDirectoryName(normalized);
+        if (string.IsNullOrEmpty(parent))
+            return IsProtectedSystemDir(normalized)
+                ? Path.Combine(LauncherPaths.DataDir, dataDirFallbackFolder)
+                : Path.Combine(normalized, siblingFolder);
+
+        if (IsProtectedSystemDir(parent))
+            return Path.Combine(LauncherPaths.DataDir, dataDirFallbackFolder);
+
+        return Path.Combine(parent, siblingFolder);
+    }
+
+    private static bool IsProtectedSystemDir(string dir)
+    {
+        string normalized;
+        try
+        {
+            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        string osRoot = Path.TrimEndingDirectorySeparator(
+            Path.GetPathRoot(Environment.SystemDirectory) ?? string.Empty);
+        if (osRoot.Length > 0 && string.Equals(normalized, osRoot, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        foreach (var special in new[]
+        {
+            Environment.SpecialFolder.ProgramFiles,
+            Environment.SpecialFolder.ProgramFilesX86,
+            Environment.SpecialFolder.Windows,
+        })
+        {
+            string folder = Environment.GetFolderPath(special);
+            if (folder.Length == 0)
+                continue;
+            string cleanFolder = Path.TrimEndingDirectorySeparator(folder);
+            if (string.Equals(normalized, cleanFolder, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
 
     // 仓库位置：留空时默认放在游戏位置下的 repo 子目录；每个项目、每个版本再各自建子目录。
     // 没选游戏目录时既没有"留空默认值"，也不回落到数据目录（<数据目录>\ports 在默认安装下就是
@@ -936,7 +1006,7 @@ internal sealed class LauncherSettings
         PortProfileValues = cleanedPortProfileValues;
 
         Precompile ??= new PrecompileSettings();
-        Precompile.CacheMode = Precompile.CacheMode is "shared" or "perPort" ? Precompile.CacheMode : "perPort";
+        Precompile.CacheMode = Precompile.CacheMode is "shared" or "perPort" ? Precompile.CacheMode : "shared";
         // 旧版的预编译缓存目录是第二套设置；合并进「目录 → 着色器位置」后，
         // 着色器位置为空就沿用旧值，然后把旧字段清掉，之后只写 ShaderRoot。
         string legacyCacheDir = Clean(Precompile.CacheDir);
@@ -973,6 +1043,14 @@ internal sealed class LauncherSettings
         {
             Precompile.Compiled?.Clear();
             Precompile.DefaultsVersion = 3;
+        }
+        // v4：默认缓存隔离从「按版本独立（perPort）」迁回「同仓库共用（shared）」，
+        // 避免每次端口小版本升级都切到新空目录从零重编几万条管线；旧版本缓存目录保留不删，
+        // 需要按版本隔离的用户仍可在「设置 → 目录」手动开启「版本隔离」。
+        if (Precompile.DefaultsVersion < 4)
+        {
+            Precompile.CacheMode = "shared";
+            Precompile.DefaultsVersion = 4;
         }
         Precompile.Compiled ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in Precompile.Compiled.ToArray())

@@ -52,5 +52,17 @@ internal static class OldShaderChecks
             !File.Exists(second), "clear exactly approved files");
         check(new[] { active, known, latest, index, source, Path.Combine(shared,"shared.bin") }.All(File.Exists),
             "preserve sources, indexes, installed, shared and newest");
+
+        // Larp v2 nested pipelines/blobs/<2hex>/<32hex> + warm-manifest-v2-*.bin cleanup
+        string larpHexBlob = Put("1.0", "pipelines/blobs/ab/0123456789abcdef0123456789abcdef");
+        string larpManifestV2 = Put("1.0", "pipelines/blobs/warm-manifest-v2-deadbeef.bin");
+        string larpCreated = Put("1.0", "pipelines/created-pipelines.bin");
+        var larpSnap = OldShaderFiles.Preview(item, true, default);
+        check(larpSnap.Files == 2 && File.Exists(larpHexBlob) && File.Exists(larpManifestV2),
+            "larp old-shader preview counts extensionless hex blobs and warm-manifest-v2 under pipelines/blobs");
+        var larpCleared = OldShaderFiles.Clear(item, true, larpSnap, () => true, default);
+        check(larpCleared.Status == "completed" && larpCleared.Files == 2
+            && !File.Exists(larpHexBlob) && !File.Exists(larpManifestV2) && File.Exists(larpCreated),
+            "larp old-shader clear deletes pipelines/blobs hex files and manifest-v2 while keeping created-pipelines.bin");
     }
 }

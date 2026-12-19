@@ -81,7 +81,7 @@ internal static class OldShaderFiles
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         int remaining = 32_768, files = 0;
         long bytes = 0;
-        Visit(chain.Directory, "", 0, false);
+        Visit(chain.Directory, "", 0, blobs: false, inPipelines: false, parentDirName: null);
         return new(root, files, bytes, Convert.ToHexString(hash.GetHashAndReset()));
 
         void Stamp(McpWindowsFiles.Node node, string relative)
@@ -89,7 +89,7 @@ internal static class OldShaderFiles
             hash.AppendData(Encoding.UTF8.GetBytes($"{relative}\0{node.Volume}:{node.Id}:{node.Created}:{node.Length}:{File.GetLastWriteTimeUtc(node.Handle).Ticks}\n"));
         }
 
-        void Visit(McpWindowsFiles.Node dir, string prefix, int depth, bool blobs)
+        void Visit(McpWindowsFiles.Node dir, string prefix, int depth, bool blobs, bool inPipelines, string? parentDirName)
         {
             ct.ThrowIfCancellationRequested();
             if (depth > 12 || remaining <= 0) throw new McpFileFault("scan_limit", "Cache is too large.");
@@ -103,13 +103,16 @@ internal static class OldShaderFiles
                 ct.ThrowIfCancellationRequested();
                 if (!McpLocalPath.SafeName(name)) throw new McpFileFault("unsafe_path", "Unsupported file.");
                 string relative = prefix + name;
-                bool isBlobDir = larp && (Same.Equals(name, LauncherPipelineWarmup.LarpBlobsDir) ||
-                    name.StartsWith(LauncherPipelineWarmup.LarpBlobsDir + "-", StringComparison.OrdinalIgnoreCase));
-                if (depth == 0 && !Same.Equals(name, "shaders") && !isBlobDir) continue;
+                bool isBlobDir = larp && LauncherShaderCleanup.IsBlobDirectoryName(name);
+                bool isPipelinesDir = larp && depth == 0 && Same.Equals(name, "pipelines");
+                if (depth == 0 && !Same.Equals(name, "shaders") && !isBlobDir && !isPipelinesDir) continue;
+                if (inPipelines && !isBlobDir && !LauncherPipelineWarmup.IsLarpWarmManifestFile(name)) continue;
                 string extension = Path.GetExtension(name).ToLowerInvariant();
-                bool compiled = depth > 0 && (blobs
-                    ? extension is ".blob" or ".bin" or ".pso"
-                    : extension is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso");
+                bool compiled = depth > 0 && (inPipelines
+                    ? LauncherPipelineWarmup.IsLarpWarmManifestFile(name)
+                    : blobs
+                        ? LauncherShaderCleanup.IsCompiledBlobFileName(name, parentDirName, includeManifests: true)
+                        : extension is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso");
                 var node = McpWindowsFiles.Open(dir, name, remove: compiled && pinned is not null)!;
                 bool keep = false;
                 try
@@ -117,7 +120,8 @@ internal static class OldShaderFiles
                     if (node.IsDirectory)
                     {
                         using var folder = McpWindowsFiles.Open(dir, name, directoryOnly: true)!;
-                        Visit(folder, relative + "/", depth + 1, depth == 0 ? isBlobDir : blobs);
+                        bool nextBlobs = depth == 0 ? isBlobDir : (inPipelines ? isBlobDir : blobs);
+                        Visit(folder, relative + "/", depth + 1, nextBlobs, inPipelines: isPipelinesDir, parentDirName: name);
                     }
                     else if (compiled)
                     {

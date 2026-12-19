@@ -570,12 +570,18 @@ internal static class LauncherVersionContract
         };
     }
 
+    private static readonly string[] InheritedPrecompileLaunchEnvKeys =
+    [
+        "LARP_PIPELINE_CACHE_DIR",
+        "LARP_SHADER_REPLACE",
+    ];
+
     /// <summary>
     /// 版本的预编译契约：shaderCache.precompile 优先；exe 仍然是安装目录里的 entryPoint，
     /// 参数 / 工作目录 / 环境按占位符展开。
     /// </summary>
     internal static PrecompilePlan? BuildPrecompilePlan(RepositoryVersion version, VersionContractContext context,
-        out string error)
+        out string error, bool applyPresets = true)
     {
         error = string.Empty;
         RepositoryPrecompileSpec? precompile = version.ShaderCache.Precompile;
@@ -609,13 +615,24 @@ internal static class LauncherVersionContract
             workdir = Path.Combine(context.InstallDir, workdir);
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
+        // 继承启动契约里决定着色器/管线布局的关键环境变量（仅在预编译契约未显式覆盖时补齐），
+        // 避免预编译与正式启动读写不同管线目录或缺失替换着色器路径。
+        foreach (string inheritedKey in InheritedPrecompileLaunchEnvKeys)
+        {
+            if (version.Launch.Environment.TryGetValue(inheritedKey, out string? rawValue))
+            {
+                string expanded = Expand(rawValue, context, settings);
+                if (expanded.Length > 0)
+                    env[inheritedKey] = expanded;
+            }
+        }
         foreach ((string key, string value) in precompile.Environment)
         {
             string expanded = Expand(value, context, settings);
             if (key.Length > 0 && expanded.Length > 0)
                 env[key] = expanded;
         }
-        ApplySettings(version, context, settings, env, out _);
+        ApplySettings(version, context, settings, env, out _, applyPresets);
 
         string cacheDir = ResolveShaderCacheDir(version, context, settings);
         if (cacheDir.Length == 0)

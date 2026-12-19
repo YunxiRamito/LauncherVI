@@ -77,7 +77,7 @@ internal static class LauncherPrecompileParsing
         if (ParseVodkaPrepared(text) is { } vodkaPrepared)
         {
             string note = vodkaPrepared.HasBreakdown
-                ? $"预编译完成：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器（缓存 {vodkaPrepared.Cached}，新译 {vodkaPrepared.Translated}，管线 {vodkaPrepared.Pipelines}）"
+                ? $"预编译完成：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器（缓存 {vodkaPrepared.Cached}，新译 {vodkaPrepared.Translated}，校验管线 {vodkaPrepared.Pipelines}）"
                 : $"预编译完成：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器";
             return (100, note);
         }

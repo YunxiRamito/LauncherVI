@@ -151,6 +151,28 @@ void TestShaderCleanup()
     Check(File.Exists(keepIndex) && File.Exists(keepSource),
         "auto-prune preserves pipeline index and non-compiled shader source files");
 
+    // VODKA / larp v2 layout: pipelines/blobs/<2hex>/<32hex> (extensionless) + warm-manifest-v2-*.bin
+    string vodkaCache = Path.Combine(root, "vodka-v2-cache");
+    string oldHexBlob = PutSized(vodkaCache, "pipelines/blobs/ab/0123456789abcdef0123456789abcdef", 40, now.AddDays(-10));
+    string newHexBlob = PutSized(vodkaCache, "pipelines/blobs/cd/fedcba9876543210fedcba9876543210", 40, now.AddDays(-1));
+    string manifestV2 = PutSized(vodkaCache, "pipelines/blobs/warm-manifest-v2-1234abcd.bin", 20, now.AddDays(-20));
+    string createdPipes = PutSized(vodkaCache, "pipelines/created-pipelines.bin", 100, now.AddDays(-30));
+    string createdShaders = PutSized(vodkaCache, "pipelines/created-shaders.bin", 100, now.AddDays(-30));
+    string drawnPipes = PutSized(vodkaCache, "pipelines/drawn-pipelines.txt", 50, now.AddDays(-30));
+    string blobReadme = PutSized(vodkaCache, "pipelines/blobs/readme.txt", 30, now.AddDays(-30));
+
+    var vodkaPruned = LauncherShaderCleanup.PruneOldest([vodkaCache], maxBytes: 50);
+    Check(vodkaPruned.Files == 1 && vodkaPruned.FreedBytes == 40 && vodkaPruned.RemainingBytes == 40 && vodkaPruned.Failed == 0
+          && !File.Exists(oldHexBlob) && File.Exists(newHexBlob) && File.Exists(manifestV2)
+          && File.Exists(createdPipes) && File.Exists(createdShaders) && File.Exists(drawnPipes) && File.Exists(blobReadme),
+        "auto-prune removes oldest extensionless hex blob under pipelines/blobs while preserving active manifest-v2 and input lists");
+
+    var vodkaCleared = LauncherShaderCleanup.Clear(vodkaCache, larp: true);
+    Check(vodkaCleared.Files == 2 && vodkaCleared.Failed == 0
+          && !File.Exists(newHexBlob) && !File.Exists(manifestV2)
+          && File.Exists(createdPipes) && File.Exists(createdShaders) && File.Exists(drawnPipes) && File.Exists(blobReadme),
+        "larp clear removes extensionless pipelines/blobs hex files and warm-manifest-v2 while preserving input lists and notes");
+
     // 存档槽名越界：删除入口必须拒绝带 .. 的 slotId（否则 DeleteTree 会删到槽位之外）
     string saveGuardRoot = Path.Combine(root, "saves-guard");
     string guardUser = Path.Combine(saveGuardRoot, "123456", "user1");

@@ -349,70 +349,20 @@ public sealed partial class MainWindow
         return LauncherPipelineWarmup.HasReusableCache(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repo));
     }
 
-    /// <summary>
-    /// 端口只把管线写进它自己配置的缓存目录，而这个目录和启动器算出来的可能不是同一个
-    /// （契约的默认值、per-port 子目录、用户改过的着色器位置）。候选目录都探一遍，
-    /// 谁先有产出就算谁的，免得"明明预热过了还每次重跑"。
-    /// </summary>
-    private static IEnumerable<string> PipelineWarmupDirs(LauncherSettings settings, string repo)
-    {
-        // 只认端口真正的缓存根。
-        // 这里曾经把 <游戏目录>\cache\pipelines 放在最前面，结果别的启动器留下的
-        // warm-done.txt（2.1 MB）会被当成「我们已经预热完了」，直接跳过预热。
-        // 现在端口有自己的私有缓存根，索引与台账都在那里，别处的台账不算数。
-        var candidates = new List<string>
-        {
-            settings.PipelineWarmupDir(repo),
-        };
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string candidate in candidates)
-        {
-            string full;
-            try
-            {
-                full = Path.GetFullPath(candidate);
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                continue;
-            }
-            if (seen.Add(full))
-                yield return full;
-        }
-    }
-
-    /// <summary>
-    /// 端口在磁盘上到底有没有留下管线产出。判据是白名单（<see cref="LauncherPipelineWarmup"/>）：
-    /// 只认 <c>warm-done.txt</c> 有内容，或者 <paramref name="sinceUtc"/>（本次预编译的开始时间）
-    /// 之后写出的 <c>host-pipelines.bin</c>。
-    /// <para>
-    /// 曾经这里是黑名单：<c>pipelines</c> 目录里除了三本台账，非空的文件全算产物 —— 而 Darner 的
-    /// 那个目录里剩下的全是索引/输入（<c>known-pipelines.bin</c> 53 MB、<c>adapters</c> 1 B、
-    /// <c>static-samplers.txt</c>……）。玩家玩过一局、端口刚写下清单就判「已预热」，这一版从此
-    /// 再也不跑 <c>preload --all</c>，管线全在游戏里现编译。
-    /// </para>
-    /// 判断依据是磁盘而不是进程退出码：<c>preload --all</c> 只预热"已知"管线，而"已知"只来自
-    /// 之前运行留下的清单，所以第一次跑必然是 0 条、退出码照样是 0。
-    /// </summary>
-    private static LauncherPipelineWarmup.WarmOutput PipelineWarmupOutput(LauncherSettings settings, string repo,
-        DateTime? sinceUtc = null) =>
-        LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), sinceUtc, LauncherPipelineWarmup.IsLarpRepo(repo));
-
     private static bool PipelineWarmupPending(LauncherJob job, LauncherSettings settings, string repo, string version)
     {
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
         // 上一趟管线预热如果中途取消/异常退出，不能拿半截 warm-done.txt 冒充「已完成」。
         bool pipelineInterrupted = LauncherPipelineWarmup.HasPipelineIncompleteMarker(
             LauncherPrecompile.PortCacheDir(settings, repo));
-        // 1) 端口的预热台账已经有内容（Darner: warm-done.txt；larp: warm-manifest-v1.bin / blobs）。
+        // 1) 端口的预热台账已经有内容（Darner: warm-done.txt；larp: warm-manifest-v1/v2 / blobs）。
         //    对 larp 而言，如果管线清单（drawn-pipelines.txt / created-pipelines.bin）在本次发生了变化，
         //    仍应继续走第 3 步补热新增管线，而不是被旧的 blobs 永久挡住。
         var index = settings.CurrentPipelineIndex(repo);
         bool indexChanged = index.Exists && settings.RecordedPipelineIndex(repo, version) != index;
         if (!pipelineInterrupted && (!isLarp || !indexChanged))
         {
-            var done = LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), null, isLarp);
+            var done = LauncherPrecompile.PipelineWarmupOutput(settings, repo);
             if (done.Produced)
             {
                 if (!settings.IsPipelineWarm(repo, version))
@@ -880,7 +830,7 @@ public sealed partial class MainWindow
             job.Log($"日志写入失败：{LauncherLog.LastWriteFailure}（本次诊断可能只剩界面上的这几行）", "error");
     }
 
-    private async Task CleanMemoryBeforeGameAsync(CancellationToken token)
+    private async Task CleanMemoryBeforeGameAsync(CancellationToken token, string? nextStageText = null)
     {
         token.ThrowIfCancellationRequested();
         bool enabled = LauncherRuntime.Settings.Launch.CleanMemoryBeforeGame;
@@ -891,7 +841,27 @@ public sealed partial class MainWindow
         if (!enabled) return;
         LauncherLog.Write("launch", $"System memory cleanup (working sets + standby list): {result}");
         if (_inlineLaunchLoading || _launchLoadingScreenOpen)
-            StartStage(_text.Get("launchStarting"));
+            StartStage(nextStageText ?? _text.Get("launchStarting"));
+    }
+
+    private bool CheckLowMemoryHeadroom(LauncherJob job, string stageLabel)
+    {
+        var sample = LauncherMemoryCleanup.ReadMemoryHeadroom();
+        var level = LauncherMemoryCleanup.EvaluateMemoryHeadroom(sample);
+        if (level == MemoryHeadroomLevel.Healthy || sample is not { } mem)
+            return false;
+        string availPhys = LauncherMemoryCleanup.FormatGiB(mem.AvailablePhysicalBytes);
+        string availCommit = LauncherMemoryCleanup.FormatGiB(mem.AvailablePageFileBytes);
+        string totalPhys = LauncherMemoryCleanup.FormatGiB(mem.TotalPhysicalBytes);
+        string formatKey = level == MemoryHeadroomLevel.Critical
+            ? "memoryLowCriticalFormat"
+            : "memoryLowWarningFormat";
+        string detail = string.Format(CultureInfo.CurrentCulture, _text.Get(formatKey), availPhys, availCommit);
+        job.Log($"[{stageLabel}] {detail}（总物理内存 {totalPhys} GiB）", "warn");
+        LauncherLog.Write("launch",
+            $"Low memory headroom ({level}) before {stageLabel}: availPhys={availPhys} GiB, availCommit={availCommit} GiB, totalPhys={totalPhys} GiB");
+        ShowLauncherNotice("memory.low", _text.Get("memoryLowNoticeTitle"), detail);
+        return true;
     }
 
     /// <summary>
@@ -957,6 +927,18 @@ public sealed partial class MainWindow
         string failureStage = "launch-preflight";
         bool openFullProfileSettingsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
+        bool memoryCleanedThisLaunch = false;
+        bool lowMemoryWarnedThisLaunch = false;
+        async Task PrepareMemoryAsync(string stageLabel, string nextStageText)
+        {
+            if (!memoryCleanedThisLaunch)
+            {
+                memoryCleanedThisLaunch = true;
+                await CleanMemoryBeforeGameAsync(token, nextStageText).ConfigureAwait(true);
+            }
+            if (!lowMemoryWarnedThisLaunch && CheckLowMemoryHeadroom(job, stageLabel))
+                lowMemoryWarnedThisLaunch = true;
+        }
         try
         {
             UpdateForceStopButton();
@@ -1043,6 +1025,7 @@ public sealed partial class MainWindow
             if (needsCompile)
             {
                 failureStage = "precompile";
+                await PrepareMemoryAsync("precompile", _text.Get("launchPrecompiling")).ConfigureAwait(true);
                 var precompileOutcome = await CompileShadersAsync(job, adapter, settings, installed, token).ConfigureAwait(true);
                 if (precompileOutcome == PrecompileOutcome.Aborted)
                     return;
@@ -1187,7 +1170,7 @@ public sealed partial class MainWindow
             else if (LauncherSaves.TryMigrateLegacySlot(settings, repo, runtimeSavesDir, pendingSave))
                 job.Log($"已同步存档：{activeSlot} → {runtimeSavesDir}");
 
-            await CleanMemoryBeforeGameAsync(token);
+            await PrepareMemoryAsync("launch", _text.Get("launchStarting")).ConfigureAwait(true);
             // Capture the port's output so a refusal ("invalid value for --res", a missing
             // DLL) shows up in the console and the log instead of vanishing.
             failureStage = "launch-process";
@@ -1598,7 +1581,7 @@ public sealed partial class MainWindow
         PrecompilePlan? contract = null;
         if (version is not null && version.ShaderCache.Supported && version.ShaderCache.Precompile is not null)
         {
-            contract = LauncherVersionContract.BuildPrecompilePlan(version, BuildContractContext(installed),
+            contract = LauncherLaunch.BuildContractPrecompilePlan(version, settings, installed, adapter,
                 out string contractError);
             if (contract is null && contractError.Length > 0)
                 job.Log("预编译契约不可用：" + contractError, "warn");
@@ -1700,8 +1683,6 @@ public sealed partial class MainWindow
         if (contract is not null && LauncherLarpLaunch.IsPackage(contract.Exe))
         {
             var larpGpu = LauncherLarpLaunch.SelectGpu(LauncherGpuInventory.Detect());
-            contract = LauncherLarpLaunch.PreparePrecompile(contract, larpGpu, LauncherRuntime.GameExePath(),
-                LauncherPaths.DataDir, settings.Precompile.Jobs);
             await PrepareLarpShaderHeapAsync(contract.Exe, contract.Args, contract.Workdir, larpGpu, token)
                 .ConfigureAwait(true);
         }
@@ -1754,87 +1735,11 @@ public sealed partial class MainWindow
             return PrecompileOutcome.Skipped;
         }
 
-        LauncherPipelineWarmup.ClearIncomplete(cacheDir.Length > 0 ? cacheDir : targetCacheDir);
-        settings.MarkShaderCompiled(repo, installed.Version);
-        settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
-
-        // 退出码 0 只说明进程没报错，管线那一半可能一条都没预热：端口手里没有"已知管线"
-        // 清单时它就是 "0 pipelines known" 然后退出 0。所以预热是否真的完成只看磁盘产出
-        // （白名单判据：warm-done.txt 有内容 / 本次跑出了 host-pipelines.bin），
-        // 并且这次尝试无论成败都要记 —— 只记成功的话，清单不存在就成了每次启动都空跑。
-        int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version);
-        bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
-        var produced = PipelineWarmupOutput(settings, repo, stageStartedAt);
-        // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。
-        if (!produced.Produced && isLarpRepo && LauncherPrecompile.LastLarpPreloadCompleted)
-            produced = PipelineWarmupOutput(settings, repo, null);
-        // VODKA / VIctory Bogdy 等 `prepare` / `prepare-shaders` 直接在驱动侧预热管线并把着色器落盘到 shaders/，
-        // 不会写 blobs/warm-manifest；收到明确管线预热计数后按当前索引指纹登记，后续游玩更新清单时仍会自动补热。
-        if (!produced.Produced && LauncherPrecompile.LastVodkaPrepared is { Done: > 0, Pipelines: > 0 } vodkaPrepared)
-        {
-            string evidence = $"prepare-shaders（预热 {vodkaPrepared.Pipelines} 条管线，{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器）";
-            produced = new LauncherPipelineWarmup.WarmOutput(true, evidence, cacheDir.Length > 0 ? cacheDir : targetCacheDir);
-        }
-        if (produced.Produced)
-        {
-            settings.MarkPipelineWarmed(repo, installed.Version);
-            job.Log($"管线预热产出：{produced.Evidence}（{produced.Dir}）");
-        }
-        else if (LauncherPrecompile.LastVodkaPrepared is { Done: > 0 } vodkaShadersOnly)
-        {
-            job.Log($"着色器预编译完成：{vodkaShadersOnly.Done}/{vodkaShadersOnly.Total}（本次未包含管线预热）");
-        }
-        else
-        {
-            // static-samplers.txt / early-pipelines.txt 这类副作用文件写出来了也不算产出：
-            // 只有 warm-done.txt 或本次写出的 host-pipelines.bin（larp 为 warm-manifest-v1.bin / blobs）才算。
-            var index = settings.CurrentPipelineIndex(repo);
-            string indexName = isLarpRepo
-                ? $"{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}"
-                : LauncherPipelineWarmup.IndexFile;
-            job.Log(index.Exists
-                ? isLarpRepo
-                    ? $"管线预热没有留下新产物：本次没有写出 {LauncherPipelineWarmup.LarpWarmManifestFile} 或新的 {LauncherPipelineWarmup.LarpBlobsDir} 缓存"
-                    : $"管线预热没有留下产物：本次没有写出 {LauncherPipelineWarmup.LibraryFile}，"
-                      + $"{LauncherPipelineWarmup.DoneFile} 也是空的"
-                : $"管线预热产出：0 条（缓存目录里没有 {indexName}，端口读不到已知管线）");
-            job.Log(attempt >= LauncherSettings.PipelineWarmAttemptLimit
-                ? $"管线预热未产出，已达尝试上限（{attempt}/{LauncherSettings.PipelineWarmAttemptLimit}）；"
-                  + "再玩一局、索引变了会再补一次"
-                : $"管线预热未产出，已记录第 {attempt}/{LauncherSettings.PipelineWarmAttemptLimit} 次尝试；"
-                  + "玩过一局、端口写下索引后，下次启动会再补一次",
-                "warn");
-        }
+        LauncherPrecompile.RecordCompletion(settings, installed,
+            cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
+            (line, level) => job.Log(line, level));
         LauncherRuntime.Save();
-        if (!isLarpRepo)
-            WriteWarmupMarker(installed);
         return PrecompileOutcome.Succeeded;
-    }
-
-    /// <summary>
-    /// 端口（Darner）用 <c>%DARNER_HOME%\warmed\&lt;blake3(exe)[:16]&gt;</c> 判断"这个 exe 已经预热过"；
-    /// 我们的预编译已经把它该做的事做完了，替它写好标记，启动时它就不再跑一遍、也不再弹
-    /// <c>DarnerPreload</c> 窗口。写失败只是回到"端口自己再预热一次"，不影响启动。
-    /// </summary>
-    private static void WriteWarmupMarker(InstalledPort installed)
-    {
-        try
-        {
-            string exe = Path.Combine(installed.PortDir, installed.Exe);
-            if (!File.Exists(exe))
-                return;
-            // launch 契约里 DARNER_HOME={dataDir}，端口看到的 home 就是启动器数据目录。
-            string warmed = Path.Combine(LauncherPaths.DataDir, "warmed");
-            Directory.CreateDirectory(warmed);
-            string mark = Path.Combine(warmed, LauncherBlake3.FilePrefix16(exe));
-            if (!File.Exists(mark))
-                File.WriteAllText(mark, "warmed by Launcher VI after its own precompile\r\n");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-                                          or NotSupportedException)
-        {
-            LauncherLog.Write("launch", $"写入预热标记失败：{error.Message}");
-        }
     }
 
     /// <summary>每次启动前并发轻量对比云端仓库目录与端口专项配置档：有变更就刷新本地快照，304 零开销复用，404/断网沿用本地。</summary>

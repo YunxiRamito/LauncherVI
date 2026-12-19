@@ -60,5 +60,27 @@ internal static class MemoryCleanupChecks
         check(!LauncherMemoryCleanup.RunMemoryListCommands(cmd => { commands.Add(cmd); return cmd == LauncherMemoryCleanup.CommandTrimWorkingSets ? unchecked((int)0xC0000022) : 0; })
             && commands.Count == 2,
             "Still attempts standby purge if trim fails, and reports failure");
+
+        // Memory headroom precheck (Issue #182: VODKA/larp throttle workers below 2 GiB free/commit)
+        const ulong GiB = 1UL << 30;
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(null) == MemoryHeadroomLevel.Healthy,
+            "Null headroom sample stays non-alarming");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(0, 0, 0, 0)) == MemoryHeadroomLevel.Healthy,
+            "Zero-total headroom sample stays non-alarming");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(16 * GiB, 8 * GiB, 24 * GiB, 10 * GiB))
+            == MemoryHeadroomLevel.Healthy, "Ample physical RAM and commit memory is Healthy");
+        var issue182 = new SystemMemoryHeadroom(16 * GiB, (ulong)(1.5 * GiB), 24 * GiB, 6 * GiB);
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(issue182) == MemoryHeadroomLevel.Low
+            && issue182.TightestBytes == (ulong)(1.5 * GiB),
+            "1.5 GiB free physical RAM triggers Low headroom warning");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(16 * GiB, 6 * GiB, 20 * GiB, 3 * GiB))
+            == MemoryHeadroomLevel.Low, "3 GiB free commit memory triggers Low headroom warning");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(16 * GiB, (ulong)(0.8 * GiB), 24 * GiB, 8 * GiB))
+            == MemoryHeadroomLevel.Critical, "Sub-1 GiB physical RAM triggers Critical headroom warning");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(16 * GiB, 6 * GiB, 20 * GiB, (ulong)(1.5 * GiB)))
+            == MemoryHeadroomLevel.Critical, "Sub-2 GiB commit memory triggers Critical headroom warning");
+        check(LauncherMemoryCleanup.EvaluateMemoryHeadroom(new SystemMemoryHeadroom(16 * GiB, 6 * GiB, 0, 0))
+            == MemoryHeadroomLevel.Healthy, "Missing commit metric does not false-alarm when physical RAM is healthy");
+        check(LauncherMemoryCleanup.FormatGiB((ulong)(1.5 * GiB)) == "1.5", "FormatGiB uses invariant one-decimal formatting");
     }
 }

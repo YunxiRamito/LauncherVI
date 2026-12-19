@@ -101,11 +101,37 @@ internal static class LauncherPrecompile
     }
 
     /// <summary>
-    /// 旧布局：按版本分的缓存根（<c>&lt;数据目录&gt;\ports\&lt;端口&gt;\&lt;版本&gt;\home\cache</c>）。
+    /// 旧布局：按版本分的缓存根（<c>&lt;数据目录&gt;\ports\&lt;端口&gt;\&lt;版本&gt;\home\cache</c>
+    /// 以及 <c>&lt;着色器位置&gt;\per-version\&lt;仓库&gt;\&lt;版本&gt;</c>）。
     /// 只用来解释"缓存目录从哪变到了哪"，<b>绝不删</b> —— 用户可能还要手动把里面的产物搬过来。
     /// </summary>
     internal static IEnumerable<string> VersionScopedCacheDirs(LauncherSettings settings, string repo)
     {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (HasUserCacheDir(settings) && !string.IsNullOrWhiteSpace(repo))
+        {
+            string installedIso = SafeFullPath(VersionIsolatedCacheDir(settings, repo, InstalledVersionOf(settings, repo)));
+            if (installedIso.Length > 0 && Directory.Exists(installedIso) && seen.Add(installedIso))
+                yield return installedIso;
+
+            string perVerRepo = Path.Combine(settings.ShaderRoot, "per-version", LauncherPaths.RepoSegment(repo));
+            List<string> customVersions = [];
+            try
+            {
+                if (Directory.Exists(perVerRepo))
+                    customVersions = Directory.EnumerateDirectories(perVerRepo).OrderByDescending(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+
+            foreach (string dir in customVersions)
+            {
+                string full = SafeFullPath(dir);
+                if (full.Length > 0 && seen.Add(full))
+                    yield return full;
+            }
+        }
+
         string root = PortDataRoot(repo);
         List<string> children;
         try
@@ -121,7 +147,7 @@ internal static class LauncherPrecompile
 
         // 当前安装版本那一个优先：升级之后它才是"上一版的缓存"。
         string installed = SafeFullPath(VersionScopedCacheDir(settings, repo));
-        if (installed.Length > 0 && Directory.Exists(installed))
+        if (installed.Length > 0 && Directory.Exists(installed) && seen.Add(installed))
             yield return installed;
 
         foreach (string child in children.OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase))
@@ -129,16 +155,16 @@ internal static class LauncherPrecompile
             string candidate = Path.Combine(child, "home", "cache");
             if (!Directory.Exists(candidate))
                 continue;
-            if (installed.Length > 0 && string.Equals(Path.GetFullPath(candidate), installed, StringComparison.OrdinalIgnoreCase))
-                continue;
-            yield return candidate;
+            string full = SafeFullPath(candidate);
+            if (full.Length > 0 && seen.Add(full))
+                yield return candidate;
         }
     }
 
-    /// <summary>所有端口共享的默认缓存根。</summary>
+    /// <summary>所有端口共享的默认缓存根（仅在未选中具体仓库时兜底）。</summary>
     private static string SharedCacheDir => Path.Combine(LauncherPaths.DataDir, "shader-cache");
 
-    /// <summary>缓存根：开关打开时按端口和版本隔离，关闭时所有端口共用一份。</summary>
+    /// <summary>缓存根：默认按仓库隔离、同仓库跨版本共用；开启版本隔离（<c>perPort</c>）时再按版本号细分。</summary>
     internal static string ResolveCacheDir(LauncherSettings settings) =>
         ResolveCacheDir(settings, settings.Ui.SelectedRepo);
 
@@ -146,7 +172,7 @@ internal static class LauncherPrecompile
     {
         if (settings.Precompile.CacheMode != "perPort")
         {
-            if (LauncherPipelineWarmup.IsLarpRepo(repo))
+            if (!string.IsNullOrWhiteSpace(repo))
             {
                 if (!HasUserCacheDir(settings))
                     return PrivateCacheDir(repo);
@@ -231,7 +257,8 @@ internal static class LauncherPrecompile
                         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
                     }
                     else if (!string.Equals(name, "shaders", StringComparison.OrdinalIgnoreCase)
-                             && !string.Equals(name, "pipelines", StringComparison.OrdinalIgnoreCase))
+                             && !string.Equals(name, "pipelines", StringComparison.OrdinalIgnoreCase)
+                             && !LauncherShaderCleanup.IsBlobDirectoryName(name))
                     {
                         AddIfExists(sub);
                     }
@@ -796,8 +823,8 @@ internal static class LauncherPrecompile
             {
                 vodkaPreparedResult = vodkaPrepared;
                 string summary = vodkaPrepared.HasBreakdown
-                    ? $"VODKA 预编译汇总：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器（缓存命中 {vodkaPrepared.Cached}，新翻译 {vodkaPrepared.Translated}，预热管线 {vodkaPrepared.Pipelines}，跳过 {vodkaPrepared.Skipped}）"
-                    : $"VODKA 预编译汇总：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器";
+                    ? $"VODKA 着色器预翻译汇总：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器（缓存命中 {vodkaPrepared.Cached}，新翻译 {vodkaPrepared.Translated}，校验管线 {vodkaPrepared.Pipelines}，跳过 {vodkaPrepared.Skipped}）"
+                    : $"VODKA 着色器预翻译汇总：{vodkaPrepared.Done}/{vodkaPrepared.Total} 着色器";
                 job.Log(summary, "info");
             }
 
@@ -943,6 +970,122 @@ internal static class LauncherPrecompile
     }
 
     private static double Ramp2(double elapsedSeconds) => 1 - Math.Exp(-elapsedSeconds / 180);
+
+    /// <summary>
+    /// 端口的管线预热候选目录（只认端口自己的私有缓存根，不再扫描别处启动器留下的台账）。
+    /// </summary>
+    internal static IEnumerable<string> PipelineWarmupDirs(LauncherSettings settings, string repo)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string candidate = settings.PipelineWarmupDir(repo);
+        string full = SafeFullPath(candidate);
+        if (full.Length > 0 && seen.Add(full))
+            yield return full;
+    }
+
+    /// <summary>检查端口在磁盘上是否实际产出了可复用的管线缓存（白名单判据）。</summary>
+    internal static LauncherPipelineWarmup.WarmOutput PipelineWarmupOutput(LauncherSettings settings, string repo,
+        DateTime? sinceUtc = null) =>
+        LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), sinceUtc, LauncherPipelineWarmup.IsLarpRepo(repo));
+
+    internal readonly record struct PrecompileCompletionResult(
+        bool PipelineWarmed,
+        int Attempt,
+        string Evidence,
+        string CacheDir);
+
+    /// <summary>
+    /// 统一收口一次成功完成的预编译（启动前自动预编译与设置页手动预编译共用）：
+    /// 清除未完成标记、登记着色器已编译、按真实磁盘产物核验管线预热状态（不把 VODKA
+    /// <c>prepare-shaders</c> 的占位驱动校验误标为管线已预热），并为非 larp 端口写入预热标记。
+    /// </summary>
+    internal static PrecompileCompletionResult RecordCompletion(
+        LauncherSettings settings,
+        InstalledPort installed,
+        string cacheDir,
+        DateTime stageStartedAt,
+        Action<string, string>? log = null)
+    {
+        string repo = installed.Repo;
+        string effectiveCacheDir = !string.IsNullOrWhiteSpace(cacheDir)
+            ? cacheDir
+            : PortCacheDir(settings, repo);
+
+        LauncherPipelineWarmup.ClearIncomplete(effectiveCacheDir);
+        settings.MarkShaderCompiled(repo, installed.Version);
+        settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+
+        int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version);
+        bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
+        var produced = PipelineWarmupOutput(settings, repo, stageStartedAt);
+        // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。
+        if (!produced.Produced && isLarpRepo && LastLarpPreloadCompleted)
+            produced = PipelineWarmupOutput(settings, repo, null);
+
+        if (produced.Produced)
+        {
+            settings.MarkPipelineWarmed(repo, installed.Version);
+            log?.Invoke($"管线预热产出：{produced.Evidence}（{produced.Dir}）", "info");
+        }
+        else if (LastVodkaPrepared is { Done: > 0 } vodkaPrepared)
+        {
+            // VODKA `prepare-shaders` 只翻译着色器到 shaders/ 并用占位 PSO 过驱动校验，不写游戏运行期所需的
+            // pipelines/blobs/；绝不误标为管线已预热，避免玩家以为已编完进游戏却再次重编 6 万条管线。
+            string detail = vodkaPrepared.HasBreakdown
+                ? $"着色器预翻译完成：{vodkaPrepared.Done}/{vodkaPrepared.Total}（缓存 {vodkaPrepared.Cached}，新译 {vodkaPrepared.Translated}，校验管线 {vodkaPrepared.Pipelines}）；进游戏首启仍会按实际场景编译图形管线"
+                : $"着色器预翻译完成：{vodkaPrepared.Done}/{vodkaPrepared.Total}（本次未生成运行期管线缓存）";
+            log?.Invoke(detail, "info");
+        }
+        else
+        {
+            var index = settings.CurrentPipelineIndex(repo);
+            string indexName = isLarpRepo
+                ? $"{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}"
+                : LauncherPipelineWarmup.IndexFile;
+            log?.Invoke(index.Exists
+                ? isLarpRepo
+                    ? $"管线预热没有留下新产物：本次没有写出 {LauncherPipelineWarmup.LarpWarmManifestFile} / warm-manifest-v2 或新的 {LauncherPipelineWarmup.LarpBlobsDir} 缓存"
+                    : $"管线预热没有留下产物：本次没有写出 {LauncherPipelineWarmup.LibraryFile}，"
+                      + $"{LauncherPipelineWarmup.DoneFile} 也是空的"
+                : $"管线预热产出：0 条（缓存目录里没有 {indexName}，端口读不到已知管线）", "info");
+            log?.Invoke(attempt >= LauncherSettings.PipelineWarmAttemptLimit
+                ? $"管线预热未产出，已达尝试上限（{attempt}/{LauncherSettings.PipelineWarmAttemptLimit}）；"
+                  + "再玩一局、索引变了会再补一次"
+                : $"管线预热未产出，已记录第 {attempt}/{LauncherSettings.PipelineWarmAttemptLimit} 次尝试；"
+                  + "玩过一局、端口写下索引后，下次启动会再补一次",
+                "warn");
+        }
+
+        if (!isLarpRepo)
+            WriteWarmupMarker(installed);
+
+        return new PrecompileCompletionResult(produced.Produced, attempt, produced.Evidence, effectiveCacheDir);
+    }
+
+    /// <summary>
+    /// 端口（Darner / Yukibare）用 <c>%DARNER_HOME%\warmed\&lt;blake3(exe)[:16]&gt;</c> 判断"这个 exe 已经预热过"；
+    /// 我们的预编译已经把它该做的事做完了，替它写好标记，启动时它就不再跑一遍、也不再弹
+    /// <c>DarnerPreload</c> 窗口。写失败只是回到"端口自己再预热一次"，不影响启动。
+    /// </summary>
+    internal static void WriteWarmupMarker(InstalledPort installed)
+    {
+        try
+        {
+            string exe = Path.Combine(installed.PortDir, installed.Exe);
+            if (!File.Exists(exe))
+                return;
+            string warmed = Path.Combine(LauncherPaths.DataDir, "warmed");
+            Directory.CreateDirectory(warmed);
+            string mark = Path.Combine(warmed, LauncherBlake3.FilePrefix16(exe));
+            if (!File.Exists(mark))
+                File.WriteAllText(mark, "warmed by Launcher VI after its own precompile\r\n");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                          or NotSupportedException)
+        {
+            LauncherLog.Write("launch", $"写入预热标记失败：{error.Message}");
+        }
+    }
 
     /// <summary>Remove a port's shader cache (used when the port version changes).</summary>
     internal static void ClearCache(LauncherSettings settings, string repo)

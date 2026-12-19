@@ -19,8 +19,11 @@ const string repo = "owner/port";
 await MemoryCleanupChecks.RunAsync(Check);
 Check(LauncherPipelineWarmup.IsLarpRepo("VGLALALA/vodka-rdna")
     && LauncherPipelineWarmup.IsLarpRepo("skuza-oss/vodka")
+    && LauncherPipelineWarmup.IsLarpRepo("gimzzy/GimzzyLarp")
+    && LauncherPipelineWarmup.IsLarpRepo("larpcity/larpcity-neo")
+    && LauncherPipelineWarmup.IsLarpRepo("ByBogdy/victory-bogdy")
     && !LauncherPipelineWarmup.IsLarpRepo("owner/vodka-other")
-    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA pipeline family");
+    && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"), "VODKA and larp-family pipeline detection");
 string cache = Path.Combine(root, "cache-diagnostic");
 Directory.CreateDirectory(Path.Combine(cache, "pipelines"));
 File.WriteAllBytes(Path.Combine(cache, "pipelines", "created-shaders.bin"), [1, 2, 3]);
@@ -29,6 +32,55 @@ Check(LauncherPipelineWarmup.DescribeCreatedFiles(cache).Contains("created-shade
 File.WriteAllBytes(Path.Combine(cache, "created-pipelines.bin"), [1, 2]);
 Check(LauncherPipelineWarmup.DescribeCreatedFiles(cache).Contains("created-pipelines.bin 2 B")
     && LauncherPipelineWarmup.IndexStamp.Read(cache, true).Size == 2, "Pipeline bytes stay independent of shader bodies");
+
+// warm-manifest-v2-<hash>.bin detection in both pipelines/blobs/ and root blobs/
+string larpV2Cache = Path.Combine(root, "larp-v2-manifest");
+Directory.CreateDirectory(Path.Combine(larpV2Cache, "pipelines", "blobs"));
+File.WriteAllBytes(Path.Combine(larpV2Cache, "pipelines", "blobs", "warm-manifest-v2-deadbeef01.bin"), [1, 2, 3, 4]);
+var larpV2Out = LauncherPipelineWarmup.OutputLarp(larpV2Cache, null);
+Check(larpV2Out.Produced && larpV2Out.Evidence.Contains("warm-manifest-v2-deadbeef01.bin", StringComparison.Ordinal),
+    "Larp warmup output recognizes pipelines/blobs/warm-manifest-v2-*.bin");
+string larpV2RootBlob = Path.Combine(root, "larp-v2-root-blob");
+Directory.CreateDirectory(Path.Combine(larpV2RootBlob, "blobs"));
+File.WriteAllBytes(Path.Combine(larpV2RootBlob, "blobs", "warm-manifest-v2-abcdef02.bin"), [1, 2]);
+Check(LauncherPipelineWarmup.OutputLarp(larpV2RootBlob, null).Produced,
+    "Larp warmup output recognizes blobs/warm-manifest-v2-*.bin");
+
+// Default cache mode migration (v4 -> shared) & external sibling default directories
+var freshSettings = new LauncherSettings();
+Check(freshSettings.Precompile.CacheMode == "shared", "New settings default to repo-shared cache mode");
+var legacyV3 = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
+    """{"Precompile":{"DefaultsVersion":3,"CacheMode":"perPort"}}""")!;
+legacyV3.Normalize();
+Check(legacyV3.Precompile.DefaultsVersion >= 4 && legacyV3.Precompile.CacheMode == "shared",
+    "DefaultsVersion < 4 migrates legacy perPort default to repo-shared once");
+var explicitV4 = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
+    """{"Precompile":{"DefaultsVersion":4,"CacheMode":"perPort"}}""")!;
+explicitV4.Normalize();
+Check(explicitV4.Precompile.CacheMode == "perPort",
+    "Explicit perPort selection on DefaultsVersion >= 4 is preserved");
+var invalidCacheMode = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
+    """{"Precompile":{"DefaultsVersion":4,"CacheMode":"bogus"}}""")!;
+invalidCacheMode.Normalize();
+Check(invalidCacheMode.Precompile.CacheMode == "shared",
+    "Unknown CacheMode falls back to shared");
+
+string sampleGameDir = Path.Combine(root, "Games", "GTAVI");
+Check(string.Equals(LauncherSettings.DefaultDeployRootFor(sampleGameDir),
+        Path.Combine(root, "Games", "LauncherVI-Ports"), StringComparison.OrdinalIgnoreCase)
+    && string.Equals(LauncherSettings.DefaultShaderRootFor(sampleGameDir),
+        Path.Combine(root, "Games", "LauncherVI-Cache"), StringComparison.OrdinalIgnoreCase),
+    "Default deploy and shader roots sit as siblings outside gameDir");
+if (OperatingSystem.IsWindows())
+{
+    string osDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
+    string osRootGame = Path.Combine(osDrive, "GTAVI");
+    Check(string.Equals(LauncherSettings.DefaultShaderRootFor(osRootGame),
+            Path.Combine(LauncherPaths.DataDir, "shader-cache"), StringComparison.OrdinalIgnoreCase)
+        && string.Equals(LauncherSettings.DefaultDeployRootFor(osRootGame),
+            Path.Combine(LauncherPaths.DataDir, "ports"), StringComparison.OrdinalIgnoreCase),
+        "Protected OS drive root falls back to LauncherPaths.DataDir instead of writing to C:\\");
+}
 string ports = Path.Combine(root, "ports");
 string port = Path.Combine(ports, LauncherPaths.RepoSegment(repo));
 string oldExe = Path.Combine(port, "old.exe");

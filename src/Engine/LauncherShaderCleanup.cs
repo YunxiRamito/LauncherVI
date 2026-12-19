@@ -17,6 +17,41 @@ internal static class LauncherShaderCleanup
 
     private readonly record struct PruneCandidate(string Path, string RootDir, long Size, DateTime LastWriteUtc);
 
+    internal static bool IsBlobDirectoryName(string name) =>
+        name.Equals(LarpBlobsDir, StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith(LarpBlobsDir + "-", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 判断 <c>blobs*</c> 目录里的文件是否为已编译管线缓存：
+    /// 除常规 <c>.blob/.bin/.pso</c> 外，还识别 VODKA/larp 内容寻址的
+    /// 无扩展名十六进制 blob（<c>blobs/&lt;2hex&gt;/&lt;30hex&gt;</c>）。
+    /// </summary>
+    internal static bool IsCompiledBlobFileName(string fileName, string? parentDirName, bool includeManifests)
+    {
+        if (IsLarpWarmManifestFile(fileName))
+            return includeManifests;
+        string ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is ".blob" or ".bin" or ".pso")
+            return true;
+        return ext.Length == 0
+            && fileName.Length is >= 16 and <= 64
+            && IsHexString(fileName)
+            && parentDirName is { Length: 2 }
+            && IsHexString(parentDirName);
+    }
+
+    private static bool IsHexString(ReadOnlySpan<char> value)
+    {
+        if (value.IsEmpty)
+            return false;
+        foreach (char c in value)
+        {
+            if (!Uri.IsHexDigit(c))
+                return false;
+        }
+        return true;
+    }
+
     internal static IEnumerable<(string Path, long Bytes)> MeasureRoots(IEnumerable<string> roots)
     {
         var set = roots.Where(Path.IsPathFullyQualified)
@@ -94,11 +129,26 @@ internal static class LauncherShaderCleanup
                 if (entry is not DirectoryInfo subdir)
                     continue;
                 string name = entry.Name.ToLowerInvariant();
-                bool isShaders = name == "shaders";
-                bool isBlobs = name == LarpBlobsDir || name.StartsWith(LarpBlobsDir + "-", StringComparison.Ordinal);
-                if (!isShaders && !isBlobs)
-                    continue;
-                CollectPruneCandidates(subdir, root, blobs: isBlobs, seenFiles, candidates);
+                if (name == "shaders" || IsBlobDirectoryName(name))
+                {
+                    CollectPruneCandidates(subdir, root, blobs: name != "shaders", seenFiles, candidates);
+                }
+                else if (name == "pipelines")
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(subdir.FullName) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                        foreach (var nested in subdir.EnumerateDirectories())
+                        {
+                            if (IsBlobDirectoryName(nested.Name))
+                                CollectPruneCandidates(nested, root, blobs: true, seenFiles, candidates);
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
             }
         }
 
@@ -225,7 +275,7 @@ internal static class LauncherShaderCleanup
                         continue;
                     string ext = file.Extension.ToLowerInvariant();
                     bool compiled = blobs
-                        ? ext is ".blob" or ".bin" or ".pso"
+                        ? IsCompiledBlobFileName(file.Name, file.Directory?.Name, includeManifests: false)
                         : ext is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso";
                     if (!compiled)
                         continue;
@@ -273,17 +323,28 @@ internal static class LauncherShaderCleanup
             string name = entry.Name.ToLowerInvariant();
             if (entry is DirectoryInfo subdir)
             {
-                if (name == "shaders" || (larp && (name == LarpBlobsDir || name.StartsWith(LarpBlobsDir + "-", StringComparison.Ordinal))))
+                if (name == "shaders" || (larp && IsBlobDirectoryName(name)))
                     CollectCache(subdir, name != "shaders");
                 else if (name == "pipelines")
                 {
                     CheckLink(subdir);
                     foreach (var file in subdir.EnumerateFiles())
-                        if (file.Name.ToLowerInvariant() is LibraryFile or DoneFile)
+                    {
+                        string lower = file.Name.ToLowerInvariant();
+                        if (lower is LibraryFile or DoneFile || (larp && IsLarpWarmManifestFile(file.Name)))
                             AddFile(file);
+                    }
+                    if (larp)
+                    {
+                        foreach (var nestedDir in subdir.EnumerateDirectories())
+                        {
+                            if (IsBlobDirectoryName(nestedDir.Name))
+                                CollectCache(nestedDir, blobs: true);
+                        }
+                    }
                 }
             }
-            else if (name is ShaderIncompleteMarker or PipelineIncompleteMarker || (larp && name == LarpWarmManifestFile))
+            else if (name is ShaderIncompleteMarker or PipelineIncompleteMarker || (larp && IsLarpWarmManifestFile(entry.Name)))
                 AddFile(entry);
         }
 
@@ -321,7 +382,7 @@ internal static class LauncherShaderCleanup
                 }
                 string extension = nested.Extension.ToLowerInvariant();
                 bool compiled = blobs
-                    ? extension is ".blob" or ".bin" or ".pso"
+                    ? IsCompiledBlobFileName(nested.Name, child.Name, includeManifests: true)
                     : extension is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso";
                 if (compiled)
                     AddFile(nested);

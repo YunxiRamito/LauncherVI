@@ -358,17 +358,8 @@ public sealed partial class PrecompilePane : UserControl
         string contractError = string.Empty;
         if (contractVersion is { ShaderCache: { Supported: true, Precompile: not null } })
         {
-            var context = LauncherLaunch.BuildContractContext(installed, settings, contractVersion);
-            contractPlan = LauncherVersionContract.BuildPrecompilePlan(contractVersion, context, out contractError);
-            if (contractPlan is not null)
-            {
-                foreach (string extra in settings.Precompile.ExtraArgs)
-                {
-                    string filled = LauncherVersionContract.Expand(extra, context);
-                    if (filled.Length > 0)
-                        contractPlan.Args.Add(filled);
-                }
-            }
+            contractPlan = LauncherLaunch.BuildContractPrecompilePlan(
+                contractVersion, settings, installed, adapter, out contractError);
         }
 
         if (contractPlan is null && (adapter is null || !LauncherPrecompile.Support(adapter).Supported))
@@ -402,10 +393,31 @@ public sealed partial class PrecompilePane : UserControl
         });
 
         var token = _cancellation.Token;
+        var stageStartedAt = DateTime.UtcNow;
+        string targetCacheDir = contractPlan is { CacheDir.Length: > 0 }
+            ? contractPlan.CacheDir
+            : LauncherPrecompile.PortCacheDir(settings, repo);
         bool completed = false;
         bool reported = false;
         try
         {
+            var memSample = LauncherMemoryCleanup.ReadMemoryHeadroom();
+            var memLevel = LauncherMemoryCleanup.EvaluateMemoryHeadroom(memSample);
+            if (memLevel != MemoryHeadroomLevel.Healthy && memSample is { } mem)
+            {
+                string availPhys = LauncherMemoryCleanup.FormatGiB(mem.AvailablePhysicalBytes);
+                string availCommit = LauncherMemoryCleanup.FormatGiB(mem.AvailablePageFileBytes);
+                string formatKey = memLevel == MemoryHeadroomLevel.Critical
+                    ? "memoryLowCriticalFormat"
+                    : "memoryLowWarningFormat";
+                string warning = string.Format(CultureInfo.CurrentCulture, _loc(formatKey), availPhys, availCommit);
+                job.Log(warning, "warn");
+                LauncherLog.Write("precompile",
+                    $"Low memory headroom ({memLevel}) before manual precompile: availPhys={availPhys} GiB, availCommit={availCommit} GiB");
+            }
+            LauncherPipelineWarmup.MarkIncomplete(targetCacheDir,
+                shaders: !settings.ShadersUsable(repo, installed.Version),
+                pipelines: true);
             var precompileResult = contractPlan is not null
                 ? await LauncherPrecompile.RunPlanAsync(job, contractPlan, token,
                     progress: null, showConsole: settings.Ui.LogMode).ConfigureAwait(true)
@@ -436,10 +448,9 @@ public sealed partial class PrecompilePane : UserControl
             }
             if (ok)
             {
-                settings.MarkShaderCompiled(repo, installed.Version);
-                if (LauncherPrecompile.LastVodkaPrepared is { Done: > 0, Pipelines: > 0 })
-                    settings.MarkPipelineWarmed(repo, installed.Version);
-                settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+                LauncherPrecompile.RecordCompletion(settings, installed,
+                    cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
+                    (line, level) => job.Log(line, level));
                 LauncherRuntime.Save();
             }
         }
