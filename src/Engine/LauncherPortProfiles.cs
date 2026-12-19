@@ -676,6 +676,83 @@ internal static class LauncherPortProfiles
     }
 
     /// <summary>
+    /// 将端口专项配置档中的环境变量项（<c>target == "env"</c> 与伴随环境变量）合并到预编译环境，
+    /// 保证离线预编译与正式启动拿到一致的渲染/翻译开关（如 <c>LARP_RT</c>、<c>LARP_ULTRAWIDE</c>、
+    /// <c>LARP_AMD_GLASS_PREPASS</c>），避免缓存/manifest 身份哈希失配。
+    /// 不修改 CLI 参数、不写入 sidecar 文件，也不覆盖 <paramref name="protectedEnvKeys"/> 中的受保护键。
+    /// </summary>
+    internal static Dictionary<string, string> ApplyEnvToPrecompile(
+        PortLaunchProfile profile,
+        IReadOnlyDictionary<string, string> baseEnv,
+        IReadOnlyDictionary<string, string> storedValues,
+        string installDir, string dataDir, string gameDir,
+        IReadOnlySet<string>? protectedEnvKeys = null)
+    {
+        var env = new Dictionary<string, string>(baseEnv, StringComparer.Ordinal);
+        var joinedEnv = new Dictionary<string, (string Separator, List<string> Tokens)>(StringComparer.Ordinal);
+
+        PortIniDocument? settingsIni = profile.Storage.SettingsIni is not null
+            ? LauncherPortIniStore.LoadSettings(profile, dataDir, installDir)
+            : null;
+
+        string ValueOf(string key)
+        {
+            PortProfileOption? opt = profile.FindOption(key);
+            if (opt is null)
+                return storedValues.TryGetValue(key, out string? raw) ? raw : string.Empty;
+            return ResolveEffectiveValue(profile, opt, storedValues, settingsIni);
+        }
+
+        int envApplied = 0;
+        foreach (PortProfileOption option in profile.AllOptions())
+        {
+            if (!string.Equals(option.Target, "env", StringComparison.OrdinalIgnoreCase)
+                || option.SpecialRule.Length > 0)
+                continue;
+            if (!EvaluateCondition(option.DependsOn, ValueOf))
+                continue;
+
+            string effective = ResolveEffectiveValue(profile, option, storedValues, settingsIni);
+            if (!ShouldEmit(option, effective))
+                continue;
+
+            string envKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+            if (envKey.Length == 0 || (protectedEnvKeys is not null && protectedEnvKeys.Contains(envKey)))
+                continue;
+
+            if (option.EnvJoinToken.Length > 0)
+            {
+                string sep = option.EnvJoinSeparator.Length > 0 ? option.EnvJoinSeparator : ",";
+                if (!joinedEnv.TryGetValue(envKey, out var bucket))
+                {
+                    bucket = (sep, []);
+                    joinedEnv[envKey] = bucket;
+                }
+                if (!bucket.Tokens.Contains(option.EnvJoinToken, StringComparer.OrdinalIgnoreCase))
+                    bucket.Tokens.Add(option.EnvJoinToken);
+                ApplyCompanionEnv(option, effective, installDir, dataDir, gameDir, env, protectedEnvKeys, ref envApplied);
+                continue;
+            }
+
+            string emitted = MapEmittedValue(option, effective, installDir, dataDir, gameDir);
+            if (emitted.Length > 0)
+            {
+                env[envKey] = emitted;
+                envApplied += 1;
+                ApplyCompanionEnv(option, effective, installDir, dataDir, gameDir, env, protectedEnvKeys, ref envApplied);
+            }
+        }
+
+        foreach ((string envKey, var bucket) in joinedEnv)
+        {
+            if (bucket.Tokens.Count > 0 && (protectedEnvKeys is null || !protectedEnvKeys.Contains(envKey)))
+                env[envKey] = string.Join(bucket.Separator, bucket.Tokens);
+        }
+
+        return env;
+    }
+
+    /// <summary>
     /// 把专项配置档里的 <c>env</c> / <c>cli</c> / <c>theme-sync</c> / <c>sidecar-ini</c> 以覆盖模式合并到启动计划：
     /// 绝不删除 <paramref name="plan"/> 里来自 <c>version.json</c> 的底层调优环境变量（如 VIda 的 ~95 项 VICTORY_*）。
     /// <paramref name="protectedEnvKeys"/> 里的键（例如用户显式填写的 ExtraSets）不会被配置档覆盖。

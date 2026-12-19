@@ -78,7 +78,7 @@ internal static class LauncherPortRegistry
             "victory play <exe>"),
     ];
 
-    /// <summary>larp 家族（larp / larp-amd / Larp-D / CNF-Larp / DelusionFix / VODKA / MiniXS / nerr 系列）。</summary>
+    /// <summary>larp 家族（larp / larp-amd / Larp-D / CNF-Larp / DelusionFix / VODKA / MiniXS / nerr / GimzzyLarp / larpcity-neo / victory-bogdy 等）。</summary>
     internal static bool IsLarpFamily(string? repo)
     {
         if (string.IsNullOrWhiteSpace(repo))
@@ -89,13 +89,16 @@ internal static class LauncherPortRegistry
         return name.Equals("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("larp-amd", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("larp-", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("larpcity", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith("-larp", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith("larp", StringComparison.OrdinalIgnoreCase)
             || name.Equals("DelusionFix", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka", StringComparison.OrdinalIgnoreCase)
             || name.Equals("vodka-rdna", StringComparison.OrdinalIgnoreCase)
             || name.Equals("MiniXS", StringComparison.OrdinalIgnoreCase)
             || name.Equals("nerr-kodachrome", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase);
+            || name.StartsWith("nerr-", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("victory-bogdy", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>仓库名对应的存档 home；未知仓库返回空串。</summary>

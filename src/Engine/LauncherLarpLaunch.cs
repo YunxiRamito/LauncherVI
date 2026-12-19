@@ -102,6 +102,13 @@ internal static class LauncherLarpLaunch
 
         // 只提供 DLSS / FSR 组件目录路径让 larp 自动发现并开放游戏内菜单选项，
         // 不强制注入 LARP_UPSCALER 或 --console series-s，避免游戏内超分和 S/X 档位被环境变量/命令行锁死。
+        ApplyRuntimeMediaEnv(env, bin);
+
+        return CopyPlan(plan, args, env, notes);
+    }
+
+    private static void ApplyRuntimeMediaEnv(Dictionary<string, string> env, string bin)
+    {
         AddBundledRuntime(env, bin, "dlss", "nvngx_dlss.dll", "LARP_DLSS_PATH");
         AddBundledRuntime(env, bin, "fsr", "amd_fidelityfx_loader_dx12.dll", "LARP_FSR_PATH",
             "amd_fidelityfx_upscaler_dx12.dll");
@@ -120,13 +127,11 @@ internal static class LauncherLarpLaunch
             };
             env["LARP_UPSCALER_SCALE"] = normalized;
         }
-
-        return CopyPlan(plan, args, env, notes);
     }
 
     /// <summary>
     /// 补齐 larp 预编译计划（<c>LARP_PRELOAD=1</c>）：复用与启动一致的显卡安全档位、
-    /// 数据/缓存目录与并行线程数，确保预编译与正式启动读写同一份缓存。
+    /// 数据/缓存目录、超分环境变量归一化与并行线程数，确保预编译与正式启动读写同一份缓存。
     /// </summary>
     internal static PrecompilePlan PreparePrecompile(PrecompilePlan plan, GpuAdapter? gpu, string gameExe,
         string dataDir, int jobs)
@@ -148,9 +153,12 @@ internal static class LauncherLarpLaunch
         AddDefault(env, "LARP_HOME", dataDir);
         if (plan.CacheDir.Length > 0)
         {
+            // 绝不无条件写入或覆盖 LARP_PIPELINE_CACHE_DIR：该变量已由版本契约统一从 precompile/launch 继承，
+            // 未显式声明时留给端口使用自身默认的 <cacheDir>/pipelines/ 布局，避免与正式启动分叉。
             env["LARP_CACHE_DIR"] = plan.CacheDir;
-            env["LARP_PIPELINE_CACHE_DIR"] = plan.CacheDir;
         }
+        if (Path.GetDirectoryName(plan.Exe) is { Length: > 0 } bin)
+            ApplyRuntimeMediaEnv(env, bin);
         env["LARP_PRELOAD"] = "1";
         if (jobs > 0 && !env.ContainsKey("LARP_PRELOAD_THREADS"))
             env["LARP_PRELOAD_THREADS"] = jobs.ToString(CultureInfo.InvariantCulture);

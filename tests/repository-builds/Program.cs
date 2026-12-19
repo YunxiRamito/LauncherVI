@@ -2345,8 +2345,11 @@ try
     Check(LauncherPipelineWarmup.IsLarpRepo("gamingwithhomie/larp")
         && LauncherPipelineWarmup.IsLarpRepo("larpcity/larp")
         && LauncherPipelineWarmup.IsLarpRepo("iceboerg00/larp-amd")
+        && LauncherPipelineWarmup.IsLarpRepo("gimzzy/GimzzyLarp")
+        && LauncherPipelineWarmup.IsLarpRepo("larpcity/larpcity-neo")
+        && LauncherPipelineWarmup.IsLarpRepo("ByBogdy/victory-bogdy")
         && !LauncherPipelineWarmup.IsLarpRepo("TrustNo1/Darner"),
-        "larp family repo detection matches larp and larp-amd only");
+        "larp family repo detection covers larp forks, GimzzyLarp, larpcity-neo, and victory-bogdy");
 
     string larpWarmCache = Path.Combine(recoveryRoot, "larp-cache");
     Directory.CreateDirectory(larpWarmCache);
@@ -2356,14 +2359,33 @@ try
         Workdir = larp.Workdir,
         CacheDir = larpWarmCache,
         Args = ["--lang", "zh-CN", "run", titleExe, "--execute"],
-        Env = new Dictionary<string, string>(StringComparer.Ordinal),
+        Env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["LARP_UPSCALER_SCALE"] = "quality",
+        },
     }, recoveryNvidia, titleExe, recoveryRoot, jobs: 6);
     Check(larpPrecompile.Env.GetValueOrDefault("LARP_PRELOAD") == "1"
-        && larpPrecompile.Env.GetValueOrDefault("LARP_PIPELINE_CACHE_DIR") == larpWarmCache
+        && !larpPrecompile.Env.ContainsKey("LARP_PIPELINE_CACHE_DIR")
         && larpPrecompile.Env.GetValueOrDefault("LARP_CACHE_DIR") == larpWarmCache
         && larpPrecompile.Env.GetValueOrDefault("LARP_PRELOAD_THREADS") == "6"
+        && larpPrecompile.Env.GetValueOrDefault("LARP_UPSCALER_SCALE") == "0.667"
         && !larpPrecompile.Args.Contains("series-s"),
-        "larp precompile plan sets LARP_PRELOAD=1, unifies cache env, forwards jobs, and does not force series-s");
+        "larp precompile sets LARP_PRELOAD=1, keeps native pipeline layout when unset, normalizes upscaler scale, and forwards jobs");
+
+    string explicitPipelineDir = Path.Combine(larpWarmCache, "pipelines");
+    var larpPrecompileExplicitPipe = LauncherLarpLaunch.PreparePrecompile(new PrecompilePlan
+    {
+        Exe = larp.Exe,
+        Workdir = larp.Workdir,
+        CacheDir = larpWarmCache,
+        Args = ["--lang", "zh-CN", "run", titleExe, "--execute"],
+        Env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["LARP_PIPELINE_CACHE_DIR"] = explicitPipelineDir,
+        },
+    }, recoveryNvidia, titleExe, recoveryRoot, jobs: 0);
+    Check(larpPrecompileExplicitPipe.Env.GetValueOrDefault("LARP_PIPELINE_CACHE_DIR") == explicitPipelineDir,
+        "larp precompile preserves explicit/inherited LARP_PIPELINE_CACHE_DIR instead of flattening it");
 
     Check(!LauncherPipelineWarmup.IndexStamp.Read(larpWarmCache, isLarp: true).Exists,
         "empty larp cache dir reports missing pipeline index");
@@ -4629,6 +4651,106 @@ async Task CheckRepositoryContractsAsync()
     {
         LauncherInstalledBuilds.Forget("skuza-oss/vodka", "0.7.0.1", "universal");
         try { Directory.Delete(refreshRoot, recursive: true); } catch { }
+    }
+}
+
+// 预编译与正式启动环境对齐：继承 launch 的 LARP_PIPELINE_CACHE_DIR / LARP_SHADER_REPLACE、
+// 应用端口专项配置档中的 env 项并保护缓存/预编译关键键，以及 NVIDIA 候选端口覆盖新增 larp 系。
+{
+    var alignVersion = new RepositoryVersion
+    {
+        Name = "1.0.0",
+        Executable = new RepositoryBuildAsset { EntryPoint = "larp.exe" },
+        Launch = new RepositoryLaunchSpec
+        {
+            Environment = new Dictionary<string, string>
+            {
+                ["LARP_PIPELINE_CACHE_DIR"] = "{cacheDir}\\pipelines",
+                ["LARP_SHADER_REPLACE"] = "{installDir}\\shader-replace",
+                ["LARP_UNRELATED"] = "ignore-me",
+            },
+        },
+        ShaderCache = new RepositoryShaderCache
+        {
+            Supported = true,
+            EnvironmentVariable = "LARP_CACHE_DIR",
+            Precompile = new RepositoryPrecompileSpec
+            {
+                Arguments = ["run", "{gameExe}", "--execute"],
+                Environment = new Dictionary<string, string>
+                {
+                    ["LARP_PRELOAD"] = "1",
+                },
+            },
+        },
+    };
+    var alignCtx = new VersionContractContext
+    {
+        InstallDir = @"G:\Fake\Port",
+        CacheDir = @"G:\Fake\Cache\gimzzy-gimzzylarp",
+        DataDir = @"G:\Fake\Data",
+        GameDir = @"G:\Fake\Game",
+        GameExe = @"G:\Fake\Game\game.exe",
+    };
+    var inheritedPlan = LauncherVersionContract.BuildPrecompilePlan(alignVersion, alignCtx, out string alignErr, applyPresets: false);
+    Check(inheritedPlan is not null && alignErr.Length == 0
+          && inheritedPlan.Env.GetValueOrDefault("LARP_PIPELINE_CACHE_DIR") == @"G:\Fake\Cache\gimzzy-gimzzylarp\pipelines"
+          && inheritedPlan.Env.GetValueOrDefault("LARP_SHADER_REPLACE") == @"G:\Fake\Port\shader-replace"
+          && !inheritedPlan.Env.ContainsKey("LARP_UNRELATED"),
+        "BuildPrecompilePlan inherits LARP_PIPELINE_CACHE_DIR and LARP_SHADER_REPLACE from launch.environment");
+
+    var profile = new PortLaunchProfile
+    {
+        Id = "test-larp-precompile",
+        Pages =
+        [
+            new PortProfilePage
+            {
+                Id = "graphics",
+                Sections =
+                [
+                    new PortProfileSection
+                    {
+                        Id = "graphics-main",
+                        Options =
+                        [
+                            new PortProfileOption { Key = "upscaler", Target = "env", TargetKey = "LARP_UPSCALER", Kind = "select", DefaultValue = "fsr" },
+                            new PortProfileOption { Key = "cache_override", Target = "env", TargetKey = "LARP_CACHE_DIR", Kind = "text", DefaultValue = string.Empty },
+                            new PortProfileOption { Key = "cli_only", Target = "cli", TargetKey = "--foo", Kind = "bool", DefaultValue = "false" },
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+    var mergedEnv = LauncherPortProfiles.ApplyEnvToPrecompile(
+        profile,
+        inheritedPlan!.Env,
+        new Dictionary<string, string> { ["upscaler"] = "off", ["cache_override"] = @"C:\evil", ["cli_only"] = "true" },
+        alignCtx.InstallDir,
+        alignCtx.DataDir,
+        alignCtx.GameDir,
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "LARP_CACHE_DIR", "LARP_PRELOAD" });
+    Check(mergedEnv.GetValueOrDefault("LARP_UPSCALER") == "off"
+          && mergedEnv.GetValueOrDefault("LARP_CACHE_DIR") == alignCtx.CacheDir
+          && !mergedEnv.ContainsKey("--foo"),
+        "ApplyEnvToPrecompile merges env profile options while ignoring CLI options and honoring protected keys");
+
+    string nvTempDir = Path.Combine(Path.GetTempPath(), $"nv-candidate-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(nvTempDir);
+    try
+    {
+        string nvDummyExe = Path.Combine(nvTempDir, "port.exe");
+        File.WriteAllText(nvDummyExe, "stub");
+        Check(LauncherNvidiaProfile.IsCandidatePort("gimzzy/GimzzyLarp", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("larpcity/larpcity-neo", nvDummyExe)
+              && LauncherNvidiaProfile.IsCandidatePort("ByBogdy/victory-bogdy", nvDummyExe)
+              && !LauncherNvidiaProfile.IsCandidatePort("TrustNo1/Darner", nvDummyExe),
+            "NVIDIA shader heap candidate check recognizes GimzzyLarp, larpcity-neo, and victory-bogdy");
+    }
+    finally
+    {
+        try { Directory.Delete(nvTempDir, recursive: true); } catch { }
     }
 }
 

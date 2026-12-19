@@ -467,10 +467,8 @@ public sealed partial class RepositoryManagePane : UserControl
             {
                 Repo = repo,
                 PrimaryDirectory = repository.PrimaryDirectory,
-                // 共享缓存模式下，实际着色器落在共享缓存根（仅用于统计显示，不加入可随单仓库/单版本卸载删除的列表）。
-                SharedShaderDirectory = !perPort && !LauncherPipelineWarmup.IsLarpRepo(repo)
-                    ? LauncherPrecompile.PortCacheDir(settings, repo)
-                    : string.Empty,
+                // 同仓库共用模式下每个仓库也有自己独立的仓库级缓存目录，不再共用全局跨仓根。
+                SharedShaderDirectory = string.Empty,
             };
             input.RepoLevelCandidateShaders.AddRange(
                 RepoLevelShaderDirectoriesFor(settings, repo)
@@ -1595,12 +1593,9 @@ public sealed partial class RepositoryManagePane : UserControl
         if (repo.Length == 0)
             yield break;
 
-        if (settings.Precompile.CacheMode == "perPort" || LauncherPipelineWarmup.IsLarpRepo(repo))
-        {
-            string privateCache = LauncherPrecompile.PrivateCacheDir(repo);
-            if (privateCache.Length > 0)
-                yield return privateCache;
-        }
+        string privateCache = LauncherPrecompile.PrivateCacheDir(repo);
+        if (privateCache.Length > 0)
+            yield return privateCache;
 
         if (settings.Precompile.CacheMode == "perPort" && LauncherPrecompile.HasUserCacheDir(settings))
             yield return Path.Combine(settings.ShaderRoot, "per-version", LauncherPaths.RepoSegment(repo));

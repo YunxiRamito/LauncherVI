@@ -161,6 +161,105 @@ internal static class LauncherLaunch
             protectedEnv);
     }
 
+    /// <summary>
+    /// 按版本契约生成与正式启动环境对齐的 <see cref="PrecompilePlan"/>：
+    /// 自动启动前预编译与设置页手动预编译共用此入口，统一合并端口专项配置档中的环境变量、
+    /// 用户附加预编译参数以及 larp 预编译补全，避免预编译与运行期环境变量失配。
+    /// </summary>
+    internal static PrecompilePlan? BuildContractPrecompilePlan(RepositoryVersion version, LauncherSettings settings,
+        InstalledPort installed, LauncherAdapter? adapter, out string error,
+        IReadOnlyList<GpuAdapter>? detectedGpus = null)
+    {
+        var activeParams = settings.EffectiveParamsFor(installed.Repo);
+        var record = LauncherRuntime.RepositoryCatalog?.Find(installed.Repo);
+        var portProfile = LauncherPortProfiles.ResolveForRepo(installed.Repo, version, record, installed.PortDir);
+        var context = BuildContractContext(installed, settings, version);
+        bool applyPresets = LauncherLaunchMerge.AppliesContractPresets(
+            portProfile is not null, activeParams.OverrideGameSettings);
+
+        PrecompilePlan? plan = LauncherVersionContract.BuildPrecompilePlan(version, context, out error, applyPresets);
+        if (plan is null)
+            return null;
+
+        var protectedEnv = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (version.ShaderCache.Precompile is { } precompileSpec)
+        {
+            foreach (string key in precompileSpec.Environment.Keys)
+            {
+                if (key.Length > 0)
+                    protectedEnv.Add(key);
+            }
+        }
+        if (version.ShaderCache.EnvironmentVariable.Length > 0)
+            protectedEnv.Add(version.ShaderCache.EnvironmentVariable);
+        foreach (string key in new[]
+        {
+            "LARP_CACHE_DIR", "LARP_PIPELINE_CACHE_DIR", "LARP_DATA_DIR", "LARP_GAME_DIR",
+            "LARP_PRELOAD", "LARP_PRELOAD_THREADS",
+            "DARNER_CACHE_DIR", "DARNER_HOME", "DARNER_WINDOW_OFFSCREEN",
+            "YUKIBARE_CACHE_DIR", "YUKIBARE_HOME", "YUKIBARE_WINDOW_OFFSCREEN",
+            "VICTORY_CACHE_DIR", "VICTORY_HOME", "BOGDY_CACHE_DIR", "BOGDY_DATA_DIR",
+        })
+        {
+            protectedEnv.Add(key);
+        }
+
+        var enabledSets = EnabledSets(activeParams.ExtraSets);
+        bool supportsSet = adapter?.Launch?.SupportsSet ?? !IsLeonidaContract(version, installed);
+        var env = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
+        if (!supportsSet && enabledSets.Count > 0)
+        {
+            foreach (var entry in enabledSets)
+            {
+                if (!EnvName.IsMatch(entry.Name) || protectedEnv.Contains(entry.Name))
+                    continue;
+                env[entry.Name] = entry.Value;
+                protectedEnv.Add(entry.Name);
+            }
+        }
+
+        if (portProfile is not null)
+        {
+            env = LauncherPortProfiles.ApplyEnvToPrecompile(
+                portProfile,
+                env,
+                settings.PortProfileValuesFor(installed.Repo),
+                installed.PortDir,
+                LauncherPaths.DataDir,
+                settings.GameDir,
+                protectedEnv);
+        }
+
+        var args = new List<string>(plan.Args);
+        foreach (string extra in settings.Precompile.ExtraArgs)
+        {
+            string filled = LauncherVersionContract.Expand(extra, context);
+            if (filled.Length > 0)
+                args.Add(filled);
+        }
+
+        plan = new PrecompilePlan
+        {
+            Exe = plan.Exe,
+            Args = args,
+            Env = env,
+            Workdir = plan.Workdir,
+            CacheDir = plan.CacheDir,
+            Notes = plan.Notes,
+            RequireBeforeLaunch = plan.RequireBeforeLaunch,
+        };
+
+        if (LauncherLarpLaunch.IsPackage(plan.Exe))
+        {
+            var gpus = detectedGpus ?? LauncherGpuInventory.Detect();
+            var larpGpu = LauncherLarpLaunch.SelectGpu(gpus);
+            plan = LauncherLarpLaunch.PreparePrecompile(plan, larpGpu, context.GameExe,
+                LauncherPaths.DataDir, settings.Precompile.Jobs);
+        }
+
+        return plan;
+    }
+
     private static PortThemeContext CurrentThemeContext()
     {
         try

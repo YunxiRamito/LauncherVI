@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -9,13 +10,59 @@ namespace LauncherVI.Engine;
 
 internal enum MemoryCleanupResult { Disabled, Completed, Declined, Unavailable, TimedOut }
 
+internal enum MemoryHeadroomLevel { Healthy, Low, Critical }
+
+internal readonly record struct SystemMemoryHeadroom(
+    ulong TotalPhysicalBytes,
+    ulong AvailablePhysicalBytes,
+    ulong TotalPageFileBytes,
+    ulong AvailablePageFileBytes)
+{
+    /// <summary>物理可用内存与可用提交上限中的较紧值，对应 VODKA/larp 并行编译节流阈值。</summary>
+    internal ulong TightestBytes => AvailablePageFileBytes > 0
+        ? Math.Min(AvailablePhysicalBytes, AvailablePageFileBytes)
+        : AvailablePhysicalBytes;
+}
+
 /// <summary>One best-effort request at the game process boundary. Never elevate the game or its launch plan.</summary>
 internal static class LauncherMemoryCleanup
 {
     internal const string Switch = "--clean-system-memory";
     internal const int CommandTrimWorkingSets = 2;
     internal const int CommandPurgeStandbyList = 4;
+    internal const ulong CriticalPhysicalBytes = 1UL << 30;
+    internal const ulong LowPhysicalBytes = 2560UL << 20;
+    internal const ulong CriticalCommitBytes = 2UL << 30;
+    internal const ulong LowCommitBytes = 4UL << 30;
     private static string EventName(Guid ticket) => $@"Local\LauncherVI.Memory.{ticket:N}";
+
+    /// <summary>读取当前物理可用内存与虚拟提交余量（只读查询，无需管理员权限）。</summary>
+    internal static SystemMemoryHeadroom? ReadMemoryHeadroom()
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+        var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+        if (!GlobalMemoryStatusEx(ref status) || status.TotalPhys == 0)
+            return null;
+        return new SystemMemoryHeadroom(status.TotalPhys, status.AvailPhys, status.TotalPageFile, status.AvailPageFile);
+    }
+
+    internal static MemoryHeadroomLevel EvaluateMemoryHeadroom(SystemMemoryHeadroom? sample)
+    {
+        if (sample is not { } mem || mem.TotalPhysicalBytes == 0)
+            return MemoryHeadroomLevel.Healthy;
+        bool hasCommit = mem.TotalPageFileBytes > 0;
+        if (mem.AvailablePhysicalBytes < CriticalPhysicalBytes
+            || (hasCommit && mem.AvailablePageFileBytes < CriticalCommitBytes))
+            return MemoryHeadroomLevel.Critical;
+        if (mem.AvailablePhysicalBytes < LowPhysicalBytes
+            || (hasCommit && mem.AvailablePageFileBytes < LowCommitBytes))
+            return MemoryHeadroomLevel.Low;
+        return MemoryHeadroomLevel.Healthy;
+    }
+
+    internal static string FormatGiB(ulong bytes) =>
+        (bytes / (double)(1UL << 30)).ToString("0.0", CultureInfo.InvariantCulture);
 
     internal static async Task<MemoryCleanupResult> BeforeGameAsync(bool enabled, CancellationToken token,
         Func<CancellationToken, Task<int>>? start = null)
@@ -121,6 +168,23 @@ internal static class LauncherMemoryCleanup
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        internal uint Length;
+        internal uint MemoryLoad;
+        internal ulong TotalPhys;
+        internal ulong AvailPhys;
+        internal ulong TotalPageFile;
+        internal ulong AvailPageFile;
+        internal ulong TotalVirtual;
+        internal ulong AvailVirtual;
+        internal ulong AvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
