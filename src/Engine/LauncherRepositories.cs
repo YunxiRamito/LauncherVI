@@ -19,6 +19,7 @@ internal sealed class RepositoryBuildAsset
 {
     internal string AssetId { get; init; } = string.Empty;
     internal Uri? PublicR2Url { get; init; }
+    internal Uri? GitHubRelease { get; init; }
     internal string FileName { get; init; } = string.Empty;
     internal long SizeBytes { get; init; }
     internal string Sha256 { get; init; } = string.Empty;
@@ -579,6 +580,8 @@ internal sealed class RepositoryCatalog
     {
         AssetId = Text(executable["assetId"]),
         PublicR2Url = PublicR2Url(executable),
+        GitHubRelease = Text(executable["storage"]) == "github" &&
+            HostedDownloads.ValidUrl(Text(executable["publicUrl"]), "github", out var release) ? release : null,
         FileName = SafeFileName(Text(executable["fileName"])),
         SizeBytes = Number(executable["sizeBytes"]),
         Sha256 = sha256 ?? NormalizeSha256(Text(executable["sha256"])),
@@ -1553,19 +1556,21 @@ internal sealed class RepositoryDownloader
                 File.Delete(part);
         }
 
-        var consoleUri = DownloadUri(asset.AssetId);
+        var github = _consoleBase == ConsoleBase && IsSha256(asset.Sha256) && asset.GitHubRelease is { } release &&
+            HostedDownloads.Release(release, asset.Sha256) ? release : null;
+        var originUri = github ?? DownloadUri(asset.AssetId);
         TimeSpan timeout = idleTimeout ?? TimeSpan.FromSeconds(30);
-        var original = _consoleBase == ConsoleBase && IsSha256(asset.Sha256) ? asset.PublicR2Url : null;
+        var original = github ?? (_consoleBase == ConsoleBase && IsSha256(asset.Sha256) ? asset.PublicR2Url : null);
         bool automatic = original != null && RepositoryDownloadRoutes.Automatic;
         bool switched = false;
         bool triedCc = false;
-        Uri route = consoleUri;
+        Uri route = originUri;
         try
         {
             if (original != null)
             {
                 var resolved = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start, cancellation,
-                    onCcAttempt: () => { triedCc = true; if (trace != null) trace.Source = "cc"; })
+                    onCcAttempt: () => { triedCc = true; if (trace != null) trace.Source = "cc"; }, sha256: asset.Sha256)
                     .ConfigureAwait(false);
                 if (resolved != original) route = resolved;
                 else switched = triedCc; // CC preflight already fell back to the console.
@@ -1573,7 +1578,7 @@ internal sealed class RepositoryDownloader
             while (true)
             {
                 cancellation.ThrowIfCancellationRequested();
-                bool mirror = route != consoleUri;
+                bool mirror = route != originUri;
                 try
                 {
                     var attempt = await TransferAsync(route, mirror).ConfigureAwait(false);
@@ -1596,7 +1601,7 @@ internal sealed class RepositoryDownloader
                     (error is HttpRequestException or RepositoryMirrorQuotaException ||
                         automatic && error is RepositorySlowTransferException))
                 {
-                    if (!automatic)
+                    if (!automatic && !(github != null && error is RepositoryNotMirroredException))
                     {
                         if (error is RepositoryMirrorQuotaException) throw;
                         throw new HttpRequestException("CC 下载失败，请稍后重试或切换到 R2。", null,
@@ -1608,7 +1613,7 @@ internal sealed class RepositoryDownloader
                     ValidatePaths();
                     start = File.Exists(part) ? new FileInfo(part).Length : 0;
                     if (start >= asset.SizeBytes) start = 0;
-                    route = consoleUri;
+                    route = originUri;
                     switched = true;
                 }
             }
@@ -1622,7 +1627,7 @@ internal sealed class RepositoryDownloader
         async Task<PartResult> TransferAsync(Uri uri, bool mirror)
         {
             Task<PartResult> ReadAsync(long offset, bool retry) =>
-                DownloadPartAsync(uri, asset, part, offset, mirror ? null : accessToken, progress,
+                DownloadPartAsync(uri, asset, part, offset, mirror || github != null ? null : accessToken, progress,
                     cancellation, timeout, ValidatePaths, retry, mirror, trace, switched, automatic && !switched);
             var attempt = await ReadAsync(start, retry: false).ConfigureAwait(false);
             if (attempt.Delay is { } delay)
@@ -1645,7 +1650,7 @@ internal sealed class RepositoryDownloader
                 throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
             }
 
-            if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched);
+            if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
             PublishPartial(writeTime);
             attempt.Meter?.Complete();
             return attempt;
@@ -1684,6 +1689,8 @@ internal sealed class RepositoryDownloader
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         Authorize(request, accessToken);
         using var ccClient = mirror ? RepositoryDownloadRoutes.CreateTransferClient(uri) : null;
+        bool github = !mirror && uri == asset.GitHubRelease && HostedDownloads.Release(uri, asset.Sha256);
+        using var upstream = github ? HostedDownloads.CreateClient(true) : null;
         if (mirror)
         {
             if (ccClient == null) throw new HttpRequestException("CC 文件地址无效。");
@@ -1706,6 +1713,8 @@ internal sealed class RepositoryDownloader
             idle.CancelAfter(timeout);
             try
             {
+                if (upstream != null)
+                    return await HostedDownloads.SendAsync(upstream, uri, true, start, idle.Token).ConfigureAwait(false);
                 return await (ccClient ?? _client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
                     .ConfigureAwait(false);
             }
@@ -1721,7 +1730,7 @@ internal sealed class RepositoryDownloader
         var origin = response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } actual
             ? actual.GetLeftPart(UriPartial.Authority) : null;
         if (trace != null && !mirror && origin != null)
-            trace.Source = origin switch
+            trace.Source = github ? "github" : origin switch
             {
                 "https://dl.ramirinko.top" => "r2",
                 ConsoleBase or "https://console.vi.ramirinko.top" => "console",
@@ -1736,6 +1745,8 @@ internal sealed class RepositoryDownloader
         if (mayRetry && response.StatusCode == HttpStatusCode.ServiceUnavailable
             && RetryServiceUnavailable(response.Headers) is { } delay)
             return new(start, delay);
+        if (github && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests)
+            throw new HttpRequestException($"GitHub HTTP {(int)response.StatusCode}", null, response.StatusCode);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new RepositoryAuthorizationException("启动器授权已失效，请重新登录");
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -1778,7 +1789,7 @@ internal sealed class RepositoryDownloader
         // The request may have waited on headers while the directory changed.
         validatePaths();
         cancellation.ThrowIfCancellationRequested();
-        var meter = mirror || origin == "https://dl.ramirinko.top" && _consoleBase == ConsoleBase
+        var meter = mirror || github || origin == "https://dl.ramirinko.top" && _consoleBase == ConsoleBase
             ? new RepositorySpeedMeter(mirror, _speedClock) : null;
         await using (var target = new FileStream(part, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write,
                          FileShare.None, 81920, useAsync: true))
@@ -1820,7 +1831,7 @@ internal sealed class RepositoryDownloader
                     throw InvalidResponse("下载内容超过目录声明的大小");
                 await target.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
                 received += read;
-                if (meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched);
+                if (meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github);
                 progress?.Report((received, asset.SizeBytes));
                 if (meter?.Observe(read) == true && canSwitch && asset.SizeBytes - received > 1024 * 1024 &&
                     (resuming || response.Headers.AcceptRanges.Contains("bytes")) && RepositoryDownloadRoutes.Automatic)
@@ -1829,10 +1840,11 @@ internal sealed class RepositoryDownloader
                     canSwitch = false;
                     // Keep the current stream open until CC has approved the remaining
                     // bytes. A denied or unavailable preflight must not interrupt R2.
-                    var next = mirror ? DownloadUri(asset.AssetId) :
-                        await RepositoryDownloadRoutes.ResolveAsync(asset.PublicR2Url!, asset.SizeBytes - received,
-                            cancellation, forceCc: true).ConfigureAwait(false);
-                    if (!mirror && next == asset.PublicR2Url) continue;
+                    var upstreamUri = asset.GitHubRelease ?? asset.PublicR2Url!;
+                    var next = mirror ? asset.GitHubRelease ?? DownloadUri(asset.AssetId) :
+                        await RepositoryDownloadRoutes.ResolveAsync(upstreamUri, asset.SizeBytes - received,
+                            cancellation, forceCc: true, sha256: asset.Sha256).ConfigureAwait(false);
+                    if (!mirror && next == upstreamUri) continue;
                     meter.Switched();
                     return new(received, Next: next);
                 }

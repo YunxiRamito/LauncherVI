@@ -11,18 +11,53 @@ namespace LauncherVI;
 /// <summary>把 Mod 包部署到目标构建目录（纯搬迁自 LauncherWorkshopStore.cs）。</summary>
 internal static partial class LauncherWorkshopStore
 {
-    private static bool IsViseEntry(string path) =>
-        path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
-        path.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) &&
-        path.Length > "plugins/.asi".Length && path.LastIndexOf('/') == "plugins".Length;
+    private static bool IsViseEntry(string path, string folder, string extension) =>
+        path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) &&
+        path.EndsWith(extension, StringComparison.OrdinalIgnoreCase) &&
+        path.Length > folder.Length + extension.Length && path.LastIndexOf('/') == folder.Length - 1;
+
+    private static bool IsViseScript(string path) =>
+        path.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase) &&
+        path.EndsWith(".luau", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsViseFolder(string path) =>
+        path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase);
+
+    // Some upstream archives include a bin/ wrapper, installer commands and a
+    // source tree. Only bin/scripts is an alternative payload, never arbitrary bin/.
+    private static bool IsWrappedScript(string path) =>
+        path.StartsWith("bin/scripts/", StringComparison.OrdinalIgnoreCase);
+
+    private static string VisePayloadPath(string path) => IsWrappedScript(path) ? path[4..] : path;
 
     private static string[] ViseEntries(ZipArchive archive)
     {
         var entries = archive.Entries.Where(e => e.Name.Length > 0)
             .Select(e => e.FullName.Replace('\\', '/')).ToArray();
+        if (entries.Any(p => p.StartsWith("bin/plugins/", StringComparison.OrdinalIgnoreCase)) ||
+            entries.Any(IsWrappedScript) && entries.Any(IsViseFolder))
+            throw new InvalidDataException("Unsupported or mixed VISE package layout.");
+        if (entries.Any(IsWrappedScript))
+        {
+            entries = entries.Select(VisePayloadPath).ToArray();
+            if (!entries.Any(IsViseScript)) throw new InvalidDataException("Missing bin/scripts entry point.");
+        }
+        bool hasScripts = entries.Any(IsViseScript);
         if (entries.Any(n => n.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)
-            || n.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase))) return [];
-        return entries.Where(IsViseEntry).Select(n => n.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
+            || n.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (hasScripts) throw new InvalidDataException("Mixed VISE and native layouts.");
+            return [];
+        }
+        // Preserve the pre-script local ID when an ASI package gains Luau companions.
+        var roots = entries.Where(n => IsViseEntry(n, "plugins/", ".asi")).ToArray();
+        if (roots.Length == 0 && hasScripts)
+        {
+            roots = entries.Where(n => IsViseEntry(n, "scripts/", ".luau")).ToArray();
+            if (roots.Length == 0) throw new InvalidDataException("Missing VISE script entry point.");
+        }
+        return roots.Select(n => n.ToLowerInvariant()).Order(StringComparer.Ordinal).ToArray();
     }
 
     internal static bool IsLocalViseZip(string path)
@@ -52,7 +87,7 @@ internal static partial class LauncherWorkshopStore
         item.InstallLayout == LauncherWorkshopCatalogParser.LayoutProxyRoot &&
         item.EffectiveProxyFiles.Contains("xinput1_4.dll", StringComparer.OrdinalIgnoreCase) &&
         item.PackageSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
-        LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out _);
+        item.TryPackage(out _);
 
     // Existing VODKA installations may host the core under bin/vise/. For new installs
     // the proxy must always sit beside the selected executable, never in a guessed folder.
@@ -99,10 +134,9 @@ internal static partial class LauncherWorkshopStore
         record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins || IsViseRuntime(record.Id);
 
     private static bool SafeVisePath(string path) =>
-        path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
+        IsViseFolder(path) && LocalModMigration.SafeRelative(path) &&
         !path.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) &&
-        path.Split('/').All(segment => segment.Length > 0 && !segment.EndsWith('.') && !segment.EndsWith(' ')
-            && segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0);
+        (!IsToggleablePlugin(path) || Path.GetFileName(path).Length + DisabledSuffix.Length <= 255);
 
     private static bool ViseFileMatches(WorkshopInstalledRecord record, string relative, string fullPath) =>
         record.FileHashes.TryGetValue(relative, out string? hash) &&
@@ -126,7 +160,25 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker,
         string language,
         LocalModMigration? migration = null,
-        WorkshopModUpdate? update = null)
+        WorkshopModUpdate? update = null,
+        IReadOnlyList<string>? dependencies = null)
+    {
+        lock (LauncherWorkshopRegistry.MutationGate)
+        {
+            var required = dependencies ?? [];
+            if (MissingDependency(registry.Load(), target, id, required) is { } missing)
+                return DependencyMissing(language, missing);
+            return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
+                installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
+                language, migration, update, required);
+        }
+    }
+
+    private static WorkshopOperationResult DeployChecked(
+        string packagePath, string packageFileName, string packageSha256, string id, string displayName, string version,
+        string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
+        ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
+        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -173,10 +225,10 @@ internal static partial class LauncherWorkshopStore
                 "VISE の導入先を特定できません。実行ファイルと既存のローダーを確認してください。"));
         if (vise && (visePrefix is null || !packageFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
             return new WorkshopOperationResult(false, Loc(language,
-                "请选择插件 ZIP，并确认根目录、bin/ 和 bin/vise/ 中只有一处包含 vise_core.dll。",
-                "請選擇外掛 ZIP，並確認根目錄、bin/ 和 bin/vise/ 中只有一處包含 vise_core.dll。",
-                "Choose a plugin ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
-                "プラグイン ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
+                "请选择 VISE 插件或脚本 ZIP，并确认根目录、bin/ 和 bin/vise/ 中只有一处包含 vise_core.dll。",
+                "請選擇 VISE 外掛或指令碼 ZIP，並確認根目錄、bin/ 和 bin/vise/ 中只有一處包含 vise_core.dll。",
+                "Choose a VISE plugin or script ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
+                "VISE プラグインまたはスクリプトの ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
         if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
             return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
@@ -267,7 +319,8 @@ internal static partial class LauncherWorkshopStore
 
             // A title-bar update may replace only unmodified tracked files. Use the same
             // staging, collision checks and rollback as VISE, including disabled files.
-            bool protectFiles = vise || update is not null;
+            var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
+            bool protectFiles = vise || update is not null || keepConfigs.Count != 0;
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (protectFiles && previous is not null)
             {
@@ -283,7 +336,7 @@ internal static partial class LauncherWorkshopStore
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
                         throw new InvalidDataException("Invalid Mod ledger path.");
-                    if (File.Exists(path) && ViseFileMatches(previous, rel, path))
+                    if (!keepConfigs.Contains(rel) && File.Exists(path) && ViseFileMatches(previous, rel, path))
                         owned.Add(path);
                 }
             }
@@ -295,6 +348,7 @@ internal static partial class LauncherWorkshopStore
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
             {
+                if (keepConfigs.Contains(pf.TargetRel)) continue;
                 if (!LauncherPaths.TryResolveInside(baseFull, pf.TargetRel.Replace('/', Path.DirectorySeparatorChar), out string resolvedDest))
                     return new WorkshopOperationResult(false, $"Mod 目标路径校验失败：{pf.TargetRel}");
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
@@ -348,6 +402,12 @@ internal static partial class LauncherWorkshopStore
 
             foreach (var pf in plannedFiles)
             {
+                if (keepConfigs.Contains(pf.TargetRel))
+                {
+                    trackedRelFiles.Add(pf.TargetRel);
+                    fileHashes[pf.TargetRel] = pf.Sha256;
+                    continue;
+                }
                 bool writeDisabled = preserveDisabledState && IsToggleablePlugin(pf.TargetRel);
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
@@ -390,9 +450,11 @@ internal static partial class LauncherWorkshopStore
                 InstalledPath = baseFull,
                 Files = trackedRelFiles,
                 FileHashes = fileHashes,
+                PlayerConfigs = keepConfigs.Count == 0 ? null : trackedRelFiles.Where(keepConfigs.Contains).ToList(),
                 Enabled = !preserveDisabledState,
                 DisabledFiles = disabledRelFiles,
                 InstallLayout = layout,
+                Dependencies = [.. dependencies],
                 ProxyFiles = deployedProxyNames.Count > 0 ? deployedProxyNames : [.. proxyFiles],
                 ProxyMarker = proxyMarker,
                 ConfigPath = LauncherWorkshopCatalogParser.NormalizeSafeConfigPathToken(configPath),
@@ -404,6 +466,8 @@ internal static partial class LauncherWorkshopStore
             else
                 registry.Upsert(modRecord);
             committed = true;
+            if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0)
+                ModMenu.ApplyPreferences(modRecord);
 
             LauncherLog.Write("workshop",
                 $"Deployed mod {id} ({version}, layout={layout}, proxy={useProxy}, {trackedRelFiles.Count} files) -> {target.Repo} ({baseFull})");
@@ -465,10 +529,9 @@ internal static partial class LauncherWorkshopStore
         List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles,
         bool migration = false)
     {
-        using var archive = ZipFile.OpenRead(zipPath);
+        using var archive = OpenPackage(zipPath);
         if (migration && archive.Entries.Count > 512) throw new InvalidDataException("Too many Mod files.");
         var validEntries = new List<(ZipArchiveEntry Entry, string NormName)>();
-        long totalUncompressed = 0;
 
         foreach (var entry in archive.Entries)
         {
@@ -479,15 +542,12 @@ internal static partial class LauncherWorkshopStore
                 !LocalModMigration.SafeRelative(norm))) throw new InvalidDataException("Unsafe Mod package path.");
             if (norm.Length == 0 || norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase))
                 continue;
-            totalUncompressed += entry.Length;
-            if (totalUncompressed > MaxPackageBytes * 2)
-                throw new InvalidDataException("压缩包解压后体积超出安全上限。");
             validEntries.Add((entry, norm));
         }
 
         bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
-        if (vise && !validEntries.Any(e => IsViseEntry(e.NormName)))
-            throw new InvalidDataException("VISE ZIP: plugins/*.asi missing.");
+        if (vise && ViseEntries(archive).Length == 0)
+            throw new InvalidDataException("VISE ZIP: expected plugins/*.asi or scripts/*.luau.");
         bool hasModsFolder = validEntries.Any(e => e.NormName.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
         bool hasProxyFolder = validEntries.Any(e => e.NormName.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase));
 
@@ -502,11 +562,13 @@ internal static partial class LauncherWorkshopStore
             switch (deployMode)
             {
                 case ResolvedModDeployMode.VisePlugins:
-                    if (!norm.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!SafeVisePath(norm) || entry.FullName[0] is '/' or '\\' ||
+                    string payload = VisePayloadPath(norm);
+                    if (!IsViseFolder(payload)) continue;
+                    if (!SafeVisePath(payload) || entry.FullName[0] is '/' or '\\' ||
+                        (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                         ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                         throw new InvalidDataException($"Invalid VISE entry: {norm}");
-                    targetRel = visePrefix + norm;
+                    targetRel = visePrefix + payload;
                     break;
                 case ResolvedModDeployMode.AppDataMods:
                 {
@@ -621,11 +683,11 @@ internal static partial class LauncherWorkshopStore
                 continue;
             }
 
-            string stagedFile = Path.Combine(tempStage, $"{stageIdx++}-{Path.GetFileName(cleanRel)}");
+            string stagedFile = Path.Combine(tempStage, $"file-{stageIdx++}");
             if (!LauncherPaths.TryResolveInside(tempStage, stagedFile, out string resolvedStage))
                 throw new InvalidDataException($"压缩包包含非法路径：{entry.FullName}");
 
-            entry.ExtractToFile(resolvedStage, overwrite: true);
+            ExtractChecked(entry, resolvedStage);
             plannedFiles.Add((resolvedStage, cleanRel, isProxy, ComputeFileSha256(resolvedStage)));
         }
     }
@@ -638,10 +700,10 @@ internal static partial class LauncherWorkshopStore
         CancellationToken cancellation,
         HttpClient? httpClientOverride,
         string language,
-        long declaredSize = 0)
+        long declaredSize = 0,
+        string hosting = "")
     {
-        using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(uri.AbsoluteUri, out _) ||
+        if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
             declaredSize is < 0 or > MaxPackageBytes)
             throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
                 "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
@@ -656,10 +718,15 @@ internal static partial class LauncherWorkshopStore
         }
         try
         {
-            string digest = await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
-                MaxPackageBytes, expectedSha256, Report, cancellation,
-                () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
-                    httpClientOverride, language, declaredSize)).ConfigureAwait(false);
+            string digest = await WorkshopPackageCache.FetchAsync(tempFile, expectedSha256, declaredSize, async () =>
+            {
+                using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+                return await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
+                    MaxPackageBytes, expectedSha256, Report, cancellation,
+                    () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
+                        httpClientOverride, language, declaredSize, hosting)).ConfigureAwait(false);
+            }, cancellation).ConfigureAwait(false);
+            Report(1, 1);
             return (true, string.Empty, digest);
         }
         catch (InvalidDataException invalid) { return (false, invalid.Message, string.Empty); }
@@ -670,24 +737,29 @@ internal static partial class LauncherWorkshopStore
     }
 
     private static async Task<string> DownloadWorkshopOriginAsync(Uri uri, string tempFile, string? expectedSha256,
-        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize)
+        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize,
+        string hosting)
     {
-        var client = httpClientOverride ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
+        bool external = hosting.Length != 0;
+        using var hosted = external && httpClientOverride is null ? HostedDownloads.CreateClient(hosting == "github") : null;
+        var client = httpClientOverride ?? hosted ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         idle.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
-            .ConfigureAwait(false);
+        using var response = external
+            ? await HostedDownloads.SendAsync(client, uri, hosting == "github", 0, idle.Token).ConfigureAwait(false)
+            : await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
-        if (contentLength is > MaxPackageBytes)
-        {
-            throw new InvalidDataException(Loc(language,
-                "安装包体积超过安全上限（128 MB）。",
-                "安裝包體積超過安全上限（128 MB）。",
-                "Package exceeds the 128 MB safety limit.",
-                "パッケージサイズが 128 MB の安全上限を超えています。"));
-        }
+        if (external && (response.StatusCode != System.Net.HttpStatusCode.OK ||
+            contentLength.HasValue && contentLength != declaredSize))
+            throw new InvalidDataException("External package size or status mismatch.");
+        InvalidDataException TooLarge() => new(Loc(language,
+            "安装包体积超过安全上限（1 GiB）。",
+            "安裝包體積超過安全上限（1 GiB）。",
+            "Package exceeds the 1 GiB safety limit.",
+            "パッケージサイズが 1 GiB の安全上限を超えています。"));
+        if (contentLength is > MaxPackageBytes) throw TooLarge();
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total = 0;
@@ -701,14 +773,7 @@ internal static partial class LauncherWorkshopStore
                 int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
-                if (total > MaxPackageBytes)
-                {
-                    throw new InvalidDataException(Loc(language,
-                        "安装包体积超过安全上限（128 MB）。",
-                        "安裝包體積超過安全上限（128 MB）。",
-                        "Package exceeds the 128 MB safety limit.",
-                        "パッケージサイズが 128 MB の安全上限を超えています。"));
-                }
+                if (total > MaxPackageBytes || external && total > declaredSize) throw TooLarge();
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
                 report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
@@ -743,25 +808,66 @@ internal static partial class LauncherWorkshopStore
         return Path.Combine(LauncherPaths.DownloadDir, "workshop-mods", LauncherPaths.SafeSegment(itemId));
     }
 
+    // Count all members before creating files, including entries a particular layout will skip.
+    private static ZipArchive OpenPackage(string path)
+    {
+        var stream = File.OpenRead(path);
+        try
+        {
+            if (stream.Length > MaxPackageBytes) throw new InvalidDataException("ZIP exceeds 1 GiB.");
+            var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+            long remaining = MaxExpandedBytes;
+            foreach (var entry in archive.Entries)
+            {
+                if (entry.Length < 0 || entry.Length > remaining)
+                    throw new InvalidDataException("Expanded ZIP exceeds 2 GiB.");
+                remaining -= entry.Length;
+            }
+            return archive;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    // A false uncompressed length must never allow writing more than the checked budget.
+    private static void ExtractChecked(ZipArchiveEntry entry, string destination)
+    {
+        using var input = entry.Open();
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        long remaining = entry.Length;
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            int read;
+            while ((read = input.Read(buffer)) > 0)
+            {
+                if (read > remaining) throw new InvalidDataException("ZIP entry exceeds declared length.");
+                output.Write(buffer, 0, read);
+                remaining -= read;
+            }
+            if (remaining != 0) throw new InvalidDataException("Truncated ZIP entry.");
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
     internal static List<string> ExtractZipSafely(string zipPath, string destinationRoot)
     {
         var tracked = new List<string>();
-        using var archive = ZipFile.OpenRead(zipPath);
-        long totalUncompressed = 0;
+        using var archive = OpenPackage(zipPath);
         foreach (var entry in archive.Entries)
         {
             if (string.IsNullOrEmpty(entry.Name))
                 continue;
-            totalUncompressed += entry.Length;
-            if (totalUncompressed > MaxPackageBytes * 2)
-                throw new InvalidDataException("压缩包解压后体积超出安全上限。");
             string candidate = Path.Combine(destinationRoot, entry.FullName);
             if (!LauncherPaths.TryResolveInside(destinationRoot, candidate, out string resolved))
                 throw new InvalidDataException($"压缩包包含非法路径：{entry.FullName}");
             string? dir = Path.GetDirectoryName(resolved);
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
-            entry.ExtractToFile(resolved, overwrite: true);
+            ExtractChecked(entry, resolved);
             string relative = Path.GetRelativePath(destinationRoot, resolved).Replace('\\', '/');
             tracked.Add(relative);
         }
@@ -790,8 +896,10 @@ internal static partial class LauncherWorkshopStore
                 toRemove.Add(rel.Replace('\\', '/'));
         }
 
+        var keepConfigs = ModMenu.ModifiedConfigs(record);
         foreach (string rel in toRemove)
         {
+            if (keepConfigs.Contains(rel)) continue;
             string candidate = Path.Combine(rootFull, rel.Replace('/', Path.DirectorySeparatorChar));
             if (!LauncherPaths.TryResolveInside(rootFull, candidate, out string resolved))
                 continue;
@@ -847,11 +955,12 @@ internal static partial class LauncherWorkshopStore
         return LauncherPaths.TryResolveInside(rootFull, candidate, out resolved) && File.Exists(resolved);
     }
 
-    /// <summary>可启用/禁用的插件文件：.dll 与 .asi（禁用靠改名加 .disabled）。</summary>
+    /// <summary>禁用时重命名插件和 VISE 脚本，资源及配置文件保持原位。</summary>
     private static bool IsToggleablePlugin(string relativePath) =>
         !string.IsNullOrWhiteSpace(relativePath) &&
         (relativePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
-         relativePath.EndsWith(".asi", StringComparison.OrdinalIgnoreCase));
+         relativePath.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) ||
+         IsViseScript(WithoutVisePrefix(relativePath)));
 
     private static bool IsProxyRelativePath(string relativePath, IReadOnlyList<string> proxyFiles)
     {

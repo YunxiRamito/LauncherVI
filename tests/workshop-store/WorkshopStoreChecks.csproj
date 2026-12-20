@@ -13,6 +13,7 @@
     <EmbeddedResource Include="../../docs/examples/community.actions.vi-menu.json" LogicalName="community.actions.vi-menu.json" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
+    <Compile Include="../../src/Connection/HostedDownloads.cs" Link="HostedDownloads.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Packages.cs" Link="RepositoryDownloadRoutes.Packages.cs" />
     <Compile Include="Program.cs" />
@@ -34,6 +35,10 @@
     <Compile Include="..\..\src\Theme\LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopCatalog.cs" Link="LauncherWorkshopCatalog.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.cs" Link="LauncherWorkshopStore.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.Dependencies.cs" Link="LauncherWorkshopStore.Dependencies.cs" />
+    <Compile Include="WorkshopDependencyChecks.cs" />
+    <Compile Include="WorkshopCacheChecks.cs" />
+    <Compile Include="ModBindingChecks.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Deploy.cs" Link="LauncherWorkshopStore.Deploy.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Migration.cs" Link="LauncherWorkshopStore.Migration.cs" />
     <Compile Include="..\..\src\Workshop\LocalModMigration.cs" Link="LocalModMigration.cs" />
@@ -42,6 +47,10 @@
     <Compile Include="..\..\src\Mcp\McpWindowsFiles.cs" Link="McpWindowsFiles.cs" />
     <Compile Include="..\..\src\Workshop\LauncherLocalMods.cs" Link="LauncherLocalMods.cs" />
     <Compile Include="..\..\src\Workshop\ModMenu.cs" Link="ModMenu.cs" />
+    <Compile Include="../../src/Workshop/WorkshopPackageCache.cs" Link="WorkshopPackageCache.cs" />
+    <Compile Include="../../src/Workshop/ModMenu.Bindings.cs" Link="ModMenu.Bindings.cs" />
+    <Compile Include="../../src/Workshop/ModConfigFiles.cs" Link="ModConfigFiles.cs" />
+    <EmbeddedResource Include="../../Resources/mod-config-profiles.json" LogicalName="LauncherVI.ModConfigProfiles" />
     <Compile Include="..\..\src\Engine\LauncherPortRegistry.cs" Link="LauncherPortRegistry.cs" />
   </ItemGroup>
 </Project>

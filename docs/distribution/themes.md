@@ -46,7 +46,7 @@ theme-packs/<id>/preview.webp                           预览图（可选）
 | `displayName` | 是 | 非空、≤128、无控制字符 |
 | `gameVariant` | 是 | `iv` / `v` / `v-legacy` / `v-new` / `ol` / `vi` |
 | `version` | 是 | `[0-9A-Za-z][0-9A-Za-z._-]{0,63}`，发布版本名（如 `20261203_1`） |
-| `sizeBytes` | 是 | 主题包字节数，>0 且 ≤ 256 MB（store 的归档上限） |
+| `sizeBytes` | 是 | 主题包字节数，>0 且 ≤ 1 GiB（1,073,741,824 字节） |
 | `sha256` | 是 | 64 位十六进制，必须与上传的字节一致 |
 | `url` | 是 | 对象键，或以目录同源（scheme+host+port）的绝对 https URL |
 | `previewImage` | 否 | 对象键或同源 URL，`.webp/.png/.jpg/.jpeg`；客户端目前只解析不拉取 |
@@ -59,6 +59,7 @@ theme-packs/<id>/preview.webp                           预览图（可选）
 - **坏条目跳过，不整份失效**：缺字段、类型不对、`gameVariant` 不认识、`sizeBytes` ≤0 或超上限、`sha256` 不是 64 位 hex、URL 跨域/带 `..`/不在 `theme-packs/` 下、对象键与 `id`+`version` 对不上、`id` 重复 —— 单条丢弃并计入 `Skipped`，其余照常显示。
 - **整份拒收**只有四种情况：不是 JSON、根不是对象、`packs` 不是数组、`schemaVersion` ≠ 1。此时界面显示「在线主题列表获取失败」+ 重试按钮，本地导入按钮仍然可用（不会整块空白）。
 - 目录最多读 256 条、文档最多 1 MB，超出部分忽略。
+- 主题包解压后总大小最多 2 GiB，单个媒体文件最多 64 MiB，`theme.json` 最多 1 MiB。归档超过 256 MiB 或解压后超过 512 MiB 时，请设置 `minLauncherVersion` 为 `1.0.3` 或更高版本。
 
 ## 三、发布（`scripts/publishing/launcher-theme-publish.cjs`）
 

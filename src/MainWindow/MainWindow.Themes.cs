@@ -612,10 +612,10 @@ public sealed partial class MainWindow
 
     private void PreserveKeySoundSource()
     {
-        if (_themeStoreUnavailable || _appearance.SelectedKeySoundPackId is not null)
+        if (_themeStoreUnavailable)
             return;
         var pinned = _appearance.KeySound.Pin(_installedThemePacks, _activeThemePack);
-        if (pinned.PackId is not null)
+        if (pinned.PackId is not null && pinned != _appearance.KeySound)
             AppearanceChanged(this, _appearance.WithKeySound(pinned));
     }
 

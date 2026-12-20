@@ -1383,6 +1383,8 @@ internal static class RepositoryExtras
         token.ThrowIfCancellationRequested();
         var original = new Uri(CanonicalExtraUrl(url, sha256), UriKind.Absolute);
         string? expected = sha256.Length > 0 ? sha256 : null;
+        bool github = HostedDownloads.Release(original, expected);
+        if (github && declaredSize > 0) maxBytes = Math.Min(maxBytes, declaredSize);
         bool automatic = RepositoryDownloadRoutes.Automatic;
         long offset = LengthOf(destination + ".part");
         long remaining = declaredSize > 0 ? Math.Max(0, declaredSize - offset) : 0;
@@ -1393,7 +1395,7 @@ internal static class RepositoryExtras
             if (!automatic || !RepositoryDownloadRoutes.Automatic || expected is not { Length: 64 }) return false;
             if (onCc) return true;
             var candidate = await RepositoryDownloadRoutes.ResolveAsync(original,
-                declaredSize > 0 ? declaredSize - received : 0, token, received, forceCc: true).ConfigureAwait(false);
+                declaredSize > 0 ? declaredSize - received : 0, token, received, forceCc: true, sha256: expected).ConfigureAwait(false);
             if (candidate == original) return false;
             alternate = candidate;
             return true;
@@ -1401,7 +1403,7 @@ internal static class RepositoryExtras
         try
         {
             var route = await RepositoryDownloadRoutes.ResolveAsync(original, remaining, token,
-                declaredSize > 0 ? 0 : offset).ConfigureAwait(false);
+                declaredSize > 0 ? 0 : offset, sha256: expected).ConfigureAwait(false);
             if (route != original)
             {
                 onCc = true;
@@ -1413,7 +1415,7 @@ internal static class RepositoryExtras
         catch (Exception error) when (!token.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
             error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or TimeoutException)
         {
-            if (!automatic)
+            if (!automatic && !(github && error is RepositoryNotMirroredException))
             {
                 if (error is RepositoryMirrorQuotaException) throw;
                 if (error is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
@@ -1443,7 +1445,7 @@ internal static class RepositoryExtras
             catch (Exception error) when (!token.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
                 error is HttpRequestException or IOException or InvalidDataException or TimeoutException)
             {
-                selected?.Invoke("R2");
+                selected?.Invoke(github ? "github.com" : "R2");
                 return await LauncherNet.DownloadAsync(original.OriginalString, destination, maxBytes,
                     progress, token, expected, idleTimeout, declaredSize, switched: true).ConfigureAwait(false);
             }

@@ -285,6 +285,7 @@ public sealed partial class WorkshopPane : UserControl
             _items = snapshot.Items;
             if (snapshot.ExtensionsError is null)
             {
+                LauncherWorkshopRegistry.Default().UpgradeDependencies(snapshot.Items);
                 _modUpdateCatalog = snapshot.Items;
                 _ = RecountModUpdatesAsync();
             }
@@ -630,11 +631,12 @@ public sealed partial class WorkshopPane : UserControl
             details.Add(T("workshopTargetRepos", "适配仓库：") + string.Join(" / ", item.TargetRepos));
         if (item.EffectiveDependencies.Count > 0)
         {
-            var names = item.EffectiveDependencies.Select(id =>
-                _items.FirstOrDefault(dep => string.Equals(dep.Id, id, StringComparison.OrdinalIgnoreCase))
-                    ?.LocalizedTitle(_language) ?? (string.Equals(id, LauncherWorkshopCatalogParser.ViseRuntimeId,
-                        StringComparison.OrdinalIgnoreCase) ? "VISE" : id));
-            details.Add(T("workshopDependenciesPrefix", "前置依赖：") + string.Join(" / ", names));
+            var required = WorkshopModDialogs.Requirements(item, _items, _language);
+            var prefix = isMod && required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" })
+                ? WorkshopModDialogs.RequiredCount(required.Length, _language) + " · "
+                : T("workshopDependenciesPrefix", "前置依赖：");
+            if (required.Length > 0)
+                details.Add(prefix + string.Join(" / ", required.Select(r => r.Name)));
         }
         if (modSummary is { InstalledRepoCount: > 0 })
         {
@@ -1035,7 +1037,7 @@ public sealed partial class WorkshopPane : UserControl
                 compatible && item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
-            catalog: catalog).ConfigureAwait(true);
+            catalog: catalog, targetItem: compatible ? item : null, installed: records).ConfigureAwait(true);
 
         if (picker.ManageConflict is { CanManage: true } selected)
         {
@@ -1068,6 +1070,21 @@ public sealed partial class WorkshopPane : UserControl
         {
             var installedIds = ComputeInstalledExtensionIdsForTargets(picker.InstallTargets);
             var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog, installedIds);
+            // An installed, disabled prerequisite must never be reinstalled or silently enabled.
+            var unavailable = depPlan.MissingDependencies.FirstOrDefault(dep => dep.Kind == "mod" &&
+                picker.InstallTargets.Any(target =>
+                    (dep.TargetRepos.Count != 0 && !dep.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) ||
+                    _installedRecords.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                        LauncherWorkshopStore.MatchesTargetBuild(r, target) && !LauncherWorkshopStore.DependencyActive(r))));
+            if (unavailable is not null || depPlan.CycleDetected || depPlan.UnresolvedDependencyIds.Count > 0)
+            {
+                state.IsError = true;
+                state.Message = T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。") + " " +
+                    (unavailable?.LocalizedTitle(_language) ?? string.Join(", ", depPlan.UnresolvedDependencyIds));
+                _states[key] = state;
+                RenderList();
+                return;
+            }
             // Check the entire plan before downloading or installing any earlier dependency.
             var incompatible = depPlan.MissingDependencies.FirstOrDefault(
                 dep => dep.IsThemeBlocked(LauncherThemeSupport.IsSupported)
@@ -1126,6 +1143,9 @@ public sealed partial class WorkshopPane : UserControl
         }
 
         if (_lifetime.IsCancellationRequested) return;
+        var approvedDependents = await WorkshopDependencyDialog.ConfirmAsync(
+            root, dialogTheme, _language, picker.RemoveRecords, uninstall: true);
+        if (approvedDependents is null || _lifetime.IsCancellationRequested) return;
         state.Busy = true;
         state.IsError = false;
         state.Progress = 0;
@@ -1182,13 +1202,13 @@ public sealed partial class WorkshopPane : UserControl
             foreach (var dep in dependenciesToInstall)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(dep.PackageUrl, out _))
+                if (!dep.TryPackage(out _))
                 {
                     state.IsError = true;
                     state.Message = string.Format(CultureInfo.CurrentCulture,
                         T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
                         dep.LocalizedTitle(_language),
-                        T("workshopRepoExtra", "随仓库可选组件部署"));
+                        dep.SourceOnly ? T("workshopSource", "源码/详情") : T("workshopRepoExtra", "随仓库可选组件部署"));
                     return;
                 }
 
@@ -1287,7 +1307,7 @@ public sealed partial class WorkshopPane : UserControl
                     removeRecords: [],
                     extProgress,
                     cancellation,
-                    language: _language).ConfigureAwait(true);
+                    language: _language, dependencyCatalog: catalog).ConfigureAwait(true);
 
                 if (depResult.InstalledCount > 0)
                     _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, dep.Kind, CancellationToken.None);
@@ -1313,7 +1333,8 @@ public sealed partial class WorkshopPane : UserControl
                 picker.RemoveRecords,
                 extProgress,
                 cancellation,
-                language: _language, update: update).ConfigureAwait(true);
+                language: _language, update: update, approvedDependents: approvedDependents,
+                dependencyCatalog: catalog).ConfigureAwait(true);
 
             state.IsError = !batchResult.Ok;
             string message = batchResult.Summary;
@@ -1364,7 +1385,7 @@ public sealed partial class WorkshopPane : UserControl
             : !records.Any(r =>
                 string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
                 LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
-                LauncherWorkshopStore.IsRecordPresentOnDisk(r));
+                LauncherWorkshopStore.DependencyActive(r));
 
     private HashSet<string> ComputeInstalledExtensionIdsForTargets(IReadOnlyList<ModTargetBuild> targets)
     {
@@ -1400,7 +1421,7 @@ public sealed partial class WorkshopPane : UserControl
 
         // Mods installed across EVERY selected target build (layout-aware, including appdata-mods)
         var activeMods = _installedRecords
-            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase) && LauncherWorkshopStore.IsRecordPresentOnDisk(r))
+            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase) && LauncherWorkshopStore.DependencyActive(r))
             .ToList();
 
         var candidateIds = activeMods.Select(r => r.Id).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -1414,7 +1435,9 @@ public sealed partial class WorkshopPane : UserControl
         }
         // A manually installed runtime has no ledger. Conversely, a disabled or partially
         // removed runtime can still have tracked files without a usable loader.
-        if (targets.All(target => LauncherWorkshopStore.VisePrefix(target.Directory) is not null))
+        if (targets.All(target => LauncherWorkshopStore.VisePrefix(target.Directory) is not null &&
+            !_installedRecords.Any(r => r.Id.Equals(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase) &&
+                LauncherWorkshopStore.MatchesTargetBuild(r, target) && !LauncherWorkshopStore.DependencyActive(r))))
             result.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
         else
             result.Remove(LauncherWorkshopCatalogParser.ViseRuntimeId);
@@ -1563,6 +1586,11 @@ public sealed partial class WorkshopPane : UserControl
 
     private void UninstallItem(WorkshopItem item)
     {
+        if (item.Kind == "mod")
+        {
+            _ = ManageModAsync(item);
+            return;
+        }
         SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();

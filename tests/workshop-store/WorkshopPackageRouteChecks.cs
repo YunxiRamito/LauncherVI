@@ -30,7 +30,101 @@ internal static partial class LauncherWorkshopStore
             if (!ok) throw new InvalidOperationException(message);
         }
 
+        const string release = "https://github.com/skicarver522/VI-Emotes/releases/download/v1.2.1/VI-Emotes-v1.2.1.zip";
+        const string author = "https://downloads.example.org/mods/author+v1";
+        WorkshopItem Catalog(string hosting, string url, long size = 512, string minimum = "1.0.3",
+            string? hash = null, bool vise = false)
+        {
+            var metadata = new Dictionary<string, object>
+            {
+                ["id"] = "community.demo", ["kind"] = vise ? "mod" : "plugin",
+                ["packageMode"] = vise ? "mod-package" : "code-plugin",
+                ["installLayout"] = vise ? "vise-plugins" : "mods-dir", ["minLauncherVersion"] = minimum,
+                [vise ? "visePackage" : "package"] = new { hosting, url, sha256 = hash ?? new string('a', 64), sizeBytes = size }
+            };
+            return LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new { items = new[] { metadata } })).Items.Single();
+        }
+        Expect(Catalog("github", release, 547231898, vise: true).TryPackage(out _) &&
+            Catalog("author", author).TryPackage(out _) && Catalog("author", author + "/%E6%B5%8B%20v1").TryPackage(out _),
+            "reviewed external package missing");
+        foreach (var item in new[] { Catalog("", release), Catalog("author", release), Catalog("github", author),
+            Catalog("author", author, 0), Catalog("github", release, 1073741825), Catalog("author", author, hash: new string('g', 64)),
+            Catalog("github", release, minimum: ""), Catalog("github", release, minimum: "1.0.2"),
+            Catalog("github", release.Replace("v1.2.1/", "latest/../")), Catalog("github", release + "/nested"),
+            Catalog("github", release.Replace("releases/download", "releases/latest/download")) })
+            Expect(!item.TryPackage(out _), "unsafe or unpinned package accepted");
+        foreach (var bad in new[] { "http://example.org/a", "https://127.0.0.1/a", "https://[::1]/a", "https://u:p@example.org/a",
+            "https://example.org:443/a", "https://example.org/a?b", "https://example.org/a#x", "https://example.org//a",
+            "https://example.org/a/../b", "https://example.org/a%2Fb", "https://example.org/%2e%2e", "https://example.org/%252e",
+            "https://example.org/%ff", "https://cdn.ramirinko.top/a", "https://raw.githubusercontent.com/a",
+            "https://api.github.com/a", "https://intranet/a", "https://test.local/a" })
+            Expect(!HostedDownloads.ValidUrl(bad, "author", out _), "unexpected author URL " + bad);
+        foreach (string ip in new[] { "127.0.0.1", "10.0.0.1", "169.254.169.254", "172.16.1.1", "192.168.0.1",
+            "100.64.1.2", "198.18.0.1", "0.0.0.0", "224.0.0.1", "::1", "::ffff:10.0.0.1", "fc00::42", "fe80::5", "2001:db8::1" })
+            Expect(!HostedDownloads.PublicAddress(IPAddress.Parse(ip)), "non-public author address " + ip);
+        Expect(HostedDownloads.PublicAddress(IPAddress.Parse("8.8.8.8")) &&
+            HostedDownloads.PublicAddress(IPAddress.Parse("2606:4700:4700::1111")), "public IP blocked");
+        using (var direct = HostedDownloads.CreateHandler(false))
+            Expect(!direct.UseProxy && !direct.UseCookies && !direct.AllowAutoRedirect && direct.Credentials == null &&
+                direct.ConnectCallback != null, "author transport must pin DNS and avoid proxy or credentials");
+        foreach (string mode in new[] { "valid", "short", "bad-hash", "overrun" })
+        {
+            // Each negative case must actually reach its own origin, even after a valid download.
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes("author fixture " + mode);
+            string digest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+            string file = Path.Combine(root, "author-" + mode + ".zip");
+            using var client = new HttpClient(new PackageHandler(request =>
+            {
+                Expect(request.RequestUri?.AbsoluteUri == author && request.Headers.Authorization == null &&
+                    !request.Headers.Contains("Cookie") && !request.Headers.Contains("X-Repository-Ticket"),
+                    "author request received credentials");
+                byte[] body = mode switch
+                {
+                    "short" => payload[..^1], "bad-hash" => new byte[payload.Length], "overrun" => [.. payload, 0], _ => payload
+                };
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) });
+            }));
+            RepositoryDownloadRoutes.WorkshopTestRoute = (true, true,
+                () => throw new InvalidOperationException("author download attempted CC"));
+            try
+            {
+                var result = await DownloadAndVerifyAsync(new Uri(author), file, digest, null, default, client, "en", payload.Length, "author");
+                Expect(result.Ok == (mode == "valid"), "author pinning: " + mode);
+            }
+            finally { RepositoryDownloadRoutes.WorkshopTestRoute = null; }
+        }
+        foreach (string mode in new[] { "ok", "author", "private", "twice", "lookalike" })
+        {
+            int calls = 0;
+            using var origin = new HttpClient(new PackageHandler(request =>
+            {
+                calls++;
+                Expect(request.Headers.Range?.Ranges.Single().From == 12 && request.Headers.Authorization == null &&
+                    !request.Headers.Contains("X-Repository-Ticket") && !request.Headers.Contains("Cookie"), "unsafe redirect headers");
+                if (calls == 2 && mode == "ok") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent));
+                var response = new HttpResponseMessage(HttpStatusCode.Found);
+                response.Headers.Location = new Uri(mode switch
+                {
+                    "private" => "https://127.0.0.1/file",
+                    "lookalike" => "https://release-assets.githubusercontent.com.example.org/file",
+                    _ => "https://release-assets.githubusercontent.com/github-production-release-asset/file?sig=opaque"
+                });
+                return Task.FromResult(response);
+            }));
+            try
+            {
+                using var response = await HostedDownloads.SendAsync(origin, new Uri(mode == "author" ? author : release),
+                    mode != "author", 12, default);
+                Expect(mode == "ok" && calls == 2, "unexpected external redirect accepted");
+            }
+            catch (HttpRequestException) when (mode != "ok")
+            {
+                Expect(calls == (mode == "twice" ? 2 : 1), "blocked redirect sent");
+            }
+        }
+
         foreach (string mode in new[] { "r2", "cc", "auto-quota", "manual-quota", "auto-ticket", "auto-hash",
+            "github-ranges", "github-404", "auto-github-hash", "auto-github-quota", "manual-github-quota",
             "manual-hash", "cc-ranges", "cc-theme", "auto-theme", "manual-theme", "auto-r2-first",
             "auto-r2-theme", "auto-r2-cancel", "manual-r2-failed", "auto-r2-timeout" })
         {
@@ -40,13 +134,17 @@ internal static partial class LauncherWorkshopStore
             bool r2First = mode.Contains("r2", StringComparison.Ordinal);
             bool retryMirror = mode is "auto-r2-first" or "auto-r2-theme" or "auto-r2-timeout";
             using var cancel = new CancellationTokenSource();
-            byte[] bytes = new byte[mode == "cc-ranges" ? 8 * 1024 * 1024 : 160];
+            bool github = mode.Contains("github");
+            bool rangesMode = mode.EndsWith("-ranges");
+            byte[] bytes = new byte[rangesMode ? 8 * 1024 * 1024 : 160];
             new Random(42).NextBytes(bytes);
+            System.Text.Encoding.ASCII.GetBytes(mode).CopyTo(bytes, 0);
             string digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             string key = theme ? "theme-packs/a/1.vitheme" : mode == "cc-ranges"
                 ? "workshop/data/leonidasub/2026.12.7/LocalizationPlus-Database-Radio-2026.12.7.zip"
                 : "workshop/demo/1.zip";
-            var uri = new Uri("https://dl.ramirinko.top/" + key);
+            if (github) key = "github-releases/" + digest;
+            var uri = new Uri(github ? release : "https://dl.ramirinko.top/" + key);
             string folder = Directory.CreateDirectory(Path.Combine(root, mode)).FullName;
             string destination = Path.Combine(folder, "package.zip");
             int r2 = 0, quota = 0, ticket = 0, cc = 0;
@@ -54,7 +152,8 @@ internal static partial class LauncherWorkshopStore
             using var origin = new HttpClient(new PackageHandler(request =>
             {
                 Expect(request.RequestUri == uri && request.Method == HttpMethod.Get, "Unexpected R2 endpoint");
-                Expect(!request.Headers.Contains("X-Repository-Ticket"), "Leaked CC ticket to R2");
+                Expect(!request.Headers.Contains("X-Repository-Ticket") && !request.Headers.Contains("X-Repository-Grant") &&
+                    request.Headers.Authorization == null, "CC credential leaked to origin");
                 r2++;
                 if (mode == "auto-r2-timeout") throw new TimeoutException();
                 if (mode == "auto-r2-cancel")
@@ -85,6 +184,7 @@ internal static partial class LauncherWorkshopStore
                     using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
                     Expect(request.Method == HttpMethod.Post && body.RootElement.GetProperty("path").GetString() == key, "Wrong ticket path");
                     if (mode == "auto-ticket") return new(HttpStatusCode.Forbidden);
+                    if (mode == "github-404") return new(HttpStatusCode.NotFound);
                     return new(HttpStatusCode.OK) { Content = body.RootElement.TryGetProperty("ranges", out var ranges)
                         ? JsonContent.Create(new { tickets = Enumerable.Range(0, ranges.GetArrayLength()).Select(Ticket).ToArray() })
                         : JsonContent.Create(new { ticket = Ticket(0) }) };
@@ -102,7 +202,7 @@ internal static partial class LauncherWorkshopStore
                     return new(HttpStatusCode.PartialContent) { Content = content };
                 }
                 Expect(token == Ticket(0), "Missing download ticket");
-                bool corrupt = mode is "auto-hash" or "manual-hash" or "auto-theme" or "manual-theme";
+                bool corrupt = mode is "auto-hash" or "manual-hash" or "auto-theme" or "manual-theme" or "auto-github-hash";
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(corrupt ? new byte[bytes.Length] : bytes) };
             }
 
@@ -117,8 +217,17 @@ internal static partial class LauncherWorkshopStore
                 }
                 else
                 {
-                    var result = await DownloadAndVerifyAsync(uri, destination, digest, null, cancel.Token, origin, "en", bytes.Length);
+                    var result = await DownloadAndVerifyAsync(uri, destination, digest, null, cancel.Token, origin, "en", bytes.Length,
+                        github ? "github" : "");
                     Expect(result.Ok && result.Sha256 == digest, "Bad workshop hash");
+                    if (mode is "cc" or "github-ranges")
+                    {
+                        string other = Path.Combine(folder, "other-build.zip");
+                        var hit = await DownloadAndVerifyAsync(uri, other, digest, null, cancel.Token, origin, "en",
+                            bytes.Length, github ? "github" : "");
+                        Expect(hit.Ok && File.ReadAllBytes(other).SequenceEqual(bytes), mode + " cache reuse");
+                        // The counters below must still describe only the first transfer.
+                    }
                 }
                 Expect(!manualFailure && File.ReadAllBytes(destination).SequenceEqual(bytes), mode + " unexpectedly succeeded");
             }
@@ -128,10 +237,10 @@ internal static partial class LauncherWorkshopStore
                 Expect(!Directory.EnumerateFiles(folder).Any(), mode + " left an invalid package");
             }
             finally { RepositoryDownloadRoutes.WorkshopTestRoute = null; }
-            Expect(r2 == (automatic || r2First ? 1 : 0), mode + " ignored the selected route");
+            Expect(r2 == (automatic || r2First || mode == "github-404" ? 1 : 0), mode + " ignored the selected route");
             Expect(quota == (r2First && !retryMirror ? 0 : 1), mode + " missing quota check");
-            Expect(ticket == (mode is "auto-quota" or "manual-quota" ? 0 : quota), mode + " wrong ticket count");
-            Expect(cc == (mode == "cc-ranges" ? 4 : mode == "auto-ticket" ? 0 : ticket), mode + " wrong mirror GET count");
+            Expect(ticket == (mode.EndsWith("quota") ? 0 : quota), mode + " wrong ticket count");
+            Expect(cc == (rangesMode ? 4 : mode is "auto-ticket" or "github-404" ? 0 : ticket), mode + " wrong mirror GET count");
             Expect(!Directory.EnumerateFiles(folder, "*.cc*").Any(), "Mirror staging file leaked");
         }
         using var blocked = new HttpClient(new PackageHandler(_ => throw new InvalidOperationException("Unexpected external request")));

@@ -1,0 +1,473 @@
+[
+  {
+    "id": "community.jf-pc-native-controls",
+    "version": "1.3.1",
+    "sha256": "730fca105a4c375c8a686dbdb078503b06b57169cf756cc7c8b33de8dad95492",
+    "anchor": "native_input.dll",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "MenuKey",
+          "type": "choice",
+          "label": {
+            "zh-CN": "打开设置面板",
+            "zh-Hant": "開啟設定面板",
+            "en": "Open settings",
+            "ja": "設定を開く"
+          },
+          "default": "F2",
+          "choices": ["F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12","F13","F14","F15","F16","F17","F18","F19","F20","F21","F22","F23","F24"],
+          "binding": {
+            "file": "native-input/native-input.ini",
+            "format": "ini",
+            "key": "MenuKey"
+          }
+        },
+        {
+          "key": "PhoneOnly",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "仅启用手机触控",
+            "zh-Hant": "僅啟用手機觸控",
+            "en": "Phone touchscreen only",
+            "ja": "スマホのタッチ操作のみ"
+          },
+          "default": false,
+          "binding": {
+            "file": "native-input/native-input.ini",
+            "format": "ini",
+            "key": "PhoneOnly",
+            "trueValue": "1",
+            "falseValue": "0"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.modmee-character-editor",
+    "version": "0.41.1",
+    "sha256": "12e163ded3d3b1f3afbf20ef9b2f932c64d02fdebe3ccbb3644fb8d2f16c4afc",
+    "anchor": "modmee.asi",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "editor_key",
+          "type": "choice",
+          "label": {
+            "zh-CN": "打开角色编辑器",
+            "zh-Hant": "開啟角色編輯器",
+            "en": "Open character editor",
+            "ja": "キャラクター編集を開く"
+          },
+          "default": "F5",
+          "choices": ["F1","F2","F3","F5","F6","F7","F8","F9","F10","F11","F12","F13","F14","F15","F16","F17","F18","F19","F20","F21","F22","F23","F24"],
+          "binding": {
+            "file": "modmee.ini",
+            "format": "ini",
+            "key": "editor_key"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "pandamart",
+    "version": "6",
+    "sha256": "e401385c53767e2c4b07eebf736299115f539a0804543b025d52ea448e1fc156",
+    "anchor": "pandamart.ini",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "sale_at_operation_percent",
+          "type": "slider",
+          "label": {
+            "zh-CN": "经营点销售比例（%）",
+            "zh-Hant": "經營點銷售比例（%）",
+            "en": "Sale at operation (%)",
+            "ja": "事業所での売却率（%）"
+          },
+          "default": 60,
+          "min": 0,
+          "max": 100,
+          "binding": {
+            "file": "pandamart.ini",
+            "format": "ini",
+            "section": "empire",
+            "key": "sale_at_operation_percent"
+          }
+        },
+        {
+          "key": "distance_bonus_percent_per_km",
+          "type": "slider",
+          "label": {
+            "zh-CN": "每公里距离加成（%）",
+            "zh-Hant": "每公里距離加成（%）",
+            "en": "Distance bonus per km (%)",
+            "ja": "1 km あたりの距離ボーナス（%）"
+          },
+          "default": 5,
+          "min": 0,
+          "max": 100,
+          "binding": {
+            "file": "pandamart.ini",
+            "format": "ini",
+            "section": "empire",
+            "key": "distance_bonus_percent_per_km"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.worldsmith",
+    "version": "2026.12.17",
+    "sha256": "888c963117310715a5068ec07a9333c691a04b9cceb3427eec5c5768014b4d53",
+    "anchor": "worldsmith.dll",
+    "localAppData": "worldsmith",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "menu_corner",
+          "type": "choice",
+          "label": {
+            "zh-CN": "菜单位置 · 0 左上  1 右上  2 左下  3 右下",
+            "zh-Hant": "選單位置 · 0 左上  1 右上  2 左下  3 右下",
+            "en": "Menu corner · 0 top left, 1 top right, 2 bottom left, 3 bottom right",
+            "ja": "メニュー位置 · 0 左上  1 右上  2 左下  3 右下"
+          },
+          "default": "0",
+          "choices": [
+            "0",
+            "1",
+            "2",
+            "3"
+          ],
+          "binding": {
+            "file": "settings.txt",
+            "format": "txt",
+            "key": "menu_corner"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.leonidasub",
+    "version": "0.2.1",
+    "sha256": "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787",
+    "anchor": "LeonidaSub.asi",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "enabled",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "启用字幕",
+            "zh-Hant": "啟用字幕",
+            "en": "Enable subtitles",
+            "ja": "字幕を有効化"
+          },
+          "default": true,
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "general",
+            "key": "enabled"
+          }
+        },
+        {
+          "key": "ui_language",
+          "type": "choice",
+          "label": {
+            "zh-CN": "界面语言",
+            "zh-Hant": "介面語言",
+            "en": "Interface language",
+            "ja": "表示言語"
+          },
+          "default": "auto",
+          "choices": [
+            "auto",
+            "en",
+            "zh-Hans"
+          ],
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "general",
+            "key": "ui_language"
+          }
+        },
+        {
+          "key": "language",
+          "type": "choice",
+          "label": {
+            "zh-CN": "字幕语言",
+            "zh-Hant": "字幕語言",
+            "en": "Subtitle language",
+            "ja": "字幕の言語"
+          },
+          "default": "zh-Hans",
+          "choices": [
+            "zh-Hans",
+            "zh-Hant"
+          ],
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "general",
+            "key": "language"
+          }
+        },
+        {
+          "key": "hide_when_unfocused",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "切换窗口时隐藏",
+            "zh-Hant": "切換視窗時隱藏",
+            "en": "Hide when unfocused",
+            "ja": "非アクティブ時に隠す"
+          },
+          "default": true,
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "general",
+            "key": "hide_when_unfocused"
+          }
+        },
+        {
+          "key": "outline",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "字幕描边",
+            "zh-Hant": "字幕描邊",
+            "en": "Text outline",
+            "ja": "文字の縁取り"
+          },
+          "default": true,
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "render",
+            "key": "outline"
+          }
+        },
+        {
+          "key": "ui_scale",
+          "type": "number",
+          "label": {
+            "zh-CN": "界面缩放",
+            "zh-Hant": "介面縮放",
+            "en": "UI scale",
+            "ja": "表示倍率"
+          },
+          "default": 1,
+          "min": 0.5,
+          "max": 2.5,
+          "step": 0.05,
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "render",
+            "key": "ui_scale"
+          }
+        },
+        {
+          "key": "opacity",
+          "type": "number",
+          "label": {
+            "zh-CN": "不透明度",
+            "zh-Hant": "不透明度",
+            "en": "Opacity",
+            "ja": "不透明度"
+          },
+          "default": 1,
+          "min": 0,
+          "max": 1,
+          "step": 0.05,
+          "binding": {
+            "file": "LeonidaSub.toml",
+            "format": "toml",
+            "section": "render",
+            "key": "opacity"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.vi-emotes",
+    "title": "VI Emotes",
+    "version": "1.2.1",
+    "sha256": "4141b67f0c73a31d62f3fa47cf11ab55e0179df65adbf4ccf131b47525671a68",
+    "anchor": "vi_emotes.luau",
+    "extra": true,
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "wheel_key",
+          "type": "choice",
+          "label": {
+            "zh-CN": "动作轮盘键",
+            "zh-Hant": "動作輪盤鍵",
+            "en": "Emote wheel key",
+            "ja": "エモートホイールのキー"
+          },
+          "default": "B",
+          "choices": ["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z"],
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "wheel_key"
+          }
+        },
+        {
+          "key": "party_auto",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "自动派对模式",
+            "zh-Hant": "自動派對模式",
+            "en": "Automatic party mode",
+            "ja": "自動パーティーモード"
+          },
+          "default": false,
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "party_auto"
+          }
+        },
+        {
+          "key": "sync_max",
+          "type": "slider",
+          "label": {
+            "zh-CN": "最多同步 NPC 数",
+            "zh-Hant": "最多同步 NPC 數",
+            "en": "Maximum synced NPCs",
+            "ja": "同期する NPC の上限"
+          },
+          "default": 500,
+          "min": 1,
+          "max": 500,
+          "visibleWhen": {
+            "key": "party_auto",
+            "equals": true
+          },
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "sync_max"
+          }
+        },
+        {
+          "key": "sync_radius",
+          "type": "slider",
+          "label": {
+            "zh-CN": "同步范围（米）",
+            "zh-Hant": "同步範圍（公尺）",
+            "en": "Sync radius (m)",
+            "ja": "同期範囲（m）"
+          },
+          "default": 500,
+          "min": 10,
+          "max": 500,
+          "visibleWhen": {
+            "key": "party_auto",
+            "equals": true
+          },
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "sync_radius"
+          }
+        },
+        {
+          "key": "music",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "播放音乐",
+            "zh-Hant": "播放音樂",
+            "en": "Play music",
+            "ja": "音楽を再生"
+          },
+          "default": true,
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "music"
+          }
+        },
+        {
+          "key": "music_volume",
+          "type": "number",
+          "label": {
+            "zh-CN": "音乐音量（1 为原音量）",
+            "zh-Hant": "音樂音量（1 為原音量）",
+            "en": "Music volume (1 = original)",
+            "ja": "音楽の音量（1 が標準）"
+          },
+          "default": 1,
+          "min": 0.25,
+          "max": 2,
+          "step": 0.05,
+          "visibleWhen": {
+            "key": "music",
+            "equals": true
+          },
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "music_volume"
+          }
+        },
+        {
+          "key": "ui_sounds",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "界面音效",
+            "zh-Hant": "介面音效",
+            "en": "UI sounds",
+            "ja": "操作音"
+          },
+          "default": true,
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "ui_sounds"
+          }
+        },
+        {
+          "key": "cancel_on_move",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "移动时取消动作",
+            "zh-Hant": "移動時取消動作",
+            "en": "Cancel on movement",
+            "ja": "移動時に解除"
+          },
+          "default": true,
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "cancel_on_move"
+          }
+        }
+      ]
+    }
+  }
+]

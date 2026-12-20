@@ -21,7 +21,7 @@ internal static partial class RepositoryDownloadRoutes
         Func<Task<string>> fromOrigin, Func<Exception, bool>? retryable = null)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (!IsR2(original)) return await fromOrigin().ConfigureAwait(false);
+        if (!IsMirrorable(original, expected)) return await fromOrigin().ConfigureAwait(false);
         if (size < 0 || size > limit || limit <= 0) throw new InvalidDataException("Invalid package size");
         bool triedCc = false, automatic = Automatic;
         Task<string?> Mirror(bool force) => TryDownloadPackageCcAsync(original, destination, size, limit,
@@ -29,7 +29,7 @@ internal static partial class RepositoryDownloadRoutes
         if (await Mirror(false).ConfigureAwait(false) is { } digest) return digest;
         cancellation.ThrowIfCancellationRequested();
         OnlineOperation.SessionToken.ThrowIfCancellationRequested();
-        ReportRoute(false, triedCc);
+        ReportRoute(false, triedCc, !IsR2(original));
         try { return await fromOrigin().ConfigureAwait(false); }
         catch (Exception error) when (automatic && !triedCc && Automatic &&
             !cancellation.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
@@ -48,13 +48,14 @@ internal static partial class RepositoryDownloadRoutes
         Action onCcAttempt, bool switched)
     {
         cancellation.ThrowIfCancellationRequested();
-        if (!IsR2(original)) return null;
+        if (!IsMirrorable(original, expected)) return null;
         bool automatic = Automatic;
         string scratch = destination + "." + Guid.NewGuid().ToString("N") + ".cc";
         var timeout = TimeSpan.FromSeconds(30);
         try
         {
-            var uri = await ResolveAsync(original, size, cancellation, onCcAttempt: onCcAttempt, forceCc: switched).ConfigureAwait(false);
+            var uri = await ResolveAsync(original, size, cancellation, onCcAttempt: onCcAttempt, forceCc: switched,
+                sha256: expected).ConfigureAwait(false);
             if (uri == original) return null;
             using var client = CreateTransferClient(uri) ?? throw new HttpRequestException("CC 文件地址无效。");
             ReportRoute(true, switched);
@@ -114,7 +115,7 @@ internal static partial class RepositoryDownloadRoutes
         catch (Exception error) when (!cancellation.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
             error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or TimeoutException)
         {
-            if (!automatic)
+            if (!automatic && !(error is RepositoryNotMirroredException && HostedDownloads.Release(original, expected)))
                 throw new HttpRequestException(error is RepositoryMirrorQuotaException ? error.Message :
                     "CC 安装包下载或校验失败，请稍后重试或切换到 R2。", error);
             return null;

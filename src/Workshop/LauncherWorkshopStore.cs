@@ -25,6 +25,7 @@ internal enum WorkshopInstallState
     UpdateAvailable,
     BuiltIn,
     RepoExtraOnly,
+    SourceOnly,
 }
 
 internal sealed record ModTargetBuild(
@@ -72,6 +73,11 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("fileHashes")]
     public Dictionary<string, string> FileHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // Remember preserved configuration even if a subsequent package drops its menu.
+    [JsonPropertyName("playerConfigs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? PlayerConfigs { get; set; }
+
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
 
@@ -80,6 +86,10 @@ internal sealed class WorkshopInstalledRecord
 
     [JsonPropertyName("installLayout")]
     public string InstallLayout { get; set; } = LauncherWorkshopCatalogParser.LayoutModsDir;
+
+    // Null means this pre-1.0.3 record has not yet seen its matching catalog entry.
+    [JsonPropertyName("dependencies")]
+    public List<string>? Dependencies { get; set; }
 
     [JsonPropertyName("proxyFiles")]
     public List<string> ProxyFiles { get; set; } = [];
@@ -147,6 +157,7 @@ internal sealed partial class LauncherWorkshopRegistry
     internal const int CurrentSchemaVersion = 2;
 
     private static readonly object s_gate = new();
+    internal static object MutationGate => s_gate;
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
         WriteIndented = true,
@@ -441,7 +452,8 @@ internal sealed partial class LauncherWorkshopRegistry
 /// </summary>
 internal static partial class LauncherWorkshopStore
 {
-    internal const long MaxPackageBytes = 128L * 1024 * 1024;
+    internal const long MaxPackageBytes = 1L << 30;
+    internal const long MaxExpandedBytes = MaxPackageBytes * 2;
     internal const string DisabledSuffix = ".disabled";
 
     private static readonly HashSet<string> s_nativeModsRepos = new(StringComparer.OrdinalIgnoreCase)
@@ -592,6 +604,7 @@ internal static partial class LauncherWorkshopStore
 
         if (string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase))
         {
+            if (item.SourceOnly) return WorkshopInstallState.SourceOnly;
             var summary = InspectModInstalls(item, records);
             if (summary.InstalledRepoCount > 0)
                 return summary.HasUpdate ? WorkshopInstallState.UpdateAvailable : WorkshopInstallState.Installed;
@@ -795,7 +808,8 @@ internal static partial class LauncherWorkshopStore
             return false;
 
         var info = new FileInfo(filePath);
-        if (info.Length <= 0 || info.Length > MaxPackageBytes)
+        // This probe loads a single proxy DLL into memory. Its budget is independent of ZIP size.
+        if (info.Length <= 0 || info.Length > 128L * 1024 * 1024)
             return false;
 
         byte[] utf8Needle = Encoding.UTF8.GetBytes(marker.ToLowerInvariant());
@@ -885,7 +899,9 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null,
         HttpClient? httpClientOverride = null,
         Func<string, string?>? runningProcessChecker = null,
-        string language = "zh-CN", WorkshopModUpdate? update = null)
+        string language = "zh-CN", WorkshopModUpdate? update = null,
+        IReadOnlyList<WorkshopInstalledRecord>? approvedDependents = null,
+        IReadOnlyList<WorkshopItem>? dependencyCatalog = null)
     {
         if (update is not null && (item != update.Item || installTargets is not [var only] ||
             only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
@@ -918,7 +934,7 @@ internal static partial class LauncherWorkshopStore
         {
             if (installTargets.Count > 0)
             {
-                if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out var uri))
+                if (!item.TryPackage(out var uri))
                 {
                     string msg = Loc(language,
                         "该 Mod 没有可信下载地址。",
@@ -949,13 +965,14 @@ internal static partial class LauncherWorkshopStore
                 {
                     string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
                     string rawFileName = Path.GetFileName(uri!.AbsolutePath);
-                    if (!string.IsNullOrWhiteSpace(rawFileName) && rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
+                    if (item.PackageHosting.Length == 0 && !string.IsNullOrWhiteSpace(rawFileName) &&
+                        rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
                         fileName = rawFileName;
 
                     downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
                     var (dlOk, dlErr, sha) = await DownloadAndVerifyAsync(
                         uri!, downloadedFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                        cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
+                        cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
@@ -988,7 +1005,7 @@ internal static partial class LauncherWorkshopStore
                             target: target,
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
-                            language: language, update: update);
+                            language: language, update: update, dependencies: ModDependencies(item, dependencyCatalog));
                         if (res.Ok)
                             installedCount++;
                         else
@@ -1003,7 +1020,7 @@ internal static partial class LauncherWorkshopStore
             foreach (var rec in removeRecords)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var res = UninstallModRecord(rec, reg, runningProcessChecker, language);
+                var res = UninstallModRecord(rec, reg, runningProcessChecker, language, approvedDependents);
                 if (res.Ok)
                     uninstalledCount++;
                 else
@@ -1082,10 +1099,10 @@ internal static partial class LauncherWorkshopStore
         if (fileInfo.Length <= 0 || fileInfo.Length > MaxPackageBytes)
         {
             string msg = Loc(language,
-                "本地 Mod 文件为空或超过 128 MB 安全上限。",
-                "本機 Mod 檔案為空或超過 128 MB 安全上限。",
-                "Local mod file is empty or exceeds the 128 MB safety limit.",
-                "ローカル Mod ファイルが空か、128 MB の安全上限を超えています。");
+                "本地 Mod 文件为空或超过 1 GiB 安全上限。",
+                "本機 Mod 檔案為空或超過 1 GiB 安全上限。",
+                "Local mod file is empty or exceeds the 1 GiB safety limit.",
+                "ローカル Mod ファイルが空か、1 GiB の安全上限を超えています。");
             return new ModBatchOperationResult(false, msg, 0, 0, 1, []);
         }
 
@@ -1106,7 +1123,7 @@ internal static partial class LauncherWorkshopStore
         string displayName = string.IsNullOrWhiteSpace(displayNameOverride) ? stem : displayNameOverride.Trim();
         string fileName = Path.GetFileName(sourceFilePath);
 
-        // Use the ASI entry points, not a versioned ZIP filename, as the local VISE identity.
+        // VISE identity follows the ASI or Luau entry points across archive renames.
         string layout = LauncherWorkshopCatalogParser.LayoutModsDir;
         List<string> detectedProxyFiles = [];
         if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase))
@@ -1180,6 +1197,9 @@ internal static partial class LauncherWorkshopStore
                 ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked));
         }
 
+        if (installedCount > 0 && migration is null)
+            WorkshopPackageCache.RememberAsync(sourceFilePath, sha, fileInfo.Length, CancellationToken.None)
+                .GetAwaiter().GetResult();
         string summary = BuildBatchSummary(language, displayName, installedCount, 0, failedCount, details);
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
     }
@@ -1228,7 +1248,7 @@ internal static partial class LauncherWorkshopStore
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new WorkshopOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
 
-        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out var uri))
+        if (!item.TryPackage(out var uri))
             return new WorkshopOperationResult(false, Loc(language,
                 "该扩展没有可信下载地址。",
                 "該擴充功能沒有可信下載位址。",
@@ -1238,7 +1258,7 @@ internal static partial class LauncherWorkshopStore
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
         string fileName = Path.GetFileName(uri!.AbsolutePath);
-        if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        if (item.PackageHosting.Length != 0 || string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             fileName = LauncherPaths.SafeSegment(item.Id) + ".zip";
         string tempFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
 
@@ -1246,7 +1266,7 @@ internal static partial class LauncherWorkshopStore
         {
             var (dlOk, dlErr, actualHash) = await DownloadAndVerifyAsync(
                 uri!, tempFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
+                cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
             if (!dlOk)
                 return new WorkshopOperationResult(false, dlErr);
 
@@ -1330,6 +1350,7 @@ internal static partial class LauncherWorkshopStore
                 proxyFiles: item.EffectiveProxyFiles,
                 proxyMarker: item.ProxyMarker,
                 configPath: item.ConfigPath,
+                dependencies: ModDependencies(item),
                 target: targetBuild,
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
@@ -1349,7 +1370,7 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    internal static WorkshopOperationResult SetModEnabled(
+    private static WorkshopOperationResult SetModEnabledCore(
         WorkshopInstalledRecord record,
         bool enable,
         LauncherWorkshopRegistry? registry = null,
@@ -1515,7 +1536,7 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    internal static WorkshopOperationResult UninstallModRecord(
+    private static WorkshopOperationResult UninstallModRecordCore(
         WorkshopInstalledRecord record,
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null,
@@ -1537,15 +1558,6 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsXboxTrigger(record.Id))
                 return ChangeXboxTrigger(record, null, reg, language);
-            if (IsViseRuntime(record.Id) && reg.FindByRepo(record.TargetRepo).Any(other =>
-                other.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
-                LauncherWorkshopRegistry.SameNormalizedPath(other.InstalledPath, record.InstalledPath) &&
-                IsRecordPresentOnDisk(other)))
-                return new(false, Loc(language,
-                    "请先卸载此仓库中依赖 VISE 的插件。",
-                    "請先解除安裝此儲存庫中依賴 VISE 的外掛。",
-                    "Uninstall the plugins that depend on VISE in this build first.",
-                    "このビルドで VISE に依存するプラグインを先に削除してください。"));
             CleanupTrackedModFiles(record);
             reg.RemoveRecord(record);
             LauncherLog.Write("workshop", $"Uninstalled mod {record.Id} from {record.TargetRepo} ({record.InstalledPath})");
@@ -1664,7 +1676,7 @@ internal static partial class LauncherWorkshopStore
         return $"「{displayName}」" + string.Join(" · ", parts);
     }
 
-    private static string Loc(string language, string zhCn, string zhTw, string en, string ja) =>
+    internal static string Loc(string language, string zhCn, string zhTw, string en, string ja) =>
         language.ToLowerInvariant() switch
         {
             "zh-hant" or "zh-tw" => zhTw,

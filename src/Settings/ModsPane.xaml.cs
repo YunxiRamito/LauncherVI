@@ -170,7 +170,21 @@ public sealed partial class ModsPane : UserControl
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        if (remembered.Count == 0)
+        foreach (var (id, title, menu) in ModMenu.ExtraMenus(LauncherInstalledBuilds.Load()))
+        {
+            var button = CreateActionButton($"{title} · {T("modsMenu", "菜单")}",
+                "ModsExtraMenu_" + id);
+            button.Click += async (_, _) =>
+            {
+                if (_modActionBusy) return;
+                _modActionBusy = true;
+                try { await ShowMenuAsync(menu, title); }
+                catch (Exception) { StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。"); }
+                finally { _modActionBusy = false; }
+            };
+            ExtrasHost.Children.Add(button);
+        }
+        if (remembered.Count == 0 && ExtrasHost.Children.Count == 0)
         {
             ExtrasHost.Children.Add(new TextBlock
             {
@@ -468,14 +482,16 @@ public sealed partial class ModsPane : UserControl
         AutomationProperties.SetAutomationId(toggle, $"ModToggle_{safeKey}");
         AutomationProperties.SetName(toggle, $"{mod.EffectiveDisplayName} ({mod.TargetRepo})");
         bool syncingToggle = false;
-        toggle.Toggled += (_, _) =>
+        toggle.Toggled += async (_, _) =>
         {
-            if (syncingToggle)
+            if (syncingToggle || !toggle.IsEnabled)
                 return;
             bool desired = toggle.IsOn;
-            var res = LauncherWorkshopStore.SetModEnabled(mod, desired, language: _language);
-            StatusText.Text = res.Message;
-            if (!res.Ok)
+            toggle.IsEnabled = false;
+            bool changed;
+            try { changed = await ChangeTrackedModAsync(mod, desired); }
+            finally { toggle.IsEnabled = true; }
+            if (!changed)
             {
                 syncingToggle = true;
                 toggle.IsOn = !desired;
@@ -514,15 +530,7 @@ public sealed partial class ModsPane : UserControl
         var actions = BuildModActions(safeKey,
             menu is null ? null : () => ShowMenuAsync(menu, mod.EffectiveDisplayName),
             mod.SourceType == "workshop" && CheckUpdateAsync is not null ? () => CheckUpdateAsync(mod) : null,
-            async () =>
-            {
-                if (!await ConfirmRemovalAsync(mod)) return;
-                var res = LauncherWorkshopStore.UninstallModRecord(mod, language: _language);
-                StatusText.Text = res.Message;
-                if (!res.Ok) return;
-                ModsChanged?.Invoke(this, EventArgs.Empty);
-                Refresh();
-            });
+            () => RemoveTrackedModAsync(mod));
 
         stack.Children.Add(actions);
         stack.Children.Add(new TextBlock
@@ -655,49 +663,6 @@ public sealed partial class ModsPane : UserControl
             : full;
     }
 
-    /// <summary>
-    /// 单个文件开关之后按磁盘实际状态重算整条记录：全部文件都禁用时记录才是禁用，
-    /// 任意一个重新启用就回到启用。返回 true 表示卡片状态需要重建。
-    /// </summary>
-    private static bool SyncRecordStateFromDisk(WorkshopInstalledRecord record)
-    {
-        var registry = LauncherWorkshopRegistry.Default();
-        var records = registry.Load();
-        var target = records.FirstOrDefault(candidate =>
-            string.Equals(candidate.Id, record.Id, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(candidate.Kind, record.Kind, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(candidate.TargetRepo, record.TargetRepo, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(candidate.InstalledPath, record.InstalledPath, StringComparison.OrdinalIgnoreCase));
-        if (target is null)
-            return false;
-
-        bool anyEnabled = false;
-        bool anyToggleable = false;
-        var disabled = new List<string>();
-        foreach (string relative in target.Files)
-        {
-            if (string.IsNullOrWhiteSpace(relative)
-                || !LauncherLocalMods.IsModFileName(Path.GetFileName(relative)))
-                continue;
-            anyToggleable = true;
-            string full = Path.Combine(target.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(full))
-                anyEnabled = true;
-            if (File.Exists(full + LauncherLocalMods.DisabledSuffix))
-                disabled.Add(relative + LauncherLocalMods.DisabledSuffix);
-        }
-
-        bool enabled = !anyToggleable || anyEnabled;
-        bool changed = target.Enabled != enabled ||
-                       !target.DisabledFiles.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-                           .SequenceEqual(disabled.OrderBy(f => f, StringComparer.OrdinalIgnoreCase));
-        if (!changed)
-            return false;
-        target.Enabled = enabled;
-        target.DisabledFiles = disabled;
-        registry.Save(records);
-        return true;
-    }
 
     /// <summary>
     /// 汇总当前下拉目录 + 所有已安装 Mod 记录的实际插件文件。
@@ -766,11 +731,13 @@ public sealed partial class ModsPane : UserControl
     /// </summary>
     private void UpdateLocalBatchButton(IReadOnlyList<string> entries)
     {
-        int enabledDlls = 0;
-        int disabledDlls = 0;
+        string? selected = SelectedFolder()?.Path;
+        var records = RecordsInFolder(selected);
+        int enabledDlls = records.Count(r => r.Enabled);
+        int disabledDlls = records.Count - enabledDlls;
         foreach (string entry in entries)
         {
-            if (Directory.Exists(entry))
+            if (Directory.Exists(entry) || !LauncherWorkshopRegistry.SameNormalizedPath(Path.GetDirectoryName(entry), selected))
                 continue;
             string name = Path.GetFileName(entry);
             if (LauncherLocalMods.IsDisabledName(name))
@@ -800,6 +767,11 @@ public sealed partial class ModsPane : UserControl
         AutomationProperties.SetName(LocalFilesBatchButton, label);
     }
 
+    private static List<WorkshopInstalledRecord> RecordsInFolder(string? folder) =>
+        LauncherWorkshopRegistry.Default().Load().Where(r => r.Kind == "mod" &&
+            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, folder) &&
+            LauncherWorkshopStore.IsRecordPresentOnDisk(r)).ToList();
+
     private async void LocalFilesBatchButton_Click(object sender, RoutedEventArgs e)
     {
         var folder = SelectedFolder();
@@ -809,27 +781,22 @@ public sealed partial class ModsPane : UserControl
         LocalFilesBatchButton.IsEnabled = false;
         try
         {
-            // 「全部」要连记录一起切：只改文件的话，上方卡片仍会显示已启用。
-            var records = LauncherWorkshopRegistry.Default().Load()
-                .Where(record => string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
-                                 && Directory.Exists(record.InstalledPath))
-                .ToList();
-            var recordResults = await Task.Run(() => records
-                .Select(record => LauncherWorkshopStore.SetModEnabled(record, enable, language: _language))
-                .ToList()).ConfigureAwait(true);
-
-            // 当前目录里不属于任何记录的独立 Mod 文件再批量处理一次。
+            var records = RecordsInFolder(folder.Path).Where(r => r.Enabled != enable).ToList();
+            IReadOnlyList<WorkshopInstalledRecord>? approved = enable ? [] : await ConfirmImpactAsync(records, false);
+            if (approved is null) return;
+            var changed = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
+            if (!changed.Ok)
+            {
+                StatusText.Text = changed.Message;
+                SoundRequested?.Invoke(this, "back");
+                return;
+            }
+            // The file operation excludes every ledger-owned file, including disabled files.
             var folderResult = await Task.Run(() =>
                 LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language)).ConfigureAwait(true);
-
-            bool ok = folderResult.Ok && recordResults.All(result => result.Ok);
+            bool ok = folderResult.Ok;
             if (!ok)
-            {
-                var failed = recordResults.FirstOrDefault(result => !result.Ok);
-                StatusText.Text = !folderResult.Ok
-                    ? folderResult.Message
-                    : failed?.Message ?? T("modsLocalBatchFailed", "部分 Mod 未能切换，请查看日志。");
-            }
+                StatusText.Text = folderResult.Message;
             else if (records.Count == 0)
             {
                 StatusText.Text = folderResult.Message;
@@ -842,6 +809,7 @@ public sealed partial class ModsPane : UserControl
                     records.Count, folderResult.Changed);
             }
             SoundRequested?.Invoke(this, ok ? "toggle" : "back");
+            ModsChanged?.Invoke(this, EventArgs.Empty);
             RenderWorkshopMods();
             RenderLocalFiles();
         }
@@ -1172,14 +1140,21 @@ public sealed partial class ModsPane : UserControl
             toggle.IsEnabled = false;
             try
             {
+                if (FindOwnerRecord(path) is { } tracked)
+                {
+                    if (!await ChangeTrackedModAsync(tracked, desired)) { Apply(!desired); return; }
+                    SoundRequested?.Invoke(this, "toggle");
+                    ModsChanged?.Invoke(this, EventArgs.Empty);
+                    RenderWorkshopMods();
+                    RenderLocalFiles();
+                    return;
+                }
                 var result = await Task.Run(() => LauncherLocalMods.SetEnabled(root, current, desired, _language));
                 StatusText.Text = result.Message;
                 SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
                 if (!result.Ok) { Apply(!desired); return; }
                 if (_localModRows.TryGetValue(path, out var local)) local(desired);
                 if (_installedFileRows.TryGetValue(path, out var upper)) upper(desired);
-                var owner = FindOwnerRecord(path);
-                if (owner is not null && SyncRecordStateFromDisk(owner)) RenderWorkshopMods();
                 await RefreshLocalBatchButton();
             }
             finally { toggle.IsEnabled = true; }
@@ -1212,6 +1187,11 @@ public sealed partial class ModsPane : UserControl
     /// <summary>删除本地条目后同步按仓库分组的清单。</summary>
     private async Task UninstallLocalModAsync(string modsRoot, string entry, string name, bool confirm = true)
     {
+        if (FindOwnerRecord(entry) is { } tracked)
+        {
+            await RemoveTrackedModAsync(tracked);
+            return;
+        }
         if (confirm && !await ConfirmLocalModUninstallAsync(entry, name).ConfigureAwait(true))
             return;
         var res = await Task.Run(() => LauncherLocalMods.Remove(modsRoot, entry, _language)).ConfigureAwait(true);

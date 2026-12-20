@@ -110,7 +110,12 @@ internal static partial class LauncherWorkshopStore
         await Reject([libraries[0] with { Members = [("tracks.sqlite", MaxPackageBytes * 2)] }]);
         int baseline = handler.Requests;
         await MergeLeonidaLibrariesAsync(path, Digest(program), libraries, meter, default, http, "en");
-        Expect(handler.Requests == baseline + 3, "Expected one download per channel");
+        // Music was fully verified before the earlier Radio digest failure. Retry only the missing channels.
+        Expect(handler.Requests == baseline + 2, "Expected to reuse verified Music and fetch Radio and NPC");
+        string next = Path.Combine(root, "other-build.zip");
+        File.WriteAllBytes(next, program);
+        await MergeLeonidaLibrariesAsync(next, Digest(program), libraries, null, default, http, "en");
+        Expect(handler.Requests == baseline + 2, "New builds must reuse all three verified archives");
         Expect(meter.Values.SequenceEqual(meter.Values.Order()) && Math.Abs(meter.Values[^1] - 0.98) < 1e-9,
             "Subtitle progress must increase monotonically and finish at 98 percent");
         using var merged = ZipFile.OpenRead(path);

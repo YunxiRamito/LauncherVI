@@ -56,7 +56,7 @@ internal static partial class LauncherWorkshopStore
         foreach (var item in catalog.Where(i => i.Kind == "mod").DistinctBy(i => i.Id, StringComparer.OrdinalIgnoreCase))
         {
             if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
-                !LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out _) ||
+                !item.TryPackage(out _) ||
                 item.PackageSha256 is not { Length: 64 } hash || !hash.All(Uri.IsHexDigit) ||
                 item.SizeBytes > MaxPackageBytes || IsXboxTrigger(item.Id) ||
                 (IsViseRuntime(item.Id) && !IsViseRuntimePackage(item)) ||

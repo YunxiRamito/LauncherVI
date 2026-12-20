@@ -129,7 +129,7 @@ internal sealed class LauncherThemeCatalog
     internal const int MaxDocumentBytes = 1024 * 1024;
 
     // Same ceiling the store enforces on a .vitheme archive; anything larger could never install.
-    internal const long MaxPackBytes = 256L * 1024 * 1024;
+    internal const long MaxPackBytes = 1L << 30;
 
     private static readonly HashSet<string> SupportedVariants = new(StringComparer.Ordinal)
     {

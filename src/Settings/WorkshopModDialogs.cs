@@ -24,6 +24,71 @@ internal sealed record ModRepoPickerResult(
 /// </summary>
 internal static class WorkshopModDialogs
 {
+    // Use the same dependency graph as installation. The heading describes requirements,
+    // while each build reports only what is still missing on that build.
+    internal sealed record Requirement(string Id, string Name, WorkshopItem? Item);
+
+    internal static Requirement[] Requirements(WorkshopItem item, IReadOnlyList<WorkshopItem> catalog, string language)
+    {
+        if (item.EffectiveDependencies.Count == 0) return [];
+        var plan = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var known = plan.MissingDependencies.Select(dep => new Requirement(dep.Id, dep.LocalizedTitle(language), dep));
+        var unknown = plan.UnresolvedDependencyIds.Select(id => new Requirement(id, id.ToLowerInvariant() switch
+        {
+            LauncherWorkshopCatalogParser.ViseRuntimeId => "VISE",
+            "community.vise-luau" => "VISE Luau",
+            _ => id,
+        }, null));
+        return known.Concat(unknown).DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static string RequiredCount(int count, string language) => LauncherWorkshopStore.Loc(language,
+        $"需要 {count} 个前置 Mod", $"需要 {count} 個前置 Mod",
+        count == 1 ? "Requires 1 prerequisite Mod" : $"Requires {count} prerequisite Mods",
+        $"前提 Mod が {count} 個必要です");
+
+    private static string RemainingCount(int n, string language) => LauncherWorkshopStore.Loc(language,
+        $"还需安装 {n} 个前置 Mod", $"還需安裝 {n} 個前置 Mod",
+        n == 1 ? "1 prerequisite Mod to install" : $"{n} prerequisite Mods to install",
+        $"未導入の前提 Mod は {n} 個です");
+
+    private static (string Text, bool Available) BuildRequirements(IReadOnlyList<Requirement> required,
+        ModTargetBuild build, IReadOnlyList<WorkshopInstalledRecord> installed, string language)
+    {
+        var missing = new List<string>();
+        var unavailable = new List<string>();
+        foreach (var dep in required)
+        {
+            var record = installed.FirstOrDefault(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                LauncherWorkshopStore.MatchesTargetBuild(r, build));
+            if (record is not null && !LauncherWorkshopStore.DependencyActive(record))
+                unavailable.Add(dep.Name);
+            else if (dep.Id.Equals(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (LauncherWorkshopStore.VisePrefix(build.Directory) is null)
+                    missing.Add(dep.Name); // Only called for builds where a runtime can be installed.
+            }
+            else if (record is null)
+            {
+                if (dep.Item is not { } item || !item.TryPackage(out _) ||
+                    !LauncherVersionRequirement.Allows(item.MinLauncherVersion) ||
+                    (item.TargetRepos.Count != 0 && !item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)))
+                    unavailable.Add(dep.Name);
+                else
+                    missing.Add(dep.Name);
+            }
+        }
+        if (unavailable.Count > 0)
+            return (LauncherWorkshopStore.Loc(language, "前置 Mod 不可用", "前置 Mod 無法使用",
+                "Unavailable prerequisite Mods", "利用できない前提 Mod") + " · " + string.Join(" / ", unavailable), false);
+        int n = missing.Count;
+        if (n == 0)
+            return (LauncherWorkshopStore.Loc(language, "前置 Mod 已就绪", "前置 Mod 已就緒",
+                "All prerequisite Mods are ready", "前提 Mod はすべて利用可能です"), true);
+        return (RemainingCount(n, language) + " · " + string.Join(" / ", missing), true);
+    }
+
     internal static string DescribeConflict(WorkshopModConflict conflict, IReadOnlyList<WorkshopItem> catalog,
         string language, Func<string, string, string> loc)
     {
@@ -63,8 +128,17 @@ internal static class WorkshopModDialogs
         Action<string>? sound = null,
         WorkshopItem? viseRuntime = null,
         IReadOnlyDictionary<ModTargetBuild, WorkshopModConflict>? conflicts = null,
-        IReadOnlyList<WorkshopItem>? catalog = null)
+        IReadOnlyList<WorkshopItem>? catalog = null,
+        WorkshopItem? targetItem = null,
+        IReadOnlyList<WorkshopInstalledRecord>? installed = null)
     {
+        Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
+        bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
+        if (showCount)
+        {
+            title += " · " + RequiredCount(required.Length, language);
+            introText = string.Join(" / ", required.Select(r => r.Name)) + "\n" + introText;
+        }
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var titleBrush = new SolidColorBrush(theme.Title);
         var accentBrush = new SolidColorBrush(theme.Accent);
@@ -210,7 +284,13 @@ internal static class WorkshopModDialogs
                 bool fetch = prefix is null && viseRuntime is not null &&
                     LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
                 canInstall = prefix is not null || fetch;
-                metaParts.Add(fetch ? language switch
+                if (showCount && canInstall)
+                {
+                    var status = BuildRequirements(required, build, installed ?? [], language);
+                    metaParts.Add(status.Text);
+                    canInstall = status.Available;
+                }
+                else metaParts.Add(fetch ? language switch
                 {
                     "en" => "VISE will be installed first.",
                     "ja" => "先に VISE を自動で導入します。",
@@ -548,7 +628,9 @@ internal static class WorkshopModDialogs
         var dialog = LauncherDialog.Create(
             root,
             theme,
-            loc("workshopDepTitle", "需要安装前置依赖"),
+            plan.MissingDependencies.Count > 0 && plan.MissingDependencies.All(d => d.Kind == "mod")
+                ? RemainingCount(plan.MissingDependencies.Count, language)
+                : loc("workshopDepTitle", "需要安装前置依赖"),
             LauncherDialog.Scroll(body, maxHeight: 300),
             primaryButtonText: primaryLabel,
             closeButtonText: loc("cancel", "取消"),

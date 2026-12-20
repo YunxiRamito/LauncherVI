@@ -8,7 +8,12 @@ $themes=@(
  @{Id='v-new-classic';Name='GTA V Enhanced';Source='VNew';Variant='v-new';ColorId='los-santos-green';Accent='#39C5BB';Layout='V'},
  @{Id='ol-classic';Name='GTA Online';Source='OL';Variant='ol';ColorId='los-santos-green';Accent='#39C5BB';Layout='V'},
  @{Id='vi-classic';Name='GTA VI';Source='VI';Variant='vi';ColorId='vice-city-pink';Accent='#F4A1C0';Layout='VI'})
-$profiles=@(@{Id='gta-iv';Label='GTA IV UI sounds';Prefix='GTAIV'},@{Id='gta-v';Label='GTA V UI sounds';Prefix='GTAV'},@{Id='gta-vi';Label='GTA VI UI sounds';Prefix='GTAVI'})
+# Legacy, Enhanced and Online share the V layout and its sound profile.
+$profiles = @{
+    IV = @{Id='gta-iv';Label='GTA IV UI sounds';Prefix='GTAIV'}
+    V  = @{Id='gta-v';Label='GTA V UI sounds';Prefix='GTAV'}
+    VI = @{Id='gta-vi';Label='GTA VI UI sounds';Prefix='GTAVI'}
+}
 $soundMap=@(
   @{Id='back';Suffix=([string][char]0x8FD4+[char]0x56DE)},
   @{Id='progress';Suffix=([string][char]0x8FDB+[char]0x5EA6)},
@@ -116,17 +121,16 @@ foreach ($theme in $themes) {
     }
     $sounds = Join-Path $SourceRoot 'Sounds'
     $buttonSounds = @()
-    foreach ($profile in $profiles) {
-        $profileFiles = @(Get-ChildItem -LiteralPath $sounds -File -Filter ($profile.Prefix + '-*.wav'))
-        if ($profileFiles.Count -lt 5) { throw "Missing sound profile: $($profile.Prefix)" }
-        foreach ($sound in $soundMap) {
-            $sourceFile = $profileFiles | Where-Object Name -EQ ($profile.Prefix + '-' + $sound.Suffix + '.wav') | Select-Object -First 1
-            if (!$sourceFile) { throw "Missing mapped sound: $($profile.Prefix)-$($sound.Suffix).wav" }
-            $destination = Join-Path $work ('sounds\' + $sourceFile.Name)
-            New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
-            Copy-Item -LiteralPath $sourceFile.FullName -Destination $destination -Force
-            $buttonSounds += [ordered]@{ profileId=$profile.Id; profileLabel=$profile.Label; id=$sound.Id; label=$sound.Id; file=('sounds/' + $sourceFile.Name) }
-        }
+    $profile = $profiles[$theme.Layout]
+    if (!$profile) { throw "Missing sound profile for theme: $($theme.Id)" }
+    foreach ($sound in $soundMap) {
+        $name = $profile.Prefix + '-' + $sound.Suffix + '.wav'
+        $source = Join-Path $sounds $name
+        if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing mapped sound: $name" }
+        $destination = Join-Path $work ('sounds\' + $name)
+        New-Item -ItemType Directory -Force -Path (Split-Path $destination) | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        $buttonSounds += [ordered]@{ profileId=$profile.Id; profileLabel=$profile.Label; id=$sound.Id; label=$sound.Id; file=('sounds/' + $name) }
     }
 
     $viSounds = Join-Path $SourceRoot 'VI\ui-sounds'

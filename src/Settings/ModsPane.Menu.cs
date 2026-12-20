@@ -157,7 +157,13 @@ public sealed partial class ModsPane
     {
         if (XamlRoot is not { } root) return;
         var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
-        var values = menu.Read();
+        Dictionary<string, JsonElement> values;
+        try { values = menu.Read(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
+        {
+            StatusText.Text = T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。");
+            return;
+        }
         bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
         StackPanel Section()
         {
@@ -217,6 +223,10 @@ public sealed partial class ModsPane
             }
         }
         panel.Children.Add(LauncherDialog.Text(T("modsMenuShared", "此 Mod 的所有仓库和版本共用以下设置。"), theme));
+        if (menu.HasBindings)
+            panel.Children.Add(LauncherDialog.Text(menu.MissingConfig
+                ? T("modsConfigMissing", "部分配置尚未生成。请在相关仓库启动一次游戏，退出后重新打开菜单。")
+                : T("modsConfigApply", "保存时将同步修改各安装目录中的对应配置。请先退出游戏。"), theme));
         var readers = new Dictionary<string, Func<JsonElement>>();
         var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
         var resets = new Dictionary<string, Action>();
@@ -505,6 +515,7 @@ public sealed partial class ModsPane
             primaryButtonText: T("modsMenuSave", "保存"), secondaryButtonText: T("modsMenuDefaults", "恢复默认"),
             closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
+        dialog.IsPrimaryButtonEnabled = !menu.MissingConfig;
         ApplyMenuPalette(dialog.Resources);
         dialog.Resources["ContentDialogMaxWidth"] = 600d;
         // The intrinsic width of a short label can otherwise keep a two-column page
@@ -655,9 +666,11 @@ public sealed partial class ModsPane
                 menu.Save(edited);
                 e.Cancel = false;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException
+                or ArgumentException or AggregateException)
             {
-                warning.Text = T("modsMenuWriteFailed", "无法保存设置，请检查数据目录和文件权限。");
+                warning.Text = menu.HasBindings ? T("modsConfigConflict", "无法安全读写配置。请退出游戏，检查配置后重新打开菜单。")
+                    : T("modsMenuWriteFailed", "无法保存设置，请检查数据目录和文件权限。");
                 warning.Visibility = Visibility.Visible;
             }
         };

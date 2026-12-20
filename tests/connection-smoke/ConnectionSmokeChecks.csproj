@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
+    <Compile Include="../../src/Connection/HostedDownloads.cs" Link="HostedDownloads.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Account.cs" Link="RepositoryDownloadRoutes.Account.cs" />
     <Compile Include="../../src/Connection/LauncherConnectionSettings.cs" Link="LauncherConnectionSettings.cs" />
