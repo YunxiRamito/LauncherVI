@@ -45,7 +45,8 @@ public sealed partial class ModsPane
             };
             AutomationProperties.SetName(button, $"{label} · {title}");
             AutomationProperties.SetAutomationId(button, id + suffix);
-            if (animate) LauncherButtonMotion.AttachFade(button);
+            // Use the row's transitions. Implicit hide animations can retain a button
+            // while ContentDialog moves its content into the popup visual tree.
             return button;
         }
 
@@ -67,11 +68,11 @@ public sealed partial class ModsPane
         AutomationProperties.SetAutomationId(detail, id + "_Notice");
         AutomationProperties.SetLiveSetting(valueText, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(detail, AutomationLiveSetting.Polite);
-        var body = new StackPanel { Spacing = 5, Children =
-        {
-            new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush },
-            valueText, actions, detail,
-        } };
+        // Build the final parent once. AddDeleteThemeTransition retains a removed child
+        // until the exit animation completes, so reparenting a live value label fails.
+        var body = new StackPanel { Spacing = 5 };
+        body.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush });
+        if (field.Type != "color") body.Children.Add(valueText);
         if (animate)
             body.ChildrenTransitions = new TransitionCollection
             {
@@ -132,11 +133,10 @@ public sealed partial class ModsPane
             var colorRow = new Grid { ColumnSpacing = 8 };
             colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            body.Children.Remove(valueText);
             colorRow.Children.Add(sample);
             Grid.SetColumn(valueText, 1);
             colorRow.Children.Add(valueText);
-            body.Children.Insert(1, colorRow);
+            body.Children.Add(colorRow);
 
             // Defer the spectrum until opened. The parent can contain many color fields.
             var flyout = new Flyout();
@@ -236,6 +236,8 @@ public sealed partial class ModsPane
                 }
             };
         }
+        body.Children.Add(actions);
+        body.Children.Add(detail);
         SetValue(current);
         return host;
     }
