@@ -84,6 +84,19 @@
         <SolidColorBrush x:Key="AiAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="AiOnAccentSoftBrush" Color="Transparent" />
         <SolidColorBrush x:Key="AiAccentTextBrush" Color="Transparent" />
+        <AcrylicBrush x:Key="AiQuotaAcrylic" TintOpacity="0.88" />
+        <Style x:Key="AiQuotaArc" TargetType="Path">
+            <Setter Property="StrokeThickness" Value="1.8" />
+            <Setter Property="StrokeStartLineCap" Value="Round" />
+            <Setter Property="StrokeEndLineCap" Value="Round" />
+            <Setter Property="Stroke" Value="{StaticResource AiAccentStrongBrush}" />
+        </Style>
+        <Style x:Key="AiQuotaPresenter" TargetType="FlyoutPresenter">
+            <Setter Property="Background" Value="{StaticResource AiQuotaAcrylic}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AiLineBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource AiTextBrush}" />
+            <Setter Property="Padding" Value="14" />
+        </Style>
         <Style x:Key="AiQuickChipStyle" TargetType="Button">
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
@@ -324,12 +337,17 @@
                                 Background="Transparent" BorderThickness="0" AutomationProperties.AutomationId="AiComposerReasoningButton" />
                         <Button x:Name="ComposerQuotaButton" Grid.Column="2" Padding="0" Width="28" Height="28" MinHeight="0"
                                 Background="Transparent" BorderThickness="0" Visibility="Collapsed" AutomationProperties.AutomationId="AiComposerQuotaButton">
-                            <Grid Width="18" Height="18">
-                                <ProgressRing x:Name="ComposerQuotaRing" Width="18" Height="18" MinWidth="0" MinHeight="0"
-                                              Foreground="{StaticResource AiAccentBrush}" Background="Transparent"
-                                              IsIndeterminate="False" IsActive="True" Maximum="100" AutomationProperties.AccessibilityView="Raw" />
-                                <Rectangle Width="5" Height="5" RadiusX="1" RadiusY="1" Fill="{StaticResource AiMutedBrush}"
-                                           RenderTransformOrigin="0.5,0.5" AutomationProperties.AccessibilityView="Raw">
+                            <Grid Width="22" Height="22" AutomationProperties.AccessibilityView="Raw">
+                                <Canvas IsHitTestVisible="False">
+                                    <Path x:Name="ShortTrack" Style="{StaticResource AiQuotaArc}" Stroke="{StaticResource AiMutedBrush}" Opacity="0.32" />
+                                    <Path x:Name="WeekTrack" Style="{StaticResource AiQuotaArc}" Stroke="{StaticResource AiMutedBrush}" Opacity="0.32" />
+                                    <Path x:Name="ShortArc" Style="{StaticResource AiQuotaArc}" />
+                                    <Path x:Name="WeekArc" Style="{StaticResource AiQuotaArc}" />
+                                    <Path x:Name="ShortLowArc" Style="{StaticResource AiQuotaArc}" Stroke="{ThemeResource SystemFillColorCriticalBrush}" />
+                                    <Path x:Name="WeekLowArc" Style="{StaticResource AiQuotaArc}" Stroke="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Canvas>
+                                <Rectangle Width="6" Height="6" RadiusX="1" RadiusY="1" Fill="{StaticResource AiMutedBrush}"
+                                           Opacity="0.68" RenderTransformOrigin="0.5,0.5" AutomationProperties.AccessibilityView="Raw">
                                     <Rectangle.RenderTransform><RotateTransform Angle="45" /></Rectangle.RenderTransform>
                                 </Rectangle>
                             </Grid>
@@ -378,7 +396,7 @@
                     </StackPanel>
                 </StackPanel>
 
-                <Grid x:Name="IntroMask" Grid.RowSpan="4" Visibility="Collapsed" CornerRadius="13"
+                <Grid x:Name="IntroMask" Grid.RowSpan="4" Canvas.ZIndex="10" Visibility="Collapsed" CornerRadius="13"
                       AutomationProperties.AccessibilityView="Raw">
                     <Grid.Background>
                         <SolidColorBrush x:Name="IntroSurface" />

@@ -16,7 +16,7 @@ namespace LauncherV.Danmaku;
 ///
 /// 三条硬性行为：
 /// <list type="number">
-/// <item>断流按 2/4/8/16/30 秒退避重连，收到过数据就把退避打回最短；</item>
+/// <item>同一轮换源间隔 1 秒，整轮失败后逐步退避到 25 秒。收到数据后重置退避；</item>
 /// <item>重连带上 <c>Last-Event-ID</c>，站点会给 15 秒的重放窗口，断一次不丢弹幕；</item>
 /// <item>窗口最小化时<b>继续读流</b>（这样 TCP 不会僵死、心跳照收），只是不解析成消息 ——
 /// 对应网页那边的 <c>document.hidden</c>。</item>
@@ -46,6 +46,7 @@ internal sealed class DanmakuStream : IDisposable
 
     private readonly IPluginLog _log;
     private readonly IHttpAccess _http;
+    private readonly DanmakuNetwork _network;
     private readonly Func<string> _url;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _lifecycleGate = new();
@@ -61,13 +62,68 @@ internal sealed class DanmakuStream : IDisposable
     private bool _retryHintLogged;
     private long _serverClockOffsetMs;
     private volatile bool _disposed;
+    private static readonly string[] OfficialFailoverHosts =
+        ["vi.ramirinko.top", "vix.ramirinko.top", "vi.ramirinko.cc", DirectIp];
+    private const string DirectIp = "156.233.227.16";
+    private volatile int _failoverStep;
 
     internal DanmakuStream(IPluginLog log, IHttpAccess http, Func<string> url)
     {
         _log = log;
         _http = http;
+        _network = new DanmakuNetwork(http);
         _url = url;
     }
+
+    /// <summary>当前生效的弹幕流地址（优先采用启动器所选连接源，不可达时在 vi/vix/cc 间自动轮换）。</summary>
+    internal string ActiveStreamUrl => ResolveActiveStreamUrl(_url(), _failoverStep, PreferredOfficialHost());
+
+    internal static string ResolveActiveStreamUrl(string configuredUrl, bool useMirror)
+    {
+        if (!useMirror || string.IsNullOrWhiteSpace(configuredUrl))
+            return configuredUrl;
+        if (Uri.TryCreate(configuredUrl, UriKind.Absolute, out Uri? uri) &&
+            string.Equals(uri.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+        {
+            var builder = new UriBuilder(uri) { Host = "vix.ramirinko.top" };
+            return builder.Uri.AbsoluteUri;
+        }
+        return configuredUrl;
+    }
+
+    internal static string ResolveActiveStreamUrl(string configuredUrl, int failoverStep, string? preferredHost = null)
+    {
+        if (string.IsNullOrWhiteSpace(configuredUrl) ||
+            !Uri.TryCreate(configuredUrl, UriKind.Absolute, out Uri? uri) ||
+            !SupportsMirrorFailover(configuredUrl))
+            return configuredUrl;
+
+        var ring = new List<string>(OfficialFailoverHosts.Length);
+        if (!string.IsNullOrWhiteSpace(preferredHost) &&
+            OfficialFailoverHosts.Any(h => string.Equals(h, preferredHost, StringComparison.OrdinalIgnoreCase)))
+        {
+            ring.Add(preferredHost);
+        }
+        foreach (string host in OfficialFailoverHosts)
+        {
+            // IP is only eligible after the launcher selects restricted mode.
+            if (host == DirectIp && preferredHost != host) continue;
+            if (ring.All(existing => !string.Equals(existing, host, StringComparison.OrdinalIgnoreCase)))
+                ring.Add(host);
+        }
+        string targetHost = ring[((failoverStep % ring.Count) + ring.Count) % ring.Count];
+        if (string.Equals(uri.Host, targetHost, StringComparison.OrdinalIgnoreCase))
+            return configuredUrl;
+        var builder = new UriBuilder(uri) { Host = targetHost };
+        return builder.Uri.AbsoluteUri;
+    }
+
+    private static string? PreferredOfficialHost() =>
+        AppContext.GetData("LauncherVI.PreferredSiteHost") as string;
+
+    private static bool SupportsMirrorFailover(string configuredUrl) =>
+        Uri.TryCreate(configuredUrl, UriKind.Absolute, out Uri? uri) &&
+        OfficialFailoverHosts.Any(h => string.Equals(h, uri.Host, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>一条公开弹幕。在后台线程上触发，订阅方自己投递到 UI 线程。</summary>
     internal event Action<DanmakuMessage>? Received;
@@ -187,19 +243,33 @@ internal sealed class DanmakuStream : IDisposable
             : $"窗口恢复：继续解析弹幕（期间跳过 {Volatile.Read(ref _skippedWhilePaused)} 条）");
     }
 
-    private async Task RunAsync(CancellationToken token)
+    private async Task RunAsync(CancellationToken lifetime)
     {
         int attempt = 0;
-        while (!token.IsCancellationRequested)
+        int failedRoutes = 0;
+        while (!lifetime.IsCancellationRequested)
         {
+            CancellationToken session;
+            try { session = await _network.WaitAsync(lifetime).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+            using var connection = CancellationTokenSource.CreateLinkedTokenSource(lifetime, session);
+            var token = connection.Token;
             bool gotData = false;
+            bool countFailure = true;
+            void MarkConnected()
+            {
+                if (gotData || token.IsCancellationRequested) return;
+                gotData = true;
+                RaiseConnectionChanged(true);
+                (_http as IProgress<(CancellationToken, bool)>)?.Report((session, true));
+            }
             try
             {
-                gotData = await ReadOnceAsync(token);
+                countFailure = await ReadOnceAsync(token, MarkConnected);
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            catch (Exception) when (token.IsCancellationRequested)
             {
-                break;
+                // Cancellation may dispose an active stream before its read sees the token.
             }
             catch (Exception error)
             {
@@ -207,16 +277,38 @@ internal sealed class DanmakuStream : IDisposable
                 _log.Warn($"弹幕流中断：{error.GetType().Name} — {error.Message}");
             }
 
-            if (token.IsCancellationRequested)
+            if (lifetime.IsCancellationRequested)
                 break;
 
             RaiseConnectionChanged(false);
-
+            if (session.IsCancellationRequested)
+            {
+                _failoverStep = failedRoutes = attempt = 0;
+                continue;
+            }
             if (gotData)
-                attempt = 0;
-            TimeSpan delay = Backoff[Math.Min(attempt, Backoff.Length - 1)];
-            attempt = Math.Min(attempt + 1, Backoff.Length - 1);
-            _log.Info($"{delay.TotalSeconds:0} 秒后重连弹幕流（第 {attempt} 次）");
+            {
+                failedRoutes = attempt = 0;
+            }
+            else if (countFailure)
+            {
+                int count = SupportsMirrorFailover(_url())
+                    ? OfficialFailoverHosts.Length - (PreferredOfficialHost() == DirectIp ? 0 : 1) : 1;
+                if (++failedRoutes >= count)
+                {
+                    failedRoutes = 0;
+                    (_http as IProgress<(CancellationToken, bool)>)?.Report((session, false));
+                }
+                if (count > 1)
+                {
+                    _failoverStep = (_failoverStep + 1) % count;
+                    _log.Info($"弹幕流切换线路：{ActiveStreamUrl}");
+                }
+            }
+            else failedRoutes = 0; // Login, permissions or quota do not prove an outage.
+            TimeSpan delay = failedRoutes > 0 ? Backoff[0] : Backoff[attempt];
+            if (failedRoutes == 0) attempt = Math.Min(attempt + 1, Backoff.Length - 1);
+            _log.Info($"{delay.TotalSeconds:0} 秒后重连弹幕流");
 
             using var wakeup = new CancellationTokenSource();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, wakeup.Token);
@@ -232,7 +324,8 @@ internal sealed class DanmakuStream : IDisposable
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                break;
+                _failoverStep = failedRoutes = attempt = 0;
+                continue;
             }
             catch (OperationCanceledException)
             {
@@ -251,10 +344,10 @@ internal sealed class DanmakuStream : IDisposable
         _log.Info($"已断开弹幕流（本次累计收到 {ReceivedCount} 条）");
     }
 
-    /// <summary>连一次、读到断为止。返回值表示这轮有没有真的接到数据。</summary>
-    private async Task<bool> ReadOnceAsync(CancellationToken token)
+    /// <summary>读取一次 SSE。收到首个心跳或有效事件才确认连接。返回 false 表示业务拒绝，不计网络故障。</summary>
+    private async Task<bool> ReadOnceAsync(CancellationToken token, Action markConnected)
     {
-        string url = _url();
+        string url = ActiveStreamUrl;
         using HttpClient client = _http.CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -262,14 +355,19 @@ internal sealed class DanmakuStream : IDisposable
         if (_lastEventId is { Length: > 0 } lastId)
             request.Headers.TryAddWithoutValidation("Last-Event-ID", lastId);
 
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(token);
+        handshake.CancelAfter(TimeSpan.FromSeconds(15));
         using HttpResponseMessage response =
-            await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, handshake.Token);
+        handshake.CancelAfter(Timeout.InfiniteTimeSpan);
 
         if (!response.IsSuccessStatusCode)
         {
             _log.Warn($"弹幕流握手失败：HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
-            return false;
+            return (int)response.StatusCode is not (401 or 403 or 429);
         }
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+            return true;
         _log.Info($"已连接弹幕流：{url} · HTTP {(int)response.StatusCode} · " +
                   $"{response.Content.Headers.ContentType} · 路由={_http.DescribeRoute()}");
         long clockOffset = response.Headers.Date is DateTimeOffset serverDate
@@ -277,7 +375,6 @@ internal sealed class DanmakuStream : IDisposable
             : 0;
         Interlocked.Exchange(ref _serverClockOffsetMs, clockOffset);
         DanmakuMuteHub.Reset();
-        RaiseConnectionChanged(true);
 
         using Stream body = await response.Content.ReadAsStreamAsync(token);
         using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
@@ -287,7 +384,6 @@ internal sealed class DanmakuStream : IDisposable
         bool hasData = false;
         bool frameOversized = false;
         string? eventName = null;
-        bool gotData = false;
         bool firstLine = true;
 
         using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -321,7 +417,7 @@ internal sealed class DanmakuStream : IDisposable
                 if (hasData && !frameOversized)
                 {
                     if (Dispatch(eventName, data.ToString()))
-                        gotData = true;
+                        markConnected();
                 }
                 eventName = null;
                 data.Clear();
@@ -333,7 +429,7 @@ internal sealed class DanmakuStream : IDisposable
             // ": keepalive" 心跳：说明连接健康，重置退避计数。
             if (line[0] == ':')
             {
-                gotData = true;
+                markConnected();
                 continue;
             }
 
@@ -376,12 +472,12 @@ internal sealed class DanmakuStream : IDisposable
                     if (!_retryHintLogged)
                     {
                         _retryHintLogged = true;
-                        _log.Info($"服务端建议重连间隔 {value}ms（插件按 2/4/8/16/30 秒退避）");
+                        _log.Info($"服务端建议重连间隔 {value}ms（插件按整轮换源结果退避）");
                     }
                     break;
             }
         }
-        return gotData;
+        return true;
     }
 
     /// <summary>处理一帧。返回 true 表示这是一条真弹幕（用于判断「这轮接到过数据」）。</summary>
@@ -804,6 +900,7 @@ internal sealed class DanmakuStream : IDisposable
             }
         }
         try { wakeup?.Cancel(); } catch (ObjectDisposedException) { }
+        _network.Dispose();
         DanmakuMuteHub.Reset();
         _cts.Dispose();
     }
@@ -1397,8 +1494,8 @@ internal static class DanmakuAnswerLinks
             ["config-check"] = ("/can-i-run/", "配置预估", "配置預估", "PC Check", "動作目安"),
             ["about"] = ("/about/", "关于本站", "關於本站", "About", "サイト情報"),
             ["about.faq"] = ("/about/#faq", "常见问题与星探说明", "常見問題與星探說明", "FAQ & Star-Scout", "よくある質問・星探"),
-            ["login"] = ("https://account.vi.ramirinko.top/", "登录", "登錄", "Sign in", "ログイン"),
-            ["register"] = ("https://account.vi.ramirinko.top/", "注册", "註冊", "Register", "アカウント作成"),
+            ["login"] = ("https://account.ramirinko.top/", "登录", "登錄", "Sign in", "ログイン"),
+            ["register"] = ("https://account.ramirinko.top/", "注册", "註冊", "Register", "アカウント作成"),
             ["groups"] = ("/#qqMenu", "QQ 交流群", "QQ 交流群", "QQ Groups", "QQ グループ"),
             ["credits"] = ("/thanks/", "鸣谢", "鳴謝", "Credits", "謝辞"),
             ["downloads"] = ("/#downloads", "下载区", "下載區", "Downloads", "ダウンロード"),

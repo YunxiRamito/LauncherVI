@@ -62,6 +62,8 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         internal int Count = 1;
         internal long Time = Environment.TickCount64;
         internal readonly List<Action<bool>> Receipts = [];
+        // Unlike mentions, only the latest queued snapshot is shown and acknowledged.
+        internal Action? OnVisible;
         internal Process? Host;
         internal CancellationTokenSource? Run;
         internal StarScoutReportHost? Scout;
@@ -119,10 +121,30 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         if (_active is { } item && match(item)) Dismiss(item);
     }
 
-    internal void Enqueue(string id, string title, string detail)
+    // Called on the launcher dispatcher. A completed check supersedes any unseen snapshot,
+    // including an InfoHost that is still waiting for its pipe connection.
+    internal bool ClearPendingSnapshot(string id)
+    {
+        bool removed = _queue.RemoveAll(item => item.Id == id && item.OnVisible != null) > 0;
+        if (_active is { Closing: false, Visible: false, OnVisible: not null } active && active.Id == id)
+        {
+            Dismiss(active);
+            removed = true;
+        }
+        return removed;
+    }
+
+    internal void Enqueue(string id, string title, string detail) => Enqueue(id, title, detail, null);
+
+    internal void Enqueue(string id, string title, string detail, Action? onVisible)
     {
         if (string.IsNullOrWhiteSpace(title) || title.Length > 256 || detail is null || detail.Length > 4096) return;
-        Dispatch(() => Add(new(id, title, detail)));
+        Dispatch(() =>
+        {
+            if (onVisible != null)
+                ClearPendingSnapshot(id);
+            Add(new(id, title, detail) { OnVisible = onVisible });
+        });
     }
 
     private static bool Allowed(Item item) => Settings.Allows(item.Id,
@@ -134,7 +156,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         bool blocked = Blocked;
         if (_active is { Closing: false } current && !item.Mention && item.Scout == null &&
             current.Id == item.Id && current.Title == item.Title && current.Detail == item.Detail &&
-            item.Time - current.Time < 3500) return;
+            (item.OnVisible != null || item.Time - current.Time < 3500)) return;
         var old = _queue.LastOrDefault(x => (x.Id == item.Id || (blocked && item.Scout != null && x.Scout != null))
             && (blocked || (item.Time - x.Time < 3500 && (item.Mention ? x.Sender == item.Sender :
                  item.Title == x.Title && item.Detail == x.Detail))));
@@ -204,7 +226,8 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
             if (!current.Closing && (!Allowed(current) || blocked))
             {
                 Dismiss(current);
-                if (blocked && Allowed(current) && current.Id != "scout.progress")
+                if (blocked && Allowed(current) && current.Id != "scout.progress" &&
+                    !(current.Visible && current.OnVisible != null))
                 {
                     _queue.Insert(0, current);
                     Defer(current);
@@ -330,6 +353,7 @@ internal sealed class LauncherInfoWindowClient : IDisposable, IDanmakuNotificati
         {
             item.Visible = item.Played = true;
             item.Report(false);
+            if (item.OnVisible != null) Dispatch(item.OnVisible);
         }
         await process.WaitForExitAsync(cancellation);
     }

@@ -106,7 +106,7 @@ internal sealed class PluginAccountService : IPluginAccount
 
         var gate = new AccountAuthHandler(handler, RequestToken, SiteOrigins(), HandleAuthRejectedAsync,
             () => PreferencesUpdated?.Invoke(this, EventArgs.Empty));
-        var client = new HttpClient(gate, disposeHandler: true)
+        var client = new HttpClient(OnlineOperation.Guard(gate), disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
@@ -122,7 +122,7 @@ internal sealed class PluginAccountService : IPluginAccount
     /// </summary>
     internal void Publish()
     {
-        LauncherAccount? profile = _source();
+        LauncherAccount? profile = LauncherOnlineStatus.AccountsDisabled ? null : _source();
         string token = string.Empty;
         if (profile is not null)
         {
@@ -216,6 +216,7 @@ internal sealed class PluginAccountService : IPluginAccount
     /// <summary>Current token for the request being sent, or null once the account is gone.</summary>
     private string? RequestToken()
     {
+        if (LauncherOnlineStatus.AccountsDisabled) return null;
         var (profile, token) = Snapshot();
         if (profile is null)
             return null;
@@ -247,9 +248,19 @@ internal sealed class PluginAccountService : IPluginAccount
         if (_origins is not null)
             return _origins;
 
-        var origins = new List<Uri>(2);
-        Add(LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top"));
-        Add(LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top"));
+        var origins = new List<Uri>(3);
+        Uri authOrigin = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", LauncherAccountClient.DefaultAuthOrigin);
+        Uri siteOrigin = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top");
+        Add(authOrigin);
+        Add(siteOrigin);
+        if (string.Equals(authOrigin.Host, "console.ramirinko.top", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(authOrigin.Host, "console.vi.ramirinko.top", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(siteOrigin.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+        {
+            Add(new Uri(LauncherAccountClient.MirrorAuthOrigin));
+            Add(new Uri("https://vi.ramirinko.cc"));
+            Add(new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}"));
+        }
         _origins = origins;
         return origins;
 

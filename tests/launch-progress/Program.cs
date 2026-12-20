@@ -114,4 +114,27 @@ Assert(MethodBody(playback, "bool TryStartFrames(").Contains("first.ImageOpened 
     MethodBody(playback, "void ClearFrames(").Contains("_renderClock.Stop()"),
     "only the active run's decoded first bitmap starts its clock, and cleanup stops it before reuse");
 
+string startup = MethodBody(playback, "Task StartWebRendererAsync(");
+Assert(startup.Contains("Task.WhenAny(") && startup.Contains("!run.FirstFrame.Task.IsCompleted") &&
+    Regex.IsMatch(startup, @"ShowStatusPanel\(\);[\s\S]*if \(!run.IsIntro && !isPreview\)\s*return;") &&
+    first.Contains("HideStatusPanel();") &&
+    MethodBody(playback, "void ShowStatusPanel(").Contains("themeLoadingProgressUnknown"),
+    "a slow WebView must not block the game launch or leave an empty intro");
+Assert(preview.Contains("isPreview: true") && show.Contains("await StartWebRendererAsync(run, theme, isPreview)") &&
+    startup.Contains("await startup;"), "preview duration must start after renderer startup, even during a slow launch");
+string initialize = MethodBody(playback, "Task InitializeRendererAsync(");
+Assert(initialize.Contains("CreateLinkedTokenSource(run.Token)") && initialize.Contains("startup.CancelAfter(WebStartupTimeout)") &&
+    initialize.Contains("if (IsActive(run))") && initialize.Contains("ReportWebFailure(run,"),
+    "late WebView initialization must honor playback cancellation and report failures only to its own run");
+string failed = MethodBody(playback, "void ReportGameFailure(");
+Assert(failed.Contains("run.FailureReported") && failed.Contains("ReleaseSoundtrack(run);") &&
+    failed.Contains("ClearFrames();") && failed.Contains("ShowStatusPanel();") &&
+    Regex.IsMatch(failed, @"DispatcherQueue.TryEnqueue[\s\S]*if \(!IsActive\(run\)\) return;\s*ReleaseWebRenderer\(run\);\s*PlaybackFailed\?\.Invoke\(key\);"),
+    "failed game playback keeps progress, cleans up once outside WebView callbacks, and notifies only the active window");
+string intro = MethodBody(playback, "Task PlayLauncherIntroAsync(");
+Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("StaticScene") &&
+    intro.Contains("reduceMotion || _highContrast") && intro.Contains("themePlaybackWebFailed") &&
+    intro.Contains("themePlaybackMediaFailed") && intro.Contains("await ClosePlaybackAsync(run);"),
+    "intro playback skips reduced motion, reports failures and never substitutes cover art");
+
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");

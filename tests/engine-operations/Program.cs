@@ -984,20 +984,21 @@ async Task TestExtrasAsync()
           && !SharesSameNtfsFile(fileA, fileC, out _) && File.ReadAllBytes(fileA).SequenceEqual(damaged),
         "same-length corruption falls back to archive bytes without overwriting the old hardlink");
 
-    // UrlCandidates: only GitHub hosts receive ghproxy prefixes; custom CDN stays direct.
-    var ghCandidates = RepositoryExtras.UrlCandidates(
-        "https://github.com/org/repo/releases/download/v1/dlss.zip",
-        "https://ghproxy.net/");
-    Check(ghCandidates.Count >= 4
-          && ghCandidates[0] == "https://ghproxy.net/https://github.com/org/repo/releases/download/v1/dlss.zip"
-          && ghCandidates.Contains("https://github.com/org/repo/releases/download/v1/dlss.zip"),
-        "GitHub URLs receive preferred mirror and fallback candidates");
-    var cdnCandidates = RepositoryExtras.UrlCandidates(
+    const string legacyAmd = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/";
+    foreach (string component in new[] { "loader", "upscaler", "framegeneration" })
+    {
+        string dll = $"amd_fidelityfx_{component}_dx12.dll";
+        Check(RepositoryExtras.CanonicalExtraUrl(legacyAmd + dll, zipSha) == "https://dl.ramirinko.top/FidelityFX/2.4.0/" + dll,
+            $"hash-pinned FidelityFX {component} maps to the repository path");
+        Check(RepositoryExtras.CanonicalExtraUrl(legacyAmd + dll, "") == legacyAmd + dll &&
+              RepositoryExtras.CanonicalExtraUrl(legacyAmd + dll, "invalid") == legacyAmd + dll,
+            $"FidelityFX {component} without a valid SHA-256 is never remapped");
+    }
+    foreach (string originalUrl in new[] { "https://github.com/org/repo/releases/download/v1/dlss.zip",
         "https://dl.ramirinko.top/Streamline/2.14.16/streamline-sdk-v2.14.16.zip",
-        "https://ghproxy.net/");
-    Check(cdnCandidates.Count == 1
-          && cdnCandidates[0] == "https://dl.ramirinko.top/Streamline/2.14.16/streamline-sdk-v2.14.16.zip",
-        "custom CDN URLs bypass ghproxy mirror prefixing");
+        legacyAmd + "other.dll", legacyAmd + "amd_fidelityfx_loader_dx12.dll?version=2" })
+        Check(RepositoryExtras.CanonicalExtraUrl(originalUrl, zipSha) == originalUrl,
+            "non-matching component URLs retain their original address");
 
     // GPU-aware filtering & readiness checks.
     var nvidiaOnly = new[] { new GpuAdapter("Nvidia", "GeForce RTX 40", "Ada", "RTX 4070") };

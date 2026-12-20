@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private readonly LauncherText _text = new(CultureInfo.CurrentUICulture, LauncherRuntime.Settings.Ui.Language);
     private readonly CancellationTokenSource _lifetime = new();
     private readonly DispatcherQueueTimer _greetingTimer;
+    private readonly DispatcherQueueTimer _onlineStatusTimer;
     // 令牌到期前静默续期：五分钟看一次剩余时间，剩下不到一小时就在后台换新的。
     private readonly DispatcherQueueTimer _accountTimer;
     private LauncherConfiguration _configuration = LauncherConfiguration.BuiltIn();
@@ -74,6 +75,16 @@ public sealed partial class MainWindow : Window
         ScaledContent.Children.Insert(ScaledContent.Children.IndexOf(ParamsFlyout), RepositoryPickerPanel);
         ConfigureNativeTitleBar();
         ConfigureSpatialNavigation();
+        InitializeOnlineStatusUi();
+        _onlineStatusTimer = DispatcherQueue.CreateTimer();
+        _onlineStatusTimer.Interval = TimeSpan.FromSeconds(1);
+        _onlineStatusTimer.Tick += (_, _) =>
+        {
+            LauncherOnlineStatus.Tick();
+            if (!_closed && !_onlineRechecking && LauncherOnlineStatus.TryBeginReconnect())
+                _ = RefreshOnlineStatusAsync();
+        };
+        _onlineStatusTimer.Start();
         InitializeLabels();
         RepositoryPicker.AttachPanel(RepositoryPickerPanel);
         RepositoryPicker.OpenRequested += (_, _) => RepositoryPickerPanel.Show(SelectedRepository);
@@ -227,6 +238,8 @@ public sealed partial class MainWindow : Window
         _greetingTimer.Tick += (_, _) =>
         {
             UpdateGreeting();
+            // Limited and offline modes retry every 60 seconds, independent of the greeting.
+            if (LauncherOnlineStatus.Current.Mode != OnlineMode.Normal) return;
             _ = RefreshGreetingPresenceAsync();
             // 同一拍顺便把账号弹幕偏好拉齐（默认 ≥120 秒才真发请求，设置页开着时是 10 秒）：
             // 插件里改了颜色 / 标签，启动器这边的账号色块与昵称徽章不用等到下次登录才跟上。
@@ -240,6 +253,8 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            _onlineStatusTimer.Stop();
+            DisposeOnlineStatusUi();
             Ai.LauncherAiSettingsStore.SettingsChanged -= OnAiSettingsChanged;
             if (Ai.AiProtocolClient.TryRenewTokenAsync == TryRenewTokenForAiAsync)
                 Ai.AiProtocolClient.TryRenewTokenAsync = null;
@@ -485,11 +500,10 @@ public sealed partial class MainWindow : Window
 
     private void UpdateLayoutWidth(double width)
     {
-        const double compactBreakpoint = 600;
-        bool compact = width < compactBreakpoint;
-        double leftGutter = compact ? 18 : 31;
         double uiScale = _appearance.UiScale is int scalePercent && scalePercent > 0 ? scalePercent / 100d : 1d;
         double railGutter = _appearance.EnableSettingsRail ? 80 / uiScale : 0;
+        bool compact = width - railGutter < 640;
+        double leftGutter = compact ? 18 : 31;
         BottomDock.Margin = compact
             ? new Thickness(leftGutter + railGutter, 0, 14, 14)
             : new Thickness(leftGutter + railGutter, 0, 22, 22);
@@ -567,6 +581,30 @@ public sealed partial class MainWindow : Window
 
         if (LauncherSingleInstance.NotificationProbe)
         {
+#if DEBUG
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "graphics")
+            {
+                _greetingTimer.Stop();
+                _accountTimer.Stop();
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    if (Root.XamlRoot is { } root && LauncherPortProfiles.FindById("revictory") is { } profile)
+                        await PortProfileFirstLaunchDialog.ShowAsync(root, "ReVIctory", profile, LauncherRuntime.Settings, _text,
+                            LauncherDialogTheme.FromPalette(_palette, _appearance.WindowStyle == AppearanceWindowStyle.Windows11),
+                            DispatcherQueue, _lifetime.Token, build: "test");
+                });
+                return;
+            }
+            // Reuse the isolated test instance and data directory. No live requests,
+            // protocol activation or account are needed for the status flyout.
+            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") is "offline" or "limited")
+            {
+                _greetingTimer.Stop();
+                _accountTimer.Stop();
+                PublishStatusFixture(recovered: false);
+                return;
+            }
+#endif
             DispatcherQueue.TryEnqueue(() => OpenSettingsCategory(PreferencesPane.SelectNotificationsCategory, initialCategory: "notifications"));
             return;
         }
@@ -957,15 +995,18 @@ public sealed partial class MainWindow : Window
 
     private Control? FindSpatialNeighbor(Control source, FocusNavigationDirection direction)
     {
-        // Keep the horizontal home chain explicit. The optional AI entry sits between
-        // the avatar and the settings/launch controls, but unavailable controls must
-        // leave the original rail-on/rail-off route unchanged.
-        if (ReferenceEquals(source, GreetingAvatarButton))
+        // The status button only occupies a stop while limited or offline.
+        bool showStatus = OnlineStatusButton is { Visibility: Visibility.Visible, IsEnabled: true, IsLoaded: true };
+        Control? avatar = GreetingAvatarButton is { Visibility: Visibility.Visible, IsEnabled: true } ? GreetingAvatarButton : null;
+        Control? profileEnd = showStatus ? OnlineStatusButton : avatar;
+        if (ReferenceEquals(source, GreetingAvatarButton) || ReferenceEquals(source, OnlineStatusButton))
         {
             if (direction == FocusNavigationDirection.Left)
-                return IsSettingsRailReachable ? SettingsRailButton : null;
+                return ReferenceEquals(source, OnlineStatusButton) ? avatar : IsSettingsRailReachable ? SettingsRailButton : null;
             if (direction == FocusNavigationDirection.Right)
             {
+                if (showStatus && ReferenceEquals(source, GreetingAvatarButton))
+                    return OnlineStatusButton;
                 if (IsAiAssistantReachable)
                     return AiAssistantButton;
                 return _appearance.EnableSettingsRail ? LaunchButton : SettingsButton;
@@ -976,9 +1017,7 @@ public sealed partial class MainWindow : Window
         if (ReferenceEquals(source, AiAssistantButton))
         {
             if (direction == FocusNavigationDirection.Left)
-                return GreetingAvatarButton.Visibility == Visibility.Visible && GreetingAvatarButton.IsEnabled
-                    ? GreetingAvatarButton
-                    : null;
+                return profileEnd;
             if (direction == FocusNavigationDirection.Right)
             {
                 if (SettingsButton.Visibility == Visibility.Visible && SettingsButton.IsEnabled)
@@ -991,11 +1030,7 @@ public sealed partial class MainWindow : Window
         if (ReferenceEquals(source, SettingsButton))
         {
             if (direction == FocusNavigationDirection.Left)
-                return IsAiAssistantReachable
-                    ? AiAssistantButton
-                    : GreetingAvatarButton.Visibility == Visibility.Visible && GreetingAvatarButton.IsEnabled
-                        ? GreetingAvatarButton
-                        : null;
+                return IsAiAssistantReachable ? AiAssistantButton : profileEnd;
             if (direction == FocusNavigationDirection.Right)
                 return LaunchButton.Visibility == Visibility.Visible && LaunchButton.IsEnabled ? LaunchButton : null;
         }
@@ -1006,9 +1041,7 @@ public sealed partial class MainWindow : Window
                 return SettingsButton;
             if (IsAiAssistantReachable)
                 return AiAssistantButton;
-            return GreetingAvatarButton.Visibility == Visibility.Visible && GreetingAvatarButton.IsEnabled
-                ? GreetingAvatarButton
-                : null;
+            return profileEnd;
         }
 
         // The repository selector sits directly above the primary action. Make that

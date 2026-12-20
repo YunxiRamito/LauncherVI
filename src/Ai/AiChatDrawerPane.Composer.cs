@@ -4,7 +4,9 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using QuotaPath = Microsoft.UI.Xaml.Shapes.Path;
 using Windows.Storage.Streams;
 
 namespace LauncherVI;
@@ -16,18 +18,20 @@ public sealed partial class AiChatDrawerPane
     private string? _reasoningEffort;
     private readonly TextBlock _group = new(), _shortWindow = new(), _week = new();
     private readonly TextBlock _groupLabel = new(), _shortLabel = new(), _weekLabel = new();
-    private readonly TextBlock _usageLegend = new() { FontSize = 11, Opacity = .7, HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly TextBlock _siteLabel = new(), _siteAllowance = new();
     private const string MissingMetric = "—";
 
     private void InitializeComposerStatus()
     {
-        var usage = new StackPanel { Width = 238, Spacing = 10 };
+        var usage = new StackPanel { Width = 246, Spacing = 9 };
         void AddMetric(Grid row, TextBlock label, TextBlock value)
         {
             row.ColumnSpacing = 12;
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             label.TextWrapping = TextWrapping.Wrap;
+            label.Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiTextBrush"];
+            value.Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AiAccentStrongBrush"];
             value.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
             value.HorizontalAlignment = HorizontalAlignment.Right;
             Grid.SetColumn(value, 1);
@@ -38,63 +42,94 @@ public sealed partial class AiChatDrawerPane
         AddMetric(new Grid(), _groupLabel, _group);
         _groupLabel.Opacity = .75;
         usage.Children.Add(new Border { Height = 1, Background = (Microsoft.UI.Xaml.Media.Brush)Resources["AiLineBrush"] });
-        usage.Children.Add(_usageLegend);
+        ShortTrack.Data = QuotaArc(100, upper: true);
+        WeekTrack.Data = QuotaArc(100, upper: false);
         AddMetric(new Grid(), _shortLabel, _shortWindow);
         AddMetric(new Grid(), _weekLabel, _week);
-        var flyout = new Flyout { Content = usage };
+        AddMetric(new Grid(), _siteLabel, _siteAllowance);
+        var flyout = new Flyout { Content = usage, FlyoutPresenterStyle = (Style)Resources["AiQuotaPresenter"] };
         ComposerQuotaButton.Flyout = flyout;
-        var timer = DispatcherQueue.CreateTimer();
+        flyout.Opening += (_, _) =>
+        {
+            usage.RequestedTheme = _dialogTheme;
+            usage.Width = Math.Clamp(ActualWidth - 56, 184, 246);
+        };
+        var timer = _quotaTimer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(15);
         timer.Tick += (_, _) =>
         {
-            if (!flyout.IsOpen || !_isOpen || _lastQuota is not { } quota) { timer.Stop(); return; }
-            UpdateQuotaRows(quota);
-            if (!_isStreaming && DateTimeOffset.UtcNow >= _refreshQuotaAfter)
+            if (!_isOpen || _isClosing || _settings.Mode != AiServiceMode.Official ||
+                _lastQuota is not { HasQuotaDetails: true }) { timer.Stop(); return; }
+            // While only the ring is visible, query the server at a personal reset, never on each tick.
+            var now = DateTimeOffset.UtcNow;
+            if (!_isStreaming && (flyout.IsOpen && now >= _refreshQuotaAfter || now >= _personalResetAt))
             {
-                _refreshQuotaAfter = DateTimeOffset.UtcNow.AddMinutes(1);
-                _ = RefreshHeaderQuotaAsync();
+                _refreshQuotaAfter = now.AddMinutes(1);
+                if (now >= _personalResetAt) _personalResetAt = _refreshQuotaAfter;
+                _ = RefreshHeaderQuotaAsync(preserveError: true);
             }
         };
         flyout.Opened += (_, _) =>
         {
-            if (_lastQuota is not { } quota) return;
-            UpdateQuotaRows(quota);
+            if (_lastQuota is not { HasQuotaDetails: true }) return;
             if (!_isStreaming) _ = RefreshHeaderQuotaAsync();
-            if (!quota.IsUnlimited) timer.Start();
+            timer.Start();
         };
-        flyout.Closed += (_, _) => timer.Stop();
+        flyout.Closed += (_, _) => { if (_personalResetAt == DateTimeOffset.MaxValue) timer.Stop(); };
         Unloaded += (_, _) => { timer.Stop(); CancelReasoningLookup(); };
     }
 
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _quotaTimer;
     private DateTimeOffset _refreshQuotaAfter;
+    private DateTimeOffset _personalResetAt = DateTimeOffset.MaxValue;
+    // Leave a gap at each side of the ring. Both arcs fill from left to right.
+    private static PathGeometry QuotaArc(double percent, bool upper)
+    {
+        const double radius = 9, center = 11, gap = 14 * Math.PI / 180;
+        Windows.Foundation.Point PointAt(double fraction)
+        {
+            double angle = gap + (Math.PI - 2 * gap) * fraction;
+            return new(center - radius * Math.Cos(angle), center + (upper ? -radius : radius) * Math.Sin(angle));
+        }
+        var figure = new PathFigure { StartPoint = PointAt(0), IsFilled = false };
+        figure.Segments.Add(new ArcSegment
+        {
+            Size = new Windows.Foundation.Size(radius, radius),
+            Point = PointAt(percent / 100),
+            SweepDirection = upper ? SweepDirection.Clockwise : SweepDirection.Counterclockwise
+        });
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(figure);
+        return geometry;
+    }
+
     private void UpdateQuotaRows(AiQuotaStatus quota)
     {
-        var now = DateTimeOffset.UtcNow;
-        bool timed = false;
-        void Display(TextBlock value, string title, double? remaining, DateTimeOffset? reset)
+        void Display(TextBlock value, string title, double? remaining, bool personal = true)
         {
-            string label = quota.FormatRemaining(remaining, T);
-            string compact = remaining.HasValue && !quota.IsUnlimited ? AiQuotaStatus.FormatPercent(remaining.Value) : label;
-            if (!quota.IsUnlimited && remaining is < 100 && reset is { } at && at > now)
-            {
-                compact += " · " + AiQuotaStatus.TimeLeft(at - now);
-                label += " · " + string.Format(CultureInfo.CurrentCulture, T("aiQuotaRecovery", "下一批额度在 {0} 恢复"), at.ToLocalTime().ToString("g"));
-                timed = true;
-            }
-            value.Text = compact;
-            AutomationProperties.SetName(value, title + " · " + label);
-            ToolTipService.SetToolTip(value, label);
+            value.Text = quota.FormatRemaining(remaining, T, personal);
+            AutomationProperties.SetName(value, title + " · " + value.Text);
         }
-        Display(_shortWindow, _shortLabel.Text, quota.FiveHourPercent, quota.FiveHourResetAt);
-        Display(_week, _weekLabel.Text, quota.WeeklyPercent, quota.WeeklyResetAt);
-        _usageLegend.Text = T("aiQuotaLegend", "剩余 · 恢复时间");
-        _usageLegend.Visibility = timed ? Visibility.Visible : Visibility.Collapsed;
+        Display(_shortWindow, _shortLabel.Text, quota.FiveHourPercent);
+        Display(_week, _weekLabel.Text, quota.WeeklyPercent);
+        Display(_siteAllowance, _siteLabel.Text, quota.GlobalDailyPercent, personal: false);
+
+        void Draw(QuotaPath track, QuotaPath normal, QuotaPath low, double? percent, bool upper)
+        {
+            if (quota.IsUnlimited) percent = 100;
+            // Dashes mean missing data. A depleted window retains its solid empty track.
+            track.StrokeDashArray = percent.HasValue ? new DoubleCollection() : new DoubleCollection { 1, 2 };
+            normal.Data = percent is > 10 ? QuotaArc(percent.Value, upper) : null;
+            low.Data = percent is > 0 and <= 10 ? QuotaArc(percent.Value, upper) : null;
+        }
+        Draw(ShortTrack, ShortArc, ShortLowArc, quota.FiveHourPercent, upper: true);
+        Draw(WeekTrack, WeekArc, WeekLowArc, quota.WeeklyPercent, upper: false);
     }
 
     private void UpdateComposerStatus()
     {
         bool official = _settings.Mode == AiServiceMode.Official;
-        var quota = official ? _lastQuota : null;
+        var quota = official && !OfficialPaused ? _lastQuota : null;
         UpdateReasoningSelector();
         long? window = official ? Math.Min(quota?.ContextWindow ?? AiConversationLimits.OfficialTokens, AiConversationLimits.OfficialTokens) : null;
         string Compact(long n) => n < 1000 ? $"{n}" : $"{n / 1000d:0.#}k";
@@ -118,11 +153,10 @@ public sealed partial class AiChatDrawerPane
         ComposerQuotaButton.Visibility = hasQuota ? Visibility.Visible : Visibility.Collapsed;
         if (quota is not { HasQuotaDetails: true })
         {
+            _quotaTimer?.Stop();
             ComposerQuotaButton.Flyout?.Hide();
             return;
         }
-        // The ring shows usable allowance. Whichever window runs out first limits the next request.
-        ComposerQuotaRing.Value = quota.LimitingPercent ?? 0;
         _groupLabel.Text = T("aiQuotaGroup", "额度分组");
         _group.Text = (quota.QuotaGroup ?? quota.ExemptReason)?.ToLowerInvariant() switch
         {
@@ -136,11 +170,21 @@ public sealed partial class AiChatDrawerPane
         };
         _shortLabel.Text = T("aiQuotaFiveHours", "5 小时额度");
         _weekLabel.Text = T("aiQuotaSevenDays", "7 天额度");
+        _siteLabel.Text = T("aiQuotaGlobalDay", "全站今日额度");
         UpdateQuotaRows(quota);
-        _refreshQuotaAfter = DateTimeOffset.UtcNow.AddMinutes(1);
-        foreach (var next in new[] { quota.FiveHourResetAt, quota.WeeklyResetAt })
-            if (next is { } at && at > DateTimeOffset.UtcNow && at < _refreshQuotaAfter) _refreshQuotaAfter = at;
-        string label = quota.FormatSummary(T);
+        var now = DateTimeOffset.UtcNow;
+        _personalResetAt = DateTimeOffset.MaxValue;
+        if (!quota.IsUnlimited && quota.HasFixedWindows)
+        {
+            foreach (var next in new[] { quota.FiveHourResetAt, quota.WeeklyResetAt })
+                if (next is { } at && at < _personalResetAt) _personalResetAt = at;
+        }
+        if (_isOpen && _personalResetAt != DateTimeOffset.MaxValue) _quotaTimer?.Start();
+        else if (ComposerQuotaButton.Flyout?.IsOpen != true) _quotaTimer?.Stop();
+        _refreshQuotaAfter = now.AddMinutes(1);
+        foreach (var next in new[] { quota.FiveHourResetAt, quota.WeeklyResetAt, quota.GlobalDailyResetAt })
+            if (next is { } at && at > now && at < _refreshQuotaAfter) _refreshQuotaAfter = at;
+        string label = quota.FormatPersonalSummary(T);
         AutomationProperties.SetName(ComposerQuotaButton, label);
         ToolTipService.SetToolTip(ComposerQuotaButton, label);
     }

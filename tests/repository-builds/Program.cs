@@ -32,6 +32,32 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--graphics-advice"])
+{
+    try
+    {
+        var advicePayload = """{"estimate":{"recommendation":{"avgFps":32.5,"targetFps":30,"resolution":"1080p","consoleProfile":"series-s","upscaler":"fsr-balanced","rayTracing":"off","env":"untrusted"}}}"""u8.ToArray();
+        foreach (var profile in LauncherPortProfiles.BuiltInProfiles)
+        {
+            var advice = PortGraphicsAdvice.Parse(advicePayload, profile);
+            Check(advice != null && advice.Values.Count > 0 && !advice.Values.ContainsKey("env"), profile.Id + " only consumes supported settings");
+            Check(advice != null && advice.Values.All(item => profile.AllOptions().Any(o => o.Key == item.Key &&
+                (LauncherPortProfiles.IsBooleanKind(o.Kind) || o.Choices.Any(c => c.Value == item.Value)))), profile.Id + " values belong to local profile");
+            Check(PortGraphicsAdvice.Parse("""{"estimate":null}"""u8.ToArray(), profile) == null, profile.Id + " missing estimates leave settings alone");
+        }
+        var vodka = LauncherPortProfiles.FindById("vodka")!;
+        var recommended = PortGraphicsAdvice.Parse(advicePayload, vodka)!.Values;
+        Check(recommended["resolution"] == "1920x1080" && recommended["console"] == "series-s" &&
+            recommended["upscaler"] == "fsr" && recommended["upscaler_mode"] == "balanced" && !recommended.ContainsKey("rt"),
+            "VODKA maps the full preset without changing hardware-only RT");
+        Check(PortGraphicsAdvice.Parse("""{"estimate":{"recommendation":{"avgFps":32,"targetFps":30,"resolution":"invalid","upscaler":"invalid"}}}"""u8.ToArray(), vodka) == null,
+            "No supported options means no Apply");
+        Console.WriteLine($"Graphics advice: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--download-404"])
 {
     try

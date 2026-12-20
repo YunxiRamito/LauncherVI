@@ -854,6 +854,8 @@ internal sealed class LauncherPluginHost
             loaded.Context = context;
             loaded.Instance = instance;
             loaded.Enabled = true;
+            if (loaded.IsBuiltIn && loaded.IsDanmakuWidget)
+                loaded.DanmakuHttp = new DanmakuHttpAccess();
 
             var widgetProvider = instance as IWidgetProvider;
             if (widgetProvider is not null)
@@ -906,6 +908,7 @@ internal sealed class LauncherPluginHost
         catch (Exception error)
         {
             loaded.Enabled = false;
+            loaded.DanmakuHttp?.Dispose();
             loaded.Error = error.Message;
             _capabilitySessions.Deactivate(loaded);
             // 加载中途抛错（Initialize / RestoreBrushOverrides）时实例可能已经登记过，
@@ -1657,6 +1660,7 @@ internal sealed class LauncherPluginHost
         {
             if (plugin.Instance is null)
                 continue;
+            plugin.DanmakuHttp?.Dispose();
             try
             {
                 plugin.Instance.Shutdown();
@@ -1686,6 +1690,7 @@ internal sealed class LoadedPlugin
     internal bool IsDanmakuWidget =>
         PluginStartupPolicy.IsBundledDanmaku(Manifest, Path.GetFileName(Folder), IsBuiltIn);
     internal bool Enabled { get; set; }
+    internal DanmakuHttpAccess? DanmakuHttp { get; set; }
 
     /// <summary>True when the player switched it off in settings (not a load failure).</summary>
     internal bool UserDisabled { get; set; }
@@ -1716,6 +1721,7 @@ internal sealed class LoadedPlugin
     /// </summary>
     internal void ReleaseReferences()
     {
+        DanmakuHttp?.Dispose();
         try
         {
             Instance?.Shutdown();

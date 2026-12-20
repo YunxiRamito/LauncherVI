@@ -205,7 +205,7 @@ internal static class McpToolDefinitions
                     ["connection"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Connection settings: manualSource (GitHub|GhproxyNet|GhProxyCom|Ghfast|JsDelivr), automaticSource, proxyMode (Disabled|System|Custom), proxyProtocol (Http|Https|Socks5), proxyHost, proxyPort (1-65535), proxyUrl (e.g. http://127.0.0.1:7890), proxyDownloads, proxyWebsite."
+                        ["description"] = "Connection settings: manualSource (R2|CC) for repository packages and components, automaticSource, proxyMode (Disabled|System|Custom), proxyProtocol (Http|Https|Socks5), proxyHost, proxyPort (1-65535), proxyUrl (e.g. http://127.0.0.1:7890), proxyDownloads, proxyWebsite."
                     },
                     ["directories"] = new JsonObject
                     {
@@ -225,7 +225,7 @@ internal static class McpToolDefinitions
                     ["updates"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|GitHub), skippedTags (one release tag or [] to clear the skipped release)."
+                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|VI-CC|IP|ghproxy.net|gh-proxy|GitHub), skippedTags (one release tag or [] to clear the skipped release)."
                     },
                     ["launch"] = new JsonObject
                     {

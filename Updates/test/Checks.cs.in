@@ -192,17 +192,37 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
     Assert(!UpdateVersion.IsValid("0.1.1-alpha.1"), "semver text is not a manifest version");
     Assert(!UpdateVersion.IsValid("0.1.01.0"), "numeric components reject leading zeroes");
 
-    // 4-source latency ranking (R2 / VI / VIX / GitHub) + GitHub allowlisted HTTPS redirects & flattened asset path
+    // 8-source latency ranking (R2 / VI / VIX / VI-CC / IP / ghproxy.net / gh-proxy / GitHub) + GitHub proxy allowlisted HTTPS redirects & flattened asset path
     Uri r2Feed = new("https://dl.ramirinko.top/launcher/manifest.json");
     Uri viFeed = new("https://vi.ramirinko.top/api/launcher/update/manifest.json");
     Uri vixFeed = new("https://vix.ramirinko.top/api/launcher/update/manifest.json");
+    Uri ccFeed = new("https://vi.ramirinko.cc/api/launcher/update/manifest.json");
+    Uri ipFeed = new("https://156.233.227.16/api/launcher/update/manifest.json");
+    Uri ghproxyNetFeed = new("https://ghproxy.net/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json");
+    Uri ghProxyFeed = new("https://gh-proxy.com/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json");
     Uri ghFeed = new("https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json");
+    Assert(UpdateFeedClient.FormatSourceLabel(ccFeed) == "VI-CC" &&
+           UpdateFeedClient.FormatSourceLabel(ipFeed) == "IP" &&
+           UpdateFeedClient.FormatSourceLabel(ghproxyNetFeed) == "ghproxy.net" &&
+           UpdateFeedClient.FormatSourceLabel(ghProxyFeed) == "gh-proxy",
+        "FormatSourceLabel must recognize VI-CC, IP, and both GitHub proxy update sources");
+    Assert(UpdateTrustConfiguration.Compiled.FeedUris.SequenceEqual([r2Feed, viFeed, vixFeed, ccFeed, ipFeed, ghproxyNetFeed, ghProxyFeed, ghFeed]),
+        "Compiled trust.alpha.json must embed all 8 trusted feeds including VI-CC, IP, and both GitHub proxies");
+    Assert(UpdateFeedClient.ResolvePackageUri(ghproxyNetFeed, "LauncherVI-0.3.1.2.zip") ==
+           new Uri("https://ghproxy.net/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/LauncherVI-0.3.1.2.zip"),
+        "ghproxy.net update feed must resolve flattened release asset path");
+    Assert(UpdateFeedClient.ResolvePackageUri(ghProxyFeed, "LauncherVI-0.3.1.2.zip") ==
+           new Uri("https://gh-proxy.com/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/LauncherVI-0.3.1.2.zip"),
+        "gh-proxy update feed must resolve flattened release asset path");
+    Assert(!UpdateFeedClient.ValidatePinnedEdgeCertificate(new object(), null, null, System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors) &&
+           UpdateFeedClient.ValidatePinnedEdgeCertificate(new object(), null, null, System.Net.Security.SslPolicyErrors.None),
+        "UpdateFeedClient SPKI pin validator must enforce OS WebPKI for non-pinned hosts");
     Uri ghAssetDirect = new("https://release-assets.githubusercontent.com/github-production-release-asset/1/manifest.json");
     Uri ghZipDirect = new("https://release-assets.githubusercontent.com/github-production-release-asset/1/LauncherVI-0.3.1.2.zip");
     byte[] alphaEnvelope = Sign(zip, version: "0.3.1.2", channel: "alpha");
 
     using (var fastHandler = new AsyncFakeHandler())
-    using (var alphaClient = new UpdateFeedClient(fastHandler, publicKey, "alpha", [r2Feed, viFeed, vixFeed, ghFeed]))
+    using (var alphaClient = new UpdateFeedClient(fastHandler, publicKey, "alpha", [r2Feed, viFeed, vixFeed, ccFeed, ipFeed, ghproxyNetFeed, ghProxyFeed, ghFeed]))
     {
         List<Uri> downloadRequests = [];
         fastHandler.ReplyAsync = async (req, ct) =>
@@ -212,7 +232,11 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
             {
                 if (uri == r2Feed) await Task.Delay(180, ct);
                 else if (uri == viFeed) await Task.Delay(120, ct);
-                else if (uri == vixFeed) await Task.Delay(5, ct);
+                else if (uri == vixFeed) await Task.Delay(90, ct);
+                else if (uri == ccFeed) await Task.Delay(70, ct);
+                else if (uri == ipFeed) await Task.Delay(5, ct);
+                else if (uri == ghproxyNetFeed) await Task.Delay(30, ct);
+                else if (uri == ghProxyFeed) await Task.Delay(150, ct);
                 else if (uri == ghFeed) await Task.Delay(260, ct);
                 return new HttpResponseMessage(HttpStatusCode.OK);
             }
@@ -224,13 +248,91 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
             return Response(alphaEnvelope);
         };
         UpdateRelease fastest = (await alphaClient.CheckAsync("0.3.1.1"))!;
-        Assert(fastest.FeedUri == vixFeed, $"fastest feed should win (expected VIX, got {fastest.FeedUri})");
-        Assert(alphaClient.LastProbeResults.Count == 4 && alphaClient.LastProbeResults[0].FeedUri == vixFeed,
-            "LastProbeResults must report all 4 feeds sorted by latency");
-        string dlPath = await alphaClient.DownloadVerifiedAsync(fastest, Path.Combine(root, "dl-vix"));
-        Assert(File.ReadAllBytes(dlPath).SequenceEqual(zip), "VIX download bytes verified");
-        Assert(alphaClient.LastDownloadFeedUri == vixFeed && downloadRequests.First() == new Uri(vixFeed, "packages/LauncherVI-0.3.1.2.zip"),
-            "DownloadVerifiedAsync must hit fastest VIX feed first");
+        Assert(fastest.FeedUri == ipFeed, $"fastest feed should win (expected IP, got {fastest.FeedUri})");
+        Assert(alphaClient.LastProbeResults.Count == 8 && alphaClient.LastProbeResults[0].FeedUri == ipFeed,
+            "LastProbeResults must report all 8 feeds sorted by latency");
+        string dlPath = await alphaClient.DownloadVerifiedAsync(fastest, Path.Combine(root, "dl-ip"));
+        Assert(File.ReadAllBytes(dlPath).SequenceEqual(zip), "IP-direct download bytes verified");
+        Assert(alphaClient.LastDownloadFeedUri == ipFeed && downloadRequests.First() == new Uri(ipFeed, "packages/LauncherVI-0.3.1.2.zip"),
+            "DownloadVerifiedAsync must hit fastest IP-direct feed first");
+    }
+
+    using (var handler7 = new AsyncFakeHandler())
+    using (var feeds = new UpdateFeedClient(handler7, publicKey, "alpha", [r2Feed, ghproxyNetFeed, ghProxyFeed, ghFeed]))
+    {
+        int ghproxyNetHeads = 0, ghProxyHeads = 0, directHeads = 0;
+        List<Uri> gets = [];
+        handler7.ReplyAsync = (req, _) =>
+        {
+            Uri uri = req.RequestUri!;
+            if (req.Method == HttpMethod.Head)
+            {
+                if (uri == ghFeed) Interlocked.Increment(ref directHeads);
+                if (uri == ghproxyNetFeed) Interlocked.Increment(ref ghproxyNetHeads);
+                if (uri == ghProxyFeed) Interlocked.Increment(ref ghProxyHeads);
+                return Task.FromResult(new HttpResponseMessage(uri == ghProxyFeed || uri == ghproxyNetFeed ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable));
+            }
+            gets.Add(uri);
+            if (uri == ghFeed) throw new HttpRequestException("offline");
+            return Task.FromResult(Response(uri.AbsolutePath.EndsWith(".zip") ? zip : alphaEnvelope));
+        };
+        await feeds.CheckAsync("0.3.1.1");
+        Assert(ghproxyNetHeads == 1 && ghProxyHeads == 1 && directHeads == 1 &&
+               feeds.LastActiveFeedUri is not null && (feeds.LastActiveFeedUri == ghproxyNetFeed || feeds.LastActiveFeedUri == ghProxyFeed) &&
+               !feeds.LastProbeResults.Single(p => p.FeedUri == ghFeed).Reachable, "Proxy must not mask a failed GitHub probe");
+        gets.Clear();
+        await feeds.CheckAsync("0.3.1.1", false, "GitHub");
+        Assert(gets.SequenceEqual([ghFeed, r2Feed]) && feeds.LastActiveFeedUri == r2Feed, "Fixed GitHub must respect configured fallback order");
+        gets.Clear();
+        var viaGhproxyNet = (await feeds.CheckAsync("0.3.1.1", false, "ghproxy.net"))!;
+        await feeds.DownloadVerifiedAsync(viaGhproxyNet, Path.Combine(root, "dl-ghproxy-net"));
+        Assert(gets.SequenceEqual([ghproxyNetFeed, UpdateFeedClient.ResolvePackageUri(ghproxyNetFeed, "LauncherVI-0.3.1.2.zip")]) &&
+               feeds.LastActiveFeedUri == ghproxyNetFeed && feeds.LastDownloadFeedUri == ghproxyNetFeed,
+            "ghproxy.net manifest and package attribution");
+        gets.Clear();
+        var viaProxy = (await feeds.CheckAsync("0.3.1.1", false, "gh-proxy"))!;
+        await feeds.DownloadVerifiedAsync(viaProxy, Path.Combine(root, "dl-proxy"));
+        Assert(gets.SequenceEqual([ghProxyFeed, new Uri(ghProxyFeed, "LauncherVI-0.3.1.2.zip")]) &&
+               feeds.LastActiveFeedUri == ghProxyFeed && feeds.LastDownloadFeedUri == ghProxyFeed, "Proxy manifest and package attribution");
+    }
+
+    foreach (Uri proxyFeed in new[] { ghproxyNetFeed, ghProxyFeed })
+    {
+        using var proxyHandler = new AsyncFakeHandler();
+        using var proxyClient = new UpdateFeedClient(proxyHandler, publicKey, "alpha", [r2Feed, proxyFeed]);
+        Uri versionFeed = new(proxyFeed.AbsoluteUri.Replace("/latest/download/", "/download/v0.3.1.2/"));
+        Uri proxyZip = new(proxyFeed, "LauncherVI-0.3.1.2.zip");
+        string label = UpdateFeedClient.FormatSourceLabel(proxyFeed);
+        List<Uri> requests = [];
+        Uri target = versionFeed;
+        proxyHandler.ReplyAsync = (req, _) =>
+        {
+            Uri uri = req.RequestUri!;
+            requests.Add(uri);
+            if (uri == proxyFeed || uri == proxyZip)
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = uri == proxyFeed ? target : ghZipDirect;
+                return Task.FromResult(redirect);
+            }
+            if (uri == ghZipDirect) return Task.FromResult(Response(zip));
+            return Task.FromResult(Response(alphaEnvelope));
+        };
+        var selected = (await proxyClient.CheckAsync("0.3.1.1", false, label))!;
+        await proxyClient.DownloadVerifiedAsync(selected, Path.Combine(root, "redirect-" + label));
+        Assert(requests.SequenceEqual([proxyFeed, versionFeed, proxyZip, ghZipDirect]) &&
+               proxyClient.LastActiveFeedUri == proxyFeed && proxyClient.LastDownloadFeedUri == proxyFeed,
+            $"{label} must follow same-proxy release and GitHub asset redirects");
+
+        foreach (Uri denied in new[] { proxyFeed == ghproxyNetFeed ? ghProxyFeed : ghproxyNetFeed,
+                 new Uri(proxyFeed, "/other/manifest.json"), new UriBuilder(versionFeed) { Port = 444 }.Uri })
+        {
+            target = denied;
+            requests.Clear();
+            var fallback = await proxyClient.CheckAsync("0.3.1.1", false, label);
+            Assert(requests.SequenceEqual([proxyFeed, r2Feed]) && fallback?.FeedUri == r2Feed,
+                $"{label} must reject cross-proxy, unrelated path and non-default port redirects before fallback");
+        }
     }
 
     // GitHub redirect chain (allowlisted HTTPS redirect + flattened asset path) and untrusted redirect rejection
@@ -278,6 +380,19 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         };
         await Reject<InvalidOperationException>(() => ghClient.CheckAsync("0.3.1.1"));
+        foreach (Uri? target in new Uri?[] { null, ghProxyFeed, new Uri("https://github.com:444/manifest.json") })
+        {
+            ghHandler.ReplyAsync = (req, _) =>
+            {
+                if (req.RequestUri != ghFeed) return Task.FromResult(Response(alphaEnvelope));
+                if (target is null) throw new HttpRequestException("offline");
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = target;
+                return Task.FromResult(redirect);
+            };
+            var selected = await ghClient.CheckAsync("0.3.1.1", false, "GitHub");
+            Assert(selected?.FeedUri == r2Feed, "GitHub cannot switch to an unconfigured proxy or non-default port");
+        }
     }
 
     // Manual/fixed source mode (autoProbe: false): zero HEAD probes, preferred source hit first, automatic fallback on error
@@ -316,7 +431,7 @@ UpdateRelease release = (await client.CheckAsync("0.1.1.0"))!;
         Assert(headCount == 0 && fallback.FeedUri == r2Feed && getUris.SequenceEqual([viFeed, r2Feed]),
             "autoProbe=false must fall back to R2 when preferred VI fails");
     }
-    Console.WriteLine("PASS: 4-source latency ranking (R2/VI/VIX/GitHub), autoProbe=false direct/fallback mode, GitHub allowlisted redirects, flattened asset URL, and untrusted redirect rejection");
+    Console.WriteLine("PASS: 8-source latency ranking (R2/VI/VIX/VI-CC/IP/ghproxy.net/gh-proxy/GitHub), fixed-source fallback, GitHub and proxy redirects, flattened asset URL, and untrusted redirect rejection");
 
     await CheckResilientApplyAndRollbackAsync(root);
     await CheckPendingUpdateWatchdogAndRollbackAsync(root, client, Sign);

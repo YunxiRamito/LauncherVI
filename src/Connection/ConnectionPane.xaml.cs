@@ -13,6 +13,13 @@ public sealed partial class ConnectionPane : UserControl
     private LauncherText? _text;
     private CancellationTokenSource? _probeCancellation;
     private Task _probeTask = Task.CompletedTask;
+    private CancellationTokenSource? _siteProbeCancellation;
+    private Task _siteProbeTask = Task.CompletedTask;
+    private CancellationTokenSource? _quotaCancellation;
+    private Task _quotaTask = Task.CompletedTask;
+    private Storyboard? _quotaAnimation;
+    private bool _quotaActive;
+    private long _quotaRouteVersion;
     private Storyboard? _entranceStoryboard;
     private Storyboard? _proxyStoryboard;
     private bool _loading = true;
@@ -20,12 +27,14 @@ public sealed partial class ConnectionPane : UserControl
     private bool _startupProbeStarted;
     private bool _customPanelPresented;
     private bool _probeFailed;
+    private bool _siteProbeFailed;
 
     public ConnectionPane()
     {
         InitializeComponent();
         _settings = LauncherConnectionRuntime.Settings;
-        _allStops = [SourceSelector, LatencyButton, AutomaticToggle, DirectRadio, SystemRadio, CustomRadio,
+        _allStops = [SiteSourceSelector, SiteLatencyButton, SiteAutomaticToggle,
+            SourceSelector, LatencyButton, AutomaticToggle, DirectRadio, SystemRadio, CustomRadio,
             ProtocolSelector, HostBox, PortBox, DownloadToggle, WebsiteToggle];
         Loaded += Pane_Loaded;
         Unloaded += Pane_Unloaded;
@@ -38,6 +47,15 @@ public sealed partial class ConnectionPane : UserControl
     {
         _text = text;
         string Get(string key) => LauncherConnectionText.Get(text.Language, key);
+        SiteRouteTitle.Text = Get("siteRouteTitle");
+        SiteRouteHint.Text = Get("siteRouteHint");
+        ToolTipService.SetToolTip(SiteLatencyButton, Get("siteRunTest"));
+        AutomationProperties.SetName(SiteLatencyButton, Get("siteRunTest"));
+        SiteAutoTitle.Text = Get("autoTitle");
+        SiteAutomaticToggle.OnContent = Get("on");
+        SiteAutomaticToggle.OffContent = Get("off");
+        AutomationProperties.SetName(SiteAutomaticToggle, SiteAutoTitle.Text);
+        AutomationProperties.SetLabeledBy(SiteSourceSelector, SiteRouteTitle);
         RouteTitle.Text = Get("routeTitle");
         RouteHint.Text = Get("routeHint");
         ToolTipService.SetToolTip(LatencyButton, Get("runTest"));
@@ -74,7 +92,9 @@ public sealed partial class ConnectionPane : UserControl
             ShowInvalidAddress();
         if (SaveStatus.Visibility == Visibility.Visible)
             SetSaveStatus(Get("saveError"));
+        RefreshSiteSourceOptions();
         RefreshSourceOptions();
+        UpdateSiteTestStatus();
         UpdateTestStatus();
     }
 
@@ -92,6 +112,7 @@ public sealed partial class ConnectionPane : UserControl
     {
         _settings = LauncherConnectionRuntime.Settings.Normalize();
         _loading = true;
+        SiteAutomaticToggle.IsOn = _settings.AutomaticSiteSource;
         AutomaticToggle.IsOn = _settings.AutomaticSource;
         DirectRadio.IsChecked = _settings.ProxyMode == LauncherProxyMode.Disabled;
         SystemRadio.IsChecked = _settings.ProxyMode == LauncherProxyMode.System;
@@ -101,21 +122,25 @@ public sealed partial class ConnectionPane : UserControl
         PortBox.Text = _settings.ProxyPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         DownloadToggle.IsOn = _settings.ProxyDownloads;
         WebsiteToggle.IsOn = _settings.ProxyWebsite;
+        RefreshSiteSourceOptions();
         RefreshSourceOptions();
         UpdateCustomPanel(animated: false);
         _loading = false;
+        UpdateSiteTestStatus();
         UpdateTestStatus();
     }
 
     internal void AnimateEntrance(bool reduceMotion)
     {
         _reduceMotion = reduceMotion;
+        _quotaActive = true;
+        RefreshCcQuota();
         _entranceStoryboard?.Stop();
         if (reduceMotion)
         {
             PaneBody.Opacity = 1;
             PaneMotion.Y = 0;
-            foreach (Border card in new[] { SourceCard, ProxyCard })
+            foreach (Border card in new[] { SiteSourceCard, SourceCard, ProxyCard })
                 card.Opacity = 1;
             return;
         }
@@ -125,8 +150,9 @@ public sealed partial class ConnectionPane : UserControl
         var storyboard = new Storyboard();
         AddEntrance(storyboard, PaneBody, "Opacity", 0, 1, 0, 240);
         AddEntrance(storyboard, PaneMotion, "Y", 8, 0, 0, 300);
-        AddEntrance(storyboard, SourceCard, "Opacity", 0, 1, 35, 210);
-        AddEntrance(storyboard, ProxyCard, "Opacity", 0, 1, 80, 210);
+        AddEntrance(storyboard, SiteSourceCard, "Opacity", 0, 1, 30, 210);
+        AddEntrance(storyboard, SourceCard, "Opacity", 0, 1, 65, 210);
+        AddEntrance(storyboard, ProxyCard, "Opacity", 0, 1, 100, 210);
         _entranceStoryboard = storyboard;
         storyboard.Begin();
     }
@@ -152,27 +178,175 @@ public sealed partial class ConnectionPane : UserControl
         return index >= 0 && target >= 0 && target < stops.Length ? stops[target] : null;
     }
 
-    internal ComboBox? OpenComboBox => new[] { SourceSelector, ProtocolSelector }.FirstOrDefault(combo => combo.IsDropDownOpen);
+    internal ComboBox? OpenComboBox => new[] { SiteSourceSelector, SourceSelector, ProtocolSelector }.FirstOrDefault(combo => combo.IsDropDownOpen);
 
     internal Task CancelPendingProbe()
     {
-        if (_probeCancellation is null)
-            return _probeTask;
-
-        _probeCancellation.Cancel();
-        UpdateTestStatus();
-        return _probeTask;
+        var tasks = new List<Task>(3);
+        _quotaActive = false;
+        _quotaAnimation?.Stop();
+        _quotaAnimation = null;
+        CcQuotaPanel.Visibility = Visibility.Collapsed;
+        if (_quotaCancellation is not null)
+        {
+            _quotaCancellation.Cancel();
+            tasks.Add(_quotaTask);
+        }
+        if (_probeCancellation is not null)
+        {
+            _probeCancellation.Cancel();
+            UpdateTestStatus();
+            tasks.Add(_probeTask);
+        }
+        if (_siteProbeCancellation is not null)
+        {
+            _siteProbeCancellation.Cancel();
+            UpdateSiteTestStatus();
+            tasks.Add(_siteProbeTask);
+        }
+        return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
     }
 
     private void Pane_Loaded(object sender, RoutedEventArgs args)
     {
+        LauncherOnlineStatus.Changed += RefreshQuotaOnAccountRouteChange;
+#if DEBUG
+        // The settings pane loads with the shell, even when it isn't visible.
+        // Its live latency probes must not overwrite the isolated UI fixture.
+        if (LauncherSingleInstance.NotificationProbe &&
+            Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") is "offline" or "limited" or "graphics")
+            return;
+#endif
+        if (Visibility == Visibility.Visible)
+        {
+            _quotaActive = true;
+            RefreshCcQuota();
+        }
         if (_startupProbeStarted)
             return;
         _startupProbeStarted = true;
+        StartSiteLatencyProbe();
         StartLatencyProbe();
     }
 
-    private void Pane_Unloaded(object sender, RoutedEventArgs args) => _ = CancelPendingProbe();
+    private void Pane_Unloaded(object sender, RoutedEventArgs args)
+    {
+        LauncherOnlineStatus.Changed -= RefreshQuotaOnAccountRouteChange;
+        _ = CancelPendingProbe();
+    }
+
+    private void RefreshQuotaOnAccountRouteChange() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_quotaRouteVersion != LauncherOnlineStatus.Current.AccountRouteVersion) RefreshCcQuota();
+    });
+
+    private void RefreshSiteSourceOptions()
+    {
+        if (SiteSourceSelector is null)
+            return;
+        bool wasLoading = _loading;
+        _loading = true;
+        var decision = LauncherConnectionRuntime.SiteRouteDecision;
+        var displayed = decision.EffectiveSource;
+        var routes = LauncherSiteRoutes.All;
+        bool canUpdateInPlace = SiteSourceSelector.Items.Count == routes.Count;
+        if (canUpdateInPlace)
+        {
+            for (int i = 0; i < routes.Count; i++)
+            {
+                if (SiteSourceSelector.Items[i] is not ComboBoxItem existing ||
+                    existing.Tag is not LauncherSiteSource tag || tag != routes[i].Source)
+                {
+                    canUpdateInPlace = false;
+                    break;
+                }
+            }
+        }
+
+        ComboBoxItem? selected = null;
+        if (canUpdateInPlace)
+        {
+            for (int i = 0; i < routes.Count; i++)
+            {
+                var route = routes[i];
+                var item = (ComboBoxItem)SiteSourceSelector.Items[i];
+                var baseLabel = route.Source == LauncherSiteSource.IpDirect ? Text("siteIpDirectLabel") : route.Label;
+                var status = FormatSiteProbe(route.Source);
+                var label = LauncherConnectionRuntime.HasSiteProbeResults || _siteProbeFailed ? $"{baseLabel} · {status}" : baseLabel;
+                if (!Equals(item.Content, label))
+                    item.Content = label;
+                AutomationProperties.SetName(item, label);
+                if (route.Source == displayed)
+                    selected = item;
+            }
+        }
+        else
+        {
+            SiteSourceSelector.Items.Clear();
+            foreach (var route in routes)
+            {
+                var baseLabel = route.Source == LauncherSiteSource.IpDirect ? Text("siteIpDirectLabel") : route.Label;
+                var status = FormatSiteProbe(route.Source);
+                var label = LauncherConnectionRuntime.HasSiteProbeResults || _siteProbeFailed ? $"{baseLabel} · {status}" : baseLabel;
+                var item = new ComboBoxItem { Content = label, Tag = route.Source };
+                AutomationProperties.SetName(item, label);
+                SiteSourceSelector.Items.Add(item);
+                if (route.Source == displayed)
+                    selected = item;
+            }
+        }
+        if (!ReferenceEquals(SiteSourceSelector.SelectedItem, selected))
+            SiteSourceSelector.SelectedItem = selected;
+        SiteSourceSelector.IsEnabled = !decision.Automatic;
+        string hint = decision.Automatic ? Text(decision.Measured ? "autoLockedHint" : "autoFallbackHint") : string.Empty;
+        SiteAutoHint.Text = hint;
+        SiteAutoHint.Visibility = decision.Automatic ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetHelpText(SiteSourceSelector, hint);
+        _loading = wasLoading;
+    }
+
+    private string FormatSiteProbe(LauncherSiteSource source)
+    {
+        if (_siteProbeFailed)
+            return Text("testUnavailable");
+        if (!LauncherConnectionRuntime.HasSiteProbeResults)
+            return Text("testNotRun");
+        if (!LauncherConnectionRuntime.LastSiteProbeResults.TryGetValue(source, out var result))
+            return Text("testUnavailable");
+        return result.State switch
+        {
+            LauncherProbeState.Reachable => $"{result.Milliseconds} ms",
+            LauncherProbeState.TimedOut => Text("testTimeout"),
+            _ => Text("testUnavailable")
+        };
+    }
+
+    private void UpdateSiteTestStatus()
+    {
+        if (_text is null || SiteTestStatus is null)
+            return;
+        if (_siteProbeCancellation is { IsCancellationRequested: false })
+        {
+            SiteTestStatus.Text = Text("siteTestInProgress");
+            SiteTestStatus.Visibility = Visibility.Visible;
+        }
+        else if (_siteProbeFailed)
+        {
+            SiteTestStatus.Text = Text("testUnavailable");
+            SiteTestStatus.Visibility = Visibility.Visible;
+        }
+        else if (LauncherConnectionRuntime.HasSiteProbeResults)
+        {
+            var available = LauncherConnectionRuntime.LastSiteProbeResults.Values.Count(result => result.State == LauncherProbeState.Reachable);
+            SiteTestStatus.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture, Text("siteTestComplete"), available, LauncherSiteRoutes.All.Count);
+            SiteTestStatus.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            SiteTestStatus.Text = Text("testNotRun");
+            SiteTestStatus.Visibility = Visibility.Visible;
+        }
+    }
 
     private void RefreshSourceOptions()
     {
@@ -234,12 +408,113 @@ public sealed partial class ConnectionPane : UserControl
         if (!ReferenceEquals(SourceSelector.SelectedItem, selected))
             SourceSelector.SelectedItem = selected;
         SourceSelector.IsEnabled = !decision.Automatic;
-        string hint = decision.Automatic ? Text(decision.Measured ? "autoLockedHint" : "autoFallbackHint") : string.Empty;
+        string hint = decision.Automatic ? Text(decision.Measured ? "autoLockedHint" : "downloadFallbackHint") : string.Empty;
         AutoHint.Text = hint;
         AutoHint.Visibility = decision.Automatic ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetHelpText(SourceSelector, hint);
         _loading = wasLoading;
+        RefreshCcQuota();
     }
+
+    private void RefreshCcQuota()
+    {
+        // The connection pane is loaded with the shell even while settings are closed.
+        if (!_quotaActive || !IsLoaded || Visibility != Visibility.Visible) return;
+        _quotaRouteVersion = LauncherOnlineStatus.Current.AccountRouteVersion;
+        var previous = _quotaCancellation;
+        _quotaCancellation = null;
+        previous?.Cancel();
+        var decision = LauncherConnectionRuntime.RouteDecision;
+        bool show = decision.EffectiveSource == LauncherConnectionSource.Cc;
+        ShowCcQuota(show);
+        if (!show) return;
+
+        CcQuotaProgress.Visibility = CcQuotaHint.Visibility = Visibility.Collapsed;
+        if (LauncherOnlineStatus.ManualOffline)
+        {
+            CcQuotaUsage.Text = Text("quotaOffline");
+            return;
+        }
+        CcQuotaUsage.Text = Text("quotaLoading");
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(LauncherOnlineStatus.NetworkToken);
+        cancellation.CancelAfter(TimeSpan.FromSeconds(10));
+        _quotaCancellation = cancellation;
+        _quotaTask = LoadCcQuotaAsync(cancellation, decision.Automatic);
+    }
+
+    private void ShowCcQuota(bool show)
+    {
+        if (_quotaAnimation is null && show == (CcQuotaPanel.Visibility == Visibility.Visible)) return;
+        _quotaAnimation?.Stop();
+        _quotaAnimation = null;
+        CcQuotaPanel.Opacity = 1;
+        CcQuotaPanel.Visibility = show || !_reduceMotion ? Visibility.Visible : Visibility.Collapsed;
+        if (_reduceMotion) return;
+
+        var animation = _quotaAnimation = new Storyboard();
+        AddEntrance(animation, CcQuotaPanel, "Opacity", show ? 0 : 1, show ? 1 : 0, 0, show ? 180 : 140);
+        animation.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_quotaAnimation, animation)) return;
+            _quotaAnimation = null;
+            if (!show) CcQuotaPanel.Visibility = Visibility.Collapsed;
+            animation.Stop();
+        };
+        animation.Begin();
+    }
+
+    private async Task LoadCcQuotaAsync(CancellationTokenSource cancellation, bool automatic)
+    {
+        bool Current() => ReferenceEquals(cancellation, _quotaCancellation) && _quotaActive &&
+            _quotaRouteVersion == LauncherOnlineStatus.Current.AccountRouteVersion &&
+            IsLoaded && Visibility == Visibility.Visible &&
+            LauncherConnectionRuntime.RouteDecision.EffectiveSource == LauncherConnectionSource.Cc;
+        string alternative = Text(automatic ? "quotaAutomatic" : "quotaManual");
+        try
+        {
+            // Coalesce rapid changes to the source, proxy address or language.
+            await Task.Delay(180, cancellation.Token);
+            var quota = await RepositoryDownloadRoutes.GetQuotaAsync(cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (!Current()) return;
+            if (quota.LimitBytes <= 0 || quota.UsedBytes < 0)
+                throw new InvalidDataException();
+            CcQuotaUsage.Text = string.Format(Text("quotaUsage"),
+                QuotaSize(quota.UsedBytes), QuotaSize(quota.LimitBytes));
+            CcQuotaProgress.Value = Math.Clamp(100d * quota.UsedBytes / quota.LimitBytes, 0, 100);
+            CcQuotaProgress.Visibility = Visibility.Visible;
+            var reset = quota.ResetAt.ToOffset(TimeSpan.FromHours(8));
+            string hint = string.Format(Text("quotaReset"), reset.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture));
+            CcQuotaHint.Text = quota.RemainingBytes <= 0
+                ? $"{Text("quotaExhausted")} {alternative} {hint}" : hint;
+            CcQuotaHint.Visibility = Visibility.Visible;
+        }
+        catch (Exception)
+        {
+            if (!Current()) return;
+            if (LauncherOnlineStatus.ManualOffline)
+            {
+                CcQuotaUsage.Text = Text("quotaOffline");
+                return;
+            }
+            CcQuotaUsage.Text = Text("quotaUnavailable");
+            CcQuotaHint.Text = alternative;
+            CcQuotaHint.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            if (ReferenceEquals(cancellation, _quotaCancellation)) _quotaCancellation = null;
+            cancellation.Dispose();
+        }
+    }
+
+    // Show both weekly tiers in decimal MB. Do not round up to an exhausted limit.
+    private static string QuotaSize(long bytes) => bytes switch
+    {
+        >= 1_000_000 => $"{Math.Floor(bytes / 10_000m) / 100:0.##} MB",
+        >= 1_000 => $"{bytes / 1_000m:0.##} kB",
+        _ => $"{bytes} B"
+    };
 
     private string FormatProbe(LauncherConnectionSource source)
     {
@@ -378,10 +653,15 @@ public sealed partial class ConnectionPane : UserControl
         var manualSource = SourceSelector.IsEnabled && SourceSelector.SelectedItem is ComboBoxItem { Tag: LauncherConnectionSource source }
             ? source
             : current.ManualSource;
+        var manualSiteSource = SiteSourceSelector.IsEnabled && SiteSourceSelector.SelectedItem is ComboBoxItem { Tag: LauncherSiteSource siteSource }
+            ? siteSource
+            : current.ManualSiteSource;
         var candidate = current with
         {
             ManualSource = manualSource,
             AutomaticSource = AutomaticToggle.IsOn,
+            ManualSiteSource = manualSiteSource,
+            AutomaticSiteSource = SiteAutomaticToggle.IsOn,
             ProxyMode = mode,
             ProxyProtocol = protocol,
             ProxyDownloads = DownloadToggle.IsOn,
@@ -408,6 +688,7 @@ public sealed partial class ConnectionPane : UserControl
 
         bool changed = candidate != current;
         bool probeTransportChanged = !HasSameProbeTransport(candidate, current);
+        bool siteProbeTransportChanged = !HasSameSiteProbeTransport(candidate, current);
         bool hasProbeResults = LauncherConnectionRuntime.HasProbeResults;
         var previousProbeResults = LauncherConnectionRuntime.LastProbeResults;
         bool saved;
@@ -415,8 +696,13 @@ public sealed partial class ConnectionPane : UserControl
         {
             if (probeTransportChanged)
             {
-                CancelPendingProbe();
+                _probeCancellation?.Cancel();
                 _probeFailed = false;
+            }
+            if (siteProbeTransportChanged)
+            {
+                _siteProbeCancellation?.Cancel();
+                _siteProbeFailed = false;
             }
             saved = LauncherConnectionRuntime.Apply(candidate);
             if (!probeTransportChanged && hasProbeResults)
@@ -436,7 +722,9 @@ public sealed partial class ConnectionPane : UserControl
             SetSaveStatus(string.Empty);
         }
         UpdateCustomPanel(animated: true);
+        RefreshSiteSourceOptions();
         RefreshSourceOptions();
+        UpdateSiteTestStatus();
         UpdateTestStatus();
     }
 
@@ -452,6 +740,71 @@ public sealed partial class ConnectionPane : UserControl
         left.ProxyMode == right.ProxyMode && left.ProxyProtocol == right.ProxyProtocol &&
         left.ProxyHost == right.ProxyHost && left.ProxyPort == right.ProxyPort &&
         left.ProxyDownloads == right.ProxyDownloads;
+
+    private static bool HasSameSiteProbeTransport(LauncherConnectionSettings left, LauncherConnectionSettings right) =>
+        left.ProxyMode == right.ProxyMode && left.ProxyProtocol == right.ProxyProtocol &&
+        left.ProxyHost == right.ProxyHost && left.ProxyPort == right.ProxyPort &&
+        left.ProxyWebsite == right.ProxyWebsite;
+
+    private void SiteSource_Changed(object sender, SelectionChangedEventArgs args)
+    {
+        if (_loading || SiteSourceSelector.SelectedItem is not ComboBoxItem { Tag: LauncherSiteSource })
+            return;
+        TrySaveFromControls();
+    }
+
+    private void SiteAutomatic_Toggled(object sender, RoutedEventArgs args) => TrySaveFromControls();
+    private void SiteLatency_Click(object sender, RoutedEventArgs args) => StartSiteLatencyProbe();
+
+    private void StartSiteLatencyProbe()
+    {
+        var network = LauncherOnlineStatus.NetworkToken;
+        if (_siteProbeCancellation is not null || network.IsCancellationRequested)
+            return;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(network);
+        var measuredSettings = _settings;
+        _siteProbeCancellation = cancellation;
+        _siteProbeFailed = false;
+        SiteLatencyButton.IsEnabled = false;
+        UpdateSiteTestStatus();
+        _siteProbeTask = RunSiteLatencyProbeAsync(cancellation, measuredSettings);
+    }
+
+    private async Task RunSiteLatencyProbeAsync(CancellationTokenSource cancellation, LauncherConnectionSettings measuredSettings)
+    {
+        try
+        {
+            var results = await LauncherSiteRoutes.ProbeAsync(measuredSettings, cancellation.Token);
+            var currentSettings = LauncherConnectionRuntime.Settings;
+            if (cancellation.IsCancellationRequested || !HasSameSiteProbeTransport(currentSettings, measuredSettings))
+                return;
+            LauncherConnectionRuntime.PublishSiteProbeResults(currentSettings, results);
+            RefreshSiteSourceOptions();
+            UpdateSiteTestStatus();
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            if (!cancellation.IsCancellationRequested && HasSameSiteProbeTransport(LauncherConnectionRuntime.Settings, measuredSettings))
+            {
+                _siteProbeFailed = true;
+                RefreshSiteSourceOptions();
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_siteProbeCancellation, cancellation))
+            {
+                _siteProbeCancellation = null;
+                _siteProbeTask = Task.CompletedTask;
+                SiteLatencyButton.IsEnabled = true;
+                UpdateSiteTestStatus();
+            }
+            cancellation.Dispose();
+        }
+    }
 
     private void Source_Changed(object sender, SelectionChangedEventArgs args)
     {
@@ -496,9 +849,10 @@ public sealed partial class ConnectionPane : UserControl
 
     private void StartLatencyProbe()
     {
-        if (_probeCancellation is not null)
+        var network = LauncherOnlineStatus.NetworkToken;
+        if (_probeCancellation is not null || network.IsCancellationRequested)
             return;
-        var cancellation = new CancellationTokenSource();
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(network);
         var measuredSettings = _settings;
         _probeCancellation = cancellation;
         _probeFailed = false;

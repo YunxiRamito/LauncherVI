@@ -398,6 +398,7 @@ internal static class LauncherPortProfiles
         string? catalogUrl = null,
         bool markAutoRefresh = false)
     {
+        using var online = new OnlineOperation(OnlineFeature.Profiles, cancellation);
         _ = BuiltInProfiles;
         await RefreshGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
@@ -470,6 +471,7 @@ internal static class LauncherPortProfiles
                         Updated: false, NotModified: true, UsedFallback: false, ProfileCount: currentCount, Error: null);
                 }
 
+                online.Complete(false);
                 IReadOnlyList<PortLaunchProfile> parsed = ParseCatalog(body);
                 if (parsed.Count == 0)
                 {
@@ -479,6 +481,7 @@ internal static class LauncherPortProfiles
                         Updated: false, NotModified: false, UsedFallback: true, ProfileCount: currentCount, Error: invalidReason);
                 }
 
+                online.Complete(true);
                 TryWriteCache(cacheDir, body, responseEtag, bodyHash, bundledHash);
                 lock (Gate)
                 {

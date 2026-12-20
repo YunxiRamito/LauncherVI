@@ -180,6 +180,18 @@ internal static class LauncherUpdates
         return assets.Sum(asset => asset.Size);
     }
 
+    /// <summary>过滤出尚未向用户提醒过的仓库更新（提醒过的仓库该版本下次不再重复提醒）。</summary>
+    internal static List<UpdateCandidate> FilterUnnotifiedUpdates(
+        IReadOnlyList<UpdateCandidate>? updates,
+        IReadOnlyDictionary<string, string>? notifiedRepoVersions) =>
+        UpdateSettings.FilterUnnotifiedUpdates(updates, notifiedRepoVersions);
+
+    /// <summary>记录已向用户提醒过的仓库最新版本，用于跨启动和定时检查去重。</summary>
+    internal static bool MarkUpdatesNotified(
+        IDictionary<string, string> notifiedRepoVersions,
+        IReadOnlyList<UpdateCandidate>? updates) =>
+        UpdateSettings.MarkUpdatesNotified(notifiedRepoVersions, updates);
+
     /// <summary>Should the automatic check run now?</summary>
     internal static bool ShouldCheck(LauncherSettings settings, DateTime? now = null)
     {
@@ -416,7 +428,7 @@ internal static class LauncherUpdates
         {
             string message = string.IsNullOrWhiteSpace(install.Message) ? "从本站仓库目录下载失败" : install.Message;
             job.Log(message, "warn");
-            return new DeployOutcome { Error = message };
+            return new DeployOutcome { Error = message, Skipped = install.Failure == RepositoryInstallFailure.MirrorQuota };
         }
 
         // InstallAsync has already committed the build and contract. Complete the

@@ -238,6 +238,9 @@ public sealed partial class WorkshopPane : UserControl
 
     private static string ItemKey(string kind, string id) => $"{kind.ToLowerInvariant()}:{id.ToLowerInvariant()}";
 
+    private string ThemeUnavailableMessage =>
+        T("themeWebViewUnavailable", "请安装或更新 Microsoft Edge WebView2 运行时以使用主题。");
+
     private void ReloadLocalState()
     {
         _installedRecords = LauncherWorkshopRegistry.Default().Load();
@@ -522,12 +525,13 @@ public sealed partial class WorkshopPane : UserControl
         topGrid.Children.Add(kindBadge);
         root.Children.Add(topGrid);
 
-        bool compatible = LauncherVersionRequirement.Allows(item.MinLauncherVersion);
-        if (!string.IsNullOrWhiteSpace(item.MinLauncherVersion))
+        bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported);
+        bool compatible = !themeBlocked && LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        if (themeBlocked || !string.IsNullOrWhiteSpace(item.MinLauncherVersion))
         {
             root.Children.Add(new TextBlock
             {
-                Text = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
+                Text = themeBlocked ? ThemeUnavailableMessage : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
                 FontSize = 11.5,
                 Foreground = compatible ? _mutedBrush : _accentBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -745,10 +749,11 @@ public sealed partial class WorkshopPane : UserControl
                 var applyBtn = CreateActionButton(
                     isActive ? T("workshopActiveTheme", "当前主题") : T("workshopApplyTheme", "立即应用"),
                     primary: !isActive,
-                    enabled: !busy && !isActive,
+                    enabled: !busy && !isActive && !themeBlocked,
                     $"WorkshopApplyTheme_{item.Id}");
                 applyBtn.Click += (_, _) =>
                 {
+                    if (themeBlocked) return;
                     SoundRequested?.Invoke(this, "selected");
                     ThemeSetActiveRequested?.Invoke(item.Id);
                 };
@@ -878,13 +883,16 @@ public sealed partial class WorkshopPane : UserControl
             var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, _items, installedIds);
             // Check the entire plan before downloading or installing any earlier dependency.
             var incompatible = depPlan.MissingDependencies.FirstOrDefault(
-                dep => !LauncherVersionRequirement.Allows(dep.MinLauncherVersion));
+                dep => dep.IsThemeBlocked(LauncherThemeSupport.IsSupported)
+                    || !LauncherVersionRequirement.Allows(dep.MinLauncherVersion));
             if (incompatible is not null)
             {
                 state.IsError = true;
                 state.Message = string.Format(CultureInfo.CurrentCulture,
                     T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"), incompatible.LocalizedTitle(_language),
-                    LauncherVersionRequirement.Label(incompatible.MinLauncherVersion, _language));
+                    incompatible.IsThemeBlocked(LauncherThemeSupport.IsSupported)
+                        ? ThemeUnavailableMessage
+                        : LauncherVersionRequirement.Label(incompatible.MinLauncherVersion, _language));
                 _states[key] = state;
                 RenderList();
                 return;
@@ -1142,7 +1150,8 @@ public sealed partial class WorkshopPane : UserControl
 
     private async Task InstallItemAsync(WorkshopItem item)
     {
-        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+        if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)
+            || !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return;
         SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);

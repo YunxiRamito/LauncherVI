@@ -53,6 +53,7 @@ public sealed partial class MainWindow
             _installedThemePacks = Array.Empty<LauncherThemePack>();
         }
 
+        EnforceThemeSupport();
         _activeThemePack = _installedThemePacks.FirstOrDefault(theme => theme.Id == _appearance.ActiveThemePackId);
         // 启动那次 launcher 场景就是按这个包起的，先记下来：否则开机后任何一次外观变更
         // （换配色、动缩放）都会被当成「包变了」而把开场重播一遍。
@@ -60,7 +61,8 @@ public sealed partial class MainWindow
         Engine.LauncherLog.Write("theme",
             $"主题包已装={_installedThemePacks.Count}[{string.Join(", ", _installedThemePacks.Select(pack => pack.Id))}] " +
             $"activeId={_appearance.ActiveThemePackId ?? "(空)"} 生效={_activeThemePack?.Id ?? "(无)"} " +
-            $"storeUnavailable={_themeStoreUnavailable}");
+            $"storeUnavailable={_themeStoreUnavailable} WebView2={LauncherThemeSupport.RuntimeVersion ?? "unavailable"} " +
+            $"supported={LauncherThemeSupport.IsSupported}");
         PreferencesPane.SetThemePacks(_installedThemePacks);
         if (_themeStoreUnavailable)
             PreferencesPane.SetThemePackStatus(_text.Get("themePackInvalidInstalled"), error: true);
@@ -80,6 +82,20 @@ public sealed partial class MainWindow
             // 抢在它前面起开场，交互状态会当场被顶回去。
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
                 () => RequestLauncherThemeRendererSync("设置页收起"));
+        };
+        ThemePlayback.PlaybackFailed += key =>
+        {
+            var preview = _themePreviewCancellation;
+            // Leave the media callback before closing any preview surface.
+            DispatcherQueue.TryEnqueue(async () =>
+            {
+                if (_closed) return;
+                if (preview is not null && ReferenceEquals(preview, _themePreviewCancellation))
+                    await ReturnFromLaunchLoadingAsync();
+                if (_closed) return;
+                PreferencesPane.SetThemePackStatus(_text.Get(key), error: true);
+                ShowLauncherNotice("theme.playback", _text.Get("themePacksHeading"), _text.Get(key));
+            });
         };
         ThemePlayback.ReturnRequested += (_, _) =>
         {
@@ -103,9 +119,32 @@ public sealed partial class MainWindow
 
     private static bool IsThemeStoreError(Exception error) => error is LauncherThemePackStoreException or IOException or
         UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException;
+    private static LauncherAppearanceSettings WithoutThemePack(LauncherAppearanceSettings settings) =>
+        settings with
+        {
+            ActiveThemePackId = null,
+            UseLauncherIntro = false,
+            UseThemeColorOverride = false,
+            UseGameLoadingScreen = false
+        };
+
+    private void EnforceThemeSupport()
+    {
+        if (LauncherThemeSupport.IsSupported) return;
+        var defaults = WithoutThemePack(_appearance);
+        if (defaults == _appearance) return;
+
+        // Legacy sound preferences only identified a profile. Resolve its provider before detaching the pack.
+        var active = _installedThemePacks.FirstOrDefault(pack => pack.Id == _appearance.ActiveThemePackId);
+        if (!_themeStoreUnavailable && active is not null)
+            defaults = defaults.WithKeySound(_appearance.KeySound.Pin(_installedThemePacks, active));
+        _appearance = defaults;
+        PreferencesPane.SetAppearanceSaveFailed(!LauncherAppearanceFile.Save(_appearance));
+    }
+
     private async void ThemePackInstallRequested(object? sender, EventArgs args)
     {
-        if (_closed || _themeImportPending)
+        if (_closed || _themeImportPending || !LauncherThemeSupport.IsSupported)
             return;
         if (_themePackStore is not { } store)
         {
@@ -164,6 +203,11 @@ public sealed partial class MainWindow
     {
         if (_closed || _launchLoadingScreenOpen || _inlineLaunchLoading || _activeThemePack is null)
             return;
+        if (_highContrast)
+        {
+            PreferencesPane.SetThemePackStatus(_text.Get("themePlaybackContrast"), error: false);
+            return;
+        }
 
         if (PreferencesPane.IsOpen && !await PreferencesPane.DismissAsync())
             return;
@@ -177,7 +221,7 @@ public sealed partial class MainWindow
             SetMainInteractive(false);
             try
             {
-                await ThemePlayback.PlayLauncherIntroAsync(_activeThemePack, _text.Get, _reduceMotion);
+                await ThemePlayback.PlayLauncherIntroAsync(_activeThemePack, _text.Get, reduceMotion: false);
             }
             finally
             {
@@ -207,15 +251,16 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task BeginGameLaunchLoadingAsync()
+    private async Task BeginGameLaunchLoadingAsync(string? installAction = null)
     {
         if (_launchLoadingScreenOpen || _inlineLaunchLoading || _closed)
             return;
 
-        if (_activeThemePack is not { } theme || !_appearance.UseGameLoadingScreen)
+        if (installAction is not null || _activeThemePack is not { } theme || !_appearance.UseGameLoadingScreen ||
+            _reduceMotion || _highContrast)
         {
             _inlineLaunchLoading = true;
-            SetLaunchButtonState(starting: true);
+            SetLaunchButtonState(starting: true, installAction);
             return;
         }
 
@@ -232,12 +277,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private void SetLaunchButtonState(bool starting)
+    private void SetLaunchButtonState(bool starting, string? installAction = null)
     {
         if (starting && LaunchButton.FocusState != FocusState.Unfocused)
             RepositoryPicker.FocusTargetButton.Focus(FocusState.Programmatic);
         LaunchButton.IsEnabled = !starting;
-        LaunchLabel.Text = _text.Get(starting ? "themeLoadingInlineLabel" : "launch");
+        LaunchLabel.Text = _text.Get(starting ? installAction ?? "themeLoadingInlineLabel" : "launch");
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
         LaunchProgressBar.IsIndeterminate = false;
         LaunchProgressBar.Value = 0;
@@ -270,8 +315,8 @@ public sealed partial class MainWindow
         _themePreviewCancellation?.Dispose();
         _themePreviewCancellation = new CancellationTokenSource();
         CancellationToken cancellation = _themePreviewCancellation.Token;
-        bool attached = await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
-            _appearance.LoadingStatusBarScalePercent);
+        bool attached = await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, reduceMotion: false,
+            _appearance.LoadingStatusBarScalePercent, isPreview: true);
         if (_closed || cancellation.IsCancellationRequested)
             return;
         if (!attached)
@@ -312,13 +357,7 @@ public sealed partial class MainWindow
         if (!_themeStoreUnavailable && _themePackStore is not null && !string.IsNullOrEmpty(activeId) &&
             !_installedThemePacks.Any(pack => string.Equals(pack.Id, activeId, StringComparison.Ordinal)))
         {
-            _appearance = _appearance with
-            {
-                ActiveThemePackId = null,
-                UseLauncherIntro = false,
-                UseThemeColorOverride = false,
-                UseGameLoadingScreen = false
-            };
+            _appearance = WithoutThemePack(_appearance);
             _ = LauncherAppearanceFile.Save(_appearance);
             PreferencesPane.SetThemePacks(_installedThemePacks);
         }

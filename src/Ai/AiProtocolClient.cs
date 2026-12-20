@@ -17,7 +17,6 @@ namespace LauncherVI.Ai;
 internal static class AiProtocolClient
 {
     private const string PrimarySiteOrigin = "https://vi.ramirinko.top";
-    private const string MirrorSiteOrigin = "https://vix.ramirinko.top";
 
     private static readonly object ClientGate = new();
     private static HttpClient? _httpClient;
@@ -38,7 +37,7 @@ internal static class AiProtocolClient
                 var handler = LauncherConnectionHttp.CreateHandler(conn, LauncherNetworkScope.PublicWebsite);
                 handler.AllowAutoRedirect = false;
                 handler.ConnectTimeout = TimeSpan.FromSeconds(15);
-                var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+                var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
                 client.DefaultRequestHeaders.UserAgent.ParseAdd(LauncherNet.UserAgent);
                 _httpClient = client;
                 _httpSignature = sig;
@@ -49,16 +48,13 @@ internal static class AiProtocolClient
 
     private static IReadOnlyList<Uri> ResolveOfficialOrigins()
     {
-        string? explicitAi = Environment.GetEnvironmentVariable("LAUNCHER_AI_ORIGIN");
-        if (!string.IsNullOrWhiteSpace(explicitAi) && Uri.TryCreate(explicitAi.Trim(), UriKind.Absolute, out var aiUri) && AiOfficialOriginPolicy.IsAllowed(aiUri))
-            return [aiUri];
-
-        Uri configuredPrimary = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", PrimarySiteOrigin);
-        Uri primary = AiOfficialOriginPolicy.IsAllowed(configuredPrimary) ? configuredPrimary : new Uri(PrimarySiteOrigin);
-        var list = new List<Uri>(2) { primary };
-        if (string.Equals(primary.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase))
-            list.Add(new Uri(MirrorSiteOrigin));
-        return list;
+        var site = LauncherConnectionRuntime.SiteRouteDecision;
+        var primary = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", PrimarySiteOrigin);
+        return AiOfficialOriginPolicy.Resolve(
+            LauncherOnlineStatus.AccountsDisabled || site.EffectiveSource == LauncherSiteSource.IpDirect,
+            !site.Automatic && site.EffectiveSource == LauncherSiteSource.ViCc,
+            LauncherSiteRoutes.Get(LauncherSiteSource.ViCc).SiteOrigin,
+            LauncherSiteRoutes.OrderedSiteOrigins(primary), Environment.GetEnvironmentVariable("LAUNCHER_AI_ORIGIN"));
     }
 
 
@@ -75,6 +71,7 @@ internal static class AiProtocolClient
 
     internal static async Task<(AiSkillBundleManifest? Manifest, string? ETag)> GetOfficialSkillManifestAsync(string? etag, CancellationToken ct)
     {
+        using var online = new OnlineOperation(OnlineFeature.Ai, ct);
         Exception? lastError = null;
         foreach (Uri origin in ResolveOfficialOrigins())
         {
@@ -123,6 +120,7 @@ internal static class AiProtocolClient
 
     internal static async Task<byte[]> DownloadOfficialSkillBundleAsync(AiSkillBundleManifest manifest, CancellationToken ct)
     {
+        using var online = new OnlineOperation(OnlineFeature.Ai, ct);
         Exception? lastError = null;
         foreach (Uri origin in ResolveOfficialOrigins())
         {
@@ -166,6 +164,8 @@ internal static class AiProtocolClient
 
     internal static async Task<AiQuotaStatus> GetOfficialQuotaAsync(CancellationToken ct)
     {
+        if (LauncherOnlineStatus.AccountsDisabled) return new AiQuotaStatus { Ok = false, ErrorCode = "ip_direct" };
+        using var online = new OnlineOperation(OnlineFeature.Ai, ct);
         string? token = LauncherAuth.AccessToken;
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -191,6 +191,7 @@ internal static class AiProtocolClient
                     timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
 
                     using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/api/launcher-ai/quota"));
+                    if (LauncherOnlineStatus.AccountsDisabled) return new AiQuotaStatus { Ok = false, ErrorCode = "ip_direct" };
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                     req.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
 
@@ -240,6 +241,8 @@ internal static class AiProtocolClient
         CancellationToken ct,
         string? reasoningEffort = null)
     {
+        if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(ct);
+        using var online = new OnlineOperation(OnlineFeature.Ai, ct);
         string? token = LauncherAuth.AccessToken;
         if (string.IsNullOrWhiteSpace(token))
             throw new AiApiException(401, "auth_required", "请先登录启动器账号以使用官方 AI（哦鲸鲸）。");
@@ -279,6 +282,7 @@ internal static class AiProtocolClient
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
                 using var headers = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(ct);
                 headers.CancelAfter(TimeSpan.FromSeconds(15));
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
                 headers.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -666,6 +670,7 @@ internal static class AiProtocolClient
 
     private static async Task<JsonObject?> SendWebsiteMcpRpcAsync(string rpcBody, CancellationToken ct, int timeoutSeconds = 12)
     {
+        using var online = new OnlineOperation(OnlineFeature.Ai, ct);
         var client = GetHttpClient();
         foreach (Uri origin in ResolveOfficialOrigins())
         {

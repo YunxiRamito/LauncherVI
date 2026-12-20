@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 
 namespace LauncherVI.Updates;
@@ -44,11 +46,42 @@ public sealed class UpdateFeedClient : IDisposable
     private const int ProbeMaxTimeoutMs = 3500;
     private const int ProbeFastGraceMs = 600;
     private const int MaxGitHubRedirects = 4;
+    internal const string DirectEdgeIpHost = "156.233.227.16";
+    private static readonly byte[] DirectEdgeIpSpkiSha256 =
+        Convert.FromHexString("2BC23E5A19C5024620534C0727986E3807CAD54C21E803572720FD9112B31FE2");
 
     private readonly string _trustedRsaPublicKeyPem;
     private readonly string _expectedChannel;
     private readonly Uri[] _feedUris;
-    private HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    private HttpClient _http = CreateDefaultHttpClient();
+
+    private static HttpClient CreateDefaultHttpClient()
+    {
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false };
+        handler.SslOptions.RemoteCertificateValidationCallback = ValidatePinnedEdgeCertificate;
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    internal static bool ValidatePinnedEdgeCertificate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors)
+    {
+        if (sslPolicyErrors == SslPolicyErrors.None)
+            return true;
+        if (sender is SslStream ssl &&
+            string.Equals(ssl.TargetHostName, DirectEdgeIpHost, StringComparison.OrdinalIgnoreCase) &&
+            certificate is not null)
+        {
+            byte[] spki;
+            if (certificate is X509Certificate2 cert2)
+                spki = cert2.PublicKey.ExportSubjectPublicKeyInfo();
+            else
+            {
+                using var temp = new X509Certificate2(certificate);
+                spki = temp.PublicKey.ExportSubjectPublicKeyInfo();
+            }
+            return CryptographicOperations.FixedTimeEquals(SHA256.HashData(spki), DirectEdgeIpSpkiSha256);
+        }
+        return false;
+    }
 
     /// <summary>最近一次 <see cref="CheckAsync"/> 的并发测速结果（已按延迟排序）；关闭自动测速时为空。</summary>
     public IReadOnlyList<UpdateFeedProbeResult> LastProbeResults { get; private set; } = [];
@@ -86,6 +119,10 @@ public sealed class UpdateFeedClient : IDisposable
         if (host.Equals("dl.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "R2";
         if (host.Equals("vi.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "VI";
         if (host.Equals("vix.ramirinko.top", StringComparison.OrdinalIgnoreCase)) return "VIX";
+        if (host.Equals("vi.ramirinko.cc", StringComparison.OrdinalIgnoreCase)) return "VI-CC";
+        if (host.Equals(DirectEdgeIpHost, StringComparison.OrdinalIgnoreCase)) return "IP";
+        if (host.Equals("ghproxy.net", StringComparison.OrdinalIgnoreCase)) return "ghproxy.net";
+        if (host.Equals("gh-proxy.com", StringComparison.OrdinalIgnoreCase)) return "gh-proxy";
         if (host.Equals("github.com", StringComparison.OrdinalIgnoreCase)) return "GitHub";
         return host;
     }
@@ -96,13 +133,20 @@ public sealed class UpdateFeedClient : IDisposable
         && uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
         && uri.AbsolutePath.StartsWith("/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal);
 
+    internal static bool IsGitHubProxyReleaseUri(Uri uri) =>
+        uri.IsAbsoluteUri
+        && uri.Scheme == Uri.UriSchemeHttps
+        && (uri.Host.Equals("gh-proxy.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("ghproxy.net", StringComparison.OrdinalIgnoreCase))
+        && uri.AbsolutePath.StartsWith("/https://github.com/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal);
+
     internal static bool IsAllowedGitHubRedirectHost(string host) =>
         host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
         || host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
         || host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase);
 
     internal static Uri ResolvePackageUri(Uri feedUri, string packageFile) =>
-        IsGitHubReleaseUri(feedUri)
+        IsGitHubReleaseUri(feedUri) || IsGitHubProxyReleaseUri(feedUri)
             ? new Uri(feedUri, packageFile)
             : new Uri(feedUri, "packages/" + packageFile);
 
@@ -187,6 +231,7 @@ public sealed class UpdateFeedClient : IDisposable
         Action<long, long>? progress = null)
     {
         EnsureConfigured();
+        LastDownloadFeedUri = null;
         IReadOnlyList<Uri> rankedOrder = release.RankedFeedUris;
         release = VerifyConfiguredEnvelope(release.Envelope, release.FeedUri);
         string staging = Path.GetFullPath(stagingDirectory);
@@ -309,7 +354,10 @@ public sealed class UpdateFeedClient : IDisposable
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri uri, CancellationToken ct, bool acceptMethodNotAllowed)
     {
-        bool allowGitHubRedirects = IsGitHubReleaseUri(uri);
+        // GitHub 与 gh-proxy 独立测速；换源只由外层按可信列表执行。
+        bool proxy = IsGitHubProxyReleaseUri(uri);
+        string proxyHost = proxy ? uri.Host : string.Empty;
+        bool allowGitHubRedirects = proxy || IsGitHubReleaseUri(uri);
         Uri current = uri;
 
         for (int hop = 0; hop <= (allowGitHubRedirects ? MaxGitHubRedirects : 0); hop++)
@@ -329,7 +377,8 @@ public sealed class UpdateFeedClient : IDisposable
                 Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
                 response.Dispose();
                 if (!next.IsAbsoluteUri || next.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(next.UserInfo)
-                    || !IsAllowedGitHubRedirectHost(next.Host))
+                    || !next.IsDefaultPort || !(IsAllowedGitHubRedirectHost(next.Host)
+                        || (proxy && IsGitHubProxyReleaseUri(next) && next.Host.Equals(proxyHost, StringComparison.OrdinalIgnoreCase))))
                     throw new HttpRequestException($"Blocked untrusted redirect target '{next.Host}'.");
                 current = next;
                 continue;

@@ -22,7 +22,11 @@ public sealed partial class MainWindow
 
     private async void AccountPreferencesLoadRequested(object? sender, EventArgs args)
     {
-        if (_account is null) return;
+        if (_account is null || LauncherOnlineStatus.AccountsDisabled)
+        {
+            PreferencesPane.SetAccountPreferences(null);
+            return;
+        }
         long accountUid = _account.Uid;
         PreferencesPane.SetAccountPreferencesSaving(true, _text.Get("accountPreferenceLoading"));
         try
@@ -47,7 +51,7 @@ public sealed partial class MainWindow
 
     private async void AccountPreferencesSaveRequested(object? sender, LauncherAccountPreferenceSelection selection)
     {
-        if (_closed || _account is null) return;
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is null) return;
         long accountUid = _account.Uid;
         PreferencesPane.SetAccountPreferencesSaving(true, _text.Get("accountPreferenceSaving"));
         try
@@ -99,7 +103,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async void RefreshAccountPreferences(bool force)
     {
-        if (_closed || _account is null || _accountPreferencesRefreshing || !LauncherAccountClient.CanEditPreferences)
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline || _account is null || _accountPreferencesRefreshing || !LauncherAccountClient.CanEditPreferences)
             return;
 
         int ttlSeconds = PreferencesPane.IsOpen ? AccountPreferencesOpenTtlSeconds : AccountPreferencesIdleTtlSeconds;
@@ -110,7 +114,7 @@ public sealed partial class MainWindow
         try
         {
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
-            if (_closed || _account is null) return;
+            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is null) return;
             _accountPreferencesFetchedAt = DateTimeOffset.UtcNow;
             // 玩家手上还有没保存的选择时，控件归他，别被一次外部刷新悄悄改回去。
             ApplyAccountPreferences(result, pushToPane: !PreferencesPane.AccountPreferencesDirty);

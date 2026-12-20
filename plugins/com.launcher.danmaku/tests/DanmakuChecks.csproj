@@ -18,6 +18,7 @@
     <Compile Include="../src/DanmakuTheme.cs" Link="DanmakuTheme.cs" />
     <Compile Include="../src/DanmakuActivity.cs" Link="DanmakuActivity.cs" />
     <Compile Include="../src/DanmakuStream.cs" Link="DanmakuStream.cs" />
+    <Compile Include="../src/DanmakuNetwork.cs" Link="DanmakuNetwork.cs" />
     <Compile Include="../src/DanmakuWhaleAnimation.cs" Link="DanmakuWhaleAnimation.cs" />
     <Content Include="../assets/whale/whale_2.png" Link="assets/whale/whale_2.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../assets/whale/whale_3.png" Link="assets/whale/whale_3.png" CopyToOutputDirectory="PreserveNewest" />

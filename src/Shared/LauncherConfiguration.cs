@@ -189,12 +189,19 @@ internal sealed record LauncherConfiguration(int Version, LauncherRepository[] R
 internal static class LauncherData
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 16 };
-    internal static readonly HttpClient Http = new(new SocketsHttpHandler
+    internal static readonly HttpClient Http = CreateDefaultHttpClient();
+
+    private static HttpClient CreateDefaultHttpClient()
     {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        ConnectTimeout = TimeSpan.FromSeconds(5)
-    });
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+        };
+        LauncherConnectionHttp.ConfigurePinnedEdgeTls(handler);
+        return new HttpClient(OnlineOperation.Guard(handler));
+    }
 
     internal static T ReadResource<T>(string name)
     {
@@ -257,7 +264,7 @@ internal static class LauncherData
             throw new InvalidOperationException("This request is not eligible for the public website proxy.");
 
         var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-        var client = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new HttpClient(OnlineOperation.Guard(handler), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         return RequestPublicOwnedAsync(client, request, maxBytes, cancellation);
     }
 

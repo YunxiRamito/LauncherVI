@@ -13,7 +13,7 @@ using Windows.UI;
 namespace LauncherVI;
 
 /// <summary>
-/// 设置页的「更新」面板：Launcher VI 版本/渠道/状态主卡、四源并发测速镜像栏（R2 / VI / VIX / GitHub）、
+/// 设置页的「更新」面板：Launcher VI 版本/渠道/状态主卡、更新源并发测速栏、
 /// 检查与安装动作、更新日志预览，以及「该版本已忽略」的可见提示。
 /// 状态只有这一个出口（<see cref="SetState"/>），安装进度也回填到这里，
 /// 不再出现「设置页里一个状态、弹窗里另一个状态」的分叉。
@@ -26,7 +26,7 @@ public sealed partial class UpdatePane : UserControl
     private const double NotesCollapsedHeight = 104;
     private const double NotesExpandedHeight = 226;
 
-    private static readonly string[] DefaultMirrorLabels = ["R2", "VI", "VIX", "GitHub"];
+    private static IReadOnlyList<string> DefaultMirrorLabels => Engine.UpdateSettings.SourceLabels;
 
     private Storyboard? _entranceStoryboard;
     private Func<string, string> _loc = static key => key;
@@ -34,7 +34,7 @@ public sealed partial class UpdatePane : UserControl
     private string? _notesVersion;
     private bool _notesExpanded;
     private bool _rounded = true;
-    private bool _mirrorTwoColumn;
+    private int _mirrorColumns = 4;
     private bool _syncingAutoProbe;
 
     internal event EventHandler? CheckRequested;
@@ -78,10 +78,11 @@ public sealed partial class UpdatePane : UserControl
             HeroActionPanel.HorizontalAlignment = HorizontalAlignment.Right;
         }
 
-        bool twoCol = ActualWidth > 0 && ActualWidth < 460;
-        if (twoCol != _mirrorTwoColumn)
+        // 每格为 ghproxy.net 与测速结果合留约 156px，另计卡片内边距与列距。
+        int columns = ActualWidth switch { > 0 and < 360 => 1, >= 360 and < 680 => 2, _ => 4 };
+        if (columns != _mirrorColumns)
         {
-            _mirrorTwoColumn = twoCol;
+            _mirrorColumns = columns;
             ApplyMirrorBar(_snapshot ?? new UpdateUiSnapshot(UpdateUiActivity.NotConfigured));
         }
     }
@@ -346,10 +347,13 @@ public sealed partial class UpdatePane : UserControl
     }
 
     /// <summary>
-    /// 四源镜像栏（R2 / VI / VIX / GitHub）：
-    /// 开启「自动测速」时，未测速前显示「智能测速选源」与 4 个待命节点胶囊，测速完成后按延迟排序渲染实时状态；
-    /// 关闭「自动测速」后不再每次测速，改为 4 选 1 固定首选源（点击任一胶囊可随时切换）。
+    /// 仅转换展示文本，保存和匹配时沿用更新源的固定标签。
     /// </summary>
+    private string DisplaySourceLabel(string canonicalLabel) =>
+        string.Equals(canonicalLabel, "IP", StringComparison.OrdinalIgnoreCase)
+            ? TextOr("updateSourceIpDirect", "IP直连")
+            : canonicalLabel;
+
     private void ApplyMirrorBar(UpdateUiSnapshot snapshot)
     {
         if (MirrorPillsGrid is null)
@@ -378,7 +382,7 @@ public sealed partial class UpdatePane : UserControl
             SourceValue.Text = checking
                 ? _loc("updateChecking")
                 : string.Format(CultureInfo.CurrentCulture,
-                    TextOr("updateSourceFixedFormat", "已固定：{0}"), selected);
+                    TextOr("updateSourceFixedFormat", "已固定：{0}"), DisplaySourceLabel(selected));
             BuildFixedMirrorPills(selected, checking);
             return;
         }
@@ -406,7 +410,7 @@ public sealed partial class UpdatePane : UserControl
         else if (!string.IsNullOrWhiteSpace(activeLabel))
         {
             SourceValue.Text = string.Format(CultureInfo.CurrentCulture,
-                TextOr("updateSourceActiveFormat", "当前最快：{0}"), activeLabel);
+                TextOr("updateSourceActiveFormat", "当前最快：{0}"), DisplaySourceLabel(activeLabel));
         }
         else
         {
@@ -435,7 +439,7 @@ public sealed partial class UpdatePane : UserControl
 
     private void BuildFixedMirrorPills(string selectedLabel, bool checking)
     {
-        int count = DefaultMirrorLabels.Length;
+        int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
         Brush surface = (Brush)Resources["PaneSurfaceBrush"];
@@ -463,7 +467,7 @@ public sealed partial class UpdatePane : UserControl
             };
             AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
-            var pill = CreateMirrorPill(dot, label, isSelected ? selectedTag : string.Empty,
+            var pill = CreateMirrorPill(dot, label, DisplaySourceLabel(label), isSelected ? selectedTag : string.Empty,
                 isSelected ? accentSoft : surface,
                 isSelected ? accent : line,
                 isSelected ? onAccentSoft : text,
@@ -472,7 +476,7 @@ public sealed partial class UpdatePane : UserControl
                 latencyWeight: isSelected ? FontWeights.SemiBold : FontWeights.Normal,
                 corner: corner,
                 opacity: checking ? 0.72 : (isSelected ? 1.0 : 0.88),
-                tooltip: $"{label} · {pickTip}",
+                tooltip: $"{DisplaySourceLabel(label)} · {pickTip}",
                 enabled: !checking);
             PlaceMirrorPill(pill, i);
         }
@@ -484,7 +488,7 @@ public sealed partial class UpdatePane : UserControl
             ? TextOr("updateProbeMeasuring", "测速中")
             : TextOr("updateProbeStandby", "待测速");
         string pickTip = TextOr("updateSourcePickTooltip", "点击切换为首选更新源（关闭自动测速后生效，不可用时自动回退其他源）");
-        int count = DefaultMirrorLabels.Length;
+        int count = DefaultMirrorLabels.Count;
         PrepareMirrorGrid(count);
 
         Brush surface = (Brush)Resources["PaneSurfaceBrush"];
@@ -506,9 +510,9 @@ public sealed partial class UpdatePane : UserControl
             };
             AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
 
-            var pill = CreateMirrorPill(dot, label, statusText, surface, line, text, muted,
+            var pill = CreateMirrorPill(dot, label, DisplaySourceLabel(label), statusText, surface, line, text, muted,
                 labelWeight: FontWeights.SemiBold, latencyWeight: FontWeights.Normal,
-                corner: corner, opacity: 0.90, tooltip: $"{label} · {pickTip}", enabled: !measuring);
+                corner: corner, opacity: 0.90, tooltip: $"{DisplaySourceLabel(label)} · {pickTip}", enabled: !measuring);
             PlaceMirrorPill(pill, i);
         }
     }
@@ -585,8 +589,9 @@ public sealed partial class UpdatePane : UserControl
             }
 
             AutomationProperties.SetAccessibilityView(dot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            string tip = $"{probe.SourceLabel} · {probe.FeedUri.Host} ({detail})\n{pickTip}";
-            var pill = CreateMirrorPill(dot, probe.SourceLabel, detail, bg, border, nameFg, detailFg,
+            string displayLabel = DisplaySourceLabel(probe.SourceLabel);
+            string tip = $"{displayLabel} · {probe.FeedUri.Host} ({detail})\n{pickTip}";
+            var pill = CreateMirrorPill(dot, probe.SourceLabel, displayLabel, detail, bg, border, nameFg, detailFg,
                 labelWeight: FontWeights.SemiBold, latencyWeight: detailWeight,
                 corner: corner, opacity: opacity, tooltip: tip, enabled: !dimming);
             PlaceMirrorPill(pill, i);
@@ -599,7 +604,7 @@ public sealed partial class UpdatePane : UserControl
         MirrorPillsGrid.ColumnDefinitions.Clear();
         MirrorPillsGrid.RowDefinitions.Clear();
 
-        int cols = _mirrorTwoColumn ? Math.Min(2, Math.Max(1, itemCount)) : Math.Clamp(itemCount, 1, 4);
+        int cols = Math.Min(_mirrorColumns, itemCount is 5 or 6 ? 3 : Math.Max(1, itemCount));
         int rows = Math.Max(1, (itemCount + cols - 1) / cols);
         for (int c = 0; c < cols; c++)
             MirrorPillsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -615,7 +620,7 @@ public sealed partial class UpdatePane : UserControl
         MirrorPillsGrid.Children.Add(pill);
     }
 
-    private Button CreateMirrorPill(Ellipse dot, string label, string detail,
+    private Button CreateMirrorPill(Ellipse dot, string canonicalLabel, string displayLabel, string detail,
         Brush background, Brush borderBrush, Brush labelForeground, Brush detailForeground,
         Windows.UI.Text.FontWeight labelWeight, Windows.UI.Text.FontWeight latencyWeight,
         CornerRadius corner, double opacity, string? tooltip, bool enabled)
@@ -630,7 +635,7 @@ public sealed partial class UpdatePane : UserControl
 
         var nameBlock = new TextBlock
         {
-            Text = label,
+            Text = displayLabel,
             FontSize = 12,
             FontWeight = labelWeight,
             Foreground = labelForeground,
@@ -664,12 +669,12 @@ public sealed partial class UpdatePane : UserControl
             CornerRadius = corner,
             Opacity = opacity,
             IsEnabled = enabled,
-            Tag = label,
+            Tag = canonicalLabel,
             Content = grid,
         };
         pill.Click += MirrorPill_Click;
-        AutomationProperties.SetAutomationId(pill, $"UpdateMirrorPill_{label}");
-        AutomationProperties.SetName(pill, string.IsNullOrEmpty(detail) ? label : $"{label} {detail}");
+        AutomationProperties.SetAutomationId(pill, $"UpdateMirrorPill_{canonicalLabel}");
+        AutomationProperties.SetName(pill, string.IsNullOrEmpty(detail) ? displayLabel : $"{displayLabel} {detail}");
         if (!string.IsNullOrEmpty(tooltip))
             ToolTipService.SetToolTip(pill, tooltip);
         return pill;

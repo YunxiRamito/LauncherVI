@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Engine/LauncherFailureReport.cs" Link="LauncherFailureReport.cs" />
     <Compile Include="../../src/Engine/LauncherNativeFault.cs" Link="LauncherNativeFault.cs" />
     <Compile Include="../../src/Engine/LauncherCrashContext.cs" Link="LauncherCrashContext.cs" />

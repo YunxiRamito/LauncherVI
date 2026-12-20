@@ -323,7 +323,7 @@ public sealed partial class MainWindow
             // This persists the welcome decision synchronously, before network requests start.
             _ = StartupStepAsync("scout-choice", SetStarScoutChoiceAsync(consent, initialPrompt: true));
         }
-        if (confirmed && visited.Contains("theme") && !_themeStoreUnavailable)
+        if (confirmed && visited.Contains("theme") && LauncherThemeSupport.IsSupported && !_themeStoreUnavailable)
             await InstallWelcomeThemesAsync();
         if (!_closed && motion)
         {

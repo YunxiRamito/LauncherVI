@@ -604,7 +604,7 @@ internal static class LauncherCrashReporter
             AllowAutoRedirect = false,
             ConnectTimeout = TimeSpan.FromSeconds(5),
         };
-        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        return new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     private static byte[] SerializePayload(

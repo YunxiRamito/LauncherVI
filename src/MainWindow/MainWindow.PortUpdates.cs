@@ -114,8 +114,7 @@ public sealed partial class MainWindow
                 return;
 
             UpdatePortUpdateChip(result);
-            if (result.Updates.Count > 0)
-                ShowLauncherNotice("ports.available", _text.Get("portUpdateList"), result.FormatSummary(_text.Get));
+            RefreshPortUpdateNotice(result);
 
             // Silent update: redeploy immediately, in the background, without focus changes.
             if (LauncherRuntime.Settings.Updates.AutoApply && result.Updates.Count > 0)
@@ -141,6 +140,24 @@ public sealed partial class MainWindow
             if (!_closed)
                 RefreshPortUpdatePanel();
         }
+    }
+
+    private void RefreshPortUpdateNotice(UpdateCheckResult result, bool pendingOnly = false)
+    {
+        const string id = "ports.available";
+        var unnotified = LauncherUpdates.FilterUnnotifiedUpdates(
+            result.Updates, LauncherRuntime.Settings.Updates.NotifiedRepoVersions);
+        if (pendingOnly || unnotified.Count == 0)
+        {
+            // After installation only refresh an already deferred notice, never create a second one.
+            if (!_infoWindowClient.ClearPendingSnapshot(id) || unnotified.Count == 0) return;
+        }
+        var summary = new UpdateCheckResult { Updates = unnotified };
+        _infoWindowClient.Enqueue(id, _text.Get("portUpdateList"), summary.FormatSummary(_text.Get), () =>
+        {
+            if (LauncherUpdates.MarkUpdatesNotified(LauncherRuntime.Settings.Updates.NotifiedRepoVersions, unnotified))
+                LauncherRuntime.Save();
+        });
     }
 
     private void PortUpdateApplyAllRequested(object? sender, EventArgs args)
@@ -196,6 +213,7 @@ public sealed partial class MainWindow
         var pending = (checkedResult ?? LauncherRuntime.Settings.Updates.LastResult)?.Updates;
         var targets = repos.Select(repo => (Repo: repo, Version:
             pending?.FirstOrDefault(item => LauncherRepositoryInstall.Same(item.Repo, repo))?.LatestVersion)).ToArray();
+        string? skippedReason = null;
         using (var operation = LauncherRuntime.PortOperation.TryEnter())
         {
             if (operation is null || _clearingShaders || LauncherProcess.IsRunningNoPump(_gameProcess))
@@ -226,7 +244,9 @@ public sealed partial class MainWindow
                     else
                     {
                         failure = string.Format(_text.Get("portUpdateFailed"), outcome.Error ?? string.Empty);
-                        if (!outcome.Skipped && !_closed)
+                        if (outcome.Skipped)
+                            skippedReason ??= outcome.Error;
+                        else if (!_closed)
                             ReportLaunchFailure("deploy-update", outcome.Error, repo: repo,
                                 operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
                     }
@@ -262,7 +282,10 @@ public sealed partial class MainWindow
             .ConfigureAwait(true);
         if (_closed || cancellation.IsCancellationRequested) return;
         UpdatePortUpdateChip(result);
-        if (!silent)
+        RefreshPortUpdateNotice(result, pendingOnly: true);
+        if (!silent && !string.IsNullOrEmpty(skippedReason))
+            ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), skippedReason);
+        else if (!silent)
             ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), result.FormatSummary(_text.Get));
     }
 

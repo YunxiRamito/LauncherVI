@@ -142,14 +142,36 @@ internal static class LauncherDashboardCardsClient
 
     internal static async Task<LauncherDashboardCardsSnapshot> FetchAsync(string language, CancellationToken cancellation)
     {
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        attempt.CancelAfter(RequestTimeout);
-        var origin = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top");
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/api/dashboard"));
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        var data = await LauncherData.RequestAsync(request, MaximumPayloadBytes, attempt.Token).ConfigureAwait(false);
-        using var document = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 32 });
-        return Parse(document.RootElement, language);
+        using var online = new OnlineOperation(OnlineFeature.Website, cancellation);
+        var primary = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top");
+        var origins = LauncherSiteRoutes.OrderedSiteOrigins(primary);
+
+        Exception? lastError = null;
+        foreach (Uri origin in origins)
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            attempt.CancelAfter(RequestTimeout);
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/api/dashboard"));
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                var data = await LauncherData.RequestAsync(request, MaximumPayloadBytes, attempt.Token).ConfigureAwait(false);
+                online.Complete(false);
+                using var document = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 32 });
+                var snapshot = Parse(document.RootElement, language);
+                online.Complete(true);
+                return snapshot;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException or OperationCanceledException)
+            {
+                lastError = error;
+            }
+        }
+        throw lastError ?? new HttpRequestException("Dashboard origin unavailable.");
     }
 
     internal static LauncherDashboardCardsSnapshot Parse(JsonElement root, string language)

@@ -23,6 +23,86 @@ void Check(bool condition, string name)
     }
 }
 
+if (args.Contains("--quota-only") || args.Length == 0)
+{
+    var vi = new Uri("https://vi.ramirinko.top");
+    var vix = new Uri("https://vix.ramirinko.top");
+    var cc = new Uri("https://vi.ramirinko.cc");
+    var ip = new Uri("https://192.0.2.1");
+    Uri[] candidates = [vix, ip, cc, vi];
+    Check(AiOfficialOriginPolicy.Resolve(true, false, cc, candidates, vi.AbsoluteUri).Count == 0,
+        "Effective IP mode stops official AI even with an origin override");
+    Check(AiOfficialOriginPolicy.Resolve(false, true, cc, candidates, vi.AbsoluteUri).SequenceEqual([cc]),
+        "Manual CC keeps official AI on CC");
+    Check(AiOfficialOriginPolicy.Resolve(false, false, cc, candidates, ip.AbsoluteUri).SequenceEqual([vix, cc, vi]),
+        "Automatic AI routing retains domain order and excludes IP destinations");
+    Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("https://unrelated.example")),
+        "Official bearer cannot be sent to an arbitrary HTTPS host");
+    static string Fallback(string key, string fallback) => fallback;
+    var idle = AiProtocolParsers.ParseQuotaJson("""
+    {"ok":true,"quotaMode":"fixed","fiveHourTokenLimit":100,"fiveHourRemainingTokens":100,
+     "weeklyTokenLimit":500,"weeklyRemainingTokens":500,"fiveHourResetAt":null,"weeklyResetAt":null}
+    """);
+    Check(idle is { HasFixedWindows: true, FiveHourResetAt: null, WeeklyResetAt: null } &&
+        idle.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 100%\n7 天额度 还剩 100%",
+        "An idle account shows two full personal windows with no timer text");
+    var activeWeek = AiProtocolParsers.ParseOfficialSseEvent("quota", """
+    {"ok":true,"quotaMode":"fixed","fiveHourTokenLimit":100,"fiveHourRemainingTokens":100,
+     "weeklyTokenLimit":500,"weeklyRemainingTokens":240,"weeklyResetAt":"2026-12-27T07:30:00Z"}
+    """)?.Quota;
+    Check(activeWeek is { HasFixedWindows: true, WeeklyResetAt: not null, FiveHourResetAt: null } &&
+        activeWeek.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 100%\n7 天额度 还剩 48%",
+        "SSE supports independent idle 5-hour and active 7-day windows");
+    Check(!AiProtocolParsers.ParseQuotaJson("""{"ok":true,"quotaMode":"rolling"}""").HasFixedWindows,
+        "Legacy rolling quotas never claim a fixed start time");
+    var snapshot = AiProtocolParsers.ParseQuotaJson("""
+    {"ok":true,"fiveHourTokenLimit":100,"fiveHourRemainingTokens":90,
+     "weeklyTokenLimit":500,"weeklyRemainingTokens":150,"globalDailyTokenLimit":2000,
+     "globalDailyRemainingTokens":500,"globalDailyResetAt":"2026-12-20T00:00:00+08:00"}
+    """);
+    Check(snapshot.GlobalDailyPercent == 25 && snapshot.GlobalDailyResetAt?.UtcDateTime.Hour == 16 &&
+        snapshot.FormatSummary(Fallback) == "5 小时额度 还剩 90%\n7 天额度 还剩 30%\n全站今日额度 还剩 25%",
+        "Separate 5-hour, 7-day and site balances in display order");
+    var low = snapshot with { FiveHourRemainingTokens = 6, WeeklyRemainingTokens = 425, GlobalDailyRemainingTokens = 0 };
+    Check(low is { FiveHourPercent: 6, WeeklyPercent: 85 } &&
+        low.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 6%\n7 天额度 还剩 85%",
+        "The upper and lower halves retain their own percentages regardless of the site balance");
+    var unlimited = snapshot with { Unlimited = true };
+    Check(unlimited.FormatPersonalSummary(Fallback) == "5 小时额度 不限额\n7 天额度 不限额" &&
+        unlimited.FormatSummary(Fallback).EndsWith("全站今日额度 还剩 25%", StringComparison.Ordinal),
+        "Personal exemption never hides or overrides the site allowance");
+    var unknown = AiProtocolParsers.ParseQuotaJson("""{"ok":true,"dailyTokenLimit":500,"remainingTokens":50}""");
+    Check(unknown.FormatSummary(Fallback) == "5 小时额度 —\n7 天额度 —\n全站今日额度 —", "Legacy daily data does not impersonate site or rolling data");
+    var depleted = AiProtocolParsers.ParseOfficialSseEvent("quota",
+        """{"ok":true,"globalDailyTokenLimit":1000,"globalDailyRemainingTokens":0}""")?.Quota;
+    Check(depleted?.FormatSummary(Fallback) == "5 小时额度 —\n7 天额度 —\n全站今日额度 还剩 0%", "SSE exposes an exhausted site quota");
+    var invalidSite = AiProtocolParsers.ParseQuotaJson("""
+    {"ok":true,"globalDailyTokenLimit":0,"globalDailyRemainingTokens":-1,"globalDailyResetAt":"unknown"}
+    """);
+    Check(invalidSite is { GlobalDailyPercent: null, GlobalDailyResetAt: null, GlobalDailyRemainingTokens: null },
+        "Invalid site data never displays a fabricated reset or balance");
+    var missingWeek = snapshot with { WeeklyRemainingTokens = null };
+    Check(missingWeek.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 90%\n7 天额度 —" &&
+        missingWeek.FormatSummary(Fallback) == "5 小时额度 还剩 90%\n7 天额度 —\n全站今日额度 还剩 25%",
+        "A partial personal window leaves the site percentage and known details available");
+    var missingSite = snapshot with { GlobalDailyRemainingTokens = null };
+    Check(missingSite.FormatPersonalSummary(Fallback) == "5 小时额度 还剩 90%\n7 天额度 还剩 30%" &&
+        missingSite.FormatSummary(Fallback) == "5 小时额度 还剩 90%\n7 天额度 还剩 30%\n全站今日额度 —",
+        "An unknown site quota preserves the third detail row without affecting the ring");
+    var smallBalance = snapshot with { GlobalDailyTokenLimit = 500_000_000, GlobalDailyRemainingTokens = 1 };
+    Check(smallBalance.FormatSummary(Fallback).EndsWith($"{.01:0.##}%", StringComparison.Ordinal),
+        "A nonzero site balance never rounds down to zero");
+    var insufficient = AiProtocolParsers.ParseErrorPayload(429,
+        """{"code":"global_quota_exceeded","resetAt":"2026-12-20T00:00:00+08:00"}""");
+    Check(insufficient.QuotaStatus is { GlobalDailyResetAt: not null, GlobalDailyPercent: null, HasQuotaDetails: true },
+        "A rejected reservation alone does not imply zero remaining tokens");
+    if (args.Contains("--quota-only"))
+    {
+        Console.WriteLine($"AI quota: {passed} passed, {failed} failed.");
+        return failed == 0 ? 0 : 1;
+    }
+}
+
 if (args.Contains("--routing-only"))
 {
     await AiRoutingChecks.RunAsync(Check);
@@ -175,17 +255,12 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
     Check(tc is { Kind: AiStreamEventKind.ToolCalls, ToolCalls.Count: 1 } && tc.ToolCalls[0].Name == "get_diagnostics",
         "Official SSE tool_calls parsed");
 
-    Check(AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(72)) == "1h 12m" &&
-        AiQuotaStatus.TimeLeft(TimeSpan.FromHours(52)) == "2d 4h" &&
-        AiQuotaStatus.TimeLeft(TimeSpan.FromSeconds(17)) == "1m" &&
-        AiQuotaStatus.TimeLeft(TimeSpan.FromMinutes(4)) == "4m" &&
-        AiQuotaStatus.TimeLeft(TimeSpan.Zero) == "", "Compact rolling refill countdown");
     var rolling = AiProtocolParsers.ParseOfficialSseEvent("quota", """
     {"ok":true,"quotaGroup":"free","quotaMode":"rolling","fiveHourTokenLimit":1000,"fiveHourRemainingTokens":750,
       "weeklyTokenLimit":2000,"weeklyRemainingTokens":600}
     """)?.Quota;
     Check(rolling is { QuotaGroup: "free", FiveHourPercent: 75, WeeklyPercent: 30, LimitingPercent: 30 },
-        "Usage ring reflects the more restrictive rolling window");
+        "Settings progress reflects the more restrictive rolling window");
     var capped = AiProtocolParsers.ParseErrorPayload(429, """
     {"ok":false,"code":"five_hour_quota_exceeded","quotaMode":"rolling","fiveHourTokenLimit":1000,
       "fiveHourRemainingTokens":0,"weeklyTokenLimit":9000,"weeklyRemainingTokens":8000}
@@ -193,14 +268,14 @@ Check(!AiOfficialOriginPolicy.IsAllowed(new Uri("ftp://localhost")), "Official o
     Check(capped.QuotaStatus is { HasQuotaDetails: true, LimitingPercent: 0 }, "429 retains a zero allowance");
     static string QuotaFallback(string key, string fallback) => fallback;
     Check(q.DailyTokenLimit == 50000 && q.LimitingPercent is null &&
-        q.FormatSummary(QuotaFallback) == "5 小时额度 —\n7 天额度 —",
+        q.FormatSummary(QuotaFallback) == "5 小时额度 —\n7 天额度 —\n全站今日额度 —",
         "Daily fields remain readable but never stand in for a rolling window");
     var partialWindow = q with { FiveHourTokenLimit = 500000, FiveHourRemainingTokens = 195000 };
     Check(partialWindow.LimitingPercent is null &&
-        partialWindow.FormatSummary(QuotaFallback) == "5 小时额度 还剩 39%\n7 天额度 —",
+        partialWindow.FormatSummary(QuotaFallback) == "5 小时额度 还剩 39%\n7 天额度 —\n全站今日额度 —",
         "One available allowance does not invent the missing window or ring value");
     var noCap = new AiQuotaStatus { Unlimited = true };
-    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "5 小时额度 不限额\n7 天额度 不限额",
+    Check(noCap.LimitingPercent == 100 && noCap.FormatSummary(QuotaFallback) == "5 小时额度 不限额\n7 天额度 不限额\n全站今日额度 —",
         "Both exempt windows remain unlimited");
     Check(AiQuotaStatus.FormatPercent(0) == "0%" && AiQuotaStatus.FormatPercent(100) == "100%" &&
         AiQuotaStatus.FormatPercent(.0001) == $"{.01:0.##}%" && AiQuotaStatus.FormatPercent(.45) == $"{.45:0.##}%" &&

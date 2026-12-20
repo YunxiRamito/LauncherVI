@@ -59,7 +59,8 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>流地址坏掉时的兜底（与 <see cref="DanmakuSettings.DefaultStreamUrl"/> 同一个 host）。</summary>
     private const string FallbackBaseUrl = "https://vi.ramirinko.top/api/danmaku";
 
-    private const string DefaultConsoleOrigin = "https://console.vi.ramirinko.top";
+    private const string DefaultConsoleOrigin = "https://console.ramirinko.top";
+    private const string MirrorOrigin = "https://vix.ramirinko.top";
 
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
 
@@ -74,6 +75,7 @@ internal sealed class DanmakuActions : IDisposable
 
     private readonly IPluginLog _log;
     private readonly IHttpAccess _http;
+    internal DanmakuNetwork Network { get; }
     private readonly IPluginSettings _store;
     private readonly Func<string> _streamUrl;
     private readonly IPluginAccount? _account;
@@ -139,6 +141,7 @@ internal sealed class DanmakuActions : IDisposable
     {
         _log = log;
         _http = http;
+        Network = new DanmakuNetwork(http);
         _store = store;
         _streamUrl = streamUrl;
         _account = account;
@@ -196,8 +199,8 @@ internal sealed class DanmakuActions : IDisposable
     /// <summary>管理能力变了（拿到 / 丢掉 / 角色换了 / 登出）。UI 与后台订阅都挂在它上面。</summary>
     internal event EventHandler? ModerationCapabilityChanged;
 
-    /// <summary>控制台服务根地址：优先读环境变量 <c>LAUNCHER_AUTH_ORIGIN</c>，默认官方控制台。</summary>
-    internal string ConsoleOrigin => ResolveConsoleOrigin();
+    /// <summary>控制台服务根地址：优先读环境变量 <c>LAUNCHER_AUTH_ORIGIN</c>；若弹幕流已切至 vix 备站则同步走 vix 中继。</summary>
+    internal string ConsoleOrigin => ResolveConsoleOrigin(BaseUrl);
 
     /// <summary>是否走启动器账号弹幕通道（已开启账号通道且目标为官方站点或本地环回测试地址）。</summary>
     internal bool UseLauncherDanmakuChannel => AccountChannelActive && IsOfficialOrLoopback(BaseUrl);
@@ -1531,7 +1534,10 @@ internal sealed class DanmakuActions : IDisposable
         if (_disposed)
             return new HttpReply(0, string.Empty, 0, 0, "动作层已关闭");
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        var session = Network.Session;
+        if (session.IsCancellationRequested)
+            return new HttpReply(0, string.Empty, 0, 0, "离线模式");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel, session);
         timeout.CancelAfter(RequestTimeout);
 
         try
@@ -1570,7 +1576,7 @@ internal sealed class DanmakuActions : IDisposable
         catch (OperationCanceledException)
         {
             return new HttpReply(0, string.Empty, 0, 0,
-                cancel.IsCancellationRequested ? "已取消" : $"请求超时（{RequestTimeout.TotalSeconds:0} 秒）");
+                cancel.IsCancellationRequested || session.IsCancellationRequested ? "已取消" : $"请求超时（{RequestTimeout.TotalSeconds:0} 秒）");
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
                                           or ObjectDisposedException or UriFormatException or NotSupportedException)
@@ -1663,12 +1669,21 @@ internal sealed class DanmakuActions : IDisposable
         return parsed.GetLeftPart(UriPartial.Authority) + (trimmed.Length > 0 ? trimmed : "/api/danmaku");
     }
 
-    private static string ResolveConsoleOrigin()
+    private static string ResolveConsoleOrigin(string activeBaseUrl)
     {
         string? env = Environment.GetEnvironmentVariable("LAUNCHER_AUTH_ORIGIN")?.Trim();
         if (!string.IsNullOrEmpty(env) && Uri.TryCreate(env, UriKind.Absolute, out Uri? uri) &&
             (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp))
             return uri.GetLeftPart(UriPartial.Authority);
+        if (Uri.TryCreate(activeBaseUrl, UriKind.Absolute, out Uri? activeUri))
+        {
+            if (string.Equals(activeUri.Host, "vix.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+                return MirrorOrigin;
+            if (string.Equals(activeUri.Host, "vi.ramirinko.cc", StringComparison.OrdinalIgnoreCase))
+                return "https://vi.ramirinko.cc";
+            if (string.Equals(activeUri.Host, "156.233.227.16", StringComparison.OrdinalIgnoreCase))
+                return "https://156.233.227.16";
+        }
         return DefaultConsoleOrigin;
     }
 
@@ -1678,7 +1693,10 @@ internal sealed class DanmakuActions : IDisposable
             return false;
         if (uri.IsLoopback)
             return true;
-        if (string.Equals(uri.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(uri.Host, "vi.ramirinko.top", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri.Host, "vix.ramirinko.top", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri.Host, "vi.ramirinko.cc", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri.Host, "156.233.227.16", StringComparison.OrdinalIgnoreCase))
             return true;
         string? siteEnv = Environment.GetEnvironmentVariable("LAUNCHER_SITE_ORIGIN")?.Trim();
         if (!string.IsNullOrEmpty(siteEnv) && Uri.TryCreate(siteEnv, UriKind.Absolute, out Uri? siteUri) &&
@@ -1839,6 +1857,7 @@ internal sealed class DanmakuActions : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        Network.Dispose();
         if (_account is not null && _accountChanged is not null)
         {
             try

@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Net;
+using System.Threading.Channels;
+using LauncherVI.Plugins;
 using LauncherV.Danmaku;
 using Windows.Foundation;
 
@@ -93,7 +96,7 @@ Assert(dlLabel == "下载区" && dlUrl == "https://vi.ramirinko.top/?lang=zh-CN#
 // external origins must not get ?lang
 Assert(DanmakuAnswerLinks.TryResolvePage("login", "https://vix.ramirinko.top/", "ja", out string loginLabel, out string loginUrl),
     "login should resolve");
-Assert(loginLabel == "ログイン" && loginUrl == "https://account.vi.ramirinko.top/", $"Unexpected login: {loginLabel} {loginUrl}");
+Assert(loginLabel == "ログイン" && loginUrl == "https://account.ramirinko.top/", $"Unexpected login: {loginLabel} {loginUrl}");
 
 // 2. DanmakuMessage.TryParse: page + dynamic PageKey citations + external https citation
 string aiJson = """
@@ -181,4 +184,118 @@ Assert(step1.Phase > 10.0, "AdvanceStep should advance phase continuously withou
 var stepForm4 = DanmakuWhaleAnimation.AdvanceStep(1.0, 1.0, 0.0, 0.02, 36, DanmakuWhaleAnimation.FastFormNativeFps);
 Assert(stepForm4.Frame == 1, $"Form 4 at 50fps * 0.02s should advance 1 frame, got {stepForm4.Frame}");
 
+const string official = "https://vi.ramirinko.top/api/danmaku/events";
+Assert(new Uri(DanmakuStream.ResolveActiveStreamUrl(official, 3, "vi.ramirinko.top")).Host == "vi.ramirinko.top",
+    "Ordinary stream failover excludes restricted IP");
+Assert(new Uri(DanmakuStream.ResolveActiveStreamUrl(official, 0, "156.233.227.16")).Host == "156.233.227.16",
+    "An explicitly selected direct IP remains available");
+using (var http = new StreamFixture())
+{
+    http.Offline();
+    using var stream = new DanmakuStream(http, http, () => official);
+    stream.Start();
+    await Task.Delay(120);
+    Assert(http.Calls == 0, "Starting offline does not initiate a stream");
+    http.Resume();
+    var first = await http.Next();
+    Assert(first.Connected && first.Session == http.Token && http.Calls == 1, "First heartbeat confirms the stream after resume");
+    await http.ReaderWaiting.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    http.Offline();
+    await http.ReaderStopped.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    await Task.Delay(1250);
+    Assert(http.Calls == 1 && !http.Reports.Reader.TryPeek(out _), "Offline cancels the SSE read without reporting a failure or retrying");
+    http.Resume();
+    var second = await http.Next();
+    Assert(second.Connected && second.Session == http.Token && second.Session != first.Session && http.Calls == 2,
+        "A fresh network lifetime wakes the stream without waiting for backoff");
+    stream.Dispose();
+    Assert(!http.Subscribed, "Widget teardown unregisters network notifications");
+}
+using (var http = new StreamFixture { InvalidAttempts = 3 })
+using (var stream = new DanmakuStream(http, http, () => official))
+{
+    stream.Start();
+    Assert(!(await http.Next()).Connected && http.Calls == 3, "A full ring of rejected responses produces just one outage report");
+    Assert((await http.Next()).Connected && http.Calls == 4, "A subsequent valid SSE clears the outage");
+}
+using (var http = new StreamFixture { DeniedAttempts = 1 })
+using (var stream = new DanmakuStream(http, http, () => "https://fixture.test/api/danmaku/events"))
+{
+    stream.Start();
+    Assert((await http.Next()).Connected && http.Calls == 2, "Permission denial is not a transport failure");
+}
+
 Console.WriteLine($"DanmakuChecks OK: {passed} assertions passed.");
+
+sealed class StreamFixture : IHttpAccess, IPluginLog, IObservable<CancellationToken>,
+    IProgress<(CancellationToken Session, bool Connected)>, IDisposable
+{
+    private CancellationTokenSource _session = new();
+    private IObserver<CancellationToken>? _observer;
+    private int _calls;
+    internal int Calls => Volatile.Read(ref _calls);
+    internal bool Subscribed => _observer is not null;
+    internal int InvalidAttempts { get; init; }
+    internal int DeniedAttempts { get; init; }
+    internal CancellationToken Token => _session.Token;
+    internal TaskCompletionSource ReaderWaiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource ReaderStopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal Channel<(CancellationToken Session, bool Connected)> Reports { get; } = Channel.CreateUnbounded<(CancellationToken, bool)>();
+    internal Task<(CancellationToken Session, bool Connected)> Next() =>
+        Reports.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    internal void Offline()
+    {
+        _session.Cancel();
+        _observer?.OnNext(Token);
+    }
+    internal void Resume()
+    {
+        _session.Dispose();
+        _session = new();
+        _observer?.OnNext(Token);
+    }
+    public IDisposable Subscribe(IObserver<CancellationToken> observer)
+    {
+        _observer = observer;
+        observer.OnNext(Token);
+        return new Subscription(this);
+    }
+    private sealed class Subscription(StreamFixture owner) : IDisposable
+    {
+        public void Dispose() => owner._observer = null;
+    }
+    public void Report((CancellationToken Session, bool Connected) value) => Reports.Writer.TryWrite(value);
+    public HttpClient CreateClient() => new(new Handler(this));
+    public string DescribeRoute() => "local";
+    public void Info(string message) { }
+    public void Warn(string message) { }
+    public void Error(string message, Exception? error = null) { }
+    public void Dispose() => _session.Dispose();
+
+    private sealed class Handler(StreamFixture owner) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            int call = Interlocked.Increment(ref owner._calls);
+            if (call <= owner.DeniedAttempts) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            if (call <= owner.InvalidAttempts)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not a stream") });
+            var body = new StreamContent(new Heartbeat(owner));
+            body.Headers.ContentType = new("text/event-stream");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+        }
+    }
+
+    private sealed class Heartbeat(StreamFixture owner) : MemoryStream(": keepalive\n\n"u8.ToArray())
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int count = await base.ReadAsync(buffer, cancellationToken);
+            if (count != 0) return count;
+            owner.ReaderWaiting.TrySetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+            finally { owner.ReaderStopped.TrySetResult(); }
+            return 0;
+        }
+    }
+}

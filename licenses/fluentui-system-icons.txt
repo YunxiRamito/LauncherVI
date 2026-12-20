@@ -20,4 +20,4 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Source: microsoft/fluentui-system-icons@e4d15eae757a9b04c9b22186c0b1806f7a7134cc (Sparkle and Shield Error, 24 Regular).
+Source: microsoft/fluentui-system-icons@e4d15eae757a9b04c9b22186c0b1806f7a7134cc (Sparkle and Shield Error, 24 Regular. Shield Error and Link Off, 20 Regular).

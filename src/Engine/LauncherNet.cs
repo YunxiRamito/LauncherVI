@@ -107,6 +107,7 @@ internal static class LauncherNet
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var mirror = RepositoryDownloadRoutes.CreateTransferClient(request.RequestUri);
         if (start > 0)
             request.Headers.Range = new RangeHeaderValue(start, null);
 
@@ -123,7 +124,7 @@ internal static class LauncherNet
         async Task<DownloadResult> DownloadResponseAsync()
         {
             TimeSpan headerTimeout = idleTimeout ?? TimeSpan.FromMinutes(5);
-            using var rangeResponse = await SendAsync(request, cancellation, headerTimeout).ConfigureAwait(false);
+            using var rangeResponse = await SendAsync(request, cancellation, headerTimeout, mirror).ConfigureAwait(false);
             bool rangeRejected = start > 0 && rangeResponse.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable;
             if (rangeRejected && (maxBytes <= 0 || start <= maxBytes) && !string.IsNullOrWhiteSpace(expectedSha256)
                 && string.Equals(await Sha256Async(part, cancellation).ConfigureAwait(false),
@@ -137,7 +138,7 @@ internal static class LauncherNet
 
             using var freshRequest = rangeRejected ? new HttpRequestMessage(HttpMethod.Get, url) : null;
             using var freshResponse = freshRequest is null ? null
-                : await SendAsync(freshRequest, cancellation, headerTimeout).ConfigureAwait(false);
+                : await SendAsync(freshRequest, cancellation, headerTimeout, mirror).ConfigureAwait(false);
             var response = freshResponse ?? rangeResponse;
             if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
                 throw new HttpRequestException($"下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
@@ -219,9 +220,11 @@ internal static class LauncherNet
     }
 
     private static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null, HttpClient? mirror = null)
     {
-        var client = LauncherHttpAccess.Client;
+        if (mirror is not null)
+            await RepositoryDownloadRoutes.AttachTicketAsync(mirror, request, cancellation).ConfigureAwait(false);
+        var client = mirror ?? LauncherHttpAccess.Client;
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         attempt.CancelAfter(timeout ?? TimeSpan.FromSeconds(30));
         return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attempt.Token)

@@ -211,15 +211,22 @@ public sealed partial class AiIntegrationPane : UserControl
         _settings = LauncherAiSettingsStore.Load();
         SyncControlsFromSettings();
         RefreshLocalMcpAndSkillsPaths();
-        if (_settings.Mode == AiServiceMode.Official)
-            _ = RefreshOfficialQuotaAsync();
+        UpdateOfficialAccess();
     }
 
     internal void NotifyAccountStateChanged()
     {
         _settings = LauncherAiSettingsStore.Load();
-        if (_pageLifetime is not null && _settings.Mode == AiServiceMode.Official)
-            _ = RefreshOfficialQuotaAsync();
+        if (_pageLifetime is not null) UpdateOfficialAccess();
+    }
+
+    private void UpdateOfficialAccess()
+    {
+        bool disabled = LauncherOnlineStatus.AccountsDisabled;
+        OfficialModeRadio.IsEnabled = GoLoginButton.IsEnabled = !disabled;
+        ToolTipService.SetToolTip(OfficialModeRadio,
+            disabled ? T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。") : null);
+        if (_settings.Mode == AiServiceMode.Official) _ = RefreshOfficialQuotaAsync();
     }
 
     private void SyncControlsFromSettings()
@@ -296,9 +303,6 @@ public sealed partial class AiIntegrationPane : UserControl
     {
         if (_pageLifetime is null) return;
         CancelPendingOp();
-        _opCts = new CancellationTokenSource();
-        var ct = _opCts.Token;
-
         RefreshQuotaButton.IsEnabled = false;
         OfficialQuotaSummaryText.Text = T("aiQuotaLoading", "正在查询官方 AI 额度…");
         OfficialModelMetaText.Text = string.Empty;
@@ -306,11 +310,24 @@ public sealed partial class AiIntegrationPane : UserControl
         OfficialAuthInfoBar.IsOpen = false;
         OfficialBannedInfoBar.IsOpen = false;
         OfficialStreakInfoBar.IsOpen = false;
+        if (LauncherOnlineStatus.AccountsDisabled)
+        {
+            OfficialModelLockIcon.Glyph = "\uE72E";
+            OfficialModelTitleText.Text = T("aiQuotaLocked", "官方模型 · 哦鲸鲸（已锁定）");
+            OfficialModelStatusText.Text = T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。");
+            OfficialModelBadgeText.Text = OfficialQuotaSummaryText.Text = T("aiPaused", "已暂停");
+            OfficialModelRow.Opacity = 0.78;
+            OfficialQuotaProgress.Visibility = Visibility.Collapsed;
+            OfficialQuotaProgress.Value = 0;
+            return;
+        }
 
+        _opCts = new CancellationTokenSource();
+        var ct = _opCts.Token;
         try
         {
             AiQuotaStatus status = await AiProtocolClient.GetOfficialQuotaAsync(ct).ConfigureAwait(true);
-            if (!Current(ct))
+            if (!Current(ct) || LauncherOnlineStatus.AccountsDisabled)
                 return;
             RenderOfficialQuota(status);
         }
@@ -320,7 +337,7 @@ public sealed partial class AiIntegrationPane : UserControl
         }
         finally
         {
-            if (Current(ct)) RefreshQuotaButton.IsEnabled = true;
+            if (Current(ct)) RefreshQuotaButton.IsEnabled = !LauncherOnlineStatus.AccountsDisabled;
         }
     }
 
@@ -386,8 +403,12 @@ public sealed partial class AiIntegrationPane : UserControl
         OfficialModelMetaText.Text = string.IsNullOrWhiteSpace(q.Model)
             ? F("aiStatus", "状态：{0}", q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "管理员暂未开放"))
             : F("aiModelStatus", "当前模型：{0} · {1}", q.Model, q.Enabled ? T("aiRunning", "运行中") : T("aiOffline", "暂未开放"));
-        OfficialResetText.Text = !q.IsUnlimited && q.HasRollingLimits
-            ? T("aiQuotaRolling", "额度按最近 5 小时和 7 天的用量滚动恢复。") : string.Empty;
+        OfficialResetText.Text = q.IsUnlimited ? string.Empty : q.QuotaMode switch
+        {
+            "fixed" => T("aiQuotaFixed", "5 小时和 7 天额度各自从首次产生用量时开始计时，到期全部恢复。下次使用时重新计时。"),
+            "rolling" => T("aiQuotaRolling", "额度按最近 5 小时和 7 天的用量滚动恢复。"),
+            _ => string.Empty
+        };
     }
 
     private void ModeRadio_Checked(object sender, RoutedEventArgs e)

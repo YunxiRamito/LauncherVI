@@ -139,6 +139,49 @@ static LauncherInfoWindowClient NewClient(Func<Process> factory, int connectTime
     if (args.Contains("--ai-only")) return 0;
 }
 
+{
+    int calls = 0, receipts = 0;
+    using var client = NewClient(() => MakeSelfHost(++calls == 1 ? "crash" : "deliver"));
+    var settings = LauncherRuntime.Settings.Notifications;
+    void Notify(string version, int value) => client.Enqueue("ports.available", "Updates", version,
+        () => Interlocked.Add(ref receipts, value));
+    settings.Quiet = true;
+    Notify("muted", 100);
+    settings.Quiet = false;
+    Notify("failed", 100);
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 1 && receipts == 0, "False delivery on mute or crash");
+    settings.AvoidFullscreen = FullscreenApp.IsActive = true;
+    Notify("old", 100);
+    Notify("latest", 1);
+    Assert(receipts == 0 && client.QueuedNoticeCount == 1, "Deferral must not count as delivery");
+    FullscreenApp.IsActive = false;
+    client.Pump();
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 5000) && calls == 2 && receipts == 1,
+        "Only the latest visible repository summary should be acknowledged");
+    Console.WriteLine("PASS: repository notice muted, crashed, deferred, replaced and confirmed visible");
+}
+
+{
+    int calls = 0, receipts = 0;
+    using var client = NewClient(() => MakeSelfHost(++calls == 1 ? "stall" : "visible-hang"));
+    const string id = "ports.available";
+    LauncherRuntime.Settings.Notifications.AvoidFullscreen = true;
+    client.Enqueue(id, "Updates", "old", () => Interlocked.Add(ref receipts, 100));
+    FullscreenApp.IsActive = true;
+    client.Enqueue(id, "Updates", "new", () => Interlocked.Add(ref receipts, 100));
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 1800) && client.QueuedNoticeCount == 1,
+        "Superseded host must not requeue its old snapshot on fullscreen");
+    Assert(client.ClearPendingSnapshot(id) && !client.ClearPendingSnapshot(id), "Clear resolved update once");
+    FullscreenApp.IsActive = false;
+    client.Enqueue(id, "Updates", "current", () => Interlocked.Increment(ref receipts));
+    Assert(await WaitUntilAsync(() => receipts == 1, 5000), "Latest notice did not appear");
+    FullscreenApp.IsActive = true;
+    client.Pump();
+    Assert(await WaitUntilAsync(() => !client.HasActiveNotice, 1800) && client.QueuedNoticeCount == 0 && calls == 2,
+        "A confirmed repository notice must not replay after fullscreen");
+    Console.WriteLine("PASS: stale, resolved and already-visible repository reminders do not replay");
+}
+
 // 1. Synchronous failure and reentrant callbacks must not recurse into another host launch.
 {
     int calls = 0;

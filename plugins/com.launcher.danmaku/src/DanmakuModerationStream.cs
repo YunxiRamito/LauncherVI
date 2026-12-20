@@ -164,18 +164,26 @@ internal sealed class DanmakuModerationStream : IDisposable
 
     private async Task RunAsync(CancellationTokenSource cts)
     {
-        CancellationToken token = cts.Token;
+        CancellationToken lifetime = cts.Token;
         int attempt = 0;
         try
         {
-            while (!token.IsCancellationRequested)
+            while (!lifetime.IsCancellationRequested)
             {
                 if (_disposed || !_actions.IsSignedIn || !_actions.CanModerate)
                     break;
 
+                var session = await _actions.Network.WaitAsync(lifetime).ConfigureAwait(false);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, session);
+                var token = linked.Token;
                 if (_degraded)
                 {
-                    await PollLoopAsync(token).ConfigureAwait(false);
+                    try { await PollLoopAsync(token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (session.IsCancellationRequested) { }
+                    if (!session.IsCancellationRequested) break;
+                    _degraded = false;
+                    _failures = attempt = 0;
+                    SetMode(DanmakuModerationStreamMode.Idle);
                     continue;
                 }
 
@@ -185,9 +193,9 @@ internal sealed class DanmakuModerationStream : IDisposable
                 {
                     gotData = await ReadOnceAsync(token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                catch (Exception) when (token.IsCancellationRequested)
                 {
-                    break;
+                    // Explicit offline cancels the stream, not the widget's lifetime.
                 }
                 catch (Exception error)
                 {
@@ -195,7 +203,11 @@ internal sealed class DanmakuModerationStream : IDisposable
                 }
 
                 if (token.IsCancellationRequested)
-                    break;
+                {
+                    _failures = attempt = 0;
+                    SetMode(DanmakuModerationStreamMode.Idle);
+                    continue;
+                }
 
                 if (gotData)
                 {
@@ -215,7 +227,8 @@ internal sealed class DanmakuModerationStream : IDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    break;
+                    _failures = attempt = 0;
+                    SetMode(DanmakuModerationStreamMode.Idle);
                 }
             }
         }

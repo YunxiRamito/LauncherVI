@@ -1,5 +1,7 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherRepositories.cs" Link="LauncherRepositories.cs" />

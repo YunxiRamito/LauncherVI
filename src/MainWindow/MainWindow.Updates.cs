@@ -169,7 +169,7 @@ public sealed partial class MainWindow
             : null;
         using var handler = LauncherConnectionHttp.CreateHandler(
             LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-        using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        using var http = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
         await LauncherCrashReporter.FlushPendingReportsAsync(runtimeCrashQueueDir, http, _lifetime.Token)
             .ConfigureAwait(false);
         await FlushOperationReportsAsync(_lifetime.Token).ConfigureAwait(false);
@@ -196,7 +196,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (_closed || _updateAction is not null)
+        if (_closed || _updateAction is not null || LauncherOnlineStatus.ManualOffline)
             return;
 
         if (_updateFeed is null || !UpdateTrustConfiguration.Compiled.IsConfigured)
@@ -221,7 +221,12 @@ public sealed partial class MainWindow
             bool autoProbe = updateSettings.AutoProbeSource;
             string preferredSource = updateSettings.PreferredSource;
             using var feed = CreateUpdateOperationClient();
-            UpdateRelease? release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
+            UpdateRelease? release;
+            using (var online = new OnlineOperation(OnlineFeature.Updates, action.Token))
+            {
+                release = await feed.CheckAsync(LauncherBuildInfo.Version, autoProbe, preferredSource, action.Token);
+                online.Complete(true);
+            }
             if (_closed || action.IsCancellationRequested)
                 return;
 
@@ -679,7 +684,7 @@ public sealed partial class MainWindow
     }
 
     private static UpdateFeedClient CreateUpdateOperationClient() =>
-        new(LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download));
+        new(OnlineOperation.Guard(LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download)));
 
     private async Task<bool> DownloadAndStartUpdateAsync(UpdateRelease release, CancellationToken token,
         Action<long, long> progress, Action startingHelper)
@@ -687,7 +692,12 @@ public sealed partial class MainWindow
         EnsureUpdateRuntimeMatches(release);
         using var feed = CreateUpdateOperationClient();
         string staging = UpdateStagingDirectory();
-        string package = await feed.DownloadVerifiedAsync(release, staging, token, progress);
+        string package;
+        using (var online = new OnlineOperation(OnlineFeature.Updates, token))
+        {
+            package = await feed.DownloadVerifiedAsync(release, staging, token, progress);
+            online.Complete(true);
+        }
         _verifiedUpdatePackage = package;
         try
         {
