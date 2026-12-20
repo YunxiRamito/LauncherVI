@@ -27,10 +27,14 @@ internal static class LauncherConnectionText
         ["runTest"] = ("测试下载源延迟", "測試下載來源延遲", "Test download source latency", "ダウンロード元の遅延を測定"),
         ["autoTitle"] = ("自动选择最佳路线", "自動選擇最佳路線", "Automatically select the best route", "最適な接続先を自動で選ぶ"),
         ["autoLockedHint"] = ("已开启自动选择。上方显示测速首选，关闭自动选择后可手动指定。", "已開啟自動選擇。上方顯示測速首選，關閉自動選擇後可手動指定。", "The preferred route from the latency test is shown above. Turn off automatic selection to choose manually.", "測定結果に基づく優先ルートを表示しています。自動選択をオフにすると手動で選択できます。"),
-        ["downloadFallbackHint"] = ("暂无可用的测速结果，自动使用 R2。关闭自动选择后可手动指定。", "暫無可用的測試結果，自動使用 R2。關閉自動選擇後可手動指定。", "No latency results are available, so R2 is selected automatically. Turn off automatic selection to choose manually.", "有効な測定結果がないため、R2 を使用します。自動選択をオフにすると手動で選べます。"),
+        ["downloadAuto"] = ("自动选择（推荐）", "自動選擇（建議）", "Automatic (recommended)", "自動選択（推奨）"),
+        ["downloadAutoHint"] = ("当前优先使用 {0}。启动器会根据连通性和近期下载速度自动选源。", "目前優先使用 {0}。啟動器會依連線狀況和近期下載速度自動選擇來源。", "{0} is currently preferred. The launcher chooses a source based on availability and recent download speeds.", "現在は {0} を優先します。接続状況と最近のダウンロード速度に応じて自動で選択します。"),
+        ["downloadManualHint"] = ("新下载将只使用 {0}，不会自动切换。", "新下載將只使用 {0}，不會自動切換。", "New downloads will use only {0}. The launcher won’t switch sources automatically.", "新しいダウンロードには {0} のみを使います。自動では切り替わりません。"),
+        ["download.route.current"] = ("{0} · {1}", "{0} · {1}", "{0} · {1}", "{0} · {1}"),
+        ["download.route.switched"] = ("已切换至 {0} · {1}", "已切換至 {0} · {1}", "Switched to {0} · {1}", "{0} に切り替えました · {1}"),
         ["autoFallbackHint"] = ("自动选择已开启：暂无可用测速结果，先用你保存的手动首选，手动选择已锁定。", "自動選擇已開啟：目前沒有可用的測試結果，先用你儲存的手動首選，手動選擇已鎖定。", "Automatic selection is on: no usable test result yet, so your saved manual choice is used. Manual selection is locked.", "自動選択がオンですが、有効な測定結果がありません。保存した手動選択を使用し、手動選択はロックされています。"),
         ["testInProgress"] = ("正在测试各下载源…", "正在測試各下載來源…", "Testing download sources…", "ダウンロード元を測定中…"),
-        ["testComplete"] = ("测速完成，已连通 {0}/{1} 个下载源。", "測試完成，已連上 {0}/{1} 個下載來源。", "Test complete. {0} of {1} download sources reachable.", "測定完了。{1} 件中 {0} 件のダウンロード元に接続できました。"),
+        ["testComplete"] = ("延迟测试完成，已连通 {0}/{1} 个下载源。", "延遲測試完成，已連上 {0}/{1} 個下載來源。", "Latency test complete. {0} of {1} download sources reachable.", "遅延測定が完了しました。{1} 件中 {0} 件のダウンロード元に接続できました。"),
         ["testNotRun"] = ("未测速", "尚未測試", "Not tested", "未測定"),
         ["testTimeout"] = ("超时", "逾時", "Timed out", "タイムアウト"),
         ["testUnavailable"] = ("不可用", "無法使用", "Unavailable", "接続不可"),
@@ -44,13 +48,22 @@ internal static class LauncherConnectionText
         ["proxyPort"] = ("端口", "連接埠", "Port", "ポート"),
         ["proxyInvalid"] = ("请输入主机名或 IP，以及 1–65535 的端口。不支持账号、密码或 URL。", "請輸入主機名稱或 IP，以及 1–65535 的連接埠。不支援帳號、密碼或網址。", "Enter a hostname or IP and a port from 1 to 65535. Usernames, passwords and URLs are not supported.", "ホスト名または IP アドレスと、1～65535 のポートを入力してください。ユーザー名・パスワード・URL は指定できません。"),
         ["proxyDownloads"] = ("使用代理进行下载加速", "使用 Proxy 加速下載", "Use proxy to speed up downloads", "プロキシでダウンロードを高速化"),
-        ["proxyDownloadsHint"] = ("用于下载源测速、仓库目录、版本与依赖下载、工坊包、主题及启动器更新等。", "用於下載來源測速、儲存庫目錄、版本與相依檔案下載、工作坊套件、主題及啟動器更新等。", "Applies to source tests, repository catalogs, releases, dependencies, workshop packages, themes and Launcher updates.", "速度測定、リポジトリの一覧、配布ファイル、依存ファイル、ワークショップのパッケージ、テーマ、ランチャーの更新などに適用します。"),
+        ["proxyDownloadsHint"] = ("适用于 R2、仓库目录、工坊包、主题及启动器更新等。CC 仓库下载始终直连。", "適用於 R2、儲存庫目錄、工作坊套件、主題和啟動器更新等。CC 儲存庫下載一律直接連線。", "Applies to R2, repository catalogs, workshop packages, themes and launcher updates. CC repository downloads always connect directly.", "R2、リポジトリ一覧、ワークショップのパッケージ、テーマ、ランチャーの更新などに適用します。CC からのリポジトリのダウンロードは常に直接接続します。"),
         ["proxyWebsite"] = ("使用代理对网站加速", "使用 Proxy 加速網站", "Use proxy to speed up website requests", "プロキシでサイトへの通信を高速化"),
         ["proxyWebsiteHint"] = ("用于站点测速、公开数据、官方 AI 和工坊目录等请求。不更改外部浏览器的代理。", "用於網站測速、公開資料、官方 AI 和工作坊目錄等請求。不變更外部瀏覽器的 Proxy。", "Applies to site tests, public data, official AI and the workshop catalog. Your browser’s proxy settings stay unchanged.", "サイトの速度測定、公開データ、公式 AI、ワークショップの一覧などに適用します。外部ブラウザーのプロキシ設定は変更しません。"),
         ["saveError"] = ("本次运行已生效，但未能保存。", "本次執行已套用，但無法儲存。", "Applied for now, but could not save the settings.", "設定は適用されましたが、保存できませんでした。"),
         ["on"] = ("开启", "開啟", "On", "オン"),
         ["off"] = ("关闭", "關閉", "Off", "オフ"),
     };
+
+    internal static string WithTransfer(string language, string text, RepositoryProgressValue value)
+    {
+        if (value.Source.Length == 0) return text;
+        string detail = value.Speed > 0 ? Engine.LauncherPaths.FormatBytes(value.Speed) + "/s" : text;
+        string status = string.Format(Get(language, value.Switched ? "download.route.switched" : "download.route.current"),
+            value.Source, detail);
+        return value.Speed > 0 ? $"{status} · {text}" : status;
+    }
 
     internal static string Get(string language, string key)
     {

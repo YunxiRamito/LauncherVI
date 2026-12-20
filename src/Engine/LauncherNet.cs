@@ -89,7 +89,8 @@ internal static class LauncherNet
     /// </summary>
     internal static async Task<DownloadResult> DownloadAsync(string url, string destination, long maxBytes,
         IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
-        string? expectedSha256 = null, TimeSpan? idleTimeout = null)
+        string? expectedSha256 = null, TimeSpan? idleTimeout = null,
+        long declaredSize = 0, bool switched = false, Func<long, Task<bool>>? tryAlternate = null)
     {
         // 不传就按 30 秒读空闲算：以前默认 null = 永不超时，卡住的连接会让下载永久挂着。
         idleTimeout ??= TimeSpan.FromSeconds(30);
@@ -108,6 +109,23 @@ internal static class LauncherNet
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         using var mirror = RepositoryDownloadRoutes.CreateTransferClient(request.RequestUri);
+        bool repository = mirror != null || url.StartsWith(RepositoryDownloadRoutes.R2Root, StringComparison.Ordinal);
+        RepositorySpeedMeter? meter = null;
+        if (mirror != null && expectedSha256 is { Length: 64 })
+        {
+            if (declaredSize <= 0)
+            {
+                using var head = new HttpRequestMessage(HttpMethod.Head, url);
+                using var probe = await SendAsync(head, cancellation, TimeSpan.FromSeconds(8), mirror).ConfigureAwait(false);
+                declaredSize = probe.Content.Headers.ContentLength ?? 0;
+            }
+            if (maxBytes > 0 && declaredSize > maxBytes) throw new InvalidDataException("下载体积超过上限");
+            if (await RepositoryDownloadRoutes.TryParallelAsync(mirror, request.RequestUri!, part, start,
+                declaredSize, expectedSha256, progress, switched, idleTimeout.Value, cancellation, value => meter = value)
+                .ConfigureAwait(false))
+                return await PublishAsync(declaredSize).ConfigureAwait(false);
+        }
+        using var slot = mirror != null ? await RepositoryDownloadRoutes.EnterSlotAsync(cancellation).ConfigureAwait(false) : null;
         if (start > 0)
             request.Headers.Range = new RangeHeaderValue(start, null);
 
@@ -157,7 +175,8 @@ internal static class LauncherNet
                 throw new InvalidDataException($"发布包体积 {LauncherPaths.FormatBytes(total)} 超过上限 {LauncherPaths.FormatBytes(maxBytes)}");
 
             long received = resuming ? start : 0;
-            long reported = -1;
+            long reported = -1, lastPost = 0;
+            if (repository) meter = new RepositorySpeedMeter(mirror != null);
             await using (var target = new FileStream(part, resuming ? FileMode.Append : FileMode.Create, FileAccess.Write,
                              FileShare.None, 81920, useAsync: true))
             {
@@ -175,10 +194,19 @@ internal static class LauncherNet
                         throw new InvalidDataException($"下载体积超过上限 {LauncherPaths.FormatBytes(maxBytes)}");
                     await target.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
 
-                    // Report at most ~40 times a second; progress text is not worth a lock storm.
-                    long percent = total > 0 ? received * 100 / total : 0;
-                    if (total > 0 ? percent != reported : received - reported > 2 * 1024 * 1024)
+                    if (meter?.Observe(read) == true && !switched && total - received > 1024 * 1024 &&
+                        tryAlternate != null && await tryAlternate(received).ConfigureAwait(false))
                     {
+                        meter.Switched();
+                        throw new RepositorySlowTransferException();
+                    }
+                    // Large files may take seconds to advance a single percent.
+                    long percent = total > 0 ? received * 100 / total : 0;
+                    if (Environment.TickCount64 - lastPost >= 750 ||
+                        (total > 0 ? percent != reported : received - reported > 2 * 1024 * 1024))
+                    {
+                        lastPost = Environment.TickCount64;
+                        if (repository) RepositoryDownloadRoutes.ReportRoute(mirror != null, switched);
                         reported = total > 0 ? percent : received;
                         progress?.Report((received, total));
                     }
@@ -189,6 +217,11 @@ internal static class LauncherNet
             if (total > 0 && received != total)
                 throw new IOException("下载未完成，已保留可续传的数据。");
 
+            return await PublishAsync(received).ConfigureAwait(false);
+        }
+
+        async Task<DownloadResult> PublishAsync(long received)
+        {
             if (!string.IsNullOrWhiteSpace(expectedSha256))
             {
                 string actual = await Sha256Async(part, cancellation).ConfigureAwait(false);
@@ -201,6 +234,7 @@ internal static class LauncherNet
             }
 
             File.Move(part, destination, overwrite: true);
+            meter?.Complete();
             return new DownloadResult(destination, received);
         }
     }
@@ -222,7 +256,7 @@ internal static class LauncherNet
     private static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation,
         TimeSpan? timeout = null, HttpClient? mirror = null)
     {
-        if (mirror is not null)
+        if (mirror is not null && request.Method == HttpMethod.Get)
             await RepositoryDownloadRoutes.AttachTicketAsync(mirror, request, cancellation).ConfigureAwait(false);
         var client = mirror ?? LauncherHttpAccess.Client;
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);

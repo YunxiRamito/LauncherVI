@@ -69,13 +69,21 @@
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <ComboBox x:Name="SourceSelector" AutomationProperties.AutomationId="ConnectionSourceSelector"
                                   HorizontalAlignment="Stretch" VerticalAlignment="Center" SelectionChanged="Source_Changed"
-                                  FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                                  FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}">
+                            <ComboBoxItem x:Name="AutomaticOption" AutomationProperties.AutomationId="ConnectionSourceAuto" />
+                            <ComboBoxItem x:Name="R2Option" AutomationProperties.AutomationId="ConnectionSourceR2" />
+                            <ComboBoxItem x:Name="CcOption" AutomationProperties.AutomationId="ConnectionSourceCC" />
+                        </ComboBox>
                         <Button x:Name="LatencyButton" Grid.Column="1" MinWidth="36" MinHeight="34" Padding="8,6"
                                 VerticalAlignment="Center" Click="Latency_Click" AutomationProperties.AutomationId="ConnectionLatencyButton"
                                 FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}">
                             <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE945;" FontSize="16" Foreground="{StaticResource ConnectionFocusBrush}" />
                         </Button>
                     </Grid>
+                    <StackPanel Spacing="3">
+                        <TextBlock x:Name="SourceHint" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                        <TextBlock x:Name="TestStatus" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
                     <StackPanel x:Name="CcQuotaPanel" Spacing="5" Visibility="Collapsed">
                         <TextBlock x:Name="CcQuotaUsage" Style="{StaticResource ConnectionLabelStyle}"
                                    AutomationProperties.AutomationId="ConnectionCcQuotaUsage" AutomationProperties.LiveSetting="Polite" />
@@ -84,13 +92,6 @@
                                      AutomationProperties.LabeledBy="{Binding ElementName=CcQuotaUsage}" />
                         <TextBlock x:Name="CcQuotaHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed"
                                    AutomationProperties.AutomationId="ConnectionCcQuotaHint" AutomationProperties.LiveSetting="Polite" />
-                    </StackPanel>
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="AutoTitle" Style="{StaticResource ConnectionLabelStyle}" />
-                        <ToggleSwitch x:Name="AutomaticToggle" AutomationProperties.AutomationId="ConnectionAutomaticRoute" Toggled="Automatic_Toggled"
-                                      FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
-                        <TextBlock x:Name="AutoHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed" />
-                        <TextBlock x:Name="TestStatus" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>
                 </StackPanel>
             </Border>

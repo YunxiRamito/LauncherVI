@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="DownloadRetryChecks.cs" />
+    <Compile Include="AdaptiveDownloadChecks.cs" />
     <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
     <Compile Include="LauncherLogShim.cs" />
     <Compile Include="InstallShims.cs" />
