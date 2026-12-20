@@ -922,7 +922,7 @@ internal static partial class LauncherWorkshopStore
         {
             if (installTargets.Count > 0)
             {
-                if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out var uri))
+                if (!item.TryPackage(out var uri))
                 {
                     string msg = Loc(language,
                         "该 Mod 没有可信下载地址。",
@@ -953,13 +953,14 @@ internal static partial class LauncherWorkshopStore
                 {
                     string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
                     string rawFileName = Path.GetFileName(uri!.AbsolutePath);
-                    if (!string.IsNullOrWhiteSpace(rawFileName) && rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
+                    if (item.PackageHosting.Length == 0 && !string.IsNullOrWhiteSpace(rawFileName) &&
+                        rawFileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
                         fileName = rawFileName;
 
                     downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
                     var (dlOk, dlErr, sha) = await DownloadAndVerifyAsync(
                         uri!, downloadedFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                        cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
+                        cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
@@ -1232,7 +1233,7 @@ internal static partial class LauncherWorkshopStore
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new WorkshopOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language));
 
-        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out var uri))
+        if (!item.TryPackage(out var uri))
             return new WorkshopOperationResult(false, Loc(language,
                 "该扩展没有可信下载地址。",
                 "該擴充功能沒有可信下載位址。",
@@ -1242,7 +1243,7 @@ internal static partial class LauncherWorkshopStore
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         string stagingDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "workshop-staging"));
         string fileName = Path.GetFileName(uri!.AbsolutePath);
-        if (string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        if (item.PackageHosting.Length != 0 || string.IsNullOrWhiteSpace(fileName) || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             fileName = LauncherPaths.SafeSegment(item.Id) + ".zip";
         string tempFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
 
@@ -1250,7 +1251,7 @@ internal static partial class LauncherWorkshopStore
         {
             var (dlOk, dlErr, actualHash) = await DownloadAndVerifyAsync(
                 uri!, tempFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
+                cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
             if (!dlOk)
                 return new WorkshopOperationResult(false, dlErr);
 

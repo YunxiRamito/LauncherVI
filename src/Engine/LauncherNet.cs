@@ -109,7 +109,10 @@ internal static class LauncherNet
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         using var mirror = RepositoryDownloadRoutes.CreateTransferClient(request.RequestUri);
-        bool repository = mirror != null || url.StartsWith(RepositoryDownloadRoutes.R2Root, StringComparison.Ordinal);
+        bool github = HostedDownloads.Release(request.RequestUri!, expectedSha256);
+        bool pinnedRelease = github || url.StartsWith(RepositoryDownloadRoutes.CcRoot + "github-releases/", StringComparison.Ordinal);
+        using var upstream = github ? HostedDownloads.CreateClient(true) : null;
+        bool repository = github || mirror != null || url.StartsWith(RepositoryDownloadRoutes.R2Root, StringComparison.Ordinal);
         RepositorySpeedMeter? meter = null;
         if (mirror != null && expectedSha256 is { Length: 64 })
         {
@@ -142,9 +145,18 @@ internal static class LauncherNet
         async Task<DownloadResult> DownloadResponseAsync()
         {
             TimeSpan headerTimeout = idleTimeout ?? TimeSpan.FromMinutes(5);
-            using var rangeResponse = await SendAsync(request, cancellation, headerTimeout, mirror).ConfigureAwait(false);
+            async Task<HttpResponseMessage> GetAsync(HttpRequestMessage message)
+            {
+                if (upstream == null) return await SendAsync(message, cancellation, headerTimeout, mirror).ConfigureAwait(false);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                timeout.CancelAfter(headerTimeout);
+                return await HostedDownloads.SendAsync(upstream, message.RequestUri!, true,
+                    message.Headers.Range?.Ranges.Single().From ?? 0, timeout.Token).ConfigureAwait(false);
+            }
+            using var rangeResponse = await GetAsync(request).ConfigureAwait(false);
             bool rangeRejected = start > 0 && rangeResponse.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable;
-            if (rangeRejected && (maxBytes <= 0 || start <= maxBytes) && !string.IsNullOrWhiteSpace(expectedSha256)
+            if (rangeRejected && (!pinnedRelease || declaredSize <= 0 || start == declaredSize) &&
+                (maxBytes <= 0 || start <= maxBytes) && !string.IsNullOrWhiteSpace(expectedSha256)
                 && string.Equals(await Sha256Async(part, cancellation).ConfigureAwait(false),
                     expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -156,7 +168,7 @@ internal static class LauncherNet
 
             using var freshRequest = rangeRejected ? new HttpRequestMessage(HttpMethod.Get, url) : null;
             using var freshResponse = freshRequest is null ? null
-                : await SendAsync(freshRequest, cancellation, headerTimeout, mirror).ConfigureAwait(false);
+                : await GetAsync(freshRequest).ConfigureAwait(false);
             var response = freshResponse ?? rangeResponse;
             if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
                 throw new HttpRequestException($"下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
@@ -206,7 +218,7 @@ internal static class LauncherNet
                         (total > 0 ? percent != reported : received - reported > 2 * 1024 * 1024))
                     {
                         lastPost = Environment.TickCount64;
-                        if (repository) RepositoryDownloadRoutes.ReportRoute(mirror != null, switched);
+                        if (repository) RepositoryDownloadRoutes.ReportRoute(mirror != null, switched, github);
                         reported = total > 0 ? percent : received;
                         progress?.Report((received, total));
                     }
@@ -222,6 +234,8 @@ internal static class LauncherNet
 
         async Task<DownloadResult> PublishAsync(long received)
         {
+            if (pinnedRelease && declaredSize > 0 && received != declaredSize)
+                throw new InvalidDataException("GitHub release size mismatch.");
             if (!string.IsNullOrWhiteSpace(expectedSha256))
             {
                 string actual = await Sha256Async(part, cancellation).ConfigureAwait(false);

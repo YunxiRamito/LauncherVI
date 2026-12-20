@@ -2115,6 +2115,26 @@ try
             File.ReadAllText(main) == "edited", "user script must survive update, toggle and uninstall");
     });
 
+    Check("VISE bin/scripts maps only the reviewed payload beside the loader", () =>
+    {
+        var root = Directory.CreateDirectory(Path.Combine(testRoot, "vise-wrapped")).FullName;
+        File.WriteAllText(Path.Combine(root, "vise_core.dll"), "fixture");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-wrapped.json"));
+        var target = new ModTargetBuild("demo/wrapped", "v1", "default", root, "game.exe");
+        string zip = Path.Combine(testRoot, "wrapped.zip");
+        bool Import(string path)
+        {
+            File.WriteAllBytes(zip, CreateZipBytes(("bin/scripts/demo.luau", [1]), ("bin/scripts/img/photo.png", [2]),
+                ("Install.ps1", [3]), ("Install.cmd", [4]), ("source/src/scripts/lib.luau", [5]), (path, [6])));
+            return LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: reg, runningProcessChecker: _ => null).Ok;
+        }
+        foreach (string invalid in new[] { "scripts/demo.luau", "plugins/demo.asi", "bin/plugins/demo.asi", "bin/scripts/../unsafe" })
+            Assert(!Import(invalid) && reg.Load().Count == 0, "mixed or unsafe wrapper accepted");
+        Assert(Import("README.md") && LauncherWorkshopStore.IsLocalViseZip(zip) &&
+            reg.Load().Single().Files.SequenceEqual(new[] { "scripts/demo.luau", "scripts/img/photo.png" }) &&
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 3, "installer or source tree was deployed");
+    });
+
     Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
     {
         byte[] zip = CreateZipBytes(

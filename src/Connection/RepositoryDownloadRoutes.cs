@@ -9,6 +9,7 @@ namespace LauncherVI;
 internal sealed record CcDownloadQuota(long UsedBytes, long LimitBytes, long RemainingBytes, DateTimeOffset ResetAt,
     string? Challenge = null);
 internal sealed class RepositoryMirrorQuotaException() : IOException("CC 本周剩余流量不足或请求过于频繁，请切换到 R2 或稍后重试。");
+internal sealed class RepositoryNotMirroredException() : HttpRequestException("GitHub release not mirrored.");
 
 // One sample per verified transfer (or a sustained slow interval). No synthetic CC
 // traffic, environment identifiers or durable speed records.
@@ -145,9 +146,9 @@ internal static partial class RepositoryDownloadRoutes
 {
     private static readonly AsyncLocal<(string? Source, bool Switched)> Route = new();
     internal static (string Source, bool Switched) CurrentRoute => (Route.Value.Source ?? "", Route.Value.Switched);
-    internal static void ReportRoute(bool cc, bool switched)
+    internal static void ReportRoute(bool cc, bool switched, bool github = false)
     {
-        var source = cc ? "CC" : "R2";
+        var source = cc ? "CC" : github ? "GitHub" : "R2";
         if (Route.Value != (source, switched)) Route.Value = (source, switched);
     }
 
@@ -208,23 +209,27 @@ internal static partial class RepositoryDownloadRoutes
     }
 
     internal static async Task<Uri> ResolveAsync(Uri original, long requiredBytes, CancellationToken cancellation, long offset = 0,
-        Action? onCcAttempt = null, bool forceCc = false)
+        Action? onCcAttempt = null, bool forceCc = false, string? sha256 = null)
     {
         var settings = Settings();
-        if (!(settings.UseCc || (forceCc && settings.Auto)) || !IsR2(original)) return original;
+        if (!(settings.UseCc || (forceCc && settings.Auto)) || !IsMirrorable(original, sha256)) return original;
         onCcAttempt?.Invoke();
         using var client = Client(settings.Handler);
-        return await ResolveCcAsync(client, original, requiredBytes, offset, settings.Auto, cancellation).ConfigureAwait(false);
+        return await ResolveCcAsync(client, original, requiredBytes, offset, settings.Auto, cancellation, sha256).ConfigureAwait(false);
     }
+
+    private static bool IsMirrorable(Uri uri, string? sha256) =>
+        IsR2(uri) || HostedDownloads.Release(uri, sha256);
 
     private static bool IsR2(Uri uri) => uri.IsAbsoluteUri && uri.AbsoluteUri.StartsWith(R2Root, StringComparison.Ordinal)
         && uri.Query.Length == 0 && uri.Fragment.Length == 0 && uri.AbsolutePath.Length > 1;
 
     internal static async Task<Uri> ResolveCcAsync(HttpClient client, Uri original, long requiredBytes, long offset,
-        bool automatic, CancellationToken cancellation)
+        bool automatic, CancellationToken cancellation, string? sha256 = null)
     {
-        if (!IsR2(original)) return original;
-        Uri target = new(CcRoot + original.AbsolutePath[1..]);
+        if (!IsMirrorable(original, sha256)) return original;
+        string key = IsR2(original) ? original.AbsolutePath[1..] : "github-releases/" + sha256!.ToLowerInvariant();
+        Uri target = new(CcRoot + key);
         try
         {
             var quota = await ReadQuotaAsync(client, cancellation).ConfigureAwait(false);
@@ -291,6 +296,8 @@ internal static partial class RepositoryDownloadRoutes
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.TooManyRequests) throw new RepositoryMirrorQuotaException();
+            if (response.StatusCode == HttpStatusCode.NotFound && request.RequestUri?.AbsoluteUri == Api + "ticket")
+                throw new RepositoryNotMirroredException();
             if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > MaxJsonBytes)
                 throw new HttpRequestException();
             using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
@@ -300,6 +307,7 @@ internal static partial class RepositoryDownloadRoutes
                 return result;
         }
         catch (RepositoryMirrorQuotaException) { throw; }
+        catch (RepositoryNotMirroredException) { throw; }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or JsonException)
         {
             cancellation.ThrowIfCancellationRequested();

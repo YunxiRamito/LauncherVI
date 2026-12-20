@@ -1182,7 +1182,7 @@ public sealed partial class WorkshopPane : UserControl
             foreach (var dep in dependenciesToInstall)
             {
                 cancellation.ThrowIfCancellationRequested();
-                if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(dep.PackageUrl, out _))
+                if (!dep.TryPackage(out _))
                 {
                     state.IsError = true;
                     state.Message = string.Format(CultureInfo.CurrentCulture,

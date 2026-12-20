@@ -36,6 +36,10 @@ internal sealed record WorkshopItem(
     Uri? PreviewImage = null)
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
+    internal string PackageHosting { get; init; } = "";
+
+    internal bool TryPackage(out Uri? uri) =>
+        LauncherWorkshopCatalogParser.TryPackage(PackageUrl, PackageHosting, SizeBytes, PackageSha256, out uri);
 
     // Older catalogues omit "mods" for genuine repository extras. Only an explicit
     // empty mapping and an original HTTPS link identify a reference-only listing.
@@ -171,6 +175,14 @@ internal static class LauncherWorkshopCatalogParser
                 part.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.'))) return null;
         return Path.GetExtension(raw).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp"
             ? new Uri(raw, UriKind.Absolute) : null;
+    }
+
+    internal static bool TryPackage(string? raw, string hosting, long bytes, string? hash, out Uri? uri)
+    {
+        if (hosting.Length == 0) return IsAllowedPackageUrl(raw, out uri);
+        uri = null;
+        return bytes is > 0 and <= LauncherWorkshopStore.MaxPackageBytes && HostedDownloads.Digest(hash) &&
+            HostedDownloads.ValidUrl(raw, hosting, out uri);
     }
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
@@ -489,19 +501,30 @@ internal static class LauncherWorkshopCatalogParser
 
                 string? pkgUrl = null;
                 string? pkgSha = null;
+                string hosting = "";
                 long sizeBytes = 0;
+                string minimum = LauncherVersionRequirement.Read(item);
                 string installLayout = NormalizeInstallLayout(ReadString(item, "installLayout", LayoutModsDir));
                 // Earlier clients default unknown layouts to mods/. Never expose VISE archives as generic packages.
                 bool vise = kind == "mod" && installLayout == LayoutVisePlugins;
                 if (item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
                 {
-                    if (IsAllowedPackageUrl(ReadString(pkg, "url"), out var validUri))
-                        pkgUrl = validUri!.AbsoluteUri;
                     string rawSha = ReadString(pkg, "sha256");
                     if (rawSha.Length == 64)
                         pkgSha = rawSha.ToLowerInvariant();
                     if (pkg.TryGetProperty("sizeBytes", out var sizeEl) && sizeEl.ValueKind == JsonValueKind.Number)
                         sizeEl.TryGetInt64(out sizeBytes);
+                    string url = ReadString(pkg, "url");
+                    string mode = ReadString(pkg, "hosting");
+                    if (mode is "author" or "github")
+                    {
+                        hosting = mode;
+                        if (kind is "mod" or "plugin" && Version.TryParse(minimum, out var required) &&
+                            required >= new Version(1, 0, 3) && TryPackage(url, mode, sizeBytes, pkgSha, out _))
+                            pkgUrl = url;
+                    }
+                    else if (IsAllowedPackageUrl(url, out var validUri))
+                        pkgUrl = validUri!.AbsoluteUri;
                 }
 
                 if (vise && (pkgSha is null || !pkgSha.All(Uri.IsHexDigit) || sizeBytes <= 0))
@@ -529,7 +552,7 @@ internal static class LauncherWorkshopCatalogParser
                     Kind: kind,
                     PackageMode: ReadString(item, "packageMode", kind == "plugin" ? "code-plugin" : "mod-extra"),
                     Version: ReadString(item, "version", "1.0.0"),
-                    MinLauncherVersion: LauncherVersionRequirement.Read(item),
+                    MinLauncherVersion: minimum,
                     Author: ReadString(item, "author", "Community"),
                     Titles: ReadLocalizedMap(item, "title"),
                     Descriptions: ReadLocalizedMap(item, "description"),
@@ -561,6 +584,7 @@ internal static class LauncherWorkshopCatalogParser
                     EmptyModMapping = item.TryGetProperty("mods", out var mods) &&
                         mods.ValueKind == JsonValueKind.Array && mods.GetArrayLength() == 0 &&
                         (!item.TryGetProperty("package", out var package) || package.ValueKind == JsonValueKind.Null),
+                    PackageHosting = hosting,
                 });
             }
         }

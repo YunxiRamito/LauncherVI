@@ -4,9 +4,20 @@
 
 **包含 `scripts/` 的包必须设置 `minLauncherVersion: "1.0.3"` 或更高版本。** 旧版只部署 `plugins/`，会遗漏脚本。不要同时提供普通 `package` 字段。通过文件管理器导入本地 ZIP 的玩家也需要先更新启动器。
 
+## 作者托管与 GitHub Release
+
+外部托管的包须经平台审核。普通 Mod 和插件使用 `package`，VISE 使用 `visePackage`。在该对象内填写 `hosting`、完整 `url`、`fileName`、`sizeBytes` 和 `sha256`。外链条目的最低启动器版本为 1.0.3，更新内容后需要重新审核文件大小和摘要。
+
+- `hosting` 为 `author` 时，使用公开域名的 HTTPS 直链。启动器直连原站，不跟随跳转，不使用代理或 CC。
+- `hosting` 为 `github` 时，使用固定的 `https://github.com/owner/repo/releases/download/tag/asset` 地址。请勿使用 latest 下载别名、带签名的临时地址、查询参数或带凭据的地址。
+- GitHub 包通过 CC 加速时按实际下载消耗 CC 额度。自动模式下 CC 失败会尝试回源。手选 CC 时，未收录的文件可直连 GitHub，额度不足则提示切换下载源。
+- 两种来源都按 ZIP 处理。安全检查和版本要求同样适用于依赖和更新。
+
 ## ZIP 布局
 
 ZIP 根目录下至少有一个 `plugins/*.asi` 或 `scripts/*.luau` 入口。不要套一层版本号目录，也不要混入 `mods/` 或 `proxy/`。纯脚本包可以省略整个 `plugins/`。
+
+对于已使用 `bin/scripts/*.luau` 的原版纯脚本 ZIP，也可保留该包装目录。只提取 `bin/scripts/` 下的内容，将其映射到加载器旁的 `scripts/`。不执行安装脚本，不部署源码目录，不接受 `bin/plugins/` 或两种布局混用。
 
 ```text
 plugins/

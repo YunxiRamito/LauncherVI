@@ -871,6 +871,7 @@ finally
 
 async Task TestExtrasAsync()
 {
+    await LauncherVI.HostedDownloadChecks.RunAsync(root, Check);
     RequiredExtraChecks.Run(Check);
     await ManagedExtraChecks.RunAsync(root, Check);
     await LaunchCheckTests.RunAsync(root, Check);

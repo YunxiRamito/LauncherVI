@@ -24,10 +24,25 @@ internal static partial class LauncherWorkshopStore
         path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("scripts/", StringComparison.OrdinalIgnoreCase);
 
+    // Some upstream archives include a bin/ wrapper, installer commands and a
+    // source tree. Only bin/scripts is an alternative payload, never arbitrary bin/.
+    private static bool IsWrappedScript(string path) =>
+        path.StartsWith("bin/scripts/", StringComparison.OrdinalIgnoreCase);
+
+    private static string VisePayloadPath(string path) => IsWrappedScript(path) ? path[4..] : path;
+
     private static string[] ViseEntries(ZipArchive archive)
     {
         var entries = archive.Entries.Where(e => e.Name.Length > 0)
             .Select(e => e.FullName.Replace('\\', '/')).ToArray();
+        if (entries.Any(p => p.StartsWith("bin/plugins/", StringComparison.OrdinalIgnoreCase)) ||
+            entries.Any(IsWrappedScript) && entries.Any(IsViseFolder))
+            throw new InvalidDataException("Unsupported or mixed VISE package layout.");
+        if (entries.Any(IsWrappedScript))
+        {
+            entries = entries.Select(VisePayloadPath).ToArray();
+            if (!entries.Any(IsViseScript)) throw new InvalidDataException("Missing bin/scripts entry point.");
+        }
         bool hasScripts = entries.Any(IsViseScript);
         if (entries.Any(n => n.StartsWith("mods/", StringComparison.OrdinalIgnoreCase)
             || n.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase)))
@@ -72,7 +87,7 @@ internal static partial class LauncherWorkshopStore
         item.InstallLayout == LauncherWorkshopCatalogParser.LayoutProxyRoot &&
         item.EffectiveProxyFiles.Contains("xinput1_4.dll", StringComparer.OrdinalIgnoreCase) &&
         item.PackageSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
-        LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out _);
+        item.TryPackage(out _);
 
     // Existing VODKA installations may host the core under bin/vise/. For new installs
     // the proxy must always sit beside the selected executable, never in a guessed folder.
@@ -517,12 +532,13 @@ internal static partial class LauncherWorkshopStore
             switch (deployMode)
             {
                 case ResolvedModDeployMode.VisePlugins:
-                    if (!IsViseFolder(norm)) continue;
-                    if (!SafeVisePath(norm) || entry.FullName[0] is '/' or '\\' ||
+                    string payload = VisePayloadPath(norm);
+                    if (!IsViseFolder(payload)) continue;
+                    if (!SafeVisePath(payload) || entry.FullName[0] is '/' or '\\' ||
                         (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                         ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                         throw new InvalidDataException($"Invalid VISE entry: {norm}");
-                    targetRel = visePrefix + norm;
+                    targetRel = visePrefix + payload;
                     break;
                 case ResolvedModDeployMode.AppDataMods:
                 {
@@ -654,10 +670,11 @@ internal static partial class LauncherWorkshopStore
         CancellationToken cancellation,
         HttpClient? httpClientOverride,
         string language,
-        long declaredSize = 0)
+        long declaredSize = 0,
+        string hosting = "")
     {
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(uri.AbsoluteUri, out _) ||
+        if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
             declaredSize is < 0 or > MaxPackageBytes)
             throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
                 "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
@@ -675,7 +692,7 @@ internal static partial class LauncherWorkshopStore
             string digest = await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
                 MaxPackageBytes, expectedSha256, Report, cancellation,
                 () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
-                    httpClientOverride, language, declaredSize)).ConfigureAwait(false);
+                    httpClientOverride, language, declaredSize, hosting)).ConfigureAwait(false);
             return (true, string.Empty, digest);
         }
         catch (InvalidDataException invalid) { return (false, invalid.Message, string.Empty); }
@@ -686,16 +703,23 @@ internal static partial class LauncherWorkshopStore
     }
 
     private static async Task<string> DownloadWorkshopOriginAsync(Uri uri, string tempFile, string? expectedSha256,
-        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize)
+        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize,
+        string hosting)
     {
-        var client = httpClientOverride ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
+        bool external = hosting.Length != 0;
+        using var hosted = external && httpClientOverride is null ? HostedDownloads.CreateClient(hosting == "github") : null;
+        var client = httpClientOverride ?? hosted ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         idle.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
-            .ConfigureAwait(false);
+        using var response = external
+            ? await HostedDownloads.SendAsync(client, uri, hosting == "github", 0, idle.Token).ConfigureAwait(false)
+            : await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
+        if (external && (response.StatusCode != System.Net.HttpStatusCode.OK ||
+            contentLength.HasValue && contentLength != declaredSize))
+            throw new InvalidDataException("External package size or status mismatch.");
         InvalidDataException TooLarge() => new(Loc(language,
             "安装包体积超过安全上限（1 GiB）。",
             "安裝包體積超過安全上限（1 GiB）。",
@@ -715,7 +739,7 @@ internal static partial class LauncherWorkshopStore
                 int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
-                if (total > MaxPackageBytes) throw TooLarge();
+                if (total > MaxPackageBytes || external && total > declaredSize) throw TooLarge();
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
                 report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
