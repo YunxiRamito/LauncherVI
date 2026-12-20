@@ -41,6 +41,7 @@ public sealed partial class MainWindow
         }
         if (_account is not null)
         {
+            LauncherOnlineStatus.Clear(OnlineFeature.Account);
             _infoWindowClient.ResetAccount();
             _account = null;
             _rememberedAccount = null;
@@ -55,7 +56,9 @@ public sealed partial class MainWindow
             return;
         }
 
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var network = LauncherOnlineStatus.NetworkToken;
+        if (LauncherOnlineStatus.AccountsDisabled || network.IsCancellationRequested) return;
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, network);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(attempt.Token, timeout.Token);
         var signInToken = cancellation.Token;
@@ -72,7 +75,7 @@ public sealed partial class MainWindow
                 // The network continuation can run off-thread; the page and WinRT launcher cannot.
                 if (!dispatcher.TryEnqueue(() =>
                 {
-                    if (_closed || signInToken.IsCancellationRequested || !ReferenceEquals(_signIn, attempt))
+                    if (_closed || LauncherOnlineStatus.AccountsDisabled || signInToken.IsCancellationRequested || !ReferenceEquals(_signIn, attempt))
                         return;
                     _authorizationPage = uri;
                     _accountStatus = "accountWaiting";
@@ -99,6 +102,12 @@ public sealed partial class MainWindow
             if (!_closed)
                 ShowLauncherNotice("account.welcome", _text.Get("noticeAccount"), string.Format(_text.Get("noticeWelcome"), nickname));
         }
+        catch (LauncherCcSignInUnavailableException)
+        {
+            _accountStatus = "accountCcUnavailable";
+            if (!_closed)
+                ShowLauncherNotice("account.cc.unavailable", _text.Get("noticeAccount"), _text.Get("accountCcUnavailable"));
+        }
         catch (LauncherAuthorizationDeniedException)
         {
             _accountStatus = "accountDenied";
@@ -107,7 +116,7 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            _ = LauncherAccountClient.RevokeAsync();
+            if (!network.IsCancellationRequested && !LauncherOnlineStatus.AccountsDisabled) _ = LauncherAccountClient.RevokeAsync();
             _accountStatus = timeout.IsCancellationRequested && !attempt.IsCancellationRequested ? "accountTimedOut" : null;
             if (timeout.IsCancellationRequested && !attempt.IsCancellationRequested)
                 if (!_closed)
@@ -142,7 +151,7 @@ public sealed partial class MainWindow
 
     private async Task OpenPendingAuthorizationPageAsync(Uri uri)
     {
-        if (_closed || _signIn is not { IsCancellationRequested: false } || ReferenceEquals(_openingAuthorizationPage, uri))
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || _signIn is not { IsCancellationRequested: false } || ReferenceEquals(_openingAuthorizationPage, uri))
             return;
 
         _openingAuthorizationPage = uri;
@@ -173,17 +182,20 @@ public sealed partial class MainWindow
 
     private async Task OpenPersonalCenterAsync()
     {
-        if (_closed || _account is not { } account || _personalCenterOpening)
+        var network = LauncherOnlineStatus.NetworkToken;
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || network.IsCancellationRequested || _account is not { } account || _personalCenterOpening)
             return;
 
         _personalCenterOpening = true;
         try
         {
-            Uri uri = await LauncherAccountClient.GetPersonalCenterUriAsync(_text.Language, _lifetime.Token);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, network);
+            Uri uri = await LauncherAccountClient.GetPersonalCenterUriAsync(_text.Language, linked.Token);
+            if (LauncherOnlineStatus.AccountsDisabled || network.IsCancellationRequested) return;
             if (!_closed && _account?.Uid == account.Uid && !await LauncherAccountClient.OpenAuthorizationPageAsync(uri) && !_closed)
                 ShowLauncherNotice("account.center", _text.Get("noticeAccount"), _text.Get("noticeCenter"));
         }
-        catch (OperationCanceledException) when (_closed) { }
+        catch (OperationCanceledException) when (_closed || LauncherOnlineStatus.AccountsDisabled || network.IsCancellationRequested) { }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or UnauthorizedAccessException or COMException or OperationCanceledException)
         {
             if (!_closed)
@@ -228,12 +240,16 @@ public sealed partial class MainWindow
             _accountAvatar, _signIn is not null, LauncherAccountClient.CanEditPreferences, _accountStatus, AccountExpiryText(),
             statusTextOverride);
         RequestAccountAvatarResample();
+        NotifyAccountConsumers();
+    }
 
+    private void NotifyAccountConsumers()
+    {
         // 账号这一份状态也要到插件那里：登录完成、退出登录、换账号都在这里汇合，
         // 插件订阅 IPluginAccount.Changed 就能回落到匿名或切到带身份发送。
         _pluginHost?.NotifyAccountChanged();
         PreferencesPane.NotifyAccountStateChanged();
-        AiChatDrawer.NotifyAccountStateChanged(LauncherAuth.IsSignedIn ? _account?.Uid : null);
+        AiChatDrawer.NotifyAccountStateChanged(LauncherAccountClient.CanEditPreferences ? _account?.Uid : null);
     }
 
     private static byte[]? ReadAccountAvatar(string? data)
@@ -384,7 +400,7 @@ public sealed partial class MainWindow
         LauncherAccountClient.ResumeStoredToken(stored);
         bool signedIn = LauncherAccountClient.CanEditPreferences;
         bool pendingTransientRenewal = false;
-        if (!signedIn || LauncherAccountClient.TokenNeedsRenewal)
+        if (!LauncherOnlineStatus.AccountsDisabled && (!signedIn || LauncherAccountClient.TokenNeedsRenewal))
         {
             LauncherRenewalOutcome outcome = await TrySilentRenewWithOutcomeAsync(profile).ConfigureAwait(true);
             signedIn = LauncherAccountClient.ShouldKeepSessionOnRestore(
@@ -429,6 +445,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task<LauncherRenewalOutcome> TrySilentRenewWithOutcomeAsync(LauncherAccount profile)
     {
+        if (LauncherOnlineStatus.AccountsDisabled) return LauncherRenewalOutcome.TransientFailure;
         if (_closed || !LauncherAccountClient.CanEditPreferences)
             return LauncherRenewalOutcome.Rejected;
         try
@@ -465,7 +482,7 @@ public sealed partial class MainWindow
 
     private async Task<bool> TryRenewTokenForAiAsync(CancellationToken cancellation)
     {
-        if (_closed || _account is not { } account || !LauncherAccountClient.CanEditPreferences)
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is not { } account || !LauncherAccountClient.CanEditPreferences)
             return false;
         if (!await _accountRenewGate.WaitAsync(TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false))
             return false;
@@ -494,7 +511,7 @@ public sealed partial class MainWindow
     /// <summary>定时器里的静默续期：令牌快过期就换新的；仅在服务端明确拒绝时退出登录态，网络抖动不踢下线。</summary>
     private async void AccountRenewalTick()
     {
-        if (_closed || _account is not { } account || !LauncherAccountClient.TokenNeedsRenewal)
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline || _account is not { } account || !LauncherAccountClient.TokenNeedsRenewal)
             return;
         if (!LauncherAccountClient.CanEditPreferences)
             return;
@@ -543,7 +560,7 @@ public sealed partial class MainWindow
 
         try
         {
-            if (_closed || _account is not { } account)
+            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is not { } account)
                 return false;
 
             // 并发 401 时可能已经由前一个请求静默换好新令牌：直接放行重试，不再重复打 /refresh。

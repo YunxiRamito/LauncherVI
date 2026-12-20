@@ -1,13 +1,15 @@
+using System.IO;
+using System.Net.Http;
+using System.Text.Json;
+using Microsoft.UI.Xaml.Automation.Peers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 
 namespace LauncherVI;
 
@@ -15,6 +17,7 @@ internal enum PortProfileFirstLaunchAction
 {
     SaveAndLaunch,
     OpenFullSettings,
+    AskAi,
     SkipAndLaunch,
 }
 
@@ -23,12 +26,6 @@ internal sealed record PortProfileFirstLaunchResult(
     int SavedCount,
     string? SaveWarning = null);
 
-/// <summary>
-/// 带专属 JSON 配置档的移植仓库首次启动前引导弹窗：
-/// 展示核心常用项（由 <see cref="PortLaunchProfile.FirstLaunchOptions"/> 数据驱动）并允许一键
-/// 「保存并启动」「前往完整专项设置」或「暂不设置，直接启动」。
-/// 弹窗浮在游戏载入动画之上，不中断也不重建载入态。
-/// </summary>
 internal static class PortProfileFirstLaunchDialog
 {
     internal static async Task<PortProfileFirstLaunchResult> ShowAsync(
@@ -41,12 +38,12 @@ internal static class PortProfileFirstLaunchDialog
         DispatcherQueue dispatcher,
         CancellationToken token,
         Action<ContentDialog>? attachBackSound = null,
-        string? installDir = null)
+        string? installDir = null, string build = "")
     {
         token.ThrowIfCancellationRequested();
 
         string locale = text.Language;
-        IReadOnlyList<PortProfileOption> options = ResolveQuickOptions(profile);
+        var options = profile.AllOptions().DistinctBy(o => o.Key).ToArray();
         PortIniDocument? settingsIni = profile.Storage.SettingsIni is not null
             ? LauncherPortIniStore.LoadSettings(profile, installDir: installDir)
             : null;
@@ -69,547 +66,209 @@ internal static class PortProfileFirstLaunchDialog
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var accentBrush = new SolidColorBrush(theme.Accent);
         var onAccentBrush = new SolidColorBrush(theme.OnAccent);
-        var cardBackground = new SolidColorBrush(theme.IsDark
-            ? Color.FromArgb(18, 255, 255, 255)
-            : Color.FromArgb(10, 0, 0, 0));
-        var cardBorder = new SolidColorBrush(theme.Line);
-        var badgeBackground = new SolidColorBrush(Color.FromArgb(
-            theme.IsDark ? (byte)46 : (byte)28,
-            theme.Accent.R, theme.Accent.G, theme.Accent.B));
-        var badgeBorder = new SolidColorBrush(Color.FromArgb(
-            theme.IsDark ? (byte)110 : (byte)80,
-            theme.Accent.R, theme.Accent.G, theme.Accent.B));
-        var corner = new CornerRadius(theme.Rounded ? 6 : 0);
-        var pillCorner = new CornerRadius(theme.Rounded ? 4 : 0);
-
-        var rootPanel = new StackPanel { Spacing = 10 };
-        ApplyAccentControlResources(rootPanel.Resources, accentBrush, onAccentBrush);
-
-        // 顶部标签行：仓库标识 + 配置档徽章
-        var badgeRow = new StackPanel
+        string T(string zh, string hant, string en, string ja) => locale switch
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            "en" => en, "ja" => ja, "zh-Hant" => hant, _ => zh
         };
-        badgeRow.Children.Add(CreatePill(repo, badgeBackground, badgeBorder, titleBrush, pillCorner));
-        string profileBadge = profile.Badge(locale);
-        if (profileBadge.Length > 0 && !string.Equals(profileBadge, repo, StringComparison.OrdinalIgnoreCase))
-            badgeRow.Children.Add(CreatePill(profileBadge, cardBackground, cardBorder, mutedBrush, pillCorner));
-        rootPanel.Children.Add(badgeRow);
-
-        string introText = TextOrFallback(text, "portProfileFirstLaunchIntro",
-            "当前移植版本带有专属启动器配置。你可以在首次启动前先调整常用项，或直接进入游戏；后续随时可在「设置 → 启动参数」修改全部高级选项与键位。");
-        string profileDesc = profile.Description(locale);
-        string combinedIntro = profileDesc.Length > 0
-            ? $"{profileDesc}\n{introText}"
-            : introText;
-
-        rootPanel.Children.Add(new TextBlock
+        var surface = new SolidColorBrush(theme.Surface);
+        var line = new SolidColorBrush(theme.Line);
+        var corner = new CornerRadius(theme.Rounded ? 6 : 0);
+        var panel = new StackPanel { Spacing = 12 };
+        var list = new StackPanel { Spacing = 5 };
+        AutomationProperties.SetAutomationId(list, "FirstLaunchOptionsList");
+        TextBlock Label(string value, Brush color, double size = 13) => new()
         {
-            Text = combinedIntro,
-            FontSize = 12.5,
-            Foreground = mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 18,
-        });
-
-        var conditionTargets = new List<(PortProfileOption Option, Border Card, Control Control)>(options.Count);
-
-        string LookupValue(string key) =>
-            draftValues.TryGetValue(key, out string? current) ? current : string.Empty;
-
-        void RefreshConditions()
-        {
-            foreach (var (opt, card, control) in conditionTargets)
-            {
-                bool enabled = LauncherPortProfiles.EvaluateCondition(opt.DependsOn, LookupValue);
-                control.IsEnabled = enabled;
-                card.Opacity = enabled ? 1.0 : 0.55;
-            }
-        }
-
-        if (options.Count > 0)
-        {
-            var listPanel = new StackPanel { Spacing = 7 };
-            AutomationProperties.SetAutomationId(listPanel, "FirstLaunchOptionsList");
-            string autoPlaceholder = TextOrFallback(text, "portProfileFirstLaunchAutoPlaceholder", "自动 / 默认");
-
-            foreach (PortProfileOption option in options)
-            {
-                string currentValue = LookupValue(option.Key);
-                var (card, control) = BuildOptionCard(
-                    option,
-                    currentValue,
-                    locale,
-                    autoPlaceholder,
-                    titleBrush,
-                    mutedBrush,
-                    cardBackground,
-                    cardBorder,
-                    corner,
-                    newValue =>
-                    {
-                        string previous = LookupValue(option.Key);
-                        if (string.Equals(previous, newValue, StringComparison.Ordinal))
-                            return;
-                        draftValues[option.Key] = newValue;
-                        editedKeys.Add(option.Key);
-                        RefreshConditions();
-                    });
-                listPanel.Children.Add(card);
-                if (control is not null)
-                    conditionTargets.Add((option, card, control));
-            }
-
-            RefreshConditions();
-
-            double rootHeight = root.Size.Height > 0 ? root.Size.Height : 720d;
-            double scrollMaxHeight = Math.Clamp(rootHeight - 270d, 160d, 340d);
-            var scroll = LauncherDialog.Scroll(listPanel, maxHeight: scrollMaxHeight);
-            scroll.Padding = new Thickness(0, 0, 12, 0);
-            rootPanel.Children.Add(scroll);
-        }
-
-        rootPanel.Children.Add(new TextBlock
-        {
-            Text = TextOrFallback(text, "portProfileFirstLaunchFooter",
-                "提示：完整专项设置页还提供全部高级引擎参数与键鼠键位绑定。此提示仅在首次启动前弹出一次，更新移植版本不会重复打扰。"),
-            FontSize = 11.5,
-            Foreground = mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 16,
-        });
-
-        LauncherCornerStyle.Sweep(rootPanel, theme.Rounded);
-
-        string titleFormat = TextOrFallback(text, "portProfileFirstLaunchTitleFormat", "{0} · 首次启动配置");
-        string title = string.Format(CultureInfo.CurrentCulture, titleFormat, profile.Title(locale));
-
-        var dialog = LauncherDialog.Create(
-            root,
-            theme,
-            title,
-            rootPanel,
-            primaryButtonText: TextOrFallback(text, "portProfileFirstLaunchSaveAndLaunch", "保存并启动"),
-            secondaryButtonText: TextOrFallback(text, "portProfileFirstLaunchOpenFullSettings", "前往完整专项设置"),
-            closeButtonText: TextOrFallback(text, "portProfileFirstLaunchSkipAndLaunch", "暂不设置，直接启动"),
-            defaultButton: ContentDialogButton.Primary);
-
-        double rootWidth = root.Size.Width > 0 ? root.Size.Width : 1280d;
-        dialog.Resources["ContentDialogMinWidth"] = Math.Min(520d, Math.Max(360d, rootWidth - 48d));
-        dialog.Resources["ContentDialogMaxWidth"] = Math.Min(600d, Math.Max(420d, rootWidth - 32d));
+            Text = value, FontSize = size, Foreground = color, TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var status = Label("", mutedBrush);
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        panel.Children.Add(Label(repo + "  ·  " + build, titleBrush));
+        panel.Children.Add(status);
+        var scroll = LauncherDialog.Scroll(list, Math.Clamp(root.Size.Height - 285, 88, 320));
+        panel.Children.Add(scroll);
+        var actions = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        panel.Children.Add(actions);
+        var dialog = LauncherDialog.Create(root, theme,
+            T("首次启动 · 建议画质", "首次啟動 · 建議畫質", "First launch · Graphics recommendations", "初回起動 · おすすめの画質"),
+            panel, defaultButton: ContentDialogButton.None);
+        double width = Math.Clamp(root.Size.Width - 56, 240, 660);
+        dialog.Resources["ContentDialogMinWidth"] = width;
+        dialog.Resources["ContentDialogMaxWidth"] = width;
         AutomationProperties.SetAutomationId(dialog, "PortProfileFirstLaunchDialog");
         attachBackSound?.Invoke(dialog);
-
-        token.ThrowIfCancellationRequested();
-
-        bool dialogOpen = true;
-        void HideIfOpen()
+        var action = PortProfileFirstLaunchAction.SkipAndLaunch;
+        Button MakeButton(string id, string caption, bool primary = false)
         {
-            if (!dialogOpen)
-                return;
+            var button = new Button
+            {
+                Content = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center },
+                MinWidth = 0, MinHeight = 36, Padding = new Thickness(6, 6, 6, 6),
+                HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = corner,
+                Background = primary ? accentBrush : surface, BorderBrush = primary ? accentBrush : line,
+                Foreground = primary ? onAccentBrush : titleBrush, FocusVisualPrimaryBrush = accentBrush
+            };
+            AutomationProperties.SetAutomationId(button, id);
+            AutomationProperties.SetName(button, caption);
+            return button;
+        }
+        Button ActionButton(string id, string caption, PortProfileFirstLaunchAction next)
+        {
+            var button = MakeButton(id, caption, next == PortProfileFirstLaunchAction.SaveAndLaunch);
+            button.Click += (_, _) =>
+            {
+                if (next == PortProfileFirstLaunchAction.AskAi && !LauncherAuth.IsSignedIn) return;
+                action = next;
+                dialog.Hide();
+            };
+            actions.Children.Add(button);
+            return button;
+        }
+        var apply = ActionButton("GraphicsApply", T("应用建议画质", "套用建議畫質", "Apply settings", "推奨画質を適用"), PortProfileFirstLaunchAction.SaveAndLaunch);
+        apply.IsEnabled = false;
+        var ask = ActionButton("GraphicsAskAi", T("询问 AI", "詢問 AI", "Ask AI", "AI に質問"), PortProfileFirstLaunchAction.AskAi);
+        void RefreshAskAi()
+        {
+            ask.IsEnabled = LauncherAuth.IsSignedIn;
+            AutomationProperties.SetHelpText(ask, LauncherOnlineStatus.AccountsDisabled ? text.Get("aiIpDisabled") :
+                ask.IsEnabled ? string.Empty : T("登录后可用", "登入後可用", "Sign in to ask AI", "ログインが必要です"));
+        }
+        void RouteChanged() => dispatcher.TryEnqueue(() => RefreshAskAi());
+        RefreshAskAi();
+        ActionButton("GraphicsCustomize", T("自行修改", "自行修改", "Customize", "自分で設定"), PortProfileFirstLaunchAction.OpenFullSettings);
+        ActionButton("GraphicsSkip", T("忽略", "忽略", "Ignore", "スキップ"), PortProfileFirstLaunchAction.SkipAndLaunch);
+        void Layout(double available)
+        {
+            int columns = available < 540 ? 2 : 4;
+            scroll.MaxHeight = Math.Clamp(root.Size.Height - (columns == 2 ? 334 : 285), 80, 320);
+            if (actions.ColumnDefinitions.Count == columns) return;
+            actions.ColumnDefinitions.Clear();
+            actions.RowDefinitions.Clear();
+            for (int i = 0; i < columns; i++) actions.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < 4 / columns; i++) actions.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (int i = 0; i < 4; i++)
+            {
+                var button = (Button)actions.Children[i];
+                Grid.SetColumn(button, i % columns);
+                Grid.SetRow(button, i / columns);
+            }
+        }
+        Layout(width - 48);
+        actions.SizeChanged += (_, e) => Layout(e.NewSize.Width);
+        string Display(PortProfileOption option, string value)
+        {
+            if (LauncherPortProfiles.IsBooleanKind(option.Kind))
+                return LauncherPortProfiles.IsTruthy(value) ? T("开", "開", "On", "オン") : T("关", "關", "Off", "オフ");
+            return option.Choices.FirstOrDefault(c => c.Value == value)?.Label(locale)
+                ?? (value.Length == 0 ? T("默认", "預設", "Default", "既定") : value);
+        }
+        void Present(PortGraphicsAdvice advice, string gpu)
+        {
+            foreach (var option in options.OrderBy(o => o.Key == "upscaler_mode" ? 1 : 0))
+            {
+                if (!advice.Values.TryGetValue(option.Key, out var proposed) ||
+                    !LauncherPortProfiles.EvaluateCondition(option.DependsOn, key => draftValues.GetValueOrDefault(key, ""))) continue;
+                string current = draftValues.GetValueOrDefault(option.Key, "");
+                string proposedLabel = Display(option, proposed);
+                var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 6, 10, 6),
+                    BorderThickness = new Thickness(1), BorderBrush = line, CornerRadius = corner };
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
+                row.Children.Add(Label(option.Label(locale), titleBrush));
+                var values = Label(current == proposed ? proposedLabel : Display(option, current) + "  →  " + proposedLabel, accentBrush);
+                values.TextAlignment = TextAlignment.Right;
+                Grid.SetColumn(values, 1);
+                row.Children.Add(values);
+                list.Children.Add(row);
+                if (!string.Equals(current, proposed, StringComparison.OrdinalIgnoreCase))
+                {
+                    draftValues[option.Key] = proposed;
+                    editedKeys.Add(option.Key);
+                }
+            }
+            if (list.Children.Count == 0) { Unavailable(); return; }
+            status.Text = gpu + "  ·  " + string.Format(CultureInfo.CurrentCulture,
+                T("主站估算约 {0:0.#} FPS，目标 {1} FPS。仅列出当前版本支持的设置。",
+                  "主站估算約 {0:0.#} FPS，目標 {1} FPS。僅列出目前版本支援的設定。",
+                  "Site estimate {0:0.#} FPS, target {1} FPS. Only supported settings are shown.",
+                  "サイトの推定値は約 {0:0.#} FPS、目標は {1} FPS です。対応する項目のみ表示します。"), advice.Fps, advice.Target);
+            apply.IsEnabled = true;
+        }
+        void Unavailable() => status.Text = T("暂无适用的主站建议。可自行修改，或忽略并按当前设置启动。",
+            "暫無適用的主站建議。可自行修改，或忽略並以目前設定啟動。",
+            "No matching recommendation. Customize settings or ignore to launch with current settings.",
+            "推奨設定がありません。自分で設定するか、スキップして現在の設定で起動できます。");
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, LauncherOnlineStatus.NetworkToken);
+        var stop = lifetime.Token;
+        async Task LoadAsync()
+        {
+            status.Text = T("正在获取主站建议…", "正在取得主站建議…", "Checking graphics recommendations…", "推奨設定を取得中…");
+            list.Children.Clear();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
             try
             {
-                dialog.Hide();
-            }
-            catch (Exception error) when (error is COMException or InvalidOperationException)
-            {
-                // Window or dialog may already be tearing down.
-            }
-        }
-
-        using var dismiss = token.Register(() =>
-        {
-            if (dispatcher.HasThreadAccess)
-                HideIfOpen();
-            else
-                dispatcher.TryEnqueue(HideIfOpen);
-        });
-
-        ContentDialogResult choice;
-        try
-        {
-            choice = await LauncherDialog.ShowSerializedAsync(dialog, "launch");
-        }
-        finally
-        {
-            dialogOpen = false;
-        }
-        token.ThrowIfCancellationRequested();
-
-        if (choice == ContentDialogResult.Primary)
-        {
-            var (savedCount, warning) = PersistEdits(
-                repo, profile, options, draftValues, editedKeys, settings, settingsIni, controlsIni, installDir);
-            settings.MarkPortProfilePrompted(repo);
-            LauncherRuntime.Save();
-            return new(PortProfileFirstLaunchAction.SaveAndLaunch, savedCount, warning);
-        }
-
-        if (choice == ContentDialogResult.Secondary)
-        {
-            var (savedCount, warning) = PersistEdits(
-                repo, profile, options, draftValues, editedKeys, settings, settingsIni, controlsIni, installDir);
-            settings.MarkPortProfilePrompted(repo);
-            LauncherRuntime.Save();
-            return new(PortProfileFirstLaunchAction.OpenFullSettings, savedCount, warning);
-        }
-
-        settings.MarkPortProfilePrompted(repo);
-        LauncherRuntime.Save();
-        return new(PortProfileFirstLaunchAction.SkipAndLaunch, 0);
-    }
-
-    private static IReadOnlyList<PortProfileOption> ResolveQuickOptions(PortLaunchProfile profile)
-    {
-        IReadOnlyList<PortProfileOption> primary = profile.FirstLaunchOptions();
-        if (primary.Count > 0)
-            return primary;
-
-        var fallback = new List<PortProfileOption>();
-        IEnumerable<PortProfilePage> pages = profile.Pages.Where(p => !p.Searchable);
-        if (!pages.Any())
-            pages = profile.Pages;
-
-        foreach (PortProfilePage page in pages)
-        {
-            foreach (PortProfileSection section in page.Sections)
-            {
-                foreach (PortProfileOption option in section.Options)
+                string gpu = (await Task.Run(() => LauncherBenchmarkCollector.GetHardwareSpec().Gpu, timeout.Token)
+                    .WaitAsync(timeout.Token))?.Trim() ?? "";
+                if (gpu.Length is 0 or > 120 || gpu.Any(char.IsControl)) { Unavailable(); return; }
+                string path = "https://vi.ramirinko.top/api/stats/estimate?repo=" + Uri.EscapeDataString(repo)
+                    + "&gpu=" + Uri.EscapeDataString(gpu) + "&targetFps=30";
+                foreach (string suffix in build.Length == 0 ? new[] { "" } : new[] { "&build=" + Uri.EscapeDataString(build), "" })
                 {
-                    if (option.Advanced || string.Equals(option.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    fallback.Add(option);
-                    if (fallback.Count >= 6)
-                        return fallback;
+                    using var request = new HttpRequestMessage(HttpMethod.Get, path + suffix);
+                    var bytes = await LauncherData.RequestAsync(request, 32 * 1024, timeout.Token);
+                    if (stop.IsCancellationRequested) return;
+                    if (PortGraphicsAdvice.Parse(bytes, profile) is { } advice) { Present(advice, gpu); return; }
                 }
             }
+            catch (Exception error) when (error is IOException or InvalidDataException or JsonException or HttpRequestException
+                or InvalidOperationException or OperationCanceledException or ArgumentException or UnauthorizedAccessException) { }
+            if (!token.IsCancellationRequested && (!stop.IsCancellationRequested || LauncherOnlineStatus.ManualOffline))
+                Unavailable();
         }
-        return fallback;
-    }
-
-    private static (Border Card, Control? Control) BuildOptionCard(
-        PortProfileOption option,
-        string currentValue,
-        string locale,
-        string autoPlaceholder,
-        SolidColorBrush titleBrush,
-        SolidColorBrush mutedBrush,
-        SolidColorBrush cardBackground,
-        SolidColorBrush cardBorder,
-        CornerRadius corner,
-        Action<string> onChanged)
-    {
-        string labelText = option.Label(locale);
-        string descriptionText = option.Description(locale);
-
-        var labelStack = new StackPanel
-        {
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        labelStack.Children.Add(new TextBlock
-        {
-            Text = labelText,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = titleBrush,
-            TextWrapping = TextWrapping.Wrap,
-        });
-
-        string effectiveDescription = !string.IsNullOrWhiteSpace(descriptionText)
-            && !string.Equals(descriptionText.Trim(), labelText.Trim(), StringComparison.OrdinalIgnoreCase)
-            ? descriptionText.Trim()
-            : string.Empty;
-        string subLine = ComposeOptionSubtitle(option, effectiveDescription);
-        if (subLine.Length > 0)
-        {
-            labelStack.Children.Add(new TextBlock
-            {
-                Text = subLine,
-                FontSize = 11.5,
-                Foreground = mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 16,
-            });
-        }
-
-        string kind = option.Kind.ToLowerInvariant();
-        Control control;
-        UIElement cardChild;
-
-        if (kind == "toggle")
-        {
-            var toggle = new ToggleSwitch
-            {
-                IsOn = LauncherPortProfiles.IsTruthy(currentValue),
-                OnContent = null,
-                OffContent = null,
-                MinWidth = 0,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            toggle.Toggled += (_, _) => onChanged(SerializeToggleValue(option, toggle.IsOn));
-            control = toggle;
-            cardChild = CreateTwoColumnRow(labelStack, toggle);
-        }
-        else if (kind == "checkbox")
-        {
-            var checkBox = new CheckBox
-            {
-                IsChecked = LauncherPortProfiles.IsTruthy(currentValue),
-                MinWidth = 0,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            checkBox.Click += (_, _) => onChanged(SerializeToggleValue(option, checkBox.IsChecked == true));
-            control = checkBox;
-            cardChild = CreateTwoColumnRow(labelStack, checkBox);
-        }
-        else if (kind == "radio" && option.Choices.Count > 0)
-        {
-            bool horizontal = string.Equals(option.Layout, "horizontal", StringComparison.OrdinalIgnoreCase)
-                || (option.Layout.Length == 0 && option.Choices.Count <= 3
-                    && option.Choices.All(c => c.Label(locale).Length <= 18));
-            var radios = new RadioButtons
-            {
-                MaxColumns = horizontal ? Math.Max(1, option.Choices.Count) : 1,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            int selectedIndex = -1;
-            for (int i = 0; i < option.Choices.Count; i++)
-            {
-                PortProfileChoice choice = option.Choices[i];
-                radios.Items.Add(new RadioButton
-                {
-                    Content = choice.Label(locale),
-                    Tag = choice.Value,
-                    Foreground = titleBrush,
-                    FontSize = 12.5,
-                    MinWidth = 0,
-                });
-                if (selectedIndex < 0 && string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase))
-                    selectedIndex = i;
-            }
-            if (selectedIndex < 0 && radios.Items.Count > 0)
-                selectedIndex = 0;
-            radios.SelectedIndex = selectedIndex;
-            radios.SelectionChanged += (_, _) =>
-            {
-                if (radios.SelectedItem is RadioButton { Tag: string tag })
-                    onChanged(tag);
-            };
-            control = radios;
-
-            var stacked = new StackPanel { Spacing = 6 };
-            stacked.Children.Add(labelStack);
-            stacked.Children.Add(radios);
-            cardChild = stacked;
-        }
-        else if (kind == "number")
-        {
-            var numberBox = new NumberBox
-            {
-                MinWidth = 136,
-                MaxWidth = 176,
-                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                PlaceholderText = option.Placeholder(locale) is { Length: > 0 } ph
-                    ? ph
-                    : (option.Nullable ? autoPlaceholder : string.Empty),
-            };
-            if (option.Min is double minVal)
-                numberBox.Minimum = minVal;
-            if (option.Max is double maxVal)
-                numberBox.Maximum = maxVal;
-            if (option.Step is double stepVal && stepVal > 0)
-                numberBox.SmallChange = stepVal;
-
-            if (double.TryParse(currentValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
-                numberBox.Value = parsed;
-            else
-                numberBox.Value = double.NaN;
-
-            bool integerLike = IsIntegerStep(option);
-            numberBox.ValueChanged += (_, args) =>
-            {
-                if (double.IsNaN(args.NewValue))
-                {
-                    if (option.Nullable)
-                        onChanged(string.Empty);
-                    return;
-                }
-                double clamped = args.NewValue;
-                if (option.Min is double min)
-                    clamped = Math.Max(min, clamped);
-                if (option.Max is double max)
-                    clamped = Math.Min(max, clamped);
-                string formatted = integerLike
-                    ? Math.Round(clamped).ToString(CultureInfo.InvariantCulture)
-                    : clamped.ToString("G", CultureInfo.InvariantCulture);
-                onChanged(formatted);
-            };
-            control = numberBox;
-            cardChild = CreateTwoColumnRow(labelStack, numberBox);
-        }
-        else if (kind is "text" or "path")
-        {
-            var textBox = new TextBox
-            {
-                Text = currentValue,
-                PlaceholderText = option.Placeholder(locale) is { Length: > 0 } ph
-                    ? ph
-                    : (option.Nullable ? autoPlaceholder : string.Empty),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            textBox.TextChanged += (_, _) => onChanged((textBox.Text ?? string.Empty).Trim());
-            control = textBox;
-
-            var stacked = new StackPanel { Spacing = 6 };
-            stacked.Children.Add(labelStack);
-            stacked.Children.Add(textBox);
-            cardChild = stacked;
-        }
+#if DEBUG
+        if (LauncherSingleInstance.NotificationProbe && Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "graphics")
+            Present(PortGraphicsAdvice.Parse("""{"estimate":{"recommendation":{"avgFps":38.5,"targetFps":30,"resolution":"1080p","consoleProfile":"series-s","upscaler":"fsr-balanced","rayTracing":"off"}}}"""u8.ToArray(), profile)!, "Test GPU");
+        else
+#endif
+        if (LauncherOnlineStatus.Current.Mode == OnlineMode.Offline) Unavailable();
+        else if (settings.Telemetry.ConsentState == "accepted") _ = LoadAsync();
         else
         {
-            var combo = new ComboBox
-            {
-                MinWidth = 172,
-                MaxWidth = 228,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            int selectedIndex = -1;
-            for (int i = 0; i < option.Choices.Count; i++)
-            {
-                PortProfileChoice choice = option.Choices[i];
-                combo.Items.Add(new ComboBoxItem
-                {
-                    Content = choice.Label(locale),
-                    Tag = choice.Value,
-                });
-                if (selectedIndex < 0 && string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase))
-                    selectedIndex = i;
-            }
-            if (selectedIndex < 0 && currentValue.Length > 0)
-            {
-                combo.Items.Add(new ComboBoxItem
-                {
-                    Content = currentValue,
-                    Tag = currentValue,
-                });
-                selectedIndex = combo.Items.Count - 1;
-            }
-            if (selectedIndex < 0 && combo.Items.Count > 0)
-                selectedIndex = 0;
-            combo.SelectedIndex = selectedIndex;
-
-            combo.DropDownOpened += (_, _) =>
-            {
-                if (combo.XamlRoot is { } xr)
-                {
-                    foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xr))
-                    {
-                        if (popup.Child is { } child)
-                            LauncherCornerStyle.Sweep(child, corner.TopLeft > 0);
-                    }
-                }
-            };
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (combo.SelectedItem is ComboBoxItem { Tag: string tag })
-                    onChanged(tag);
-            };
-            control = combo;
-            cardChild = CreateTwoColumnRow(labelStack, combo);
+            status.Text = T("单次查询会将仓库、版本及显卡型号发送至主站，不会开启星探。",
+                "單次查詢會將儲存庫、版本及顯示卡型號傳送至主站，不會開啟星探。",
+                "A one-time lookup shares the repository, version and GPU model with the site. Scout stays off.",
+                "リポジトリ、バージョン、GPU 名を今回のみ送信します。星探は有効になりません。");
+            var lookup = MakeButton("GraphicsLookup", T("获取建议", "取得建議", "Get recommendations", "推奨設定を取得"));
+            lookup.Click += async (_, _) => await LoadAsync();
+            list.Children.Add(lookup);
         }
-
-        AutomationProperties.SetAutomationId(control, "FirstLaunchOption_" + option.Key);
-        AutomationProperties.SetName(control, labelText);
-
-        var card = new Border
+        LauncherCornerStyle.Sweep(panel, theme.Rounded);
+        using var dismiss = token.Register(() => dispatcher.TryEnqueue(() =>
         {
-            Background = cardBackground,
-            BorderBrush = cardBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = corner,
-            Padding = new Thickness(12, 9, 12, 9),
-            Child = cardChild,
-        };
-        return (card, control);
-    }
-
-    private static Grid CreateTwoColumnRow(FrameworkElement left, FrameworkElement right)
-    {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(left, 0);
-        Grid.SetColumn(right, 1);
-        grid.Children.Add(left);
-        grid.Children.Add(right);
-        return grid;
-    }
-
-    private static Border CreatePill(string text, SolidColorBrush background, SolidColorBrush border,
-        SolidColorBrush foreground, CornerRadius corner) => new()
-    {
-        Background = background,
-        BorderBrush = border,
-        BorderThickness = new Thickness(1),
-        CornerRadius = corner,
-        Padding = new Thickness(7, 2, 7, 2),
-        Child = new TextBlock
+            try { dialog.Hide(); } catch (Exception error) when (error is COMException or InvalidOperationException) { }
+        }));
+        ContentDialogResult? shown;
+        LauncherOnlineStatus.Changed += RouteChanged;
+        try { shown = await LauncherDialog.TryShowSerializedAsync(dialog, "launch"); }
+        finally
         {
-            Text = text,
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = foreground,
-        },
-    };
-
-    private static string ComposeOptionSubtitle(PortProfileOption option, string description)
-    {
-        if (option.Unit.Length == 0 || !string.Equals(option.Kind, "number", StringComparison.OrdinalIgnoreCase))
-            return description;
-
-        string unitHint = option.Min is double min && option.Max is double max
-            ? $"{min:G}–{max:G} {option.Unit}"
-            : option.Unit;
-        return description.Length > 0 ? $"{description} ({unitHint})" : unitHint;
-    }
-
-    private static bool IsIntegerStep(PortProfileOption option)
-    {
-        if (option.Step is double step)
-            return Math.Abs(step - Math.Round(step)) < 1e-9;
-        if (option.Min is double min && Math.Abs(min - Math.Round(min)) > 1e-9)
-            return false;
-        if (option.Max is double max && Math.Abs(max - Math.Round(max)) > 1e-9)
-            return false;
-        return true;
-    }
-
-    private static string SerializeToggleValue(PortProfileOption option, bool isOn)
-    {
-        if (option.Choices.Count >= 2)
-        {
-            foreach (PortProfileChoice choice in option.Choices)
-            {
-                if (LauncherPortProfiles.IsTruthy(choice.Value) == isOn)
-                    return choice.Value;
-            }
+            LauncherOnlineStatus.Changed -= RouteChanged;
+            lifetime.Cancel();
         }
-        string def = option.DefaultValue.Trim();
-        if (string.Equals(def, "on", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(def, "off", StringComparison.OrdinalIgnoreCase))
+        token.ThrowIfCancellationRequested();
+        if (shown is null) return new(PortProfileFirstLaunchAction.SkipAndLaunch, 0);
+        if (action == PortProfileFirstLaunchAction.AskAi) return new(action, 0);
+        if (action == PortProfileFirstLaunchAction.SaveAndLaunch)
         {
-            return isOn ? "on" : "off";
+            var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, settings, settingsIni, controlsIni, installDir);
+            if (warning == null) settings.MarkPortProfilePrompted(repo);
+            LauncherRuntime.Save();
+            return new(warning == null ? action : PortProfileFirstLaunchAction.OpenFullSettings, saved, warning);
         }
-        if (def is "1" or "0")
-            return isOn ? "1" : "0";
-        return isOn ? "true" : "false";
+        settings.MarkPortProfilePrompted(repo);
+        LauncherRuntime.Save();
+        return new(action, 0);
     }
 
     private static bool MatchesDefault(PortProfileOption option, string value)
@@ -705,39 +364,5 @@ internal static class PortProfileFirstLaunchDialog
 
         string? warning = warnings.Count > 0 ? string.Join("; ", warnings) : null;
         return (savedCount, warning);
-    }
-
-    private static void ApplyAccentControlResources(ResourceDictionary resources, SolidColorBrush accent,
-        SolidColorBrush onAccent)
-    {
-        resources["ToggleSwitchFillOn"] = accent;
-        resources["ToggleSwitchFillOnPointerOver"] = accent;
-        resources["ToggleSwitchFillOnPressed"] = accent;
-        resources["ToggleSwitchStrokeOn"] = accent;
-        resources["ToggleSwitchStrokeOnPointerOver"] = accent;
-        resources["ToggleSwitchStrokeOnPressed"] = accent;
-        resources["ToggleSwitchKnobFillOn"] = onAccent;
-        resources["ToggleSwitchKnobFillOnPointerOver"] = onAccent;
-        resources["ToggleSwitchKnobFillOnPressed"] = onAccent;
-        resources["CheckBoxCheckBackgroundFillChecked"] = accent;
-        resources["CheckBoxCheckBackgroundFillCheckedPointerOver"] = accent;
-        resources["CheckBoxCheckBackgroundFillCheckedPressed"] = accent;
-        resources["CheckBoxCheckBackgroundStrokeChecked"] = accent;
-        resources["CheckBoxCheckGlyphForegroundChecked"] = onAccent;
-        resources["RadioButtonOuterEllipseCheckedStroke"] = accent;
-        resources["RadioButtonOuterEllipseCheckedStrokePointerOver"] = accent;
-        resources["RadioButtonOuterEllipseCheckedStrokePressed"] = accent;
-        resources["RadioButtonOuterEllipseCheckedFill"] = accent;
-        resources["RadioButtonOuterEllipseCheckedFillPointerOver"] = accent;
-        resources["RadioButtonOuterEllipseCheckedFillPressed"] = accent;
-        resources["RadioButtonCheckGlyphFill"] = onAccent;
-    }
-
-    private static string TextOrFallback(LauncherText text, string key, string fallback)
-    {
-        string value = text.Get(key);
-        return string.IsNullOrWhiteSpace(value) || string.Equals(value, key, StringComparison.Ordinal)
-            ? fallback
-            : value;
     }
 }

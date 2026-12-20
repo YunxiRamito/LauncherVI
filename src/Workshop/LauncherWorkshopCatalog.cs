@@ -38,6 +38,9 @@ internal sealed record WorkshopItem(
 
     internal IReadOnlyList<string> EffectiveDependencies => Dependencies ?? [];
 
+    internal bool IsThemeBlocked(bool themePlaybackSupported) =>
+        !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase);
+
     internal string DisplayAuthor =>
         !string.IsNullOrWhiteSpace(SubmittedBy) &&
         !string.Equals(SubmittedBy, Author, StringComparison.OrdinalIgnoreCase)

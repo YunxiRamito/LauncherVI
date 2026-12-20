@@ -65,6 +65,8 @@ public sealed partial class SettingsPane : UserControl
     }
 
     private bool _highContrast;
+    private bool _canEditAccountPreferences;
+    private bool _accountLoadDeferred;
     private bool _accountPreferencesReady;
     private bool _accountPreferenceBusy;
     private bool _accountPreferenceLoadPending;
@@ -620,21 +622,32 @@ public sealed partial class SettingsPane : UserControl
         var previousNickname = _nickname;
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
-        _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText); RefreshAccountContent();
-        if (canEditPreferences && _nickname is not null && !_accountPreferencesReady && !_accountPreferenceLoadPending)
-        {
-            _accountPreferenceLoadPending = true;
-            AccountPreferencesLoadRequested?.Invoke(this, EventArgs.Empty);
-        }
+        _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);
+        _canEditAccountPreferences = canEditPreferences && _nickname is not null;
         if (_nickname is null)
         {
             _accountPreferences = null;
-            _accountPreferencesReady = _accountPreferenceLoadPending = _accountPreferenceBusy = false;
+            _accountPreferencesReady = _accountPreferenceLoadPending = _accountPreferenceBusy = _accountPreferenceDirty = false;
             AccountPreferencesCard.Visibility = AccountBundlesSection.Visibility = Visibility.Collapsed;
             AccountBundleItems.ItemsSource = null;
             AccountTitleListView.ItemsSource = null;
             UpdateAccountDanmakuStyle();
         }
+        _accountLoadDeferred = _canEditAccountPreferences && !_accountPreferencesReady && !_accountPreferenceLoadPending;
+        RefreshAccountAvailability();
+    }
+
+    internal void RefreshAccountAvailability()
+    {
+        RefreshAccountContent();
+        // Only resume a deferred first load. A route change must not overwrite local edits.
+        if (!_accountLoadDeferred || !_canEditAccountPreferences || _accountPreferencesReady ||
+            _accountPreferenceLoadPending || LauncherOnlineStatus.AccountsDisabled ||
+            AccountPreferencesLoadRequested is not { } load)
+            return;
+        _accountLoadDeferred = false;
+        _accountPreferenceLoadPending = true;
+        load(this, EventArgs.Empty);
     }
 
     internal void SetWornRankBadges(LauncherRankBadgeData[] badges)
@@ -646,6 +659,15 @@ public sealed partial class SettingsPane : UserControl
 
     internal void SetAccountPreferences(LauncherAccountPreferencesResponse? result, string? status = null)
     {
+        // An earlier request can complete after local sign-out or a route change.
+        if (_nickname is null) return;
+        if (result is null && LauncherOnlineStatus.AccountsDisabled)
+        {
+            _accountPreferenceLoadPending = false;
+            _accountLoadDeferred = _canEditAccountPreferences && !_accountPreferencesReady;
+            SetAccountPreferencesSaving(false);
+            return;
+        }
         if (result is not null)
         {
             _accountPreferences = result;
@@ -674,7 +696,6 @@ public sealed partial class SettingsPane : UserControl
             if (result.Preferences.RankTags is { Length: > 0 } selectedRanks)
                 foreach (var option in titleOptions.Where(option => selectedRanks.Contains(option.Id, StringComparer.Ordinal)))
                     AccountTitleListView.SelectedItems.Add(option);
-            AccountTitleListView.IsEnabled = mode == "custom";
             AccountTitleListView.Visibility = mode == "custom" ? Visibility.Visible : Visibility.Collapsed;
             AutomationProperties.SetName(AccountColorComboBox, AccountColorLabel.Text);
             AutomationProperties.SetName(AccountTitleModeComboBox, AccountTitleLabel.Text);
@@ -694,50 +715,52 @@ public sealed partial class SettingsPane : UserControl
         _accountPreferenceLoadPending = false;
         if (result is null && status is not null) AccountPreferencesCard.Visibility = Visibility.Visible;
         _accountPreferenceBusy = false;
-        AccountPreferencesSaveButton.IsEnabled = result is not null;
+        _accountLoadDeferred = false;
+        UpdateAccountPreferenceControls();
     }
 
     internal void SetAccountPreferencesSaving(bool saving, string? status = null)
     {
         _accountPreferenceBusy = saving;
-        AccountPreferencesSaveButton.IsEnabled = !saving && _accountPreferencesReady;
+        UpdateAccountPreferenceControls();
         AccountPreferencesStatus.Text = status ?? string.Empty;
+    }
+
+    private bool CanEditOnlinePreferences => _canEditAccountPreferences && _accountPreferencesReady &&
+        !_accountPreferenceBusy && !LauncherOnlineStatus.AccountsDisabled;
+
+    private void UpdateAccountPreferenceControls()
+    {
+        bool enabled = CanEditOnlinePreferences;
+        AccountColorComboBox.IsEnabled = AccountTitleModeComboBox.IsEnabled = AccountPreferencesSaveButton.IsEnabled = enabled;
+        AccountTitleListView.IsEnabled = enabled && AccountTitleModeComboBox.SelectedValue as string == "custom";
     }
 
     private void AccountPreference_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_accountPreferencesReady && !_accountPreferenceBusy)
-        {
+        if (CanEditOnlinePreferences)
             _accountPreferenceDirty = true;
-            AccountPreferencesSaveButton.IsEnabled = true;
-        }
     }
 
     private void AccountTitleMode_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         string? mode = AccountTitleModeComboBox.SelectedValue as string;
         bool custom = mode == "custom";
-        AccountTitleListView.IsEnabled = custom;
+        AccountTitleListView.IsEnabled = custom && CanEditOnlinePreferences;
         AccountTitleListView.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-        if (_accountPreferencesReady && !_accountPreferenceBusy)
-        {
+        if (CanEditOnlinePreferences)
             _accountPreferenceDirty = true;
-            AccountPreferencesSaveButton.IsEnabled = true;
-        }
     }
 
     private void AccountTitleListView_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_accountPreferencesReady && !_accountPreferenceBusy && AccountTitleModeComboBox.SelectedValue as string == "custom")
-        {
+        if (CanEditOnlinePreferences && AccountTitleModeComboBox.SelectedValue as string == "custom")
             _accountPreferenceDirty = true;
-            AccountPreferencesSaveButton.IsEnabled = true;
-        }
     }
 
     private void AccountPreferencesSaveButton_Click(object sender, RoutedEventArgs args)
     {
-        if (!_accountPreferencesReady || _accountPreferenceBusy || AccountColorComboBox.SelectedValue is not string color ||
+        if (!CanEditOnlinePreferences || AccountColorComboBox.SelectedValue is not string color ||
             AccountTitleModeComboBox.SelectedValue is not string mode) return;
         string[]? tags = mode switch
         {
@@ -1452,7 +1475,8 @@ public sealed partial class SettingsPane : UserControl
         int previousIndex = _selectedIndex;
         bool switchingTab = previousIndex >= 0 && DetailPane.Visibility == Visibility.Visible;
         _selectedIndex = _lastCategoryIndex = index;
-        if (_categories[index] == PersonalizationButton && LauncherRuntime.Settings.WelcomeSeen.Add("theme"))
+        if (_categories[index] == PersonalizationButton && LauncherThemeSupport.IsSupported &&
+            LauncherRuntime.Settings.WelcomeSeen.Add("theme"))
             LauncherRuntime.Save();
         if (focusDetail)
             EnterLevelSoundRequested?.Invoke(this, EventArgs.Empty);
@@ -1521,7 +1545,8 @@ public sealed partial class SettingsPane : UserControl
             RequestDismiss();
     }
 
-    internal bool HasOpenTransientPopup => _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
+    internal bool HasOpenTransientPopup => _themeRemovalMenu is not null ||
+        _appearanceFields.Concat(_generalAppearanceFields).OfType<ComboBox>()
         .Append(PortIntervalComboBox)
         .Append(AccountLauncherAccentComboBox).Append(AccountColorComboBox).Append(AccountTitleModeComboBox).Append(ConnectionSettingsControl.OpenComboBox)
         .Any(combo => combo?.IsDropDownOpen == true) || RepositorySettingsControl.IsMenuOpen;
@@ -2043,14 +2068,17 @@ public sealed partial class SettingsPane : UserControl
 
         AccountNicknameText.Text = _nickname ?? string.Empty;
         AccountNicknameText.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
-        AccountWaitingText.Text = _pending && _nickname is not null ? _text("accountWaiting") : string.Empty;
-        AccountWaitingText.Visibility = _pending && _nickname is not null ? Visibility.Visible : Visibility.Collapsed;
-        string? statusText = _statusTextOverride ?? (_statusKey is null ? null : _text(_statusKey));
+        bool disabled = LauncherOnlineStatus.AccountsDisabled;
+        bool waiting = !disabled && _pending && _nickname is not null;
+        bool canAuthorize = !disabled && _pending && _authorizationPageReady;
+        AccountWaitingText.Text = waiting ? _text("accountWaiting") : string.Empty;
+        AccountWaitingText.Visibility = waiting ? Visibility.Visible : Visibility.Collapsed;
+        string? statusText = disabled ? _text("accountIpDisabled") : _statusTextOverride ?? (_statusKey is null ? null : _text(_statusKey));
         AccountStatusText.Text = statusText ?? string.Empty;
         AccountStatusText.Visibility = statusText is null ? Visibility.Collapsed : Visibility.Visible;
         AccountExpiresText.Text = _expiresText ?? string.Empty;
         AccountExpiresText.Visibility = _expiresText is null || _nickname is null ? Visibility.Collapsed : Visibility.Visible;
-        AuthorizationPageHint.Visibility = _pending && _authorizationPageReady ? Visibility.Visible : Visibility.Collapsed;
+        AuthorizationPageHint.Visibility = canAuthorize ? Visibility.Visible : Visibility.Collapsed;
         AccountDetails.Visibility = AccountLauncherAccentCard.Visibility = _nickname is null ? Visibility.Collapsed : Visibility.Visible;
         AccountPreferencesCard.Visibility = _nickname is null || !_accountPreferencesReady ? Visibility.Collapsed : Visibility.Visible;
         UsernameValue.Text = _username ?? string.Empty;
@@ -2058,7 +2086,10 @@ public sealed partial class SettingsPane : UserControl
         RankValue.Text = _text("accountNoRank");
         AccountActionText.Text = _text(_nickname is not null ? "accountSignOut" : _pending ? "accountCancel" : "accountSignIn");
         AccountActionIcon.Glyph = _pending ? "\uE711" : _nickname is null ? "\uE774" : "\uE8AC";
-        OpenAuthorizationButton.Visibility = _pending && _authorizationPageReady &&
+        UpdateAccountPreferenceControls();
+        AccountActionButton.IsEnabled = !disabled || _nickname is not null || _pending;
+        OpenAuthorizationButton.IsEnabled = canAuthorize;
+        OpenAuthorizationButton.Visibility = canAuthorize &&
             _selectedIndex == Array.IndexOf(_categories, AccountButton) ? Visibility.Visible : Visibility.Collapsed;
         AccountActionButton.Visibility = _selectedIndex == Array.IndexOf(_categories, AccountButton) ? Visibility.Visible : Visibility.Collapsed;
         AccountPreferencesHeading.Text = _text("accountPreferencesHeading");
@@ -2075,8 +2106,16 @@ public sealed partial class SettingsPane : UserControl
         AutomationProperties.SetName(AccountActionButton, AccountActionText.Text);
     }
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    private void AccountActionButton_Click(object sender, RoutedEventArgs args) => AccountActionRequested?.Invoke(this, EventArgs.Empty);
-    private void OpenAuthorizationButton_Click(object sender, RoutedEventArgs args) => AuthorizationPageRequested?.Invoke(this, EventArgs.Empty);
+    private void AccountActionButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (_nickname is not null || _pending || !LauncherOnlineStatus.AccountsDisabled)
+            AccountActionRequested?.Invoke(this, EventArgs.Empty);
+    }
+    private void OpenAuthorizationButton_Click(object sender, RoutedEventArgs args)
+    {
+        if (_pending && _authorizationPageReady && !LauncherOnlineStatus.AccountsDisabled)
+            AuthorizationPageRequested?.Invoke(this, EventArgs.Empty);
+    }
     private void UpdateSelectionVisuals()
     {
         _selectionStoryboard?.Stop();
@@ -2168,7 +2207,7 @@ public sealed partial class SettingsPane : UserControl
         bool repositoryMenuOpen = _selectedIndex >= 0 &&
             _selectedIndex == Array.IndexOf(_categories, SavesButton) &&
             RepositorySettingsControl.IsMenuOpen;
-        if (repositoryMenuOpen)
+        if (repositoryMenuOpen || _themeRemovalMenu is not null)
             return;
         if (key == VirtualKey.Enter && focused is ToggleSwitch toggleSwitch)
         {

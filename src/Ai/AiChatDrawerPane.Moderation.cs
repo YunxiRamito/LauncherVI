@@ -37,7 +37,7 @@ public sealed partial class AiChatDrawerPane
 
     private void ModerationCloseButton_Click(object sender, RoutedEventArgs e)
     {
-        _dismissedRestriction = AiModerationNotice.Restriction(_lastQuota, T);
+        _dismissedRestriction = OfficialPaused ? IpDisabledHint : AiModerationNotice.Restriction(_lastQuota, T);
         _warningDays = null;
         SetModerationStrip(null);
         DeferFocus(InputBox.IsEnabled ? InputBox : OpenSettingsButton);

@@ -13,6 +13,7 @@ internal enum RepositoryInstallFailure
     Quota,
     Authorization,
     Network,
+    MirrorQuota,
 }
 
 /// <summary>一次仓库安装的结果：成功时带登记好的记录，失败时带分类与人话原因。</summary>
@@ -205,6 +206,10 @@ internal static class LauncherRepositoryInstall
             }
             _ = LauncherTelemetryClient.ReportRepoDeployAsync(repository.Repo, CancellationToken.None);
             return new RepositoryInstallResult(RepositoryInstallFailure.None, reason, record);
+        }
+        catch (RepositoryMirrorQuotaException error)
+        {
+            return new RepositoryInstallResult(RepositoryInstallFailure.MirrorQuota, error.Message) { Cause = error };
         }
         catch (RepositoryQuotaException error)
         {

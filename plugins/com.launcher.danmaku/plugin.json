@@ -11,7 +11,13 @@
   "entryType": "LauncherV.Danmaku.DanmakuPlugin",
   "capabilities": [
     "net:https://vi.ramirinko.top/api/danmaku",
-    "net:https://console.vi.ramirinko.top/api/launcher"
+    "net:https://vix.ramirinko.top/api/danmaku",
+    "net:https://vi.ramirinko.cc/api/danmaku",
+    "net:https://156.233.227.16/api/danmaku",
+    "net:https://console.ramirinko.top/api/launcher",
+    "net:https://vix.ramirinko.top/api/launcher",
+    "net:https://vi.ramirinko.cc/api/launcher",
+    "net:https://156.233.227.16/api/launcher"
   ],
   "settings": {
     "title": "弹幕外观与过滤",

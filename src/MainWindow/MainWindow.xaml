@@ -16,6 +16,7 @@
             <SolidColorBrush x:Key="LineBrush" Color="#E8D6E1" />
             <SolidColorBrush x:Key="TextBrush" Color="#241822" />
             <SolidColorBrush x:Key="MutedBrush" Color="#6C5566" />
+            <AcrylicBrush x:Key="OnlinePanelAcrylic" TintOpacity="0.88" TintLuminosityOpacity="0.95" />
             <SolidColorBrush x:Key="AccentBrush" Color="#D62B6C" />
             <SolidColorBrush x:Key="AccentLabelBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="LaunchHoverBrush" Color="#E0407E" />
@@ -32,6 +33,30 @@
             <SolidColorBrush x:Key="RepositoryDeployableBrush" Color="#D62B6C" />
             <SolidColorBrush x:Key="RepositoryInstalledBrush" Color="#2F6B4F" />
             <SolidColorBrush x:Key="RepositoryNewBadgeBrush" Color="#B3261E" />
+            <!-- Preserve the full hit target and padding without painting a surface in any state. -->
+            <ControlTemplate x:Key="UnframedButtonTemplate" TargetType="Button">
+                <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}"
+                                  Background="Transparent" BorderBrush="Transparent"
+                                  CornerRadius="{TemplateBinding CornerRadius}"
+                                  BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"
+                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}">
+                    <VisualStateManager.VisualStateGroups>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="PointerOver">
+                                <VisualState.Setters><Setter Target="Presenter.Opacity" Value="0.8" /></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters><Setter Target="Presenter.Opacity" Value="0.55" /></VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled">
+                                <VisualState.Setters><Setter Target="Presenter.Opacity" Value="0.5" /></VisualState.Setters>
+                            </VisualState>
+                        </VisualStateGroup>
+                    </VisualStateManager.VisualStateGroups>
+                </ContentPresenter>
+            </ControlTemplate>
             <!-- Opaque hover/pressed template for solid surface shell pills so WinUI's default
                  semi-transparent PointerOver brush never leaks window Acrylic through the button. -->
             <ControlTemplate x:Key="SolidSurfaceButtonTemplate" TargetType="Button">
@@ -319,10 +344,10 @@
                                       ItemTemplate="{StaticResource LauncherRankBadgeTemplate}"
                                       ItemsPanel="{StaticResource LauncherRankBadgePanelTemplate}" />
                     </Grid>
-                    <Grid x:Name="GreetingProfileRow" Margin="0,15,0,0">
+                    <Grid x:Name="GreetingProfileRow" Margin="0,15,0,0" HorizontalAlignment="Left">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Button x:Name="GreetingAvatarButton" MinWidth="0" MinHeight="58" MaxWidth="360"
                                 Padding="8,6,14,6" Background="{StaticResource SurfaceBrush}"
@@ -373,6 +398,80 @@
                                                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                 </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="OnlineStatusButton" Grid.Column="1" Visibility="Collapsed"
+                                Width="40" Height="42" Margin="12,0,0,0" Padding="0" CornerRadius="10"
+                                AllowFocusOnInteraction="False" IsTabStop="True"
+                                Template="{StaticResource UnframedButtonTemplate}"
+                                VerticalAlignment="Center" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                Background="Transparent" BorderThickness="0" RenderTransformOrigin="0.5,0.5"
+                                FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
+                                AutomationProperties.AutomationId="OnlineStatusButton" AutomationProperties.LiveSetting="Polite"
+                                KeyDown="OnlineStatusButton_KeyDown">
+                            <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
+                            <!-- microsoft/fluentui-system-icons@e4d15eae757a9b04c9b22186c0b1806f7a7134cc
+                                 Shield Error / Link Off, 20 Regular. MIT, licenses/fluentui-system-icons.txt. -->
+                            <Grid Width="18" Height="18" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw">
+                                <Path x:Name="OnlineLimitedIcon" Stretch="Uniform" Fill="{StaticResource GreetingAccentBrush}"
+                                      Data="M10 6C10.2761 6 10.5 6.22386 10.5 6.5V11.5C10.5 11.7761 10.2761 12 10 12C9.72386 12 9.5 11.7761 9.5 11.5V6.5C9.5 6.22386 9.72386 6 10 6ZM10 14.5C10.4142 14.5 10.75 14.1642 10.75 13.75C10.75 13.3358 10.4142 13 10 13C9.58579 13 9.25 13.3358 9.25 13.75C9.25 14.1642 9.58579 14.5 10 14.5ZM9.72265 2.08397C9.8906 1.97201 10.1094 1.97201 10.2774 2.08397C12.2155 3.3761 14.3117 4.1823 16.5707 4.50503C16.817 4.54021 17 4.75117 17 5V9.5C17 13.3913 14.693 16.2307 10.1795 17.9667C10.064 18.0111 9.93604 18.0111 9.82051 17.9667C5.30699 16.2307 3 13.3913 3 9.5V5C3 4.75117 3.18297 4.54021 3.42929 4.50503C5.68833 4.1823 7.78446 3.3761 9.72265 2.08397ZM9.59914 3.34583C7.85275 4.39606 5.98541 5.09055 4 5.42787V9.5C4 12.892 5.96795 15.3634 10 16.9632C14.0321 15.3634 16 12.892 16 9.5V5.42787C14.0146 5.09055 12.1473 4.39606 10.4009 3.34583L10 3.09715L9.59914 3.34583Z" />
+                                <Path x:Name="OnlineOfflineIcon" Stretch="Uniform" Visibility="Collapsed" Fill="{StaticResource MutedBrush}"
+                                      Data="M2.14648 2.14651C2.34175 1.95125 2.65825 1.95125 2.85352 2.14651L17.8535 17.1465C18.0485 17.3418 18.0487 17.6584 17.8535 17.8536C17.6583 18.0487 17.3418 18.0486 17.1465 17.8536L13.293 14H12C11.7239 14 11.5 13.7762 11.5 13.5C11.5 13.2546 11.6769 13.0502 11.9102 13.0078L12 13H12.293L9.79297 10.5H6C5.72387 10.5 5.50002 10.2762 5.5 10C5.5 9.75458 5.67691 9.55018 5.91016 9.50784L6 9.50003H8.79297L6.29297 7.00003H6C4.34315 7.00003 3 8.34318 3 10C3.00002 11.5906 4.23786 12.8916 5.80273 12.9932L6 13H8C8.27614 13 8.5 13.2239 8.5 13.5C8.49998 13.7455 8.32308 13.9499 8.08984 13.9922L8 14H6C3.79087 14 2.00002 12.2092 2 10C2 8.01341 3.44836 6.36566 5.34668 6.05374L2.14648 2.85354C1.95123 2.65828 1.95124 2.34177 2.14648 2.14651ZM14 6.00003C16.2091 6.00003 18 7.79089 18 10C18 11.5899 17.072 12.9625 15.7285 13.6075L14.9609 12.8399C16.146 12.439 17 11.3205 17 10C17 8.40947 15.7621 7.10846 14.1973 7.00687L14 7.00003H12C11.7239 7.00003 11.5 6.77615 11.5 6.50003C11.5 6.25457 11.6769 6.05018 11.9102 6.00784L12 6.00003H14ZM14 9.50003C14.2761 9.50003 14.5 9.72389 14.5 10C14.5 10.2455 14.3231 10.4499 14.0898 10.4922L14 10.5H12.6211L11.6211 9.50003H14Z" />
+                            </Grid>
+                            <Button.Flyout>
+                                <Flyout x:Name="OnlineStatusFlyout" Placement="TopEdgeAlignedLeft"
+                                        Opening="OnlineStatusFlyout_Opening" Opened="OnlineStatusFlyout_Opened"
+                                        Closed="OnlineStatusFlyout_Closed">
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="Background" Value="{StaticResource OnlinePanelAcrylic}" />
+                                            <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+                                            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                                            <Setter Property="Padding" Value="16" />
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <Grid x:Name="OnlineStatusPanel" Width="282" MaxHeight="410" RowSpacing="10">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock x:Name="OnlineStatusTitle" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="OnlineStatusTitle" />
+                                        <ScrollViewer x:Name="OnlineStatusDetails" Grid.Row="1"
+                                                      VerticalScrollMode="Auto" VerticalScrollBarVisibility="Auto"
+                                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                                      AutomationProperties.AutomationId="OnlineStatusDetails">
+                                            <StackPanel Spacing="10" Margin="0,0,12,0">
+                                                <TextBlock x:Name="OnlineStatusReason" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}" AutomationProperties.LiveSetting="Polite"
+                                                           AutomationProperties.AutomationId="OnlineStatusReason" />
+                                                <TextBlock x:Name="OnlineStatusRoutes" FontSize="12" TextWrapping="Wrap"
+                                                           Foreground="{StaticResource MutedBrush}"
+                                                           AutomationProperties.AutomationId="OnlineStatusRoutes" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                        <StackPanel Grid.Row="2" Spacing="8" XYFocusKeyboardNavigation="Enabled">
+                                            <Button x:Name="OnlineRecheckButton" HorizontalAlignment="Stretch" Click="OnlineRecheck_Click"
+                                                    Template="{StaticResource LaunchButtonTemplate}" Background="{StaticResource AccentBrush}"
+                                                    Foreground="{StaticResource AccentLabelBrush}" BorderBrush="{StaticResource LaunchBorderBrush}"
+                                                    AutomationProperties.AutomationId="OnlineRecheckButton">
+                                                <TextBlock x:Name="OnlineRecheckLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                            <Button x:Name="OnlineStayOfflineButton" HorizontalAlignment="Stretch" Click="OnlineStayOffline_Click"
+                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource SurfaceBrush}"
+                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource LineBrush}"
+                                                    AutomationProperties.AutomationId="OnlineStayOfflineButton">
+                                                <TextBlock x:Name="OnlineStayOfflineLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                            <Button x:Name="OnlineConnectionButton" HorizontalAlignment="Stretch" Click="OnlineConnection_Click"
+                                                    Template="{StaticResource SolidSurfaceButtonTemplate}" Background="{StaticResource SurfaceBrush}"
+                                                    Foreground="{StaticResource TextBrush}" BorderBrush="{StaticResource LineBrush}"
+                                                    AutomationProperties.AutomationId="OnlineConnectionButton">
+                                                <TextBlock x:Name="OnlineConnectionLabel" TextAlignment="Center" TextWrapping="Wrap" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Flyout>
                             </Button.Flyout>
                         </Button>
                     </Grid>
@@ -498,8 +597,8 @@
                                 AutomationProperties.AutomationId="LaunchButton" Click="LaunchButton_Click" RenderTransformOrigin="0.5,0.5">
                             <Button.RenderTransform><ScaleTransform /></Button.RenderTransform>
                             <StackPanel Spacing="3" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <!-- 两种图标共用一个 FontIcon：
-                                     闪电 = 这一步包含着色器编译（部署/切换看开关，启动看缓存是否已编译完）；
+                                <!-- 三种图标共用一个 FontIcon：
+                                     下载 = 部署或更新仓库，闪电只用于支持着色器预编译的版本；
                                      文件夹 = 还没选游戏目录，这个按钮此刻是「选择游戏目录」。
                                      字体栈按 agent.md 写全（Win11 Fluent / Win10 MDL2 由运行时覆盖）；
                                      不带 Tag="KeepLegacyIconFont"：文件夹在两种字体里都是文件夹，不需要钉死。 -->

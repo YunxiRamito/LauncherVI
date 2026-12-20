@@ -33,6 +33,32 @@
                   IsTabStop="False" Padding="0,0,8,3">
         <StackPanel x:Name="PaneBody" Spacing="10" Margin="2,2,2,8">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
+            <Border x:Name="SiteSourceCard" Style="{StaticResource ConnectionCardStyle}">
+                <StackPanel Spacing="9">
+                    <StackPanel Spacing="3">
+                        <TextBlock x:Name="SiteRouteTitle" Style="{StaticResource ConnectionLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock x:Name="SiteRouteHint" Style="{StaticResource ConnectionHintStyle}" />
+                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <ComboBox x:Name="SiteSourceSelector" AutomationProperties.AutomationId="ConnectionSiteSourceSelector"
+                                  HorizontalAlignment="Stretch" VerticalAlignment="Center" SelectionChanged="SiteSource_Changed"
+                                  FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                        <Button x:Name="SiteLatencyButton" Grid.Column="1" MinWidth="36" MinHeight="34" Padding="8,6"
+                                VerticalAlignment="Center" Click="SiteLatency_Click" AutomationProperties.AutomationId="ConnectionSiteLatencyButton"
+                                FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}">
+                            <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE945;" FontSize="16" Foreground="{StaticResource ConnectionFocusBrush}" />
+                        </Button>
+                    </Grid>
+                    <StackPanel Spacing="3">
+                        <TextBlock x:Name="SiteAutoTitle" Style="{StaticResource ConnectionLabelStyle}" />
+                        <ToggleSwitch x:Name="SiteAutomaticToggle" AutomationProperties.AutomationId="ConnectionSiteAutomaticRoute" Toggled="SiteAutomatic_Toggled"
+                                      FocusVisualPrimaryBrush="{StaticResource ConnectionFocusBrush}" FocusVisualSecondaryBrush="{StaticResource ConnectionFocusHaloBrush}" />
+                        <TextBlock x:Name="SiteAutoHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed" />
+                        <TextBlock x:Name="SiteTestStatus" Style="{StaticResource ConnectionHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
             <Border x:Name="SourceCard" Style="{StaticResource ConnectionCardStyle}">
                 <StackPanel Spacing="9">
                     <StackPanel Spacing="3">
@@ -50,6 +76,15 @@
                             <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE945;" FontSize="16" Foreground="{StaticResource ConnectionFocusBrush}" />
                         </Button>
                     </Grid>
+                    <StackPanel x:Name="CcQuotaPanel" Spacing="5" Visibility="Collapsed">
+                        <TextBlock x:Name="CcQuotaUsage" Style="{StaticResource ConnectionLabelStyle}"
+                                   AutomationProperties.AutomationId="ConnectionCcQuotaUsage" AutomationProperties.LiveSetting="Polite" />
+                        <ProgressBar x:Name="CcQuotaProgress" Minimum="0" Maximum="100" Height="5" Visibility="Collapsed"
+                                     Foreground="{StaticResource ConnectionFocusBrush}" Background="{StaticResource ConnectionLineBrush}"
+                                     AutomationProperties.LabeledBy="{Binding ElementName=CcQuotaUsage}" />
+                        <TextBlock x:Name="CcQuotaHint" Style="{StaticResource ConnectionHintStyle}" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="ConnectionCcQuotaHint" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
                     <StackPanel Spacing="3">
                         <TextBlock x:Name="AutoTitle" Style="{StaticResource ConnectionLabelStyle}" />
                         <ToggleSwitch x:Name="AutomaticToggle" AutomationProperties.AutomationId="ConnectionAutomaticRoute" Toggled="Automatic_Toggled"

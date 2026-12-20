@@ -476,6 +476,7 @@ public sealed partial class MainWindow
             var loadedAppearance = LauncherAppearanceFile.Load();
             bool ratioChanged = loadedAppearance.WindowRatio != _appearance.WindowRatio;
             _appearance = loadedAppearance;
+            EnforceThemeSupport();
             if (ratioChanged)
                 ApplyWindowRatio();
 

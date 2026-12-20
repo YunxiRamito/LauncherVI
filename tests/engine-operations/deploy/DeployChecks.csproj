@@ -17,6 +17,7 @@
     <Compile Include="../../../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
     <Compile Include="../../../src/Engine/LauncherJob.cs" Link="LauncherJob.cs" />
     <Compile Include="../../../src/Engine/LauncherNet.cs" Link="LauncherNet.cs" />
+    <Compile Include="../../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="../../../src/Engine/LauncherOptionSets.cs" Link="LauncherOptionSets.cs" />
     <Compile Include="../../../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="../../../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />

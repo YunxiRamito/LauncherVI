@@ -328,10 +328,77 @@ internal sealed class UpdateSettings
     public string NotesRepo { get; set; } = "YunxiRamito/LauncherVI";
     /// <summary>检查更新时是否先并发测速选最快源（默认开启；关闭后不再每次测速，直接按选定/默认顺序拉取）。</summary>
     public bool AutoProbeSource { get; set; } = true;
-    /// <summary>关闭自动测速时优先使用的更新源标签（R2 / VI / VIX / GitHub）；留空按默认顺序。</summary>
+    /// <summary>关闭自动测速时优先使用的更新源标签；留空按默认顺序。</summary>
     public string PreferredSource { get; set; } = string.Empty;
+
+    // 设置页、配置读回与 MCP 共用标签。实际请求仍只使用更新器的编译期可信地址。
+    internal static IReadOnlyList<string> SourceLabels { get; } =
+        Array.AsReadOnly<string>(["R2", "VI", "VIX", "VI-CC", "IP", "ghproxy.net", "gh-proxy", "GitHub"]);
+
+    internal static string NormalizePreferredSource(string? value)
+    {
+        string label = value?.Trim() ?? string.Empty;
+        return label.ToUpperInvariant() switch
+        {
+            "CC" => "VI-CC",
+            "IP直连" or "IP直連" or "DIRECT IP" => "IP",
+            "GHPROXYNET" => "ghproxy.net",
+            "GHPROXY" => "gh-proxy",
+            _ => SourceLabels.FirstOrDefault(source => source.Equals(label, StringComparison.OrdinalIgnoreCase)) ?? string.Empty,
+        };
+    }
+
+    /// <summary>已向用户提醒过的仓库更新（repo -> 已提醒的最新版本标识）；同一仓库该版本下次不再重复提醒。</summary>
+    public Dictionary<string, string> NotifiedRepoVersions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string LastCheckAt { get; set; } = string.Empty;
     public UpdateCheckResult? LastResult { get; set; }
+
+    /// <summary>过滤出尚未向用户提醒过的仓库更新（提醒过的仓库该版本下次不再重复提醒）。</summary>
+    internal static List<UpdateCandidate> FilterUnnotifiedUpdates(
+        IReadOnlyList<UpdateCandidate>? updates,
+        IReadOnlyDictionary<string, string>? notifiedRepoVersions)
+    {
+        if (updates is null || updates.Count == 0)
+            return [];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<UpdateCandidate>(updates.Count);
+        foreach (var update in updates)
+        {
+            string repo = update.Repo?.Trim() ?? string.Empty;
+            string latest = update.LatestVersion?.Trim() ?? string.Empty;
+            if (repo.Length == 0 || latest.Length == 0 || !seen.Add(repo))
+                continue;
+            if (notifiedRepoVersions != null && notifiedRepoVersions.TryGetValue(repo, out string? reminded) &&
+                string.Equals(reminded?.Trim(), latest, StringComparison.OrdinalIgnoreCase))
+                continue;
+            result.Add(update);
+        }
+        return result;
+    }
+
+    /// <summary>记录已向用户提醒过的仓库最新版本，用于跨启动和定时检查去重。</summary>
+    internal static bool MarkUpdatesNotified(
+        IDictionary<string, string> notifiedRepoVersions,
+        IReadOnlyList<UpdateCandidate>? updates)
+    {
+        if (updates is null || updates.Count == 0)
+            return false;
+        bool changed = false;
+        foreach (var update in updates)
+        {
+            string repo = update.Repo?.Trim() ?? string.Empty;
+            string latest = update.LatestVersion?.Trim() ?? string.Empty;
+            if (repo.Length == 0 || latest.Length == 0)
+                continue;
+            if (!notifiedRepoVersions.TryGetValue(repo, out string? existing) ||
+                !string.Equals(existing?.Trim(), latest, StringComparison.OrdinalIgnoreCase))
+            {
+                notifiedRepoVersions[repo] = latest;
+                changed = true;
+            }
+        }
+        return changed;
+    }
 }
 
 internal sealed class SaveSettings
@@ -1155,14 +1222,16 @@ internal sealed class LauncherSettings
         Updates.LastCheckAt = Clean(Updates.LastCheckAt);
         Updates.SkippedTag = Clean(Updates.SkippedTag);
         Updates.NotesRepo = GithubApi.IsValidRepo(Updates.NotesRepo) ? Updates.NotesRepo : "YunxiRamito/LauncherVI";
-        Updates.PreferredSource = Clean(Updates.PreferredSource).ToUpperInvariant() switch
+        Updates.PreferredSource = UpdateSettings.NormalizePreferredSource(Updates.PreferredSource);
+        var notifiedRepoVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in Updates.NotifiedRepoVersions ?? [])
         {
-            "R2" => "R2",
-            "VI" => "VI",
-            "VIX" => "VIX",
-            "GITHUB" => "GitHub",
-            _ => string.Empty,
-        };
+            string repoKey = Clean(pair.Key);
+            string versionVal = Clean(pair.Value);
+            if (repoKey.Length > 0 && versionVal.Length > 0 && notifiedRepoVersions.Count < 256)
+                notifiedRepoVersions[repoKey] = versionVal;
+        }
+        Updates.NotifiedRepoVersions = notifiedRepoVersions;
 
         Saves ??= new SaveSettings();
         Saves.Dir = Clean(Saves.Dir);

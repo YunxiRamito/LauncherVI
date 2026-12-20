@@ -83,6 +83,7 @@ public sealed partial class LauncherThemePlayback : UserControl
     }
 
     internal event EventHandler? ReturnRequested;
+    internal event Action<string>? PlaybackFailed;
     internal event Action<bool>? PlaybackPresentationChanged;
     /// <summary>
     /// 帧停摆时请宿主按「窗口到底可不可见」重新裁决一次场景层。
@@ -110,7 +111,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         SetBrush("TextBrush", palette.Text);
         FallbackProgressRing.Foreground = new SolidColorBrush(accent);
         _fallbackBackground = palette.Background;
-        if (_run is { IsIntro: false, Renderer: null })
+        if (FallbackPanel.Visibility == Visibility.Visible)
             PlaybackRoot.Background = new SolidColorBrush(_fallbackBackground);
     }
 
@@ -201,7 +202,7 @@ public sealed partial class LauncherThemePlayback : UserControl
             return;
         }
         // 帧序列 / 还没收到第一次心跳：没有可判的帧计数。
-        if (run.WebFrames < 0)
+        if (run.WebFrames < 0 || run.WebFailed || run.Renderer is null)
             return;
 
         if (run.WebFrames != run.WebFramesAtLastProgress)
@@ -322,7 +323,8 @@ public sealed partial class LauncherThemePlayback : UserControl
     internal async Task PlayLauncherIntroAsync(LauncherThemePack theme, Func<string, string> text, bool reduceMotion)
     {
         bool useLayeredRenderer = theme.SupportsLayeredScenePlayback;
-        if (reduceMotion || _highContrast || (!useLayeredRenderer && theme.LauncherIntroVideo is null && theme.LauncherIntroFrames.Count == 0))
+        if (reduceMotion || _highContrast ||
+            (!useLayeredRenderer && theme.LauncherIntroVideo is null && theme.LauncherIntroFrames.Count == 0))
             return;
 
         if (_run is { IsIntro: true } existing)
@@ -346,15 +348,19 @@ public sealed partial class LauncherThemePlayback : UserControl
             else if (useLayeredRenderer)
                 await StartWebRendererAsync(run, theme);
             else if (!TryStartFrames(run, theme.FrameDurationMilliseconds, ResolveFrames(theme, theme.LauncherIntroFrames), []))
-                return;
+                throw new InvalidOperationException("The intro frame sequence is missing.");
 
             await run.Finished.Task.WaitAsync(IntroWatchdog, run.Token);
+            if (IsActive(run) && (run.WebFailed || run.MediaFailed))
+                PlaybackFailed?.Invoke(run.WebFailed ? "themePlaybackWebFailed" : "themePlaybackMediaFailed");
         }
         catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { }
         catch (Exception error) when (IsPlaybackError(error))
         {
             ThemeLog($"开场动画未能播放：{error}");
             Debug.WriteLine($"Launcher theme intro could not play: {error.Message}");
+            if (IsActive(run))
+                PlaybackFailed?.Invoke(run.Renderer is not null ? "themePlaybackWebFailed" : "themePlaybackMediaFailed");
         }
         finally
         {
@@ -363,7 +369,7 @@ public sealed partial class LauncherThemePlayback : UserControl
     }
 
     internal async Task<bool> ShowGameLaunchAsync(LauncherThemePack? theme, Func<string, string> text,
-        bool reduceMotion, int statusBarScalePercent)
+        bool reduceMotion, int statusBarScalePercent, bool isPreview = false)
     {
         if (BeginPlayback(theme, text, isIntro: false, reduceMotion) is not { } run)
             return false;
@@ -386,14 +392,14 @@ public sealed partial class LauncherThemePlayback : UserControl
 
             if (theme is null || reduceMotion || _highContrast)
             {
-                // 这里只出状态条、没有场景画面 —— 屏幕看起来就是「黑底 + 角标」。
+                // 无主题、减少动画或高对比度时只展示真实加载进度。
                 ThemeLog($"加载画面走了兜底分支：theme={(theme is null ? "null" : theme.Id)} " +
                     $"reduceMotion={reduceMotion} highContrast={_highContrast}");
-                ShowStatusPanel("themeLoadingFallbackTitle");
+                ShowStatusPanel();
             }
             else if (theme.GameLaunchLoopVideo is not null || theme.SupportsLayeredScenePlayback)
             {
-                await StartWebRendererAsync(run, theme);
+                await StartWebRendererAsync(run, theme, isPreview);
             }
             else if (TryStartFrames(run, theme.FrameDurationMilliseconds, ResolveFrames(theme, theme.GameLaunchIntroFrames),
                          ResolveFrames(theme, theme.GameLaunchLoopFrames)))
@@ -405,8 +411,7 @@ public sealed partial class LauncherThemePlayback : UserControl
                 // 既不是分层场景、也没有帧序列可用 —— 同样只剩状态条。
                 ThemeLog($"加载画面无可用素材：pack={theme.Id} layered={theme.SupportsLayeredScenePlayback} " +
                     $"frames={theme.GameLaunchIntroFrames.Count}/{theme.GameLaunchLoopFrames.Count}");
-                ReleaseSoundtrack(run);
-                ShowStatusPanel("themeLoadingFallbackTitle");
+                ReportGameFailure(run, "themePlaybackMediaFailed");
             }
         }
         catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { }
@@ -414,13 +419,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         {
             ThemeLog($"加载画面未能播放：{error}");
             Debug.WriteLine($"Game theme could not play: {error.Message}");
-            if (IsActive(run))
-            {
-                ReleaseSoundtrack(run);
-                ReleaseWebRenderer(run);
-                ClearFrames();
-                ShowStatusPanel("themeLoadingFallbackTitle");
-            }
+            ReportGameFailure(run, "themePlaybackMediaFailed");
         }
 
         // WebView 首帧到达时 MarkFirstFrame 会补推当前状态。纯文字回退没有首帧。
@@ -443,7 +442,16 @@ public sealed partial class LauncherThemePlayback : UserControl
 
     private void PublishLoadingStatus(PlaybackRun run)
     {
-        if (!IsActive(run) || !run.FirstFrame.Task.IsCompletedSuccessfully || run.WebFailed || run.Core is not { } core)
+        if (!IsActive(run))
+            return;
+        if (FallbackPanel.Visibility == Visibility.Visible)
+        {
+            FallbackTitle.Text = run.LoadingInformation is null && run.LoadingPercentage is null
+                ? _text("themeLoadingFallbackTitle")
+                : FormatLoadingStatus(run.LoadingTextLayout, run.LoadingInformation, run.LoadingPercentage, _text);
+            return;
+        }
+        if (!run.FirstFrame.Task.IsCompletedSuccessfully || run.WebFailed || run.Core is not { } core)
             return;
 
         string information = NormalizeLoadingInformation(run.LoadingInformation, _text);
@@ -678,7 +686,40 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
     }
 
-    private async Task StartWebRendererAsync(PlaybackRun run, LauncherThemePack theme)
+    private async Task StartWebRendererAsync(PlaybackRun run, LauncherThemePack theme, bool isPreview = false)
+    {
+        Task startup = InitializeRendererAsync(run, theme);
+        Task completed = await Task.WhenAny(startup, Task.Delay(FrameStallThresholdMilliseconds, run.Token));
+        if (completed != startup && IsActive(run) && !run.FirstFrame.Task.IsCompleted)
+        {
+            // The first frame takes over from the preparation indicator. A slow
+            // WebView2 controller must not hold up the actual game launch.
+            ShowStatusPanel();
+            // Start the preview's dismissal timer only after the first frame,
+            // otherwise it can expire before a slow controller reports failure.
+            if (!run.IsIntro && !isPreview)
+                return;
+        }
+        await startup;
+    }
+
+    private async Task InitializeRendererAsync(PlaybackRun run, LauncherThemePack theme)
+    {
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(run.Token);
+        startup.CancelAfter(WebStartupTimeout);
+        try
+        {
+            await InitializeRendererCoreAsync(run, theme, startup.Token);
+        }
+        catch (OperationCanceledException) when (run.Token.IsCancellationRequested) { }
+        catch (Exception error) when (IsPlaybackError(error))
+        {
+            if (IsActive(run))
+                ReportWebFailure(run, startup.IsCancellationRequested ? "Renderer startup timed out." : error.Message);
+        }
+    }
+
+    private async Task InitializeRendererCoreAsync(PlaybackRun run, LauncherThemePack theme, CancellationToken startup)
     {
         string rendererRoot = Path.Combine(AppContext.BaseDirectory, "assets", "themeplayer");
         var files = RendererFiles.ToDictionary(name => "/" + name,
@@ -704,7 +745,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         ThemeLog("渲染器已加入可视树");
         run.WebInitialization = renderer.EnsureCoreWebView2Async().AsTask();
         ThemeLog("已发起 CoreWebView2 初始化");
-        await run.WebInitialization.WaitAsync(WebStartupTimeout, run.Token);
+        await run.WebInitialization.WaitAsync(startup);
         ThemeLog("CoreWebView2 初始化完成");
         if (!IsActive(run))
             return;
@@ -749,7 +790,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         renderer.CoreProcessFailed += ThemeRenderer_ProcessFailed;
         renderer.WebMessageReceived += ThemeRenderer_WebMessageReceived;
         core.Navigate(run.DocumentUri.AbsoluteUri);
-        await run.FirstFrame.Task.WaitAsync(WebStartupTimeout, run.Token);
+        await run.FirstFrame.Task.WaitAsync(startup);
     }
 
     private static void ServeRendererFile(CoreWebView2 core, CoreWebView2WebResourceRequestedEventArgs args,
@@ -874,25 +915,36 @@ public sealed partial class LauncherThemePlayback : UserControl
 
     private void ReportWebFailure(PlaybackRun run, string message)
     {
-        if (run.WebFailed)
+        if (!IsActive(run) || run.WebFailed)
             return;
         ThemeLog($"渲染器失败（mode={run.Mode}）：{message}");
         run.WebFailed = true;
         ReleaseSoundtrack(run);
         if (!run.IsIntro)
-        {
-            if (run.Renderer is { } renderer)
-                renderer.Visibility = Visibility.Collapsed;
-            ShowStatusPanel("themeLoadingFallbackTitle");
-            // Do not close a WebView from inside its own ProcessFailed callback.
-            _ = DispatcherQueue.TryEnqueue(() =>
-            {
-                if (IsActive(run))
-                    ReleaseWebRenderer(run);
-            });
-        }
+            ReportGameFailure(run, "themePlaybackWebFailed");
         run.FirstFrame.TrySetResult();
         run.Finished.TrySetResult();
+    }
+
+    private void ReportGameFailure(PlaybackRun run, string key)
+    {
+        if (!IsActive(run) || run.FailureReported)
+            return;
+        run.FailureReported = true;
+        ReleaseSoundtrack(run);
+        ClearFrames();
+        if (run.Renderer is { } renderer)
+            renderer.Visibility = Visibility.Collapsed;
+        ShowStatusPanel();
+        run.FirstFrame.TrySetResult();
+        // The shell may immediately dismiss a preview. Never close WebView2
+        // from its ProcessFailed callback or notify a replacement playback.
+        _ = DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!IsActive(run)) return;
+            ReleaseWebRenderer(run);
+            PlaybackFailed?.Invoke(key);
+        });
     }
 
     private void ReleaseWebRenderer(PlaybackRun run)
@@ -900,14 +952,14 @@ public sealed partial class LauncherThemePlayback : UserControl
         if (run.Renderer is not { } renderer)
             return;
         run.Renderer = null;
-        renderer.NavigationStarting -= ThemeRenderer_NavigationStarting;
-        renderer.NavigationCompleted -= ThemeRenderer_NavigationCompleted;
-        renderer.CoreProcessFailed -= ThemeRenderer_ProcessFailed;
-        renderer.WebMessageReceived -= ThemeRenderer_WebMessageReceived;
         try
         {
             if (run.Core is { } core)
             {
+                renderer.NavigationStarting -= ThemeRenderer_NavigationStarting;
+                renderer.NavigationCompleted -= ThemeRenderer_NavigationCompleted;
+                renderer.CoreProcessFailed -= ThemeRenderer_ProcessFailed;
+                renderer.WebMessageReceived -= ThemeRenderer_WebMessageReceived;
                 if (run.ResourceRequest is { } request)
                     core.WebResourceRequested -= request;
                 core.ClearVirtualHostNameToFolderMapping(ThemeAssetHost);
@@ -930,7 +982,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         if (initialization is not null)
         {
             try { await initialization; }
-            catch (Exception error) when (IsPlaybackError(error) || error is OperationCanceledException)
+            catch (Exception error) when (IsPlaybackError(error))
             {
                 Debug.WriteLine($"Theme renderer initialization ended: {error.Message}");
             }
@@ -1095,6 +1147,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         player.MediaEnded += (_, _) => run.Finished.TrySetResult();
         player.MediaFailed += (_, args) =>
         {
+            run.MediaFailed = true;
+            ThemeLog($"开场视频无法播放：{args.ErrorMessage}");
             Debug.WriteLine($"Theme intro video could not play: {args.ErrorMessage}");
             run.Finished.TrySetResult();
         };
@@ -1190,7 +1244,8 @@ public sealed partial class LauncherThemePlayback : UserControl
 
     private static bool IsPlaybackError(Exception error) => error is InvalidOperationException or IOException or
         UnauthorizedAccessException or COMException or ArgumentException or TimeoutException or NotSupportedException or
-        InvalidCastException or NotImplementedException or ObjectDisposedException;
+        InvalidCastException or NotImplementedException or ObjectDisposedException or DllNotFoundException or
+        TypeLoadException or BadImageFormatException or OperationCanceledException;
 
     private static string[] ResolveFrames(LauncherThemePack theme, IReadOnlyList<string> frames) =>
         frames.Select(frame => ResolvePath(theme, frame)).ToArray();
@@ -1266,8 +1321,12 @@ public sealed partial class LauncherThemePlayback : UserControl
     {
         if (_frames.Length == 0 || !IsActive(run))
             return;
+        run.MediaFailed = true;
         Debug.WriteLine($"Theme frame could not be decoded: {message}");
-        FinishFrames(run);
+        if (run.IsIntro)
+            FinishFrames(run);
+        else
+            ReportGameFailure(run, "themePlaybackMediaFailed");
     }
 
     private void FinishFrames(PlaybackRun run)
@@ -1281,7 +1340,7 @@ public sealed partial class LauncherThemePlayback : UserControl
         else
         {
             ClearFrames();
-            ShowStatusPanel("themeLoadingFallbackTitle");
+            ShowStatusPanel();
             run.FirstFrame.TrySetResult();
         }
     }
@@ -1393,12 +1452,18 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
     }
 
-    private void ShowStatusPanel(string titleKey)
+    private void ShowStatusPanel()
     {
+        if (_run is not { } run || !IsActive(run))
+            return;
         PlaybackRoot.Background = new SolidColorBrush(_fallbackBackground);
-        FallbackTitle.Text = _text(titleKey);
         FallbackPanel.Visibility = Visibility.Visible;
         FallbackProgressRing.IsActive = !_reduceMotion;
+        FallbackProgressRing.Visibility = _reduceMotion ? Visibility.Collapsed : Visibility.Visible;
+        if (run.IsIntro)
+            FallbackTitle.Text = _text("themeLoadingProgressUnknown");
+        else
+            PublishLoadingStatus(run);
     }
 
     private void HideStatusPanel()
@@ -1472,6 +1537,8 @@ public sealed partial class LauncherThemePlayback : UserControl
         }
 
         internal bool IsIntro { get; }
+        internal bool FailureReported { get; set; }
+        internal bool MediaFailed { get; set; }
         internal string Mode => IsIntro ? "launcher" : "game";
         internal bool ReduceMotion { get; }
         internal CancellationTokenSource Cancellation { get; } = new();

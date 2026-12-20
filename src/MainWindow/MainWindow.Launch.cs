@@ -76,6 +76,7 @@ public sealed partial class MainWindow
 
     /// <summary>闪电（MDL2/Fluent 同码位，E945）：这一步包含着色器编译。</summary>
     private const string FlashGlyph = "\uE945";
+    private const string DownloadGlyph = "\uE896";
     /// <summary>文件夹（E8B7）：还没选游戏目录时按钮上就是这个图标，点它去选目录。</summary>
     private const string FolderGlyph = "\uE8B7";
 
@@ -262,7 +263,7 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// 目录刷新后记住的版本已经不存在、被面板清掉时重算按钮与副标题：
-    /// 否则副标题还写着旧版本，按钮永远停在「切换版本」。
+    /// 否则副标题还写着旧版本，按钮永远停在「更新仓库」。
     /// </summary>
     private void RefreshSelectionAfterCatalog()
     {
@@ -754,7 +755,7 @@ public sealed partial class MainWindow
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
 
-        // 没部署：按钮本身就是「一键部署」，不需要再解释一句。
+        // 没部署：按钮本身就是「部署仓库」，不需要再解释一句。
         if (installed is null)
             return string.Empty;
 
@@ -879,8 +880,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 启动按钮是一条链：预检（游戏路径 / 缓存）→ 部署（未装 / 版本不一致）→ 编译着色器
-    /// （开关打开且未编译）→ 启动。点击一次就跑完，界面上只看到按钮文案与进度在往前走。
+    /// 部署或更新只安装选中的版本和组件。用户再次点击后才进入编译或启动流程。
     /// </summary>
     private async Task RunLaunchFlowAsync()
     {
@@ -925,6 +925,8 @@ public sealed partial class MainWindow
             return;
         }
 
+        var installedBefore = LauncherRuntime.InstalledFor(repo);
+        string? installAction = RepositoryInstallAction(installedBefore, requestedVersion);
         var requiredExtras = new RequiredExtraPolicy();
         _forceStoppedByUser = false;
         _launchFlowStartedAt = DateTime.UtcNow;
@@ -940,6 +942,7 @@ public sealed partial class MainWindow
         _launchFailureReported = false;
         string failureStage = "launch-preflight";
         bool openFullProfileSettingsAfterExit = false;
+        bool askGraphicsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
         bool memoryCleanedThisLaunch = false;
         bool lowMemoryWarnedThisLaunch = false;
@@ -956,7 +959,7 @@ public sealed partial class MainWindow
         try
         {
             UpdateForceStopButton();
-            await BeginGameLaunchLoadingAsync();
+            await BeginGameLaunchLoadingAsync(installAction);
             token.ThrowIfCancellationRequested();
             // 每次启动前轻量对比云端契约（If-None-Match + 短超时）：有变更立刻更新，404/断网优雅沿用本地。
             await EnsureRepositoryCatalogAsync(job, token).ConfigureAwait(true);
@@ -964,43 +967,44 @@ public sealed partial class MainWindow
 
             // 启动前预检游戏路径（issue #39 / #43）：只查这份契约真的用到的路径。
             // 缺了当场提示去「设置 → 游戏目录」，绝不先把端口拉起来让它在终端里喊找不到游戏。
-            if (!await PreflightGamePathAsync(job, repo, adapter, requestedVersion).ConfigureAwait(true))
+            if (installAction is null && !await PreflightGamePathAsync(job, repo, adapter, requestedVersion).ConfigureAwait(true))
             {
                 job.Finish(LauncherJobState.Failed, null, _launchHintOverride);
                 return;
             }
 
-            // 点下去之前先看清"这一步到底要做什么"：已装好、只是没编译，就走"只编译"。
-            var installedBefore = LauncherRuntime.InstalledFor(repo);
-            string wantedVersion = requestedVersion;
-            bool needsInstall = installedBefore is null
-                || (wantedVersion.Length > 0
-                    && !string.Equals(installedBefore.Version, wantedVersion, StringComparison.OrdinalIgnoreCase));
-            RepositoryVersion? beforeContract = installedBefore is not null
-                ? VersionFor(repo, installedBefore.Version)
-                : null;
-            if (installedBefore is not null
-                && beforeContract is { ShaderCache: { Supported: true, Precompile: not null } }
-                && settings.IsPrecompileUnsupported(repo, installedBefore.Version))
+            failureStage = "deploy-install";
+            // A vanished local installation during catalog refresh must never turn
+            // a replacement download into an implicit game launch.
+            installAction ??= RepositoryInstallAction(LauncherRuntime.InstalledFor(repo), requestedVersion);
+            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, requiredExtras, token,
+                () => installAction ??= "launchDeployNow")
+                .ConfigureAwait(true);
+            if (installed is null)
+                return;
+            if (installAction is not null)
+            {
+                token.ThrowIfCancellationRequested();
+                job.Finish(LauncherJobState.Done, installed);
+                RenderRepositorySelection();
+                return;
+            }
+
+            RepositoryVersion? installedContract = VersionFor(repo, installed.Version);
+            if (installedContract is { ShaderCache: { Supported: true, Precompile: not null } }
+                && settings.IsPrecompileUnsupported(repo, installed.Version))
             {
                 settings.Precompile.Unsupported.Remove(repo);
                 LauncherRuntime.Save();
             }
-            bool contractDisablesPrecompile = beforeContract is { ShaderCache.Supported: false };
-            bool shadersTranslated = installedBefore is not null && ShadersReady(repo, installedBefore.Version);
+            bool canPrecompile = SupportsLaunchPrecompile(installedContract, adapter, settings, repo, installed.Version);
+            bool shadersTranslated = ShadersReady(repo, installed.Version);
             // 翻译过一次不再翻译，但管线预热是另一件事：它得等端口攒出"已知管线"，所以有补跑窗口。
             bool pipelinesPending = false;
-            if (settings.Precompile.OnLaunch && !contractDisablesPrecompile && shadersTranslated && installedBefore is { } ready)
-                pipelinesPending = PipelineWarmupPending(job, settings, repo, ready.Version);
+            if (settings.Precompile.OnLaunch && canPrecompile && shadersTranslated)
+                pipelinesPending = PipelineWarmupPending(job, settings, repo, installed.Version);
             bool needsCompile = settings.Precompile.OnLaunch
-                && !contractDisablesPrecompile
-                && (installedBefore is null || !shadersTranslated || pipelinesPending);
-
-            failureStage = "deploy-install";
-            var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, requiredExtras, token)
-                .ConfigureAwait(true);
-            if (installed is null)
-                return;
+                && canPrecompile && (!shadersTranslated || pipelinesPending);
 
             // 启动前预检缓存目录：建出来再试写一次，失败就带着完整路径说清是哪一步（issue #39 / #43）。
             failureStage = "launch-cache";
@@ -1018,7 +1022,6 @@ public sealed partial class MainWindow
                 return;
             }
 
-            RepositoryVersion? installedContract = VersionFor(repo, installed.Version);
             if (installedContract is { ShaderCache.Supported: false })
             {
                 needsCompile = false;
@@ -1029,7 +1032,7 @@ public sealed partial class MainWindow
                     job.Log("云端契约声明该版本无需离线预编译，已跳过并直接启动游戏");
                 }
             }
-            else if (settings.Precompile.OnLaunch && !needsCompile && shadersTranslated)
+            else if (settings.Precompile.OnLaunch && canPrecompile && !needsCompile && shadersTranslated)
             {
                 // extras 若刚合并了新的社区管线种子（drawn-pipelines.txt），索引指纹会变：复查一次是否需要补热。
                 pipelinesPending = PipelineWarmupPending(job, settings, repo, installed.Version);
@@ -1046,7 +1049,7 @@ public sealed partial class MainWindow
 
                 // 按钮写着「编译着色器」且本次预编译真的成功完成时，才停在这里等待用户点「启动游戏」；
                 // 若可选预编译失败或被跳过，继续进入启动流程，避免按钮永远卡在「编译着色器」的静默死循环里。
-                if (precompileOutcome == PrecompileOutcome.Succeeded && !needsInstall && !shadersTranslated)
+                if (precompileOutcome == PrecompileOutcome.Succeeded && !shadersTranslated)
                 {
                     job.Finish(LauncherJobState.Done);
                     await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
@@ -1069,11 +1072,12 @@ public sealed partial class MainWindow
             if (portProfile is not null && !settings.HasPortProfilePrompted(repo))
             {
                 PortProfileFirstLaunchAction firstLaunchAction =
-                    await PromptPortProfileFirstLaunchAsync(job, repo, portProfile, installed.PortDir, token)
+                    await PromptPortProfileFirstLaunchAsync(job, repo, portProfile, installed.PortDir, installed.Version, token)
                         .ConfigureAwait(true);
-                if (firstLaunchAction == PortProfileFirstLaunchAction.OpenFullSettings)
+                if (firstLaunchAction is PortProfileFirstLaunchAction.OpenFullSettings or PortProfileFirstLaunchAction.AskAi)
                 {
-                    openFullProfileSettingsAfterExit = true;
+                    openFullProfileSettingsAfterExit = firstLaunchAction == PortProfileFirstLaunchAction.OpenFullSettings;
+                    askGraphicsAfterExit = firstLaunchAction == PortProfileFirstLaunchAction.AskAi;
                     job.Finish(LauncherJobState.Cancelled);
                     SetLaunchHint(null);
                     return;
@@ -1307,6 +1311,8 @@ public sealed partial class MainWindow
                     UpdateForceStopButton();
                     if (openFullProfileSettingsAfterExit)
                         OpenLaunchParamsSettingsForRepo(repo);
+                    else if (askGraphicsAfterExit && LauncherAuth.IsSignedIn)
+                        AiChatDrawer.OpenGraphicsQuestion(repo, _text.Language, LaunchButton, _reduceMotion);
                 }
             }
         }
@@ -1317,7 +1323,7 @@ public sealed partial class MainWindow
     /// 仅当用户选择「前往完整专项设置」时收起载入态并跳转到「设置 → 启动参数」。
     /// </summary>
     private async Task<PortProfileFirstLaunchAction> PromptPortProfileFirstLaunchAsync(
-        LauncherJob job, string repo, PortLaunchProfile profile, string? installDir, CancellationToken token)
+        LauncherJob job, string repo, PortLaunchProfile profile, string? installDir, string build, CancellationToken token)
     {
         if (_closed || Root.XamlRoot is not { } xamlRoot)
             return PortProfileFirstLaunchAction.SkipAndLaunch;
@@ -1341,7 +1347,7 @@ public sealed partial class MainWindow
                     DispatcherQueue,
                     token,
                     AttachDialogBackSound,
-                    installDir).ConfigureAwait(true);
+                    installDir, build).ConfigureAwait(true);
             }
             catch (Exception error) when (error is System.Runtime.InteropServices.COMException
                                               or InvalidOperationException)
@@ -1364,6 +1370,9 @@ public sealed partial class MainWindow
 
         switch (result.Action)
         {
+            case PortProfileFirstLaunchAction.AskAi:
+                job.Log("已暂停启动，打开 AI 画质咨询。");
+                break;
             case PortProfileFirstLaunchAction.SaveAndLaunch:
                 job.Log($"首次专项配置（{profile.Id}）：已保存 {result.SavedCount} 项改动并继续启动");
                 break;
@@ -1418,14 +1427,13 @@ public sealed partial class MainWindow
     /// 校验通过后登记，同时补一条旧版启动路径需要的 InstalledPort。
     /// </summary>
     private async Task<InstalledPort?> EnsureInstalledAsync(LauncherJob job, LauncherAdapter? adapter, string repo,
-        string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token)
+        string wanted, RequiredExtraPolicy requiredExtras, CancellationToken token, Action onDeployment)
     {
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
-        bool needsInstall = installed is null
-            || (wanted.Length > 0 && !string.Equals(installed.Version, wanted, StringComparison.OrdinalIgnoreCase));
-        if (!needsInstall && installed!.IsAdopted)
+        bool needsInstall = RepositoryInstallAction(installed, wanted) is not null;
+        if (!needsInstall && installed!.IsAdopted && VersionFor(repo, targetVersion) is not { Retired: true })
         {
             var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
                 repo, targetVersion, token).ConfigureAwait(true);
@@ -1433,6 +1441,7 @@ public sealed partial class MainWindow
             {
                 // A damaged imported executable may have a verified official build beside it,
                 // or can be repaired from the catalog. Re-enter the normal install path below.
+                wanted = targetVersion;
                 needsInstall = true;
             }
             else if (!string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
@@ -1471,7 +1480,10 @@ public sealed partial class MainWindow
             return installed;
         }
 
-        StartStage(_text.Get("launchDeploying"));
+        // A same-version repair discovered during verification is also deployment-only.
+        onDeployment();
+        string action = _text.Get(RepositoryInstallAction(installed, wanted) ?? "launchDeployNow");
+        StartStage(action);
         int downloadGeneration = _stageGeneration;
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         var progress = new Progress<(long Received, long Total)>(value =>
@@ -1482,7 +1494,7 @@ public sealed partial class MainWindow
             double? stagePercent = LaunchProgressPresentation.StagePercent(value.Received, value.Total);
             string text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchDownloadingFormat"),
                 LauncherPaths.FormatBytes(value.Received), LauncherPaths.FormatBytes(value.Total));
-            job.SetProgress((stagePercent ?? 0) / 100 * DeployBandEnd, "部署仓库", text);
+            job.SetProgress((stagePercent ?? 0) / 100 * DeployBandEnd, action, text);
             UpdateStageCaption(text, stagePercent);
         });
 
@@ -1518,7 +1530,8 @@ public sealed partial class MainWindow
             token.ThrowIfCancellationRequested();
             string stage = result.Failure is RepositoryInstallFailure.Network or RepositoryInstallFailure.Quota
                 or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
-            ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString());
+            if (result.Failure != RepositoryInstallFailure.MirrorQuota)
+                ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString());
             job.Log(result.Message, "error");
             await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result), result.PublicDownload404)
                 .ConfigureAwait(true);
@@ -1552,7 +1565,7 @@ public sealed partial class MainWindow
         }
 
         // 装完就把选择对齐到实际这个版本，并落盘：否则下次打开仍然拿着旧版本名，
-        // 按钮会一直显示「切换版本」。
+        // 按钮会一直显示「更新仓库」。
         RepositoryPickerPanel.AdoptSelection(repo, port.Version);
         PersistSelectedRepository();
         UpdateLaunchAvailability();
@@ -1973,6 +1986,7 @@ public sealed partial class MainWindow
             token.ThrowIfCancellationRequested();
             if (_closed) return false;
             string name = Localized(extra.Titles, extra.Id);
+            bool mirrorQuota = false;
             async Task<RepositoryExtraInstallOutcome> InstallAsync()
             {
                 string caption = string.Format(CultureInfo.CurrentCulture, _text.Get("requiredExtraProgress"), name);
@@ -1983,6 +1997,7 @@ public sealed partial class MainWindow
                     var result = await RepositoryExtras.EnsureAsync(extra, target, Path.Combine(installed.PortDir, installed.Exe),
                         installed.PortDir, environment, (line, level) => job.Log(line, level),
                         (_, _) => { }, token, repo, installed.Version);
+                    mirrorQuota = result.MirrorQuota;
                     if (!result.Ok) job.Log($"必需运行库 {extra.Id} 安装失败：{result.Message}", "error");
                     return result;
                 }
@@ -1990,7 +2005,7 @@ public sealed partial class MainWindow
             }
 
             var status = await requiredExtras.EnsureAsync(repo, installed.Version, extra, target,
-                installed.PortDir, InstallAsync, prompt => AskRequiredExtraAsync(name, prompt, token), token);
+                installed.PortDir, InstallAsync, prompt => AskRequiredExtraAsync(name, prompt, token, mirrorQuota), token);
             if (_closed || status == RequiredExtraResult.Cancelled)
                 return false;
             if (status == RequiredExtraResult.ContinuedOnce)
@@ -2031,7 +2046,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<RequiredExtraChoice> AskRequiredExtraAsync(string name, RequiredExtraPrompt prompt,
-        CancellationToken token)
+        CancellationToken token, bool mirrorQuota)
     {
         token.ThrowIfCancellationRequested();
         if (_closed || Root.XamlRoot is not { } root)
@@ -2044,6 +2059,8 @@ public sealed partial class MainWindow
             RequiredExtraPrompt.Retry => "requiredExtraFailed",
             _ => "requiredExtraIntegrity",
         }), name);
+        if (mirrorQuota)
+            body += "\n\n" + LauncherConnectionText.Get(_text.Language, "quotaRefused");
         var dialog = LauncherDialog.Create(root, theme, _text.Get("requiredExtraTitle"),
             LauncherDialog.Scroll(LauncherDialog.Text(body, theme)),
             primaryButtonText: _text.Get(prompt == RequiredExtraPrompt.Install ? "updateInstall" : "themeStoreRetry"),
@@ -2301,6 +2318,11 @@ public sealed partial class MainWindow
             // 玩家再次点击启动仍跳过必需组件（如 larp 的 shader-replace）反复报退出码 1。
             _extrasTempSkippedInLaunch.Add(TempExtraSkipKey(repo, extra.Id));
             job.Log($"可选文件 {extra.Id}：安装失败 —— {outcome.Message}", "error");
+            if (outcome.MirrorQuota)
+            {
+                SetLaunchHint(LauncherConnectionText.Get(_text.Language, "quotaRefused"));
+                continue;
+            }
             // 没配代理导致的失败，提示要指到「连接」那页去 —— 否则用户只会反复点启动。
             SetLaunchHint(outcome.NeedsProxy
                 ? string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallNoProxyFormat"), extra.Id)
@@ -2957,15 +2979,18 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>
-    /// 启动按钮的文案与图标。三种状态：
-    /// <list type="bullet">
-    /// <item>没选游戏目录 → 文件夹图标 +「选择游戏目录」（点了打开目录选择，不启动）</item>
-    /// <item>选了目录、没部署 →「一键部署」；版本不一致 →「切换版本」</item>
-    /// <item>已部署 →「编译着色器」/「启动游戏」</item>
-    /// </list>
-    /// 图标表示"这一步包含着色器编译"：部署 / 切换看开关，启动看缓存是否已编译完成。
-    /// </summary>
+    private static string? RepositoryInstallAction(InstalledPort? installed, string wanted) =>
+        installed is null ? "launchDeployNow" :
+        wanted.Length > 0 && !LauncherRepositoryInstall.Same(installed.Version, wanted) ? "launchSwitchVersion" : null;
+
+    // ShadersReady also returns true for repositories that never need precompilation.
+    // Only a supported contract or an adapter fallback can warrant a lightning icon.
+    private static bool SupportsLaunchPrecompile(RepositoryVersion? contract, LauncherAdapter? adapter,
+        LauncherSettings settings, string repo, string version) =>
+        contract is { ShaderCache: { Supported: true, Precompile: not null } } ||
+        (contract is not { ShaderCache.Supported: false } && !settings.IsPrecompileUnsupported(repo, version)
+            && adapter is not null && LauncherPrecompile.Support(adapter).Supported);
+
     private void UpdateLaunchAvailability()
     {
         if (LaunchLabel is null)
@@ -2989,7 +3014,7 @@ public sealed partial class MainWindow
         string? repo = SelectedRepository;
         var settings = LauncherRuntime.Settings;
         string labelKey;
-        bool lightning = false;
+        string? glyph = null;
 
         if (repo is null)
         {
@@ -3003,32 +3028,26 @@ public sealed partial class MainWindow
         {
             var installed = LauncherRuntime.InstalledFor(repo);
             string wanted = RepositoryPickerPanel.SelectedVersion;
-            if (installed is null)
+            if (RepositoryInstallAction(installed, wanted) is { } installAction)
             {
-                labelKey = "launchDeployNow";
-                lightning = settings.Precompile.OnLaunch;
-            }
-            else if (wanted.Length > 0 && !string.Equals(installed.Version, wanted, StringComparison.OrdinalIgnoreCase))
-            {
-                labelKey = "launchSwitchVersion";
-                lightning = settings.Precompile.OnLaunch;
-            }
-            else if (settings.Precompile.OnLaunch && !ShadersReady(repo, installed.Version))
-            {
-                labelKey = "launchCompileShaders";
-                lightning = true;
+                labelKey = installAction;
+                glyph = DownloadGlyph;
             }
             else
             {
-                labelKey = "launch";
-                lightning = ShadersReady(repo, installed.Version);
+                string version = installed!.Version;
+                bool supported = SupportsLaunchPrecompile(VersionFor(repo, version), LauncherRuntime.AdapterFor(repo),
+                    settings, repo, version);
+                bool ready = supported && ShadersReady(repo, version);
+                labelKey = supported && settings.Precompile.OnLaunch && !ready ? "launchCompileShaders" : "launch";
+                if (supported && (settings.Precompile.OnLaunch || ready)) glyph = FlashGlyph;
             }
         }
 
         LaunchButton.IsEnabled = true;
         LaunchLabel.Text = _text.Get(labelKey);
-        LaunchGlyph.Glyph = FlashGlyph;
-        LaunchGlyph.Visibility = lightning ? Visibility.Visible : Visibility.Collapsed;
+        LaunchGlyph.Glyph = glyph ?? string.Empty;
+        LaunchGlyph.Visibility = glyph is not null ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
     }
 

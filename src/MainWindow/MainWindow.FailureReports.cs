@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         {
             using var handler = LauncherConnectionHttp.CreateHandler(
                 LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            using var http = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
             await LauncherCrashReporter.FlushPendingReportsAsync([FailureQueue], null, http, cancellation)
                 .ConfigureAwait(false);
         }

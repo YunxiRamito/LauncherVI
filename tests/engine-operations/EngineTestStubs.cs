@@ -100,7 +100,6 @@ internal static class LauncherExe
 
 internal enum LauncherNetworkScope { Download }
 internal enum LauncherProxyMode { Disabled, System, Manual }
-internal enum LauncherConnectionSource { GitHub, GhproxyNet, GhProxyCom, Ghfast }
 
 internal sealed class LauncherConnectionSettings
 {
@@ -108,18 +107,9 @@ internal sealed class LauncherConnectionSettings
         (LauncherProxyMode.Disabled, null);
 }
 
-internal sealed record LauncherConnectionResolution(LauncherConnectionSource EffectiveSource);
-
 internal static class LauncherConnectionRuntime
 {
     internal static LauncherConnectionSettings Settings { get; } = new();
-    internal static object? LastProbeResults => null;
-}
-
-internal static class LauncherConnectionRoutes
-{
-    internal static LauncherConnectionResolution Resolve(LauncherConnectionSettings settings, object? probes) =>
-        new(LauncherConnectionSource.GitHub);
 }
 
 internal sealed class SaveSettings

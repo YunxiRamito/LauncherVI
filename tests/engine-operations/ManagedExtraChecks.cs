@@ -72,6 +72,10 @@ internal static class ManagedExtraChecks
         var bad = await ManagedExtraInstaller.InstallAsync(plan!, () => Plan(), default, (file, path, _) =>
             File.WriteAllBytesAsync(path, file.FileName == names[2] ? [1] : data));
         check(bad == ManagedExtraResult.Failed && Preserved(), "bad last download leaves all files intact");
+        var quota = await ManagedExtraInstaller.InstallAsync(plan!, () => Plan(), default, (file, path, _) =>
+            file.FileName == names[1] ? throw new LauncherVI.RepositoryMirrorQuotaException() : File.WriteAllBytesAsync(path, data));
+        check(quota == ManagedExtraResult.MirrorQuota && Preserved(),
+            "CC quota refusal during staging preserves the installation and reports a distinct result");
         int read = 0;
         check(await Install(() => ++read == 1 ? Plan() : Plan(installed: Installed(stamp: "2"))) == ManagedExtraResult.Changed
             && Preserved(), "replacement installation while staging discards download");

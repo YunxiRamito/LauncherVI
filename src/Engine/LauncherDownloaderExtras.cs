@@ -15,6 +15,7 @@ namespace LauncherVI.Engine;
 internal readonly record struct RepositoryExtraInstallOutcome(bool Ok, string Message, bool NeedsProxy = false)
 {
     internal bool IntegrityFailure { get; init; }
+    internal bool MirrorQuota { get; init; }
 }
 
 /// <summary>安装器的日志出口：一行文字 + 级别（"info" / "warn" / "error"），与作业日志同一套级别名。</summary>
@@ -464,7 +465,7 @@ internal static class RepositoryExtras
         {
             var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token, repo, version)
                 .ConfigureAwait(false);
-            if (outcome.Ok)
+            if (outcome.Ok || outcome.MirrorQuota)
                 return outcome;
             integrityFailure = outcome.IntegrityFailure;
             log($"可选文件 {extra.Id}：启动器下载没成功（{outcome.Message}）", "warn");
@@ -563,7 +564,7 @@ internal static class RepositoryExtras
             // 用户会以为自己按了取消。这里换成明确的超时措辞。
             bool noProxy = ProxyEnvironment().Count == 0;
             return new(false, noProxy
-                ? "连接超时：15 秒内没能连上（这台机器没配代理，GitHub 与镜像多半都连不上）"
+                ? "连接超时：15 秒内没能连上（请检查网络和下载源）"
                 : "连接超时：15 秒内没能连上（检查代理是否可用）", noProxy);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
@@ -1283,13 +1284,13 @@ internal static class RepositoryExtras
     }
 
     /// <summary>
-    /// 候选地址按 <see cref="UrlCandidates"/> 的顺序逐个试；同一份文件用同一个 <c>.part</c>，换候选继续续传。
+    /// 同一份文件用同一个 <c>.part</c>，自动选源时从 CC 回退 R2 仍可续传。
     /// <paramref name="displayName"/> 只影响日志：缓存里的文件名是哈希，日志里仍要让人看出下的是什么。
     /// </summary>
     private static Task<RepositoryExtraInstallOutcome> DownloadWithFallbackAsync(RepositoryExtra extra,
         string url, string destination, string sha256, long declaredSize, ExtraLog log,
         Action<string, double?> report, CancellationToken token, string displayName = "") =>
-        DownloadCandidatesAsync(extra, UrlCandidates(url), destination, sha256, declaredSize, log, report, token,
+        DownloadCandidatesAsync(extra, [url], destination, sha256, declaredSize, log, report, token,
             TimeSpan.FromSeconds(25), displayName);
 
     private static bool IsIntegrityFailure(Exception error) =>
@@ -1301,15 +1302,14 @@ internal static class RepositoryExtras
         IReadOnlyList<string> candidates, string destination, string sha256, long declaredSize, ExtraLog log,
         Action<string, double?> report, CancellationToken token, TimeSpan idleTimeout, string displayName = "")
     {
+        using var online = new OnlineOperation(OnlineFeature.Dependencies, token);
         string shown = displayName.Length > 0 ? displayName : Path.GetFileName(destination);
         var failures = new List<string>();
         bool integrityFailure = false;
         foreach (string candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
-            string label = DescribeSource(candidate);
-            log($"可选文件 {extra.Id}：从 {label} 下载 {shown}" +
-                (declaredSize > 0 ? $"（登记 {LauncherPaths.FormatBytes(declaredSize)}）" : string.Empty), "info");
+            string label = "下载源";
             report($"正在下载 {shown}", null);
             try
             {
@@ -1321,12 +1321,23 @@ internal static class RepositoryExtras
                     report($"正在下载 {shown} · {size}",
                         value.Total > 0 ? Math.Clamp(value.Received * 100.0 / value.Total, 0, 100) : null);
                 });
-                var result = await LauncherNet.DownloadAsync(candidate, destination, MaxDownloadBytes, progress, token,
-                    sha256.Length > 0 ? sha256 : null, idleTimeout: idleTimeout).ConfigureAwait(false);
+                var result = await DownloadRoutedAsync(candidate, destination, declaredSize, MaxDownloadBytes, progress, token,
+                    sha256, idleTimeout, source =>
+                    {
+                        label = source;
+                        log($"可选文件 {extra.Id}：从 {label} 下载 {shown}" +
+                            (declaredSize > 0 ? $"（登记 {LauncherPaths.FormatBytes(declaredSize)}）" : string.Empty), "info");
+                    }).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 log($"可选文件 {extra.Id}：{shown} " +
                     $"{LauncherPaths.FormatBytes(result.Bytes)} 下载完成（{label}）", "info");
                 return new(true, "下载完成");
+            }
+            catch (RepositoryMirrorQuotaException error)
+            {
+                token.ThrowIfCancellationRequested();
+                log($"可选文件 {extra.Id}：{error.Message}", "warn");
+                return new(false, error.Message) { MirrorQuota = true };
             }
             catch (Exception error) when (error is OperationCanceledException or TimeoutException)
             {
@@ -1338,7 +1349,7 @@ internal static class RepositoryExtras
             {
                 token.ThrowIfCancellationRequested();
                 integrityFailure |= IsIntegrityFailure(error);
-                // 每个地址失败都要留痕：只报最后一个的话，用户根本看不出"直连和镜像都试过了"。
+                if (IsIntegrityFailure(error)) online.Complete(false);
                 failures.Add($"{label}：{error.Message}");
                 log($"可选文件 {extra.Id}：{label} 下载失败：{error.Message}", "warn");
             }
@@ -1351,60 +1362,57 @@ internal static class RepositoryExtras
             { IntegrityFailure = integrityFailure };
     }
 
-    /// <summary>
-    /// 候选地址：仅对 GitHub（github.com / *.githubusercontent.com）附加镜像与备用 gh 镜像，
-    /// 排第一的是「连接」页选中的镜像；非 GitHub 自建 CDN 地址直接返回原地址，避免硬拼镜像前缀导致先吃一次超时或 502。
-    /// </summary>
-    internal static IReadOnlyList<string> UrlCandidates(string url) =>
-        UrlCandidates(url, MirrorPrefix());
-
-    internal static IReadOnlyList<string> UrlCandidates(string url, string? preferredMirror)
+    // Older contracts pin these three DLLs to upstream. Map only exact paths and
+    // carry the original digest through both the CC and R2 transfers.
+    internal static string CanonicalExtraUrl(string url, string sha256)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || !IsGitHubHost(uri))
-            return [url];
-
-        var candidates = new List<string>();
-        if (!string.IsNullOrEmpty(preferredMirror))
-            candidates.Add(preferredMirror + url);
-        candidates.Add(url);
-        foreach (string mirror in ExtraMirrorPrefixes)
-            candidates.Add(mirror + url);
-        return candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        const string legacy = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/";
+        if (!url.StartsWith(legacy, StringComparison.Ordinal) || CacheKeyOf(sha256).Length == 0) return url;
+        string name = url[legacy.Length..];
+        return name is "amd_fidelityfx_loader_dx12.dll" or "amd_fidelityfx_upscaler_dx12.dll"
+            or "amd_fidelityfx_framegeneration_dx12.dll"
+            ? $"https://dl.ramirinko.top/FidelityFX/2.4.0/{name}" : url;
     }
 
-    private static bool IsGitHubHost(Uri uri) =>
-        uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
-
-    // 与「连接」页的 gh 镜像同源；只对 http(s) 直链有效（GitHub release / raw 都能套）。
-    private static readonly string[] ExtraMirrorPrefixes =
-    [
-        "https://ghproxy.net/",
-        "https://gh-proxy.com/",
-        "https://ghfast.top/",
-    ];
-
-    /// <summary>当前生效的镜像前缀（跟随「连接」页的选择）；不是镜像就 null。</summary>
-    private static string? MirrorPrefix()
+    internal static async Task<DownloadResult> DownloadRoutedAsync(string url, string destination,
+        long declaredSize, long maxBytes, IProgress<(long Received, long Total)>? progress,
+        CancellationToken token, string sha256, TimeSpan? idleTimeout = null, Action<string>? selected = null)
     {
+        token.ThrowIfCancellationRequested();
+        var original = new Uri(CanonicalExtraUrl(url, sha256), UriKind.Absolute);
+        string? expected = sha256.Length > 0 ? sha256 : null;
+        bool automatic = RepositoryDownloadRoutes.Automatic;
+        long offset = LengthOf(destination + ".part");
+        long remaining = declaredSize > 0 ? Math.Max(0, declaredSize - offset) : 0;
         try
         {
-            var source = LauncherConnectionRoutes
-                .Resolve(LauncherConnectionRuntime.Settings, LauncherConnectionRuntime.LastProbeResults)
-                .EffectiveSource;
-            return source switch
+            var route = await RepositoryDownloadRoutes.ResolveAsync(original, remaining, token,
+                declaredSize > 0 ? 0 : offset).ConfigureAwait(false);
+            if (route != original)
             {
-                LauncherConnectionSource.GhproxyNet => "https://ghproxy.net/",
-                LauncherConnectionSource.GhProxyCom => "https://gh-proxy.com/",
-                LauncherConnectionSource.Ghfast => "https://ghfast.top/",
-                _ => null,
-            };
+                selected?.Invoke("CC");
+                return await LauncherNet.DownloadAsync(route.AbsoluteUri, destination, maxBytes,
+                    progress, token, expected, idleTimeout).ConfigureAwait(false);
+            }
         }
-        catch (Exception error) when (error is InvalidOperationException or IOException)
+        catch (Exception error) when (!token.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
+            error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or TimeoutException)
         {
-            return null;
+            if (!automatic)
+            {
+                if (error is RepositoryMirrorQuotaException) throw;
+                if (error is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
+                    throw new RepositoryMirrorQuotaException();
+                if (error is InvalidDataException) throw new InvalidDataException("CC 下载内容校验失败。");
+                throw new IOException("CC 下载失败，请切换到 R2 下载。");
+            }
+            // The same .part and declared SHA-256 are used when continuing on R2.
         }
+        token.ThrowIfCancellationRequested();
+        selected?.Invoke(original.Host == "dl.ramirinko.top" ? "R2" : original.HostNameType == UriHostNameType.Dns
+            ? original.Host : "下载源");
+        return await LauncherNet.DownloadAsync(original.OriginalString, destination, maxBytes,
+            progress, token, expected, idleTimeout).ConfigureAwait(false);
     }
 
     // ------------------------------------------------------------------ 端口自己的下载命令（command）
@@ -1428,6 +1436,8 @@ internal static class RepositoryExtras
         string portExe, string portDir, IReadOnlyDictionary<string, string> contractEnvironment, ExtraLog log,
         Action<string, double?> report, TimeSpan commandTimeout, CancellationToken token)
     {
+        var network = OnlineOperation.SessionToken;
+        if (network.IsCancellationRequested) return new(false, "已选择保持离线，暂不运行下载命令");
         if (portExe.Length == 0 || !File.Exists(portExe))
             return new(false, $"端口程序不在，跑不了下载命令：{portExe}");
 
@@ -1447,7 +1457,7 @@ internal static class RepositoryExtras
             // 端口把每行都往日志里塞：它是自己联网的，出问题时日志里得有它的原话。
             process = LauncherExe.StartTracked(portExe, extra.Command, portDir, env,
                 line => log(line, "info"), LauncherRuntime.Settings.Ui.LogMode);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, network);
             timeout.CancelAfter(commandTimeout);
             await (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA
                 ? Task.Run(() => process.WaitForExitAsync(timeout.Token), timeout.Token)
@@ -1468,6 +1478,7 @@ internal static class RepositoryExtras
             if (process is { HasExited: false })
                 LauncherJob.KillTree(process);
             token.ThrowIfCancellationRequested();
+            if (network.IsCancellationRequested) return new(false, "已暂停下载命令");
             return new(false, $"端口下载命令超过 {commandTimeout.TotalMinutes:0} 分钟没有结束，已结束它");
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException
@@ -1483,15 +1494,6 @@ internal static class RepositoryExtras
     }
 
     // ------------------------------------------------------------------ 小工具
-    private static string DescribeSource(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri))
-            return url;
-        return MirrorPrefix() is { } prefix && url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-            ? uri.Host + "（镜像）"
-            : uri.Host;
-    }
-
     private static string FileNameOf(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ? Path.GetFileName(uri.AbsolutePath) : string.Empty;
 

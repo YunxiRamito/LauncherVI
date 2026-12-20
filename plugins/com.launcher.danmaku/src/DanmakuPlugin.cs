@@ -72,16 +72,16 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
             _theme = new DanmakuTheme(context);
             // 身份标签直接问宿主要主界面那枚（带金属薄膜动效），不自绘一份静帧副本。
             _canvas = new DanmakuCanvas(context, settings, _theme, _host.Badges);
+            _stream = new DanmakuStream(context.Log, _host.Http,
+                () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _actions = new DanmakuActions(context.Log, _host.Http, context.Settings,
-                () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl, _host.Account);
+                () => _stream?.ActiveStreamUrl ?? _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl, _host.Account);
 
             _overlay = new DanmakuOverlay(context, _theme, _canvas, _actions, _host.Badges);
 
             _notice = _host.Services.TryGet<IDanmakuNotifications>();
             _mentionLifetime = new CancellationTokenSource();
             _connectedAt = DateTimeOffset.UtcNow;
-            _stream = new DanmakuStream(context.Log, _host.Http,
-                () => _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl);
             _stream.ThinkingChanged += t =>
             {
                 _canvas?.SetThinking(t);

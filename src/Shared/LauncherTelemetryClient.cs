@@ -208,7 +208,7 @@ internal static class LauncherTelemetryClient
         try
         {
             using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            using var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = TimeSpan.FromSeconds(8) };
             using var request = new HttpRequestMessage(HttpMethod.Get, StatsSummaryEndpoint);
             request.Headers.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
@@ -245,7 +245,7 @@ internal static class LauncherTelemetryClient
         try
         {
             using var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+            using var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = TimeSpan.FromSeconds(8) };
             using var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(jsonBody, Encoding.UTF8, "application/json"),

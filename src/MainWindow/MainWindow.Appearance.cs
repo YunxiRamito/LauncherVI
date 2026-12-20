@@ -80,6 +80,8 @@ public sealed partial class MainWindow
 
     private void AppearanceChanged(object? sender, LauncherAppearanceSettings settings)
     {
+        if (!LauncherThemeSupport.IsSupported)
+            settings = WithoutThemePack(settings);
         if (settings == _appearance)
             return;
 
@@ -206,6 +208,7 @@ public sealed partial class MainWindow
         SetBrush(Root.Resources, "LaunchHoverBrush", launchHover);
         SetBrush(Root.Resources, "LaunchPressedBrush", launchPressed);
         SetBrush(Root.Resources, "LaunchBorderBrush", launchBorder);
+        ApplyOnlineStatusAppearance(rounded);
         // Subtle vertical luminance gradient that keeps >=4.5:1 contrast for both white and dark ink labels.
         LaunchButton.Background = _highContrast
             ? new SolidColorBrush(_palette.Accent)
@@ -386,6 +389,10 @@ public sealed partial class MainWindow
         // 图标字体跟着窗口风格走：Win11 用 Fluent 图标字体（带回退），Win10 上的
         // Fluent Icons 字体不一定存在，退回纯 MDL2，才不会出现方框或错位字形。
         ApplyWindowStyleIconFont(rounded);
+        GreetingAvatarButton.Template = (ControlTemplate)Root.Resources[rounded ? "SolidSurfaceButtonTemplate" : "UnframedButtonTemplate"];
+        // FocusFrost owns the original 8 DIP padding. Offset it and the transparent 1 DIP border
+        // together in the square style so the avatar lines up with the greeting.
+        GreetingAvatarButton.Margin = rounded ? default : new Thickness(-9, 0, 0, 0);
         // 圆角同理：Win10 档整窗直角，Win11 档回到设计稿的圆角。资源级 + 代码级 + 元素级一起改，
         // 原值登记在 MainWindow.CornerRadii.cs，切回 Win11 能逐元素还原。
         ApplyCornerRadii(rounded);

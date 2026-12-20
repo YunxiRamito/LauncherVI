@@ -56,6 +56,12 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args is ["--workshop-compatibility"])
+    {
+        Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
+        return failed == 0 ? 0 : 1;
+    }
+
     Check("AI Mod discovery only offers shallow, permitted mods directories in stable order", () =>
     {
         var root = Directory.CreateDirectory(Path.Combine(testRoot, "old-launcher")).FullName;

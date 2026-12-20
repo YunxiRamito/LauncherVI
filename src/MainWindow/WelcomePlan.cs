@@ -6,13 +6,13 @@ internal readonly record struct WelcomePlan(bool Theme, bool Scout, bool Directo
     internal bool Any => Theme || Scout || Directory;
 
     internal static WelcomePlan Create(HashSet<string> seen, bool firstRun, bool themeAvailable,
-        bool themeUsed, string consent)
+        bool themeUsed, string consent, bool themeSupported)
     {
         // Earlier launchers had no visit flag. Preserve evidence even after a theme is removed.
         if (themeUsed) seen.Add("theme");
         if (consent is "accepted" or "declined") seen.Add("scout");
         return new(
-            (firstRun || themeAvailable) && !seen.Contains("theme"),
+            themeSupported && (firstRun || themeAvailable) && !seen.Contains("theme"),
             !seen.Contains("scout") && consent == "unset",
             firstRun && !seen.Contains("directory"));
     }

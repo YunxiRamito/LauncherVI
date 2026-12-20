@@ -200,7 +200,7 @@ internal static partial class McpToolExecutor
             },
             ["connection"] = new JsonObject
             {
-                ["manualSource"] = connection.ManualSource.ToString(),
+                ["manualSource"] = connection.ManualSource == LauncherConnectionSource.Cc ? "CC" : "R2",
                 ["automaticSource"] = connection.AutomaticSource,
                 ["proxyMode"] = connection.ProxyMode.ToString(),
                 ["proxyProtocol"] = connection.ProxyProtocol.ToString(),
@@ -588,12 +588,15 @@ internal static partial class McpToolExecutor
         {
             try
             {
-                using var feed = new UpdateFeedClient();
+                using var online = new OnlineOperation(OnlineFeature.Updates, cts.Token);
+                using var feed = new UpdateFeedClient(OnlineOperation.Guard(LauncherConnectionHttp.CreateHandler(
+                    LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download)));
                 var release = await feed.CheckAsync(
                     LauncherBuildInfo.Version,
                     autoProbe: settings.Updates.AutoProbeSource,
                     preferredSourceLabel: string.IsNullOrWhiteSpace(settings.Updates.PreferredSource) ? null : settings.Updates.PreferredSource,
                     cancellationToken: cts.Token).ConfigureAwait(false);
+                online.Complete(true);
                 if (release is not null)
                 {
                     launcherUpdateObj["hasUpdate"] = true;
@@ -787,6 +790,11 @@ internal static partial class McpToolExecutor
                 appearanceChanged = true;
                 updatedFields.Add("appearance.windowRatio");
             }
+            if ((TryGetBool(appObj, "useLauncherIntro", out bool enableIntro) && enableIntro ||
+                 TryGetBool(appObj, "useThemeColorOverride", out bool enableColor) && enableColor ||
+                 TryGetBool(appObj, "useGameLoadingScreen", out bool enableLoading) && enableLoading) &&
+                !LauncherThemeSupport.IsSupported)
+                return McpToolResult.Fail("theme_unavailable", "Install or update WebView2 Runtime and restart Launcher VI to enable themes.");
             if (TryGetBool(appObj, "useLauncherIntro", out bool intro))
             {
                 appearance = appearance with { UseLauncherIntro = intro };
@@ -855,7 +863,7 @@ internal static partial class McpToolExecutor
             if (TryGetString(connObj, "manualSource", out string? srcStr) || TryGetString(connObj, "downloadSource", out srcStr))
             {
                 if (!Enum.TryParse<LauncherConnectionSource>(srcStr, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
-                    return McpToolResult.Fail("invalid_source", $"Invalid manualSource '{srcStr}'. Allowed: GitHub, GhproxyNet, GhProxyCom, Ghfast, JsDelivr.");
+                    return McpToolResult.Fail("invalid_source", $"Invalid manualSource '{srcStr}'. Allowed: R2, CC.");
                 connection = connection with { ManualSource = parsed };
                 connectionChanged = true;
                 updatedFields.Add("connection.manualSource");
@@ -1147,17 +1155,9 @@ internal static partial class McpToolExecutor
             if (TryGetString(updObj, "preferredSource", out string? ps))
             {
                 string trimmed = ps.Trim();
-                string normalized = trimmed.ToUpperInvariant() switch
-                {
-                    "" => string.Empty,
-                    "R2" => "R2",
-                    "VI" => "VI",
-                    "VIX" => "VIX",
-                    "GITHUB" => "GitHub",
-                    _ => "__INVALID__"
-                };
-                if (normalized == "__INVALID__")
-                    return McpToolResult.Fail("invalid_preferred_source", "updates.preferredSource must be \"\", R2, VI, VIX, or GitHub.");
+                string normalized = Engine.UpdateSettings.NormalizePreferredSource(trimmed);
+                if (trimmed.Length > 0 && normalized.Length == 0)
+                    return McpToolResult.Fail("invalid_preferred_source", $"updates.preferredSource must be empty or one of {string.Join(", ", Engine.UpdateSettings.SourceLabels)}.");
                 settings.Updates.PreferredSource = normalized;
                 settingsChanged = true;
                 updatedFields.Add("updates.preferredSource");

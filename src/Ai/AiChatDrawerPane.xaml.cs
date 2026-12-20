@@ -23,6 +23,10 @@ public sealed partial class AiChatDrawerPane : UserControl
     private readonly AiChatOrchestrator _orchestrator = new();
     private LauncherAiSettings _settings = LauncherAiSettings.Defaults;
     private AiQuotaStatus? _lastQuota;
+    private CancellationTokenSource? _quotaRequest;
+    private CancellationTokenSource? _skillPreparation;
+    private bool OfficialPaused => _settings.Mode == AiServiceMode.Official && LauncherOnlineStatus.AccountsDisabled;
+    private string IpDisabledHint => T("aiIpDisabled", "IP 直连时官方 AI 不可用，请切换到域名线路。");
     private Func<string, string> _text = static key => key;
 
     private bool _isOpen;
@@ -109,6 +113,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         Unloaded += (_, _) =>
         {
             CancelActiveTurn();
+            _quotaRequest?.Cancel();
             ++_conversationGeneration;
             ++_quotaGeneration;
             UnsubscribeSettingsChanged();
@@ -250,6 +255,9 @@ public sealed partial class AiChatDrawerPane : UserControl
         PaneAcrylic.TintOpacity = highContrast ? 1.0 : (isDark ? 0.86 : 0.84);
         PaneAcrylic.TintLuminosityOpacity = highContrast ? 1.0 : (isDark ? 0.90 : 0.94);
         PaneAcrylic.FallbackColor = surfaceColor;
+        var quotaBrush = (AcrylicBrush)Resources["AiQuotaAcrylic"];
+        quotaBrush.TintColor = quotaBrush.FallbackColor = IntroSurface.Color;
+        quotaBrush.TintLuminosityOpacity = PaneAcrylic.TintLuminosityOpacity;
         ApplySurfaceTint();
     }
 
@@ -283,6 +291,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         IntroMask.CornerRadius = rounded ? new CornerRadius(13) : new CornerRadius(0);
         SessionRail.CornerRadius = PaneSurface.CornerRadius = rounded ? new CornerRadius(14) : new CornerRadius(0);
         var ctrl = new CornerRadius(rounded ? 8 : 0);
+        ComposerQuotaButton.CornerRadius = ctrl;
         AcceptNoticeButton.CornerRadius = ctrl;
         ModerationStrip.CornerRadius = ctrl;
         ComposerBar.CornerRadius = rounded ? new CornerRadius(10) : new CornerRadius(0);
@@ -342,13 +351,14 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
         else
         {
-            ready = AiOfficialAccessPolicy.CanSendOfficialRequest(LauncherAuth.IsSignedIn, _lastQuota);
+            ready = !OfficialPaused && AiOfficialAccessPolicy.CanSendOfficialRequest(LauncherAuth.IsSignedIn, _lastQuota);
         }
 
         if (NeedsAcknowledgement || !ready)
         {
             _pendingErrorContext = context;
             UpdatePendingErrorBanner();
+            if (OfficialPaused) return;
             if (_settings.Mode == AiServiceMode.Official && AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn))
                 ShowErrorInfoBar("auth_required", T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型，或切换自定义 API 后点击下方「继续诊断刚才的报错」。"), null);
             else if (_settings.Mode == AiServiceMode.Custom)
@@ -410,6 +420,12 @@ public sealed partial class AiChatDrawerPane : UserControl
     internal void NotifyAccountStateChanged(long? uid)
     {
         _settings = LauncherAiSettingsStore.Load();
+        if (LauncherOnlineStatus.AccountsDisabled)
+        {
+            if (_settings.Mode == AiServiceMode.Official) CancelActiveTurn();
+            ++_quotaGeneration;
+            _quotaRequest?.Cancel();
+        }
         if (_officialConversationUid != uid)
         {
             _officialAcknowledged = NoticeStore.HasAccepted(uid);
@@ -457,6 +473,9 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void ApplySurfaceTint()
     {
         bool useAcrylic = !_highContrast && _motionEffects == AppearanceMotionEffects.Full;
+        ((AcrylicBrush)Resources["AiQuotaAcrylic"]).AlwaysUseFallback = !useAcrylic;
+        if (ComposerQuotaButton.Flyout is Flyout quotaFlyout)
+            quotaFlyout.AreOpenCloseAnimationsEnabled = useAcrylic && !_reduceMotion;
         if (useAcrylic)
         {
             if (!ReferenceEquals(PaneSurface.Background, PaneAcrylic))
@@ -472,16 +491,29 @@ public sealed partial class AiChatDrawerPane : UserControl
     private void PrepareDrawerIntro()
     {
         if (_introSeen) return;
-        _introSeen = true;
         if (_reduceMotion || _highContrast || IsBusy) return;
+        _introSeen = true;
         // Only the static backdrop travels with the drawer. At the initial button
         // scale WinUI would otherwise rasterize both vector stars at a few pixels.
+        IntroMask.Opacity = 1;
         IntroMask.Visibility = Visibility.Visible;
     }
 
     private void PlayDrawerIntro()
     {
         if (IntroMask.Visibility != Visibility.Visible) return;
+        // Layout the Viewbox at full size and let Loaded/RefreshCycle run
+        // before starting the star's storyboard on the next rendered frame.
+        IntroStar.Opacity = 0;
+        IntroStar.Visibility = Visibility.Visible;
+        IntroMask.UpdateLayout();
+        CompositionTarget.Rendering += BeginIntroOnFrame;
+    }
+
+    private void BeginIntroOnFrame(object? sender, object args)
+    {
+        CompositionTarget.Rendering -= BeginIntroOnFrame;
+        if (!IsLoaded || IntroMask.Visibility != Visibility.Visible) return;
         if (_reduceMotion || _highContrast || IsBusy || _isClosing)
         {
             EndDrawerIntro();
@@ -490,7 +522,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
         bool fast = _motionEffects == AppearanceMotionEffects.Speed;
         var intro = new Storyboard();
-        IntroStar.Visibility = Visibility.Visible;
+        IntroStar.Opacity = 1;
         IntroStar.AddIntro(intro, (SolidColorBrush)Resources["AiAccentStrongBrush"], fast);
         var fade = new DoubleAnimationUsingKeyFrames();
         fade.KeyFrames.Add(new DiscreteDoubleKeyFrame
@@ -519,6 +551,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void EndDrawerIntro()
     {
+        CompositionTarget.Rendering -= BeginIntroOnFrame;
         if (IntroMask.Visibility == Visibility.Collapsed) return;
         IntroMask.Visibility = Visibility.Collapsed;
         IntroStar.Visibility = Visibility.Collapsed;
@@ -600,6 +633,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         if (!show)
         {
             _isOpen = false;
+            _quotaTimer?.Stop();
             CancelReasoningLookup();
             _isClosing = false;
             Visibility = Visibility.Collapsed;
@@ -610,25 +644,30 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
     }
 
-    private async Task RefreshHeaderQuotaAsync()
+    private async Task RefreshHeaderQuotaAsync(bool preserveError = false)
     {
-        if (NeedsAcknowledgement) return;
+        if (NeedsAcknowledgement || OfficialPaused || _settings.Mode != AiServiceMode.Official) return;
         int generation = ++_quotaGeneration;
+        _quotaRequest?.Cancel();
+        using var cts = _quotaRequest = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var q = await AiProtocolClient.GetOfficialQuotaAsync(cts.Token).ConfigureAwait(true);
-            if (generation != _quotaGeneration || _settings.Mode != AiServiceMode.Official) return;
+            if (generation != _quotaGeneration || OfficialPaused || _settings.Mode != AiServiceMode.Official) return;
             _lastQuota = q;
             UpdateHeaderBadges();
             if (string.Equals(q.ErrorCode, "auth_required", StringComparison.Ordinal))
                 ShowErrorInfoBar("auth_required", T("aiQuotaLoginRequired", "请先登录启动器账号以使用官方 AI（哦鲸鲸），或切换为自定义 API。"), q);
-            else
+            else if (!preserveError)
                 InlineStatusInfoBar.IsOpen = false;
         }
         catch
         {
             // Non-fatal background refresh.
+        }
+        finally
+        {
+            if (ReferenceEquals(_quotaRequest, cts)) _quotaRequest = null;
         }
     }
 
@@ -645,12 +684,25 @@ public sealed partial class AiChatDrawerPane : UserControl
         SynchronizeOfficialDisclosure();
         UpdateAttachmentButton();
         UpdateComposerStatus();
+        bool paused = OfficialPaused;
+        QuickPrompt1.IsEnabled = QuickPrompt2.IsEnabled = QuickPrompt3.IsEnabled = QuickPrompt4.IsEnabled =
+            ResumeErrorDiagnoseButton.IsEnabled = !paused;
+        if (paused)
+        {
+            InputBox.IsEnabled = SendOrStopButton.IsEnabled = false;
+            ModeBadgeText.Text = T("aiPaused", "已暂停");
+            ToolTipService.SetToolTip(ModeBadgeText, IpDisabledHint);
+            if (_statusActionKind == "account") InlineStatusInfoBar.IsOpen = false;
+            UpdateModerationStrip(IpDisabledHint);
+            return;
+        }
         if (_settings.Mode == AiServiceMode.Official)
         {
             bool locked = AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn);
             string persona = _lastQuota?.PersonaName is { Length: > 0 } p ? p : T("aiPersonaDefault", "哦鲸鲸");
             if (locked)
             {
+                SetModerationStrip(null);
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiQuotaLockedBadge", "🔒 {0} · 官方 AI（登录后解锁）"), persona);
                 quotaHint = T("aiQuotaLoginRequired", "请先登录启动器账号解锁官方模型，或切换自定义 API");
@@ -690,6 +742,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
         else
         {
+            SetModerationStrip(null);
             InputBox.IsEnabled = true;
             SendOrStopButton.IsEnabled = true;
             string model = string.IsNullOrWhiteSpace(_settings.CustomModel) ? T("aiQuotaNoModelText", "未配置模型") : _settings.CustomModel;
@@ -829,7 +882,8 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool blocked = NeedsAcknowledgement;
         bool entering = blocked && NoticePage.Visibility != Visibility.Visible;
         NoticeTitle.Text = T("aiNoticeTitle", "官方 AI 使用提醒");
-        NoticeText.Text = T("aiOfficialConversationNotice", AiOfficialDisclosureCopy.ConversationNotice);
+        NoticeText.Text = OfficialPaused ? IpDisabledHint : T("aiOfficialConversationNotice", AiOfficialDisclosureCopy.ConversationNotice);
+        AcceptNoticeButton.IsEnabled = !OfficialPaused;
         AcceptNoticeButton.Content = _officialConversationUid is > 0
             ? T("aiNoticeAccept", "我已知晓") : T("aiQuotaLoginAction", "登录账号");
         NoticePage.Visibility = blocked ? Visibility.Visible : Visibility.Collapsed;
@@ -845,7 +899,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void AcceptNoticeButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!NeedsAcknowledgement || !_isOpen || _isClosing) return;
+        if (OfficialPaused || !NeedsAcknowledgement || !_isOpen || _isClosing) return;
         if (_officialConversationUid is not long uid || uid <= 0 || !LauncherAuth.IsSignedIn)
         {
             _restoreFocusOnDismiss = false;
@@ -862,9 +916,24 @@ public sealed partial class AiChatDrawerPane : UserControl
         DeferFocus(InputBox.IsEnabled ? InputBox : OpenSettingsButton);
     }
 
+    internal void OpenGraphicsQuestion(string repo, string language, Control returnFocus, bool reduceMotion)
+    {
+        Open(returnFocus, reduceMotion, fromEntry: false);
+        // Leave the question as a draft. Never replace an existing conversation draft or send automatically.
+        if (OfficialPaused || IsBusy || !string.IsNullOrWhiteSpace(InputBox.Text) || _pendingAttachments.Count > 0) return;
+        InputBox.Text = language switch
+        {
+            "en" => $"Which graphics settings would you recommend for {repo} on my PC, and why?",
+            "ja" => $"この PC で {repo} を遊ぶときのおすすめの画質設定と理由を教えてください。",
+            "zh-Hant" => $"我的電腦執行 {repo} 時，建議怎麼設定畫質？請說明原因。",
+            _ => $"我的电脑运行 {repo} 时，建议怎么设置画质？请说明原因。"
+        };
+        InputBox.SelectionStart = InputBox.Text.Length;
+    }
+
     private void QuickPrompt_Click(object sender, RoutedEventArgs e)
     {
-        if (_isPreparingSkills || _isStreaming || _isResettingConversation || _importing) return;
+        if (OfficialPaused || _isPreparingSkills || _isStreaming || _isResettingConversation || _importing) return;
         if (sender is Button btn && btn.Content is string prompt && !string.IsNullOrWhiteSpace(prompt))
         {
             InputBox.Text = prompt;
@@ -925,6 +994,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             return; // Never carry a captured prompt over an account or provider change.
         }
         UpdateHeaderBadges();
+        if (OfficialPaused) return;
         if (_settings.Mode == AiServiceMode.Official &&
             AiOfficialAccessPolicy.IsOfficialModelLocked(LauncherAuth.IsSignedIn))
         {
@@ -972,12 +1042,15 @@ public sealed partial class AiChatDrawerPane : UserControl
             _isPreparingSkills = true;
             UpdateAttachmentButton();
             SendOrStopButton.IsEnabled = false;
+            using var preparation = _skillPreparation = new CancellationTokenSource();
             try
             {
-                await EnsureOfficialSkillsFreshAsync(CancellationToken.None).ConfigureAwait(true);
+                await EnsureOfficialSkillsFreshAsync(preparation.Token).ConfigureAwait(true);
+                if (preparation.IsCancellationRequested) return;
             }
             finally
             {
+                _skillPreparation = null;
                 _isPreparingSkills = false;
                 UpdateAttachmentButton();
                 if (!_isStreaming) SendOrStopButton.IsEnabled = InputBox.IsEnabled;
@@ -987,7 +1060,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 return;
         }
 
-        if (NeedsAcknowledgement || !IsLoaded || !InputBox.IsEnabled ||
+        if (OfficialPaused || NeedsAcknowledgement || !IsLoaded || !InputBox.IsEnabled ||
             !submission.StillCurrent(_conversationGeneration, _pendingAttachments)) return;
         if (diagnostic is not null)
         {
@@ -1173,8 +1246,19 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (turnMode == AiServiceMode.Official && apiEx.QuotaStatus is not null)
             {
                 ++_quotaGeneration;
-                _lastQuota = apiEx.QuotaStatus;
+                // A rejected request can omit the other quota windows. Keep
+                // personal balances until a fresh projection arrives.
+                _lastQuota = apiEx.ErrorCode == "global_quota_exceeded" && _lastQuota is { } previous
+                    ? previous with
+                    {
+                        GlobalDailyResetAt = apiEx.QuotaStatus.GlobalDailyResetAt,
+                        GlobalDailyRemainingTokens = apiEx.QuotaStatus.GlobalDailyRemainingTokens,
+                        GlobalDailyTokenLimit = apiEx.QuotaStatus.GlobalDailyTokenLimit
+                    }
+                    : apiEx.QuotaStatus;
                 UpdateHeaderBadges();
+                if (apiEx.ErrorCode == "global_quota_exceeded")
+                    _ = RefreshHeaderQuotaAsync(preserveError: true);
                 // A restriction is already shown in the strip. Do not echo the raw server text into chat.
                 if (_lastQuota.Silenced || _lastQuota.Banned) return;
             }
@@ -1182,6 +1266,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             {
                 _ when apiEx.StatusCode == 524 => ActivityText("aiGatewayTimeout"),
                 "daily_quota_exceeded" => T("aiQuotaCap", "当前额度已用完"),
+                "global_quota_exceeded" => T("aiQuotaGlobalCap", "全站剩余额度暂不足以完成本次请求。请缩短对话或稍后重试。"),
                 "response_too_large" => T("aiResponseTooLarge", apiEx.Message),
                 "context_too_large" => T("aiContextTooLarge", apiEx.Message),
                 _ when turnMode == AiServiceMode.Official &&
@@ -1266,11 +1351,16 @@ public sealed partial class AiChatDrawerPane : UserControl
             InlineStatusInfoBar.Message = message;
             InlineStatusActionButton.Content = T("aiQuotaLoginAction", "登录账号");
         }
-        else if (code is "five_hour_quota_exceeded" or "weekly_quota_exceeded")
+        else if (code is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "global_quota_exceeded")
         {
             _statusActionKind = "settings";
             InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
-            InlineStatusInfoBar.Title = code == "five_hour_quota_exceeded" ? T("aiQuotaFiveHours", "5 小时额度") : T("aiQuotaSevenDays", "7 天额度");
+            InlineStatusInfoBar.Title = code switch
+            {
+                "global_quota_exceeded" => T("aiQuotaGlobalDay", "全站今日额度"),
+                "five_hour_quota_exceeded" => T("aiQuotaFiveHours", "5 小时额度"),
+                _ => T("aiQuotaSevenDays", "7 天额度")
+            };
             InlineStatusInfoBar.Message = message;
             InlineStatusActionButton.Content = T("aiQuotaSwitchCustom", "去配置自定义 API");
         }
@@ -1677,6 +1767,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void CancelActiveTurn()
     {
+        _skillPreparation?.Cancel();
         if (_turnCts is not null)
         {
             try { _turnCts.Cancel(); } catch { }

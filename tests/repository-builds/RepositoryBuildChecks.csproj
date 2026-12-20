@@ -10,6 +10,9 @@
   </PropertyGroup>
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
+    <Compile Include="../../src/Engine/PortGraphicsAdvice.cs" Link="PortGraphicsAdvice.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="DownloadRetryChecks.cs" />
     <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />

@@ -6,11 +6,42 @@ namespace LauncherVI;
 
 internal static class Program
 {
+    private static void CheckWelcomeCovers()
+    {
+        const string prefix = "LauncherVI.ThemePreview.";
+        var names = typeof(LauncherThemePreview).Assembly.GetManifestResourceNames()
+            .Where(name => name.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+        Assert(LauncherThemePreview.Open("no-such-pack", "v1") is null, "missing covers use catalog artwork");
+        foreach (string name in names)
+        {
+            string[] fields = name[prefix.Length..].Split('.');
+            Assert(fields is [_, _, "jpg"], "cover has a pack ID and version");
+            using var exact = LauncherThemePreview.Open(fields[0], fields[1]);
+            Assert(exact is { Length: > 8000 and <= 524288 } && exact.ReadByte() == 0xff && exact.ReadByte() == 0xd8,
+                "versioned welcome cover is a bounded JPEG");
+            Assert(LauncherThemePreview.Open(fields[0], "missing-version") is null,
+                "a newer catalog version never inherits the old cover");
+        }
+        Console.WriteLine($"PASS: {names.Length} local theme covers and missing-cover fallback");
+    }
+
     private static void CheckWelcomePlan()
     {
         var seen = new HashSet<string>();
         WelcomePlan Plan(bool first = false, bool used = false, string consent = "unset", bool available = true)
-            => WelcomePlan.Create(seen, first, available, used, consent);
+            => WelcomePlan.Create(seen, first, available, used, consent, themeSupported: true);
+
+        foreach (var invalid in new[] { null, "", "unavailable", "150.0", "88.0.9999.99", "89.0.774.43" })
+            Assert(!LauncherThemeSupport.SupportsVersion(invalid), "reject missing, malformed and old WebView2");
+        Assert(LauncherThemeSupport.SupportsVersion("89.0.774.44") &&
+               LauncherThemeSupport.SupportsVersion("125.0.2535.12 beta"), "WebView2 minimum and channel suffix");
+        var unsupported = WelcomePlan.Create(seen, true, true, false, "unset", themeSupported: false);
+        Assert(unsupported == new WelcomePlan(false, true, true), "first run skips only unsupported themes");
+        unsupported.Complete(seen);
+        Assert(!seen.Contains("theme") && !WelcomePlan.Create(seen, false, true, false, "unset", false).Any,
+            "unavailable themes are neither shown again nor marked as seen");
+        Assert(Plan() == new WelcomePlan(true, false, false), "offer unseen themes after WebView2 repair");
+        seen.Clear();
 
         var fresh = Plan(first: true);
         Assert(fresh == new WelcomePlan(true, true, true), "three new-install topics");
@@ -70,6 +101,7 @@ internal static class Program
             if (args.Contains("--loading-video"))
                 return 0;
             CheckWelcomePlan();
+            CheckWelcomeCovers();
             await CheckWelcomeThemeAsync(testRoot);
             if (args.Contains("--welcome"))
                 return 0;

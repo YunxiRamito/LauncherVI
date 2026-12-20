@@ -74,11 +74,17 @@ internal static class AiProtocolParsers
                 System.Globalization.DateTimeStyles.AssumeUniversal, out var fiveAt) ? fiveAt : null,
             WeeklyResetAt = DateTimeOffset.TryParse(GetString(obj, "weeklyResetAt"), System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.AssumeUniversal, out var weekAt) ? weekAt : null,
-            Rolling = GetString(obj, "quotaMode") == "rolling",
+            QuotaMode = GetString(obj, "quotaMode"),
             FiveHourTokenLimit = GetLong(obj, "fiveHourTokenLimit", -1) is > 0 and var hLimit ? hLimit : null,
             WeeklyTokenLimit = GetLong(obj, "weeklyTokenLimit", -1) is > 0 and var wLimit ? wLimit : null,
             FiveHourRemainingTokens = GetLong(obj, "fiveHourRemainingTokens", -1) is >= 0 and var hLeft ? hLeft : null,
             WeeklyRemainingTokens = GetLong(obj, "weeklyRemainingTokens", -1) is >= 0 and var wLeft ? wLeft : null,
+            GlobalDailyTokenLimit = GetLong(obj, "globalDailyTokenLimit", -1) is > 0 and var gLimit ? gLimit : null,
+            GlobalDailyRemainingTokens = GetLong(obj, "globalDailyRemainingTokens", -1) is >= 0 and var gLeft ? gLeft : null,
+            GlobalDailyResetAt = DateTimeOffset.TryParse(GetString(obj, "globalDailyResetAt") ??
+                (code == "global_quota_exceeded" ? GetString(obj, "resetAt") : null),
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal,
+                out var globalAt) ? globalAt : null,
             WeeklyUsedTokens = GetLong(obj, "weeklyUsedTokens", -1) is >= 0 and var weekly ? weekly : null,
             ContextWindow = GetLong(obj, "contextWindow", 0) is > 0 and var window ? window : null,
             ModelLabel = GetString(obj, "modelLabel") ?? string.Empty,
@@ -142,7 +148,7 @@ internal static class AiProtocolParsers
                         code = et;
                 }
 
-                if (code is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "daily_quota_exceeded" or "ai_quota_abuse_banned" or "ai_ip_banned" or "ai_abuse_banned" or "ai_machine_banned" or "ai_abuse_silenced" or "auth_required")
+                if (code is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "daily_quota_exceeded" or "global_quota_exceeded" or "ai_quota_abuse_banned" or "ai_ip_banned" or "ai_abuse_banned" or "ai_machine_banned" or "ai_abuse_silenced" or "auth_required")
                     quota = ParseQuotaObject(obj, statusCode);
             }
         }

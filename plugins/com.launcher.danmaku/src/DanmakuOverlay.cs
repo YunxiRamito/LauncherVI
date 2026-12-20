@@ -4373,7 +4373,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     private async void OnPresenceTick(DispatcherQueueTimer sender, object args)
     {
-        if (_disposed || _actions is null)
+        if (_disposed || _actions is null || _actions.Network.Session.IsCancellationRequested)
             return;
 
         // 每三拍（约 60 秒）对一次 status：站长把权限收回时，不用等玩家下次打开管理面板才发现。

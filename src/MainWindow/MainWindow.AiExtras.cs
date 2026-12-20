@@ -83,6 +83,13 @@ public sealed partial class MainWindow
         }
         var result = await ManagedExtraInstaller.InstallAsync(plan, Current, token);
         if (result == ManagedExtraResult.Changed) return "target_changed";
+        if (result == ManagedExtraResult.MirrorQuota)
+        {
+            if (!_closed)
+                ShowLauncherNotice("extras.quota", _text.Get("aiExtraInstallTitle"),
+                    LauncherConnectionText.Get(_text.Language, "quotaRefused"));
+            return "install_failed";
+        }
         if (result == ManagedExtraResult.Failed) return "install_failed";
         // A later settings I/O error must not turn a committed repair into a second install.
         if (!_closed && settings == LauncherRuntime.Settings && SelectedAiExtra()?.Identity == plan.Identity &&

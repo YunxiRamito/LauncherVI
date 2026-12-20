@@ -132,7 +132,7 @@ public sealed partial class AiChatDrawerPane
 
     private void UpdateAttachmentButton()
     {
-        AttachButton.IsEnabled = !_isStreaming && !_isPreparingSkills;
+        AttachButton.IsEnabled = !OfficialPaused && !_isStreaming && !_isPreparingSkills;
         AttachmentItems.Children.Clear();
         foreach (var item in _pendingAttachments)
         {

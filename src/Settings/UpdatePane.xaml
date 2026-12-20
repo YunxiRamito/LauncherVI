@@ -212,7 +212,7 @@
         <StackPanel x:Name="PaneBody" Spacing="10" Margin="0">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
-            <!-- 一、启动器更新主卡：版本/渠道、实时状态与操作、四源延迟测速栏、完整性说明统一收口。 -->
+            <!-- 一、启动器更新主卡：版本/渠道、实时状态与操作、更新源延迟测速栏、完整性说明统一收口。 -->
             <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}">
                 <StackPanel Spacing="12">
                     <!-- 顶行：图标徽章 + Launcher VI 版本/渠道 + 实时状态徽章 | 右侧主操作按钮 -->
@@ -329,7 +329,7 @@
 
                     <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
 
-                    <!-- 四源镜像栏（R2 / VI / VIX / GitHub）：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
+                    <!-- 更新源列表：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
                     <StackPanel Spacing="7">
                         <Grid x:Name="SourceHeaderGrid" ColumnSpacing="10" RowSpacing="4">
                             <Grid.ColumnDefinitions>

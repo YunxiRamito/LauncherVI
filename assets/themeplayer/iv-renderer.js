@@ -238,7 +238,8 @@ export function startIvThemePlayback(hostCanvas, rawThemeBase, requestedMode, on
     const viewportX = (canvas.width - viewportWidth) / 2;
     const viewportY = (canvas.height - viewportHeight) / 2;
     const ms = clamp(elapsedMs, 0, scene.durationMs);
-    const segment = scene.segments.find(({ offsetMs, durationMs }) => ms < offsetMs + durationMs) ?? scene.segments.at(-1);
+    const segment = scene.segments.find(({ offsetMs, durationMs }) => ms < offsetMs + durationMs) ??
+      scene.segments[scene.segments.length - 1];
     const localMs = ms - segment.offsetMs;
     const black = blackAlpha(segment, localMs);
 

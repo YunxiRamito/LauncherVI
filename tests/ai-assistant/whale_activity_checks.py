@@ -107,6 +107,10 @@ check(all('EndDrawerIntro();' in code.split(marker, 1)[1].split('}', 1)[0]
           for marker in ('IntroMask.PointerPressed +=', 'private void Drawer_PreviewKeyDown', 'internal void Dismiss()', 'Unloaded +=')),
       'Pointer, keyboard, dismissal and unload can all interrupt the intro')
 settled = code.partition('private void FinishDrawerAnimation(')[2]
+check(intro.index('IntroStar.Visibility = Visibility.Visible') < intro.index('IntroMask.UpdateLayout()')
+      < intro.index('CompositionTarget.Rendering += BeginIntroOnFrame') < intro.index('IntroStar.AddIntro(')
+      and 'CompositionTarget.Rendering -= BeginIntroOnFrame' in intro.partition('private void EndDrawerIntro()')[2],
+      'Wait for layout before drawing the full-size stars and release the rendering callback on skip')
 check('IntroStar.Visibility = Visibility.Visible' not in intro.partition('private void PlayDrawerIntro()')[0]
       and settled.index('PaneTransform.ScaleX = PaneTransform.ScaleY = 1') < settled.index('if (show) PlayDrawerIntro();')
       and 'IntroScale' not in xaml, 'The first star frame renders at native size only after drawer zoom completes')

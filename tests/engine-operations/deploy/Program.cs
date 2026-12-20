@@ -182,7 +182,55 @@ try
     var restored = System.Text.Json.JsonSerializer.Deserialize<UpdateCheckResult>(System.Text.Json.JsonSerializer.Serialize(checkResult))!;
     Check(restored.FormatSummary(Text) == "1 available · owner/port v2 · 2 skipped", "Updates and skips survive a restart together");
 
-    var settings = LauncherSettingsStore.Current;
+    // Repository update reminder deduplication: already-notified repo+version is suppressed on subsequent checks,
+    // while a brand-new repo or a newer version of the same repo is still surfaced once.
+    var notifiedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    var firstBatch = new List<UpdateCandidate>
+    {
+        new() { Repo = "owner/port-a", LatestVersion = "20261219_1" },
+        new() { Repo = "owner/port-b", LatestVersion = "0.8.1" },
+    };
+    var unnotified1 = UpdateSettings.FilterUnnotifiedUpdates(firstBatch, notifiedMap);
+    Check(unnotified1.Count == 2, "First check surfaces all pending repository updates");
+    Check(UpdateSettings.MarkUpdatesNotified(notifiedMap, unnotified1), "MarkUpdatesNotified records notified versions");
+    Check(!UpdateSettings.MarkUpdatesNotified(notifiedMap, unnotified1), "Re-marking identical versions is a no-op");
+    Check(UpdateSettings.FilterUnnotifiedUpdates(firstBatch, notifiedMap).Count == 0, "Already-reminded repositories are suppressed on repeat checks");
+    var nextBatch = new List<UpdateCandidate>
+    {
+        new() { Repo = "owner/port-a", LatestVersion = "20261219_1" },
+        new() { Repo = "owner/port-b", LatestVersion = "0.8.2" },
+        new() { Repo = "owner/port-c", LatestVersion = "1.0.0" },
+    };
+    var unnotified2 = UpdateSettings.FilterUnnotifiedUpdates(nextBatch, notifiedMap);
+    Check(unnotified2.Count == 2 &&
+          unnotified2.Any(u => u.Repo == "owner/port-b" && u.LatestVersion == "0.8.2") &&
+          unnotified2.Any(u => u.Repo == "owner/port-c" && u.LatestVersion == "1.0.0"),
+        "Only newly updated or newly discovered repositories trigger a reminder");
+
+    var legacy = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>("""{"Updates":{}}""")!.Normalize();
+    var pending = UpdateSettings.FilterUnnotifiedUpdates([
+        new() { Repo = " OWNER/Port-A ", LatestVersion = " 20261219_1 " }, firstBatch[0], firstBatch[1],
+        new() { Repo = " ", LatestVersion = "v1" }, new() { Repo = "owner/blank", LatestVersion = " " }
+    ], legacy.Updates.NotifiedRepoVersions);
+    Check(pending.Count == 2, "Legacy preferences ignore empty and duplicate candidates");
+    var beforeRestart = LauncherSettingsStore.Current;
+    beforeRestart.Updates.LastResult = new UpdateCheckResult { Updates = firstBatch };
+    Check(UpdateSettings.SourceLabels.SequenceEqual(["R2", "VI", "VIX", "VI-CC", "IP", "ghproxy.net", "gh-proxy", "GitHub"]) &&
+          UpdateSettings.SourceLabels.All(label => UpdateSettings.NormalizePreferredSource(label.ToUpperInvariant()) == label),
+          "All eight update source labels must survive settings normalization");
+    Check(UpdateSettings.NormalizePreferredSource("GHPROXY") == "gh-proxy" &&
+          UpdateSettings.NormalizePreferredSource("GhproxyNet") == "ghproxy.net" &&
+          UpdateSettings.NormalizePreferredSource("invalid.example") == "",
+          "Legacy proxy alias, new proxy alias and unknown source must remain distinct");
+    beforeRestart.Updates.PreferredSource = " GHPROXY.NET ";
+    UpdateSettings.MarkUpdatesNotified(beforeRestart.Updates.NotifiedRepoVersions, pending);
+    Check(LauncherSettingsStore.Save(beforeRestart), "Persist delivery receipts");
+    var settings = LauncherSettingsStore.Reload();
+    Check(settings.Updates.PreferredSource == "ghproxy.net" && settings.Updates.LastResult?.Updates.Count == 2 &&
+          UpdateSettings.FilterUnnotifiedUpdates(firstBatch, settings.Updates.NotifiedRepoVersions).Count == 0 &&
+          UpdateSettings.FilterUnnotifiedUpdates(nextBatch, settings.Updates.NotifiedRepoVersions).Count == 2,
+          "Reload preserves source, full panel, and case-insensitive version receipts");
+    Console.WriteLine("PASS: persisted repository reminders and preferred update source");
     settings.DeployRoot = ports;
     var original = await Deploy("v1", "old.exe", "");
     Check(original.Ok && File.ReadAllBytes(oldExe).SequenceEqual(executable), "Single-exe install failed");

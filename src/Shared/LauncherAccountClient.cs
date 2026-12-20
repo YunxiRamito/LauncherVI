@@ -38,6 +38,7 @@ internal sealed record LauncherDanmakuStyle(string Id, string Accent, bool Limit
 }
 
 internal sealed class LauncherAuthorizationUnavailableException : Exception { }
+internal sealed class LauncherCcSignInUnavailableException : Exception { }
 
 
 public sealed record LauncherPreferenceOption(string Id, string Label);
@@ -120,14 +121,26 @@ internal static class LauncherAccountClient
     // 站点 `_launcher-auth.js` 的 LAUNCHER_TOKEN_TTL_MS：令牌 12 小时有效。
     // 响应里的 expiresIn 才是权威值；老部署（只回 profile）连令牌都没有，更不会给这个字段，
     // 那种情况下发的令牌是估算出来的，注释即依据，不再另设开关。
+    internal const string DefaultAuthOrigin = "https://console.ramirinko.top";
+    internal const string MirrorAuthOrigin = "https://vix.ramirinko.top";
     private static readonly TimeSpan DefaultTokenLifetime = TimeSpan.FromHours(12);
     // 剩余不到这个时间就静默续期，不打扰玩家。一次续期换一整段新的 12 小时。
     internal static readonly TimeSpan RenewalLeadTime = TimeSpan.FromHours(1);
     internal static TimeSpan RefreshGracePeriod => LauncherAccountSession.RefreshGracePeriod;
     private static string? _accessToken;
     private static DateTimeOffset? _expiresAt;
+    private static Uri? _activeAuthOrigin;
     // 令牌与到期时刻要成对读写（续期会同时换掉两者），改动都在这把锁里。
     private static readonly object SessionLock = new();
+
+    internal static IReadOnlyList<Uri> ResolveAuthOrigins()
+    {
+        Uri primary = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", DefaultAuthOrigin);
+        return LauncherSiteRoutes.OrderedAuthOrigins(primary, Volatile.Read(ref _activeAuthOrigin));
+    }
+
+    private static bool IsTransientAuthStatus(HttpStatusCode? status) =>
+        status is null || (int)status.Value >= 500 || status.Value == HttpStatusCode.RequestTimeout;
 
     internal static bool CanEditPreferences => Volatile.Read(ref _accessToken) is not null;
 
@@ -137,7 +150,8 @@ internal static class LauncherAccountClient
     }
 
     /// <summary>宿主内部读当前令牌（绝不暴露给插件、绝不写日志），用于并发 401 去重。</summary>
-    internal static string? CurrentAccessToken => Volatile.Read(ref _accessToken);
+    internal static string? CurrentAccessToken =>
+        LauncherOnlineStatus.AccountsDisabled ? null : Volatile.Read(ref _accessToken);
 
     /// <summary>令牌到期时刻（UTC）。没有令牌、或老会话文件没记这一项时为 null。</summary>
     internal static DateTimeOffset? TokenExpiresAt
@@ -171,8 +185,40 @@ internal static class LauncherAccountClient
     internal static async Task<LauncherAccount> SignInAsync(LauncherSignInCallback callback, CancellationToken cancellation,
         Action<Uri> authorizationPageReady)
     {
-        var origin = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top");
-        await EnsureAuthorizationEndpointAsync(origin, cancellation).ConfigureAwait(false);
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        var primary = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", DefaultAuthOrigin);
+        IReadOnlyList<Uri> candidates = LauncherSiteRoutes.OrderedAuthOrigins(primary);
+        if (candidates.Count == 0) throw new LauncherAuthorizationUnavailableException();
+        Uri? origin = null;
+        Exception? lastProbeError = null;
+        foreach (Uri candidate in candidates)
+        {
+            try
+            {
+                if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(cancellation);
+                await EnsureAuthorizationEndpointAsync(candidate, cancellation).ConfigureAwait(false);
+                origin = candidate;
+                Volatile.Write(ref _activeAuthOrigin, candidate);
+                break;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is TimeoutException or HttpRequestException or IOException or SocketException
+                or LauncherAuthorizationFailedException or LauncherAuthorizationUnavailableException)
+            {
+                lastProbeError = error;
+            }
+        }
+        if (origin is null && LauncherSiteRoutes.UsesCcBrowser(candidates[0]))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            online.Complete(false);
+            throw new LauncherCcSignInUnavailableException();
+        }
+        if (origin is null)
+            throw lastProbeError ?? new LauncherAuthorizationFailedException();
         cancellation.ThrowIfCancellationRequested();
         var state = Base64Url(RandomNumberGenerator.GetBytes(32));
         var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -197,6 +243,7 @@ internal static class LauncherAccountClient
             listener.Stop();
         }
 
+        if (LauncherOnlineStatus.AccountsDisabled) throw new OperationCanceledException(cancellation);
         using var exchange = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher/auth/token"))
         {
             Content = JsonContent.Create(new { code, codeVerifier = verifier, redirectUri })
@@ -253,56 +300,106 @@ internal static class LauncherAccountClient
 
     internal static async Task<Uri> GetPersonalCenterUriAsync(string language, CancellationToken cancellation)
     {
-        var origin = LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top");
-        var fallback = new Uri(origin, "/admin/#/account/profile");
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        IReadOnlyList<Uri> candidates = ResolveAuthOrigins();
+        if (candidates.Count == 0) throw new OperationCanceledException(cancellation);
+        var fallback = new Uri(candidates[0], "/admin/#/account/profile");
         if (!CanEditPreferences)
             return fallback;
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(4));
-        try
+        foreach (Uri origin in candidates)
         {
-            using var request = AuthorizedRequest(HttpMethod.Post, "/api/launcher/auth/browser-ticket");
-            request.Content = JsonContent.Create(new { lang = language });
-            byte[] payload = await LauncherData.RequestAsync(request, 1024, timeout.Token).ConfigureAwait(false);
-            var result = JsonSerializer.Deserialize<BrowserTicketResponse>(payload, LauncherData.Json);
-            if (result?.Ticket is { } ticket && LauncherSignInCallback.AuthorizationValue.IsMatch(ticket))
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            try
             {
-                // Fixed host and path; only the disposable ticket may cross into the browser (in a fragment, never a query).
-                return new Uri(origin, $"/launcher/personal#ticket={ticket}&lang={Uri.EscapeDataString(language)}");
+                using var request = AuthorizedRequest(origin, HttpMethod.Post, "/api/launcher/auth/browser-ticket");
+                request.Content = JsonContent.Create(new { lang = language });
+                byte[] payload = await LauncherData.RequestAsync(request, 1024, timeout.Token).ConfigureAwait(false);
+                var result = JsonSerializer.Deserialize<BrowserTicketResponse>(payload, LauncherData.Json);
+                if (result?.Ticket is { } ticket && LauncherSignInCallback.AuthorizationValue.IsMatch(ticket))
+                {
+                    Volatile.Write(ref _activeAuthOrigin, origin);
+                    // Fixed host and path; only the disposable ticket may cross into the browser (in a fragment, never a query).
+                    return new Uri(origin, $"/launcher/personal#ticket={ticket}&lang={Uri.EscapeDataString(language)}");
+                }
             }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) { }
+            catch (HttpRequestException error) when (!IsTransientAuthStatus(error.StatusCode)) { break; }
+            catch (Exception error) when (error is LauncherAuthorizationUnavailableException or HttpRequestException or IOException or InvalidDataException or JsonException) { }
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { }
-        catch (Exception error) when (error is LauncherAuthorizationUnavailableException or HttpRequestException or IOException or InvalidDataException or JsonException) { }
         return fallback;
     }
 
 
     internal static async Task<LauncherAccountPreferencesResponse> GetPreferencesAsync(CancellationToken cancellation)
     {
-        using var request = AuthorizedRequest(HttpMethod.Get, "/api/launcher/preferences");
-        using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        var result = await response.Content.ReadFromJsonAsync<LauncherAccountPreferencesResponse>(LauncherData.Json, cancellation).ConfigureAwait(false);
-        if (result is null || result.Colors is not { Length: > 0 and <= 32 } || result.RankTags is not { Length: <= 6 } ||
-            result.Bundles is { Length: > 32 } || result.Preferences is null ||
-            !result.Colors.Contains(result.Preferences.Color, StringComparer.Ordinal))
-            throw new InvalidDataException("Invalid launcher account preferences.");
-        // Older services omit this field; future bundle IDs should not prevent
-        // saving the existing title and color choices on this client.
-        return result with { Bundles = result.Bundles?.Where(id => LauncherPreferenceLabels.Bundle(id) is not null)
-            .Distinct(StringComparer.Ordinal).ToArray() };
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        Exception? lastError = null;
+        foreach (Uri origin in ResolveAuthOrigins())
+        {
+            try
+            {
+                using var request = AuthorizedRequest(origin, HttpMethod.Get, "/api/launcher/preferences");
+                using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                if (IsTransientAuthStatus(response.StatusCode))
+                {
+                    lastError = new HttpRequestException("Upstream error.", null, response.StatusCode);
+                    continue;
+                }
+                response.EnsureSuccessStatusCode();
+                var result = await response.Content.ReadFromJsonAsync<LauncherAccountPreferencesResponse>(LauncherData.Json, cancellation).ConfigureAwait(false);
+                if (result is null || result.Colors is not { Length: > 0 and <= 32 } || result.RankTags is not { Length: <= 6 } ||
+                    result.Bundles is { Length: > 32 } || result.Preferences is null ||
+                    !result.Colors.Contains(result.Preferences.Color, StringComparer.Ordinal))
+                    throw new InvalidDataException("Invalid launcher account preferences.");
+                Volatile.Write(ref _activeAuthOrigin, origin);
+                // Older services omit this field; future bundle IDs should not prevent
+                // saving the existing title and color choices on this client.
+                return result with { Bundles = result.Bundles?.Where(id => LauncherPreferenceLabels.Bundle(id) is not null)
+                    .Distinct(StringComparer.Ordinal).ToArray() };
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+            catch (HttpRequestException error) when (!IsTransientAuthStatus(error.StatusCode)) { throw; }
+            catch (Exception error) when (error is HttpRequestException or IOException or SocketException or OperationCanceledException)
+            {
+                lastError = error;
+            }
+        }
+        throw lastError ?? new HttpRequestException("Account service unavailable.");
     }
 
     internal static async Task<LauncherPreferenceSaveResponse> SavePreferencesAsync(string color, string[]? rankTags, CancellationToken cancellation)
     {
-        using var request = AuthorizedRequest(HttpMethod.Put, "/api/launcher/preferences");
-        request.Content = JsonContent.Create(new { color, rankTags });
-        using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        var result = await response.Content.ReadFromJsonAsync<LauncherPreferenceSaveResponse>(LauncherData.Json, cancellation).ConfigureAwait(false);
-        if (result?.DanmakuStyle is not { IsValid: true }) throw new InvalidDataException("Invalid saved launcher appearance.");
-        return result;
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        Exception? lastError = null;
+        foreach (Uri origin in ResolveAuthOrigins())
+        {
+            try
+            {
+                using var request = AuthorizedRequest(origin, HttpMethod.Put, "/api/launcher/preferences");
+                request.Content = JsonContent.Create(new { color, rankTags });
+                using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                if (IsTransientAuthStatus(response.StatusCode))
+                {
+                    lastError = new HttpRequestException("Upstream error.", null, response.StatusCode);
+                    continue;
+                }
+                response.EnsureSuccessStatusCode();
+                var result = await response.Content.ReadFromJsonAsync<LauncherPreferenceSaveResponse>(LauncherData.Json, cancellation).ConfigureAwait(false);
+                if (result?.DanmakuStyle is not { IsValid: true }) throw new InvalidDataException("Invalid saved launcher appearance.");
+                Volatile.Write(ref _activeAuthOrigin, origin);
+                return result;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+            catch (HttpRequestException error) when (!IsTransientAuthStatus(error.StatusCode)) { throw; }
+            catch (Exception error) when (error is HttpRequestException or IOException or SocketException or OperationCanceledException)
+            {
+                lastError = error;
+            }
+        }
+        throw lastError ?? new HttpRequestException("Account service unavailable.");
     }
 
     internal static async Task RevokeAsync()
@@ -316,31 +413,43 @@ internal static class LauncherAccountClient
             SetToken(null, null);
         }
         if (token is null) return;
-        try
+        foreach (Uri origin in ResolveAuthOrigins())
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top"), "/api/launcher/auth/revoke"));
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            using var response = await LauncherData.Http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            try
+            {
+                if (LauncherOnlineStatus.AccountsDisabled) return;
+                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher/auth/revoke"));
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var response = await LauncherData.Http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+                if (!IsTransientAuthStatus(response.StatusCode))
+                    return;
+            }
+            catch (Exception error) when (error is HttpRequestException or OperationCanceledException or InvalidOperationException or IOException or SocketException) { }
         }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or InvalidOperationException) { }
     }
 
-    private static HttpRequestMessage AuthorizedRequest(HttpMethod method, string path)
+    private static HttpRequestMessage AuthorizedRequest(Uri origin, HttpMethod method, string path)
     {
-        var token = Volatile.Read(ref _accessToken) ?? throw new LauncherAuthorizationUnavailableException();
-        var request = new HttpRequestMessage(method, new Uri(LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top"), path));
+        var token = CurrentAccessToken ?? throw new LauncherAuthorizationUnavailableException();
+        var request = new HttpRequestMessage(method, new Uri(origin, path));
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return request;
     }
 
     private static async Task EnsureAuthorizationEndpointAsync(Uri origin, CancellationToken cancellation)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/launcher/authorize.css"));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
+            if (LauncherSiteRoutes.UsesCcBrowser(origin))
+            {
+                if (!await LauncherSiteRoutes.CheckCcSignInAsync(LauncherData.Http, timeout.Token).ConfigureAwait(false))
+                    throw new LauncherAuthorizationUnavailableException();
+                return;
+            }
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/launcher/authorize.css"));
             using var response = await LauncherData.Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotFound)
@@ -357,6 +466,7 @@ internal static class LauncherAccountClient
     internal static async Task<bool> OpenAuthorizationPageAsync(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
+        if (LauncherOnlineStatus.AccountsDisabled) return false;
         bool secure = uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps;
         bool localDevelopment = uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1";
         if (!secure && !localDevelopment)
@@ -397,38 +507,49 @@ internal static class LauncherAccountClient
     /// </summary>
     internal static async Task<LauncherRenewalOutcome> RenewWithOutcomeAsync(LauncherAccount profile, CancellationToken cancellation)
     {
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
+        if (LauncherOnlineStatus.AccountsDisabled) return LauncherRenewalOutcome.TransientFailure;
         if (Volatile.Read(ref _accessToken) is not { } token)
             return LauncherRenewalOutcome.Rejected;
 
-        using var request = new HttpRequestMessage(HttpMethod.Post,
-            new Uri(LauncherData.ServiceOrigin("LAUNCHER_AUTH_ORIGIN", "https://console.vi.ramirinko.top"), "/api/launcher/auth/refresh"));
-        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(12));
-        byte[] payload;
-        try
+        byte[]? payload = null;
+        foreach (Uri origin in ResolveAuthOrigins())
         {
-            payload = await LauncherData.RequestAsync(request, 8 * 1024, timeout.Token).ConfigureAwait(false);
+            if (LauncherOnlineStatus.AccountsDisabled) return LauncherRenewalOutcome.TransientFailure;
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher/auth/refresh"));
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                payload = await LauncherData.RequestAsync(request, 8 * 1024, timeout.Token).ConfigureAwait(false);
+                Volatile.Write(ref _activeAuthOrigin, origin);
+                break;
+            }
+            catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized
+                                                         or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+                                                         or HttpStatusCode.Forbidden)
+            {
+                LauncherLog.Write("account", error.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+                    ? "站点没有续期接口，令牌到期后需要重新登录"
+                    : "续期被站点拒绝（令牌已失效或账号不可用），需要重新登录");
+                return LauncherRenewalOutcome.Rejected;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                return LauncherRenewalOutcome.TransientFailure;
+            }
+            catch (OperationCanceledException)
+            {
+                LauncherLog.Write("account", $"续期请求超时（{origin.Host}），尝试备用通道或稍后再试");
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or SocketException)
+            {
+                LauncherLog.Write("account", $"续期遇到临时网络异常（{origin.Host}）：{error.GetType().Name} — {error.Message}");
+            }
         }
-        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized
-                                                     or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
-                                                     or HttpStatusCode.Forbidden)
-        {
-            LauncherLog.Write("account", error.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
-                ? "站点没有续期接口，令牌到期后需要重新登录"
-                : "续期被站点拒绝（令牌已失效或账号不可用），需要重新登录");
-            return LauncherRenewalOutcome.Rejected;
-        }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-        {
-            LauncherLog.Write("account", "续期请求超时，稍后再试");
+        if (payload is null)
             return LauncherRenewalOutcome.TransientFailure;
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or SocketException)
-        {
-            LauncherLog.Write("account", $"续期遇到临时网络异常，保留登录状态稍后重试：{error.GetType().Name} — {error.Message}");
-            return LauncherRenewalOutcome.TransientFailure;
-        }
 
         RenewalResponse? renewed;
         try

@@ -17,22 +17,18 @@ internal sealed record AiQuotaStatus
     public long? WeeklyRemainingTokens { get; init; }
     public DateTimeOffset? FiveHourResetAt { get; init; }
     public DateTimeOffset? WeeklyResetAt { get; init; }
-    public bool Rolling { get; init; }
+    public long? GlobalDailyTokenLimit { get; init; }
+    public long? GlobalDailyRemainingTokens { get; init; }
+    public DateTimeOffset? GlobalDailyResetAt { get; init; }
+    public string? QuotaMode { get; init; }
 
-    internal static string TimeLeft(TimeSpan span)
-    {
-        if (span <= TimeSpan.Zero) return "";
-        var t = TimeSpan.FromMinutes(Math.Ceiling(span.TotalMinutes));
-        if (t.Days > 0) return t.Hours == 0 ? $"{t.Days}d" : $"{t.Days}d {t.Hours}h";
-        if (t.Hours > 0) return t.Minutes == 0 ? $"{t.Hours}h" : $"{t.Hours}h {t.Minutes}m";
-        return $"{t.Minutes}m";
-    }
-    internal bool HasRollingLimits => Rolling || (FiveHourTokenLimit > 0 && WeeklyTokenLimit > 0);
-    internal bool HasQuotaDetails => Ok || ErrorCode is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "daily_quota_exceeded";
+    internal bool HasFixedWindows => QuotaMode == "fixed";
+    internal bool HasQuotaDetails => Ok || ErrorCode is "five_hour_quota_exceeded" or "weekly_quota_exceeded" or "daily_quota_exceeded" or "global_quota_exceeded";
     internal static double? RemainingPercent(long? count, long? limit) =>
         count >= 0 && limit > 0 ? Math.Clamp(count.Value * 100d / limit.Value, 0, 100) : null;
     internal double? FiveHourPercent => RemainingPercent(FiveHourRemainingTokens, FiveHourTokenLimit);
     internal double? WeeklyPercent => RemainingPercent(WeeklyRemainingTokens, WeeklyTokenLimit);
+    internal double? GlobalDailyPercent => RemainingPercent(GlobalDailyRemainingTokens, GlobalDailyTokenLimit);
     internal double? LimitingPercent => IsUnlimited ? 100
         : FiveHourPercent is double h && WeeklyPercent is double w ? Math.Min(h, w) : null;
 
@@ -45,14 +41,17 @@ internal sealed record AiQuotaStatus
         return value is < 1 or > 99 ? $"{Math.Clamp(value, .01, 99.99):0.##}%" : $"{value:0.#}%";
     }
 
-    internal string FormatRemaining(double? percent, Func<string, string, string> t) => IsUnlimited
+    internal string FormatRemaining(double? percent, Func<string, string, string> t, bool personal = true) => personal && IsUnlimited
         ? t("aiNoCap", "不限额")
         : percent is double value ? string.Format(System.Globalization.CultureInfo.CurrentCulture,
             t("aiQuotaPercentLeft", "还剩 {0}"), FormatPercent(value)) : "—";
 
-    internal string FormatSummary(Func<string, string, string> t) =>
+    internal string FormatPersonalSummary(Func<string, string, string> t) =>
         $"{t("aiQuotaFiveHours", "5 小时额度")} {FormatRemaining(FiveHourPercent, t)}\n" +
         $"{t("aiQuotaSevenDays", "7 天额度")} {FormatRemaining(WeeklyPercent, t)}";
+
+    internal string FormatSummary(Func<string, string, string> t) =>
+        FormatPersonalSummary(t) + $"\n{t("aiQuotaGlobalDay", "全站今日额度")} {FormatRemaining(GlobalDailyPercent, t, personal: false)}";
 
     public long? WeeklyUsedTokens { get; init; }
     public long? ContextWindow { get; init; }
@@ -100,9 +99,20 @@ internal sealed record AiModerationEvent(
 internal static class AiOfficialOriginPolicy
 {
     internal static bool IsAllowed(Uri origin) =>
-        origin.IsAbsoluteUri &&
-        (string.Equals(origin.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-         (string.Equals(origin.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && origin.IsLoopback));
+        origin.IsAbsoluteUri && origin.UserInfo.Length == 0 &&
+        (origin.Scheme == Uri.UriSchemeHttps && origin.IsDefaultPort &&
+            origin.Host is "vi.ramirinko.top" or "vix.ramirinko.top" or "vi.ramirinko.cc" ||
+         origin.IsLoopback && (origin.Scheme == Uri.UriSchemeHttp || origin.Scheme == Uri.UriSchemeHttps));
+
+    internal static IReadOnlyList<Uri> Resolve(bool disabled, bool manualCc, Uri cc,
+        IReadOnlyList<Uri> candidates, string? configuredAi)
+    {
+        if (disabled) return [];
+        if (manualCc) return [cc];
+        if (Uri.TryCreate(configuredAi?.Trim(), UriKind.Absolute, out var ai) && IsAllowed(ai))
+            return [ai];
+        return candidates.Where(IsAllowed).Distinct().ToArray();
+    }
 }
 
 internal static class AiOfficialAccessPolicy

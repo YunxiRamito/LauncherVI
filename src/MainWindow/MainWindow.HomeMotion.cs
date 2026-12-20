@@ -42,10 +42,9 @@ public sealed partial class MainWindow
             _installedThemePacks.Count != 0 || !string.IsNullOrEmpty(_appearance.ActiveThemePackId) ||
             _appearance.UseLauncherIntro || _appearance.UseThemeColorOverride || _appearance.UseGameLoadingScreen ||
             _appearance.LoadingStatusBarScalePercent != 100 ||
-            _appearance.SelectedKeySoundProfileId is { Length: > 0 } sound && sound != LauncherThemeDefaults.SoundProfileId ||
             new LauncherThemeInstallRecords(Path.Combine(LauncherPaths.CacheDir, "theme-packs", "installed.json")).ReadAll().Count != 0);
         _welcome = WelcomePlan.Create(seen, settings.WelcomePending, !_themeStoreUnavailable && _themePackStore != null,
-            themeUsed, settings.Telemetry.ConsentState);
+            themeUsed, settings.Telemetry.ConsentState, LauncherThemeSupport.IsSupported);
         if (!_welcome.Any && settings.WelcomePending)
             CompleteWelcomePages();
         else if (before != seen.Count)

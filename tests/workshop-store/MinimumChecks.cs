@@ -47,6 +47,13 @@ internal static class MinimumChecks
         var themesCatalog = LauncherThemeCatalog.Parse(themes, origin);
         var theme = LauncherWorkshopCatalogParser.MergeWithThemes([], new Dictionary<string, int>(), themesCatalog).Single();
         Expect(theme.MinLauncherVersion == "999.0", "The workshop must preserve the theme minimum");
+        Expect(theme.IsThemeBlocked(false), "Missing WebView2 must block theme installs, upgrades and activation");
+        Expect(!theme.IsThemeBlocked(true), "A supported runtime must allow themes");
+        Expect(!items.Any(item => item.IsThemeBlocked(false)), "Mods and plugins must not require WebView2");
+        var dependentMod = items[3] with { Dependencies = [items[0].Id, theme.Id] };
+        var plan = LauncherWorkshopCatalogParser.ResolveDependencies(dependentMod, [items[0], theme], new HashSet<string>());
+        Expect(plan.MissingDependencies.FirstOrDefault(item => item.IsThemeBlocked(false)) == theme,
+            "A theme nested in an install plan must be detected before any download");
         using var http = new HttpClient(new NoNetworkHandler());
         var client = new LauncherThemeCatalogClient(http, origin.AbsoluteUri);
         string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

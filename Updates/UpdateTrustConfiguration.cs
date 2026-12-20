@@ -13,7 +13,7 @@ public sealed class UpdateTrustConfiguration
     {
         ["stable"] = new Regex(@"\A/api/launcher/updates/stable/latest\z", RegexOptions.CultureInvariant),
         ["alpha"] = new Regex(
-            @"\A(?:/launcher/manifest(?:-mirror)?\.json|/api/launcher/update/manifest\.json|/YunxiRamito/LauncherVI/releases/latest/download/manifest\.json)\z",
+            @"\A(?:/launcher/manifest(?:-mirror)?\.json|/api/launcher/update/manifest\.json|(?:/https://github\.com)?/YunxiRamito/LauncherVI/releases/latest/download/manifest\.json)\z",
             RegexOptions.CultureInvariant),
     };
 
@@ -86,6 +86,10 @@ public sealed class UpdateTrustConfiguration
         if (uri.AbsolutePath.StartsWith("/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal)
             && !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("GitHub release update feed must use github.com.");
+        if (uri.AbsolutePath.StartsWith("/https://github.com/YunxiRamito/LauncherVI/releases/", StringComparison.Ordinal)
+            && !string.Equals(uri.Host, "gh-proxy.com", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Host, "ghproxy.net", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("GitHub proxy update feed must use an approved GitHub proxy host.");
         return uri;
     }
 

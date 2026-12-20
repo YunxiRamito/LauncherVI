@@ -398,7 +398,7 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 
     private IPluginHostBridge Bridge => _services.Bridge;
 
-    public IHttpAccess Http => _owner.Http;
+    public IHttpAccess Http => _session.DanmakuHttp ?? _owner.Http;
 
     public IHostWindowState Window => _window ??= new PluginWindowService(Bridge, _owner.Window, Notifications);
 

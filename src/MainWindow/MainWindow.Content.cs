@@ -13,6 +13,7 @@ public sealed partial class MainWindow
 {
     private void InitializeLabels()
     {
+        ApplyOnlineStatusUi();
         LaunchLabel.Text = _text.Get("launch");
         RepositoryPicker.ApplyLocalization(_text);
         RepositoryPickerPanel.ApplyLocalization(_text);

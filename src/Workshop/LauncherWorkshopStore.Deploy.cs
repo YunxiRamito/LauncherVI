@@ -518,6 +518,7 @@ internal static partial class LauncherWorkshopStore
         HttpClient? httpClientOverride,
         string language)
     {
+        using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
         var client = httpClientOverride ?? LauncherHttpAccess.Client;
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)

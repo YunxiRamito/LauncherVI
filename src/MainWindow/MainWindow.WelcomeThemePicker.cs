@@ -206,8 +206,7 @@ public sealed partial class MainWindow
                 if (_welcomeApplyThemeId is not null && !installed) _welcomeThemeSelected.Add(entry.Id);
                 PlayThemeSound("toggle"); UpdateSelection(); WelcomeThemeFade(card);
             };
-            if (entry.PreviewImage is not null)
-                _ = WelcomeThemePreviewAsync(entry, image, placeholder, cancellation, Current);
+            _ = WelcomeThemePreviewAsync(entry, image, placeholder, cancellation, Current);
         }
 
         all.Click += (_, _) =>
@@ -284,7 +283,14 @@ public sealed partial class MainWindow
         try
         {
             await _welcomeThemePreviewSlots.WaitAsync(cancellation); entered = true;
-            if (!current() || entry.PreviewImage is not { } address) return;
+            if (!current()) return;
+            using var cover = LauncherThemePreview.Open(entry.Id, entry.Version);
+            if (cover is not null)
+            {
+                await ShowCoverAsync(cover);
+                return;
+            }
+            if (entry.PreviewImage is not { } address) return;
             if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0) return;
             if (!_welcomeThemePreviewCache.TryGetValue(address, out var bytes))
             {
@@ -305,14 +311,19 @@ public sealed partial class MainWindow
                     _welcomeThemePreviewCache[address] = bytes;
             }
             if (!current()) return;
-            var bitmap = new BitmapImage { DecodePixelWidth = 480, DecodePixelHeight = 270 };
             using var stream = new MemoryStream(bytes, writable: false);
-            await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
-            if (!current()) return;
-            image.Source = bitmap; image.Opacity = 1; placeholder.Visibility = Visibility.Collapsed; WelcomeThemeFade(image);
+            await ShowCoverAsync(stream);
         }
         catch (Exception error) when (error is OperationCanceledException or HttpRequestException or IOException or ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException)
         { /* Artwork is cosmetic; catalogue selection remains usable. */ }
         finally { if (entered) _welcomeThemePreviewSlots.Release(); }
+
+        async Task ShowCoverAsync(Stream stream)
+        {
+            var bitmap = new BitmapImage { DecodePixelWidth = 480, DecodePixelHeight = 270 };
+            await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
+            if (!current()) return;
+            image.Source = bitmap; image.Opacity = 1; placeholder.Visibility = Visibility.Collapsed; WelcomeThemeFade(image);
+        }
     }
 }

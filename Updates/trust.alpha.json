@@ -6,6 +6,10 @@
     "https://dl.ramirinko.top/launcher/manifest.json",
     "https://vi.ramirinko.top/api/launcher/update/manifest.json",
     "https://vix.ramirinko.top/api/launcher/update/manifest.json",
+    "https://vi.ramirinko.cc/api/launcher/update/manifest.json",
+    "https://156.233.227.16/api/launcher/update/manifest.json",
+    "https://ghproxy.net/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json",
+    "https://gh-proxy.com/https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json",
     "https://github.com/YunxiRamito/LauncherVI/releases/latest/download/manifest.json"
   ]
 }

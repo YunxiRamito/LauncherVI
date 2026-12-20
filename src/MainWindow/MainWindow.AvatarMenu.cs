@@ -10,15 +10,25 @@ public sealed partial class MainWindow
     {
         string label = _text.Get("accountMenu");
         AutomationProperties.SetName(GreetingAvatarButton, label);
-        ToolTipService.SetToolTip(GreetingAvatarButton, label);
+        RefreshAvatarAvailability();
         GreetingSignInItem.Text = _text.Get("accountMenuSignIn");
         GreetingAccountItem.Text = _text.Get("accountMenuOpen");
         GreetingPersonalCenterItem.Text = _text.Get("accountMenuPersonalCenter");
         GreetingSignOutItem.Text = _text.Get("accountMenuSignOut");
     }
 
+    private void RefreshAvatarAvailability()
+    {
+        bool disabled = LauncherOnlineStatus.AccountsDisabled;
+        GreetingSignInItem.IsEnabled = GreetingPersonalCenterItem.IsEnabled = !disabled;
+        string label = _text.Get(disabled ? "accountIpDisabled" : "accountMenu");
+        ToolTipService.SetToolTip(GreetingAvatarButton, label);
+        AutomationProperties.SetHelpText(GreetingAvatarButton, label);
+    }
+
     private void GreetingAvatarMenu_Opening(object? sender, object args)
     {
+        RefreshAvatarAvailability();
         bool signedIn = _account is not null;
         GreetingSignInItem.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
         GreetingAccountItem.Visibility = GreetingPersonalCenterItem.Visibility = GreetingSignOutItem.Visibility =

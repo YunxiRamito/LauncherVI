@@ -807,6 +807,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
             row.DemoStatus.Text = string.Format(Get("repositoryDownloadDoneFormat"), version.DisplayName);
             row.InstallIcon.Glyph = "\uE73C";
         }
+        catch (RepositoryMirrorQuotaException error)
+        {
+            // CC limits apply to the IP, independent of the user's account.
+            if (ReferenceEquals(_job, job) && !token.IsCancellationRequested)
+                DemoProgressStep.Text = row.DemoStatus.Text = error.Message;
+        }
         catch (RepositoryQuotaException error)
         {
             ReportInstallFailure(error, "Quota");

@@ -18,6 +18,7 @@ namespace LauncherVI.Engine;
 internal sealed class RepositoryBuildAsset
 {
     internal string AssetId { get; init; } = string.Empty;
+    internal Uri? PublicR2Url { get; init; }
     internal string FileName { get; init; } = string.Empty;
     internal long SizeBytes { get; init; }
     internal string Sha256 { get; init; } = string.Empty;
@@ -577,6 +578,7 @@ internal sealed class RepositoryCatalog
     private static RepositoryBuildAsset BuildAsset(JsonObject executable, string? sha256 = null) => new()
     {
         AssetId = Text(executable["assetId"]),
+        PublicR2Url = PublicR2Url(executable),
         FileName = SafeFileName(Text(executable["fileName"])),
         SizeBytes = Number(executable["sizeBytes"]),
         Sha256 = sha256 ?? NormalizeSha256(Text(executable["sha256"])),
@@ -584,6 +586,20 @@ internal sealed class RepositoryCatalog
         StoragePath = SafeRelative(Text(executable["storagePath"])),
         ConfigFile = SafeRelative(Text(executable["configFile"])),
     };
+
+    private static Uri? PublicR2Url(JsonObject executable)
+    {
+        // Only an explicitly public R2 object can use the anonymous mirror.
+        // Never derive a public path from a local asset ID or storagePath.
+        if (Text(executable["storage"]) != "r2") return null;
+        string key = Text(executable["objectKey"]);
+        if (key.Length == 0 || key.Split('/').Any(segment => segment is "" or "." or "..") ||
+            key.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('/' or '.' or '_' or '-' or '+')))
+            return null;
+        string url = Text(executable["publicUrl"]);
+        return url == "https://dl.ramirinko.top/" + key && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            ? uri : null;
+    }
 
     // Any digest we are willing to skip verification for must first be a real SHA-256.
     // Whitespace-only or malformed values normalize to empty instead of masquerading as one.
@@ -1256,7 +1272,7 @@ internal readonly record struct CatalogRefreshResult(
 /// </summary>
 internal sealed class RepositoryDownloader
 {
-    internal const string ConsoleBase = "https://console.vi.ramirinko.top";
+    internal const string ConsoleBase = "https://console.ramirinko.top";
     internal const string CatalogUrl = "https://api.ramirinko.top/repos";
 
     /// <summary>启动前云端契约轻量对比的默认超时：慢网或断网时迅速回退本地，绝不拖慢游戏启动。</summary>
@@ -1307,6 +1323,7 @@ internal sealed class RepositoryDownloader
 
     internal async Task<RepositoryQuota?> QuotaAsync(string? accessToken, CancellationToken cancellation)
     {
+        using var online = new OnlineOperation(OnlineFeature.Account, cancellation);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{_consoleBase}/api/launcher/quota");
         Authorize(request, accessToken);
         using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellation)
@@ -1322,6 +1339,7 @@ internal sealed class RepositoryDownloader
     internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation, bool allowOffline = true,
         TimeSpan? timeout = null)
     {
+        using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
         string body;
         string? etag;
         RepositoryCatalog live;
@@ -1335,7 +1353,9 @@ internal sealed class RepositoryDownloader
                 throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
             etag = response.Headers.ETag?.ToString();
             body = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
+            online.Complete(false);
             live = RepositoryCatalog.Parse(body);
+            online.Complete(true);
         }
         catch (Exception error) when (allowOffline && !cancellation.IsCancellationRequested
                                       && (error is HttpRequestException or IOException or InvalidDataException
@@ -1364,6 +1384,7 @@ internal sealed class RepositoryDownloader
     internal async Task<CatalogRefreshResult> RefreshCatalogIfChangedAsync(RepositoryCatalog? current,
         CancellationToken cancellation, TimeSpan? timeout = null)
     {
+        using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
         using var timeoutCts = timeout is { } limit && limit > TimeSpan.Zero
             ? new CancellationTokenSource(limit)
             : null;
@@ -1404,7 +1425,9 @@ internal sealed class RepositoryDownloader
                 return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
             }
 
+            online.Complete(false);
             RepositoryCatalog live = RepositoryCatalog.Parse(body);
+            online.Complete(true);
             RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(live);
             merged.Etag = etag;
             merged.ContentHash = hash;
@@ -1437,6 +1460,7 @@ internal sealed class RepositoryDownloader
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
         string? deployRoot = null, TimeSpan? idleTimeout = null)
     {
+        using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (!asset.IsUsable)
             throw new InvalidDataException("构建缺少可下载资产");
@@ -1513,32 +1537,66 @@ internal sealed class RepositoryDownloader
                 File.Delete(part);
         }
 
-        var uri = DownloadUri(asset.AssetId);
+        var consoleUri = DownloadUri(asset.AssetId);
         TimeSpan timeout = idleTimeout ?? TimeSpan.FromSeconds(30);
-        // Only a verified asset can use an automatic retry. A fresh request always goes
-        // through the original console URL, never a redirect destination.
-        var attempt = await DownloadPartAsync(uri, asset, part, start, accessToken, progress,
-            cancellation, timeout, ValidatePaths, retry: false).ConfigureAwait(false);
-        if (attempt.Delay is { } delay)
+        if (_consoleBase == ConsoleBase && asset.PublicR2Url is { } original && IsSha256(asset.Sha256))
         {
-            await Task.Delay(delay, cancellation).ConfigureAwait(false);
-            cancellation.ThrowIfCancellationRequested();
-            ValidatePaths();
-            if (attempt.Received > 0 && new FileInfo(part).Length != attempt.Received)
-                throw new InvalidDataException("断点已变化，请重新下载");
-            attempt = await DownloadPartAsync(uri, asset, part, attempt.Received, accessToken, progress,
-                cancellation, timeout, ValidatePaths, retry: true).ConfigureAwait(false);
+            bool automatic = RepositoryDownloadRoutes.Automatic;
+            try
+            {
+                var route = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start, cancellation)
+                    .ConfigureAwait(false);
+                if (route != original)
+                    return await TransferAsync(route, mirror: true).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!cancellation.IsCancellationRequested &&
+                !OnlineOperation.SessionToken.IsCancellationRequested &&
+                error is HttpRequestException or RepositoryMirrorQuotaException)
+            {
+                if (!automatic)
+                {
+                    if (error is RepositoryMirrorQuotaException) throw;
+                    // Transport exception text can contain the edge endpoint. Keep it
+                    // out of the launcher UI and failure reports.
+                    throw new HttpRequestException("CC 下载失败，请稍后重试或切换到 R2。", null,
+                        (error as HttpRequestException)?.StatusCode);
+                }
+                // Quota can change between the preflight and GET. Switch once, without
+                // retrying CC or forwarding an account credential to the mirror.
+                ValidatePaths();
+                start = File.Exists(part) ? new FileInfo(part).Length : 0;
+                if (start >= asset.SizeBytes) start = 0;
+            }
         }
-        ValidatePaths();
-        var writeTime = File.GetLastWriteTimeUtc(part);
-        if (!await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
-        {
-            File.Delete(part);
-            throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
-        }
+        return await TransferAsync(consoleUri, mirror: false).ConfigureAwait(false);
 
-        PublishPartial(writeTime);
-        return new RepositoryDownloadOutcome(destination, attempt.Received, false);
+        async Task<RepositoryDownloadOutcome> TransferAsync(Uri uri, bool mirror)
+        {
+            var attempt = await DownloadPartAsync(uri, asset, part, start, mirror ? null : accessToken, progress,
+                cancellation, timeout, ValidatePaths, retry: false, mirror: mirror).ConfigureAwait(false);
+            if (attempt.Delay is { } delay)
+            {
+                await Task.Delay(delay, cancellation).ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                ValidatePaths();
+                if (attempt.Received > 0 && new FileInfo(part).Length != attempt.Received)
+                    throw new InvalidDataException("断点已变化，请重新下载");
+                attempt = await DownloadPartAsync(uri, asset, part, attempt.Received, mirror ? null : accessToken, progress,
+                    cancellation, timeout, ValidatePaths, retry: true, mirror: mirror).ConfigureAwait(false);
+            }
+            ValidatePaths();
+            var writeTime = File.GetLastWriteTimeUtc(part);
+            if (!await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
+            {
+                online.Complete(false);
+                File.Delete(part);
+                if (mirror) throw new HttpRequestException("CC 下载内容校验失败：SHA-256 不匹配");
+                throw new InvalidDataException("下载内容校验失败：SHA-256 不匹配");
+            }
+
+            PublishPartial(writeTime);
+            return new RepositoryDownloadOutcome(destination, attempt.Received, false);
+        }
     }
 
     private static TimeSpan? RetryServiceUnavailable(HttpResponseHeaders headers)
@@ -1560,10 +1618,17 @@ internal sealed class RepositoryDownloader
 
     private async Task<(long Received, TimeSpan? Delay)> DownloadPartAsync(Uri uri, RepositoryBuildAsset asset,
         string part, long start, string? accessToken, IProgress<(long Received, long Total)>? progress,
-        CancellationToken cancellation, TimeSpan timeout, Action validatePaths, bool retry)
+        CancellationToken cancellation, TimeSpan timeout, Action validatePaths, bool retry, bool mirror)
     {
+        Exception InvalidResponse(string message) =>
+            mirror ? new HttpRequestException(message) : new InvalidDataException(message);
+
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         Authorize(request, accessToken);
+        using var ccClient = mirror ? RepositoryDownloadRoutes.CreateTransferClient(uri) : null;
+        if (mirror)
+            await RepositoryDownloadRoutes.AttachTicketAsync(ccClient ?? throw new HttpRequestException("CC 文件地址无效。"),
+                request, cancellation).ConfigureAwait(false);
         if (start > 0)
             request.Headers.Range = new RangeHeaderValue(start, null);
 
@@ -1573,16 +1638,22 @@ internal sealed class RepositoryDownloader
             idle.CancelAfter(timeout);
             try
             {
-                return await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
+                return await (ccClient ?? _client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
+                if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
                 throw new IOException("下载响应超时，请重试。");
             }
+            catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
         }
         using var response = await GetHeadersAsync().ConfigureAwait(false);
+        if (mirror && response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new RepositoryMirrorQuotaException();
+        if (mirror && response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
+            throw new HttpRequestException($"CC 下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
         bool mayRetry = !retry && IsSha256(asset.Sha256)
             && (uri.Scheme == Uri.UriSchemeHttps || uri.IsLoopback);
         if (mayRetry && response.StatusCode == HttpStatusCode.ServiceUnavailable
@@ -1609,6 +1680,8 @@ internal sealed class RepositoryDownloader
             throw new HttpRequestException($"下载失败 HTTP {(int)response.StatusCode}", null, response.StatusCode);
 
         bool resuming = response.StatusCode == HttpStatusCode.PartialContent;
+        if (mirror && start > 0 && !resuming)
+            throw new HttpRequestException("CC 未接受续传，已保留原断点。");
         if (retry && start > 0 && !resuming)
             throw new InvalidDataException("服务器未接受续传，已保留原断点，请手动重试");
         if (resuming)
@@ -1617,14 +1690,14 @@ internal sealed class RepositoryDownloader
             if (start == 0 || range is null || !string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
                 || range.From != start || range.To != asset.SizeBytes - 1
                 || (range.Length is long size && size != asset.SizeBytes))
-                throw new InvalidDataException("续传范围与请求不一致，已保留原断点");
+                throw InvalidResponse("续传范围与请求不一致，已保留原断点");
         }
 
         long received = resuming ? start : 0;
         bool CanResume() => mayRetry && received > 0 && received < asset.SizeBytes
             && (resuming || response.Headers.AcceptRanges.Contains("bytes"));
         if (response.Content.Headers.ContentLength is long length && length != asset.SizeBytes - received)
-            throw new InvalidDataException($"下载体积 {length} 与预期剩余 {asset.SizeBytes - received} 不一致");
+            throw InvalidResponse($"下载体积 {length} 与预期剩余 {asset.SizeBytes - received} 不一致");
         // The request may have waited on headers while the directory changed.
         validatePaths();
         cancellation.ThrowIfCancellationRequested();
@@ -1636,8 +1709,10 @@ internal sealed class RepositoryDownloader
             try { stream = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
             {
+                if (mirror) throw new HttpRequestException("CC 下载响应超时，请重试。");
                 throw new IOException("下载响应超时，请重试。");
             }
+            catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
             await using var source = stream;
             byte[] buffer = new byte[81920];
             while (true)
@@ -1652,16 +1727,18 @@ internal sealed class RepositoryDownloader
                 catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && idle.IsCancellationRequested)
                 {
                     if (CanResume()) return (received, TimeSpan.FromMilliseconds(500));
+                    if (mirror) throw new HttpRequestException("CC 下载连接超时。");
                     throw new IOException("下载连接超时，可以从已保存的进度重试。");
                 }
                 catch (IOException error) when (CanResume() && IsInterruptedRead(error))
                 {
                     return (received, TimeSpan.FromMilliseconds(500));
                 }
+                catch (IOException) when (mirror) { throw new HttpRequestException("CC 连接中断。"); }
                 finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
                 if (read == 0) break;
                 if (read > asset.SizeBytes - received)
-                    throw new InvalidDataException("下载内容超过目录声明的大小");
+                    throw InvalidResponse("下载内容超过目录声明的大小");
                 await target.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
                 received += read;
                 progress?.Report((received, asset.SizeBytes));
@@ -1671,7 +1748,7 @@ internal sealed class RepositoryDownloader
         cancellation.ThrowIfCancellationRequested();
         if (CanResume()) return (received, TimeSpan.FromMilliseconds(500));
         if (received != asset.SizeBytes)
-            throw new InvalidDataException($"下载不完整：{received}/{asset.SizeBytes} 字节，已保留断点");
+            throw InvalidResponse($"下载不完整：{received}/{asset.SizeBytes} 字节，已保留断点");
         return (received, null);
     }
 

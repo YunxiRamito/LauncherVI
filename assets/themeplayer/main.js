@@ -155,7 +155,9 @@ document.addEventListener("visibilitychange", onVisibilityChanged);
 onVisibilityChanged();
 heartbeatTimer = startHeartbeat();
 
-try {
+// Older WebView2 runtimes can load modules but cannot parse top-level await.
+// A parse error here prevents even the heartbeat and error bridge from starting.
+async function startRenderer() {
   if (gameLaunchLoopVideo !== null) {
     const { startVideoThemePlayback } = await import("./video-renderer.js");
     if (!stopped) rendererStop = startVideoThemePlayback(canvas, themeBase, gameLaunchLoopVideo, onFirstFrame,
@@ -188,7 +190,9 @@ try {
     default:
       throw new Error(`Unsupported theme variant: ${variant}`);
   }
-} catch (error) {
+}
+
+startRenderer().catch((error) => {
   if (!stopped) post("error", { message: errorMessage(error) });
   stop();
-}
+});

@@ -52,7 +52,7 @@ internal sealed class AiSettingsBackup
                 break;
             case "connection":
                 Compare("automaticSource");
-                Compare("manualSource", "GitHub", "GhproxyNet", "GhProxyCom", "Ghfast", "JsDelivr");
+                Compare("manualSource", "R2", "CC");
                 break;
             default: throw new InvalidDataException();
         }

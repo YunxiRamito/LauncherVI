@@ -339,7 +339,7 @@ internal static class UpdateNotesClient
         handler.AllowAutoRedirect = true;
         handler.MaxAutomaticRedirections = 4;
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli;
-        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(LauncherNet.UserAgent);
         return client;
     }

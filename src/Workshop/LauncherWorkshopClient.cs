@@ -13,7 +13,7 @@ internal static class LauncherWorkshopClient
     private static HttpClient CreateWebsiteClient(TimeSpan timeout)
     {
         var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
-        var client = new HttpClient(handler) { Timeout = timeout };
+        var client = new HttpClient(OnlineOperation.Guard(handler)) { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"LauncherVI/{LauncherBuildInfo.DisplayVersion}");
         return client;
     }
@@ -29,6 +29,7 @@ internal static class LauncherWorkshopClient
 
         var extTask = Task.Run(async () =>
         {
+            using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
             using var client = CreateWebsiteClient(TimeSpan.FromSeconds(12));
             using var response = await client.GetAsync(LauncherWorkshopCatalogParser.ExtensionsCatalogUrl, cancellation).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();

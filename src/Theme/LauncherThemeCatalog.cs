@@ -503,6 +503,7 @@ internal sealed class LauncherThemeCatalogClient
     /// <exception cref="OperationCanceledException">The caller cancelled the request.</exception>
     internal async Task<LauncherThemeCatalog> FetchAsync(CancellationToken cancellation)
     {
+        using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         attempt.CancelAfter(CatalogTimeout);
 
@@ -548,6 +549,7 @@ internal sealed class LauncherThemeCatalogClient
             }
             catch (InvalidDataException error)
             {
+                online.Complete(false);
                 throw new LauncherThemeCatalogException($"The theme catalogue is invalid: {error.Message}", error);
             }
         }
@@ -563,6 +565,7 @@ internal sealed class LauncherThemeCatalogClient
     internal async Task<string> DownloadAsync(LauncherThemeCatalogEntry entry, string directory,
         IProgress<LauncherThemeDownloadProgress>? progress, CancellationToken cancellation)
     {
+        using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         cancellation.ThrowIfCancellationRequested();

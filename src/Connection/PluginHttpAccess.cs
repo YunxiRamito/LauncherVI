@@ -21,7 +21,7 @@ namespace LauncherVI;
 /// cancellation tokens.</item>
 /// </list>
 /// </summary>
-internal sealed class PluginHttpAccess : IHttpAccess
+internal class PluginHttpAccess : IHttpAccess
 {
     public HttpClient CreateClient()
     {
@@ -36,7 +36,7 @@ internal sealed class PluginHttpAccess : IHttpAccess
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate |
             DecompressionMethods.Brotli;
 
-        var client = new HttpClient(handler, disposeHandler: true)
+        var client = new HttpClient(OnlineOperation.Guard(handler), disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
@@ -56,5 +56,62 @@ internal sealed class PluginHttpAccess : IHttpAccess
             LauncherProxyMode.Custom => $"手动代理 {address?.Authority ?? "?"}",
             _ => "直连（连接设置里未为站点流量开代理）",
         };
+    }
+}
+
+// Only the bundled widget gets this optional bridge. Using BCL interfaces keeps the public
+// plugin contract unchanged and works across the widget's collectible AssemblyLoadContext.
+// HTTP 200 alone says nothing about SSE data. Only the stream reports completed attempts.
+internal sealed class DanmakuHttpAccess : PluginHttpAccess, IObservable<CancellationToken>,
+    IProgress<(CancellationToken Session, bool Connected)>, IDisposable
+{
+    private readonly object _gate = new();
+    private bool _disposed;
+
+    public IDisposable Subscribe(IObserver<CancellationToken> observer) => new SessionSubscription(observer);
+
+    public void Report((CancellationToken Session, bool Connected) result)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            if (result.Connected) LauncherOnlineStatus.Success(OnlineFeature.Danmaku, result.Session);
+            else LauncherOnlineStatus.Failure(OnlineFeature.Danmaku, result.Session);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            LauncherOnlineStatus.Clear(OnlineFeature.Danmaku);
+        }
+    }
+
+    private sealed class SessionSubscription : IDisposable
+    {
+        private readonly IObserver<CancellationToken> _observer;
+        internal SessionSubscription(IObserver<CancellationToken> observer)
+        {
+            _observer = observer;
+            LauncherOnlineStatus.Changed += Notify;
+            Notify();
+        }
+        private readonly object _gate = new();
+        private bool _disposed;
+        private void Notify()
+        {
+            lock (_gate)
+            {
+                if (!_disposed) _observer.OnNext(LauncherOnlineStatus.NetworkToken);
+            }
+        }
+        public void Dispose()
+        {
+            lock (_gate) _disposed = true;
+            LauncherOnlineStatus.Changed -= Notify;
+        }
     }
 }

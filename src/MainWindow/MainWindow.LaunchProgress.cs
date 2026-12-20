@@ -77,7 +77,7 @@ public sealed partial class MainWindow
         ApplyInlineLaunchSnapshot(LaunchProgressPresentation.Build(
             rawStatus: null,
             percentage: null,
-            fallbackStageTitle: _text.Get("themeLoadingInlineLabel")));
+            fallbackStageTitle: LaunchLabel.Text));
 
         if (LaunchProgressCard.Visibility != Visibility.Visible)
         {
@@ -162,7 +162,7 @@ public sealed partial class MainWindow
         var snapshot = LaunchProgressPresentation.Build(
             rawStatus: effectiveStatus,
             percentage: _inlineLaunchPercent,
-            fallbackStageTitle: _text.Get("themeLoadingInlineLabel"),
+            fallbackStageTitle: LaunchLabel.Text,
             fallbackElapsed: elapsed);
 
         ApplyInlineLaunchSnapshot(snapshot);

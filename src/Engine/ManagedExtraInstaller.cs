@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace LauncherVI.Engine;
 
-internal enum ManagedExtraResult { Failed, Changed, AlreadyInstalled, Installed }
+internal enum ManagedExtraResult { Failed, Changed, AlreadyInstalled, Installed, MirrorQuota }
 
 internal sealed record ManagedExtraPlan(
     string Repo, string Version, string ExtraId, string Target, string Identity, string InstalledState,
@@ -92,7 +92,7 @@ internal static class ManagedExtraInstaller
 
     internal static Task<ManagedExtraResult> InstallAsync(ManagedExtraPlan approved, Func<ManagedExtraPlan?> current,
         CancellationToken token) => InstallAsync(approved, current, token, static (file, path, ct) =>
-            LauncherNet.DownloadAsync(file.Url, path, file.SizeBytes, null, ct, file.Sha256));
+            RepositoryExtras.DownloadRoutedAsync(file.Url, path, file.SizeBytes, file.SizeBytes, null, ct, file.Sha256));
 
     private sealed record Change(RepositoryExtras.RequiredFile Entry, string Temp, string? Original)
     {
@@ -103,6 +103,7 @@ internal static class ManagedExtraInstaller
         Func<ManagedExtraPlan?> current, CancellationToken token,
         Func<RepositoryExtraFile, string, CancellationToken, Task> download)
     {
+        using var online = new OnlineOperation(OnlineFeature.Dependencies, token);
         token.ThrowIfCancellationRequested();
         var plan = current();
         token.ThrowIfCancellationRequested();
@@ -134,6 +135,11 @@ internal static class ManagedExtraInstaller
             token.ThrowIfCancellationRequested();
             if (latest?.Identity != plan.Identity) return ManagedExtraResult.Changed;
             return await Task.Run(() => CommitAsync(plan, pending, token), token);
+        }
+        catch (RepositoryMirrorQuotaException)
+        {
+            token.ThrowIfCancellationRequested();
+            return ManagedExtraResult.MirrorQuota;
         }
         catch (Exception ex) when (RepositoryExtras.IsFileCheckError(ex)
             || ex is HttpRequestException or TimeoutException or OperationCanceledException)

@@ -29,6 +29,8 @@ public sealed partial class MainWindow
 
     async Task<ThemePackInfo?> IPluginHostBridge.InstallThemePackAsync(string archivePath)
     {
+        if (!LauncherThemeSupport.IsSupported)
+            return null;
         try
         {
             if (_themePackStore is null)

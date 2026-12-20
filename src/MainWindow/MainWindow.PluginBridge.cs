@@ -81,6 +81,8 @@ public sealed partial class MainWindow : IPluginHostBridge
 
     bool IPluginHostBridge.ActivateThemePack(string themePackId)
     {
+        if (!LauncherThemeSupport.IsSupported)
+            return false;
         if (!_installedThemePacks.Any(pack =>
                 string.Equals(pack.Id, themePackId, StringComparison.OrdinalIgnoreCase)))
             return false;
