@@ -222,6 +222,7 @@ public sealed partial class SettingsPane : UserControl
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
+        _focusFrost.Attach(WorkshopControl.McpServiceButton);
         ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
@@ -621,6 +622,8 @@ public sealed partial class SettingsPane : UserControl
     {
         var previousNickname = _nickname;
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
+        // Only the active account supplies a UID. The browser handles its own session.
+        WorkshopControl.SetMcpAccess(_uid is not null);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
         _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);
         _canEditAccountPreferences = canEditPreferences && _nickname is not null;
@@ -2363,6 +2366,7 @@ public sealed partial class SettingsPane : UserControl
                 args.Handled = true;
                 int direction = key == VirtualKey.Right ? 1 : -1;
                 var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
+                    : workshopPage ? WorkshopControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
                     : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)

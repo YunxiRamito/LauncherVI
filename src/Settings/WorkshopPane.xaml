@@ -182,12 +182,16 @@
                     CornerRadius="8"
                     Padding="18,14">
                 <StackPanel Spacing="10">
-                    <Grid ColumnSpacing="10">
+                    <Grid x:Name="HeaderGrid" ColumnSpacing="10" SizeChanged="HeaderGrid_SizeChanged">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <StackPanel x:Name="HeaderIntro" Spacing="2" VerticalAlignment="Center">
                             <TextBlock x:Name="HeadingText"
                                        Text="创意工坊"
                                        FontSize="16"
@@ -199,28 +203,43 @@
                                        Foreground="{StaticResource WorkshopMutedBrush}"
                                        TextWrapping="Wrap" />
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button x:Name="RefreshButton"
-                                    Style="{StaticResource WorkshopAccentButtonStyle}"
-                                    Click="RefreshButton_Click"
-                                    AutomationProperties.AutomationId="WorkshopRefreshButton">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="RefreshButtonText" Text="刷新" FontSize="12" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="SubmitWebButton"
-                                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                    Click="SubmitWebButton_Click"
-                                    AutomationProperties.AutomationId="WorkshopSubmitWebButton">
-                                <TextBlock x:Name="SubmitWebButtonText" Text="前往投稿" FontSize="12" />
-                            </Button>
-                            <Button x:Name="DocsWebButton"
-                                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                    Click="DocsWebButton_Click"
-                                    AutomationProperties.AutomationId="WorkshopDocsWebButton">
-                                <TextBlock x:Name="DocsWebButtonText" Text="编写文档" FontSize="12" />
-                            </Button>
+                        <StackPanel x:Name="HeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <StackPanel.Transitions>
+                                <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
+                            </StackPanel.Transitions>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="RefreshButton"
+                                        Style="{StaticResource WorkshopAccentButtonStyle}"
+                                        Click="RefreshButton_Click"
+                                        AutomationProperties.AutomationId="WorkshopRefreshButton">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                        <TextBlock x:Name="RefreshButtonText" Text="刷新" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="SubmitWebButton"
+                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                        Click="SubmitWebButton_Click"
+                                        AutomationProperties.AutomationId="WorkshopSubmitWebButton">
+                                    <TextBlock x:Name="SubmitWebButtonText" Text="前往投稿" FontSize="12" />
+                                </Button>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="DocsWebButton"
+                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                        Click="DocsWebButton_Click"
+                                        AutomationProperties.AutomationId="WorkshopDocsWebButton">
+                                    <TextBlock x:Name="DocsWebButtonText" Text="编写文档" FontSize="12" />
+                                </Button>
+                                <Button x:Name="McpServiceButton" Visibility="Collapsed"
+                                        x:FieldModifier="internal"
+                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                        PreviewKeyDown="McpServiceButton_PreviewKeyDown"
+                                        Click="McpServiceButton_Click"
+                                        AutomationProperties.AutomationId="WorkshopMcpServiceButton">
+                                    <TextBlock x:Name="McpServiceButtonText" Text="MCP 服务" FontSize="12" />
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                     </Grid>
 

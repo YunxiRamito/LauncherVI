@@ -126,6 +126,7 @@ internal static class LauncherWorkshopCatalogParser
     internal const string PublicAssetsBaseUrl = "https://dl.ramirinko.top/";
     internal const string WebWorkshopSubmitUrl = "https://vi.ramirinko.top/workshop/#submit";
     internal const string WebWorkshopDocsUrl = "https://vi.ramirinko.top/workshop/docs/";
+    internal const string WorkshopMcpClientUrl = "https://console.ramirinko.top/api/admin/launcher/workshop-mcp/client";
 
     internal const string LayoutModsDir = "mods-dir";
     internal const string LayoutAutoLarp = "auto-larp";

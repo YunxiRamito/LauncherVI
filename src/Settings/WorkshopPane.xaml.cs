@@ -4,6 +4,7 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
@@ -66,6 +67,22 @@ public sealed partial class WorkshopPane : UserControl
         _accentBrush = (Brush)Resources["WorkshopAccentBrush"];
         _accentSoftBrush = (Brush)Resources["WorkshopAccentSoftBrush"];
         _onAccentSoftBrush = (Brush)Resources["WorkshopOnAccentSoftBrush"];
+        if (_animateDetails)
+        {
+            var compositor = ElementCompositionPreview.GetElementVisual(McpServiceButton).Compositor;
+            var ease = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.30f, 1f));
+            Microsoft.UI.Composition.ScalarKeyFrameAnimation Fade(float from, float to, int ms)
+            {
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.Target = "Opacity";
+                fade.InsertKeyFrame(0, from);
+                fade.InsertKeyFrame(1, to, ease);
+                fade.Duration = TimeSpan.FromMilliseconds(ms);
+                return fade;
+            }
+            ElementCompositionPreview.SetImplicitShowAnimation(McpServiceButton, Fade(0, 1, 175));
+            ElementCompositionPreview.SetImplicitHideAnimation(McpServiceButton, Fade(1, 0, 120));
+        }
         UpdateKindFilterVisuals();
     }
 
@@ -127,6 +144,11 @@ public sealed partial class WorkshopPane : UserControl
         RefreshButtonText.Text = T("workshopRefresh", "刷新");
         SubmitWebButtonText.Text = T("workshopSubmitWeb", "前往投稿");
         DocsWebButtonText.Text = T("workshopDocsWeb", "编写文档");
+        McpServiceButtonText.Text = T("workshopMcpService", "MCP 服务");
+        var download = T("workshopMcpDownload", "在浏览器中下载最新版创意工坊 MCP 服务");
+        ToolTipService.SetToolTip(McpServiceButton, download);
+        AutomationProperties.SetName(McpServiceButton, McpServiceButtonText.Text);
+        AutomationProperties.SetHelpText(McpServiceButton, download);
         SearchBox.PlaceholderText = T("workshopSearchPlaceholder", "搜索插件、Mod、主题、作者或仓库…");
         InstalledOnlyCheckBox.Content = T("workshopInstalledOnly", "仅看已安装");
         FilterAllButton.Content = T("workshopFilterAll", "全部");
@@ -162,7 +184,7 @@ public sealed partial class WorkshopPane : UserControl
         LauncherCornerStyle.Apply(HeaderCard, Border.CornerRadiusProperty, cardDesign, _rounded);
         foreach (var button in new[]
                  {
-                     RefreshButton, SubmitWebButton, DocsWebButton,
+                     RefreshButton, SubmitWebButton, DocsWebButton, McpServiceButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
                  })
         {
@@ -180,6 +202,7 @@ public sealed partial class WorkshopPane : UserControl
             RefreshButton,
             SubmitWebButton,
             DocsWebButton,
+            McpServiceButton,
             SearchBox,
             InstalledOnlyCheckBox,
             FilterAllButton,
@@ -187,6 +210,7 @@ public sealed partial class WorkshopPane : UserControl
             FilterModButton,
             FilterThemeButton,
         };
+        if (McpServiceButton.Visibility != Visibility.Visible) stops.Remove(McpServiceButton);
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         return stops.ToArray();
     }
@@ -295,6 +319,49 @@ public sealed partial class WorkshopPane : UserControl
             RefreshButton.IsEnabled = true;
         }
         RenderList();
+    }
+
+    private void HeaderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        double width = e.NewSize.Width;
+        bool stacked = width < 660;
+        Grid.SetColumnSpan(HeaderIntro, stacked ? 2 : 1);
+        Grid.SetRow(HeaderActions, stacked ? 1 : 0);
+        Grid.SetColumn(HeaderActions, stacked ? 0 : 1);
+        Grid.SetColumnSpan(HeaderActions, stacked ? 2 : 1);
+        HeaderActions.Margin = stacked ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        HeaderActions.Orientation = width < 440 ? Orientation.Vertical : Orientation.Horizontal;
+    }
+
+    internal void SetMcpAccess(bool allowed)
+    {
+        if (!allowed && McpServiceButton.FocusState != FocusState.Unfocused)
+            DocsWebButton.Focus(FocusState.Programmatic);
+        McpServiceButton.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal Control? FindHorizontalStop(Control current, int direction)
+    {
+        if (McpServiceButton.Visibility != Visibility.Visible) return null;
+        if (current == DocsWebButton && direction > 0) return McpServiceButton;
+        if (current == McpServiceButton && direction < 0) return DocsWebButton;
+        return null;
+    }
+
+    private void McpServiceButton_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key != Windows.System.VirtualKey.Enter) return;
+        args.Handled = true;
+        if (!args.KeyStatus.WasKeyDown) OpenMcpService();
+    }
+
+    private void McpServiceButton_Click(object sender, RoutedEventArgs e) => OpenMcpService();
+
+    private void OpenMcpService()
+    {
+        if (McpServiceButton.Visibility != Visibility.Visible) return;
+        SoundRequested?.Invoke(this, "selected");
+        LauncherPaths.OpenExternal(LauncherWorkshopCatalogParser.WorkshopMcpClientUrl);
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
