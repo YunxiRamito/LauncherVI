@@ -15,6 +15,61 @@ internal static class LauncherLocalMods
 {
     internal const string DisabledSuffix = LauncherWorkshopStore.DisabledSuffix;
 
+    // File discovery is read-only. A repository extra or a loose file has no Workshop
+    // identity and must never acquire package update, migration or uninstall rights.
+    internal sealed record InstalledFile(string Path, string Repo, string Version, string BuildId,
+        bool IsExtra, bool Enabled);
+
+    internal static IReadOnlyList<InstalledFile> DiscoverInstalled(
+        IEnumerable<(string Root, InstalledBuild? Build)> folders, IEnumerable<WorkshopInstalledRecord> tracked)
+    {
+        static string Key(string path) => IsDisabledName(path) ? path[..^DisabledSuffix.Length] : path;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var record in tracked)
+        {
+            if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var relative in record.Files.Concat(record.DisabledFiles))
+                if (LauncherPaths.TryResolveInside(record.InstalledPath, relative, out var full))
+                    seen.Add(Key(full));
+        }
+
+        var result = new List<InstalledFile>();
+        foreach (var (root, build) in folders)
+        {
+            try
+            {
+                if (!Directory.Exists(root) || LauncherPaths.HasReparsePoint(build?.Directory ?? root, root))
+                    continue;
+                var extras = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (build?.Extras is { } manifests)
+                {
+                    foreach (var manifest in manifests.Values)
+                    {
+                        if (manifest?.Files is null || !Path.IsPathFullyQualified(manifest.Target ?? "")) continue;
+                        foreach (var file in manifest.Files)
+                            if (file is not null && LauncherPaths.TryResolveInside(manifest.Target!, file.RelativePath, out var path)
+                                && LauncherPaths.IsInside(root, path))
+                                extras.Add(Key(path));
+                    }
+                }
+                // Only top-level loadable files. ZIPs remain available in the folder view.
+                foreach (var entry in Directory.EnumerateFiles(root).OrderBy(IsDisabledName))
+                {
+                    if (!IsToggleableName(entry) || !LauncherPaths.TryResolveFileInside(root, entry, out var full)
+                        || !seen.Add(Key(full))) continue;
+                    result.Add(new(full, build?.Repo ?? "", build?.Version ?? "", build?.BuildId ?? "",
+                        extras.Contains(Key(full)), !IsDisabledName(full)));
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // A disconnected build must not hide installations in other repositories.
+                LauncherLog.Write("workshop", $"Cannot list local mods: {error.Message}");
+            }
+        }
+        return result;
+    }
+
     /// <summary>一次文件级操作的结果；<see cref="Message"/> 已经是当前语言的成品文案。</summary>
     internal readonly record struct Result(bool Ok, string Message, string Path);
 

@@ -57,6 +57,92 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--installed-mods"])
+    {
+        (string Root, InstalledBuild Build) MakeFolder(string id, string version)
+        {
+            string directory = Path.Combine(testRoot, "installed-mods", id);
+            string root = Directory.CreateDirectory(Path.Combine(directory, "mods")).FullName;
+            return (root, new InstalledBuild
+            {
+                Repo = "gamingwithhomie/larp", Version = version, BuildId = id, Directory = directory,
+            });
+        }
+
+        Check("Installed Mods discovers WorldSmith without a workshop ledger and scopes extras to their actual paths", () =>
+        {
+            var first = MakeFolder("first", "0.0.2");
+            var other = MakeFolder("other", "0.0.2");
+            var newer = MakeFolder("newer", "26.12.12");
+            var manifest = new InstalledExtraManifest
+            {
+                Target = first.Build.Directory,
+                Files = [new InstalledExtraFile { RelativePath = "mods/worldsmith.dll", SizeBytes = 4 }],
+            };
+            // RecordExtraManifest can place the same manifest on multiple builds of one version.
+            first.Build.Extras = other.Build.Extras = new() { ["worldsmith"] = manifest };
+            string original = Path.Combine(first.Root, "worldsmith.dll");
+            string manual = Path.Combine(other.Root, "worldsmith.dll");
+            string disabled = Path.Combine(newer.Root, "worldsmith.dll.disabled");
+            foreach (string path in new[] { original, manual, disabled }) File.WriteAllText(path, "data");
+
+            var items = LauncherLocalMods.DiscoverInstalled([first, other, newer, first], []);
+            Assert(items.Count == 3, "same file name across builds must remain distinct, duplicate roots must not");
+            var found = items.Single(i => i.Path == original);
+            Assert(found.IsExtra && found.Enabled && found.Repo == first.Build.Repo && found.Version == "0.0.2",
+                "repository extra missing from installed Mods");
+            Assert(items.Any(i => i.Path == manual && !i.IsExtra && i.Enabled), "same-name manual DLL claimed by another build");
+            Assert(items.Any(i => i.Path == disabled && !i.IsExtra && !i.Enabled && i.Version == newer.Build.Version),
+                "disabled WorldSmith was omitted or attributed to the wrong version");
+            File.Move(original, original + ".disabled");
+            var off = LauncherLocalMods.DiscoverInstalled([first], []).Single();
+            Assert(off.Path == original + ".disabled" && !off.Enabled && off.IsExtra, "disabled extra lost its source");
+        });
+
+        Check("Installed Mods suppresses tracked files from legacy, current and disabled records by full path", () =>
+        {
+            var source = MakeFolder("tracked", "v1");
+            var other = MakeFolder("untracked", "v2");
+            foreach (string file in new[] { "worldsmith.dll", "tools.asi", "first.dll.disabled", "second.asi.disabled" })
+                File.WriteAllText(Path.Combine(source.Root, file), file);
+            string independent = Path.Combine(other.Root, "worldsmith.dll");
+            File.WriteAllText(independent, "independent");
+            var legacy = new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "community.worldsmith", InstalledPath = source.Root,
+                TargetRepo = source.Build.Repo, Files = ["worldsmith.dll"],
+            };
+            var current = new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "local.tools", SourceType = "local", TargetRepo = source.Build.Repo,
+                InstalledPath = source.Build.Directory, Files = ["mods/tools.asi", @"mods\first.dll", "mods/second.asi"],
+                DisabledFiles = ["mods/second.asi.disabled"],
+            };
+            var items = LauncherLocalMods.DiscoverInstalled([source, other], [legacy, current]);
+            Assert(items.Count == 1 && items[0].Path == independent, "tracked aliases duplicated or another build was hidden");
+            Assert(current.Enabled && current.DisabledFiles.SequenceEqual(["mods/second.asi.disabled"]),
+                "discovery must not mutate the supplied ledger");
+        });
+
+        Check("Installed Mods shows loose DLL and ASI files, excluding archives and leaving files untouched", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(testRoot, "loose", "mods")).FullName;
+            string missing = Path.Combine(testRoot, "not-installed", "mods");
+            foreach (string file in new[] { "A.DLL", "b.asi", "c.ASI.disabled", "addon.zip", "notes.ini", "old.dll.bak" })
+                File.WriteAllText(Path.Combine(root, file), file);
+            string[] Inventory() => Directory.EnumerateFiles(testRoot, "*", SearchOption.AllDirectories)
+                .OrderBy(p => p).Select(p => $"{p}|{Sha256Hex(File.ReadAllBytes(p))}").ToArray();
+            var before = Inventory();
+            var items = LauncherLocalMods.DiscoverInstalled([(missing, null), (root, null)], []);
+            Assert(items.Count == 3 && items.All(i => !i.IsExtra) &&
+                items.Any(i => i.Path == Path.Combine(root, "A.DLL") && i.Enabled) &&
+                items.Any(i => i.Path == Path.Combine(root, "b.asi") && i.Enabled) &&
+                items.Any(i => i.Path == Path.Combine(root, "c.ASI.disabled") && !i.Enabled),
+                "incorrect local file classification");
+            Assert(!Directory.Exists(missing) && before.SequenceEqual(Inventory()), "discovery changed files or created a ledger");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-updates"])
     {
         Check("Mod version direction and source", () =>
