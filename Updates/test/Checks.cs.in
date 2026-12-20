@@ -793,6 +793,7 @@ static async Task CheckPendingUpdateWatchdogAndRollbackAsync(
     {
         JsonElement r = receiptDoc.RootElement;
         Assert(r.GetProperty("appVersion").GetString() == "0.3.3.1"
+            && Guid.TryParseExact(r.GetProperty("eventId").GetString(), "N", out _)
             && r.GetProperty("source").GetString() == "update-rollback"
             && r.GetProperty("wasRollback").GetBoolean()
             && r.GetProperty("rollbackFromVersion").GetString() == "0.3.3.1"

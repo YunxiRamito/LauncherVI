@@ -12,6 +12,9 @@ internal sealed record AiErrorContext(
     string? LogExcerpt = null)
 {
     internal (string Repo, string Version)? PublicDownload404 { get; init; }
+    internal string? Version { get; init; }
+    internal double? RuntimeSeconds { get; init; }
+    internal DateTimeOffset? OccurredAt { get; init; }
 }
 
 internal readonly record struct AiErrorGuidanceCopy(string Key, string Fallback);

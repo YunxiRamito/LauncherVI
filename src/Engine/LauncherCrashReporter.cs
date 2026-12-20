@@ -36,6 +36,41 @@ internal sealed record CrashFlushResult(
     int Retained,
     IReadOnlyList<string> Fingerprints);
 
+internal sealed record CrashOperation(string? InstalledVersion = null, string? TargetVersion = null,
+    string? TargetBuild = null, string? AssetId = null, string? DownloadSource = null,
+    string? FallbackResult = null, bool UserCancelled = false, long? RuntimeMs = null)
+{
+    // Only public catalog identifiers are allowed. Never derive a value from a URL,
+    // an exception, a user-provided repository name or a file path.
+    private static string? CatalogId(string? value) => value is { Length: > 0 and <= 96 } &&
+        Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9_.+-]*\z") &&
+        !Regex.IsMatch(value, @"(?i)(?:sk-|gh[pousr]_|github_pat_|cfat_|eyj|token|bearer|password|secret|[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})") &&
+        LauncherCrashReporter.Redact(value) == value ? value : null;
+
+    internal void AddTo(System.Text.Json.Nodes.JsonObject payload, string source, string repo)
+    {
+        if (source is not ("deploy-failure" or "launch-failure")) return;
+        if (Regex.IsMatch(repo, @"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z"))
+        {
+            if (CatalogId(InstalledVersion) is { } installed) payload["installedVersion"] = installed;
+            if (CatalogId(TargetVersion) is { } target) payload["targetVersion"] = target;
+            if (CatalogId(TargetBuild) is { } build) payload["targetBuild"] = build;
+            if (CatalogId(AssetId) is { } asset) payload["assetId"] = asset;
+        }
+        if (source == "deploy-failure")
+        {
+            payload["downloadSource"] = DownloadSource is "r2" or "cc" or "console" ? DownloadSource : "unknown";
+            payload["fallbackResult"] = FallbackResult is "none" or "succeeded" or "failed" or "cancelled" ? FallbackResult : "unknown";
+            payload["userCancelled"] = UserCancelled;
+        }
+        if (source == "launch-failure" && RuntimeMs is >= 0 and <= 86400000)
+        {
+            payload["runtimeMs"] = RuntimeMs.Value;
+            payload["exitPhase"] = RuntimeMs <= 30000 ? "early" : "runtime";
+        }
+    }
+}
+
 /// <summary>
 /// Pure-engine sanitized crash receipt queue and deferred uploader for Launcher VI.
 /// Zero WinUI dependencies; safe to invoke synchronously inside unhandled crash hooks
@@ -52,6 +87,44 @@ internal static class LauncherCrashReporter
     internal const int DefaultLogTailLines = 60;
     internal static readonly TimeSpan QueueRetention = TimeSpan.FromDays(7);
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(8);
+    private static readonly SemaphoreSlim FlushGate = new(1, 1);
+    private sealed record RetryState(int Failures, DateTimeOffset NotBefore);
+    private const string RetryFile = "crash-upload-retry.json";
+
+    private static RetryState ReadRetryState(string directory)
+    {
+        try
+        {
+            var file = new FileInfo(Path.Combine(directory, RetryFile));
+            if (file.Exists && file.Length is > 0 and <= 512 && !file.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                JsonSerializer.Deserialize<RetryState>(File.ReadAllBytes(file.FullName)) is { Failures: > 0 and <= 10 } state &&
+                state.NotBefore <= DateTimeOffset.UtcNow + QueueRetention)
+                return state;
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
+        return new(0, DateTimeOffset.MinValue);
+    }
+
+    internal static TimeSpan RetryDelay(int failures, TimeSpan? retryAfter)
+    {
+        var local = TimeSpan.FromSeconds(Math.Min(3600, 30 << Math.Clamp(failures, 0, 7)) + Random.Shared.Next(0, 16));
+        // Never retry sooner than requested. No receipt survives more than seven days.
+        return retryAfter > local ? (retryAfter > QueueRetention ? QueueRetention : retryAfter.Value) : local;
+    }
+
+    private static void SaveRetryState(string directory, int failures, TimeSpan? retryAfter)
+    {
+        string path = Path.Combine(directory, RetryFile);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var state = new RetryState(Math.Min(10, failures + 1), DateTimeOffset.UtcNow + RetryDelay(failures, retryAfter));
+            File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(state));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        finally { TryDeleteBestEffort(temp); }
+    }
 
     private static readonly JsonSerializerOptions CompactJsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -185,7 +258,7 @@ internal static class LauncherCrashReporter
         IEnumerable<string>? extraPrivateRoots = null,
         DateTimeOffset? timestampUtc = null,
         bool includeLauncherLog = true,
-        NativeFault? nativeFault = null)
+        NativeFault? nativeFault = null, CrashOperation? operation = null)
     {
         try
         {
@@ -234,7 +307,7 @@ internal static class LauncherCrashReporter
                 rollbackToVersion: rollbackToVersion,
                 timestampUtc: timestampUtc ?? DateTimeOffset.UtcNow,
                 extraPrivateRoots: privateRoots,
-                nativeFault: nativeFault);
+                nativeFault: nativeFault, operation: operation);
 
             DateTimeOffset stamp = timestampUtc ?? DateTimeOffset.UtcNow;
             string fileName = $"pending-crash-{stamp:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..8]}.json";
@@ -278,7 +351,7 @@ internal static class LauncherCrashReporter
         string? rollbackToVersion,
         DateTimeOffset timestampUtc,
         IEnumerable<string>? extraPrivateRoots = null,
-        NativeFault? nativeFault = null)
+        NativeFault? nativeFault = null, CrashOperation? operation = null)
     {
         string cleanVersion = TruncateUtf8Head(SanitizeInline(appVersion, extraPrivateRoots), 64);
         if (cleanVersion.Length == 0) cleanVersion = "0.0.0.0";
@@ -301,6 +374,7 @@ internal static class LauncherCrashReporter
         string cleanLogTail = Redact(logTail, extraPrivateRoots);
         string cleanHelperLog = Redact(updateHelperLog, extraPrivateRoots);
         string timestamp = timestampUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+        string eventId = Guid.NewGuid().ToString("N");
 
         int messageLimit = 2048;
         int stackLimit = 8192;
@@ -315,7 +389,7 @@ internal static class LauncherCrashReporter
                 TruncateUtf8Head(cleanStack, stackLimit),
                 TruncateUtf8Tail(cleanLogTail, logTailLimit),
                 TruncateUtf8Tail(cleanHelperLog, helperLogLimit),
-                wasRollback, cleanFrom, cleanTo, timestamp, nativeFault);
+                wasRollback, cleanFrom, cleanTo, timestamp, nativeFault, eventId, operation);
 
             if (serialized.Length <= MaxPayloadBytes)
                 return serialized;
@@ -342,7 +416,7 @@ internal static class LauncherCrashReporter
             TruncateUtf8Head(cleanStack, 256),
             string.Empty,
             string.Empty,
-            wasRollback, cleanFrom, cleanTo, timestamp, nativeFault);
+            wasRollback, cleanFrom, cleanTo, timestamp, nativeFault, eventId, operation);
     }
 
     internal static IReadOnlyList<Uri> ResolveEndpoints(IEnumerable<Uri>? overrideEndpoints = null)
@@ -387,6 +461,14 @@ internal static class LauncherCrashReporter
         HttpClient? httpClient = null,
         CancellationToken cancellationToken = default)
     {
+        await FlushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { return await FlushCoreAsync(queueDirectories, endpoints, httpClient, cancellationToken).ConfigureAwait(false); }
+        finally { FlushGate.Release(); }
+    }
+
+    private static async Task<CrashFlushResult> FlushCoreAsync(IEnumerable<string> queueDirectories,
+        IEnumerable<Uri>? endpoints, HttpClient? httpClient, CancellationToken cancellationToken)
+    {
         IReadOnlyList<Uri> targetEndpoints = ResolveEndpoints(endpoints);
         var uniqueDirs = new List<string>();
         var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -417,6 +499,10 @@ internal static class LauncherCrashReporter
         if (pendingFiles.Count == 0)
             return new CrashFlushResult(0, 0, 0, []);
 
+        var retry = uniqueDirs.Select(ReadRetryState).MaxBy(item => item.NotBefore)!;
+        if (retry.NotBefore > DateTimeOffset.UtcNow)
+            return new CrashFlushResult(0, 0, pendingFiles.Count, []);
+        var accepted = new HashSet<string>(StringComparer.Ordinal);
         pendingFiles.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
 
         bool ownsClient = httpClient is null;
@@ -435,6 +521,7 @@ internal static class LauncherCrashReporter
                     continue;
 
                 byte[] payloadBytes;
+                string eventId;
                 string userAgentVersion = "0.0.0.0";
                 try
                 {
@@ -457,6 +544,25 @@ internal static class LauncherCrashReporter
                         && !string.IsNullOrWhiteSpace(verEl.GetString()))
                     {
                         userAgentVersion = verEl.GetString()!.Trim();
+                    }
+                    if (doc.RootElement.TryGetProperty("eventId", out var id) && id.ValueKind == JsonValueKind.String &&
+                        id.GetString() is { Length: 32 } value && Regex.IsMatch(value, @"\A[0-9a-f]{32}\z"))
+                        eventId = value;
+                    else
+                    {
+                        // Old queues are immutable. Preserve their retention timestamps and
+                        // derive one stable ID for identical copies across retries and restarts.
+                        eventId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payloadBytes), 0, 16).ToLowerInvariant();
+                        var legacy = JsonSerializer.SerializeToNode(doc.RootElement, CompactJsonOptions)!.AsObject();
+                        legacy["eventId"] = eventId;
+                        byte[] upgraded = JsonSerializer.SerializeToUtf8Bytes(legacy, CompactJsonOptions);
+                        if (upgraded.Length <= MaxServerAcceptedBytes) payloadBytes = upgraded;
+                    }
+                    if (accepted.Contains(eventId))
+                    {
+                        TryDeleteBestEffort(file.FullName);
+                        discarded++;
+                        continue;
                     }
                 }
                 catch (OperationCanceledException)
@@ -481,6 +587,7 @@ internal static class LauncherCrashReporter
                 switch (outcome.Disposition)
                 {
                     case UploadDisposition.Uploaded:
+                        accepted.Add(eventId);
                         TryDeleteBestEffort(file.FullName);
                         uploaded++;
                         if (!string.IsNullOrWhiteSpace(outcome.Fingerprint))
@@ -498,10 +605,10 @@ internal static class LauncherCrashReporter
                         break;
 
                     default:
-                        retained++;
+                        foreach (string dir in uniqueDirs) SaveRetryState(dir, retry.Failures, outcome.RetryAfter);
                         LauncherLog.Write("crash-report",
-                            $"崩溃回执 {file.Name} 暂未送达，已保留待下次启动重试（{outcome.Error ?? $"HTTP {outcome.StatusCode}"}）");
-                        break;
+                            $"崩溃回执暂未送达，已暂停本轮上传（{outcome.Error ?? $"HTTP {outcome.StatusCode}"}）");
+                        return new CrashFlushResult(uploaded, discarded, pendingFiles.Count - uploaded - discarded, fingerprints);
                 }
             }
         }
@@ -511,6 +618,7 @@ internal static class LauncherCrashReporter
                 client.Dispose();
         }
 
+        foreach (string dir in uniqueDirs) TryDeleteBestEffort(Path.Combine(dir, RetryFile));
         return new CrashFlushResult(uploaded, discarded, retained, fingerprints);
     }
 
@@ -521,7 +629,8 @@ internal static class LauncherCrashReporter
         PermanentReject,
     }
 
-    private sealed record UploadOutcome(UploadDisposition Disposition, int StatusCode = 0, string? Fingerprint = null, string? Error = null);
+    private sealed record UploadOutcome(UploadDisposition Disposition, int StatusCode = 0, string? Fingerprint = null,
+        string? Error = null, TimeSpan? RetryAfter = null);
 
     private static async Task<UploadOutcome> TryUploadToEndpointsAsync(
         HttpClient client,
@@ -576,7 +685,12 @@ internal static class LauncherCrashReporter
                     return new UploadOutcome(UploadDisposition.PermanentReject, code);
                 }
 
-                // 5xx / 429 / 408: fall through to try fallback endpoint or keep for retry.
+                // Respect service-wide limits instead of immediately replaying on the mirror.
+                var after = response.Headers.RetryAfter;
+                if (code == 429 || (code == 503 && after != null))
+                    return new UploadOutcome(UploadDisposition.RetryLater, code,
+                        RetryAfter: after?.Delta ?? (after?.Date - DateTimeOffset.UtcNow));
+                // Other transient failures can try the mirror with the very same event ID.
                 lastError = $"HTTP {code}";
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -622,10 +736,11 @@ internal static class LauncherCrashReporter
         string? rollbackFromVersion,
         string? rollbackToVersion,
         string timestamp,
-        NativeFault? nativeFault)
+        NativeFault? nativeFault, string eventId, CrashOperation? operation)
     {
         var payload = new
         {
+            eventId,
             appVersion,
             osVersion,
             locale,
@@ -641,12 +756,16 @@ internal static class LauncherCrashReporter
             rollbackToVersion,
             timestamp,
         };
-        if (nativeFault is null || source != "launch-failure" ||
-            !exceptionType.StartsWith("launch-failure.launch-early-exit.", StringComparison.Ordinal))
+        if (nativeFault is null && operation is null)
             return JsonSerializer.SerializeToUtf8Bytes(payload, CompactJsonOptions);
         var enriched = JsonSerializer.SerializeToNode(payload, CompactJsonOptions)!.AsObject();
-        enriched["faultModule"] = nativeFault.Module;
-        enriched["faultOffset"] = nativeFault.Offset;
+        operation?.AddTo(enriched, source, selectedRepo);
+        if (nativeFault is not null && source == "launch-failure" &&
+            exceptionType.StartsWith("launch-failure.launch-early-exit.", StringComparison.Ordinal))
+        {
+            enriched["faultModule"] = nativeFault.Module;
+            enriched["faultOffset"] = nativeFault.Offset;
+        }
         return JsonSerializer.SerializeToUtf8Bytes(enriched, CompactJsonOptions);
     }
 

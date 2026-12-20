@@ -11,7 +11,7 @@ internal sealed record AiLauncherContext(
     bool HasInstallRecord, bool TrackedGameRunning, int? CatalogCount, IReadOnlyList<string> JobKinds)
 {
     internal const string RecommendationHint =
-        "推荐仓库先用 list_repositories(includePerformance=true)，复用已知型号和星探实测。显卡未知时先问玩家，勿重复采集。check_updates 只查更新。区分离线、失败、空目录和样本不足，不编造帧率。";
+        "推荐仓库先用 list_repositories(includePerformance=true)，按 scoutComparison 报同显卡样本覆盖、置信度和不可比原因。首选为空时不定胜负。版本看 compatibleVersion，勿承诺帧率。显卡未知先问，勿重复采集。check_updates 只查更新。征得授权再用 download_repository 或 update_repo_config，不自动启动。";
 
     internal JsonObject ToModelData()
     {

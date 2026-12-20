@@ -404,7 +404,7 @@ internal static class LauncherUpdates
 
     /// <summary>只安装本批检查时选定的版本。目标缺失时不得退回自动选版。</summary>
     internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, string? targetVersion,
-        CancellationToken cancellation)
+        CancellationToken cancellation, RepositoryDownloadTrace? trace = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(targetVersion))
@@ -422,7 +422,7 @@ internal static class LauncherUpdates
             versionName: targetVersion,
             accessToken: LauncherAccountClient.CurrentAccessToken,
             progress: null,
-            cancellation).ConfigureAwait(true);
+            cancellation, trace).ConfigureAwait(true);
 
         if (!install.Ok || install.Build is not { } build)
         {

@@ -3,7 +3,7 @@ using System.Text.Json;
 using LauncherVI.Engine;
 using Action = LauncherVI.Engine.LauncherCrashContext.Action;
 
-string root = Path.Combine(AppContext.BaseDirectory, "synthetic-" + Guid.NewGuid().ToString("N"));
+string root = Path.Combine(Path.GetTempPath(), "synthetic-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try
 {
@@ -25,6 +25,7 @@ try
         Console.WriteLine("PASS " + name);
     }
     Check(data.Length <= 32768, "payload bound");
+    ReceiptUploadChecks.RunAsync(root, Check).GetAwaiter().GetResult();
     var denied = new HttpRequestException("https://private.invalid/secret?token=secret", null, System.Net.HttpStatusCode.Forbidden);
     var failure = LauncherFailureReport.Create("deploy-download", @"D:\private\name@example.com", denied,
         null, "owner/port", "Network", 2.75, "v1.2")!;

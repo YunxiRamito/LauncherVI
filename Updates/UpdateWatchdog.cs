@@ -694,11 +694,13 @@ public static class UpdateWatchdog
         int helperBudget = 6144;
         int stackBudget = 4096;
         int messageBudget = 1536;
+        string eventId = Guid.NewGuid().ToString("N");
 
         for (int attempt = 0; attempt < 5; attempt++)
         {
             var payload = new
             {
+                eventId,
                 appVersion = TruncateUtf8Head(appVersion, 64),
                 osVersion = TruncateUtf8Head(osVersion, 160),
                 locale = TruncateUtf8Head(locale, 32),
@@ -724,6 +726,7 @@ public static class UpdateWatchdog
 
         return JsonSerializer.SerializeToUtf8Bytes(new
         {
+            eventId,
             appVersion = TruncateUtf8Head(appVersion, 64),
             osVersion = TruncateUtf8Head(osVersion, 160),
             locale = TruncateUtf8Head(locale, 32),

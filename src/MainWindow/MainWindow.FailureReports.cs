@@ -13,7 +13,7 @@ public sealed partial class MainWindow
 
     internal static void ReportLaunchFailure(string stage, string? detail = null, Exception? error = null,
         int? exitCode = null, string? repo = null, string? operation = null, double? elapsedSeconds = null,
-        LauncherNativeFault? nativeExit = null, string? runVersion = null)
+        LauncherNativeFault? nativeExit = null, string? runVersion = null, RepositoryDownloadTrace? download = null)
     {
         try
         {
@@ -21,7 +21,11 @@ public sealed partial class MainWindow
                 r => string.Equals(r.Repo, repo, StringComparison.OrdinalIgnoreCase));
             string? installed = known is null ? null : runVersion ?? LauncherRuntime.InstalledFor(known.Repo)?.Version;
             string locale = LauncherRuntime.Settings.Ui.Language ?? "";
-            var report = LauncherFailureReport.Create(stage, detail, error, exitCode, known?.Repo, operation, elapsedSeconds, installed);
+            var context = download is null || known is null ? null : new CrashOperation(
+                TargetVersion: download.TargetVersion, TargetBuild: download.TargetBuild, AssetId: download.AssetId,
+                DownloadSource: download.CancelledFallbackByUser ? "cc" : download.Source,
+                FallbackResult: download.Fallback, UserCancelled: download.CancelledFallbackByUser);
+            var report = LauncherFailureReport.Create(stage, detail, error, exitCode, known?.Repo, operation, elapsedSeconds, installed, context);
             if (report is null || !report.ShouldQueue(Environment.TickCount64)) return;
             _ = Task.Run(async () =>
             {

@@ -109,7 +109,7 @@ internal static class McpToolDefinitions
                 Obj(new JsonObject
                 {
                     ["repoId"] = new JsonObject { ["type"] = "string", ["description"] = "Optional exact owner/repo. Includes additional versions and latest notes." },
-                    ["includePerformance"] = new JsonObject { ["type"] = "boolean", ["description"] = "Include observed FPS sample counts and available median, 1% low and interquartile range. Never infer missing FPS." },
+                    ["includePerformance"] = new JsonObject { ["type"] = "boolean", ["description"] = "Compare compatible ports using cached same-GPU samples. Report scoutComparison coverage and confidence, FPS median, 1% low and quartiles when available. Never infer missing FPS." },
                     ["includeAllBrands"] = new JsonObject { ["type"] = "boolean", ["description"] = "Default true. False limits catalog rows to the current brand filter. Does not change launcher settings." },
                     ["versionOffset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 100000, ["description"] = "Zero-based offset within each repository's newest-first deployable versions." },
                     ["versionLimit"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 50, ["description"] = "Versions per repository. Default 3, or 20 for repoId." }

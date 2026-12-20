@@ -283,12 +283,21 @@
                                    AutomationProperties.LiveSetting="Polite" AutomationProperties.AccessibilityView="Control" />
 
                         <StackPanel x:Name="ActivityHost">
+                            <StackPanel.ChildrenTransitions>
+                                <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
+                            </StackPanel.ChildrenTransitions>
                             <StackPanel x:Name="MessagesPanel" Spacing="10" Visibility="Collapsed">
                                 <StackPanel.ChildrenTransitions>
                                     <TransitionCollection>
                                         <AddDeleteThemeTransition />
                                         <RepositionThemeTransition />
                                     </TransitionCollection>
+                                </StackPanel.ChildrenTransitions>
+                            </StackPanel>
+                            <StackPanel x:Name="TurnActions" Spacing="6" Margin="0,9,0,0" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="AiTurnActions">
+                                <StackPanel.ChildrenTransitions>
+                                    <TransitionCollection><AddDeleteThemeTransition /><RepositionThemeTransition /></TransitionCollection>
                                 </StackPanel.ChildrenTransitions>
                             </StackPanel>
                             <Grid x:Name="ActivityRow" ColumnSpacing="6" Visibility="Collapsed"

@@ -170,23 +170,35 @@ public sealed partial class AiChatDrawerPane
         _memoryDialog?.Hide();
     }
 
-    // The caller has already canceled and awaited the old turn. A fresh transport session also resets file grants.
+    // Reset file grants even if a recovered operation needs its original transport ID.
     private IReadOnlyList<AiChatMessage> ActivateConversationSession(AiChatSession? session)
     {
         CloseSessionControls();
         AiServiceMode mode = _settings.Mode;
         string scope = ConversationScope(_settings);
+        bool enteringScope = _activeConversationScope != scope;
         // A selected record belongs to the store that was active before the asynchronous reset.
         if (session?.Mode != mode || _activeConversationScope != scope)
             session = null;
         _activeLocalConversationMode = mode;
         _activeConversationScope = scope;
+        _lastOperation = null;
+        _recoverySaveFailed = false;
+        if (mode == AiServiceMode.Official && _officialConversationUid is > 0 && (enteringScope || session is not null))
+        {
+            _lastOperation = RecoveryStore.Read(session?.Id);
+            if (session is null && _lastOperation is { } recovered)
+            {
+                try { session = ConversationStore.Find(mode, recovered.ConversationId); }
+                catch (Exception e) when (IsConversationStorageError(e)) { _lastOperation = null; }
+            }
+        }
         _skillsCheckedForConversation = false;
-        _activeLocalConversationId = session?.Id ?? Guid.NewGuid();
+        _activeLocalConversationId = session?.Id ?? _lastOperation?.ConversationId ?? Guid.NewGuid();
         _localConversationSaved = session is not null;
         _conversationStorageNotice = null;
         AiChatMessage[] messages = session?.Messages.Select(message => message.ToChatMessage()).ToArray() ?? [];
-        _orchestrator.RestoreHistory(messages);
+        _orchestrator.RestoreHistory(messages, _lastOperation?.SessionId);
         return messages;
     }
 
@@ -490,7 +502,11 @@ public sealed partial class AiChatDrawerPane
             ShowSessions();
             return;
         }
-        try { ConversationStore.Delete(mode, id); }
+        try
+        {
+            ConversationStore.Delete(mode, id);
+            if (mode == AiServiceMode.Official) RecoveryStore.Delete(id);
+        }
         catch (Exception ex) when (IsConversationStorageError(ex))
         {
             SetConversationStorageNotice(T("aiSessionsDeleteFailed", "无法删除这条本地记录。"));
