@@ -36,7 +36,11 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
 
-    internal IReadOnlyList<string> EffectiveDependencies => Dependencies ?? [];
+    internal IReadOnlyList<string> EffectiveDependencies =>
+        Kind == "mod" && InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        Dependencies?.Contains(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparer.OrdinalIgnoreCase) != true
+            ? [LauncherWorkshopCatalogParser.ViseRuntimeId, .. Dependencies ?? []]
+            : Dependencies ?? [];
 
     internal bool IsThemeBlocked(bool themePlaybackSupported) =>
         !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase);
@@ -127,6 +131,7 @@ internal static class LauncherWorkshopCatalogParser
     internal const string LayoutProxyRoot = "proxy-root";
     internal const string LayoutAppDataMods = "appdata-mods";
     internal const string LayoutVisePlugins = "vise-plugins";
+    internal const string ViseRuntimeId = "community.vise";
 
     private const int MaxProxyFiles = 8;
     private const int MaxProxyMarkerLength = 128;

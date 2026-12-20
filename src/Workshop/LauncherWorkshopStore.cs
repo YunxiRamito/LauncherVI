@@ -892,6 +892,14 @@ internal static partial class LauncherWorkshopStore
             return new ModBatchOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language),
                 0, 0, installTargets.Count, []);
 
+        if (installTargets.Count > 0 && IsViseRuntime(item.Id) &&
+            (!IsViseRuntimePackage(item) || (item.TargetRepos.Count > 0 &&
+                installTargets.Any(t => !item.TargetRepos.Contains(t.Repo, StringComparer.OrdinalIgnoreCase)))))
+            return new(false, Loc(language,
+                "VISE 包无效或所选仓库不受支持。", "VISE 套件無效或所選儲存庫不受支援。",
+                "Invalid VISE package or unsupported build.", "VISE パッケージが無効か、選択したビルドはサポート対象外です。"),
+                0, 0, installTargets.Count, []);
+
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         bool wasPreviouslyInstalled = reg.FindAll("mod", item.Id).Any(IsRecordPresentOnDisk);
         var details = new List<ModRepoOperationDetail>();
@@ -943,7 +951,8 @@ internal static partial class LauncherWorkshopStore
 
                     downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
                     var (dlOk, dlErr, sha) = await DownloadAndVerifyAsync(
-                        uri!, downloadedFile, item.PackageSha256, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
+                        uri!, downloadedFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
+                        cancellation, httpClientOverride, language).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
@@ -954,6 +963,8 @@ internal static partial class LauncherWorkshopStore
                         return new ModBatchOperationResult(false, dlErr, 0, 0, failedCount, details);
                     }
                     actualHash = sha;
+                    await AppendLeonidaSubAsync(item, downloadedFile, progress, cancellation, httpClientOverride, language)
+                        .ConfigureAwait(false);
 
                     string displayName = item.LocalizedTitle(language);
                     foreach (var target in unlockedTargets)
@@ -1231,7 +1242,8 @@ internal static partial class LauncherWorkshopStore
         try
         {
             var (dlOk, dlErr, actualHash) = await DownloadAndVerifyAsync(
-                uri!, tempFile, item.PackageSha256, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
+                uri!, tempFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
+                cancellation, httpClientOverride, language).ConfigureAwait(false);
             if (!dlOk)
                 return new WorkshopOperationResult(false, dlErr);
 
@@ -1282,6 +1294,8 @@ internal static partial class LauncherWorkshopStore
             }
 
             // Single-target mod install compatibility path
+            await AppendLeonidaSubAsync(item, tempFile, progress, cancellation, httpClientOverride, language)
+                .ConfigureAwait(false);
             string targetRepo = requestedRepo ?? item.TargetRepos.FirstOrDefault() ?? string.Empty;
             ModTargetBuild? targetBuild = null;
             if (modDestinationResolver is not null)
@@ -1366,7 +1380,7 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
-            if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins)
+            if (ProtectedViseRecord(record))
             {
                 foreach (string rel in record.Files.Where(IsToggleablePlugin))
                 {
@@ -1410,7 +1424,7 @@ internal static partial class LauncherWorkshopStore
                             }
                         }
 
-                        File.Move(src, dst, overwrite: record.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins);
+                        File.Move(src, dst, overwrite: !ProtectedViseRecord(record));
                         moved.Add((src, dst));
                         disabledList.Add(disabledRel);
                     }
@@ -1468,7 +1482,7 @@ internal static partial class LauncherWorkshopStore
                         }
                     }
 
-                    File.Move(src, dst, overwrite: record.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins);
+                    File.Move(src, dst, overwrite: !ProtectedViseRecord(record));
                     moved.Add((src, dst));
                 }
 
@@ -1516,6 +1530,15 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
+            if (IsViseRuntime(record.Id) && reg.FindByRepo(record.TargetRepo).Any(other =>
+                other.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+                LauncherWorkshopRegistry.SameNormalizedPath(other.InstalledPath, record.InstalledPath) &&
+                IsRecordPresentOnDisk(other)))
+                return new(false, Loc(language,
+                    "请先卸载此仓库中依赖 VISE 的插件。",
+                    "請先解除安裝此儲存庫中依賴 VISE 的外掛。",
+                    "Uninstall the plugins that depend on VISE in this build first.",
+                    "このビルドで VISE に依存するプラグインを先に削除してください。"));
             CleanupTrackedModFiles(record);
             reg.RemoveRecord(record);
             LauncherLog.Write("workshop", $"Uninstalled mod {record.Id} from {record.TargetRepo} ({record.InstalledPath})");

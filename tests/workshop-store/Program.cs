@@ -17,6 +17,7 @@ int failed = 0;
 
 void Check(string name, Action body)
 {
+    if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
     try
     {
         body();
@@ -59,6 +60,11 @@ try
     if (args is ["--workshop-compatibility"])
     {
         Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--leonidasub"])
+    {
+        Check("LeonidaSub subtitle download and validation", () => LeonidaSubChecks.Run(testRoot));
         return failed == 0 ? 0 : 1;
     }
 
@@ -883,6 +889,115 @@ try
     });
 
     Check("Workshop minimum launcher version gate", MinimumChecks.Run);
+
+    Check("VISE automatic prerequisite installs once across fresh targets, preserving external loaders and settings", () =>
+    {
+        byte[] runtimeZip = CreateZipBytes(
+            ("proxy/xinput1_4.dll", "xinput"u8.ToArray()), ("proxy/vise_core.dll", "core"u8.ToArray()),
+            ("proxy/ViceHook.dll", "compat"u8.ToArray()), ("proxy/vise.ini", "defaults"u8.ToArray()),
+            ("proxy/profiles/1.0.2.1.json", "{}"u8.ToArray()), ("proxy/profiles/natives.1.0.2.1.json", "{}"u8.ToArray()),
+            ("licenses/VISE.txt", "license"u8.ToArray()));
+        byte[] pluginZip = CreateZipBytes(("plugins/sample.asi", "sample"u8.ToArray()));
+        var (items, _, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+        {
+            items = new object[] {
+                new { id = "community.vise", kind = "mod", packageMode = "mod-package", version = "0.9.1",
+                    installLayout = "proxy-root", proxyFiles = new[] { "xinput1_4.dll" },
+                    package = new { url = "workshop/vise.zip", sha256 = Sha256Hex(runtimeZip), sizeBytes = runtimeZip.Length } },
+                new { id = "community.sample", kind = "mod", packageMode = "mod-package", version = "1.0",
+                    installLayout = "vise-plugins",
+                    visePackage = new { url = "workshop/sample.zip", sha256 = Sha256Hex(pluginZip), sizeBytes = pluginZip.Length } },
+            }
+        }));
+        var runtime = items.Single(i => i.Id == "community.vise");
+        var plugin = items.Single(i => i.Id == "community.sample");
+        var plan = LauncherWorkshopCatalogParser.ResolveDependencies(plugin, items, new HashSet<string>());
+        Assert(plan.MissingDependencies.Single() == runtime, "runtime prerequisite not inferred");
+        Assert(LauncherWorkshopCatalogParser.ResolveDependencies(plugin, items, new HashSet<string> { runtime.Id })
+            .MissingDependencies.Count == 0, "existing VISE should be reused");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "auto-vise.json"));
+        ModTargetBuild NewBuild(string name, string exe)
+        {
+            string root = Path.Combine(testRoot, "auto-vise", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, exe))!);
+            File.WriteAllText(Path.Combine(root, exe), "runner");
+            return new("test/" + name, "v1", "default", root, exe);
+        }
+        var direct = NewBuild("root", "game.exe");
+        var nested = NewBuild("nested", "bin/game.exe");
+        var existing = NewBuild("external", "bin/game.exe");
+        var conflict = NewBuild("conflict", "game.exe");
+        var standalone = NewBuild("standalone", "game.exe");
+        Directory.CreateDirectory(Path.Combine(standalone.Directory, "mods"));
+        File.WriteAllText(Path.Combine(standalone.Directory, "mods", "ViceHook.dll"), "standalone");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(standalone, runtime), "standalone ViceHook must block automatic setup");
+        var duplicate = NewBuild("duplicate", "bin/game.exe");
+        Directory.CreateDirectory(Path.Combine(existing.Directory, "bin/vise"));
+        File.WriteAllText(Path.Combine(existing.Directory, "bin/vise/vise_core.dll"), "manual");
+        File.WriteAllText(Path.Combine(duplicate.Directory, "bin/vise_core.dll"), "one");
+        File.WriteAllText(Path.Combine(duplicate.Directory, "vise_core.dll"), "two");
+        File.WriteAllText(Path.Combine(conflict.Directory, "xinput1_4.dll"), "other");
+        string settings = Path.Combine(nested.Directory, "bin/vise.ini");
+        File.WriteAllText(settings, "mine");
+        var targets = new[] { direct, nested, existing, duplicate };
+        var fresh = targets.Where(t => LauncherWorkshopStore.CanAddViseRuntime(t, runtime)).ToList();
+        Assert(fresh.SequenceEqual([direct, nested]), "incorrect set of fresh targets");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(direct, runtime with { TargetRepos = ["other/repo"] }), "unsupported runner");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(direct, runtime with { PackageSha256 = null }), "missing runtime hash");
+        int requests = 0;
+        using var http = new HttpClient(new MockZipHandler(() => { requests++; return runtimeZip; }));
+        ModBatchOperationResult Install(WorkshopItem item, IReadOnlyList<ModTargetBuild> builds, HttpClient client) =>
+            LauncherWorkshopStore.SyncModAcrossReposAsync(item, builds, [], null, default, reg, client, _ => null).GetAwaiter().GetResult();
+        var install = Install(runtime, fresh, http);
+        Assert(install.Ok && requests == 1 && install.InstalledCount == 2, install.Summary);
+        Assert(!Install(runtime, [standalone], http).Ok && !File.Exists(Path.Combine(standalone.Directory, "vise_core.dll")),
+            "standalone ViceHook must block direct installation");
+        Assert(File.ReadAllText(settings) == "mine" && !File.Exists(Path.Combine(nested.Directory, "vise_core.dll")), "user settings or bin prefix");
+        Assert(!Install(runtime, [conflict], http).Ok && File.ReadAllText(Path.Combine(conflict.Directory, "xinput1_4.dll")) == "other"
+            && !File.Exists(Path.Combine(conflict.Directory, "vise_core.dll")), "overwrote conflicting proxy");
+        using var pluginHttp = new HttpClient(new MockZipHandler(() => pluginZip));
+        var plugins = Install(plugin, [direct, nested, existing], pluginHttp);
+        Assert(plugins.Ok && plugins.InstalledCount == 3, plugins.Summary);
+        foreach (var (build, prefix) in new[] { (direct, ""), (nested, "bin/"), (existing, "bin/vise/") })
+        {
+            string loader = Path.Combine(build.Directory, prefix);
+            Assert(File.Exists(Path.Combine(loader, "plugins/sample.asi")), "plugin misplaced");
+            var runtimeRecord = reg.FindForTarget("mod", runtime.Id, build.Repo, build.Directory);
+            if (runtimeRecord is not null)
+                Assert(!LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok, "removed active prerequisite");
+            var pluginRecord = reg.FindForTarget("mod", plugin.Id, build.Repo, build.Directory)!;
+            Assert(LauncherWorkshopStore.UninstallModRecord(pluginRecord, reg, _ => null).Ok &&
+                File.Exists(Path.Combine(loader, "vise_core.dll")), "plugin removed prerequisite");
+            if (runtimeRecord is not null)
+            {
+                File.WriteAllText(Path.Combine(loader, "ViceHook.dll"), "replacement");
+                Assert(LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
+                    File.ReadAllText(Path.Combine(loader, "ViceHook.dll")) == "replacement" &&
+                    !File.Exists(Path.Combine(loader, "xinput1_4.dll")), "incorrect runtime ownership");
+            }
+        }
+        Assert(File.ReadAllText(settings) == "mine" && File.ReadAllText(Path.Combine(existing.Directory, "bin/vise/vise_core.dll")) == "manual",
+            "modified external files during uninstall");
+
+        var old = NewBuild("migration-origin", "bin/game.exe");
+        var next = NewBuild("migration-next", "game.exe");
+        Assert(Install(runtime, [old], http).Ok && Install(plugin, [old], pluginHttp).Ok, "migration setup failed");
+        var upgraded = new InstalledBuild { Repo = old.Repo, Version = "v2", BuildId = "default",
+            Directory = next.Directory, FileName = next.FileName };
+        var result = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgraded, reg, _ => null);
+        Assert(result.MigratedCount == 2 && File.Exists(Path.Combine(next.Directory, "xinput1_4.dll")) &&
+            File.Exists(Path.Combine(next.Directory, "plugins/sample.asi")) &&
+            !Directory.Exists(Path.Combine(next.Directory, "bin")), "runtime and plugin must migrate in order to the new runner directory");
+        var tracked = reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!;
+        Assert(LauncherWorkshopStore.SetModEnabled(tracked, false, reg, _ => null).Ok &&
+            !LauncherWorkshopStore.CanAddViseRuntime(next, runtime), "disabled loader must not be silently replaced");
+        Assert(LauncherWorkshopStore.SetModEnabled(reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!,
+            true, reg, _ => null).Ok, "failed to re-enable runtime");
+        byte[] incomplete = CreateZipBytes(("proxy/xinput1_4.dll", "truncated"u8.ToArray()));
+        using var incompleteHttp = new HttpClient(new MockZipHandler(() => incomplete));
+        Assert(!Install(runtime with { PackageSha256 = Sha256Hex(incomplete) }, [next], incompleteHttp).Ok &&
+            File.ReadAllText(Path.Combine(next.Directory, "xinput1_4.dll")) == "xinput", "malformed update replaced loader");
+    });
 
     Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
     {

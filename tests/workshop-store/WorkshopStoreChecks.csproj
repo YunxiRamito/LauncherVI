@@ -9,6 +9,8 @@
   <ItemGroup>
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="LeonidaSubChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.LeonidaSub.cs" Link="LauncherWorkshopStore.LeonidaSub.cs" />
     <Compile Include="MinimumChecks.cs" />
     <Compile Include="WorkshopTestShims.cs" />
     <Compile Include="..\..\src\Engine\LauncherPaths.cs" Link="LauncherPaths.cs" />

@@ -40,13 +40,63 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    // Only consider the two documented loader locations within the selected build.
+    private static readonly string[] ViseLocations = ["", "bin/", "bin/vise/"];
+    private static readonly string[] ViseRuntimeFiles =
+        ["xinput1_4.dll", "vise_core.dll", "ViceHook.dll", "vise.ini", "profiles/1.0.2.1.json", "profiles/natives.1.0.2.1.json"];
+
+    private static bool IsViseRuntime(string id) =>
+        string.Equals(id, LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsViseRuntimePackage(WorkshopItem item) =>
+        IsViseRuntime(item.Id) && item.Kind == "mod" && item.PackageMode == "mod-package" &&
+        item.InstallLayout == LauncherWorkshopCatalogParser.LayoutProxyRoot &&
+        item.EffectiveProxyFiles.Contains("xinput1_4.dll", StringComparer.OrdinalIgnoreCase) &&
+        item.PackageSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
+        LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out _);
+
+    // Existing VODKA installations may host the core under bin/vise/. For new installs
+    // the proxy must always sit beside the selected executable, never in a guessed folder.
     internal static string? VisePrefix(string root)
     {
-        bool direct = LauncherPaths.TryResolveFileInside(root, "vise_core.dll", out _);
-        bool nested = LauncherPaths.TryResolveFileInside(root, "bin/vise_core.dll", out _);
-        return direct == nested ? null : nested ? "bin/" : "";
+        string? found = null;
+        foreach (string prefix in ViseLocations)
+        {
+            if (!LauncherPaths.TryResolveFileInside(root, prefix + "vise_core.dll", out _)) continue;
+            if (found is not null) return null;
+            found = prefix;
+        }
+        return found;
     }
+
+    private static string? ViseRunnerPrefix(string root, string fileName)
+    {
+        if (!fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            !LauncherPaths.TryResolveFileInside(root, fileName, out string exe)) return null;
+        string dir = Path.GetDirectoryName(Path.GetRelativePath(root, exe)) ?? "";
+        return dir.Length == 0 ? "" : dir.Equals("bin", StringComparison.OrdinalIgnoreCase) ? "bin/" : null;
+    }
+
+    private static bool ViseCoreElsewhere(string root, string? allowed) =>
+        ViseLocations.Any(prefix => prefix != allowed &&
+            (Path.Exists(Path.Combine(root, prefix + "vise_core.dll")) ||
+             Path.Exists(Path.Combine(root, prefix + "vise_core.dll" + DisabledSuffix))));
+
+    private static bool HasStandaloneViceHook(string root) =>
+        Path.Exists(Path.Combine(root, "mods", "ViceHook.dll")) ||
+        Path.Exists(Path.Combine(root, "bin", "mods", "ViceHook.dll"));
+
+    internal static bool CanAddViseRuntime(ModTargetBuild target, WorkshopItem runtime) =>
+        IsViseRuntimePackage(runtime) && LauncherVersionRequirement.Allows(runtime.MinLauncherVersion) &&
+        (runtime.TargetRepos.Count == 0 || runtime.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) &&
+        !HasStandaloneViceHook(target.Directory) && !ViseCoreElsewhere(target.Directory, null) &&
+        ViseRunnerPrefix(target.Directory, target.FileName) is not null;
+
+    private static string WithoutVisePrefix(string path) =>
+        path.StartsWith("bin/vise/", StringComparison.OrdinalIgnoreCase) ? path[9..] :
+        path.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? path[4..] : path;
+
+    private static bool ProtectedViseRecord(WorkshopInstalledRecord record) =>
+        record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins || IsViseRuntime(record.Id);
 
     private static bool SafeVisePath(string path) =>
         path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
@@ -99,14 +149,29 @@ internal static partial class LauncherWorkshopStore
         string baseFull = Path.GetFullPath(baseDir);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
         bool useProxy = deployMode == ResolvedModDeployMode.ProxyRoot;
-        bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
-        string? visePrefix = vise ? VisePrefix(baseFull) : null;
+        bool runtime = IsViseRuntime(id);
+        bool vise = runtime || deployMode == ResolvedModDeployMode.VisePlugins;
+        string? visePrefix = runtime ? ViseRunnerPrefix(baseFull, target.FileName) : vise ? VisePrefix(baseFull) : null;
+        bool subtitles = id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase);
+        if (((runtime || subtitles) && HasStandaloneViceHook(baseFull)) ||
+            (subtitles && (visePrefix is null || !LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "ViceHook.dll", out _))))
+            return new(false, Loc(language,
+                "请检查 VISE 的 ViceHook 兼容组件，避免同时加载 mods 中的独立 ViceHook。未修改文件。",
+                "請檢查 VISE 的 ViceHook 相容元件，避免同時載入 mods 中的獨立 ViceHook。未修改檔案。",
+                "Check the VISE ViceHook bridge and avoid loading standalone ViceHook from mods. No files were changed.",
+                "VISE の ViceHook 互換機能を確認し、mods の単体版 ViceHook との併用は避けてください。ファイルは変更していません。"));
+        if (runtime && (!useProxy || visePrefix is null || ViseCoreElsewhere(baseFull, visePrefix)))
+            return new(false, Loc(language,
+                "无法确定唯一的 VISE 安装位置，请检查游戏程序和已有加载器。",
+                "無法確定唯一的 VISE 安裝位置，請檢查遊戲程式與現有載入器。",
+                "Cannot determine a unique VISE location. Check the runner and existing loaders.",
+                "VISE の導入先を特定できません。実行ファイルと既存のローダーを確認してください。"));
         if (vise && (visePrefix is null || !packageFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
             return new WorkshopOperationResult(false, Loc(language,
-                "请先安装 VISE，并确认仓库根目录和 bin 目录中只有一处包含 vise_core.dll。请选择插件 ZIP 包。",
-                "請先安裝 VISE，並確認儲存庫根目錄和 bin 目錄中只有一處包含 vise_core.dll。請選擇外掛 ZIP 檔。",
-                "Install VISE first. Keep vise_core.dll in either the build root or bin, not both. Select a plugin ZIP.",
-                "VISE を導入し、ルートか bin のどちらか一方に vise_core.dll を置いて、プラグインの ZIP を選択してください。"));
+                "请选择插件 ZIP，并确认根目录、bin/ 和 bin/vise/ 中只有一处包含 vise_core.dll。",
+                "請選擇外掛 ZIP，並確認根目錄、bin/ 和 bin/vise/ 中只有一處包含 vise_core.dll。",
+                "Choose a plugin ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
+                "プラグイン ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
         if (migration is not null && previous is not null)
             return migration.Block("already_registered");
@@ -131,7 +196,20 @@ internal static partial class LauncherWorkshopStore
                     deployMode,
                     visePrefix,
                     proxySet,
-                    plannedFiles, migration is not null);
+                    plannedFiles, migration is not null || runtime);
+                if (runtime)
+                {
+                    if (plannedFiles.Count != ViseRuntimeFiles.Length || !plannedFiles.Select(f => f.TargetRel)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ViseRuntimeFiles) ||
+                        !plannedFiles.Any(f => f.IsProxy && f.TargetRel.Equals("xinput1_4.dll", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Invalid VISE runtime file list.");
+                    for (int i = 0; i < plannedFiles.Count; i++)
+                    {
+                        var file = plannedFiles[i];
+                        file.TargetRel = visePrefix + file.TargetRel;
+                        plannedFiles[i] = file;
+                    }
+                }
             }
             else
             {
@@ -176,13 +254,18 @@ internal static partial class LauncherWorkshopStore
                 {
                     string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? rel + DisabledSuffix : rel;
-                    if (!SafeVisePath(rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? rel[4..] : rel) ||
+                    if (!(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
+                                  : SafeVisePath(WithoutVisePrefix(rel))) ||
                         !LauncherPaths.TryResolveInside(baseFull, actual, out string path))
                         throw new InvalidDataException("Invalid VISE ledger path.");
                     if (File.Exists(path) && ViseFileMatches(previous, rel, path))
                         owned.Add(path);
                 }
             }
+
+            // Never adopt (or later delete) a player's pre-existing or edited settings.
+            if (runtime && LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "vise.ini", out string ini) && !owned.Contains(ini))
+                plannedFiles.RemoveAll(f => f.TargetRel.Equals(visePrefix + "vise.ini", StringComparison.OrdinalIgnoreCase));
 
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
@@ -644,7 +727,7 @@ internal static partial class LauncherWorkshopStore
                 ? rel[..^DisabledSuffix.Length]
                 : rel;
 
-            if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+            if (ProtectedViseRecord(record) &&
                 (!ViseFileMatches(record, canonicalRel, resolved) ||
                  rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
                  record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)))

@@ -36,7 +36,8 @@ internal static class WorkshopModDialogs
         string? backupNoticeText,
         Func<string, string, string> loc,
         string language,
-        Action<string>? sound = null)
+        Action<string>? sound = null,
+        WorkshopItem? viseRuntime = null)
     {
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var titleBrush = new SolidColorBrush(theme.Title);
@@ -180,18 +181,44 @@ internal static class WorkshopModDialogs
             if (mode == ResolvedModDeployMode.VisePlugins)
             {
                 string? prefix = LauncherWorkshopStore.VisePrefix(build.Directory);
-                canInstall = prefix is not null;
-                metaParts.Add(canInstall ? $"VISE · {prefix}plugins/" : language switch
+                bool fetch = prefix is null && viseRuntime is not null &&
+                    LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
+                canInstall = prefix is not null || fetch;
+                metaParts.Add(fetch ? language switch
                 {
-                    "en" => "VISE requires one vise_core.dll in the build root or bin.",
-                    "ja" => "ルートか bin の一方にだけ vise_core.dll が必要です。",
-                    "zh-Hant" or "zh-TW" => "請在根目錄或 bin 目錄中僅保留一份 vise_core.dll。",
-                    _ => "请在根目录或 bin 目录中仅保留一份 vise_core.dll。",
+                    "en" => "VISE will be installed first.",
+                    "ja" => "先に VISE を自動で導入します。",
+                    "zh-Hant" or "zh-TW" => "將自動安裝 VISE 前置元件。",
+                    _ => "将自动安装 VISE 前置组件。",
+                } : canInstall ? $"VISE · {prefix}plugins/" : language switch
+                {
+                    "en" => "VISE unavailable. Check compatibility, disabled files and duplicate loaders.",
+                    "ja" => "VISE を導入できません。互換性、無効化したファイル、ローダーの重複を確認してください。",
+                    "zh-Hant" or "zh-TW" => "VISE 不可用，請檢查相容性、已停用的檔案及重複的載入器。",
+                    _ => "VISE 不可用，请检查兼容性、已禁用的文件及重复的加载器。",
                 });
                 if (!canInstall) defaultChecked = alreadyInstalled;
             }
-            if (mode == ResolvedModDeployMode.ProxyRoot)
-                metaParts.Add(loc("workshopModProxyModeTag", "代理模式（winmm.dll，保护第三方文件）"));
+            if (mode == ResolvedModDeployMode.ProxyRoot && viseRuntime is not null)
+            {
+                canInstall = alreadyInstalled || LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
+                if (!canInstall) defaultChecked = false;
+                metaParts.Add(canInstall ? "VISE · xinput1_4.dll" : language switch
+                {
+                    "en" => "Existing VISE installation or unsupported build",
+                    "ja" => "VISE 導入済み、またはサポート対象外",
+                    "zh-Hant" or "zh-TW" => "已有 VISE 或此版本不受支援",
+                    _ => "已有 VISE 或此版本不受支持",
+                });
+            }
+            else if (mode == ResolvedModDeployMode.ProxyRoot)
+                metaParts.Add(language switch
+                {
+                    "en" => "Proxy mode · existing third-party files are protected",
+                    "ja" => "プロキシモード · 既存の他社ファイルを保護",
+                    "zh-Hant" or "zh-TW" => "代理模式 · 保護現有第三方檔案",
+                    _ => "代理模式 · 保护现有第三方文件",
+                });
             else if (mode == ResolvedModDeployMode.DllLoaderDir)
                 metaParts.Add("DLL_Loader/dlls");
 

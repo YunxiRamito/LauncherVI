@@ -865,7 +865,10 @@ public sealed partial class WorkshopPane : UserControl
             backupNotice,
             T,
             _language,
-            s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
+            s => SoundRequested?.Invoke(this, s),
+            viseRuntime: LauncherWorkshopStore.IsViseRuntimePackage(item) ? item :
+                compatible && item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
+                    ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null).ConfigureAwait(true);
 
         if (picker.GoToRepoPicker)
         {
@@ -897,7 +900,16 @@ public sealed partial class WorkshopPane : UserControl
                 RenderList();
                 return;
             }
-            if (depPlan.MissingDependencies.Count > 0 || depPlan.UnresolvedDependencyIds.Count > 0)
+            // The picker already disclosed the automatic VISE install per build.
+            // Keep the existing confirmation for any other dependency or warning.
+            if (depPlan.MissingDependencies.Count == 1 &&
+                item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+                LauncherWorkshopStore.IsViseRuntimePackage(depPlan.MissingDependencies[0]) &&
+                depPlan.UnresolvedDependencyIds.Count == 0 && !depPlan.CycleDetected)
+            {
+                dependenciesToInstall = depPlan.MissingDependencies;
+            }
+            else if (depPlan.MissingDependencies.Count > 0 || depPlan.UnresolvedDependencyIds.Count > 0)
             {
                 bool proceed = await WorkshopModDialogs.ShowDependencyConfirmDialogAsync(
                     XamlRoot,
@@ -1019,10 +1031,12 @@ public sealed partial class WorkshopPane : UserControl
                 }
 
                 var missingTargets = picker.InstallTargets
-                    .Where(target => !_installedRecords.Any(r =>
-                        string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
-                        LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
-                        LauncherWorkshopStore.IsRecordPresentOnDisk(r)))
+                    .Where(target => LauncherWorkshopStore.IsViseRuntimePackage(dep)
+                        ? LauncherWorkshopStore.VisePrefix(target.Directory) is null
+                        : !_installedRecords.Any(r =>
+                            string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                            LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
+                            LauncherWorkshopStore.IsRecordPresentOnDisk(r)))
                     .ToList();
 
                 if (missingTargets.Count == 0)
@@ -1145,6 +1159,12 @@ public sealed partial class WorkshopPane : UserControl
             if (presentEverywhere)
                 result.Add(id);
         }
+        // A manually installed runtime has no ledger. Conversely, a disabled or partially
+        // removed runtime can still have tracked files without a usable loader.
+        if (targets.All(target => LauncherWorkshopStore.VisePrefix(target.Directory) is not null))
+            result.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
+        else
+            result.Remove(LauncherWorkshopCatalogParser.ViseRuntimeId);
         return result;
     }
 

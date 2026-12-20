@@ -49,7 +49,8 @@ internal static partial class LauncherWorkshopStore
         }
 
         // Group by (Id, SourceType) so we migrate the latest record for each distinct mod.
-        var groups = repoMods.GroupBy(r => $"{r.Id}|{r.SourceType}", StringComparer.OrdinalIgnoreCase);
+        var groups = repoMods.OrderByDescending(r => IsViseRuntime(r.Id))
+            .GroupBy(r => $"{r.Id}|{r.SourceType}", StringComparer.OrdinalIgnoreCase);
         foreach (var group in groups)
         {
             // Already recorded for this exact new build directory? Nothing to migrate.
@@ -117,10 +118,16 @@ internal static partial class LauncherWorkshopStore
             StringComparison.OrdinalIgnoreCase);
 
         bool targetUsesProxy = ShouldUseProxyLayout(sourceRec.InstallLayout, newBuild.Repo, newDirFull);
-        bool vise = sourceRec.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins;
-        string? prefix = vise ? VisePrefix(newDirFull) : null;
+        bool runtime = IsViseRuntime(sourceRec.Id);
+        bool vise = ProtectedViseRecord(sourceRec);
+        string? prefix = runtime ? ViseRunnerPrefix(newDirFull, newBuild.FileName) : vise ? VisePrefix(newDirFull) : null;
+        if ((runtime || sourceRec.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase)) &&
+            (HasStandaloneViceHook(newDirFull) || (!runtime && !LauncherPaths.TryResolveFileInside(newDirFull, prefix + "ViceHook.dll", out _))))
+            return (false, $"跳过 {sourceRec.Id}：请检查 VISE 兼容组件和独立 ViceHook 冲突。", null);
+        if (runtime && (prefix is null || ViseCoreElsewhere(newDirFull, null)))
+            return (false, $"跳过 {sourceRec.Id}：新构建已有 VISE 或无法确定游戏程序位置。", null);
         if (vise && prefix is null)
-            return (false, $"跳过 {sourceRec.Id}：新版本的根目录和 bin 目录中需要且只能有一份 vise_core.dll。", null);
+            return (false, $"跳过 {sourceRec.Id}：新版本中需要且只能有一份可用的 vise_core.dll。", null);
 
         // Build copy plan first so proxy conflicts abort cleanly before copying anything.
         var copyPlan = new List<(string SrcFull, string DstFull, string CanonicalRel, string ActualRel, bool IsDisabled, string? Sha256)>();
@@ -151,8 +158,8 @@ internal static partial class LauncherWorkshopStore
                 : rel;
             if (vise)
             {
-                string relative = rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? rel[4..] : rel;
-                if (!SafeVisePath(relative))
+                string relative = WithoutVisePrefix(rel);
+                if (!(runtime ? ViseRuntimeFiles.Contains(relative, StringComparer.OrdinalIgnoreCase) : SafeVisePath(relative)))
                     return (false, $"跳过 {sourceRec.Id}：无效的 VISE 文件位置。", null);
                 canonicalDestRel = prefix + relative;
                 string path = Path.Combine(newDirFull, canonicalDestRel);
