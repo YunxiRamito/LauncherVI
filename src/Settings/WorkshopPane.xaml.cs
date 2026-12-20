@@ -1058,7 +1058,8 @@ public sealed partial class WorkshopPane : UserControl
 
     private async Task ApplyModSelectionAsync(WorkshopItem item, ModRepoPickerResult picker, RowState state,
         IReadOnlyList<WorkshopItem> catalog, XamlRoot root, LauncherDialogTheme dialogTheme,
-        WorkshopModConflict? manageOnly = null, WorkshopModUpdate? update = null)
+        WorkshopModConflict? manageOnly = null, WorkshopModUpdate? update = null,
+        IReadOnlyList<WorkshopItem>? approvedDependencies = null, CancellationToken? batchToken = null)
     {
         string key = ItemKey(item.Kind, item.Id);
         // Prerequisite dependency resolution across selected install targets (cycle-safe).
@@ -1085,7 +1086,23 @@ public sealed partial class WorkshopPane : UserControl
             }
             // The picker already disclosed the automatic VISE install per build.
             // Keep the existing confirmation for any other dependency or warning.
-            if (update is null && depPlan.MissingDependencies.Count == 1 &&
+            if (update is not null)
+            {
+                // The batch confirmation lists the exact prerequisites for each selected build.
+                // A prerequisite installed by an earlier row drops out of the plan automatically.
+                if (depPlan.CycleDetected || depPlan.UnresolvedDependencyIds.Count > 0 ||
+                    depPlan.MissingDependencies.Any(dep => approvedDependencies?.Contains(dep) != true ||
+                        (dep.Kind == "mod" && _installedRecords.Any(r =>
+                            r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                            LauncherWorkshopStore.MatchesTargetBuild(r, update.Build)))))
+                {
+                    state.IsError = true;
+                    state.Message = T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。");
+                    return;
+                }
+                dependenciesToInstall = depPlan.MissingDependencies;
+            }
+            else if (depPlan.MissingDependencies.Count == 1 &&
                 item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
                 LauncherWorkshopStore.IsViseRuntimePackage(depPlan.MissingDependencies[0]) &&
                 depPlan.UnresolvedDependencyIds.Count == 0 && !depPlan.CycleDetected)
@@ -1119,23 +1136,11 @@ public sealed partial class WorkshopPane : UserControl
         _states[key] = state;
         RenderList();
 
-        ContentDialog? progress = null;
-        Task<ContentDialogResult>? progressClosed = null;
-        using var action = update is null ? null : CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-        var cancellation = action?.Token ?? _lifetime;
+        var cancellation = batchToken ?? _lifetime;
         try
         {
-            // Take the same lease used by launch and repository deployments only after
-            // all confirmations. It is released before the result dialog is awaited.
-            using var operation = update is null ? null : LauncherRuntime.PortOperation.TryEnter();
             if (update is not null)
             {
-                if (operation is null)
-                {
-                    state.IsError = true;
-                    state.Message = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
-                    return;
-                }
                 if (!await Task.Run(() => LauncherWorkshopStore.IsCurrentModUpdate(update), cancellation))
                 {
                     state.IsError = true;
@@ -1143,8 +1148,6 @@ public sealed partial class WorkshopPane : UserControl
                     return;
                 }
                 cancellation.ThrowIfCancellationRequested();
-                progress = CreateModProgress(root, dialogTheme, item, state, action!);
-                progressClosed = LauncherDialog.ShowSerializedAsync(progress, "workshop");
             }
             var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
 
@@ -1331,7 +1334,9 @@ public sealed partial class WorkshopPane : UserControl
         }
         catch (OperationCanceledException)
         {
+            state.IsError = update is not null;
             state.Message = update is null ? string.Empty : T("consoleStateCancelled", "已取消");
+            if (update is not null && cancellation.IsCancellationRequested) throw;
         }
         catch (Exception ex)
         {
@@ -1342,18 +1347,8 @@ public sealed partial class WorkshopPane : UserControl
         {
             state.Busy = false;
             state.ProgressBar = null;
-            _ = RecountModUpdatesAsync();
+            if (update is null) _ = RecountModUpdatesAsync();
             RenderList();
-            if (progress is not null && progressClosed is not null)
-            {
-                if (_lifetime.IsCancellationRequested) progress.Hide();
-                else
-                {
-                    progress.Content = LauncherDialog.Scroll(new TextBlock { Text = state.Message, TextWrapping = TextWrapping.Wrap });
-                    progress.CloseButtonText = T("close", "关闭");
-                    await progressClosed;
-                }
-            }
         }
     }
 

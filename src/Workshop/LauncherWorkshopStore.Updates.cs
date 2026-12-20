@@ -84,4 +84,40 @@ internal static partial class LauncherWorkshopStore
     internal static bool IsCurrentModUpdate(WorkshopModUpdate update) =>
         LoadDeployedBuilds().Contains(update.Build) &&
         LauncherWorkshopRegistry.Default().Load().Any(r => update.Matches(r) && IsRecordPresentOnDisk(r));
+
+    // Only selected installations are scheduled. A selected dependency runs before its
+    // dependents in the same build, while an unselected installed version stays in place.
+    internal static async Task<IReadOnlyList<(WorkshopModUpdate Update, bool Ok, string Message)>> RunModUpdatesAsync(
+        IReadOnlyList<WorkshopModUpdate> selected, string dependencyFailure,
+        Func<WorkshopModUpdate, int, Task<(bool Ok, string Message)>> apply, CancellationToken cancellation)
+    {
+        var results = new List<(WorkshopModUpdate Update, bool Ok, string Message)>();
+        foreach (var group in selected.GroupBy(u => u.Build))
+        {
+            var pending = group.DistinctBy(u => u.Item.Id, StringComparer.OrdinalIgnoreCase).ToList();
+            var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (pending.Count > 0 && !cancellation.IsCancellationRequested)
+            {
+                var next = pending.FirstOrDefault(u => !u.Item.EffectiveDependencies.Any(id =>
+                    pending.Any(other => other.Item.Id.Equals(id, StringComparison.OrdinalIgnoreCase))));
+                if (next is null)
+                {
+                    foreach (var cycle in pending) results.Add((cycle, false, dependencyFailure));
+                    break;
+                }
+                pending.Remove(next);
+                (bool Ok, string Message) result;
+                try
+                {
+                    result = next.Item.EffectiveDependencies.Any(failed.Contains)
+                        ? (false, dependencyFailure) : await apply(next, results.Count + 1);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return results; }
+                catch (Exception error) { result = (false, error.Message); }
+                if (!result.Ok) failed.Add(next.Item.Id);
+                results.Add((next, result.Ok, result.Message));
+            }
+        }
+        return results;
+    }
 }

@@ -100,6 +100,37 @@ try
             Assert(LauncherWorkshopStore.FindModUpdates([next with { TargetRepos = ["unsupported"] }], records, targets).Count == 0,
                 "wrong repo");
             var update = updates.Single(u => u.Build == targets[0]);
+            var secondUpdate = updates.Single(u => u.Build == targets[1]);
+            var shared = update with { Item = next with { Id = "shared" } };
+            var child = update with { Item = next with { Id = "child", Dependencies = ["shared"] } };
+            var other = update with { Item = next with { Id = "other", Dependencies = ["shared"] } };
+            var calls = new List<string>();
+            var batch = LauncherWorkshopStore.RunModUpdatesAsync([child, other, shared, shared, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    calls.Add(entry.Item.Id);
+                    return Task.FromResult((true, "ok"));
+                }, default).GetAwaiter().GetResult();
+            Assert(calls.SequenceEqual(["shared", "child", "other", "sample"]) && batch.All(r => r.Ok),
+                "one prerequisite update before both consumers");
+            calls.Clear();
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([child, other, shared, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    calls.Add(entry.Item.Id);
+                    if (entry == shared) throw new IOException("modified");
+                    return Task.FromResult((true, "ok"));
+                }, default).GetAwaiter().GetResult();
+            Assert(calls.SequenceEqual(["shared", "sample"]) && batch.Count(r => r.Ok) == 1 &&
+                batch.Count(r => r.Message == "dependency") == 2, "continue independent updates after an error");
+            using var stop = new CancellationTokenSource();
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([child, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    stop.Cancel();
+                    return Task.FromResult((true, "ok"));
+                }, stop.Token).GetAwaiter().GetResult();
+            Assert(batch.Count == 1 && batch[0].Update == child, "unchecked prerequisite was scheduled or cancellation lost");
             string first = Path.Combine(targets[0].Directory, "mods", "sample.dll");
             string second = Path.Combine(targets[1].Directory, "mods", "sample.dll");
             File.WriteAllText(first, "custom");
@@ -153,7 +184,12 @@ try
             {
                 if (new DirectoryInfo(link).LinkTarget is not null) Directory.Delete(link);
             }
-            Assert(Apply(next, [targets[0]], update).Ok, "install update");
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([update], "dependency", (entry, index) =>
+            {
+                var applied = Apply(entry.Item, [entry.Build], entry);
+                return Task.FromResult((applied.Ok, applied.Summary));
+            }, default).GetAwaiter().GetResult();
+            Assert(batch.Single().Ok, "install selected update");
             Assert(File.ReadAllText(first) == "new" && File.ReadAllText(second) == "old", "apply selected build only");
             Assert(!Apply(next, [targets[0]], update).Ok, "stale record");
             Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Single().Build == targets[1],
