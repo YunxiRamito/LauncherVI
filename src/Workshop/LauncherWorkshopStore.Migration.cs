@@ -63,6 +63,12 @@ internal static partial class LauncherWorkshopStore
             if (sourceRec is null)
                 continue;
 
+            if (ClaimsRadioFiles(sourceRec) || LauncherLocalMods.IsRadioFile(newDirFull))
+            {
+                skipped++;
+                continue;
+            }
+
             // Each build owns its own stock SDL. Never copy or detach the source build's backup.
             if (IsXboxTrigger(sourceRec.Id))
             {
@@ -197,6 +203,8 @@ internal static partial class LauncherWorkshopStore
                 LauncherPaths.HasReparsePoint(newDirFull, Path.GetDirectoryName(dstFull) ?? newDirFull))
                 continue;
 
+            if (LauncherLocalMods.IsRadioFile(srcFull) || LauncherLocalMods.IsRadioFile(dstFull))
+                return (false, LauncherLocalMods.RadioNotice("zh-CN"), null);
             string fileSha = ComputeFileSha256(srcFull);
 
             // Proxy conflict check on the new build directory!

@@ -121,6 +121,8 @@ internal sealed record WorkshopCatalogSnapshot(
 /// </summary>
 internal static class LauncherWorkshopCatalogParser
 {
+    internal const string RadioId = "community.better-radio";
+    internal static bool IsRadio(string id) => string.Equals(id, RadioId, StringComparison.OrdinalIgnoreCase);
     internal const string ExtensionsCatalogUrl = "https://vi.ramirinko.top/api/launcher/extensions";
     internal const string ExtensionsDownloadReportUrl = "https://vi.ramirinko.top/api/launcher/extensions/download";
     internal const string PublicAssetsBaseUrl = "https://dl.ramirinko.top/";
@@ -480,6 +482,9 @@ internal static class LauncherWorkshopCatalogParser
                 string kind = ReadString(item, "kind", "plugin").ToLowerInvariant();
                 if (kind is not ("plugin" or "mod" or "theme"))
                     continue;
+                // This identifier can only present the built-in adapter. Never treat it as a package.
+                bool radio = IsRadio(id);
+                if (radio && kind != "mod") continue;
 
                 string? pkgUrl = null;
                 string? pkgSha = null;
@@ -487,7 +492,7 @@ internal static class LauncherWorkshopCatalogParser
                 string installLayout = NormalizeInstallLayout(ReadString(item, "installLayout", LayoutModsDir));
                 // Earlier clients default unknown layouts to mods/. Never expose VISE archives as generic packages.
                 bool vise = kind == "mod" && installLayout == LayoutVisePlugins;
-                if (item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
+                if (!radio && item.TryGetProperty(vise ? "visePackage" : "package", out var pkg) && pkg.ValueKind == JsonValueKind.Object)
                 {
                     if (IsAllowedPackageUrl(ReadString(pkg, "url"), out var validUri))
                         pkgUrl = validUri!.AbsoluteUri;
@@ -521,7 +526,7 @@ internal static class LauncherWorkshopCatalogParser
                 list.Add(new WorkshopItem(
                     Id: id,
                     Kind: kind,
-                    PackageMode: ReadString(item, "packageMode", kind == "plugin" ? "code-plugin" : "mod-extra"),
+                    PackageMode: radio ? "better-radio" : ReadString(item, "packageMode", kind == "plugin" ? "code-plugin" : "mod-extra"),
                     Version: ReadString(item, "version", "1.0.0"),
                     MinLauncherVersion: LauncherVersionRequirement.Read(item),
                     Author: ReadString(item, "author", "Community"),
@@ -531,7 +536,7 @@ internal static class LauncherWorkshopCatalogParser
                     TargetRepos: ReadStringArray(item, "targetRepos"),
                     Capabilities: ReadStringArray(item, "capabilities"),
                     Tags: ReadStringArray(item, "tags"),
-                    SourceUrl: ReadHttpsUrl(item, "sourceUrl"),
+                    SourceUrl: radio ? null : ReadHttpsUrl(item, "sourceUrl"),
                     PackageUrl: pkgUrl,
                     PackageSha256: pkgSha,
                     SizeBytes: Math.Max(0, sizeBytes),
@@ -540,13 +545,13 @@ internal static class LauncherWorkshopCatalogParser
                     PublishedAt: ReadString(item, "publishedAt"),
                     Changelog: defaultChangelog,
                     SubmittedBy: ReadString(item, "submittedBy"),
-                    InstallLayout: installLayout,
-                    ProxyFiles: proxyFiles,
-                    ProxyMarker: proxyMarker,
-                    ConfigPath: configPath,
+                    InstallLayout: radio ? LayoutModsDir : installLayout,
+                    ProxyFiles: radio ? [] : proxyFiles,
+                    ProxyMarker: radio ? "" : proxyMarker,
+                    ConfigPath: radio ? "" : configPath,
                     BackupNotice: backupNotice,
                     BackupNoticeTexts: backupNoticeTexts,
-                    Dependencies: dependencies,
+                    Dependencies: radio ? [] : dependencies,
                     Changelogs: changelogs,
                     PreviewImage: item.TryGetProperty("screenshots", out var shots) && shots.ValueKind == JsonValueKind.Array &&
                         shots.GetArrayLength() > 0 && shots[0].ValueKind == JsonValueKind.String

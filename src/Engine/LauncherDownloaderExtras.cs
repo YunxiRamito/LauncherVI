@@ -16,6 +16,7 @@ internal readonly record struct RepositoryExtraInstallOutcome(bool Ok, string Me
 {
     internal bool IntegrityFailure { get; init; }
     internal bool MirrorQuota { get; init; }
+    internal bool ReservedRadioPath { get; init; }
 }
 
 /// <summary>安装器的日志出口：一行文字 + 级别（"info" / "warn" / "error"），与作业日志同一套级别名。</summary>
@@ -42,6 +43,10 @@ internal delegate void ExtraLog(string line, string level);
 /// </summary>
 internal static class RepositoryExtras
 {
+    private static RepositoryExtraInstallOutcome RadioConflict() =>
+        new(false, "Better Radio 文件由专用工具管理，已取消组件安装。")
+            { IntegrityFailure = true, ReservedRadioPath = true };
+
     /// <summary>设置里每条 extras 的结算状态键前缀；后面直接接契约里的 id。</summary>
     internal const string StateKeyPrefix = "extra.";
 
@@ -210,7 +215,7 @@ internal static class RepositoryExtras
             if (!ValidSegment(file.FileName) || !ValidDirectory(source.Dir) || !ValidDirectory(file.Dir))
                 throw new InvalidDataException("必需组件相对路径无效");
             string path = FileDestination(target, source, file, static (_, _) => { });
-            if (path.Length == 0 || !paths.Add(path))
+            if (path.Length == 0 || LauncherPaths.IsRadioFile(path) || !paths.Add(path))
                 throw new InvalidDataException("必需组件目标路径无效或重复");
             CheckDirectories(target, Path.GetDirectoryName(path)!);
             RequiredPathExists(path, directory: false);
@@ -440,6 +445,9 @@ internal static class RepositoryExtras
         string repo = "", string version = "")
     {
         token.ThrowIfCancellationRequested();
+        if (LauncherPaths.IsRadioFile(target) || LauncherPaths.IsRadioFile(extra.Marker) ||
+            LauncherPaths.IsRadioFile(extra.Source?.Dir) || extra.Command.Any(LauncherPaths.IsRadioFile))
+            return RadioConflict();
         if (extra.Required || IsMinGwFiles(extra))
             return await Task.Run(() => InstallVerifiedFilesAsync(extra, target, portDir, log, report, token), token)
                 .ConfigureAwait(false);
@@ -454,6 +462,8 @@ internal static class RepositoryExtras
             foreach (var file in declared.Files)
             {
                 token.ThrowIfCancellationRequested();
+                if (LauncherPaths.IsRadioFile(file.Dir) || LauncherPaths.IsRadioFile(file.FileName))
+                    return RadioConflict();
                 if (!AcceptFileHash(file))
                     return new(false, $"契约里 {file.FileName} 缺少有效的 sha256，拒绝安装未校验的文件")
                         { IntegrityFailure = true };
@@ -465,7 +475,7 @@ internal static class RepositoryExtras
         {
             var outcome = await InstallFromSourceAsync(extra, source, target, log, report, token, repo, version)
                 .ConfigureAwait(false);
-            if (outcome.Ok || outcome.MirrorQuota)
+            if (outcome.Ok || outcome.MirrorQuota || outcome.ReservedRadioPath)
                 return outcome;
             integrityFailure = outcome.IntegrityFailure;
             log($"可选文件 {extra.Id}：启动器下载没成功（{outcome.Message}）", "warn");
@@ -599,6 +609,7 @@ internal static class RepositoryExtras
                 return new(false, $"files 里这条没有可用的文件名：{file.Url}") { IntegrityFailure = true };
 
             string destination = FileDestination(target, source, file, log);
+            if (LauncherPaths.IsRadioFile(destination)) return RadioConflict();
             if (destination.Length == 0)
                 return new(false, $"文件名不安全：{name}") { IntegrityFailure = true };
 
@@ -745,16 +756,13 @@ internal static class RepositoryExtras
         if (prefix.Length == 0)
             prefix = CommonTopDirectory(entries.Select(item => item.Name).ToArray());
 
-        Dictionary<string, (string FullPath, long SizeBytes)> reusable =
-            CollectReusableFiles(repo, extra.Id, cacheKey, target);
-
-        int copied = 0;
-        int linked = 0;
-        bool verified = source.Sha256.Length > 0;
-        var manifestFiles = new List<InstalledExtraFile>(entries.Count);
+        // Validate the entire ZIP before the first extraction or hard link. StripPrefix
+        // and flattening can change the target, so check both names.
+        var plan = new List<(ZipArchiveEntry Entry, string Relative, string Destination)>(entries.Count);
         foreach ((ZipArchiveEntry entry, string name) in entries)
         {
             token.ThrowIfCancellationRequested();
+            if (LauncherPaths.IsRadioFile(name)) return RadioConflict();
             string relative = name.Length > 0 && prefix.Length > 0 && name.StartsWith(prefix, StringComparison.Ordinal)
                 ? name[prefix.Length..].TrimStart('/')
                 : name;
@@ -767,7 +775,19 @@ internal static class RepositoryExtras
             string destination = SafeJoin(target, relInTarget, log);
             if (destination.Length == 0)
                 return new(false, $"归档条目路径不安全：{name}") { IntegrityFailure = true };
+            if (LauncherPaths.IsRadioFile(destination)) return RadioConflict();
+            plan.Add((entry, relInTarget, destination));
+        }
 
+        Dictionary<string, (string FullPath, long SizeBytes)> reusable =
+            CollectReusableFiles(repo, extra.Id, cacheKey, target);
+        int copied = 0;
+        int linked = 0;
+        bool verified = source.Sha256.Length > 0;
+        var manifestFiles = new List<InstalledExtraFile>(plan.Count);
+        foreach (var (entry, relInTarget, destination) in plan)
+        {
+            token.ThrowIfCancellationRequested();
             LauncherPaths.EnsureDir(Path.GetDirectoryName(destination)!);
 
             bool hardLinked = false;
@@ -918,6 +938,8 @@ internal static class RepositoryExtras
         {
             string destFull = Path.GetFullPath(destination);
             string srcFull = Path.GetFullPath(existingFile);
+            if (LauncherPaths.IsRadioFile(destFull) || LauncherPaths.IsRadioFile(srcFull))
+                return false;
             if (string.Equals(destFull, srcFull, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (!string.Equals(Path.GetPathRoot(destFull), Path.GetPathRoot(srcFull), StringComparison.OrdinalIgnoreCase))

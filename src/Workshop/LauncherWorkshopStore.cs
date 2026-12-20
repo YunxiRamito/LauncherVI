@@ -444,6 +444,11 @@ internal static partial class LauncherWorkshopStore
     internal const long MaxPackageBytes = 128L * 1024 * 1024;
     internal const string DisabledSuffix = ".disabled";
 
+    // A stale or imported record must not confer ownership of the radio tool's files.
+    private static bool ClaimsRadioFiles(WorkshopInstalledRecord record) =>
+        LauncherWorkshopCatalogParser.IsRadio(record.Id) || LauncherLocalMods.IsRadioFile(record.InstalledPath) ||
+        record.Files.Any(LauncherLocalMods.IsRadioFile) || record.DisabledFiles.Any(LauncherLocalMods.IsRadioFile);
+
     private static readonly HashSet<string> s_nativeModsRepos = new(StringComparer.OrdinalIgnoreCase)
     {
         "gamingwithhomie/larp",
@@ -887,6 +892,8 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN", WorkshopModUpdate? update = null)
     {
+        if (LauncherWorkshopCatalogParser.IsRadio(item.Id) || removeRecords.Any(ClaimsRadioFiles))
+            return new(false, LauncherLocalMods.RadioNotice(language), 0, 0, 1, []);
         if (update is not null && (item != update.Item || installTargets is not [var only] ||
             only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
             throw new InvalidOperationException("Invalid workshop update selection.");
@@ -1056,6 +1063,8 @@ internal static partial class LauncherWorkshopStore
         string language = "zh-CN",
         LocalModMigration? migration = null)
     {
+        if (LauncherLocalMods.IsRadioFile(sourceFilePath))
+            return new(false, LauncherLocalMods.RadioNotice(language), 0, 0, 1, []);
         if (string.IsNullOrWhiteSpace(sourceFilePath) || !File.Exists(sourceFilePath))
         {
             string msg = Loc(language,
@@ -1223,6 +1232,7 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (LauncherWorkshopCatalogParser.IsRadio(item.Id)) return new(false, LauncherLocalMods.RadioNotice(language));
         if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && IsBundledWidgetId(item.Id))
             return BundledWidgetNotice(language);
         if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
@@ -1356,6 +1366,7 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (ClaimsRadioFiles(record)) return new(false, LauncherLocalMods.RadioNotice(language));
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase))
             return new WorkshopOperationResult(false, "仅 Mod 支持分仓库启用/禁用切换。");
@@ -1521,6 +1532,7 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (ClaimsRadioFiles(record)) return new(false, LauncherLocalMods.RadioNotice(language));
         var reg = registry ?? LauncherWorkshopRegistry.Default();
         string? running = CheckRunningProcess(record.InstalledPath, null, runningProcessChecker);
         if (!string.IsNullOrEmpty(running))
@@ -1574,6 +1586,7 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN")
     {
+        if (LauncherWorkshopCatalogParser.IsRadio(id)) return new(false, LauncherLocalMods.RadioNotice(language));
         var reg = registry ?? LauncherWorkshopRegistry.Default();
 
         if (string.Equals(kind, "plugin", StringComparison.OrdinalIgnoreCase))

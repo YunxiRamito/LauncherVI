@@ -70,6 +70,14 @@ internal static class LauncherLocalMods
         return result;
     }
 
+    internal static bool IsRadioFile(string path) => LauncherPaths.IsRadioFile(path);
+
+    internal static string RadioNotice(string language) => Loc(language,
+        "请在 Better Radio 专用菜单中管理电台文件。",
+        "請在 Better Radio 專用選單中管理電台檔案。",
+        "Manage radio files from the Better Radio menu.",
+        "ラジオのファイルは Better Radio 専用メニューで管理してください。");
+
     /// <summary>一次文件级操作的结果；<see cref="Message"/> 已经是当前语言的成品文案。</summary>
     internal readonly record struct Result(bool Ok, string Message, string Path);
 
@@ -81,7 +89,7 @@ internal static class LauncherLocalMods
     /// <summary>这个条目能不能在启用/禁用之间切换：<c>.dll</c> 与 <c>.asi</c> 两种插件文件可以。</summary>
     internal static bool CanToggle(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) || IsRadioFile(path) || !File.Exists(path))
             return false;
         return IsToggleableName(Path.GetFileName(path));
     }
@@ -376,6 +384,11 @@ internal static class LauncherLocalMods
             return false;
         }
 
+        if (IsRadioFile(full))
+        {
+            failure = Fail(RadioNotice(language), full);
+            return false;
+        }
         return true;
     }
 

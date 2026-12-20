@@ -128,6 +128,9 @@ internal static partial class LauncherWorkshopStore
         LocalModMigration? migration = null,
         WorkshopModUpdate? update = null)
     {
+        if (LauncherWorkshopCatalogParser.IsRadio(id) || LauncherLocalMods.IsRadioFile(packageFileName) ||
+            LauncherLocalMods.IsRadioFile(target.Directory))
+            return new(false, LauncherLocalMods.RadioNotice(language));
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
 
@@ -178,6 +181,8 @@ internal static partial class LauncherWorkshopStore
                 "Choose a plugin ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
                 "プラグイン ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        if (previous is not null && ClaimsRadioFiles(previous))
+            return new(false, LauncherLocalMods.RadioNotice(language));
         if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
             return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
                 "The installation changed. Check for updates again.", "インストール状況が変わりました。もう一度更新を確認してください。"));
@@ -238,6 +243,9 @@ internal static partial class LauncherWorkshopStore
                 plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
             }
 
+            if (plannedFiles.Any(p => LauncherLocalMods.IsRadioFile(p.TargetRel)))
+                return new(false, LauncherLocalMods.RadioNotice(language));
+
             if (IsXboxTrigger(id))
             {
                 if (plannedFiles is not [{ IsProxy: true, TargetRel: Sdl, Sha256: TriggerDll }])
@@ -297,6 +305,8 @@ internal static partial class LauncherWorkshopStore
             {
                 if (!LauncherPaths.TryResolveInside(baseFull, pf.TargetRel.Replace('/', Path.DirectorySeparatorChar), out string resolvedDest))
                     return new WorkshopOperationResult(false, $"Mod 目标路径校验失败：{pf.TargetRel}");
+                if (LauncherLocalMods.IsRadioFile(resolvedDest))
+                    return new(false, LauncherLocalMods.RadioNotice(language));
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
                     return new WorkshopOperationResult(false, $"目标目录包含不安全的符号链接：{pf.TargetRel}");
 
@@ -795,7 +805,7 @@ internal static partial class LauncherWorkshopStore
             string candidate = Path.Combine(rootFull, rel.Replace('/', Path.DirectorySeparatorChar));
             if (!LauncherPaths.TryResolveInside(rootFull, candidate, out string resolved))
                 continue;
-            if (!File.Exists(resolved) || LauncherPaths.HasReparsePoint(rootFull, resolved))
+            if (LauncherLocalMods.IsRadioFile(resolved) || !File.Exists(resolved) || LauncherPaths.HasReparsePoint(rootFull, resolved))
                 continue;
 
             string canonicalRel = rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase)

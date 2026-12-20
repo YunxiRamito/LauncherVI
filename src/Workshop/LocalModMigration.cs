@@ -36,7 +36,8 @@ internal sealed class LocalModMigration
     private LocalModMigration(CancellationToken ct) => _ct = ct;
 
     internal static bool SafeRelative(string path) =>
-        path.Length <= 384 && path.Split('/') is { Length: <= 10 } parts && parts.All(McpLocalPath.SafeName);
+        path.Length <= 384 && !LauncherLocalMods.IsRadioFile(path) &&
+        path.Split('/') is { Length: <= 10 } parts && parts.All(McpLocalPath.SafeName);
 
     internal WorkshopOperationResult Block(string status)
     {
@@ -62,6 +63,7 @@ internal sealed class LocalModMigration
         {
             if (!SafeRelative(relative) || relative.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase) ||
                 !LauncherPaths.TryResolveInside(target.Directory, relative, out var full) ||
+                LauncherLocalMods.IsRadioFile(full) ||
                 LauncherPaths.HasReparsePoint(target.Directory, Path.GetDirectoryName(full)!))
                 return Block("unsafe_path");
             if (tracked.Contains(full) || Exists(full) || Exists(full + ".disabled")) return Block("conflict");
@@ -127,6 +129,7 @@ internal sealed class LocalModMigration
             if (ext is not (".zip" or ".dll")) continue;
             if (items.Count == 32) { truncated = true; break; }
             string file = folder ? Path.Combine(source.Value, name) : source.Value;
+            if (LauncherLocalMods.IsRadioFile(file)) continue;
             var check = new LocalModMigration(ct) { _item = new($"m{items.Count + 1}", file, "unsupported_layout") };
             try
             {
@@ -154,6 +157,7 @@ internal sealed class LocalModMigration
     // ledger commit, so a failed batch can only undo files that it actually created.
     internal void CreateFile(string staged, string destination, string sha)
     {
+        if (LauncherLocalMods.IsRadioFile(destination)) throw new InvalidDataException();
         var path = McpLocalPath.Parse(destination);
         int depth = path.Parts.Length - 1;
         for (var dir = new DirectoryInfo(path.Parent); !dir.Exists && depth > 0; dir = dir.Parent!) depth--;

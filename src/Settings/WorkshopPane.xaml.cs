@@ -685,7 +685,18 @@ public sealed partial class WorkshopPane : UserControl
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         bool busy = rowState?.Busy == true;
 
-        if (state == WorkshopInstallState.BuiltIn)
+        if (isMod && LauncherWorkshopCatalogParser.IsRadio(item.Id))
+        {
+            var menu = CreateActionButton(T("modsMenu", "菜单"), primary: true,
+                enabled: !busy && compatible, "WorkshopBetterRadioMenu");
+            menu.Click += async (_, _) =>
+            {
+                SoundRequested?.Invoke(this, "selected");
+                await ShowBetterRadioAsync();
+            };
+            actions.Children.Add(menu);
+        }
+        else if (state == WorkshopInstallState.BuiltIn)
         {
             actions.Children.Add(new Border
             {

@@ -18,6 +18,23 @@ internal static class LauncherPaths
     private static readonly Regex SlugNoise = new(@"[^a-z0-9._-]+", RegexOptions.Compiled);
     private static readonly Regex SlugTrim = new(@"^-+|-+$", RegexOptions.Compiled);
 
+    // Shared between Workshop and repository extras. Only the Better Radio tool may
+    // change these entries. Match whole Windows path segments even in ZIP-style paths.
+    internal static bool IsRadioFile(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        foreach (var part in path.Split('/', '\\'))
+        {
+            int stream = part.IndexOf(':');
+            string name = (stream < 0 ? part : part[..stream]).TrimEnd(' ', '.');
+            if (name.Equals("Better Radio", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("BetterRadio-GameAudio.dll", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("BetterRadio-GameAudio.dll.disabled", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>数据目录是从哪儿来的：环境变量 &gt; 锚点文件 &gt; 默认目录，逐级回落。</summary>
     internal enum DataDirOrigin
     {
