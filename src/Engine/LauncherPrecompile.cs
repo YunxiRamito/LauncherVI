@@ -206,74 +206,33 @@ internal static class LauncherPrecompile
                 roots.Add(full);
         }
 
-        AddIfExists(SharedCacheDir);
-
-        string defaultPortsDir = LauncherPaths.DefaultPortsDir;
-        if (Directory.Exists(defaultPortsDir))
+        // 自定义根可能由多个应用共用。只从安装记录推导目录，不能靠目录结构猜归属。
+        bool custom = HasUserCacheDir(settings);
+        void AddRegistered(string repo, string version)
         {
-            try
-            {
-                foreach (string portDir in Directory.EnumerateDirectories(defaultPortsDir))
-                {
-                    AddIfExists(Path.Combine(portDir, "home", "cache"));
-                    try
-                    {
-                        foreach (string child in Directory.EnumerateDirectories(portDir))
-                        {
-                            string name = Path.GetFileName(child);
-                            if (string.Equals(name, "home", StringComparison.OrdinalIgnoreCase))
-                                continue;
-                            AddIfExists(Path.Combine(child, "home", "cache"));
-                        }
-                    }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
+                return;
+            string name = LauncherPaths.RepoSegment(repo);
+            if (name.EndsWith('.') || name.Equals("per-version", StringComparison.OrdinalIgnoreCase))
+                return;
+            AddIfExists(PrivateCacheDir(repo));
+            if (custom)
+                AddIfExists(Path.Combine(settings.ShaderRoot, name));
+
+            if (string.IsNullOrWhiteSpace(version))
+                return;
+            string tag = LauncherPaths.RepoSegment(version);
+            if (tag.EndsWith('.'))
+                return;
+            AddIfExists(VersionScopedCacheDir(repo, version));
+            if (custom)
+                AddIfExists(Path.Combine(settings.ShaderRoot, "per-version", name, tag));
         }
 
-        if (HasUserCacheDir(settings) && Directory.Exists(settings.ShaderRoot))
-        {
-            AddIfExists(settings.ShaderRoot);
-            try
-            {
-                foreach (string sub in Directory.EnumerateDirectories(settings.ShaderRoot))
-                {
-                    string name = Path.GetFileName(sub);
-                    if (string.Equals(name, "per-version", StringComparison.OrdinalIgnoreCase))
-                    {
-                        try
-                        {
-                            foreach (string repoDir in Directory.EnumerateDirectories(sub))
-                            {
-                                try
-                                {
-                                    foreach (string verDir in Directory.EnumerateDirectories(repoDir))
-                                        AddIfExists(verDir);
-                                }
-                                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                            }
-                        }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                    }
-                    else if (!string.Equals(name, "shaders", StringComparison.OrdinalIgnoreCase)
-                             && !string.Equals(name, "pipelines", StringComparison.OrdinalIgnoreCase)
-                             && !LauncherShaderCleanup.IsBlobDirectoryName(name))
-                    {
-                        AddIfExists(sub);
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
-
-        foreach (string repo in settings.Installed.Keys)
-        {
-            if (!string.IsNullOrWhiteSpace(repo) && repo != LauncherLocalRepository.Id)
-                AddIfExists(PortCacheDir(settings, repo));
-        }
-        if (!string.IsNullOrWhiteSpace(settings.Ui.SelectedRepo) && settings.Ui.SelectedRepo != LauncherLocalRepository.Id)
-            AddIfExists(PortCacheDir(settings, settings.Ui.SelectedRepo));
+        foreach (var (repo, port) in settings.Installed)
+            AddRegistered(repo, port.Version);
+        foreach (var build in LauncherInstalledBuilds.Load())
+            AddRegistered(build.Repo, build.Version);
 
         return roots;
     }
@@ -971,22 +930,20 @@ internal static class LauncherPrecompile
 
     private static double Ramp2(double elapsedSeconds) => 1 - Math.Exp(-elapsedSeconds / 180);
 
-    /// <summary>
-    /// 端口的管线预热候选目录（只认端口自己的私有缓存根，不再扫描别处启动器留下的台账）。
-    /// </summary>
-    internal static IEnumerable<string> PipelineWarmupDirs(LauncherSettings settings, string repo)
+    // 完成记账和下次启动都按同一份契约解析目录。相对环境变量以端口的工作目录为基准。
+    internal static string PipelineDirectory(LauncherSettings settings, string repo, string cacheDir, PrecompilePlan? plan)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string candidate = settings.PipelineWarmupDir(repo);
-        string full = SafeFullPath(candidate);
-        if (full.Length > 0 && seen.Add(full))
-            yield return full;
+        if (LauncherPipelineWarmup.IsLarpRepo(repo) && plan is not null
+            && plan.Env.TryGetValue("LARP_PIPELINE_CACHE_DIR", out string? path)
+            && !string.IsNullOrWhiteSpace(path))
+        {
+            if (Path.IsPathFullyQualified(path))
+                return path;
+            if (Path.IsPathFullyQualified(plan.Workdir))
+                return Path.GetFullPath(path, plan.Workdir);
+        }
+        return settings.PipelineWarmupDir(repo, cacheDir);
     }
-
-    /// <summary>检查端口在磁盘上是否实际产出了可复用的管线缓存（白名单判据）。</summary>
-    internal static LauncherPipelineWarmup.WarmOutput PipelineWarmupOutput(LauncherSettings settings, string repo,
-        DateTime? sinceUtc = null) =>
-        LauncherPipelineWarmup.Output(PipelineWarmupDirs(settings, repo), sinceUtc, LauncherPipelineWarmup.IsLarpRepo(repo));
 
     internal readonly record struct PrecompileCompletionResult(
         bool PipelineWarmed,
@@ -1004,7 +961,8 @@ internal static class LauncherPrecompile
         InstalledPort installed,
         string cacheDir,
         DateTime stageStartedAt,
-        Action<string, string>? log = null)
+        Action<string, string>? log = null,
+        PrecompilePlan? plan = null)
     {
         string repo = installed.Repo;
         string effectiveCacheDir = !string.IsNullOrWhiteSpace(cacheDir)
@@ -1015,16 +973,17 @@ internal static class LauncherPrecompile
         settings.MarkShaderCompiled(repo, installed.Version);
         settings.Stats.LastPrecompileAt = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
-        int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version);
+        string pipelineDir = PipelineDirectory(settings, repo, effectiveCacheDir, plan);
+        int attempt = settings.RecordPipelineWarmAttempt(repo, installed.Version, pipelineDir);
         bool isLarpRepo = LauncherPipelineWarmup.IsLarpRepo(repo);
-        var produced = PipelineWarmupOutput(settings, repo, stageStartedAt);
+        var produced = LauncherPipelineWarmup.Output([pipelineDir], stageStartedAt, isLarpRepo);
         // larp 全部管线已命中旧缓存 blob 时不会重写磁盘文件，只要本次确切收到 preload done 回执且已有缓存产出即算完成。
         if (!produced.Produced && isLarpRepo && LastLarpPreloadCompleted)
-            produced = PipelineWarmupOutput(settings, repo, null);
+            produced = LauncherPipelineWarmup.Output([pipelineDir], null, isLarpRepo);
 
         if (produced.Produced)
         {
-            settings.MarkPipelineWarmed(repo, installed.Version);
+            settings.MarkPipelineWarmed(repo, installed.Version, pipelineDir);
             log?.Invoke($"管线预热产出：{produced.Evidence}（{produced.Dir}）", "info");
         }
         else if (LastVodkaPrepared is { Done: > 0 } vodkaPrepared)
@@ -1038,7 +997,7 @@ internal static class LauncherPrecompile
         }
         else
         {
-            var index = settings.CurrentPipelineIndex(repo);
+            var index = settings.CurrentPipelineIndex(repo, pipelineDir);
             string indexName = isLarpRepo
                 ? $"{LauncherPipelineWarmup.LarpDrawnPipelinesFile} / {LauncherPipelineWarmup.LarpCreatedPipelinesFile}"
                 : LauncherPipelineWarmup.IndexFile;

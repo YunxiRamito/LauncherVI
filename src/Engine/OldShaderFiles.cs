@@ -111,7 +111,7 @@ internal static class OldShaderFiles
                 bool compiled = depth > 0 && (inPipelines
                     ? LauncherPipelineWarmup.IsLarpWarmManifestFile(name)
                     : blobs
-                        ? LauncherShaderCleanup.IsCompiledBlobFileName(name, parentDirName, includeManifests: true)
+                        ? LauncherPipelineWarmup.IsCompiledBlobFileName(name, parentDirName, includeManifests: true)
                         : extension is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso");
                 var node = McpWindowsFiles.Open(dir, name, remove: compiled && pinned is not null)!;
                 bool keep = false;

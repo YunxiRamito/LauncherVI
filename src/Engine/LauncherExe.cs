@@ -41,12 +41,15 @@ internal static class LauncherExe
                 return direct;
         }
 
+        return Candidates(dir).FirstOrDefault();
+    }
+
+    internal static IReadOnlyList<string> Candidates(string dir)
+    {
         var candidates = new List<(string Path, double Score)>();
         Walk(dir, 0, candidates);
-        if (candidates.Count == 0)
-            return null;
-
-        return candidates.OrderByDescending(candidate => candidate.Score).First().Path;
+        return candidates.OrderByDescending(candidate => candidate.Score)
+            .Select(candidate => candidate.Path).ToList();
     }
 
     private static void Walk(string dir, int depth, List<(string Path, double Score)> into)
