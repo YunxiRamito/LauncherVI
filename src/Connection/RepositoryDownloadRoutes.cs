@@ -10,8 +10,147 @@ internal sealed record CcDownloadQuota(long UsedBytes, long LimitBytes, long Rem
     string? Challenge = null);
 internal sealed class RepositoryMirrorQuotaException() : IOException("CC 本周剩余流量不足或请求过于频繁，请切换到 R2 或稍后重试。");
 
+// One sample per verified transfer (or a sustained slow interval). No synthetic CC
+// traffic, environment identifiers or durable speed records.
+internal sealed class RepositorySpeedMeter
+{
+    internal const int SlowRate = 256 * 1024;
+    private static readonly object Gate = new();
+    private static readonly Queue<(long At, double Rate)> R2 = new(), Cc = new();
+    private static int generation;
+    private readonly int _generation = Volatile.Read(ref generation);
+    private readonly TimeProvider _clock;
+    private readonly bool _cc;
+    private readonly long _start;
+    private long _window, _total, _previous, _slowBytes;
+    private double _slowSeconds;
+    private bool _suggested, _finished;
+
+    internal RepositorySpeedMeter(bool cc, TimeProvider? clock = null)
+    {
+        _cc = cc;
+        _clock = clock ?? TimeProvider.System;
+        _start = _window = _clock.GetTimestamp();
+    }
+
+    internal static void Reset()
+    {
+        lock (Gate)
+        {
+            R2.Clear();
+            Cc.Clear();
+            Interlocked.Increment(ref generation);
+        }
+    }
+
+    internal static void Record(bool cc, double bytesPerSecond)
+    {
+        if (bytesPerSecond <= 0 || !double.IsFinite(bytesPerSecond)) return;
+        lock (Gate)
+        {
+            var samples = cc ? Cc : R2;
+            if (samples.Count >= 3) samples.Dequeue();
+            samples.Enqueue((Environment.TickCount64, bytesPerSecond));
+        }
+    }
+
+    internal static double Recent(bool cc)
+    {
+        lock (Gate)
+        {
+            var samples = cc ? Cc : R2;
+            while (samples.TryPeek(out var sample) && Environment.TickCount64 - sample.At >= 600_000)
+                samples.Dequeue();
+            return samples.Count == 0 ? 0 : samples.Average(x => x.Rate);
+        }
+    }
+
+    // Ignore the first five seconds. A healthy interval cancels the slow streak.
+    internal bool Observe(int bytes)
+    {
+        _total += bytes;
+        if (_suggested || _finished || _generation != Volatile.Read(ref generation)) return false;
+        var now = _clock.GetTimestamp();
+        var elapsed = _clock.GetElapsedTime(_window, now).TotalSeconds;
+        if (elapsed < 1) return false;
+        long delta = _total - _previous;
+        bool warming = _clock.GetElapsedTime(_start, _window).TotalSeconds < 5;
+        _window = now;
+        _previous = _total;
+        if (warming || delta >= SlowRate * elapsed)
+        {
+            _slowBytes = 0;
+            _slowSeconds = 0;
+            return false;
+        }
+        _slowSeconds += elapsed;
+        _slowBytes += delta;
+        if (_slowSeconds < 15) return false;
+        double rate = _slowBytes / _slowSeconds;
+        double other = Recent(!_cc);
+        // A short HEAD response alone cannot justify dropping a working stream.
+        _suggested = other > 0 && other >= 2 * rate;
+        return _suggested;
+    }
+
+    internal void Switched() => Finish(_slowSeconds > 0 ? _slowBytes / _slowSeconds : 0);
+
+    internal void Complete()
+    {
+        var seconds = _clock.GetElapsedTime(_start).TotalSeconds;
+        if (seconds >= 1 && _total >= 128 * 1024) Finish(_total / seconds);
+    }
+
+    private void Finish(double rate)
+    {
+        lock (Gate)
+        {
+            if (!_finished && _generation == generation) Record(_cc, rate);
+            _finished = true;
+        }
+    }
+}
+
+internal readonly record struct RepositoryProgressValue(long Received, long Total, string Source, bool Switched, long Speed);
+
+// Snapshot the route before posting to the UI thread. Concurrent downloads have
+// separate execution contexts, including when a dispatcher does not flow them.
+internal sealed class RepositoryProgress(Action<RepositoryProgressValue> report) : IProgress<(long Received, long Total)>
+{
+    private readonly IProgress<RepositoryProgressValue> _ui = new Progress<RepositoryProgressValue>(report);
+    private string _source = "";
+    private long _lastTime, _lastSize, _speed;
+    public void Report((long Received, long Total) value)
+    {
+        var route = RepositoryDownloadRoutes.CurrentRoute;
+        long now = Environment.TickCount64;
+        if (_lastTime == 0 || _source != route.Source || value.Received < _lastSize)
+        {
+            _source = route.Source;
+            _lastSize = value.Received;
+            _lastTime = now;
+            _speed = 0;
+        }
+        else if (now - _lastTime >= 750)
+        {
+            _speed = (long)((value.Received - _lastSize) * 1000d / (now - _lastTime));
+            _lastTime = now;
+            _lastSize = value.Received;
+        }
+        _ui.Report(new(value.Received, value.Total, _source, route.Switched, _speed));
+    }
+}
+
 internal static partial class RepositoryDownloadRoutes
 {
+    private static readonly AsyncLocal<(string? Source, bool Switched)> Route = new();
+    internal static (string Source, bool Switched) CurrentRoute => (Route.Value.Source ?? "", Route.Value.Switched);
+    internal static void ReportRoute(bool cc, bool switched)
+    {
+        var source = cc ? "CC" : "R2";
+        if (Route.Value != (source, switched)) Route.Value = (source, switched);
+    }
+
     internal const string EdgeHost = "156.233.227.16";
     internal const string R2Root = "https://dl.ramirinko.top/";
     private const string Api = "https://" + EdgeHost + "/api/repository/";
@@ -69,10 +208,10 @@ internal static partial class RepositoryDownloadRoutes
     }
 
     internal static async Task<Uri> ResolveAsync(Uri original, long requiredBytes, CancellationToken cancellation, long offset = 0,
-        Action? onCcAttempt = null)
+        Action? onCcAttempt = null, bool forceCc = false)
     {
         var settings = Settings();
-        if (!settings.UseCc || !IsR2(original)) return original;
+        if (!(settings.UseCc || (forceCc && settings.Auto)) || !IsR2(original)) return original;
         onCcAttempt?.Invoke();
         using var client = Client(settings.Handler);
         return await ResolveCcAsync(client, original, requiredBytes, offset, settings.Auto, cancellation).ConfigureAwait(false);

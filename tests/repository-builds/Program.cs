@@ -83,6 +83,7 @@ if (args is ["--contracts"])
 try
 {
     await DownloadRetryChecks.RunAsync(removalRoot, Check);
+    await AdaptiveDownloadChecks.RunAsync(removalRoot, Check);
 }
 finally
 {

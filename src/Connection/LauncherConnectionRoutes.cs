@@ -47,18 +47,15 @@ internal static class LauncherConnectionRoutes
         if (!settings.AutomaticSource)
             return new(settings.ManualSource, settings.ManualSource, false, false);
 
-        LauncherConnectionSource best = LauncherConnectionSource.R2;
-        int fastest = int.MaxValue;
-        foreach (var route in All)
-        {
-            if (results.TryGetValue(route.Source, out var result) && result.State == LauncherProbeState.Reachable &&
-                result.Milliseconds >= 0 && result.Milliseconds < fastest)
-            {
-                best = route.Source;
-                fastest = result.Milliseconds;
-            }
-        }
-        return new(settings.ManualSource, best, true, fastest != int.MaxValue);
+        bool Reachable(LauncherConnectionSource source) =>
+            results.TryGetValue(source, out var probe) && probe.State == LauncherProbeState.Reachable && probe.Milliseconds >= 0;
+        bool r2 = Reachable(LauncherConnectionSource.R2), cc = Reachable(LauncherConnectionSource.Cc);
+        // HEAD checks availability only. Prefer the unlimited source unless a
+        // transfer on this network demonstrated a meaningful advantage on CC.
+        double r2Rate = RepositorySpeedMeter.Recent(false), ccRate = RepositorySpeedMeter.Recent(true);
+        bool preferCc = cc && !r2 || (cc || results.Count == 0) && r2Rate > 0 && ccRate >= 2 * r2Rate;
+        return new(settings.ManualSource, preferCc ? LauncherConnectionSource.Cc : LauncherConnectionSource.R2,
+            true, r2 || cc || r2Rate > 0 || ccRate > 0);
     }
 
     internal static async Task<IReadOnlyDictionary<LauncherConnectionSource, LauncherProbeResult>> ProbeAsync(

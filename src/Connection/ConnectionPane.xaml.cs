@@ -34,7 +34,7 @@ public sealed partial class ConnectionPane : UserControl
         InitializeComponent();
         _settings = LauncherConnectionRuntime.Settings;
         _allStops = [SiteSourceSelector, SiteLatencyButton, SiteAutomaticToggle,
-            SourceSelector, LatencyButton, AutomaticToggle, DirectRadio, SystemRadio, CustomRadio,
+            SourceSelector, LatencyButton, DirectRadio, SystemRadio, CustomRadio,
             ProtocolSelector, HostBox, PortBox, DownloadToggle, WebsiteToggle];
         Loaded += Pane_Loaded;
         Unloaded += Pane_Unloaded;
@@ -60,10 +60,6 @@ public sealed partial class ConnectionPane : UserControl
         RouteHint.Text = Get("routeHint");
         ToolTipService.SetToolTip(LatencyButton, Get("runTest"));
         AutomationProperties.SetName(LatencyButton, Get("runTest"));
-        AutoTitle.Text = Get("autoTitle");
-        AutomaticToggle.OnContent = Get("on");
-        AutomaticToggle.OffContent = Get("off");
-        AutomationProperties.SetName(AutomaticToggle, AutoTitle.Text);
         ProxyTitle.Text = Get("proxyTitle");
         ProxyHint.Text = Get("proxyHint");
         DirectRadio.Content = Get("proxyDisabled");
@@ -113,7 +109,6 @@ public sealed partial class ConnectionPane : UserControl
         _settings = LauncherConnectionRuntime.Settings.Normalize();
         _loading = true;
         SiteAutomaticToggle.IsOn = _settings.AutomaticSiteSource;
-        AutomaticToggle.IsOn = _settings.AutomaticSource;
         DirectRadio.IsChecked = _settings.ProxyMode == LauncherProxyMode.Disabled;
         SystemRadio.IsChecked = _settings.ProxyMode == LauncherProxyMode.System;
         CustomRadio.IsChecked = _settings.ProxyMode == LauncherProxyMode.Custom;
@@ -134,7 +129,7 @@ public sealed partial class ConnectionPane : UserControl
     {
         _reduceMotion = reduceMotion;
         _quotaActive = true;
-        RefreshCcQuota();
+        RefreshSourceOptions();
         _entranceStoryboard?.Stop();
         if (reduceMotion)
         {
@@ -350,69 +345,38 @@ public sealed partial class ConnectionPane : UserControl
 
     private void RefreshSourceOptions()
     {
-        if (SourceSelector is null)
-            return;
         bool wasLoading = _loading;
         _loading = true;
-        var decision = LauncherConnectionRuntime.RouteDecision;
-        // The selector always shows the route that is actually in effect: the saved manual pick when
-        // automatic routing is off, the resolved best route when it is on. Automatic mode locks manual picks.
-        var displayed = decision.EffectiveSource;
-        var routes = LauncherConnectionRoutes.All;
-        bool canUpdateInPlace = SourceSelector.Items.Count == routes.Count;
-        if (canUpdateInPlace)
+        try
         {
-            for (int i = 0; i < routes.Count; i++)
+            var decision = LauncherConnectionRuntime.RouteDecision;
+            // Keep item identities stable during selection and asynchronous latency updates.
+            // A probe can change the preferred source, never the user's selected mode.
+            SetLabel(AutomaticOption, Text("downloadAuto"));
+            foreach (var route in LauncherConnectionRoutes.All)
             {
-                if (SourceSelector.Items[i] is not ComboBoxItem existing ||
-                    existing.Tag is not LauncherConnectionSource tag || tag != routes[i].Source)
-                {
-                    canUpdateInPlace = false;
-                    break;
-                }
+                var item = route.Source == LauncherConnectionSource.Cc ? CcOption : R2Option;
+                var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed
+                    ? $"{route.Label} · {FormatProbe(route.Source)}" : route.Label;
+                SetLabel(item, label);
             }
+            var selected = decision.Automatic ? AutomaticOption
+                : decision.ManualSource == LauncherConnectionSource.Cc ? CcOption : R2Option;
+            if (!ReferenceEquals(SourceSelector.SelectedItem, selected))
+                SourceSelector.SelectedItem = selected;
+            string source = decision.EffectiveSource == LauncherConnectionSource.Cc ? "CC" : "R2";
+            SourceHint.Text = string.Format(Text(decision.Automatic ? "downloadAutoHint" : "downloadManualHint"), source);
+            AutomationProperties.SetHelpText(SourceSelector, SourceHint.Text);
+        }
+        finally { _loading = wasLoading; }
+
+        static void SetLabel(ComboBoxItem item, string label)
+        {
+            if (Equals(item.Content, label)) return;
+            item.Content = label;
+            AutomationProperties.SetName(item, label);
         }
 
-        ComboBoxItem? selected = null;
-        if (canUpdateInPlace)
-        {
-            // Mutating ComboBox.Items via Clear() during SelectionChanged or while a latency probe
-            // finishes with the dropdown open throws WinUI 3 COMException (0x80070490).
-            for (int i = 0; i < routes.Count; i++)
-            {
-                var route = routes[i];
-                var item = (ComboBoxItem)SourceSelector.Items[i];
-                var status = FormatProbe(route.Source);
-                var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed ? $"{route.Label} · {status}" : route.Label;
-                if (!Equals(item.Content, label))
-                    item.Content = label;
-                AutomationProperties.SetName(item, label);
-                if (route.Source == displayed)
-                    selected = item;
-            }
-        }
-        else
-        {
-            SourceSelector.Items.Clear();
-            foreach (var route in routes)
-            {
-                var status = FormatProbe(route.Source);
-                var label = LauncherConnectionRuntime.HasProbeResults || _probeFailed ? $"{route.Label} · {status}" : route.Label;
-                var item = new ComboBoxItem { Content = label, Tag = route.Source };
-                AutomationProperties.SetName(item, label);
-                SourceSelector.Items.Add(item);
-                if (route.Source == displayed)
-                    selected = item;
-            }
-        }
-        if (!ReferenceEquals(SourceSelector.SelectedItem, selected))
-            SourceSelector.SelectedItem = selected;
-        SourceSelector.IsEnabled = !decision.Automatic;
-        string hint = decision.Automatic ? Text(decision.Measured ? "autoLockedHint" : "downloadFallbackHint") : string.Empty;
-        AutoHint.Text = hint;
-        AutoHint.Visibility = decision.Automatic ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetHelpText(SourceSelector, hint);
-        _loading = wasLoading;
         RefreshCcQuota();
     }
 
@@ -648,18 +612,17 @@ public sealed partial class ConnectionPane : UserControl
             _ => LauncherProxyProtocol.Http
         };
         var current = LauncherConnectionRuntime.Settings;
-        // Only a selector the user can actually operate writes the saved manual preference. While automatic
-        // routing is on the selector is locked and shows the resolved route, so it must not overwrite it.
-        var manualSource = SourceSelector.IsEnabled && SourceSelector.SelectedItem is ComboBoxItem { Tag: LauncherConnectionSource source }
-            ? source
-            : current.ManualSource;
+        // Keep the 1.0.0 settings format. Selecting Auto preserves the last explicit source.
+        var selection = SourceSelector.SelectedItem;
+        var manualSource = ReferenceEquals(selection, CcOption) ? LauncherConnectionSource.Cc
+            : ReferenceEquals(selection, R2Option) ? LauncherConnectionSource.R2 : current.ManualSource;
         var manualSiteSource = SiteSourceSelector.IsEnabled && SiteSourceSelector.SelectedItem is ComboBoxItem { Tag: LauncherSiteSource siteSource }
             ? siteSource
             : current.ManualSiteSource;
         var candidate = current with
         {
             ManualSource = manualSource,
-            AutomaticSource = AutomaticToggle.IsOn,
+            AutomaticSource = selection is null ? current.AutomaticSource : ReferenceEquals(selection, AutomaticOption),
             ManualSiteSource = manualSiteSource,
             AutomaticSiteSource = SiteAutomaticToggle.IsOn,
             ProxyMode = mode,
@@ -808,12 +771,11 @@ public sealed partial class ConnectionPane : UserControl
 
     private void Source_Changed(object sender, SelectionChangedEventArgs args)
     {
-        if (_loading || SourceSelector.SelectedItem is not ComboBoxItem { Tag: LauncherConnectionSource })
+        if (_loading || SourceSelector.SelectedItem is null)
             return;
         TrySaveFromControls();
     }
 
-    private void Automatic_Toggled(object sender, RoutedEventArgs args) => TrySaveFromControls();
     private void ProxyMode_Checked(object sender, RoutedEventArgs args)
     {
         if (_loading)

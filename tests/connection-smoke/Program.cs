@@ -364,6 +364,42 @@ Directory.CreateDirectory(tempPath);
 try
 {
     Directory.CreateDirectory(data);
+    await ParallelDownloadChecks.RunAsync(Check, data);
+    RepositorySpeedMeter.Reset();
+    var dual = new Dictionary<LauncherConnectionSource, LauncherProbeResult>
+    {
+        [LauncherConnectionSource.R2] = new(LauncherProbeState.Reachable, 500),
+        [LauncherConnectionSource.Cc] = new(LauncherProbeState.Reachable, 25)
+    };
+    Check(LauncherConnectionRoutes.Select(defaults, dual) == LauncherConnectionSource.R2,
+        "A shorter HEAD time alone never spends CC quota");
+    RepositorySpeedMeter.Record(false, 500000);
+    var speedClock = new ProbeClock();
+    var speed = new RepositorySpeedMeter(true, speedClock);
+    bool early = false;
+    for (int i = 0; i < 19; i++) { speedClock.Advance(1); early |= speed.Observe(54000); }
+    speedClock.Advance(1);
+    Check(!early && speed.Observe(54000) && !speed.Observe(54000), "Slow CC suggests switching exactly once after 5 + 15 seconds");
+    speed.Switched();
+    RepositorySpeedMeter.Reset();
+    RepositorySpeedMeter.Record(false, 100000);
+    RepositorySpeedMeter.Record(true, 300000);
+    Check(LauncherConnectionRoutes.Select(defaults, dual) == LauncherConnectionSource.Cc,
+        "Recent throughput can override HEAD latency");
+    var stale = new RepositorySpeedMeter(true, speedClock);
+    RepositorySpeedMeter.Reset();
+    speedClock.Advance(3);
+    stale.Observe(1_000_000);
+    stale.Complete();
+    Check(RepositorySpeedMeter.Recent(true) == 0, "A transfer from a previous network cannot overwrite fresh history");
+    var cautious = new RepositorySpeedMeter(false, speedClock);
+    bool unproven = false;
+    for (int i = 0; i < 22; i++) { speedClock.Advance(1); unproven |= cautious.Observe(32000); }
+    Check(!unproven, "An unknown alternative does not spend quota on a speed test");
+    RepositorySpeedMeter.Record(true, 64000);
+    speedClock.Advance(1);
+    Check(cautious.Observe(32000), "Use a proven twice-as-fast CC route");
+    RepositorySpeedMeter.Reset();
     string migrated = Path.Combine(data, "connection.json");
     File.WriteAllText(migrated, """{"manualSource":"GhproxyNet","proxyPort":8191,"manualSiteSource":"ViCc","automaticSource":false}""");
     Check(LauncherConnectionFile.Load() is { ManualSource: LauncherConnectionSource.R2, ProxyPort: 8191,

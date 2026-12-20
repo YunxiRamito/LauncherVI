@@ -1488,7 +1488,7 @@ public sealed partial class MainWindow
         StartStage(action);
         int downloadGeneration = _stageGeneration;
         var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-        var progress = new Progress<(long Received, long Total)>(value =>
+        var progress = new RepositoryProgress(value =>
         {
             if (downloadGeneration != _stageGeneration || _closed || token.IsCancellationRequested ||
                 !ReferenceEquals(_launchJob, job) || job.State != LauncherJobState.Running)
@@ -1496,6 +1496,7 @@ public sealed partial class MainWindow
             double? stagePercent = LaunchProgressPresentation.StagePercent(value.Received, value.Total);
             string text = string.Format(CultureInfo.CurrentCulture, _text.Get("launchDownloadingFormat"),
                 LauncherPaths.FormatBytes(value.Received), LauncherPaths.FormatBytes(value.Total));
+            text = LauncherConnectionText.WithTransfer(_text.Language, text, value);
             job.SetProgress((stagePercent ?? 0) / 100 * DeployBandEnd, action, text);
             UpdateStageCaption(text, stagePercent);
         });

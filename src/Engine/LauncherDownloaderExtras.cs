@@ -1313,12 +1313,14 @@ internal static class RepositoryExtras
             report($"正在下载 {shown}", null);
             try
             {
-                var progress = new Progress<(long Received, long Total)>(value =>
+                var progress = new RepositoryProgress(value =>
                 {
                     string size = value.Total > 0
                         ? $"{LauncherPaths.FormatBytes(value.Received)} / {LauncherPaths.FormatBytes(value.Total)}"
                         : LauncherPaths.FormatBytes(value.Received);
-                    report($"正在下载 {shown} · {size}",
+                    string source = value.Source.Length > 0 ? $" · {value.Source}" : "";
+                    if (value.Speed > 0) source += $" · {LauncherPaths.FormatBytes(value.Speed)}/s";
+                    report($"正在下载 {shown}{source} · {size}",
                         value.Total > 0 ? Math.Clamp(value.Received * 100.0 / value.Total, 0, 100) : null);
                 });
                 var result = await DownloadRoutedAsync(candidate, destination, declaredSize, MaxDownloadBytes, progress, token,
@@ -1384,15 +1386,28 @@ internal static class RepositoryExtras
         bool automatic = RepositoryDownloadRoutes.Automatic;
         long offset = LengthOf(destination + ".part");
         long remaining = declaredSize > 0 ? Math.Max(0, declaredSize - offset) : 0;
+        bool onCc = false;
+        Uri? alternate = null;
+        async Task<bool> CanSwitch(long received)
+        {
+            if (!automatic || !RepositoryDownloadRoutes.Automatic || expected is not { Length: 64 }) return false;
+            if (onCc) return true;
+            var candidate = await RepositoryDownloadRoutes.ResolveAsync(original,
+                declaredSize > 0 ? declaredSize - received : 0, token, received, forceCc: true).ConfigureAwait(false);
+            if (candidate == original) return false;
+            alternate = candidate;
+            return true;
+        }
         try
         {
             var route = await RepositoryDownloadRoutes.ResolveAsync(original, remaining, token,
                 declaredSize > 0 ? 0 : offset).ConfigureAwait(false);
             if (route != original)
             {
+                onCc = true;
                 selected?.Invoke("CC");
                 return await LauncherNet.DownloadAsync(route.AbsoluteUri, destination, maxBytes,
-                    progress, token, expected, idleTimeout).ConfigureAwait(false);
+                    progress, token, expected, idleTimeout, declaredSize, tryAlternate: CanSwitch).ConfigureAwait(false);
             }
         }
         catch (Exception error) when (!token.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
@@ -1411,8 +1426,28 @@ internal static class RepositoryExtras
         token.ThrowIfCancellationRequested();
         selected?.Invoke(original.Host == "dl.ramirinko.top" ? "R2" : original.HostNameType == UriHostNameType.Dns
             ? original.Host : "下载源");
-        return await LauncherNet.DownloadAsync(original.OriginalString, destination, maxBytes,
-            progress, token, expected, idleTimeout).ConfigureAwait(false);
+        try
+        {
+            return await LauncherNet.DownloadAsync(original.OriginalString, destination, maxBytes,
+                progress, token, expected, idleTimeout, declaredSize, switched: onCc, tryAlternate: CanSwitch)
+                .ConfigureAwait(false);
+        }
+        catch (RepositorySlowTransferException) when (alternate != null && !token.IsCancellationRequested)
+        {
+            selected?.Invoke("CC");
+            try
+            {
+                return await LauncherNet.DownloadAsync(alternate.AbsoluteUri, destination, maxBytes,
+                    progress, token, expected, idleTimeout, declaredSize, switched: true).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!token.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
+                error is HttpRequestException or IOException or InvalidDataException or TimeoutException)
+            {
+                selected?.Invoke("R2");
+                return await LauncherNet.DownloadAsync(original.OriginalString, destination, maxBytes,
+                    progress, token, expected, idleTimeout, declaredSize, switched: true).ConfigureAwait(false);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 端口自己的下载命令（command）

@@ -739,13 +739,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
         row.DemoBar.Value = 0;
         row.InstallButton.IsEnabled = false;
 
-        var progress = new Progress<(long Received, long Total)>(value =>
+        var progress = new RepositoryProgress(value =>
         {
             if (!ReferenceEquals(_job, job) || token.IsCancellationRequested || !IsLoaded || _showSaves)
                 return;
             double percent = value.Total > 0 ? Math.Clamp(value.Received * 100.0 / value.Total, 0, 100) : 0;
             string text = string.Format(Get("repositoryDownloadingFormat"), (int)percent,
                 LauncherPaths.FormatBytes(value.Received));
+            text = LauncherConnectionText.WithTransfer(_language, text, value);
             row.DemoBar.Value = percent;
             row.DemoStatus.Text = text;
             DemoProgressBar.Value = percent;

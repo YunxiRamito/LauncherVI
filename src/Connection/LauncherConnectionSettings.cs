@@ -109,6 +109,12 @@ internal static class LauncherConnectionRuntime
 
     static LauncherConnectionRuntime()
     {
+        System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) =>
+        {
+            RepositorySpeedMeter.Reset();
+            Volatile.Write(ref _lastProbeResults, new Dictionary<LauncherConnectionSource, LauncherProbeResult>());
+            Volatile.Write(ref _hasProbeResults, false);
+        };
         SyncPreferredSiteHost();
         LauncherOnlineStatus.ObserveSite(SiteRouting);
     }
@@ -121,7 +127,7 @@ internal static class LauncherConnectionRuntime
     internal static bool HasSiteProbeResults => LastSiteProbeResults.Count != 0;
 
     // Resolved for this run only: the saved manual preference when automatic routing is off, otherwise the
-    // fastest validated route (falling back to the manual preference). This is never persisted.
+    // automatic route (favoring unlimited R2 for unmeasured downloads). This is never persisted.
     internal static LauncherRouteDecision RouteDecision => LauncherConnectionRoutes.Resolve(Settings, LastProbeResults);
     internal static LauncherSiteRouteDecision SiteRouteDecision => SiteRouting.Decision;
 
@@ -132,6 +138,8 @@ internal static class LauncherConnectionRuntime
         lock (SiteGate)
         {
             var previous = SiteRouting;
+            if (Settings.ProxyFor(LauncherNetworkScope.Download) != settings.ProxyFor(LauncherNetworkScope.Download))
+                RepositorySpeedMeter.Reset();
             bool sameTransport = Settings.ProxyFor(LauncherNetworkScope.PublicWebsite) == settings.ProxyFor(LauncherNetworkScope.PublicWebsite);
             Volatile.Write(ref _settings, settings);
             SetSiteSnapshot(sameTransport
