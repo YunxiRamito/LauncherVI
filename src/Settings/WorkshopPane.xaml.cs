@@ -631,11 +631,12 @@ public sealed partial class WorkshopPane : UserControl
             details.Add(T("workshopTargetRepos", "适配仓库：") + string.Join(" / ", item.TargetRepos));
         if (item.EffectiveDependencies.Count > 0)
         {
-            var names = item.EffectiveDependencies.Select(id =>
-                _items.FirstOrDefault(dep => string.Equals(dep.Id, id, StringComparison.OrdinalIgnoreCase))
-                    ?.LocalizedTitle(_language) ?? (string.Equals(id, LauncherWorkshopCatalogParser.ViseRuntimeId,
-                        StringComparison.OrdinalIgnoreCase) ? "VISE" : id));
-            details.Add(T("workshopDependenciesPrefix", "前置依赖：") + string.Join(" / ", names));
+            var required = WorkshopModDialogs.Requirements(item, _items, _language);
+            var prefix = isMod && required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" })
+                ? WorkshopModDialogs.RequiredCount(required.Length, _language) + " · "
+                : T("workshopDependenciesPrefix", "前置依赖：");
+            if (required.Length > 0)
+                details.Add(prefix + string.Join(" / ", required.Select(r => r.Name)));
         }
         if (modSummary is { InstalledRepoCount: > 0 })
         {
@@ -1036,7 +1037,7 @@ public sealed partial class WorkshopPane : UserControl
                 compatible && item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
-            catalog: catalog).ConfigureAwait(true);
+            catalog: catalog, targetItem: compatible ? item : null, installed: records).ConfigureAwait(true);
 
         if (picker.ManageConflict is { CanManage: true } selected)
         {

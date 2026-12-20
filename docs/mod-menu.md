@@ -159,7 +159,7 @@ Mod 作者可以在工坊安装包中附带一份 UTF-8 JSON 声明，不加 BOM
 
 ## 配置绑定
 
-支持配置绑定的启动器可在保存菜单时同步写入 Mod 自己的配置。作者可在[可视化编辑器](https://vi.ramirinko.top/workshop/docs/#menu-binding)预览字段和值。网页不读取本地文件。1.0.2 的解析器会拒绝包含 `binding` 的声明，请等支持该功能的客户端发布后再投放。
+启动器自 1.0.3 起可在保存菜单时同步写入 Mod 自己的配置。作者可在[可视化编辑器](https://vi.ramirinko.top/workshop/docs/#menu-binding)预览字段和值。网页不读取本地文件。1.0.2 的解析器会拒绝包含 `binding` 的声明，使用此功能时请将 `minLauncherVersion` 设为 1.0.3 或更高。
 
 下面的开关会把 `mods/demo.ini` 中 `[Display]` 的 `Hints` 写为 `on` 或 `off`。
 

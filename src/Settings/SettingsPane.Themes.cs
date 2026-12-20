@@ -164,9 +164,8 @@ public sealed partial class SettingsPane
             }
 
             var sounds = new List<ThemeSoundOption> { new(default, _text("themeKeySoundOff")) };
-            var profiles = _themePacks.Append(LauncherThemeDefaults.BuiltInSounds)
-                .SelectMany(pack => pack.ButtonSounds.DistinctBy(sound => sound.ProfileId)
-                    .Select(sound => (Pack: pack, Sound: sound)));
+            var selectedSound = _appearance.KeySound.Pin(_themePacks, selectedTheme);
+            var profiles = LauncherThemeDefaults.SoundOptions(_themePacks, selectedSound);
             foreach (var group in profiles.GroupBy(item => item.Sound.ProfileId))
             {
                 bool showSource = group.Count() > 1;
@@ -180,7 +179,6 @@ public sealed partial class SettingsPane
                     sounds.Add(new ThemeSoundOption(selection, label));
                 }
             }
-            var selectedSound = _appearance.KeySound.Pin(_themePacks, selectedTheme);
             if (sounds.All(option => option.Id != selectedSound.Key))
                 sounds.Add(new ThemeSoundOption(selectedSound,
                     string.Format(_text("themeKeySoundUnavailableFormat"), selectedSound.ProfileId)));

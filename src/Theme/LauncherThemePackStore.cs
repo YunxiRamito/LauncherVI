@@ -21,6 +21,15 @@ internal sealed record LauncherThemeSound(
 
 internal sealed class LauncherThemePack
 {
+    // Original classic archives bundled every game's UI sounds. Keep their manifests and
+    // inventories intact for verification and export, but expose only the matching family.
+    internal static string? ClassicProfile(string? id) => id switch
+    {
+        "iv-classic" => "gta-iv",
+        "v-classic" or "v-legacy-classic" or "v-new-classic" or "ol-classic" => "gta-v",
+        "vi-classic" => "gta-vi",
+        _ => null,
+    };
     public string Id { get; }
     public string DisplayName { get; }
     public string GameVariant { get; }
@@ -82,7 +91,8 @@ internal sealed class LauncherThemePack
         OptionalFiles = Array.AsReadOnly(optionalFiles.ToArray());
         GameLaunchIntroFrames = Array.AsReadOnly(gameLaunchIntroFrames.ToArray());
         GameLaunchLoopFrames = Array.AsReadOnly(gameLaunchLoopFrames.ToArray());
-        ButtonSounds = Array.AsReadOnly(buttonSounds.ToArray());
+        var family = ClassicProfile(id);
+        ButtonSounds = Array.AsReadOnly(buttonSounds.Where(s => family == null || s.ProfileId == family).ToArray());
         RootPath = rootPath;
     }
 }

@@ -551,6 +551,25 @@ internal static class Program
             "removing the selected provider does not silently substitute a different package");
         var restored = JsonSerializer.Deserialize<ThemeSoundSelection>(JsonSerializer.Serialize(chosen));
         Assert(Resolve(restored) == collision, "persisted source resolves again on reinstall");
+        var families = new[] { "gta-iv", "gta-v", "gta-vi" };
+        var classics = new[] { "iv-classic", "ol-classic", "v-classic", "v-new-classic", "v-legacy-classic", "vi-classic" }
+            .Select(id => new LauncherThemePack(id, id, id.Split("-classic")[0], null, null, LauncherThemeLoadingTextLayout.Vi,
+                0, null, null, [], [], [], [], [], families.Select(f => new LauncherThemeSound(f, f, "select", f, f + ".wav")), id))
+            .ToArray();
+        Assert(classics.All(p => p.ButtonSounds.Single().ProfileId == LauncherThemePack.ClassicProfile(p.Id)),
+            "old classic archives may expose only their own game's sounds");
+        var selected = new ThemeSoundSelection("gta-v", "v-new-classic");
+        var options = LauncherThemeDefaults.SoundOptions(classics, selected).ToArray();
+        Assert(options.Length == 3 && options.Select(o => o.Sound.ProfileId).ToHashSet().SetEquals(families) &&
+            options.Single(o => o.Sound.ProfileId == "gta-v").Pack.Id == selected.PackId &&
+            options.Single(o => o.Sound.ProfileId == profile).Pack == LauncherThemeDefaults.BuiltInSounds,
+            "one stock profile per game with stable V selection and a single built-in VI");
+        Assert(new ThemeSoundSelection("gta-iv", "v-new-classic").Pin(classics, null).PackId == "iv-classic" &&
+            new ThemeSoundSelection(profile, "ol-classic").Pin(classics, null) == builtIn &&
+            legacy.Pin(classics, classics[^1]) == builtIn &&
+            default(ThemeSoundSelection).Apply(classics[1], true).ProfileId == "gta-v" &&
+            LauncherThemeDefaults.SoundOptions([.. classics, first, second], selected).Count() == 5,
+            "migrate wrong legacy provider and retain custom providers");
         Console.WriteLine("PASS: legacy, built-in, duplicate, explicitly synced and missing sound providers");
     }
 
