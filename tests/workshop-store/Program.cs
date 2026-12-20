@@ -57,6 +57,826 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--mod-menu"])
+    {
+        const string declaration = """
+            {"schema":1,"fields":[
+              {"key":"active","type":"toggle","label":{"en":"Active"},"default":true},
+              {"key":"level","type":"slider","label":{"en":"Level"},"default":2,"min":-5,"max":8},
+              {"key":"mode","type":"choice","label":{"en":"Mode"},"default":"low","choices":["low","high"]}
+            ]}
+            """;
+        WorkshopInstalledRecord InstallMenu(string id, string build, string json = declaration)
+        {
+            string root = Path.Combine(testRoot, "menus", build);
+            string file = $"mods/{id}.vi-menu.json";
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            File.WriteAllBytes(Path.Combine(root, file), bytes);
+            return new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = id, SourceType = "workshop", InstalledPath = root,
+                TargetRepo = $"demo/{build}", TargetVersion = build, TargetBuildId = build,
+                InstalledAt = $"2026-12-20T12:00:{build}Z", Files = [file], FileHashes = new() { [file] = Sha256Hex(bytes) },
+            };
+        }
+        ModMenu ResolveMenu(params WorkshopInstalledRecord[] records) =>
+            ModMenu.Resolve(records) ?? throw new InvalidDataException("Expected a verified menu.");
+        Dictionary<string, JsonElement> Defaults(ModMenu menu) => menu.Inputs.ToDictionary(f => f.Key, f => f.Default);
+
+        Check("Mod menu appearance and action examples save only preferences without invoking buttons", () =>
+        {
+            foreach (string id in new[] { "community.appearance", "community.actions" })
+            {
+                using var stream = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream(id + ".vi-menu.json") ?? throw new InvalidDataException(id);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var menu = ResolveMenu(InstallMenu(id, id, reader.ReadToEnd()));
+                menu.Save(Defaults(menu));
+                var saved = menu.Read();
+                Assert(id == "community.actions"
+                    ? saved.Count == 2 && !saved["enabled"].GetBoolean() && saved["volume"].GetInt32() == 40
+                    : saved.Count == 6 && saved["toggleKey"].GetString() == "Space" && saved["fontSize"].GetDouble() == 24,
+                    "unexpected preferences from " + id);
+            }
+        });
+        Check("Mod menu key descriptions use localized labels and do not become preferences", () =>
+        {
+            const string binding = """
+                {"schema":1,"fields":[{"key":"play","type":"hotkey","label":{"en":"Play"},"description":{"en":"Resume audio"},"default":"Space"}]}
+                """;
+            var menu = ResolveMenu(InstallMenu("demo.description", "desc", binding));
+            Assert(menu.Fields.Single().Description?["en"] == "Resume audio" && Defaults(menu).Count == 1, "bad key hint");
+            foreach (string json in new[] { binding.Replace("hotkey", "text"), binding.Replace("Resume audio", " ") })
+                Assert(ModMenu.Resolve([InstallMenu("demo.description", "desc", json)]) == null, "invalid key description");
+        });
+        Check("Mod menu basic controls round-trip through the launcher", () =>
+        {
+            using var example = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("community.example.vi-menu.json") ?? throw new InvalidDataException("Missing example.");
+            using var reader = new StreamReader(example, Encoding.UTF8);
+            var menu = ResolveMenu(InstallMenu("community.example", "08", reader.ReadToEnd()));
+            Assert(menu.Fields.Count(f => f.Type == "group") == 2 &&
+                menu.Inputs.Select(f => f.Type).ToHashSet().SetEquals(
+                    ["toggle", "slider", "choice", "number", "text", "color", "hotkey", "file", "folder"]),
+                "example lacks controls");
+            Assert(menu.Inputs.Concat(menu.Fields).All(f => new[] { "zh-CN", "zh-Hant", "en", "ja" }.All(f.Label.ContainsKey)),
+                "missing example translation");
+            menu.Save(Defaults(menu));
+            var saved = menu.Read();
+            Assert(saved.Count == 9 && saved["scale"].GetDouble() == 1.25 &&
+                saved["tint"].GetString() == "#FF2478D4" && saved["art"].GetString() == "", "unexpected sample settings");
+        });
+
+        Check("Mod menu shares one settings file across repositories and builds, with separate IDs isolated", () =>
+        {
+            var first = InstallMenu("demo.shared", "01");
+            var second = InstallMenu("Demo.Shared", "02", declaration.Replace("\"default\":2", "\"default\":5"));
+            var menu = ResolveMenu(first, second);
+            var values = Defaults(menu);
+            Assert(menu.Id == "demo.shared" && values["level"].GetInt32() == 5, "latest verified declaration wins");
+            Assert(menu.Read().Count == 0, "defaults were persisted without confirmation");
+            values["level"] = JsonSerializer.SerializeToElement(-3);
+            menu.Save(values);
+            Assert(ResolveMenu(first).Read()["level"].GetInt32() == -3, "first build missed shared settings");
+            var other = ResolveMenu(InstallMenu("demo.other", "03"));
+            Assert(other.Read().Count == 0, "preferences leaked across IDs");
+            other.Save(Defaults(other));
+            Assert(ResolveMenu(second).Read()["level"].GetInt32() == -3, "second ID overwrote the first");
+            Assert(Directory.GetFiles(Path.Combine(LauncherPaths.DataDir, "mod-menus"), "mod-demo.shared.json").Length == 1,
+                "settings should be keyed by canonical Mod ID");
+        });
+
+        Check("Mod menu enforces typed defaults, slider bounds and allowed choices before writing", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.types", "04"));
+            var values = Defaults(menu);
+            Assert(values["active"].GetBoolean() && values["level"].GetInt32() == 2 &&
+                values["mode"].GetString() == "low", "incorrect defaults");
+            values["active"] = JsonSerializer.SerializeToElement(false);
+            values["mode"] = JsonSerializer.SerializeToElement("high");
+            foreach (int limit in new[] { -5, 8 })
+            {
+                values["level"] = JsonSerializer.SerializeToElement(limit);
+                menu.Save(values);
+                Assert(menu.Read()["level"].GetInt32() == limit, "inclusive bound rejected");
+            }
+            foreach (var (key, bad) in new (string, object)[] {
+                ("level", 9), ("level", -6), ("level", 1.5), ("level", "1"), ("active", 1), ("mode", "auto")
+            })
+            {
+                var invalid = Defaults(menu);
+                invalid[key] = JsonSerializer.SerializeToElement(bad);
+                try { menu.Save(invalid); throw new Exception($"accepted {key}={bad}"); }
+                catch (InvalidDataException) { }
+            }
+            var saved = menu.Read();
+            Assert(!saved["active"].GetBoolean() && saved["level"].GetInt32() == 8 &&
+                saved["mode"].GetString() == "high", "failed save partially replaced earlier preferences");
+        });
+
+        Check("Mod menu reads legacy values without rewriting on cancel and preserves unrelated preferences on save", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.legacy", "05"));
+            string path = Path.Combine(Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "mod-menus")).FullName,
+                "mod-demo.legacy.json");
+            const string original = """{ "level": 999, "mode": "high", "old": { "value": 17 } }""";
+            File.WriteAllText(path, original);
+            var draft = menu.Read();
+            Assert(!menu.Fields.Single(f => f.Key == "level").Accepts(draft["level"]), "stale value accepted");
+            draft["mode"] = JsonSerializer.SerializeToElement("low");
+            Assert(File.ReadAllText(path) == original && menu.Read()["mode"].GetString() == "high",
+                "reading or abandoning edits changed settings");
+            var confirmed = Defaults(menu);
+            confirmed["extra"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(confirmed);
+            var saved = menu.Read();
+            Assert(saved["old"].GetProperty("value").GetInt32() == 17 && !saved.ContainsKey("extra"),
+                "save removed old keys or added undeclared input");
+        });
+
+        Check("Mod menu requires one registered workshop file with a matching digest and owner", () =>
+        {
+            var record = InstallMenu("demo.trust", "06");
+            string file = record.Files.Single();
+            string hash = record.FileHashes[file];
+            Assert(ModMenu.Resolve([]) is null, "empty inventory offered a menu");
+            record.Files.Clear();
+            Assert(ModMenu.Resolve([record]) is null, "loose file became a menu");
+            record.Files.Add(file);
+            record.SourceType = "local";
+            Assert(ModMenu.Resolve([record]) is null, "local Mod offered workshop menu");
+            record.SourceType = "workshop";
+            record.FileHashes.Clear();
+            Assert(ModMenu.Resolve([record]) is null, "unhashed menu");
+            record.FileHashes[file] = hash;
+            record.Files.Add("other/demo.trust.vi-menu.json");
+            Assert(ModMenu.Resolve([record]) is null, "ambiguous menu");
+            record.Files.RemoveAt(1);
+            record.Id = "demo.another";
+            Assert(ModMenu.Resolve([record]) is null, "foreign ID adopted menu");
+            record.Id = "demo.trust";
+            File.AppendAllText(Path.Combine(record.InstalledPath, file), " ");
+            Assert(ModMenu.Resolve([record]) is null, "valid JSON with a changed digest");
+        });
+
+        Check("Mod menu rejects invalid schemas, unknown fields, commands and invalid defaults", () =>
+        {
+            foreach (var (original, replacement) in new[] {
+                ("\"schema\":1,", ""), ("\"schema\":1", "\"schema\":2"),
+                ("\"schema\":1", "\"schema\":1,\"command\":\"run\""),
+                ("\"active\"", "\"active\",\"unknown\":true"), ("\"toggle\"", "\"command\""),
+                ("\"level\"", "\"ACTIVE\""), ("\"level\"", "\"../level\""),
+                ("\"default\":true", "\"default\":1"), ("\"default\":2", "\"default\":9"),
+                ("\"min\":-5", "\"min\":8"), ("\"low\",\"high\"", "\"low\",\"low\""),
+                ("\"default\":\"low\"", "\"default\":\"missing\"")
+            })
+            {
+                string json = declaration.Replace(original, replacement);
+                Assert(json != declaration && ModMenu.Resolve([InstallMenu("demo.bad", "07", json)]) is null,
+                    $"accepted {original} → {replacement}");
+            }
+            foreach (string json in new[] { "{", """{"schema":1,"fields":[]}""", declaration + new string(' ', 32768) })
+                Assert(ModMenu.Resolve([InstallMenu("demo.bad", "07", json)]) is null, "malformed, empty or oversized");
+        });
+
+        const string extended = """
+            {"schema":1,"fields":[
+              {"key":"bind","type":"hotkey","label":{"en":"Shortcut"},"default":"Ctrl+Shift+F12"},
+              {"key":"audio","type":"group","label":{"en":"Audio"},"expanded":true,"fields":[
+                {"key":"gain","type":"number","label":{"en":"Gain"},"default":0.1,"min":-3.5,"max":6.25,"step":0.25},
+                {"key":"caption","type":"text","label":{"en":"Caption"},"default":"","maxLength":4},
+                {"key":"tint","type":"color","label":{"en":"Tint"},"default":"#6699DD"},
+                {"key":"playlist","type":"file","label":{"en":"Playlist"},"default":""},
+                {"key":"library","type":"folder","label":{"en":"Library"},"default":""}
+              ]},
+              {"key":"more","type":"group","label":{"en":"More"},"fields":[
+                {"key":"notes","type":"text","label":{"en":"Notes"},"default":""},
+                {"key":"offset","type":"number","label":{"en":"Offset"},"default":0}
+              ]}
+            ]}
+            """;
+        Check("Mod menu keeps group layout but saves only flat input keys shared across builds", () =>
+        {
+            var first = InstallMenu("demo.grouped", "08", extended);
+            var second = InstallMenu("demo.grouped", "09", extended);
+            var menu = ResolveMenu(first, second);
+            Assert(menu.Fields.Length == 3 && menu.Fields[1].Expanded && !menu.Fields[2].Expanded &&
+                menu.Fields[1].Fields is { Length: 5 }, "group nesting or initial expansion changed");
+            string[] keys = ["bind", "gain", "caption", "tint", "playlist", "library", "notes", "offset"];
+            Assert(menu.Inputs.Select(f => f.Key).SequenceEqual(keys), "flattened inputs lost order or included a group");
+            var values = Defaults(menu);
+            values["gain"] = JsonSerializer.SerializeToElement(0.17); // Step controls increments, not allowed precision.
+            values["caption"] = JsonSerializer.SerializeToElement("电台");
+            values["tint"] = JsonSerializer.SerializeToElement("#806699DD");
+            values["bind"] = JsonSerializer.SerializeToElement("Ctrl+Alt+Shift+0");
+            values["playlist"] = JsonSerializer.SerializeToElement(@"D:\音乐 库\list.m3u");
+            values["library"] = JsonSerializer.SerializeToElement(@"D:\音乐 库");
+            menu.Save(values);
+            var saved = ResolveMenu(first).Read();
+            Assert(saved.Count == keys.Length && keys.All(k => saved[k].GetRawText() == values[k].GetRawText()),
+                "group values were nested, dropped or converted");
+            var draft = ResolveMenu(second).Read();
+            draft["gain"] = JsonSerializer.SerializeToElement(1.1);
+            draft["library"] = JsonSerializer.SerializeToElement(@"\\server\shared");
+            try { menu.Save(draft); throw new Exception("invalid nested path saved"); }
+            catch (InvalidDataException) { }
+            Assert(ResolveMenu(second).Read()["gain"].GetDouble() == 0.17, "invalid group partially replaced preferences");
+        });
+
+        Check("Mod menu validates numbers, text, colors, hotkeys and local paths as typed player input", () =>
+        {
+            var fields = ResolveMenu(InstallMenu("demo.values", "10", extended)).Inputs.ToDictionary(f => f.Key);
+            void Values(string key, bool allowed, params object[] samples)
+            {
+                foreach (object value in samples)
+                    Assert(fields[key].Accepts(JsonSerializer.SerializeToElement(value)) == allowed,
+                        $"{key} {(allowed ? "rejected" : "accepted")} {value}");
+            }
+            Assert(fields["offset"].Step == 1 && fields["notes"].MaxLength == 256, "implicit step or length changed");
+            Values("gain", true, -3.5, 0.17, 6.25);
+            Values("gain", false, -3.51, 6.26, "1", true);
+            Values("caption", true, "", "1234");
+            Values("caption", false, "12345", "A\nB", "A\0B", 3);
+            Values("notes", true, new string('x', 256));
+            Values("notes", false, new string('x', 257));
+            Values("tint", true, "#00FF12", "#8033ccFF");
+            Values("tint", false, "123456", "#ABC", "#GG0000", "#1234567", "#123456\n", 123456);
+            Values("bind", true, "", "A", "9", "F1", "F12", "Shift+Z", "Alt+F7", "Ctrl+Alt+Shift+1");
+            foreach (var key in new[] { "Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End",
+                         "PageUp", "PageDown", "Insert", "Delete", "NumPadAdd", "NumPadSubtract", "NumPadMultiply",
+                         "NumPadDivide", "NumPadDecimal", "NumPadEnter" }.Concat(Enumerable.Range(0, 10).Select(i => $"NumPad{i}")))
+                Values("bind", true, key, $"Ctrl+Alt+Shift+{key}");
+            Values("bind", false, "Escape", "Tab", "Backspace", "NumPad", "NumPad10", "NumPad+", "Shift+left", "Ctrl+Enter+Space");
+            Values("bind", false, "a", "f1", "F0", "F13", "Ctrl", "Ctrl+", "ctrl+A", "Alt+Ctrl+K",
+                "Ctrl+Ctrl+A", "Ctrl+Shift+Alt+B", "Ctrl+ A", "Win+X", "A+B", "A\n", "Ａ");
+            foreach (string key in new[] { "playlist", "library" })
+            {
+                Values(key, true, "", @"C:\媒体 文件\local", @"d:\List.m3u");
+                Values(key, false, "relative.txt", @"C:relative", @"\relative", @"\\server\share\file",
+                    @"\\?\C:\file", @"\\.\C:\file", @"C:\file:stream", @"C:\..\file", @"C:\bad*file",
+                    @"C:\NUL.txt", "C:\\file\n", true);
+            }
+        });
+
+        Check("Mod menu rejects duplicate properties, conflicting keys, unrelated attributes and unsafe defaults", () =>
+        {
+            foreach (var (original, replacement) in new[] {
+                ("\"schema\":1", "\"schema\":2,\"schema\":1"),
+                ("\"key\":\"gain\"", "\"key\":\"other\",\"key\":\"gain\""),
+                ("\"en\":\"Gain\"", "\"en\":\"Other\",\"en\":\"Gain\""),
+                ("\"gain\"", "\"BIND\""),
+                ("\"offset\"", "\"GAIN\""),
+                ("\"notes\"", "\"MORE\""),
+                ("\"expanded\":true", "\"expanded\":1"),
+                ("\"expanded\":true", "\"default\":false"),
+                ("\"step\":0.25", "\"step\":0"),
+                ("\"step\":0.25", "\"step\":200001"),
+                ("\"step\":0.25", "\"choices\":[\"a\",\"b\"]"),
+                ("\"min\":-3.5", "\"min\":-100001"),
+                ("\"max\":6.25", "\"max\":100001"),
+                ("\"default\":0.1", "\"default\":6.26"),
+                ("\"maxLength\":4", "\"maxLength\":0"),
+                ("\"maxLength\":4", "\"maxLength\":1025"),
+                ("\"maxLength\":4", "\"expanded\":false"),
+                ("\"maxLength\":4", "\"command\":\"run\""),
+                ("#6699DD", "#GG99DD"),
+                ("Ctrl+Shift+F12", "Shift+Ctrl+F12"),
+                ("\"Playlist\"},\"default\":\"\"", "\"Playlist\"},\"default\":\"C:\\\\list\""),
+                ("\"Library\"},\"default\":\"\"", "\"Library\"},\"default\":\"C:\\\\music\"")
+            })
+            {
+                string json = extended.Replace(original, replacement);
+                Assert(json != extended && ModMenu.Resolve([InstallMenu("demo.reject", "11", json)]) is null,
+                    $"accepted {original} → {replacement}");
+            }
+        });
+
+        Check("Mod menu counts groups toward the limit and rejects empty or nested groups", () =>
+        {
+            string Group(string key, string children) =>
+                $$"""{"key":"{{key}}","type":"group","label":{"en":"Group"},"fields":[{{children}}]}""";
+            string Children(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                $$"""{"key":"toggle{{i}}","type":"toggle","label":{"en":"Show"},"default":false}"""));
+            ModMenu? ResolveGroup(string members) => ModMenu.Resolve([InstallMenu("demo.size", "12",
+                """{"schema":1,"fields":[""" + Group("outer", members) + "]}")]);
+            Assert(ResolveGroup(Children(23))?.Inputs.Count() == 23, "24 items including the group should be allowed");
+            Assert(ResolveGroup(Children(24)) is null, "25 items including the group");
+            Assert(ResolveGroup("") is null && ResolveGroup(Group("inner", Children(1))) is null, "empty or nested group");
+        });
+
+        Check("Mod menu layout author example saves every default as a flat setting", () =>
+        {
+            using var example = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("WorkshopMenuLayoutExample") ?? throw new InvalidDataException("Missing layout example.");
+            using var reader = new StreamReader(example, Encoding.UTF8);
+            var record = InstallMenu("community.layout", "13", reader.ReadToEnd());
+            var menu = ResolveMenu(record);
+            var page = menu.Fields.Single(f => f.Type == "submenu");
+            Assert(page.Fields!.Any(f => f.Type == "group") &&
+                menu.Inputs.Select(f => f.Key).SequenceEqual(["showSpeed", "speedUnit", "scale", "offsetX", "offsetY"]),
+                "missing example controls or incorrect input order");
+            Assert(menu.Inputs.Single(f => f.Key == "scale").Layout is { Row: 1, Column: 1, Span: 2, MinHeight: 72 },
+                "height-only layout should use the page's first row");
+            var defaults = Defaults(menu);
+            menu.Save(defaults);
+            var saved = ResolveMenu(record).Read();
+            Assert(saved.Count == defaults.Count && defaults.All(pair => saved.TryGetValue(pair.Key, out var value) &&
+                JsonSerializer.Serialize(value) == JsonSerializer.Serialize(pair.Value)), "incorrect example settings");
+        });
+
+        const string layoutDeclaration = """
+            {"schema":1,"fields":[
+              {"key":"end","type":"toggle","label":{"en":"End"},"default":true,"layout":{"row":24,"minHeight":320}},
+              {"key":"second","type":"toggle","label":{"en":"Second"},"default":true,"layout":{"column":2}},
+              {"key":"page","type":"submenu","label":{"en":"Page"},"layout":{"row":2,"span":1,"minHeight":32},"fields":[
+                {"key":"extra","type":"toggle","label":{"en":"Extra"},"default":false,"layout":{"row":2}},
+                {"key":"options","type":"group","label":{"en":"Options"},"layout":{"row":1},"fields":[
+                  {"key":"right","type":"toggle","label":{"en":"Right"},"default":true,"layout":{"row":1,"column":2}},
+                  {"key":"left","type":"toggle","label":{"en":"Left"},"default":false,"layout":{"row":1,"span":1}}
+                ]}
+              ]},
+              {"key":"plain","type":"toggle","label":{"en":"Plain"},"default":false}
+            ]}
+            """;
+
+        Check("Mod menu sorts each grid independently and flattens inputs in display order", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.layout", "14", layoutDeclaration));
+            Assert(menu.Fields.Select(f => f.Key).SequenceEqual(["page", "second", "plain", "end"]) &&
+                menu.Fields[0].Layout is { Row: 2, Column: 1, Span: 1, MinHeight: 32 } &&
+                menu.Fields[1].Layout is { Row: 2, Column: 2, Span: 1, MinHeight: 0 } &&
+                menu.Fields[2].Layout is { Row: 4, Column: 1, Span: 2, MinHeight: 0 } &&
+                menu.Fields[3].Layout is { Row: 24, Column: 1, Span: 2, MinHeight: 320 },
+                "incorrect bounds, defaults or layout order");
+            var page = menu.Fields[0].Fields!;
+            Assert(page.Select(f => f.Key).SequenceEqual(["options", "extra"]) &&
+                page[0].Fields!.Select(f => f.Key).SequenceEqual(["left", "right"]), "unsorted page or group");
+            Assert(menu.Inputs.Select(f => f.Key).SequenceEqual(["left", "right", "extra", "second", "plain", "end"]),
+                "expected depth-first input order without containers");
+        });
+
+        Check("Mod menu rejects malformed layouts, out-of-bounds cells and overlapping siblings", () =>
+        {
+            foreach (var layout in new[] {
+                "null", "{}", "[]", "1", """{"unknown":1}""", """{"row":1,"row":2}""",
+                """{"row":null}""", """{"row":"1"}""", """{"row":1.5}""", """{"row":0}""", """{"row":25}""",
+                """{"column":0}""", """{"column":3}""", """{"span":0}""", """{"span":3}""",
+                """{"column":2,"span":2}""", """{"minHeight":0}""", """{"minHeight":31}""", """{"minHeight":321}""",
+                """{"row":1},"layout":{"row":1}""", """{"row":4,"column":2}""", """{"row":2,"span":1}"""
+            })
+            {
+                string json = layoutDeclaration.Replace("""{"row":24,"minHeight":320}""", layout);
+                Assert(json != layoutDeclaration && ModMenu.Resolve([InstallMenu("demo.badlayout", "15", json)]) is null,
+                    $"accepted layout {layout}");
+            }
+            foreach (var (original, replacement) in new[] {
+                ("""{"row":2}""", """{"row":1}"""),
+                ("""{"row":1,"span":1}""", """{"row":1,"span":2}"""),
+                ("""{"row":1,"column":2}""", """{"row":1,"column":2,"minHeight":null}""")
+            })
+            {
+                string json = layoutDeclaration.Replace(original, replacement);
+                Assert(json != layoutDeclaration && ModMenu.Resolve([InstallMenu("demo.badlayout", "15", json)]) is null,
+                    $"accepted nested layout {replacement}");
+            }
+        });
+
+        Check("Mod menu restricts submenus to the root and counts keys and fields across all levels", () =>
+        {
+            string Container(string type, string key, string members, string extra = "") =>
+                $$"""{"type":"{{type}}","key":"{{key}}","label":{"en":"Section"},{{extra}}"fields":[{{members}}]}""";
+            string Page(string members, string extra = "") => Container("submenu", "page", members, extra);
+            string Toggles(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                $$"""{"key":"flag{{i}}","type":"toggle","label":{"en":"Flag"},"default":false}"""));
+            ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.pages", "16",
+                """{"schema":1,"fields":[""" + fields + "]}")]);
+            string options = Container("group", "options", Toggles(22));
+            Assert(Parse(Page(options))?.Inputs.Count() == 22, "24 items including page and group should be allowed");
+            Assert(Parse(Page(Container("group", "options", Toggles(23)))) is null, "25 items across three levels");
+            Assert(Parse(Page(options) + "," + Toggles(1).Replace("flag0", "last")) is null, "25th item after a page");
+            foreach (string invalid in new[] {
+                Page(""), Page(Toggles(1), "\"expanded\":false,"), Page(Toggles(1), "\"default\":null,"),
+                Page(Container("submenu", "nested", Toggles(1))), Container("group", "outer", Page(Toggles(1))),
+                Page(Container("group", "options", Toggles(1).Replace("flag0", "PAGE"))),
+                Toggles(1) + "," + Page(Container("group", "options", Toggles(1).Replace("flag0", "FLAG0")))
+            })
+                Assert(Parse(invalid) is null, $"accepted invalid submenu {invalid}");
+        });
+
+        const string conditionalMenu = """
+            {"schema":1,"fields":[
+              {"key":"style","type":"submenu","label":{"en":"Style"},"visibleWhen":{"key":"enabled","equals":true},"fields":[
+                {"key":"fonts","type":"group","label":{"en":"Fonts"},"visibleWhen":{"key":"mode","equals":"custom"},"fields":[
+                  {"key":"family","type":"font","label":{"en":"Family"},"default":""}
+                ]},
+                {"key":"accent","type":"color","label":{"en":"Accent"},"default":"#123456",
+                 "palette":["#aBcDeF","#FFABCDEF"],"visibleWhen":{"equals":"custom","key":"mode"}}
+              ]},
+              {"key":"settings","type":"submenu","label":{"en":"Settings"},"fields":[
+                {"key":"sources","type":"group","label":{"en":"Sources"},"fields":[
+                  {"key":"enabled","type":"toggle","label":{"en":"Enabled"},"default":true},
+                  {"key":"mode","type":"choice","label":{"en":"Mode"},"choices":["auto","custom"],"default":"custom"}
+                ]}
+              ]},
+              {"key":"caption","type":"text","label":{"en":"Caption"},"default":"visible"},
+              {"key":"master","type":"toggle","label":{"en":"Master"},"default":true},
+              {"key":"fallback","type":"toggle","label":{"en":"Fallback"},"default":false,"visibleWhen":{"key":"enabled","equals":false}}
+            ]}
+            """;
+        ModMenu? ResolveVariant(string original, string replacement)
+        {
+            string json = conditionalMenu.Replace(original, replacement);
+            Assert(json != conditionalMenu, $"test did not change {original}");
+            return ModMenu.Resolve([InstallMenu("demo.variant", "17", json)]);
+        }
+
+        Check("Mod menu resolves conditions across pages and retains hidden inputs as flat settings", () =>
+        {
+            var record = InstallMenu("demo.conditional", "18", conditionalMenu);
+            var menu = ResolveMenu(record);
+            var style = menu.Fields.Single(f => f.Key == "style");
+            var fonts = style.Fields!.Single(f => f.Key == "fonts");
+            var inputs = menu.Inputs.ToDictionary(f => f.Key);
+            Assert(style.VisibleWhen is { Key: "enabled", EqualsValue.ValueKind: JsonValueKind.True } &&
+                fonts.VisibleWhen is { Key: "mode" } condition && condition.EqualsValue.GetString() == "custom" &&
+                inputs["accent"].VisibleWhen?.Key == "mode" && inputs["enabled"].VisibleWhen is null &&
+                inputs["fallback"].VisibleWhen is { Key: "enabled", EqualsValue.ValueKind: JsonValueKind.False },
+                "missing or incorrectly typed conditions");
+            Assert(inputs["family"].Default.GetString() == "" && inputs["family"].Palette is null &&
+                inputs["accent"].Palette!.SequenceEqual(["#aBcDeF", "#FFABCDEF"]), "font or palette defaults changed");
+            var values = Defaults(menu);
+            values["family"] = JsonSerializer.SerializeToElement("Uninstalled Font 7EA2");
+            values["accent"] = JsonSerializer.SerializeToElement("#80112233");
+            menu.Save(values);
+            var draft = menu.Read();
+            draft["enabled"] = JsonSerializer.SerializeToElement(false);
+            draft["mode"] = JsonSerializer.SerializeToElement("auto");
+            menu.Save(draft);
+            var saved = ResolveMenu(record).Read();
+            Assert(saved.Count == 7 && inputs.Keys.All(saved.ContainsKey) && !saved["enabled"].GetBoolean() &&
+                saved["mode"].GetString() == "auto" && saved["family"].GetString() == "Uninstalled Font 7EA2" &&
+                saved["accent"].GetString() == "#80112233", "hidden settings were lost, nested or constrained by palette");
+            saved["family"] = JsonSerializer.SerializeToElement("");
+            menu.Save(saved);
+            Assert(menu.Read()["family"].GetString() == "", "failed to restore the Mod font");
+        });
+
+        Check("Mod menu applies the same font name rules to defaults and player values", () =>
+        {
+            var font = ResolveMenu(InstallMenu("demo.font", "19", conditionalMenu)).Inputs.Single(f => f.Key == "family");
+            void FontName(object? value, bool allowed)
+            {
+                var element = JsonSerializer.SerializeToElement(value);
+                Assert(font.Accepts(element) == allowed, $"unexpected font acceptance for {element.GetRawText()}");
+                if (value is "") return; // The base declaration already resolved the empty default.
+                var menu = ResolveVariant("\"default\":\"\"", "\"default\":" + element.GetRawText());
+                Assert((menu != null) == allowed, $"unexpected font default acceptance for {element.GetRawText()}");
+            }
+            foreach (string name in new[] { "", "A", "未安装 字体", "Font.Name 2", new string('A', 98) + "🎵" })
+                FontName(name, true);
+            foreach (var value in new object?[] { null, 1, false, ".", "..", " ", "　", " F", "F ", "F　", "F\tX",
+                         "F\u007fX", "F\0X", new string('A', 99) + "🎵" })
+                FontName(value, false);
+            foreach (char c in "\\/:*?\"<>|#") FontName($"F{c}X", false);
+            Assert(ResolveVariant("\"type\":\"font\"", "\"type\":\"font\",\"maxLength\":10") is null,
+                "font accepted a text-only attribute");
+        });
+
+        Check("Mod menu validates optional color palettes independently of the selected color", () =>
+        {
+            const string palette = """["#aBcDeF","#FFABCDEF"]""";
+            string Colors(int count) => JsonSerializer.Serialize(Enumerable.Range(0, count).Select(i => $"#{i:X6}"));
+            foreach (int count in new[] { 1, 16 })
+                Assert(ResolveVariant(palette, Colors(count))?.Inputs.Single(f => f.Key == "accent").Palette?.Length == count,
+                    $"rejected a {count}-color palette");
+            foreach (string invalid in new[] {
+                "null", "[]", "{}", "true", "\"#123456\"", "[null]", "[123456]", Colors(17),
+                """["#12345Z"]""", """["#123"]""", """["123456"]""", """["#1234567"]""",
+                """["#123456","#aBcDeF","#ABCDEF"]""", """["#8aABCDEF","#8Aabcdef"]"""
+            })
+                Assert(ResolveVariant(palette, invalid) is null, $"accepted palette {invalid}");
+            Assert(ResolveVariant("\"type\":\"font\"", "\"type\":\"font\",\"palette\":" + palette) is null,
+                "non-color control accepted a palette");
+            Assert(ResolveVariant(palette, palette + ",\"palette\":" + palette) is null, "duplicate palette");
+        });
+
+        Check("Mod menu rejects ambiguous, conditional or invalid visibility sources", () =>
+        {
+            const string rule = """{"key":"enabled","equals":false}""";
+            foreach (string invalid in new[] {
+                "null", "[]", "true", "{}", """{"key":"enabled"}""", """{"equals":false}""",
+                """{"key":"enabled","equals":false,"extra":1}""", """{"key":"enabled","key":"enabled","equals":false}""",
+                """{"key":"enabled","equals":false,"equals":true}""", """{"key":"enabled","equals":null}""",
+                """{"key":null,"equals":false}""", """{"key":"Enabled","equals":false}""",
+                """{"key":"missing","equals":false}""", """{"key":"fallback","equals":false}""",
+                """{"key":"enabled","equals":"false"}""", """{"key":"enabled","equals":0}""",
+                """{"key":"mode","equals":false}""", """{"key":"mode","equals":"AUTO"}""",
+                """{"key":"mode","equals":"missing"}""", """{"key":"sources","equals":false}""",
+                """{"key":"caption","equals":"visible"}"""
+            })
+                Assert(ResolveVariant(rule, invalid) is null, $"accepted visibleWhen {invalid}");
+            Assert(ResolveVariant(rule, rule + ",\"visibleWhen\":" + rule) is null, "duplicate visibleWhen");
+            const string enabled = "\"key\":\"enabled\",\"type\":\"toggle\"";
+            Assert(ResolveVariant(enabled, enabled + ",\"visibleWhen\":{\"key\":\"fallback\",\"equals\":true}") is null,
+                "accepted circular toggle conditions");
+            foreach (string key in new[] { "enabled", "mode", "sources", "settings" })
+            {
+                string property = $"\"key\":\"{key}\",\"type\"";
+                Assert(ResolveVariant(property, $"\"key\":\"{key}\",\"visibleWhen\":{{\"key\":\"master\",\"equals\":true}},\"type\"") is null,
+                    $"accepted conditional source or ancestor {key}");
+            }
+        });
+
+        const string displayMenu = """
+            {"schema":1,"fields":[
+              {"key":"intro","type":"label","label":{"zh-CN":"说明","zh-Hant":"說明","en":"About","ja":"説明"}},
+              {"key":"cover","type":"image","label":{"en":"Cover"},"source":"mods/art/cover.png"},
+              {"key":"section","type":"group","label":{"en":"Section"},"fields":[
+                {"key":"heading","type":"label","label":{"en":"Heading"},"style":"title","align":"center"},
+                {"key":"avatar","type":"image","label":{"en":"Avatar"},"source":"art/avatar.JPG","shape":"circle","size":24,"align":"end"},
+                {"key":"caption","type":"label","label":{"en":"Caption"},"style":"muted","align":"end"},
+                {"key":"banner","type":"image","label":{"en":"Banner"},"source":"art/banner.JpEg","shape":"square","size":256,"align":"center"}
+              ]},
+              {"key":"show","type":"toggle","label":{"en":"Show"},"default":true}
+            ]}
+            """;
+
+        Check("Mod menu keeps localized labels and image presentation out of preferences", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.display", "20", displayMenu));
+            var intro = menu.Fields[0];
+            Assert(intro is { Style: "body", Align: "start" } && intro.Label["zh-CN"] == "说明" &&
+                intro.Label["zh-Hant"] == "說明" && intro.Label["en"] == "About" && intro.Label["ja"] == "説明",
+                "localized label text or default style changed");
+            Assert(menu.Fields[1] is { Source: "mods/art/cover.png", Shape: "rounded", Size: 96, Align: "start" },
+                "wrong default image presentation");
+            var section = menu.Fields[2].Fields!;
+            Assert(section[0] is { Style: "title", Align: "center" } && section[1] is { Shape: "circle", Size: 24, Align: "end" } &&
+                section[2] is { Style: "muted", Align: "end" } && section[3] is { Shape: "square", Size: 256, Align: "center" },
+                "nested display options changed");
+            Assert(menu.Inputs.Single().Key == "show", "display item exposed as an input");
+            var draft = Defaults(menu);
+            draft["intro"] = draft["cover"] = JsonSerializer.SerializeToElement("ignore");
+            menu.Save(draft);
+            Assert(menu.Read().Keys.Single() == "show", "display item persisted");
+        });
+
+        Check("Mod menu verifies registered image bytes and digest on each read", () =>
+        {
+            var record = InstallMenu("demo.image", "21", displayMenu);
+            const string source = "mods/art/cover.png";
+            var path = Path.Combine(record.InstalledPath, source);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+            File.WriteAllBytes(path, png);
+            byte[]? ReadCover()
+            {
+                var current = ResolveMenu(record);
+                return current.ReadImage(current.Fields.Single(f => f.Key == "cover"));
+            }
+            record.FileHashes[source] = Sha256Hex(png);
+            Assert(ReadCover() is null, "accepted an image missing from the file list");
+            record.Files.Add(source);
+            record.FileHashes.Remove(source);
+            Assert(ReadCover() is null, "accepted an image without a digest");
+            record.FileHashes[source] = Sha256Hex(png);
+            var menu = ResolveMenu(record);
+            var cover = menu.Fields.Single(f => f.Key == "cover");
+            Assert(menu.ReadImage(cover)?.SequenceEqual(png) == true && menu.ReadImage(menu.Fields[0]) is null,
+                "registered PNG not returned or label treated as an image");
+            File.WriteAllBytes(path, [.. png, 0]);
+            Assert(menu.ReadImage(cover) is null, "reused stale bytes or ignored a modified PNG");
+            File.WriteAllBytes(path, png);
+            record.FileHashes[source] = new string('0', 64);
+            Assert(ReadCover() is null, "accepted a mismatched registered digest");
+            byte[] wrongType = [0xff, 0xd8, 0xff, 0xd9];
+            File.WriteAllBytes(path, wrongType);
+            record.FileHashes[source] = Sha256Hex(wrongType);
+            Assert(ReadCover() is null, "accepted a mismatched format despite a matching digest");
+        });
+
+        Check("Mod menu rejects unsafe image paths and malformed display attributes", () =>
+        {
+            ModMenu? Display(string original, string replacement)
+            {
+                string json = displayMenu.Replace(original, replacement);
+                Assert(json != displayMenu, $"test did not change {original}");
+                return ModMenu.Resolve([InstallMenu("demo.bad-display", "22", json)]);
+            }
+            const string source = "\"mods/art/cover.png\"";
+            Assert(Display(source, JsonSerializer.Serialize(new string('a', 236) + ".PnG")) != null, "240-character source rejected");
+            foreach (string invalid in new[] {
+                "", "/cover.png", "C:/cover.png", @"mods\cover.png", "//server/share/cover.png", "mods//cover.png",
+                "mods/../cover.png", "./cover.png", "art./cover.png", "art /cover.png", "art\n/cover.png",
+                "art/cover.png ", "art/cover.gif", "art/cover.png.exe", new string('a', 237) + ".png"
+            }.Concat(":*?\"<>|".Select(c => $"art/a{c}b.png")))
+                Assert(Display(source, JsonSerializer.Serialize(invalid)) is null, $"accepted image source {invalid}");
+            foreach (var (original, replacement) in new[] {
+                (",\"source\":" + source, ""), (source, "null"), (source, source + ",\"source\":" + source),
+                ("\"title\"", "\"heading\""), ("\"muted\"", "null"), ("\"center\"", "\"left\""),
+                ("\"circle\"", "\"oval\""), ("\"square\"", "null"), ("\"size\":24", "\"size\":23"),
+                ("\"size\":256", "\"size\":257"), ("\"size\":24", "\"size\":24.5"),
+                ("\"type\":\"label\"", "\"type\":\"label\",\"default\":\"\""),
+                ("\"type\":\"image\"", "\"type\":\"image\",\"default\":null"),
+                ("\"type\":\"label\"", "\"type\":\"label\",\"size\":64"),
+                ("\"type\":\"image\"", "\"type\":\"image\",\"style\":\"body\"")
+            })
+                Assert(Display(original, replacement) is null, $"accepted {original} → {replacement}");
+        });
+
+        ModMenu? ButtonMenu(string? script, string extra = "", string otherAction = """{"op":"reset","key":"level"}""")
+        {
+            string attributes = (script == null ? "" : ",\"script\":" + script) + extra;
+            string json = """
+                {"schema":1,"fields":[
+                  {"key":"apply","type":"button","label":{"en":"Apply"},"layout":{"span":1},
+                   "visibleWhen":{"key":"enabled","equals":true}ATTRIBUTES},
+                  {"key":"enabled","type":"toggle","label":{"en":"Enabled"},"default":true},
+                  {"key":"info","type":"label","label":{"en":"Info"}},
+                  {"key":"details","type":"submenu","label":{"en":"Details"},"fields":[
+                    {"key":"options","type":"group","label":{"en":"Options"},"fields":[
+                      {"key":"mode","type":"choice","label":{"en":"Mode"},"choices":["auto","custom"],"default":"auto"},
+                      {"key":"level","type":"slider","label":{"en":"Level"},"min":1,"max":8,"default":3},
+                      {"key":"song","type":"file","label":{"en":"Song"},"default":""},
+                      {"key":"folder","type":"folder","label":{"en":"Folder"},"default":""},
+                      {"key":"other","type":"button","label":{"en":"Other"},"script":[OTHER_ACTION]}
+                    ]}
+                  ]}
+                ]}
+                """.Replace("OTHER_ACTION", otherAction).Replace("ATTRIBUTES", attributes);
+            return ModMenu.Resolve([InstallMenu("demo.button", "23", json)]);
+        }
+
+        Check("Mod menu parses typed button scripts without executing or saving the buttons", () =>
+        {
+            const string script = """
+                [{"op":"set","key":"enabled","value":false},{"op":"set","key":"mode","value":"custom"},
+                 {"op":"set","key":"level","value":8},{"op":"reset","key":"song"},{"op":"reset","key":"folder"},
+                 {"op":"reset","key":"level"},{"op":"reset","key":"mode"},{"op":"page","key":"details"}]
+                """;
+            var menu = ButtonMenu(script) ?? throw new InvalidDataException("valid eight-action script rejected");
+            var button = menu.Fields.Single(f => f.Key == "apply");
+            var actions = button.Script!;
+            Assert(button.Layout.Span == 1 && button.VisibleWhen?.Key == "enabled" &&
+                actions.Select(a => a.Op).SequenceEqual(["set", "set", "set", "reset", "reset", "reset", "reset", "page"]) &&
+                actions.Select(a => a.Key).SequenceEqual(["enabled", "mode", "level", "song", "folder", "level", "mode", "details"]) &&
+                !actions[0].Value.GetBoolean() && actions[1].Value.GetString() == "custom" && actions[2].Value.GetInt32() == 8,
+                "button lost attributes, action order or typed values");
+            Assert(menu.Read().Count == 0 && menu.Inputs.Select(f => f.Key).SequenceEqual(["enabled", "mode", "level", "song", "folder"]),
+                "script ran on load or a button became an input");
+            var values = Defaults(menu);
+            values["apply"] = values["other"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            var saved = menu.Read();
+            Assert(saved.Count == 5 && saved["enabled"].GetBoolean() && saved["mode"].GetString() == "auto" &&
+                saved["level"].GetInt32() == 3, "button persisted or ran on save");
+        });
+
+        Check("Mod menu limits scripts to typed actions on exact input or page keys", () =>
+        {
+            const string reset = """{"op":"reset","key":"level"}""";
+            const string page = """{"op":"page","key":"details"}""";
+            const string link = """{"op":"openUrl","url":"https://example.org/"}""";
+            string single = $"[{reset}]";
+            Assert(ButtonMenu(single) != null, "single action rejected");
+            Assert(ButtonMenu(single, otherAction: """{"op":"reset","key":"apply"}""") is null,
+                "nested button targeted another button");
+            Assert(ButtonMenu("""[{"op":"call","key":"other"}]""", otherAction: """{"op":"call","key":"apply"}""") is null,
+                "accepted reciprocal button calls");
+            Assert(ButtonMenu(single, ",\"default\":false") is null &&
+                ButtonMenu(single, ",\"script\":" + single) is null, "button accepted a default or duplicate script");
+            foreach (var script in new string?[] {
+                null, "null", "[]", "{}", "[null]", reset, "[" + string.Join(",", Enumerable.Repeat(reset, 9)) + "]",
+                $"[{page},{reset}]", $"[{link},{reset}]", $"[{page},{link}]", $"[{link},{page}]"
+            })
+                Assert(ButtonMenu(script) is null, $"accepted invalid script {script}");
+            foreach (string action in new[] {
+                """{"key":"level"}""", """{"op":"call","key":"other"}""", """{"op":"reset","key":"other"}""",
+                """{"op":"reset","key":"apply"}""", """{"op":"reset","key":"info"}""", """{"op":"reset","key":"details"}""",
+                """{"op":"reset","key":"missing"}""", """{"op":"reset","key":"Level"}""", """{"op":"reset","key":null}""",
+                """{"op":"reset","key":"level","value":1}""", """{"op":"reset","op":"reset","key":"level"}""",
+                """{"op":"reset","key":"level","key":"mode"}""", """{"op":"set","key":"level","value":5,"value":6}""",
+                """{"op":"set","key":"level"}""", """{"op":"set","key":"level","value":9}""",
+                """{"op":"set","key":"enabled","value":1}""", """{"op":"set","key":"mode","value":"CUSTOM"}""",
+                """{"op":"set","key":"song","value":""}""", """{"op":"set","key":"folder","value":""}""",
+                """{"op":"set","key":"enabled","value":true,"extra":1}""", """{"op":"page","key":"options"}""",
+                """{"op":"page","key":"Details"}""", """{"op":"page","key":"mode"}""",
+                """{"op":"page","key":"details","url":"https://example.org"}""",
+                """{"op":"openUrl","url":"https://example.org","key":"details"}""",
+                """{"op":"openUrl","url":null}""", """{"op":"openUrl","key":"details"}"""
+            })
+                Assert(ButtonMenu($"[{action}]") is null, $"accepted invalid action {action}");
+        });
+
+        Check("Mod menu only accepts literal HTTPS domain links as the last action", () =>
+        {
+            ModMenu? Link(string url) => ButtonMenu(JsonSerializer.Serialize(new object[] {
+                new { op = "reset", key = "mode" }, new { op = "openUrl", url }
+            }));
+            const string prefix = "https://example.org/";
+            string longest = prefix + new string('a', 1024 - prefix.Length);
+            foreach (string url in new[] { prefix, "https://docs.example.org:443/help?q=1#setup", longest })
+                Assert(Link(url)?.Fields[0].Script?[1] is { Op: "openUrl" } action && action.Url == url,
+                    "valid literal URL rejected or changed");
+            foreach (string url in new[] {
+                "", longest + "a", "http://example.org", "file:///C:/readme", "//example.org", "https://localhost/",
+                "https://intranet/", "https://127.0.0.1", "https://[::1]", "https://192.0.2.1/", "https://example.org:8443/",
+                "https://user@example.org", "https://user:pass@example.org", "https://@example.org", @"https://example.org\a",
+                prefix + "a b", prefix + "a\tb", prefix + "a\nb", prefix + "a\u0001b", prefix + "{mode}",
+                prefix + "$mode", prefix + "%7Bmode%7D", prefix + "%25MODE%25"
+            })
+                Assert(Link(url) is null, $"accepted invalid link {url[..Math.Min(url.Length, 60)]}");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--installed-mods"])
+    {
+        (string Root, InstalledBuild Build) MakeFolder(string id, string version)
+        {
+            string directory = Path.Combine(testRoot, "installed-mods", id);
+            string root = Directory.CreateDirectory(Path.Combine(directory, "mods")).FullName;
+            return (root, new InstalledBuild
+            {
+                Repo = "gamingwithhomie/larp", Version = version, BuildId = id, Directory = directory,
+            });
+        }
+
+        Check("Installed Mods discovers WorldSmith without a workshop ledger and scopes extras to their actual paths", () =>
+        {
+            var first = MakeFolder("first", "0.0.2");
+            var other = MakeFolder("other", "0.0.2");
+            var newer = MakeFolder("newer", "26.12.12");
+            var manifest = new InstalledExtraManifest
+            {
+                Target = first.Build.Directory,
+                Files = [new InstalledExtraFile { RelativePath = "mods/worldsmith.dll", SizeBytes = 4 }],
+            };
+            // RecordExtraManifest can place the same manifest on multiple builds of one version.
+            first.Build.Extras = other.Build.Extras = new() { ["worldsmith"] = manifest };
+            string original = Path.Combine(first.Root, "worldsmith.dll");
+            string manual = Path.Combine(other.Root, "worldsmith.dll");
+            string disabled = Path.Combine(newer.Root, "worldsmith.dll.disabled");
+            foreach (string path in new[] { original, manual, disabled }) File.WriteAllText(path, "data");
+
+            var items = LauncherLocalMods.DiscoverInstalled([first, other, newer, first], []);
+            Assert(items.Count == 3, "same file name across builds must remain distinct, duplicate roots must not");
+            var found = items.Single(i => i.Path == original);
+            Assert(found.IsExtra && found.Enabled && found.Repo == first.Build.Repo && found.Version == "0.0.2",
+                "repository extra missing from installed Mods");
+            Assert(items.Any(i => i.Path == manual && !i.IsExtra && i.Enabled), "same-name manual DLL claimed by another build");
+            Assert(items.Any(i => i.Path == disabled && !i.IsExtra && !i.Enabled && i.Version == newer.Build.Version),
+                "disabled WorldSmith was omitted or attributed to the wrong version");
+            File.Move(original, original + ".disabled");
+            var off = LauncherLocalMods.DiscoverInstalled([first], []).Single();
+            Assert(off.Path == original + ".disabled" && !off.Enabled && off.IsExtra, "disabled extra lost its source");
+        });
+
+        Check("Installed Mods suppresses tracked files from legacy, current and disabled records by full path", () =>
+        {
+            var source = MakeFolder("tracked", "v1");
+            var other = MakeFolder("untracked", "v2");
+            foreach (string file in new[] { "worldsmith.dll", "tools.asi", "first.dll.disabled", "second.asi.disabled" })
+                File.WriteAllText(Path.Combine(source.Root, file), file);
+            string independent = Path.Combine(other.Root, "worldsmith.dll");
+            File.WriteAllText(independent, "independent");
+            var legacy = new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "community.worldsmith", InstalledPath = source.Root,
+                TargetRepo = source.Build.Repo, Files = ["worldsmith.dll"],
+            };
+            var current = new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = "local.tools", SourceType = "local", TargetRepo = source.Build.Repo,
+                InstalledPath = source.Build.Directory, Files = ["mods/tools.asi", @"mods\first.dll", "mods/second.asi"],
+                DisabledFiles = ["mods/second.asi.disabled"],
+            };
+            var items = LauncherLocalMods.DiscoverInstalled([source, other], [legacy, current]);
+            Assert(items.Count == 1 && items[0].Path == independent, "tracked aliases duplicated or another build was hidden");
+            Assert(current.Enabled && current.DisabledFiles.SequenceEqual(["mods/second.asi.disabled"]),
+                "discovery must not mutate the supplied ledger");
+        });
+
+        Check("Installed Mods shows loose DLL and ASI files, excluding archives and leaving files untouched", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(testRoot, "loose", "mods")).FullName;
+            string missing = Path.Combine(testRoot, "not-installed", "mods");
+            foreach (string file in new[] { "A.DLL", "b.asi", "c.ASI.disabled", "addon.zip", "notes.ini", "old.dll.bak" })
+                File.WriteAllText(Path.Combine(root, file), file);
+            string[] Inventory() => Directory.EnumerateFiles(testRoot, "*", SearchOption.AllDirectories)
+                .OrderBy(p => p).Select(p => $"{p}|{Sha256Hex(File.ReadAllBytes(p))}").ToArray();
+            var before = Inventory();
+            var items = LauncherLocalMods.DiscoverInstalled([(missing, null), (root, null)], []);
+            Assert(items.Count == 3 && items.All(i => !i.IsExtra) &&
+                items.Any(i => i.Path == Path.Combine(root, "A.DLL") && i.Enabled) &&
+                items.Any(i => i.Path == Path.Combine(root, "b.asi") && i.Enabled) &&
+                items.Any(i => i.Path == Path.Combine(root, "c.ASI.disabled") && !i.Enabled),
+                "incorrect local file classification");
+            Assert(!Directory.Exists(missing) && before.SequenceEqual(Inventory()), "discovery changed files or created a ledger");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-updates"])
     {
         Check("Mod version direction and source", () =>

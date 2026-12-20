@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "key": "showLyrics",
+      "type": "toggle",
+      "label": {
+        "zh-CN": "显示歌词",
+        "zh-Hant": "顯示歌詞",
+        "en": "Show lyrics",
+        "ja": "歌詞を表示"
+      },
+      "default": true
+    },
+    {
+      "key": "toggleKey",
+      "type": "hotkey",
+      "label": {
+        "zh-CN": "切换歌词显示",
+        "zh-Hant": "切換歌詞顯示",
+        "en": "Toggle lyrics",
+        "ja": "歌詞の表示切り替え"
+      },
+      "default": "Space"
+    },
+    {
+      "key": "mode",
+      "type": "choice",
+      "label": {
+        "zh-CN": "字号模式",
+        "zh-Hant": "字級模式",
+        "en": "Font size mode",
+        "ja": "文字サイズの設定方法"
+      },
+      "choices": ["Auto", "Custom"],
+      "default": "Auto"
+    },
+    {
+      "key": "appearance",
+      "type": "submenu",
+      "label": {
+        "zh-CN": "歌词外观",
+        "zh-Hant": "歌詞外觀",
+        "en": "Lyrics appearance",
+        "ja": "歌詞の外観"
+      },
+      "visibleWhen": { "key": "showLyrics", "equals": true },
+      "fields": [
+        {
+          "key": "fontFamily",
+          "type": "font",
+          "label": {
+            "zh-CN": "歌词字体",
+            "zh-Hant": "歌詞字型",
+            "en": "Lyrics font",
+            "ja": "歌詞のフォント"
+          },
+          "default": ""
+        },
+        {
+          "key": "tint",
+          "type": "color",
+          "label": {
+            "zh-CN": "歌词颜色",
+            "zh-Hant": "歌詞顏色",
+            "en": "Lyrics color",
+            "ja": "歌詞の色"
+          },
+          "default": "#FF2478D4",
+          "palette": ["#802478D4", "#FF2478D4", "#FFFFFF", "#FFE08A", "#F28BA8", "#65D6BF"]
+        },
+        {
+          "key": "fontSize",
+          "type": "number",
+          "label": {
+            "zh-CN": "自定义字号",
+            "zh-Hant": "自訂字級",
+            "en": "Custom font size",
+            "ja": "文字サイズの指定"
+          },
+          "visibleWhen": { "key": "mode", "equals": "Custom" },
+          "min": 12,
+          "max": 72,
+          "step": 1,
+          "default": 24
+        }
+      ]
+    }
+  ]
+}

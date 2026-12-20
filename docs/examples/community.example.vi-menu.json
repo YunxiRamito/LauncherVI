@@ -1,0 +1,140 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "key": "on",
+      "type": "toggle",
+      "label": {
+        "zh-CN": "显示提示",
+        "zh-Hant": "顯示提示",
+        "en": "Show hints",
+        "ja": "ヒントを表示"
+      },
+      "default": true
+    },
+    {
+      "key": "level",
+      "type": "slider",
+      "label": {
+        "zh-CN": "音量",
+        "zh-Hant": "音量",
+        "en": "Volume",
+        "ja": "音量"
+      },
+      "min": 0,
+      "max": 100,
+      "default": 25
+    },
+    {
+      "key": "mode",
+      "type": "choice",
+      "label": {
+        "zh-CN": "界面布局",
+        "zh-Hant": "介面配置",
+        "en": "Layout",
+        "ja": "レイアウト"
+      },
+      "choices": [
+        "A",
+        "B"
+      ],
+      "default": "B"
+    },
+    {
+      "key": "display",
+      "type": "group",
+      "label": {
+        "zh-CN": "显示与快捷键",
+        "zh-Hant": "顯示與快速鍵",
+        "en": "Display and shortcuts",
+        "ja": "表示とショートカット"
+      },
+      "expanded": true,
+      "fields": [
+        {
+          "key": "scale",
+          "type": "number",
+          "label": {
+            "zh-CN": "缩放比例",
+            "zh-Hant": "縮放比例",
+            "en": "Scale",
+            "ja": "表示倍率"
+          },
+          "min": 0.5,
+          "max": 3,
+          "step": 0.05,
+          "default": 1.25
+        },
+        {
+          "key": "caption",
+          "type": "text",
+          "label": {
+            "zh-CN": "自定义标题",
+            "zh-Hant": "自訂標題",
+            "en": "Custom title",
+            "ja": "タイトル"
+          },
+          "maxLength": 60,
+          "default": ""
+        },
+        {
+          "key": "tint",
+          "type": "color",
+          "label": {
+            "zh-CN": "强调色",
+            "zh-Hant": "強調色",
+            "en": "Accent color",
+            "ja": "アクセントカラー"
+          },
+          "default": "#FF2478D4"
+        },
+        {
+          "key": "showKey",
+          "type": "hotkey",
+          "label": {
+            "zh-CN": "显示或隐藏面板",
+            "zh-Hant": "顯示或隱藏面板",
+            "en": "Show or hide panel",
+            "ja": "パネルの表示切り替え"
+          },
+          "default": "Ctrl+Shift+F8"
+        }
+      ]
+    },
+    {
+      "key": "assets",
+      "type": "group",
+      "label": {
+        "zh-CN": "自定义资源",
+        "zh-Hant": "自訂資源",
+        "en": "Custom assets",
+        "ja": "カスタム素材"
+      },
+      "expanded": false,
+      "fields": [
+        {
+          "key": "art",
+          "type": "file",
+          "label": {
+            "zh-CN": "背景图片",
+            "zh-Hant": "背景圖片",
+            "en": "Background image",
+            "ja": "背景画像"
+          },
+          "default": ""
+        },
+        {
+          "key": "library",
+          "type": "folder",
+          "label": {
+            "zh-CN": "资源目录",
+            "zh-Hant": "資源目錄",
+            "en": "Asset folder",
+            "ja": "素材フォルダー"
+          },
+          "default": ""
+        }
+      ]
+    }
+  ]
+}

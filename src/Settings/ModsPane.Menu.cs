@@ -1,0 +1,675 @@
+using System.IO;
+using System.Text.Json;
+using LauncherVI.Engine;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Globalization.NumberFormatting;
+
+namespace LauncherVI;
+
+public sealed partial class ModsPane
+{
+    internal Func<WorkshopInstalledRecord, Task>? CheckUpdateAsync { get; set; }
+    private bool _modActionBusy;
+
+    private StackPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall)
+    {
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        void Add(string label, string action, Func<Task> handler)
+        {
+            var button = CreateActionButton(label, $"Mod{action}_{key}");
+            button.Click += async (_, _) =>
+            {
+                if (_modActionBusy) return;
+                _modActionBusy = true;
+                SoundRequested?.Invoke(this, "selected");
+                try { await handler(); }
+                catch (Exception error)
+                {
+                    LauncherLog.Write("workshop", $"Mod action {action} failed: {error.Message}");
+                    StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
+                }
+                finally { _modActionBusy = false; }
+            };
+            actions.Children.Add(button);
+        }
+        if (menu is not null) Add(T("modsMenu", "菜单"), "Menu", menu);
+        Add(T("aiCheckUpdate", "检查更新"), "Check", check ?? (() =>
+        {
+            StatusText.Text = T("modsNoUpdateSource", "此 Mod 没有独立更新源，请从原安装来源检查更新。");
+            return Task.CompletedTask;
+        }));
+        Add(T("workshopUninstall", "卸载"), "Uninstall", uninstall);
+        return actions;
+    }
+
+    private async Task<bool> ConfirmRemovalAsync(WorkshopInstalledRecord mod)
+    {
+        if (XamlRoot is not { } root) return false;
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var dialog = LauncherDialog.Create(root, theme, T("modsLocalConfirmUninstall", "确认卸载此 Mod 吗？"),
+            LauncherDialog.Text($"{mod.EffectiveDisplayName}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}", theme),
+            primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
+            defaultButton: ContentDialogButton.Close);
+        return await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary;
+    }
+
+    // ContentDialog and Flyout are separate popup roots, outside SettingsPane's accent resources.
+    private void ApplyMenuPalette(ResourceDictionary resources)
+    {
+        if (_menuHighContrast) return;
+        resources["TextFillColorPrimaryBrush"] = _textBrush;
+        resources["TextFillColorSecondaryBrush"] = _mutedBrush;
+        resources["TextControlBorderBrushFocused"] = _accentBrush;
+        resources["TextControlSelectionHighlightColor"] = _accentBrush;
+        resources["ComboBoxItemPillFillBrush"] = _accentBrush;
+        resources["ComboBoxItemBackgroundSelected"] = _accentSoftBrush;
+        resources["ComboBoxItemForegroundSelected"] = _onAccentSoftBrush;
+        var onAccent = new SolidColorBrush(LauncherDialogTheme.ContrastOn(((SolidColorBrush)_accentBrush).Color));
+        foreach (var state in new[] { "", "PointerOver", "Pressed" })
+        {
+            var brush = state switch
+            {
+                "PointerOver" => Resources["ModsAccentHoverBrush"],
+                "Pressed" => Resources["ModsAccentPressedBrush"],
+                _ => _accentBrush,
+            };
+            resources["ToggleSwitchFillOn" + state] = brush;
+            resources["ToggleSwitchStrokeOn" + state] = brush;
+            resources["ToggleSwitchKnobFillOn" + state] = onAccent;
+            resources["SliderThumbBackground" + state] = brush;
+            resources["SliderTrackValueFill" + state] = brush;
+        }
+    }
+
+    private static Grid MenuGrid(ModMenu.Field[] fields, bool animate, Func<ModMenu.Field, FrameworkElement> build)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        for (int i = 0; i < 2; ++i)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (animate)
+            grid.ChildrenTransitions = new TransitionCollection
+            {
+                new EntranceThemeTransition { FromVerticalOffset = 6 }, new RepositionThemeTransition(),
+            };
+
+        // Keep controls attached when resizing. Only the cell assignments change.
+        bool? wide = null;
+        void Arrange(double width)
+        {
+            bool next = width >= 416;
+            if (wide == next) return;
+            wide = next;
+            int row = -1, previous = 0;
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var layout = fields[i].Layout;
+                if (!next || layout.Row != previous) row++;
+                previous = layout.Row;
+                var child = (FrameworkElement)grid.Children[i];
+                Grid.SetRow(child, row);
+                Grid.SetColumn(child, next ? layout.Column - 1 : 0);
+                Grid.SetColumnSpan(child, next ? layout.Span : 2);
+            }
+            while (grid.RowDefinitions.Count <= row)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            while (grid.RowDefinitions.Count > row + 1)
+                grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
+        }
+        // Margins collapse with hidden cells. RowSpacing would leave empty gaps.
+        foreach (var field in fields)
+        {
+            var cell = build(field);
+            cell.Margin = new Thickness(0, 0, 0, field.Type == "hotkey" ? 5 : 12);
+            grid.Children.Add(cell);
+        }
+        Arrange(0);
+        grid.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        return grid;
+    }
+
+    private Button MenuNavigationButton(string label, bool back, bool script = false)
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        var icon = new FontIcon { Glyph = script ? "\uE768" : back ? "\uE72B" : "\uE72A", FontSize = 14 };
+        var text = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(icon, back ? 0 : 1);
+        Grid.SetColumn(text, back ? 1 : 0);
+        row.Children.Add(icon);
+        row.Children.Add(text);
+        var button = new Button
+        {
+            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        AutomationProperties.SetName(button, label);
+        return button;
+    }
+
+    private async Task ShowMenuAsync(ModMenu menu, string title)
+    {
+        if (XamlRoot is not { } root) return;
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var values = menu.Read();
+        bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        StackPanel Section()
+        {
+            var section = new StackPanel { Spacing = 12 };
+            if (animate)
+                section.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 6 } };
+            return section;
+        }
+        var pages = new Grid();
+        var panel = Section();
+        pages.Children.Add(panel);
+        var activePage = panel;
+        // Animate the page opacity explicitly. An implicit hide animation would also
+        // hold the dialog's visual tree alive while WinUI detaches the popup.
+        void SetPageVisible(StackPanel page, bool show)
+        {
+            page.IsHitTestVisible = show;
+            if (!animate)
+            {
+                page.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
+            page.Visibility = Visibility.Visible;
+            var fade = new DoubleAnimation
+            {
+                From = show ? 0 : 1, To = show ? 1 : 0,
+                Duration = TimeSpan.FromMilliseconds(show ? 175 : 110),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            };
+            Storyboard.SetTarget(fade, page);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            var transition = new Storyboard { Children = { fade } };
+            if (!show) transition.Completed += (_, _) =>
+            {
+                if (page != activePage) page.Visibility = Visibility.Collapsed;
+            };
+            transition.Begin();
+        }
+        var warning = LauncherDialog.Text("", theme);
+        warning.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(warning, "ModMenuWarning");
+        void Navigate(StackPanel destination, Control? focus = null)
+        {
+            if (_menuPickingPath || destination == activePage) return;
+            _cancelMenuRecording?.Invoke();
+            warning.Visibility = Visibility.Collapsed;
+            var previous = activePage;
+            activePage = destination;
+            SetPageVisible(previous, false);
+            SetPageVisible(destination, true);
+            if (focus != null)
+            {
+                SoundRequested?.Invoke(this, "selected");
+                focus.Focus(FocusState.Programmatic);
+                focus.StartBringIntoView();
+            }
+        }
+        panel.Children.Add(LauncherDialog.Text(T("modsMenuShared", "此 Mod 的所有仓库和版本共用以下设置。"), theme));
+        var readers = new Dictionary<string, Func<JsonElement>>();
+        var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
+        var resets = new Dictionary<string, Action>();
+        var writers = new Dictionary<string, Action<JsonElement>>();
+        Action<ModMenu.Field, Button>? requestScript = null;
+        var cells = new Dictionary<string, FrameworkElement>();
+        var submenus = new Dictionary<string, StackPanel>();
+        var hidden = new HashSet<string>();
+        var filters = new List<Action>();
+        bool ready = false;
+        void RefreshConditions()
+        {
+            if (!ready) return;
+            warning.Visibility = Visibility.Collapsed;
+            hidden.Clear();
+            void Apply(ModMenu.Field field, bool parentVisible)
+            {
+                bool visible = parentVisible;
+                if (visible && field.VisibleWhen is { } condition)
+                {
+                    var actual = readers[condition.Key]();
+                    var expected = condition.EqualsValue;
+                    visible = actual.ValueKind == expected.ValueKind &&
+                        (actual.ValueKind != JsonValueKind.String || actual.GetString() == expected.GetString());
+                }
+                if (!visible)
+                {
+                    hidden.Add(field.Key);
+                    if (submenus.TryGetValue(field.Key, out var subpage) && activePage == subpage) Navigate(panel);
+                }
+                cells[field.Key].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (field.Fields is { } children)
+                    foreach (var child in children) Apply(child, visible);
+            }
+            foreach (var field in menu.Fields) Apply(field, true);
+            foreach (var filter in filters) filter();
+        }
+        static bool KeyGroup(ModMenu.Field field) =>
+            field.Type == "group" && field.Fields!.All(child => child.Type == "hotkey");
+        Grid BindingHeader(string label)
+        {
+            var header = new Grid { ColumnSpacing = 8 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var line = new Border { Height = 1, Background = _lineBrush, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(line, 1);
+            header.Children.Add(new TextBlock { Text = label, MaxWidth = 180, TextWrapping = TextWrapping.Wrap,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 12, Foreground = _accentBrush });
+            header.Children.Add(line);
+            return header;
+        }
+        var keyGroups = new Dictionary<string, Action<bool>>();
+        FrameworkElement BuildFields(ModMenu.Field[] fields, StackPanel page, Expander? group = null)
+        {
+            var grid = MenuGrid(fields, animate, field => cells[field.Key] = BuildControl(field, page, group));
+            var groups = fields.Where(KeyGroup).ToArray();
+            var bindings = fields.Where(field => field.Type == "hotkey")
+                .Concat(groups.SelectMany(g => g.Fields!)).ToArray();
+            if (bindings.Length < 4) return grid;
+            var search = new TextBox { PlaceholderText = T("keybindsFilterPlaceholder", "筛选动作名称或按键…") };
+            AutomationProperties.SetAutomationId(search, "ModKeyFilter_" + bindings[0].Key);
+            AutomationProperties.SetName(search, search.PlaceholderText);
+            var empty = LauncherDialog.Text(T("keybindsFilterEmpty", "没有匹配的按键绑定。"), theme);
+            void Filter()
+            {
+                string query = search.Text.Trim();
+                int shown = 0;
+                foreach (var binding in bindings)
+                {
+                    var key = binding.Key;
+                    string value = readers[key]().GetString()!;
+                    if (value.Length == 0) value = T("keybindsUnbound", "未绑定");
+                    bool match = !hidden.Contains(key) &&
+                        $"{inputs[key].Label} {value}".Contains(query, StringComparison.CurrentCultureIgnoreCase);
+                    cells[key].Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+                    if (match) shown++;
+                }
+                foreach (var item in groups)
+                {
+                    bool any = item.Fields!.Any(f => cells[f.Key].Visibility == Visibility.Visible);
+                    cells[item.Key].Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+                    keyGroups[item.Key](query.Length > 0);
+                }
+                empty.Visibility = shown == 0 && query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+            search.TextChanged += (_, _) => Filter();
+            filters.Add(Filter);
+            var section = Section();
+            section.Children.Add(search);
+            if (groups.Length == 0) section.Children.Add(BindingHeader(T("keybindsBindingsTitle", "按键绑定")));
+            section.Children.Add(empty);
+            section.Children.Add(grid);
+            return section;
+        }
+        FrameworkElement BuildControl(ModMenu.Field field, StackPanel page, Expander? group)
+        {
+            string label = WorkshopItem.PickLocalized(field.Label, _language, field.Key);
+            // Keyboard-only groups share the launch settings list layout and a page-wide filter.
+            if (KeyGroup(field))
+            {
+                var groupRows = MenuGrid(field.Fields!, animate,
+                    child => cells[child.Key] = BuildControl(child, page, null));
+                var headingRow = BindingHeader(label);
+                headingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var chevron = new FontIcon { FontSize = 10, Foreground = _mutedBrush };
+                Grid.SetColumn(chevron, 2);
+                headingRow.Children.Add(chevron);
+                var toggleGroup = new Button
+                {
+                    Style = Resources["ModsSecondaryButtonStyle"] as Style, Content = headingRow,
+                    Background = null, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+                    MinHeight = 23, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                };
+                AutomationProperties.SetName(toggleGroup, label);
+                AutomationProperties.SetAutomationId(toggleGroup, "ModSetting_" + field.Key);
+                bool expanded = field.Expanded;
+                void Expand(bool filtering)
+                {
+                    groupRows.Visibility = filtering || expanded ? Visibility.Visible : Visibility.Collapsed;
+                    chevron.Glyph = filtering || expanded ? "\uE70D" : "\uE76C";
+                }
+                toggleGroup.Click += (_, _) =>
+                {
+                    expanded = groupRows.Visibility != Visibility.Visible;
+                    Expand(false);
+                    SoundRequested?.Invoke(this, "toggle");
+                };
+                keyGroups[field.Key] = Expand;
+                Expand(false);
+                return new StackPanel { Spacing = 3, MinHeight = field.Layout.MinHeight, Children = { toggleGroup, groupRows } };
+            }
+            if (field.Type is "image" or "label")
+            {
+                var display = CreateMenuDisplay(menu, field, label);
+                AutomationProperties.SetAutomationId(display, "ModSetting_" + field.Key);
+                display.MinHeight = field.Layout.MinHeight;
+                return display;
+            }
+            var current = values.TryGetValue(field.Key, out var value) && field.Accepts(value) ? value : field.Default;
+            TextBlock Header(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+            Control control;
+            switch (field.Type)
+            {
+                case "button":
+                    var button = MenuNavigationButton(label, false, script: true);
+                    button.Click += (_, _) => requestScript?.Invoke(field, button);
+                    control = button;
+                    break;
+                case "submenu":
+                    var childPage = Section();
+                    submenus.Add(field.Key, childPage);
+                    childPage.Visibility = Visibility.Collapsed;
+                    var enter = MenuNavigationButton(label, false);
+                    var back = MenuNavigationButton($"{T("back", "返回")} · {label}", true);
+                    AutomationProperties.SetAutomationId(back, "ModMenuBack_" + field.Key);
+                    enter.Click += (_, _) => Navigate(childPage, back);
+                    back.Click += (_, _) => Navigate(panel, enter);
+                    childPage.Children.Add(back);
+                    childPage.Children.Add(BuildFields(field.Fields!, childPage));
+                    pages.Children.Add(childPage);
+                    control = enter;
+                    break;
+                case "group":
+                    var expander = new Expander
+                    {
+                        Header = Header(label), IsExpanded = field.Expanded,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    };
+                    expander.Content = BuildFields(field.Fields!, page, expander);
+                    expander.Expanding += (_, _) => SoundRequested?.Invoke(this, "toggle");
+                    expander.Collapsed += (_, _) => SoundRequested?.Invoke(this, "toggle");
+                    control = expander;
+                    break;
+                case "number":
+                    var format = new DecimalFormatter { IntegerDigits = 1, FractionDigits = 0, IsGrouped = false };
+                    var number = new NumberBox
+                    {
+                        Header = Header(label), NumberFormatter = format, Minimum = field.Min, Maximum = field.Max,
+                        SmallChange = field.Step, LargeChange = field.Step * 10,
+                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+                        ValidationMode = NumberBoxValidationMode.Disabled, Value = current.GetDouble(),
+                    };
+                    readers[field.Key] = () => format.ParseDouble(number.Text) is double parsed && double.IsFinite(parsed)
+                        ? JsonSerializer.SerializeToElement(parsed) : default;
+                    writers[field.Key] = next =>
+                    {
+                        number.Value = next.GetDouble();
+                        number.Text = format.FormatDouble(number.Value);
+                    };
+                    control = number;
+                    break;
+                case "text":
+                    var text = new TextBox
+                    {
+                        Header = Header(label), MaxLength = field.MaxLength, Text = current.GetString()!,
+                        AcceptsReturn = false, IsSpellCheckEnabled = false,
+                    };
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(text.Text);
+                    writers[field.Key] = next => text.Text = next.GetString()!;
+                    control = text;
+                    break;
+                case "font":
+                    control = CreateMenuFont(field, label, current.GetString()!, out var font, out var writeFont);
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(font());
+                    writers[field.Key] = next => writeFont(next.GetString()!);
+                    break;
+                case "color":
+                case "hotkey":
+                case "file":
+                case "folder":
+                    control = CreateMenuPicker(field, label, current.GetString()!, out var read, out var write);
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(read());
+                    writers[field.Key] = next => write(next.GetString()!);
+                    break;
+                case "toggle":
+                    var toggle = new ToggleSwitch { Header = Header(label), IsOn = current.GetBoolean() };
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(toggle.IsOn);
+                    writers[field.Key] = next => toggle.IsOn = next.GetBoolean();
+                    toggle.Toggled += (_, _) => RefreshConditions();
+                    control = toggle;
+                    break;
+                case "slider":
+                    var caption = Header($"{label} · {current.GetInt32()}");
+                    var slider = new Slider { Minimum = field.Min, Maximum = field.Max, StepFrequency = 1,
+                        Value = current.GetInt32(), Header = caption };
+                    slider.ValueChanged += (_, e) => caption.Text = $"{label} · {e.NewValue:0}";
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement((int)Math.Round(slider.Value));
+                    writers[field.Key] = next => slider.Value = next.GetInt32();
+                    control = slider;
+                    break;
+                case "choice":
+                    var combo = new ComboBox { Header = Header(label), ItemsSource = field.Choices,
+                        SelectedItem = current.GetString(), HorizontalAlignment = HorizontalAlignment.Stretch };
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(combo.SelectedItem as string);
+                    writers[field.Key] = next => combo.SelectedItem = next.GetString();
+                    combo.SelectionChanged += (_, _) => RefreshConditions();
+                    control = combo;
+                    break;
+                default: throw new InvalidDataException();
+            }
+            AutomationProperties.SetName(control, label);
+            AutomationProperties.SetAutomationId(control, "ModSetting_" + field.Key);
+            if (field.Layout.MinHeight > 0) control.MinHeight = Math.Max(control.MinHeight, field.Layout.MinHeight);
+            if (!field.IsInput) return control;
+            resets[field.Key] = () => writers[field.Key](field.Default);
+            inputs[field.Key] = (control, page, group, label);
+            if (field.Type == "hotkey") return control; // The key row has its own compact reset button.
+            var restore = new Button
+            {
+                Style = Resources["ModsSecondaryButtonStyle"] as Style,
+                Width = 30, Height = 30, MinHeight = 0, Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Content = new FontIcon { Glyph = "\uE777", FontSize = 14 },
+            };
+            var hint = $"{T("modsMenuResetOne", "恢复此项默认值")} · {label}";
+            AutomationProperties.SetName(restore, hint);
+            AutomationProperties.SetAutomationId(restore, "ModReset_" + field.Key);
+            ToolTipService.SetToolTip(restore, hint);
+            LauncherCornerStyle.Apply(restore, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+            restore.Click += (_, _) =>
+            {
+                if (_menuPickingPath) return;
+                _cancelMenuRecording?.Invoke();
+                resets[field.Key]();
+                warning.Visibility = Visibility.Collapsed;
+                SoundRequested?.Invoke(this, "selected");
+            };
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(restore, 1);
+            row.Children.Add(control);
+            row.Children.Add(restore);
+            return row;
+        }
+        panel.Children.Add(BuildFields(menu.Fields, panel));
+        ready = true;
+        RefreshConditions();
+        LauncherCornerStyle.Sweep(pages, _rounded);
+        var scroll = LauncherDialog.Scroll(pages, 380);
+        scroll.Padding = new Thickness(0, 0, 12, 0);
+        var body = new StackPanel { Spacing = 8, Children = { scroll, warning } };
+        var dialog = LauncherDialog.Create(root, theme, title, body,
+            primaryButtonText: T("modsMenuSave", "保存"), secondaryButtonText: T("modsMenuDefaults", "恢复默认"),
+            closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
+        ApplyMenuPalette(dialog.Resources);
+        dialog.Resources["ContentDialogMaxWidth"] = 600d;
+        // The intrinsic width of a short label can otherwise keep a two-column page
+        // below the breakpoint even when the launcher window is maximized.
+        void ResizeMenu()
+        {
+            body.Width = Math.Clamp(root.Size.Width - 96, 1, 520);
+            scroll.MaxHeight = Math.Clamp(root.Size.Height - 240, 130, 560);
+        }
+        ResizeMenu();
+        dialog.SizeChanged += (_, _) => ResizeMenu();
+        // One XamlRoot supports a single ContentDialog. Keep the editor alive behind
+        // the confirmation and consume its first close/Esc without losing edits.
+        var review = Section();
+        var reviewScroll = LauncherDialog.Scroll(review, 380);
+        reviewScroll.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(reviewScroll, "ModScriptConfirmation");
+        body.Children.Add(reviewScroll);
+        ModMenu.Field? pending = null;
+        Button? origin = null;
+        var heading = (TextBlock)dialog.Title;
+        void EndReview()
+        {
+            pending = null;
+            reviewScroll.Visibility = Visibility.Collapsed;
+            scroll.Visibility = Visibility.Visible;
+            heading.Text = title;
+            dialog.PrimaryButtonText = T("modsMenuSave", "保存");
+            dialog.SecondaryButtonText = T("modsMenuDefaults", "恢复默认");
+            origin?.Focus(FocusState.Programmatic);
+        }
+        requestScript = (field, button) =>
+        {
+            if (pending != null || _menuPickingPath) return;
+            _cancelMenuRecording?.Invoke();
+            warning.Visibility = Visibility.Collapsed;
+            pending = field;
+            origin = button;
+            heading.Text = T("modsScriptConfirm", "运行此脚本？");
+            review.Children.Clear();
+            review.Children.Add(LauncherDialog.Text($"{title} · {menu.Id}\n{AutomationProperties.GetName(button)}", theme));
+            review.Children.Add(LauncherDialog.Text(T("modsScriptHint", "请核对以下操作。设置改动将在保存后生效，外部链接会立即在浏览器中打开。"), theme));
+            foreach (var action in field.Script!)
+            {
+                var target = action.Key is { } key && inputs.TryGetValue(key, out var input)
+                    ? $"{input.Label} ({key})" : action.Key;
+                string line = action.Op switch
+                {
+                    "set" => $"{target} → {action.Value}",
+                    "reset" => $"{T("modsMenuResetOne", "恢复此项默认值")} · {target}",
+                    "page" => $"{T("modsScriptPage", "转到页面")} · {target}",
+                    "openUrl" => $"{T("modsScriptUrl", "在浏览器中打开")} · {new Uri(action.Url!).IdnHost}\n{action.Url}",
+                    _ => throw new InvalidDataException(),
+                };
+                review.Children.Add(LauncherDialog.Text(line, theme));
+            }
+            scroll.Visibility = Visibility.Collapsed;
+            reviewScroll.Visibility = Visibility.Visible;
+            reviewScroll.ChangeView(null, 0, null, true);
+            dialog.PrimaryButtonText = T("modsScriptRun", "确认运行");
+            dialog.SecondaryButtonText = "";
+            dialog.Focus(FocusState.Programmatic);
+        };
+        async Task RunScriptAsync(ModMenu.Field field)
+        {
+            foreach (var action in field.Script!)
+            {
+                switch (action.Op)
+                {
+                    case "set": writers[action.Key!](action.Value); break;
+                    case "reset": resets[action.Key!](); break;
+                    case "page":
+                        if (hidden.Contains(action.Key!))
+                        {
+                            warning.Text = T("modsScriptHidden", "目标页面已隐藏，请检查显示条件。");
+                            warning.Visibility = Visibility.Visible;
+                            return;
+                        }
+                        var page = submenus[action.Key!];
+                        Navigate(page, (Button)page.Children[0]);
+                        break;
+                    case "openUrl":
+                        bool opened;
+                        try { opened = await Windows.System.Launcher.LaunchUriAsync(new Uri(action.Url!)); }
+                        catch (Exception) { opened = false; }
+                        if (!opened)
+                        {
+                            warning.Text = T("modsScriptUrlFailed", "无法打开浏览器。");
+                            warning.Visibility = Visibility.Visible;
+                        }
+                        break;
+                }
+            }
+        }
+        dialog.Closing += (_, e) =>
+        {
+            if (_menuPickingPath) e.Cancel = true;
+            else if (pending != null) { e.Cancel = true; EndReview(); }
+            else if (e.Result == ContentDialogResult.None && _cancelMenuRecording is { } cancel)
+            {
+                e.Cancel = true;
+                cancel();
+            }
+        };
+        dialog.SecondaryButtonClick += (_, e) =>
+        {
+            e.Cancel = true;
+            if (_menuPickingPath || pending != null) return;
+            warning.Visibility = Visibility.Collapsed;
+            foreach (var reset in resets.Values) reset();
+        };
+        dialog.PrimaryButtonClick += (sender, e) =>
+        {
+            e.Cancel = true;
+            if (_menuPickingPath) return;
+            if (pending is { } script)
+            {
+                EndReview();
+                _ = RunScriptAsync(script);
+                return;
+            }
+            _cancelMenuRecording?.Invoke();
+            var edited = new Dictionary<string, JsonElement>();
+            foreach (var field in menu.Inputs)
+            {
+                var value = readers[field.Key]();
+                // A half-typed hidden number must never block saving or erase the previous value.
+                if (hidden.Contains(field.Key) && !field.Accepts(value))
+                    value = values.TryGetValue(field.Key, out var saved) && field.Accepts(saved) ? saved : field.Default;
+                if (!field.Accepts(value))
+                {
+                    var input = inputs[field.Key];
+                    Navigate(input.Page);
+                    if (input.Group is not null) input.Group.IsExpanded = true;
+                    warning.Text = string.Format(T("modsMenuInvalid", "请检查「{0}」的值。"), input.Label);
+                    if (field.Type == "number")
+                        warning.Text += " " + string.Format(T("modsMenuNumberRange", "请输入 {0} 至 {1} 之间的数字。"),
+                            field.Min, field.Max);
+                    warning.Visibility = Visibility.Visible;
+                    input.Control.Focus(FocusState.Programmatic);
+                    input.Control.StartBringIntoView();
+                    return;
+                }
+                edited.Add(field.Key, value);
+            }
+            try
+            {
+                menu.Save(edited);
+                e.Cancel = false;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                warning.Text = T("modsMenuWriteFailed", "无法保存设置，请检查数据目录和文件权限。");
+                warning.Visibility = Visibility.Visible;
+            }
+        };
+        try
+        {
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
+                StatusText.Text = T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+        }
+        finally
+        {
+            _cancelMenuRecording?.Invoke();
+            _menuImages.Remove(menu);
+        }
+    }
+}
