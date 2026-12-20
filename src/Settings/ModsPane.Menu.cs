@@ -4,6 +4,7 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Globalization.NumberFormatting;
 
@@ -54,6 +55,34 @@ public sealed partial class ModsPane
             primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
             defaultButton: ContentDialogButton.Close);
         return await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary;
+    }
+
+    // ContentDialog and Flyout are separate popup roots, outside SettingsPane's accent resources.
+    private void ApplyMenuPalette(ResourceDictionary resources)
+    {
+        if (_menuHighContrast) return;
+        resources["TextFillColorPrimaryBrush"] = _textBrush;
+        resources["TextFillColorSecondaryBrush"] = _mutedBrush;
+        resources["TextControlBorderBrushFocused"] = _accentBrush;
+        resources["TextControlSelectionHighlightColor"] = _accentBrush;
+        resources["ComboBoxItemPillFillBrush"] = _accentBrush;
+        resources["ComboBoxItemBackgroundSelected"] = _accentSoftBrush;
+        resources["ComboBoxItemForegroundSelected"] = _onAccentSoftBrush;
+        var onAccent = new SolidColorBrush(LauncherDialogTheme.ContrastOn(((SolidColorBrush)_accentBrush).Color));
+        foreach (var state in new[] { "", "PointerOver", "Pressed" })
+        {
+            var brush = state switch
+            {
+                "PointerOver" => Resources["ModsAccentHoverBrush"],
+                "Pressed" => Resources["ModsAccentPressedBrush"],
+                _ => _accentBrush,
+            };
+            resources["ToggleSwitchFillOn" + state] = brush;
+            resources["ToggleSwitchStrokeOn" + state] = brush;
+            resources["ToggleSwitchKnobFillOn" + state] = onAccent;
+            resources["SliderThumbBackground" + state] = brush;
+            resources["SliderTrackValueFill" + state] = brush;
+        }
     }
 
     private async Task ShowMenuAsync(ModMenu menu, string title)
@@ -172,6 +201,7 @@ public sealed partial class ModsPane
             primaryButtonText: T("modsMenuSave", "保存"), secondaryButtonText: T("modsMenuDefaults", "恢复默认"),
             closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
+        ApplyMenuPalette(dialog.Resources);
         dialog.Closing += (_, e) =>
         {
             if (_menuPickingPath) e.Cancel = true;

@@ -44,6 +44,7 @@ public sealed partial class ModsPane
                 Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap },
             };
             AutomationProperties.SetName(button, $"{label} · {title}");
+            LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
             AutomationProperties.SetAutomationId(button, id + suffix);
             // Use the row's transitions. Implicit hide animations can retain a button
             // while ContentDialog moves its content into the popup visual tree.
@@ -131,6 +132,7 @@ public sealed partial class ModsPane
                 BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
             };
             var colorRow = new Grid { ColumnSpacing = 8 };
+            LauncherCornerStyle.Apply(sample, Border.CornerRadiusProperty, new CornerRadius(4), _rounded);
             colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             colorRow.Children.Add(sample);
@@ -146,11 +148,13 @@ public sealed partial class ModsPane
                 var size = host.XamlRoot.Size;
                 var picker = new ColorPicker
                 {
+                    RequestedTheme = pick.ActualTheme,
                     MinWidth = 0, Width = Math.Clamp(size.Width - 64, 180, 280),
                     IsAlphaEnabled = true, IsHexInputVisible = true,
                     Color = MenuColor(value),
                 };
                 AutomationProperties.SetName(picker, label);
+                ApplyMenuPalette(picker.Resources);
                 AutomationProperties.SetAutomationId(picker, id + "_Color");
                 bool keepAlpha = value.Length == 9;
                 picker.ColorChanged += (_, e) =>

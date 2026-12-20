@@ -32,6 +32,7 @@ public sealed partial class ModsPane : UserControl
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
     private bool _rounded = true;
+    private bool _menuHighContrast;
     private LauncherText? _text;
     private string _language = "zh-CN";
 
@@ -99,6 +100,7 @@ public sealed partial class ModsPane : UserControl
 
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
+        _menuHighContrast = highContrast;
         PaneAdaptivePalette.ApplyExtended(Resources, "Mods", surface, onAccentSoft, highContrast);
         Refresh();
     }
