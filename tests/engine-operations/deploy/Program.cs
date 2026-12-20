@@ -51,7 +51,25 @@ var freshSettings = new LauncherSettings();
 Check(freshSettings.Precompile.CacheMode == "shared", "New settings default to repo-shared cache mode");
 var legacyV3 = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
     """{"Precompile":{"DefaultsVersion":3,"CacheMode":"perPort"}}""")!;
+legacyV3.MarkShaderCompiled("demo/port", "v1");
+legacyV3.RecordPipelineWarmAttempt("demo/port", "v1", cache);
+legacyV3.MarkPipelineWarmed("demo/port", "v1", cache);
+Check(legacyV3.IsPipelineWarm("demo/port", "v1", cache)
+    && legacyV3.PipelineWarmAttempts("demo/port", "v1") == 1, "warm state exists before migration");
 legacyV3.Normalize();
+Check(!legacyV3.IsShaderCompiled("demo/port", "v1") && legacyV3.PipelineWarmAttempts("demo/port", "v1") == 0
+      && !legacyV3.IsPipelineWarm("demo/port", "v1", cache), "migration clears completion and attempts for old paths");
+string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+if (programFiles.Length > 0)
+{
+    string nestedGame = Path.Combine(programFiles, "Example", "Game");
+    Check(LauncherSettings.DefaultDeployRootFor(nestedGame) == Path.Combine(LauncherPaths.DataDir, "ports")
+        && LauncherSettings.DefaultShaderRootFor(nestedGame) == Path.Combine(LauncherPaths.DataDir, "shader-cache"),
+        "protected ancestors fall back for both deployment and shader paths");
+    string sibling = Path.Combine(programFiles + "2", "Example");
+    Check(LauncherSettings.DefaultDeployRootFor(Path.Combine(sibling, "Game")) == Path.Combine(sibling, "LauncherVI-Ports"),
+        "a similarly named sibling is not under Program Files");
+}
 Check(legacyV3.Precompile.DefaultsVersion >= 4 && legacyV3.Precompile.CacheMode == "shared",
     "DefaultsVersion < 4 migrates legacy perPort default to repo-shared once");
 var explicitV4 = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
@@ -59,6 +77,10 @@ var explicitV4 = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
 explicitV4.Normalize();
 Check(explicitV4.Precompile.CacheMode == "perPort",
     "Explicit perPort selection on DefaultsVersion >= 4 is preserved");
+explicitV4.MarkPipelineWarmed("demo/larp", "v1", cache);
+Check(explicitV4.IsPipelineWarm("demo/larp", "v1", cache)
+    && !explicitV4.IsPipelineWarm("demo/larp", "v1", larpV2Cache),
+    "record and compare pipeline indexes in the supplied contract directory");
 var invalidCacheMode = System.Text.Json.JsonSerializer.Deserialize<LauncherSettings>(
     """{"Precompile":{"DefaultsVersion":4,"CacheMode":"bogus"}}""")!;
 invalidCacheMode.Normalize();
@@ -71,6 +93,19 @@ Check(string.Equals(LauncherSettings.DefaultDeployRootFor(sampleGameDir),
     && string.Equals(LauncherSettings.DefaultShaderRootFor(sampleGameDir),
         Path.Combine(root, "Games", "LauncherVI-Cache"), StringComparison.OrdinalIgnoreCase),
     "Default deploy and shader roots sit as siblings outside gameDir");
+var gameDirSettings = new LauncherSettings();
+gameDirSettings.Precompile.Compiled[repo] = "v1|2026-12-20T00:00:00Z";
+gameDirSettings.Precompile.PipelineWarm[repo] = "v1|1|2026-12-20T00:00:00Z|0|0|warm";
+gameDirSettings.SetGameDirectory(sampleGameDir);
+Check(gameDirSettings.Precompile.Compiled.Count == 0 && gameDirSettings.Precompile.PipelineWarm.Count == 0,
+    "selecting a game directory clears completion records for the previous cache path");
+var explicitShaderDirSettings = new LauncherSettings { ShaderRoot = Path.Combine(root, "fixed-cache") };
+explicitShaderDirSettings.Precompile.Compiled[repo] = "v1|2026-12-20T00:00:00Z";
+explicitShaderDirSettings.Precompile.PipelineWarm[repo] = "v1|1|2026-12-20T00:00:00Z|0|0|warm";
+explicitShaderDirSettings.SetGameDirectory(sampleGameDir);
+Check(explicitShaderDirSettings.Precompile.Compiled.ContainsKey(repo)
+    && explicitShaderDirSettings.Precompile.PipelineWarm.ContainsKey(repo),
+    "changing the game directory preserves cache progress when the explicit shader root stays the same");
 if (OperatingSystem.IsWindows())
 {
     string osDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";

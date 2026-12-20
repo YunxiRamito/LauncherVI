@@ -548,7 +548,8 @@ internal sealed class LauncherSettings
             if (folder.Length == 0)
                 continue;
             string cleanFolder = Path.TrimEndingDirectorySeparator(folder);
-            if (string.Equals(normalized, cleanFolder, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(normalized, cleanFolder, StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith(cleanFolder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
@@ -581,6 +582,7 @@ internal sealed class LauncherSettings
     internal bool SetGameDirectory(string? gameDir)
     {
         string cleaned = (gameDir ?? string.Empty).Trim();
+        string previousShaderRoot = ShaderRoot;
         GameDir = cleaned;
         GameExe = cleaned.Length > 0 ? LauncherScan.GameExeName : string.Empty;
         if (cleaned.Length == 0)
@@ -597,6 +599,8 @@ internal sealed class LauncherSettings
             ShaderRoot = DefaultShaderRootFor(cleaned);
             changed = true;
         }
+        if (!string.Equals(previousShaderRoot, ShaderRoot, StringComparison.OrdinalIgnoreCase))
+            ResetCacheProgress();
         return changed;
     }
 
@@ -861,6 +865,12 @@ internal sealed class LauncherSettings
     internal bool ShadersUsable(string repo, string version) =>
         IsShaderCompiled(repo, version) || IsPrecompileUnsupported(repo, version);
 
+    internal void ResetCacheProgress()
+    {
+        Precompile.Compiled?.Clear();
+        Precompile.PipelineWarm?.Clear();
+    }
+
     /// <summary>预编译成功时打标，供启动按钮与后续启动判断。</summary>
     internal void MarkShaderCompiled(string repo, string version)
     {
@@ -910,8 +920,8 @@ internal sealed class LauncherSettings
         new LauncherPipelineWarmup.WarmRecord(version, attempts, warmed, index).Encode();
 
     /// <summary>端口缓存里那本管线索引现在的指纹（大小 + 写入时间）。</summary>
-    internal LauncherPipelineWarmup.IndexStamp CurrentPipelineIndex(string repo) =>
-        LauncherPipelineWarmup.IndexStamp.Read(PipelineWarmupDir(repo), LauncherPipelineWarmup.IsLarpRepo(repo));
+    internal LauncherPipelineWarmup.IndexStamp CurrentPipelineIndex(string repo, string? pipelineDir = null) =>
+        LauncherPipelineWarmup.IndexStamp.Read(pipelineDir ?? PipelineWarmupDir(repo), LauncherPipelineWarmup.IsLarpRepo(repo));
 
     /// <summary>上次记账时那本索引的指纹；没记过、换了版本、老格式都是 <c>Unknown</c>。</summary>
     internal LauncherPipelineWarmup.IndexStamp RecordedPipelineIndex(string repo, string version)
@@ -926,10 +936,11 @@ internal sealed class LauncherSettings
     }
 
     /// <summary>端口的管线目录（Darner/VIctory 在 <c>pipelines</c> 子目录；larp 通过 <c>LARP_PIPELINE_CACHE_DIR</c> 直接落在缓存根）。</summary>
-    internal string PipelineWarmupDir(string repo) =>
-        LauncherPipelineWarmup.IsLarpRepo(repo)
-            ? LauncherPrecompile.PortCacheDir(this, repo)
-            : Path.Combine(LauncherPrecompile.PortCacheDir(this, repo), "pipelines");
+    internal string PipelineWarmupDir(string repo, string? cacheDir = null)
+    {
+        cacheDir ??= LauncherPrecompile.PortCacheDir(this, repo);
+        return LauncherPipelineWarmup.IsLarpRepo(repo) ? cacheDir : Path.Combine(cacheDir, "pipelines");
+    }
 
     /// <summary>
     /// 这个仓库的这个版本，端口是不是真的产出过管线（与着色器翻译无关）。
@@ -939,13 +950,13 @@ internal sealed class LauncherSettings
     /// 一律当没预热过：它们那个 warm 标就是「目录里有非空文件」这条坏判据打上去的。
     /// </para>
     /// </summary>
-    internal bool IsPipelineWarm(string repo, string version)
+    internal bool IsPipelineWarm(string repo, string version, string? pipelineDir = null)
     {
         if (repo.Length == 0 || version.Length == 0)
             return false;
         return Precompile.PipelineWarm.TryGetValue(repo, out string? raw)
                && TryParsePipelineWarmMark(raw, out var mark)
-               && mark.IsWarmFor(version, CurrentPipelineIndex(repo));
+               && mark.IsWarmFor(version, CurrentPipelineIndex(repo, pipelineDir));
     }
 
     /// <summary>这个版本已经自动试过几次管线预热；换版本、没记过都算 0。</summary>
@@ -970,7 +981,7 @@ internal sealed class LauncherSettings
     /// 修好也不会再自动预热了，所以这种一趟不计数。
     /// </para>
     /// </summary>
-    internal int RecordPipelineWarmAttempt(string repo, string version)
+    internal int RecordPipelineWarmAttempt(string repo, string version, string? pipelineDir = null)
     {
         if (repo.Length == 0 || version.Length == 0)
             return 0;
@@ -983,7 +994,7 @@ internal sealed class LauncherSettings
             return PipelineWarmAttempts(repo, version);
         }
 
-        var index = CurrentPipelineIndex(repo);
+        var index = CurrentPipelineIndex(repo, pipelineDir);
         bool warmed = false;
         int attempts = 0;
         if (Precompile.PipelineWarm.TryGetValue(repo, out string? raw)
@@ -1001,12 +1012,12 @@ internal sealed class LauncherSettings
     }
 
     /// <summary>端口真的产出了管线（warm-done.txt 有内容 / 本次跑出了 host-pipelines.bin）时打标。</summary>
-    internal void MarkPipelineWarmed(string repo, string version)
+    internal void MarkPipelineWarmed(string repo, string version, string? pipelineDir = null)
     {
         if (repo.Length == 0 || version.Length == 0)
             return;
         Precompile.PipelineWarm[repo] = EncodePipelineWarmMark(version, PipelineWarmAttempts(repo, version), true,
-            CurrentPipelineIndex(repo));
+            CurrentPipelineIndex(repo, pipelineDir));
     }
 
 
@@ -1117,6 +1128,8 @@ internal sealed class LauncherSettings
         if (Precompile.DefaultsVersion < 4)
         {
             Precompile.CacheMode = "shared";
+            // 旧记录没有缓存路径，无法证明新布局已有相同产物。仅重置状态，保留磁盘文件。
+            ResetCacheProgress();
             Precompile.DefaultsVersion = 4;
         }
         Precompile.Compiled ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

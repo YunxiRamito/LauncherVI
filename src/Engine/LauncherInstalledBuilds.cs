@@ -127,6 +127,38 @@ internal static class LauncherInstalledBuilds
         return (repo, version) => byRepo.TryGetValue(repo, out var versions) && versions.Contains(version);
     }
 
+    // 同一把锁覆盖两次保存与回滚，避免覆盖并发写入的其他构建。
+    internal static bool TryRecordAdoption(InstalledBuild entry, Action saveInstallation)
+    {
+        lock (Gate)
+        {
+            var previous = Load(forUpdate: true).ToList();
+            if (previous.Any(item => Same(item, entry) &&
+                (!string.Equals(Path.TrimEndingDirectorySeparator(item.Directory), entry.Directory, StringComparison.OrdinalIgnoreCase)
+                 || !string.Equals(item.FileName.Replace('\\', '/'), entry.FileName, StringComparison.OrdinalIgnoreCase))))
+                return false;
+
+            entry.Extras = previous.FirstOrDefault(item => Same(item, entry))?.Extras;
+            bool existed = File.Exists(StoreFile);
+            var updated = previous.Where(item => !Same(item, entry)).ToList();
+            updated.Add(entry);
+            Write(updated);
+            try
+            {
+                saveInstallation();
+                return true;
+            }
+            catch
+            {
+                if (existed)
+                    Write(previous);
+                else
+                    File.Delete(StoreFile);
+                throw;
+            }
+        }
+    }
+
     internal static InstalledBuild Record(InstalledBuild entry)
     {
         lock (Gate)

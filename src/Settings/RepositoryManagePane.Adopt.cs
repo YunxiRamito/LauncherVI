@@ -158,10 +158,12 @@ public sealed partial class RepositoryManagePane
 
         void UpdatePrimaryEnabled()
         {
+            scanButton.IsEnabled = browseButton.IsEnabled = candidateBox.IsEnabled =
+                exeBox.IsEnabled = repoBox.IsEnabled = versionBox.IsEnabled = !busy;
             dialog.IsPrimaryButtonEnabled = !busy
                 && activeCandidate is not null
                 && SelectedRepo().Length > 0
-                && SelectedExe().Length > 0;
+                && string.Equals(SelectedExe(), activeCandidate.RelativeExe, StringComparison.OrdinalIgnoreCase);
         }
 
         void ApplyCandidate(LocalPortCandidate? candidate)
@@ -218,12 +220,12 @@ public sealed partial class RepositoryManagePane
 
             versionBox.Text = candidate.SuggestedVersion;
 
-            var exes = LauncherPortAdoption.ListExecutables(candidate.Directory);
+            var exes = candidate.Executables;
             exeBox.Items.Clear();
             foreach (string rel in exes)
                 exeBox.Items.Add(rel);
             int exeIdx = exes.ToList().FindIndex(e => string.Equals(e, candidate.RelativeExe, StringComparison.OrdinalIgnoreCase));
-            exeBox.SelectedIndex = exeIdx >= 0 ? exeIdx : (exes.Count > 0 ? 0 : -1);
+            exeBox.SelectedIndex = exeIdx;
 
             UpdatePrimaryEnabled();
         }
@@ -232,8 +234,6 @@ public sealed partial class RepositoryManagePane
         {
             if (busy) return;
             busy = true;
-            scanButton.IsEnabled = false;
-            browseButton.IsEnabled = false;
             statusText.Text = _loc("repoAdoptScanning");
             UpdatePrimaryEnabled();
             try
@@ -274,8 +274,6 @@ public sealed partial class RepositoryManagePane
             finally
             {
                 busy = false;
-                scanButton.IsEnabled = true;
-                browseButton.IsEnabled = true;
                 UpdatePrimaryEnabled();
             }
         }
@@ -290,8 +288,6 @@ public sealed partial class RepositoryManagePane
                 return;
 
             busy = true;
-            scanButton.IsEnabled = false;
-            browseButton.IsEnabled = false;
             statusText.Text = _loc("repoAdoptInspecting");
             UpdatePrimaryEnabled();
             try
@@ -312,8 +308,6 @@ public sealed partial class RepositoryManagePane
             finally
             {
                 busy = false;
-                scanButton.IsEnabled = true;
-                browseButton.IsEnabled = true;
                 UpdatePrimaryEnabled();
             }
         };
@@ -326,44 +320,76 @@ public sealed partial class RepositoryManagePane
         repoBox.SelectionChanged += (_, _) => UpdatePrimaryEnabled();
         repoBox.TextSubmitted += (_, _) => UpdatePrimaryEnabled();
         repoBox.LostFocus += (_, _) => UpdatePrimaryEnabled();
-        exeBox.SelectionChanged += (_, _) => UpdatePrimaryEnabled();
+        exeBox.SelectionChanged += async (_, _) =>
+        {
+            if (busy || activeCandidate is not { } current || SelectedExe() is not { Length: > 0 } selected
+                || string.Equals(selected, current.RelativeExe, StringComparison.OrdinalIgnoreCase))
+                return;
 
-        // Opening the dialog immediately scans ports/ once so users who dropped a port there see it right away.
+            busy = true;
+            statusText.Text = _loc("repoAdoptInspecting");
+            UpdatePrimaryEnabled();
+            try
+            {
+                var inspected = await Task.Run(() =>
+                    LauncherPortAdoption.InspectDirectory(current.Directory, catalog, selected));
+                ApplyCandidate(inspected);
+                statusText.Text = _loc(inspected is null ? "repoAdoptChanged" : "repoAdoptFolderReady");
+            }
+            catch (Exception error)
+            {
+                ApplyCandidate(null);
+                statusText.Text = error.Message;
+            }
+            finally
+            {
+                busy = false;
+                UpdatePrimaryEnabled();
+            }
+        };
+
         dialog.Opened += async (_, _) => await RunScanAsync();
+        PortAdoptOutcome? outcome = null;
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            args.Cancel = true;
+            if (busy || activeCandidate is not { } candidate ||
+                !string.Equals(SelectedExe(), candidate.RelativeExe, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var deferral = args.GetDeferral();
+            busy = true;
+            UpdatePrimaryEnabled();
+            try
+            {
+                string repo = SelectedRepo();
+                string version = versionBox.Text.Trim();
+                string buildId = candidate.Match is { } match
+                    && string.Equals(match.Repo, repo, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(match.Version, version, StringComparison.OrdinalIgnoreCase)
+                    ? match.BuildId : "adopt";
+                outcome = await Task.Run(() => LauncherPortAdoption.Adopt(repo, version, candidate.Directory,
+                    candidate.ExecutablePath, buildId, catalog, settings, candidate.Sha256));
+                if (outcome.Ok)
+                    args.Cancel = false;
+                else
+                    statusText.Text = outcome.ErrorKey is { } key ? _loc(key) : outcome.Error;
+            }
+            catch (Exception error)
+            {
+                statusText.Text = error.Message;
+            }
+            finally
+            {
+                busy = false;
+                UpdatePrimaryEnabled();
+                deferral.Complete();
+            }
+        };
 
         var result = await LauncherDialog.ShowSerializedAsync(dialog, "repository-adopt");
-        if (result != ContentDialogResult.Primary || activeCandidate is null)
+        if (result != ContentDialogResult.Primary || outcome is not { Ok: true })
             return;
-
-        string chosenRepo = SelectedRepo();
-        string chosenVersion = versionBox.Text.Trim();
-        string chosenExe = Path.Combine(activeCandidate.Directory, SelectedExe().Replace('/', Path.DirectorySeparatorChar));
-        string? chosenBuildId = activeCandidate.Match is { } m &&
-            string.Equals(m.Repo, chosenRepo, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(m.Version, chosenVersion, StringComparison.OrdinalIgnoreCase)
-            ? m.BuildId
-            : "adopt";
-
-        var outcome = await Task.Run(() => LauncherPortAdoption.Adopt(
-            chosenRepo,
-            chosenVersion,
-            activeCandidate.Directory,
-            chosenExe,
-            chosenBuildId,
-            catalog,
-            settings)).ConfigureAwait(true);
-
-        if (!outcome.Ok)
-        {
-            var errDialog = LauncherDialog.Create(
-                root,
-                theme,
-                _loc("repoAdoptTitle"),
-                LauncherDialog.Scroll(LauncherDialog.Text(outcome.Error, theme)),
-                closeButtonText: _loc("close"));
-            await LauncherDialog.ShowSerializedAsync(errDialog, "repository-adopt-error");
-            return;
-        }
 
         LauncherLog.Write("repository",
             $"已纳管本地移植版：{outcome.Port!.Repo} v{outcome.Port.Version} ({outcome.Port.PortDir} -> {outcome.Port.Exe})");

@@ -88,7 +88,6 @@ internal static class PortAdoptionChecks
             && externalCandidate.SuggestedVersion == "my-larp-build",
             "InspectDirectory inspects arbitrary local folders outside ports/ and falls back when hash is unknown");
 
-        InstalledBuild? recordedBuild = null;
         InstalledPort? savedPort = null;
         var settings = new LauncherSettings();
         var outcome = LauncherPortAdoption.Adopt(
@@ -99,8 +98,9 @@ internal static class PortAdoptionChecks
             "adopt",
             catalog,
             settings,
-            b => recordedBuild = b,
+            externalCandidate!.Sha256,
             p => savedPort = p);
+        var recordedBuild = LauncherInstalledBuilds.Find("skuza-oss/vodka", "custom-v1", "adopt");
         check(outcome.Ok
             && recordedBuild is { Repo: "skuza-oss/vodka", Version: "custom-v1", Source: "adopt", FileName: "game.exe" }
             && savedPort is { Repo: "skuza-oss/vodka", Version: "custom-v1", IsAdopted: true, Exe: "game.exe" }
@@ -111,12 +111,41 @@ internal static class PortAdoptionChecks
         check(registeredPort.IsAdopted,
             "RegisterInstalledPort preserves Source=adopt when switching to an adopted build");
 
-        var badRoot = LauncherPortAdoption.Adopt("skuza-oss/vodka", "v1", Path.GetPathRoot(root)!, null, null, catalog, settings, _ => { }, _ => { });
+        const string repo = "skuza-oss/vodka";
+        string snapshot = File.ReadAllText(LauncherInstalledBuilds.StoreFile);
+        PortAdoptOutcome Attempt(string dir, string version, string exe, string? hash = null) =>
+            LauncherPortAdoption.Adopt(repo, version, dir, exe, "adopt", catalog, settings, hash,
+                _ => throw new IOException("simulated settings failure"));
+        check(Attempt(externalDir, "custom-v1", "game.exe").Error == "simulated settings failure"
+            && Attempt(externalDir, "other", "game.exe").Error == "simulated settings failure"
+            && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == snapshot,
+            "failed settings writes restore both replaced and newly inserted build records");
+        using (LauncherRuntime.PortOperation.TryEnter())
+            check(Attempt(externalDir, "busy", "game.exe").ErrorKey == "repoAdoptBusy",
+                "adoption respects the launch and removal lock");
+        check(Attempt(externalDir, "v2", "gone.exe").ErrorKey == "repoAdoptChanged"
+            && Attempt(externalDir, "v2", "game.exe", officialSha).ErrorKey == "repoAdoptChanged",
+            "missing selection and changed contents cannot silently fall back to another EXE");
+        string deep = Path.Combine(adoptRoot, "deep");
+        Directory.CreateDirectory(Path.Combine(deep, "a", "b", "c"));
+        File.WriteAllBytes(Path.Combine(deep, "a", "b", "c", "main.exe"), officialExeBytes);
+        var nested = LauncherPortAdoption.InspectDirectory(deep, catalog);
+        check(nested?.RelativeExe == "a/b/c/main.exe" && nested.Executables.Contains(nested.RelativeExe),
+            "the selected deep executable is also available in the picker");
+        check(Attempt(deep, "custom-v1", "a/b/c/main.exe").ErrorKey == "repoAdoptConflict"
+            && File.ReadAllText(LauncherInstalledBuilds.StoreFile) == snapshot,
+            "conflicting adoption preserves the previous installation");
+        File.WriteAllText(Path.Combine(deep, "other.exe"), "other");
+        check(LauncherPortAdoption.InspectDirectory(deep, catalog, "other.exe") is { MatchedByHash: false }
+            && LauncherPortAdoption.InspectDirectory(deep, catalog, "missing.exe") is null,
+            "explicit selection is re-inspected and cannot inherit an official match");
+
+        var badRoot = LauncherPortAdoption.Adopt("skuza-oss/vodka", "v1", Path.GetPathRoot(root)!, null, null, catalog, settings, null, _ => { });
         check(!badRoot.Ok, "Adopt rejects root drive directories");
 
         string emptyDir = Path.Combine(adoptRoot, "no-exe");
         Directory.CreateDirectory(emptyDir);
-        var noExe = LauncherPortAdoption.Adopt("skuza-oss/vodka", "v1", emptyDir, null, null, catalog, settings, _ => { }, _ => { });
+        var noExe = LauncherPortAdoption.Adopt("skuza-oss/vodka", "v1", emptyDir, null, null, catalog, settings, null, _ => { });
         check(!noExe.Ok, "Adopt rejects directories without any executable");
     }
 }

@@ -2462,6 +2462,14 @@ try
         "existing blobs-windows-v1-* cache is recognized as reusable across larp version upgrades");
     string darnerReusable = Path.Combine(recoveryRoot, "darner-reusable");
     Directory.CreateDirectory(Path.Combine(darnerReusable, "shaders"));
+    Directory.CreateDirectory(Path.Combine(darnerReusable, "shaders", "empty"));
+    File.WriteAllText(Path.Combine(darnerReusable, "shaders", "trace.log"), "log");
+    File.WriteAllBytes(Path.Combine(darnerReusable, "shaders", "empty.dxil"), []);
+    Directory.CreateDirectory(Path.Combine(darnerReusable, "pipelines", "blobs"));
+    File.WriteAllText(Path.Combine(darnerReusable, "pipelines", "blobs", "readme.txt"), "notes");
+    File.WriteAllBytes(Path.Combine(darnerReusable, "pipelines", "blobs", "empty.bin"), []);
+    Check(!LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: true),
+        "empty directories, zero-byte caches, logs and notes do not count as shader or pipeline outputs");
     File.WriteAllBytes(Path.Combine(darnerReusable, "shaders", "s1.dxil"), [1, 2]);
     Check(LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
         "non-empty shaders/ folder is recognized as reusable local shader cache");
@@ -3022,9 +3030,9 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：6 份专项配置档完整校验、7 个未适配仓库返回 null、四语齐全与精确启动行为。
+    // 4. 真实内嵌 launch-profiles.json.gz：6 份自动匹配配置档和 1 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 6, $"embedded launch-profiles.json loads all 6 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 7, $"embedded launch-profiles.json loads all 7 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -3169,6 +3177,46 @@ try
           && vodkaInt8Plan.Env.GetValueOrDefault("LARP_DLSS_INT8_DIR") == Path.Combine(vodkaInstall, "dlss-int8")
           && !vodkaInt8Plan.Env.ContainsKey("LARP_MFG_UNLOCKER"),
         "VODKA DLSS INT8 emits LARP_DLSS_INT8 + DIR and suppresses LARP_MFG_UNLOCKER to avoid crash");
+
+    // 0.8.x 只通过版本级 launchProfile 启用，旧版及 RDNA 不自动继承。
+    var vodka08Repo = RepositoryCatalog.Parse("""
+    {"repos":[{"repo":"skuza-oss/vodka","versions":[
+      {"name":"0.8.1.1","launchProfile":"vodka-08","builds":[
+        {"id":"universal","executable":{"assetId":"v081zh","fileName":"vodka.exe","sizeBytes":10}}]}
+    ]}]}
+    """).Find("skuza-oss/vodka")!;
+    var vodka08 = LauncherPortProfiles.ResolveForRepo(vodka08Repo.Repo, vodka08Repo.Versions[0], vodka08Repo)!;
+    Check(vodka08.Id == "vodka-08"
+          && LauncherPortProfiles.ResolveForRepo("VGLALALA/vodka-rdna") is null
+          && vodkaProfile.FindOption("dlssInt8Fg") is null
+          && vodkaPlan.Env.GetValueOrDefault("LARP_SUBRENDER_WORKERS") == "8",
+        "VODKA 0.8 profile is selected explicitly and leaves legacy and RDNA presets unchanged");
+    var picture08 = vodka08.AllOptions().Where(o => o.Target == "ini" && o.Section == "picture").ToArray();
+    Check(picture08.Length == 41 && picture08.Select(o => o.TargetKey).Distinct().Count() == 41
+          && new[] { "panel_position", "panel_scale", "menu_scale", "overlay_opacity", "perf_alerts" }
+              .All(key => picture08.Any(o => o.TargetKey == key && o.DefaultValue == "default")),
+        "VODKA 0.8 exposes 41 distinct picture settings with editable overlay defaults");
+    var vodka08Default = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodka08, vodkaBasePlan, vodkaValues, vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(!vodka08Default.Env.ContainsKey("LARP_SUBRENDER_WORKERS")
+          && !vodka08Default.Env.ContainsKey("LARP_DLSS_INT8_FG")
+          && vodka08Default.Env.ContainsKey("LARP_MFG_UNLOCKER"),
+        "VODKA 0.8 leaves worker selection automatic and skips INT8 FG when INT8 is off");
+    var vodka08Int8 = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodka08, vodkaBasePlan, vodkaInt8Values, vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(vodka08Int8.Env.GetValueOrDefault("LARP_DLSS_INT8_FG") == "1"
+          && !vodka08Int8.Env.ContainsKey("LARP_MFG_UNLOCKER"),
+        "VODKA 0.8 INT8 provides frame generation without MFG Unlocker");
+    var vodka08Custom = new Dictionary<string, string>(vodkaInt8Values)
+    {
+        ["dlssInt8Fg"] = "false", ["subrenderWorkers"] = "7", ["overlayTheme"] = "ocean",
+    };
+    var vodka08Manual = LauncherPortProfiles.ApplyToLaunchPlan(
+        vodka08, vodkaBasePlan, vodka08Custom, vodkaInstall, vodkaData, @"D:\Games\GTA6", applySidecars: false);
+    Check(vodka08Manual.Env.GetValueOrDefault("LARP_DLSS_INT8_FG") == "0"
+          && vodka08Manual.Env.GetValueOrDefault("LARP_SUBRENDER_WORKERS") == "7"
+          && vodka08Manual.Env.GetValueOrDefault("LARP_OVERLAY_THEME") == "ocean",
+        "VODKA 0.8 supports manual workers, overlay themes and opting out of INT8 FG");
 
     File.WriteAllText(Path.Combine(vodkaData, "7952987A", "settings.ini"),
         "[picture]\nframe_generator = xess\nframe_generation = 3x\n", new UTF8Encoding(false));
@@ -3455,8 +3503,8 @@ try
     try
     {
         LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-        Check(LauncherPortProfiles.BuiltInProfiles.Count == 6,
-            "initial state loads 6 embedded profiles when cloud cache absent");
+        Check(LauncherPortProfiles.BuiltInProfiles.Count == 7,
+            "initial state loads 7 embedded profiles when cloud cache absent");
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
@@ -3565,7 +3613,7 @@ try
             string metaPath = Path.Combine(cloudCacheDir, "launch-profiles-cache.meta.json");
             File.WriteAllText(metaPath, """{"etag":"\"old\"","contentHash":"abc","bundledHash":"OUTDATED_BUNDLED_HASH"}""", new UTF8Encoding(false));
             LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-            Check(LauncherPortProfiles.BuiltInProfiles.Count == 6
+            Check(LauncherPortProfiles.BuiltInProfiles.Count == 7
                   && LauncherPortProfiles.ResolveForRepo("cloud/demo-port") is null
                   && LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" },
                 "stale cloud cache from older bundledHash never shadows newer embedded launch-profiles.json");
@@ -4350,6 +4398,39 @@ async Task CheckRepositoryContractsAsync()
         cold, new LauncherSettings(), "owner/first", wanted, CancellationToken.None);
     Check((await Local("v1"))?.Directory == first.Build!.Directory && await Local("v2") is null && downloads == 1,
         "离线切换明确指定的本地已装版本，无下载且不换版");
+    LauncherInstalledBuilds.Record(new InstalledBuild
+    {
+        Repo = "owner/first", Version = "v1", BuildId = "adopt", Source = "adopt",
+        Directory = Path.Combine(Path.GetTempPath(), "missing-adoption-" + Guid.NewGuid().ToString("N")),
+        FileName = "missing.exe", SizeBytes = first.Build.SizeBytes, Sha256 = first.Build.Sha256,
+    });
+    Check((await Local("v1"))?.Directory == first.Build.Directory,
+        "a damaged adopted record does not hide a verified official build of the same version");
+    LauncherInstalledBuilds.Forget("owner/first", "v1", "adopt");
+    string external = Path.Combine(Path.GetTempPath(), "adopt-switch-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(external);
+    string importedExe = Path.Combine(external, "port.exe");
+    try
+    {
+        File.WriteAllBytes(importedExe, payload);
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = "owner/first", Version = "v3", BuildId = "adopt", Source = "adopt",
+            Directory = external, FileName = "port.exe", SizeBytes = payload.Length, Sha256 = first.Build!.Sha256,
+        });
+        Check((await Local("v3"))?.Directory == external && (await Local("v1"))?.Directory == first.Build.Directory
+            && (await Local("v3"))?.Source == "adopt" && downloads == 1,
+            "可离线切回外部纳管目录且不重复下载");
+        File.WriteAllBytes(importedExe, Enumerable.Repeat((byte)1, payload.Length).ToArray());
+        Check(await Local("v3") is null, "同尺寸替换的外部入口不能复用");
+    }
+    finally
+    {
+        LauncherInstalledBuilds.Forget("owner/first", "v3", "adopt");
+        File.Delete(importedExe);
+        Directory.Delete(external);
+    }
+
     string firstExe = Path.Combine(first.Build!.Directory, first.Build.FileName);
     File.WriteAllBytes(firstExe, Enumerable.Repeat((byte)1, payload.Length).ToArray());
     Check(await Local("v1") is null, "本地同尺寸文件 SHA-256 不符时禁止复用");

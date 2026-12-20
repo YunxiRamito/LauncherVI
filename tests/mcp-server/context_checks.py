@@ -10,12 +10,19 @@ from tempfile import TemporaryDirectory
 
 def check(exe, root):
     game = root / "game"
-    shaders = game / "cache" / "images"
+    shared = game / "cache"
+    shaders = shared / "fixture_managed" / "shaders"
+    foreign = shared / "unrelated-project" / "pipelines" / "blobs" / "weights.bin"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_bytes(b"keep")
+    (shared / "per-version" / "fixture_managed" / "v1").mkdir(parents=True)
     shaders.mkdir(parents=True)
     sample = shaders / "sample.bin"
     sample.write_bytes(b"x" * 8192)
     (root / "settings.json").write_text(json.dumps({
         "schema": 1, "gameDir": str(game), "shaderRoot": str(game / "cache"),
+        "installed": {"fixture/managed": {"repo": "fixture/managed", "version": "v1",
+                                          "portDir": str(root / "port"), "exe": "port.exe"}},
         "ui": {"selectedRepo": "fixture/test", "selectedVersion": "v1"},
     }), encoding="utf-8")
     (root / "ai-settings.json").write_text('{"fileAccessMode":"fullAccess"}', encoding="utf-8")
@@ -59,7 +66,9 @@ def check(exe, root):
     for name in ("effectiveSavesDir", "effectiveSaveBackupDir", "savesDirOverride", "saveBackupDirOverride"):
         assert response(5)["directories"][name] == response(7)["directories"][name]
     assert Path(response(5)["directories"]["dataDir"]).resolve() == root.resolve()
-    assert len(response(10)["roots"]) >= 2
+    assert len(response(10)["roots"]) == 2
+    assert all("unrelated-project" not in item["path"] for item in response(10)["roots"])
+    assert foreign.read_bytes() == b"keep"
     assert response(10)["totalBytes"] == response(12)["shaderCache"]["totalBytes"] == 8192
     assert all(str(game) not in item["path"] for item in response(10)["roots"])
     assert response(11)["targets"] == [] and sample.stat().st_size == 8192

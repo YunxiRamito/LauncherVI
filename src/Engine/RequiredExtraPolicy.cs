@@ -9,6 +9,27 @@ internal sealed class RequiredExtraPolicy
 {
     private readonly HashSet<string> _overrides = new(StringComparer.OrdinalIgnoreCase);
 
+    private string? _confirmedMissing;
+
+    internal async Task<bool> ConfirmAdoptedAsync(string repo, string version, string directory,
+        IEnumerable<string> missing, Func<Task<bool>> ask)
+    {
+        var keys = missing.OrderBy(key => key, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (keys.Length == 0)
+        {
+            _confirmedMissing = null;
+            return true;
+        }
+        string identity = string.Join('\0', repo, version, directory, string.Join('\0', keys));
+        if (string.Equals(identity, _confirmedMissing, StringComparison.OrdinalIgnoreCase))
+            return true;
+        _confirmedMissing = null;
+        if (!await ask())
+            return false;
+        _confirmedMissing = identity;
+        return true;
+    }
+
     internal async Task<RequiredExtraResult> EnsureAsync(string repo, string version, RepositoryExtra extra,
         string target, string portDir, Func<Task<RepositoryExtraInstallOutcome>> install,
         Func<RequiredExtraPrompt, Task<RequiredExtraChoice>> ask, CancellationToken token)

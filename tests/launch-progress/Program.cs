@@ -137,4 +137,8 @@ Assert(!playback.Contains("LauncherThemePreview.Open(") && !playback.Contains("S
     intro.Contains("themePlaybackMediaFailed") && intro.Contains("await ClosePlaybackAsync(run);"),
     "intro playback skips reduced motion, reports failures and never substitutes cover art");
 
+Assert(launchCs.Contains("() => installAction ??= \"launchDeployNow\"") &&
+    Regex.IsMatch(launchCs, @"installed!\.IsAdopted[\s\S]*?wanted = targetVersion;\s*needsInstall = true;[\s\S]*?onDeployment\(\);[\s\S]*?StartStage\(action\);") &&
+    Regex.IsMatch(launchCs, @"if \(installAction is not null\)[\s\S]*?job\.Finish\(LauncherJobState.Done, installed\);\s*RenderRepositorySelection\(\);\s*return;"),
+    "Repairing a damaged import must pin the chosen version and stop after deployment");
 Console.WriteLine("LaunchProgressChecks: ALL PASSED");
