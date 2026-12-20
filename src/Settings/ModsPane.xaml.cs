@@ -305,9 +305,11 @@ public sealed partial class ModsPane : UserControl
         var mods = LauncherWorkshopRegistry.Default()
             .Load()
             .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase))
+            .Where(r => !LauncherWorkshopStore.ClaimsRadioFiles(r))
             .ToList();
         var files = LauncherLocalMods.DiscoverInstalled(_folders.Select(f => (f.Path, f.Build)), mods);
-        if (mods.Count == 0 && files.Count == 0)
+        var radio = _folders.Where(f => f.Build is not null && LauncherLocalMods.HasRadioFiles(f.Build.Directory)).ToArray();
+        if (mods.Count == 0 && files.Count == 0 && radio.Length == 0)
         {
             var emptyCard = new Border
             {
@@ -337,6 +339,8 @@ public sealed partial class ModsPane : UserControl
                 mod.SourceType == "workshop" ? menus.GetValueOrDefault(mod.Id) : null)));
         foreach (var file in files)
             rows.Add((file.Repo, Path.GetFileName(file.Path), () => BuildInstalledFileCard(file)));
+        foreach (var folder in radio)
+            rows.Add((folder.Build!.Repo, T("betterRadioTitle", "Better Radio - 网易云电台"), () => BuildRadioCard(folder.Build!)));
         var groups = rows.OrderBy(r => string.IsNullOrWhiteSpace(r.Repo) ? "~" : r.Repo, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .GroupBy(r => string.IsNullOrWhiteSpace(r.Repo) ? T("modsUngroupedRepo", "通用 / 未关联仓库") : r.Repo,
@@ -708,7 +712,7 @@ public sealed partial class ModsPane : UserControl
 
         void Add(string root, string path)
         {
-            if (!File.Exists(path) || !LauncherLocalMods.IsModFileName(Path.GetFileName(path)))
+            if (LauncherLocalMods.IsRadioFile(path) || !File.Exists(path) || !LauncherLocalMods.IsModFileName(Path.GetFileName(path)))
                 return;
             try
             {
@@ -810,6 +814,7 @@ public sealed partial class ModsPane : UserControl
             // 「全部」要连记录一起切：只改文件的话，上方卡片仍会显示已启用。
             var records = LauncherWorkshopRegistry.Default().Load()
                 .Where(record => string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
+                                 && !LauncherWorkshopStore.ClaimsRadioFiles(record)
                                  && Directory.Exists(record.InstalledPath))
                 .ToList();
             var recordResults = await Task.Run(() => records

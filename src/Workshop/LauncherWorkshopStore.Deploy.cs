@@ -679,8 +679,23 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
+    // Only the two built-in component descriptors can use this path. Ordinary Mod packages keep the 128 MiB cap.
+    internal static async Task FetchRadioComponentAsync(Uri uri, string tempFile, long bytes, string sha256,
+        Action<long, long> report, CancellationToken cancellation, string language)
+    {
+        const string root = "https://dl.ramirinko.top/workshop/data/better-radio/0.1.0-preview.3/";
+        if (!((uri.AbsoluteUri == root + "electron-v45.6.2-win32-x64.zip" && bytes == 158448164) ||
+            (uri.AbsoluteUri == root + "Better-Radio-Fonts-v1.zip" && bytes == 14617982)) ||
+            sha256.Length != 64 || !sha256.All(char.IsAsciiHexDigit)) throw new InvalidDataException();
+        using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+        await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, bytes, bytes, sha256, report, cancellation,
+            () => DownloadWorkshopOriginAsync(uri, tempFile, sha256, report, cancellation, null, language, bytes, bytes))
+            .ConfigureAwait(false);
+    }
+
     private static async Task<string> DownloadWorkshopOriginAsync(Uri uri, string tempFile, string? expectedSha256,
-        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize)
+        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize,
+        long limit = MaxPackageBytes)
     {
         var client = httpClientOverride ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -690,7 +705,7 @@ internal static partial class LauncherWorkshopStore
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
-        if (contentLength is > MaxPackageBytes)
+        if (contentLength > limit)
         {
             throw new InvalidDataException(Loc(language,
                 "安装包体积超过安全上限（128 MB）。",
@@ -711,7 +726,7 @@ internal static partial class LauncherWorkshopStore
                 int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
-                if (total > MaxPackageBytes)
+                if (total > limit)
                 {
                     throw new InvalidDataException(Loc(language,
                         "安装包体积超过安全上限（128 MB）。",

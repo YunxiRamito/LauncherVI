@@ -72,7 +72,8 @@ internal sealed partial class BetterRadioBridge
             if (Text(root, "version") != ToolVersion || Text(root, "operation") != operation ||
                 Text(root, "action") != action || root.GetProperty("code").GetInt32() != exitCode ||
                 root.GetProperty("runtimeVerified").GetBoolean() ||
-                (prepared && operation is "status" or "probe" or "disable" or "uninstall" or "recover") ||
+                (prepared && (operation is "status" or "probe" or "disable" or "uninstall" or "recover" ||
+                    Text(root, "plannedState") != "enabled")) ||
                 (edition != info.Edition && (exitCode == 0 || edition.Length != 0))) return false;
 
             receipt = new Receipt(Text(root, "status"), Text(root, "state"), Text(root, "plannedState"),
@@ -111,7 +112,11 @@ internal sealed partial class BetterRadioBridge
 
         if (exitCode != 0)
             return exitCode is >= 10 and <= 17
-                ? new Result(build, action, "needs_attention") { ExitCode = exitCode }
+                ? new Result(build, action, "needs_attention")
+                {
+                    ExitCode = exitCode,
+                    ViseReviewRequired = exitCode == 12 && receipt.Status == "vise_review_required",
+                }
                 : invalid;
 
         if (receipt.Allowed || receipt.Plan.Length != 0 || operation != action) return invalid;

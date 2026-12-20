@@ -75,6 +75,15 @@ foreach (var path in new[] {
 })
     Check(!Bridge.ValidDirectory(build with { Directory = path }), "invalid directory " + path);
 
+var previous = build with { Version = "0.8.0", Directory = build.Directory.Replace("0.8.1", "0.8.0") };
+var unsupported = build with { Version = "0.8.1.1" };
+Check(Bridge.SelectTargets([build, previous, unsupported, build], null).SequenceEqual([build, previous]),
+    "workshop menu lists distinct supported builds");
+Check(Bridge.SelectTargets([previous, build], build).SequenceEqual([build]), "installed card stays pinned");
+Check(Bridge.SelectTargets([previous], build).Length == 0, "removed card cannot fall back to another build");
+Check(Bridge.SelectTargets([unsupported, build], unsupported).Length == 0, "unsupported card does not select another build");
+Check(Bridge.SelectTargets([build], build with { FileName = "other.exe" }).Length == 0, "replaced entry does not match a stale card");
+
 var capabilities = JsonNode.Parse("""
     {
       "protocol":1, "tool":"BetterRadio.VI", "version":"0.1.0-preview.3", "tier":"integration",
@@ -133,7 +142,9 @@ Check(Read(inspected, 12) is { Status: "recheck", ExitCode: null }, "conflicting
 var failure = Receipt("status", "status", "vise_review_required", "unknown");
 failure["code"] = 12;
 failure["edition"] = "";
-Check(Read(failure.ToJsonString(), 12) is { Status: "needs_attention", ExitCode: 12 }, "verified error before target resolution");
+Check(Read(failure.ToJsonString(), 12) is { Status: "needs_attention", ExitCode: 12, ViseReviewRequired: true },
+    "verified VISE conflict before target resolution");
+Check(!Read(Changed(failure, "status", "ownership_conflict"), 12).ViseReviewRequired, "other ownership issues are not VISE conflicts");
 Check(Read(failure.ToJsonString(), 11) is { Status: "recheck", ExitCode: null }, "mismatched failure code");
 Check(Read(Changed(failure, "code", 42), 42).ExitCode is null, "unknown error code not exposed");
 
@@ -145,7 +156,31 @@ var consent = Bridge.ParseProbe(build, "install", 0, probe.ToJsonString());
 Check(consent is { MusicBytes: music, FontsBytes: fonts, Service: "missing" }, "first install sizes");
 if (consent is not null)
 {
-    Check(Bridge.ValidApproval(consent, new(DownloadConsent: true)), "explicit online consent");
+    Check(Bridge.ValidApproval(consent, new(DownloadConsent: true)), "explicit component consent");
+    Check(Bridge.NeedsComponents(consent) && !Bridge.NeedsComponents(consent with {
+        MusicBytes = 0, FontsBytes = 0, Service = "ready" }), "ready shared service needs no downloads");
+    var fetched = new List<Bridge.Component>();
+    var components = new Bridge(() => build)
+    {
+        ComponentRoot = sandbox.FullName,
+        FetchComponent = (pkg, destination, notify, cancellation) =>
+        {
+            fetched.Add(pkg);
+            File.WriteAllText(destination, "fixture");
+            notify(pkg.Bytes, pkg.Bytes);
+            return Task.CompletedTask;
+        }
+    };
+    string folder;
+    using (var files = components.FetchComponentsAsync(null, default).GetAwaiter().GetResult())
+    {
+        folder = Path.GetDirectoryName(files.Music)!;
+        Check(File.Exists(files.Music) && File.Exists(files.Fonts) && fetched.Count == 2 &&
+            fetched[0].Bytes == music && fetched[1].Bytes == fonts && fetched.All(c =>
+                c.Address.AbsoluteUri == "https://dl.ramirinko.top/workshop/data/better-radio/" + version + "/" + c.Name &&
+                c.Sha256.Length == 64), "two fixed first-party offline resources");
+    }
+    Check(!Directory.Exists(folder), "paired download cleaned after use");
     Check(Bridge.ValidApproval(consent, new()), "local-only consent");
     Check(Bridge.ValidApproval(consent, new(false, @"D:\Media files\Music.zip", @"D:\中文\Fonts.zip")), "offline pair");
     Check(!Bridge.ValidApproval(consent, new(false, @"D:\Music.zip", @"D:\MUSIC.zip")), "same offline file");
@@ -194,6 +229,8 @@ foreach (var (action, before, after, expected) in new[] {
     Check(Result(Changed(final, "plannedState", "interrupted")) == "recheck", $"{action} changed plan");
     Check(Result(Changed(final, "state", "interrupted")) == "recheck", $"{action} inconsistent state");
     Check(Result(Changed(final, "allowed", true)) == "recheck", $"{action} returned a probe");
+    if (after != "enabled")
+        Check(Result(Changed(final, "sharedPrepared", true)) == "recheck", $"{action} cannot prepare shared data while disabled");
     if (after == "enabled" && action != "recover")
         Check(Result(Changed(final, "service", "missing")) == "recheck", $"{action} missing service");
 }

@@ -40,13 +40,21 @@ public sealed partial class LauncherRepositoryPane
 
     private async Task RemovePortAsync(string repo, string title)
     {
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null || _job is not null || PortInUse?.Invoke() == true)
+        {
+            ShowSavesNoticeText(Get("repoAdoptBusy"));
+            return;
+        }
         var installed = LauncherRuntime.InstalledFor(repo);
         if (installed is null)
             return;
 
         var theme = DialogTheme();
         var dialog = LauncherDialog.Create(XamlRoot, theme, Get("repositoryRemoveTitle"),
-            LauncherDialog.Text(string.Format(Get("repositoryRemoveBody"), title, installed.PortDir), theme),
+            LauncherDialog.Text(string.Format(Get("repositoryRemoveBody"), title, installed.PortDir) +
+                (LauncherLocalMods.RemovesRadioFiles([installed.PortDir], LauncherInstalledBuilds.Load())
+                    ? "\n\n" + Get("modsRadioRemoveBuild") : ""), theme),
             primaryButtonText: Get("repositoryRemoveFilesAction"),
             secondaryButtonText: Get("repositoryRemoveKeepAction"),
             closeButtonText: Get("cancel"),
@@ -54,6 +62,12 @@ public sealed partial class LauncherRepositoryPane
         var answer = await LauncherDialog.ShowSerializedAsync(dialog, "repository");
         if (answer is not (ContentDialogResult.Primary or ContentDialogResult.Secondary))
             return;
+        if (_job is not null || PortInUse?.Invoke() == true ||
+            !string.Equals(LauncherRuntime.InstalledFor(repo)?.PortDir, installed.PortDir, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowSavesNoticeText(Get("repositoryRemoveFailed"));
+            return;
+        }
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         try

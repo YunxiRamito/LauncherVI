@@ -89,9 +89,10 @@ internal sealed partial class BetterRadioBridge
         }
     }
 
-    private static async Task<Output?> ExecuteAsync(Target build, string operation, string action,
+    private async Task<Output?> ExecuteAsync(Target build, string operation, string action,
         Plan? plan, Approval? approval, IProgress<Step>? progress, CancellationToken token)
     {
+        ComponentPair? downloads = null;
         try
         {
             if (!OperatingSystem.IsWindows() || !ValidDirectory(build) || Match(build) is not { } info)
@@ -112,8 +113,12 @@ internal sealed partial class BetterRadioBridge
                 if (plan == null || approval == null || operation != action || plan.Preview.Build != build ||
                     plan.Preview.Action != action || !ValidApproval(plan.Preview, approval)) return null;
                 args = [.. args, "--confirm", plan.Digest];
-                if (approval.DownloadConsent) args = [.. args, "--online"];
-                else if (approval.MusicZip != null && approval.FontsZip != null)
+                if (approval.DownloadConsent && NeedsComponents(plan.Preview))
+                {
+                    downloads = await FetchComponentsAsync(progress, token);
+                    approval = new Approval(MusicZip: downloads.Music, FontsZip: downloads.Fonts);
+                }
+                if (approval.MusicZip != null && approval.FontsZip != null)
                     args = [.. args, "--music-zip", approval.MusicZip, "--fonts-zip", approval.FontsZip];
             }
 
@@ -129,5 +134,6 @@ internal sealed partial class BetterRadioBridge
         {
             return null;
         }
+        finally { downloads?.Dispose(); }
     }
 }

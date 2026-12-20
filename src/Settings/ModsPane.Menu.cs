@@ -13,7 +13,8 @@ public sealed partial class ModsPane
     internal Func<WorkshopInstalledRecord, Task>? CheckUpdateAsync { get; set; }
     private bool _modActionBusy;
 
-    private StackPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall)
+    private StackPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall,
+        bool showUpdate = true)
     {
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         void Add(string label, string action, Func<Task> handler)
@@ -35,7 +36,7 @@ public sealed partial class ModsPane
             actions.Children.Add(button);
         }
         if (menu is not null) Add(T("modsMenu", "菜单"), "Menu", menu);
-        Add(T("aiCheckUpdate", "检查更新"), "Check", check ?? (() =>
+        if (showUpdate) Add(T("aiCheckUpdate", "检查更新"), "Check", check ?? (() =>
         {
             StatusText.Text = T("modsNoUpdateSource", "此 Mod 没有独立更新源，请从原安装来源检查更新。");
             return Task.CompletedTask;

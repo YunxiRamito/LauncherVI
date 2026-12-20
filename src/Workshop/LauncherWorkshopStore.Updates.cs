@@ -24,7 +24,7 @@ internal static partial class LauncherWorkshopStore
 
     internal static bool HasModUpdate(WorkshopInstalledRecord record, string? targetVersion)
     {
-        if (record.SourceType != "workshop" || record.Kind != "mod" ||
+        if (record.SourceType != "workshop" || record.Kind != "mod" || ClaimsRadioFiles(record) ||
             string.Equals(record.Version, targetVersion, StringComparison.OrdinalIgnoreCase)) return false;
 
         static int[]? Parse(string? value)

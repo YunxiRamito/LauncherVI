@@ -14,6 +14,7 @@ internal sealed partial class BetterRadioBridge
     public sealed record Result(Target Build, string Action, string Status, string? State = null, string? Service = null)
     {
         public int? ExitCode { get; init; }
+        public bool ViseReviewRequired { get; init; }
     }
 
     private readonly Func<Target?> _selected;
@@ -106,6 +107,7 @@ internal sealed partial class BetterRadioBridge
         {
             Result result;
             try { result = await RunSelectedAsync(); }
+            catch (ComponentFailure) { result = pending with { Status = "component_unavailable" }; }
             catch (OperationCanceledException) { result = pending; }
             if (Current()) display(token.IsCancellationRequested ? pending : result);
         }

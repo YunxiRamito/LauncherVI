@@ -449,7 +449,7 @@ public sealed partial class WorkshopPane : UserControl
                 return false;
             if (!string.IsNullOrEmpty(q))
             {
-                string hay = $"{item.Id} {item.Author} {item.LocalizedTitle(_language)} {item.LocalizedDescription(_language)} {string.Join(' ', item.TargetRepos)} {string.Join(' ', item.Tags)}";
+                string hay = $"{item.Id} {item.Author} {WorkshopTitle(item)} {item.LocalizedDescription(_language)} {string.Join(' ', item.TargetRepos)} {string.Join(' ', item.Tags)}";
                 if (!hay.Contains(q, StringComparison.OrdinalIgnoreCase))
                     return false;
             }
@@ -458,7 +458,7 @@ public sealed partial class WorkshopPane : UserControl
         .OrderByDescending(i => string.Equals(ItemKey(i.Kind, i.Id), _highlightedKey, StringComparison.OrdinalIgnoreCase))
         .ThenByDescending(i => i.Featured)
         .ThenByDescending(i => i.Downloads)
-        .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
+        .ThenBy(WorkshopTitle, StringComparer.OrdinalIgnoreCase)
         .ToList();
 
         if (_themeReadFailed)
@@ -544,7 +544,7 @@ public sealed partial class WorkshopPane : UserControl
         var titleStack = new StackPanel { Spacing = 2 };
         titleStack.Children.Add(new TextBlock
         {
-            Text = item.LocalizedTitle(_language),
+            Text = WorkshopTitle(item),
             FontSize = 14,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = _textBrush,

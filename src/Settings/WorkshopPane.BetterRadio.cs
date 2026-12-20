@@ -10,24 +10,25 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private bool _showingBetterRadio;
-    partial void RecordRadioInspection(BetterRadioBridge.Result result);
+    private string WorkshopTitle(WorkshopItem item) => item.Kind == "mod" && LauncherWorkshopCatalogParser.IsRadio(item.Id)
+        ? T("betterRadioTitle", "Better Radio - 网易云电台")
+        : item.LocalizedTitle(_language);
 
-    internal async Task ShowBetterRadioAsync(string? initialDirectory = null, string? initialAction = null)
+    internal async Task ShowBetterRadioAsync(Radio.Target? initialBuild = null, string? initialAction = null)
     {
         if (_showingBetterRadio || _lifetime.IsCancellationRequested || XamlRoot is not { } root) return;
         _showingBetterRadio = true;
         try
         {
             var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
-            bool pinned = !string.IsNullOrEmpty(initialDirectory);
-            Radio.Target[] builds = Radio.ToolPresent ? LauncherInstalledBuilds.Load()
-                .Where(b => !pinned || string.Equals(b.Directory, initialDirectory, StringComparison.OrdinalIgnoreCase))
-                .Select(b => new Radio.Target(b.Repo, b.Version, b.BuildId, b.Directory, b.FileName))
-                .Where(Radio.Supports).Where(Radio.ValidDirectory).Distinct().ToArray() : [];
+            bool pinned = initialBuild is not null;
+            Radio.Target[] builds = Radio.ToolPresent ? Radio.SelectTargets(LauncherInstalledBuilds.Load()
+                .Select(b => new Radio.Target(b.Repo, b.Version, b.BuildId, b.Directory, b.FileName)), initialBuild) : [];
             if (builds.Length == 0 || (pinned && builds.Length != 1))
             {
                 var message = Radio.ToolPresent ? T("betterRadioNoBuild", "找不到匹配的已部署构建。请核对仓库版本和安装目录。") : T("betterRadioUnavailable", "Better Radio 工具暂不可用。");
-                var notice = LauncherDialog.Create(root, theme, "Better Radio", LauncherDialog.Scroll(LauncherDialog.Text(message, theme)),
+                var notice = LauncherDialog.Create(root, theme, T("betterRadioTitle", "Better Radio - 网易云电台"),
+                    LauncherDialog.Scroll(LauncherDialog.Text(message, theme)),
                     closeButtonText: T("close", "关闭"), defaultButton: ContentDialogButton.Close);
                 AutomationProperties.SetAutomationId(notice, "BetterRadioUnavailable");
                 await LauncherDialog.ShowSerializedAsync(notice, "workshop");
@@ -66,7 +67,7 @@ public sealed partial class WorkshopPane
             phase.ContentTransitions = new TransitionCollection { new ContentThemeTransition() };
         }
         var scroll = LauncherDialog.Scroll(body, 420);
-        var dialog = LauncherDialog.Create(root, theme, "Better Radio", scroll,
+        var dialog = LauncherDialog.Create(root, theme, T("betterRadioTitle", "Better Radio - 网易云电台"), scroll,
             closeButtonText: close, defaultButton: ContentDialogButton.None);
         AutomationProperties.SetAutomationId(dialog, "BetterRadioDialog");
         AutomationProperties.SetAutomationId(inspection, "BetterRadioInspection");
@@ -80,7 +81,13 @@ public sealed partial class WorkshopPane
         CancellationTokenSource? active = null;
         TaskCompletionSource<Radio.Approval?>? approval = null;
         CheckBox? consent = null;
-        var bridge = new Radio(Selected);
+        string componentLanguage = _language;
+        var bridge = new Radio(Selected)
+        {
+            ComponentRoot = LauncherPaths.CacheDir,
+            FetchComponent = (package, path, report, token) => LauncherWorkshopStore.FetchRadioComponentAsync(
+                package.Address, path, package.Bytes, package.Sha256, report, token, componentLanguage),
+        };
         Radio.Target? Selected()
         {
             int index = open ? picker.SelectedIndex : -1;
@@ -136,10 +143,11 @@ public sealed partial class WorkshopPane
             var plan = new StackPanel { Spacing = 8 };
             plan.Children.Add(LauncherDialog.Text($"{ActionName(p.Action)} · {BuildName(p.Build)}\n{p.Build.Directory}\n{p.Build.FileName}", theme));
             plan.Children.Add(LauncherDialog.Text(Describe($"{State(p.State)} → {State(p.PlannedState)}", p.Service), theme));
-            plan.Children.Add(LauncherDialog.Text(string.Format(T("betterRadioBytes", "预计下载量 · 音乐 {0:N0} 字节，字体 {1:N0} 字节"), p.MusicBytes, p.FontsBytes), theme));
-            if (enabling)
+            if (Radio.NeedsComponents(p))
             {
-                string label = T("betterRadioConsent", "允许本次下载缺少的组件。未勾选时只使用本机资源。");
+                plan.Children.Add(LauncherDialog.Text(string.Format(T("betterRadioBytes", "预计下载量 · 音乐 {0:N0} 字节，字体 {1:N0} 字节"),
+                    Radio.MusicPackage.Bytes, Radio.FontsPackage.Bytes), theme));
+                string label = T("betterRadioConsent", "允许启动器下载音乐组件和字体包（约 165 MiB）。未勾选时只使用本机资源。");
                 consent = new CheckBox
                 {
                     IsChecked = false, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -278,7 +286,7 @@ public sealed partial class WorkshopPane
                         feedback.Text = now.State == receipt.State &&
                             (command == "recover" || now.State != "enabled" || now.Service == "ready")
                             ? Outcome(receipt) : recheck;
-                    RecordRadioInspection(now);
+                    ModsChanged?.Invoke(this, EventArgs.Empty);
                 }, read.Token);
                 await DrainAsync();
                 if (Current() && !inspected) inspection.Text = recheck;
@@ -372,6 +380,9 @@ public sealed partial class WorkshopPane
             "declined" => T("betterRadioDeclined", "已放弃本次操作。"),
             "installed" or "enabled" or "disabled" or "repaired" or "recovered" or "uninstalled" =>
                 string.Format(T("betterRadioDone", "{0}已完成。"), ActionName(result.Action)),
+            "component_unavailable" => T("betterRadioComponentUnavailable", "音乐组件或字体包暂时无法下载，未执行电台安装操作。"),
+            "needs_attention" when result.ViseReviewRequired => T("betterRadioVise",
+                "此构建启用了 VISE，电台可能无法初始化。请先停用 VISE 再预检，或保留现有配置。"),
             "needs_attention" => T("betterRadioAttention", "需要处理。") + " " + (result.ExitCode switch
             {
                 10 => T("betterRadioError10", "该构建暂未适配。"),

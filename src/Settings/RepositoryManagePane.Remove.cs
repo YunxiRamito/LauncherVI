@@ -451,6 +451,8 @@ public sealed partial class RepositoryManagePane
                 repository.Title, targetVersion.Title)
             : string.Format(CultureInfo.CurrentCulture, _loc("repoManageConfirmBody"), repository.Title);
         panel.Children.Add(LauncherDialog.Text(lead, theme, fontSize: 13.5));
+        if (LauncherLocalMods.RemovesRadioFiles(previewPlan.DiskPlan.Folders, LauncherInstalledBuilds.Load()))
+            panel.Children.Add(LauncherDialog.Text(_loc("modsRadioRemoveBuild"), theme));
 
         // 2. 受影响版本与当前版本回退说明
         if (targetVersion is null && repository.Versions.Count > 0)

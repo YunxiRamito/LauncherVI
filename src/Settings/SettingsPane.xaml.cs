@@ -163,7 +163,11 @@ public sealed partial class SettingsPane : UserControl
         });
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
         // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
-        RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+        RepositoryManageControl.RepositoryStateChanged += (_, _) =>
+        {
+            ModsControl.Refresh();
+            RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
+        };
         RepositoryManageControl.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
         // 「仓库」页自己那层两级列表（仓库 ⇄ 版本）也要出声：退回报表 = 返回（back），
         // 进版本列表 = 按下（selected）。复用本页已有的两个事件，不另开一套播放路径。
@@ -181,6 +185,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
         ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, mod);
+        ModsControl.OpenRadioAsync = WorkshopControl.ShowBetterRadioAsync;
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
         ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         ModsControl.ModsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();

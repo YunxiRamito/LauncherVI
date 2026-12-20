@@ -57,6 +57,67 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--radio-guards"])
+    {
+        Check("Radio metadata cannot supply executable commands, a package or a proxy", () =>
+        {
+            var json = JsonSerializer.Serialize(new { items = new[] { new {
+                kind = "mod", id = "community.better-radio", version = "0.1.0-preview.3",
+                command = "invalid", installLayout = "vise-plugins", dependencies = new[] { "other" },
+                sourceUrl = "https://example.org", configPath = "%LOCALAPPDATA%/app",
+                visePackage = new { url = "workshop/mods/test.zip", sha256 = new string('a',64), sizeBytes = 9 },
+                package = new { url = "workshop/mods/test.zip", sha256 = new string('a',64), sizeBytes = 9 },
+            } } });
+            var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(json).Item1.Single();
+            Assert(item.PackageMode == "better-radio" && item.PackageUrl is null && item.PackageSha256 is null &&
+                item.SourceUrl is null && item.SizeBytes == 0 && item.EffectiveDependencies.Count == 0 &&
+                item.ConfigPath.Length == 0, "generic routing admitted");
+            var stale = new WorkshopInstalledRecord { Kind = "mod", Id = item.Id, Version = "1.0", InstalledPath = testRoot };
+            Assert(LauncherWorkshopStore.InspectModInstalls(item, [stale]).InstalledRepoCount == 0 &&
+                !LauncherWorkshopStore.HasModUpdate(stale, "2.0"), "stale registration marked the radio installed or updatable");
+        });
+        Check("Radio files stay outside generic modification and discovery", () =>
+        {
+            string root = Directory.CreateDirectory(Path.Combine(testRoot, "radio", "mods")).FullName;
+            string radio = Path.Combine(root, "BetterRadio-GameAudio.dll");
+            string other = Path.Combine(root, "other.asi");
+            string owned = Directory.CreateDirectory(Path.Combine(root, "Better Radio")).FullName;
+            File.WriteAllText(radio, "radio");
+            File.WriteAllText(other, "other");
+            File.WriteAllText(Path.Combine(owned, "keep.txt"), "owned");
+            Assert(LauncherLocalMods.IsRadioFile(@"mods\BETTERRADIO-GameAudio.DLL.disabled") &&
+                LauncherLocalMods.IsRadioFile("mods/Better Radio/data.json") &&
+                !LauncherLocalMods.IsRadioFile("mods/Better Radio Tools/test.dll"), "reserved paths");
+            Assert(!LauncherLocalMods.Remove(root, radio, runningProcessChecker: _ => null).Ok &&
+                !LauncherLocalMods.Remove(root, owned, runningProcessChecker: _ => null).Ok &&
+                !LauncherLocalMods.SetEnabled(root, radio, false, runningProcessChecker: _ => null).Ok,
+                "generic action accepted");
+            Assert(LauncherLocalMods.DiscoverInstalled([(root, null)], []).Single().Path == other, "duplicate discovery");
+            var changed = LauncherLocalMods.SetAllEnabled(root, false, runningProcessChecker: _ => null);
+            Assert(changed.Ok && File.Exists(other + ".disabled") && File.ReadAllText(radio) == "radio" &&
+                File.Exists(Path.Combine(owned, "keep.txt")), "batch touched radio");
+        });
+        Check("Radio repository removal warnings follow actual deleted folders", () =>
+        {
+            var repo = Path.Combine(testRoot, "radio-removal");
+            string first = Path.Combine(repo, "0.8.0", "universal");
+            string second = Path.Combine(repo, "0.8.1", "universal");
+            var builds = new[] { new InstalledBuild { Directory = first }, new InstalledBuild { Directory = second } };
+            var mods = Directory.CreateDirectory(Path.Combine(first, "mods")).FullName;
+            File.WriteAllText(Path.Combine(mods, "other.dll"), "keep");
+            Assert(!LauncherLocalMods.RemovesRadioFiles([repo], builds), "unrelated file");
+            var disabled = Path.Combine(mods, "BetterRadio-GameAudio.dll.disabled");
+            File.WriteAllText(disabled, "radio");
+            Assert(LauncherLocalMods.RemovesRadioFiles([first], []) &&
+                LauncherLocalMods.RemovesRadioFiles([repo], builds), "missing warning for disabled DLL");
+            Assert(!LauncherLocalMods.RemovesRadioFiles([second], builds) &&
+                !LauncherLocalMods.RemovesRadioFiles([], builds), "unrelated or retained build");
+            File.Delete(disabled);
+            Directory.CreateDirectory(Path.Combine(mods, "Better Radio"));
+            Assert(LauncherLocalMods.RemovesRadioFiles([first], builds), "missing warning for incomplete installation");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-menu"])
     {
         const string declaration = """

@@ -52,6 +52,11 @@ internal sealed partial class BetterRadioBridge
 
     internal static bool Supports(Target build) => Match(build) != null;
 
+    // An installed card identifies exactly one build. If it vanished, do not
+    // fall back to a different build, even when there is just one left.
+    internal static Target[] SelectTargets(IEnumerable<Target> installed, Target? pinned) =>
+        installed.Where(b => (pinned is null || b == pinned) && ValidDirectory(b)).Distinct().ToArray();
+
     internal static bool ValidToolDigest(long length, string sha256) =>
         length == ToolBytes && sha256 == ToolHash;
 

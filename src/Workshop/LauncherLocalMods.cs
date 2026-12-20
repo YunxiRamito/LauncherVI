@@ -55,7 +55,7 @@ internal static class LauncherLocalMods
                 // Only top-level loadable files. ZIPs remain available in the folder view.
                 foreach (var entry in Directory.EnumerateFiles(root).OrderBy(IsDisabledName))
                 {
-                    if (!IsToggleableName(entry) || !LauncherPaths.TryResolveFileInside(root, entry, out var full)
+                    if (!IsToggleableName(entry) || IsRadioFile(entry) || !LauncherPaths.TryResolveFileInside(root, entry, out var full)
                         || !seen.Add(Key(full))) continue;
                     result.Add(new(full, build?.Repo ?? "", build?.Version ?? "", build?.BuildId ?? "",
                         extras.Contains(Key(full)), !IsDisabledName(full)));
@@ -71,6 +71,23 @@ internal static class LauncherLocalMods
     }
 
     internal static bool IsRadioFile(string path) => LauncherPaths.IsRadioFile(path);
+
+    // Presence is useful for discovery and removal warnings only. The adapter
+    // must verify ownership and status before any radio operation.
+    internal static bool HasRadioFiles(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)) return false;
+        string mods = Path.Combine(directory, "mods");
+        if (!Directory.Exists(mods) || LauncherPaths.HasReparsePoint(directory, mods)) return false;
+        string owned = Path.Combine(mods, "Better Radio");
+        return LauncherPaths.TryResolveFileInside(mods, "BetterRadio-GameAudio.dll", out _) ||
+               LauncherPaths.TryResolveFileInside(mods, "BetterRadio-GameAudio.dll.disabled", out _) ||
+               (Directory.Exists(owned) && !LauncherPaths.HasReparsePoint(mods, owned));
+    }
+
+    internal static bool RemovesRadioFiles(IReadOnlyList<string> folders, IEnumerable<InstalledBuild> installed) =>
+        folders.Any(HasRadioFiles) || installed.Any(b => HasRadioFiles(b.Directory) &&
+            folders.Any(root => LauncherPaths.IsInside(root, b.Directory)));
 
     internal static string RadioNotice(string language) => Loc(language,
         "请在 Better Radio 专用菜单中管理电台文件。",

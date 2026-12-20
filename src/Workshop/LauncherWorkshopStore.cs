@@ -445,7 +445,7 @@ internal static partial class LauncherWorkshopStore
     internal const string DisabledSuffix = ".disabled";
 
     // A stale or imported record must not confer ownership of the radio tool's files.
-    private static bool ClaimsRadioFiles(WorkshopInstalledRecord record) =>
+    internal static bool ClaimsRadioFiles(WorkshopInstalledRecord record) =>
         LauncherWorkshopCatalogParser.IsRadio(record.Id) || LauncherLocalMods.IsRadioFile(record.InstalledPath) ||
         record.Files.Any(LauncherLocalMods.IsRadioFile) || record.DisabledFiles.Any(LauncherLocalMods.IsRadioFile);
 
@@ -527,7 +527,7 @@ internal static partial class LauncherWorkshopStore
         foreach (var r in records)
         {
             if (!string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(r.Id, item.Id, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(r.Id, item.Id, StringComparison.OrdinalIgnoreCase) || ClaimsRadioFiles(r))
                 continue;
             if (!IsRecordPresentOnDisk(r))
                 continue;
