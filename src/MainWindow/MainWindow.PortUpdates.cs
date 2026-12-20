@@ -5,6 +5,8 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -23,6 +25,7 @@ public sealed partial class MainWindow
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _portUpdateTimer;
     private CancellationTokenSource? _portUpdateAction;
     private bool _portUpdateRunning;
+    private bool _portUpdateDialogOpen;
 
     private void InitializePortUpdates()
     {
@@ -46,6 +49,8 @@ public sealed partial class MainWindow
                 DispatcherQueue.TryEnqueue(() => _ = RunPortUpdateCheckAsync(automatic: true));
             }, TaskContinuationOptions.OnlyOnRanToCompletion);
         }
+        else if (LauncherRuntime.Settings.Updates.AutoCheck)
+            _ = CheckWorkshopUpdatesAsync(startup: true);
     }
 
     private void DisposePortUpdates()
@@ -95,9 +100,10 @@ public sealed partial class MainWindow
 
     private async Task RunPortUpdateCheckAsync(bool automatic)
     {
-        if (_closed || _portUpdateRunning)
+        if (_closed || _portUpdateRunning || _portUpdateDialogOpen || (automatic && !LauncherRuntime.Settings.Updates.AutoCheck))
             return;
 
+        _ = CheckWorkshopUpdatesAsync();
         _portUpdateRunning = true;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _portUpdateAction = action;
@@ -172,9 +178,10 @@ public sealed partial class MainWindow
     private void PortUpdateApplyOne(string repo) => _ = ApplyPortUpdatesAsync([repo], silent: false);
 
     /// <summary>Redeploy the given ports from their newest release, one at a time.</summary>
-    private async Task ApplyPortUpdatesAsync(IReadOnlyList<string> repos, bool silent)
+    private async Task ApplyPortUpdatesAsync(IReadOnlyList<string> repos, bool silent,
+        UpdateCheckResult? checkedResult = null)
     {
-        if (_closed || _portUpdateRunning || repos.Count == 0)
+        if (_closed || _portUpdateRunning || _portUpdateDialogOpen || repos.Count == 0)
             return;
 
         _portUpdateRunning = true;
@@ -182,7 +189,7 @@ public sealed partial class MainWindow
         _portUpdateAction = action;
         try
         {
-            await ApplyPortUpdatesCoreAsync(repos, silent, action.Token).ConfigureAwait(true);
+            await ApplyPortUpdatesCoreAsync(repos, silent, action.Token, checkedResult).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
         {
@@ -313,47 +320,114 @@ public sealed partial class MainWindow
     private void LogPortUpdate(string message) => Engine.LauncherLog.Write("updates", message);
 
     /// <summary>Keep the title-bar chip in sync with the pending update count.</summary>
-    private void UpdatePortUpdateChip(UpdateCheckResult? result)
-    {
-        int count = result?.Updates.Count ?? 0;
-        if (UpdateChip is null)
-            return;
+    private void UpdatePortUpdateChip(UpdateCheckResult? result) =>
+        SetPortUpdateCount(result?.Updates.Count ?? 0);
 
-        if (count <= 0)
+    private async Task ShowPortUpdatesDialogAsync()
+    {
+        if (_closed || _portUpdateDialogOpen || PreferencesPane.IsOpen || _launchLoadingScreenOpen ||
+            Root.XamlRoot is not { } root)
+            return;
+        if (_portUpdateRunning)
         {
-            UpdateChip.Visibility = Visibility.Collapsed;
+            ShowLauncherNotice("ports.check", _text.Get("portUpdateList"), _text.Get("portUpdateChecking"));
+            return;
+        }
+        var snapshot = LauncherRuntime.Settings.Updates.LastResult;
+        if (snapshot is not { Updates.Count: > 0 })
+        {
+            UpdatePortUpdateChip(snapshot);
             return;
         }
 
-        UpdateChip.Visibility = Visibility.Visible;
-        UpdateChipText.Text = string.Format(_text.Get("portUpdateChip"), count);
-        AutomationProperties.SetName(UpdateChip, _text.Get("portUpdateChipTooltip"));
-        ToolTipService.SetToolTip(UpdateChip, _text.Get("portUpdateChipTooltip"));
-    }
-
-    private void UpdateChip_Click(object sender, RoutedEventArgs args)
-    {
-        if (PreferencesPane.IsOpen || _launchLoadingScreenOpen)
-            return;
-
-        // 跳到「首页 → 仓库目录 → 具体仓库 → 新版本」，焦点直接落在要更新的那一行。
-        if (LauncherRuntime.Settings.Updates.LastResult?.Updates.FirstOrDefault() is { } update)
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        var list = new StackPanel { Spacing = 8, Padding = new Thickness(0, 0, 14, 0) };
+        if (!_reduceMotion)
+            list.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 6 } };
+        if (!_highContrast)
         {
-            RepositoryPickerPanel.ShowVersion(update.Repo, update.LatestVersion);
-            return;
+            foreach (var (state, brush) in new[]
+                     { ("", "AccentBrush"), ("PointerOver", "LaunchHoverBrush"), ("Pressed", "LaunchPressedBrush") })
+            {
+                list.Resources["CheckBoxCheckBackgroundStrokeChecked" + state] = Root.Resources[brush];
+                list.Resources["CheckBoxCheckBackgroundFillChecked" + state] = Root.Resources[brush];
+                list.Resources["CheckBoxCheckGlyphForegroundChecked" + state] = Root.Resources["AccentLabelBrush"];
+            }
+        }
+        var dialog = LauncherDialog.Create(root, theme, _text.Get("portUpdateConfirmTitle"),
+            LauncherDialog.Scroll(list, maxHeight: 320),
+            primaryButtonText: _text.Get("portUpdateApply"),
+            closeButtonText: _text.Get("updateDialogLater"),
+            defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "PortUpdatesDialog");
+        AttachDialogBackSound(dialog);
+
+        var choices = new List<(CheckBox Box, string Repo, string Current, string Latest)>();
+        void SelectionChanged(object sender, RoutedEventArgs args)
+        {
+            PlayThemeSound("toggle");
+            dialog.IsPrimaryButtonEnabled = choices.Any(item => item.Box.IsChecked == true);
         }
 
-        SetMainInteractive(false);
+        foreach (var update in snapshot.Updates)
+        {
+            string versions = string.Format(_text.Get("portUpdateVersionFormat"),
+                string.IsNullOrWhiteSpace(update.CurrentLabel) ? update.CurrentVersion : update.CurrentLabel,
+                string.IsNullOrWhiteSpace(update.LatestLabel) ? update.LatestVersion : update.LatestLabel);
+            if (update.AssetSize > 0)
+                versions += " · " + LauncherPaths.FormatBytes(update.AssetSize);
+            var row = new StackPanel { Spacing = 2 };
+            row.Children.Add(new TextBlock
+            {
+                Text = update.Repo, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(theme.Text), TextWrapping = TextWrapping.Wrap,
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = versions, FontSize = 12, Foreground = new SolidColorBrush(theme.Muted),
+                TextWrapping = TextWrapping.Wrap,
+            });
+            var box = new CheckBox
+            {
+                Content = row, IsChecked = true, MinWidth = 0,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            AutomationProperties.SetAutomationId(box, "PortUpdate_" + LauncherPaths.SafeSegment(update.Repo));
+            AutomationProperties.SetName(box, $"{update.Repo} · {versions}");
+            box.Checked += SelectionChanged;
+            box.Unchecked += SelectionChanged;
+            choices.Add((box, update.Repo, update.CurrentVersion, update.LatestVersion));
+            list.Children.Add(box);
+        }
+
+        // A periodic check can also apply updates silently. Don't race it against the user's selection.
+        _portUpdateDialogOpen = true;
         try
         {
-            PreferencesPane.Open(SettingsButton, _reduceMotion, _text.Get, "updates");
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "updates") != ContentDialogResult.Primary)
+                return;
         }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException
-                                          or System.Runtime.InteropServices.COMException)
+        finally
         {
-            // 面板没开成时必须把交互还回去，否则主界面永久置灰。
-            LauncherLog.Write("ui", $"打开更新面板失败：{error.Message}");
-            RefreshMainInteractive();
+            _portUpdateDialogOpen = false;
         }
+        if (_closed || _launchLoadingScreenOpen || _lifetime.IsCancellationRequested)
+            return;
+
+        var selected = choices.Where(item => item.Box.IsChecked == true).ToArray();
+        if (selected.Length == 0)
+            return;
+        var current = LauncherRuntime.Settings.Updates.LastResult;
+        if (current is null || selected.Any(item =>
+                current.Updates.FirstOrDefault(update => LauncherRepositoryInstall.Same(update.Repo, item.Repo))
+                    is not { } live || live.CurrentVersion != item.Current || live.LatestVersion != item.Latest))
+        {
+            UpdatePortUpdateChip(current);
+            ShowLauncherNotice("ports.changed", _text.Get("portUpdateList"), _text.Get("portUpdateChanged"));
+            return;
+        }
+        await ApplyPortUpdatesAsync(selected.Select(item => item.Repo).ToArray(), silent: false, checkedResult: current);
     }
 }

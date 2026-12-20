@@ -17,6 +17,7 @@ int failed = 0;
 
 void Check(string name, Action body)
 {
+    if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
     try
     {
         body();
@@ -56,9 +57,182 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--mod-updates"])
+    {
+        Check("Mod version direction and source", () =>
+        {
+            var record = new WorkshopInstalledRecord { Kind = "mod" };
+            foreach (var (from, to) in new[] { ("v6", "v10"), ("1.9", "1.10"), ("1.2.0-rc.2", "1.2"),
+                ("2026.12.1.3", "2026.12.2"), ("1.0-beta2", "1.0-rc1") })
+            {
+                record.Version = from;
+                Assert(LauncherWorkshopStore.HasModUpdate(record, to), $"{from} → {to}");
+                record.Version = to;
+                Assert(!LauncherWorkshopStore.HasModUpdate(record, from), $"downgrade {to} → {from}");
+            }
+            record.Version = "1.2";
+            foreach (string to in new[] { "1.2", "V1.2.0.0", "1.2+repack", "latest", "", "release" })
+                Assert(!LauncherWorkshopStore.HasModUpdate(record, to), "ambiguous " + to);
+            record.SourceType = "local";
+            Assert(!LauncherWorkshopStore.HasModUpdate(record, "2"), "local Mod update");
+        });
+        Check("Mod update selection, compatibility, ownership and stale records", () =>
+        {
+            var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "mod-updates.json"));
+            var targets = new[] { "first", "second" }.Select(id =>
+                new ModTargetBuild("demo/mod", "1", id, Directory.CreateDirectory(Path.Combine(testRoot, id)).FullName)).ToArray();
+            byte[] zip = CreateZipBytes(("mods/sample.dll", "old"u8.ToArray()));
+            using var http = new HttpClient(new MockZipHandler(() => zip));
+            var mod = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+                {"items":[{"kind":"mod","id":"sample","version":"1.0","package":{"url":"workshop/mods/sample.zip"}}]}
+                """).Items.Single() with { PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
+            ModBatchOperationResult Apply(WorkshopItem item, IReadOnlyList<ModTargetBuild> builds, WorkshopModUpdate? update = null) =>
+                LauncherWorkshopStore.SyncModAcrossReposAsync(item, builds, [], null, default, registry, http, _ => null,
+                    update: update).GetAwaiter().GetResult();
+            Assert(Apply(mod, targets).InstalledCount == 2, "install both builds");
+            zip = CreateZipBytes(("mods/sample.dll", "new"u8.ToArray()));
+            var next = mod with { Version = "1.1", PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
+            var records = registry.Load();
+            var updates = LauncherWorkshopStore.FindModUpdates([next, next], records, targets);
+            Assert(updates.Count == 2 && updates.Select(u => u.Item.Id).Distinct().Count() == 1, "distinct mod and builds");
+            Assert(LauncherWorkshopStore.FindModUpdates([next with { MinLauncherVersion = "999.0" },
+                next with { Id = "unknown" }], records, targets).Count == 0, "incompatible or not installed");
+            Assert(LauncherWorkshopStore.FindModUpdates([next with { TargetRepos = ["unsupported"] }], records, targets).Count == 0,
+                "wrong repo");
+            var update = updates.Single(u => u.Build == targets[0]);
+            var secondUpdate = updates.Single(u => u.Build == targets[1]);
+            var shared = update with { Item = next with { Id = "shared" } };
+            var child = update with { Item = next with { Id = "child", Dependencies = ["shared"] } };
+            var other = update with { Item = next with { Id = "other", Dependencies = ["shared"] } };
+            var calls = new List<string>();
+            var batch = LauncherWorkshopStore.RunModUpdatesAsync([child, other, shared, shared, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    calls.Add(entry.Item.Id);
+                    return Task.FromResult((true, "ok"));
+                }, default).GetAwaiter().GetResult();
+            Assert(calls.SequenceEqual(["shared", "child", "other", "sample"]) && batch.All(r => r.Ok),
+                "one prerequisite update before both consumers");
+            calls.Clear();
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([child, other, shared, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    calls.Add(entry.Item.Id);
+                    if (entry == shared) throw new IOException("modified");
+                    return Task.FromResult((true, "ok"));
+                }, default).GetAwaiter().GetResult();
+            Assert(calls.SequenceEqual(["shared", "sample"]) && batch.Count(r => r.Ok) == 1 &&
+                batch.Count(r => r.Message == "dependency") == 2, "continue independent updates after an error");
+            using var stop = new CancellationTokenSource();
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([child, secondUpdate], "dependency",
+                (entry, index) =>
+                {
+                    stop.Cancel();
+                    return Task.FromResult((true, "ok"));
+                }, stop.Token).GetAwaiter().GetResult();
+            Assert(batch.Count == 1 && batch[0].Update == child, "unchecked prerequisite was scheduled or cancellation lost");
+            string first = Path.Combine(targets[0].Directory, "mods", "sample.dll");
+            string second = Path.Combine(targets[1].Directory, "mods", "sample.dll");
+            File.WriteAllText(first, "custom");
+            Assert(!Apply(next, [targets[0]], update).Ok && File.ReadAllText(first) == "custom", "protect edits");
+            File.WriteAllText(first, "old");
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                try
+                {
+                    LauncherWorkshopStore.SyncModAcrossReposAsync(next, [targets[0]], [], null, cancelled.Token,
+                        registry, http, _ => null, update: update).GetAwaiter().GetResult();
+                    throw new InvalidOperationException("Cancelled update completed.");
+                }
+                catch (OperationCanceledException) { }
+                Assert(File.ReadAllText(first) == "old" && registry.Load().All(r => r.Version == "1.0"), "cancel changed files");
+            }
+            string outside = Directory.CreateDirectory(Path.Combine(testRoot, "outside")).FullName;
+            string link = Path.Combine(targets[0].Directory, "redirect");
+            string external = Path.Combine(outside, "old.dll");
+            File.WriteAllText(external, "outside");
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    // Directory junctions do not require Developer Mode or elevated symbolic-link privileges.
+                    var createLink = new System.Diagnostics.ProcessStartInfo("pwsh")
+                    {
+                        UseShellExecute = false, CreateNoWindow = true,
+                        ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                            "New-Item -ItemType Junction -Path $env:MOD_TEST_LINK -Target $env:MOD_TEST_TARGET -ErrorAction Stop | Out-Null" },
+                        Environment = { ["MOD_TEST_LINK"] = link, ["MOD_TEST_TARGET"] = outside },
+                    };
+                    using var helper = System.Diagnostics.Process.Start(createLink)!;
+                    helper.WaitForExit();
+                    Assert(helper.ExitCode == 0 && new DirectoryInfo(link).LinkTarget is not null, "junction setup");
+                }
+                else Directory.CreateSymbolicLink(link, outside);
+                var record = update.Installed;
+                record.Files.Add("redirect/old.dll");
+                record.FileHashes["redirect/old.dll"] = Sha256Hex("outside"u8.ToArray());
+                registry.Upsert(record);
+                Assert(!Apply(next, [targets[0]], update).Ok && File.ReadAllText(external) == "outside"
+                    && File.ReadAllText(first) == "old", "linked ledger path must block the update before backup");
+                record.Files.Remove("redirect/old.dll");
+                record.FileHashes.Remove("redirect/old.dll");
+                registry.Upsert(record);
+                Console.WriteLine("PASS  Reparse-point source retained");
+            }
+            finally
+            {
+                if (new DirectoryInfo(link).LinkTarget is not null) Directory.Delete(link);
+            }
+            batch = LauncherWorkshopStore.RunModUpdatesAsync([update], "dependency", (entry, index) =>
+            {
+                var applied = Apply(entry.Item, [entry.Build], entry);
+                return Task.FromResult((applied.Ok, applied.Summary));
+            }, default).GetAwaiter().GetResult();
+            Assert(batch.Single().Ok, "install selected update");
+            Assert(File.ReadAllText(first) == "new" && File.ReadAllText(second) == "old", "apply selected build only");
+            Assert(!Apply(next, [targets[0]], update).Ok, "stale record");
+            Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Single().Build == targets[1],
+                "remaining update");
+            File.Delete(second);
+            Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Count == 0, "missing files");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args is ["--workshop-compatibility"])
     {
         Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--preview-fixtures", var artwork])
+    {
+        Check("Workshop Windows image decoder", () => WorkshopPreviewChecks.CheckImagesAsync(artwork).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--previews"])
+    {
+        Check("Workshop preview origins, first screenshot, theme merge and static formats",
+            () => WorkshopPreviewChecks.RunAsync().GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--package-routes"])
+    {
+        Check("Workshop and theme package routes", () => LauncherWorkshopStore.CheckPackageRoutesAsync(testRoot).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--mod-conflicts"])
+    {
+        Check("Workshop DLL ownership and build isolation", () => WorkshopModConflictChecks.Run(testRoot));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--xbox-trigger", var fixtures])
+    {
+        Check("Xbox trigger verified SDL replacement", () => XboxTriggerChecks.Run(testRoot, fixtures));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--leonidasub"])
+    {
+        Check("LeonidaSub subtitle download and validation", () => LeonidaSubChecks.Run(testRoot));
         return failed == 0 ? 0 : 1;
     }
 
@@ -883,6 +1057,115 @@ try
     });
 
     Check("Workshop minimum launcher version gate", MinimumChecks.Run);
+
+    Check("VISE automatic prerequisite installs once across fresh targets, preserving external loaders and settings", () =>
+    {
+        byte[] runtimeZip = CreateZipBytes(
+            ("proxy/xinput1_4.dll", "xinput"u8.ToArray()), ("proxy/vise_core.dll", "core"u8.ToArray()),
+            ("proxy/ViceHook.dll", "compat"u8.ToArray()), ("proxy/vise.ini", "defaults"u8.ToArray()),
+            ("proxy/profiles/1.0.2.1.json", "{}"u8.ToArray()), ("proxy/profiles/natives.1.0.2.1.json", "{}"u8.ToArray()),
+            ("licenses/VISE.txt", "license"u8.ToArray()));
+        byte[] pluginZip = CreateZipBytes(("plugins/sample.asi", "sample"u8.ToArray()));
+        var (items, _, _) = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+        {
+            items = new object[] {
+                new { id = "community.vise", kind = "mod", packageMode = "mod-package", version = "0.9.1",
+                    installLayout = "proxy-root", proxyFiles = new[] { "xinput1_4.dll" },
+                    package = new { url = "workshop/vise.zip", sha256 = Sha256Hex(runtimeZip), sizeBytes = runtimeZip.Length } },
+                new { id = "community.sample", kind = "mod", packageMode = "mod-package", version = "1.0",
+                    installLayout = "vise-plugins",
+                    visePackage = new { url = "workshop/sample.zip", sha256 = Sha256Hex(pluginZip), sizeBytes = pluginZip.Length } },
+            }
+        }));
+        var runtime = items.Single(i => i.Id == "community.vise");
+        var plugin = items.Single(i => i.Id == "community.sample");
+        var plan = LauncherWorkshopCatalogParser.ResolveDependencies(plugin, items, new HashSet<string>());
+        Assert(plan.MissingDependencies.Single() == runtime, "runtime prerequisite not inferred");
+        Assert(LauncherWorkshopCatalogParser.ResolveDependencies(plugin, items, new HashSet<string> { runtime.Id })
+            .MissingDependencies.Count == 0, "existing VISE should be reused");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "auto-vise.json"));
+        ModTargetBuild NewBuild(string name, string exe)
+        {
+            string root = Path.Combine(testRoot, "auto-vise", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root, exe))!);
+            File.WriteAllText(Path.Combine(root, exe), "runner");
+            return new("test/" + name, "v1", "default", root, exe);
+        }
+        var direct = NewBuild("root", "game.exe");
+        var nested = NewBuild("nested", "bin/game.exe");
+        var existing = NewBuild("external", "bin/game.exe");
+        var conflict = NewBuild("conflict", "game.exe");
+        var standalone = NewBuild("standalone", "game.exe");
+        Directory.CreateDirectory(Path.Combine(standalone.Directory, "mods"));
+        File.WriteAllText(Path.Combine(standalone.Directory, "mods", "ViceHook.dll"), "standalone");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(standalone, runtime), "standalone ViceHook must block automatic setup");
+        var duplicate = NewBuild("duplicate", "bin/game.exe");
+        Directory.CreateDirectory(Path.Combine(existing.Directory, "bin/vise"));
+        File.WriteAllText(Path.Combine(existing.Directory, "bin/vise/vise_core.dll"), "manual");
+        File.WriteAllText(Path.Combine(duplicate.Directory, "bin/vise_core.dll"), "one");
+        File.WriteAllText(Path.Combine(duplicate.Directory, "vise_core.dll"), "two");
+        File.WriteAllText(Path.Combine(conflict.Directory, "xinput1_4.dll"), "other");
+        string settings = Path.Combine(nested.Directory, "bin/vise.ini");
+        File.WriteAllText(settings, "mine");
+        var targets = new[] { direct, nested, existing, duplicate };
+        var fresh = targets.Where(t => LauncherWorkshopStore.CanAddViseRuntime(t, runtime)).ToList();
+        Assert(fresh.SequenceEqual([direct, nested]), "incorrect set of fresh targets");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(direct, runtime with { TargetRepos = ["other/repo"] }), "unsupported runner");
+        Assert(!LauncherWorkshopStore.CanAddViseRuntime(direct, runtime with { PackageSha256 = null }), "missing runtime hash");
+        int requests = 0;
+        using var http = new HttpClient(new MockZipHandler(() => { requests++; return runtimeZip; }));
+        ModBatchOperationResult Install(WorkshopItem item, IReadOnlyList<ModTargetBuild> builds, HttpClient client) =>
+            LauncherWorkshopStore.SyncModAcrossReposAsync(item, builds, [], null, default, reg, client, _ => null).GetAwaiter().GetResult();
+        var install = Install(runtime, fresh, http);
+        Assert(install.Ok && requests == 1 && install.InstalledCount == 2, install.Summary);
+        Assert(!Install(runtime, [standalone], http).Ok && !File.Exists(Path.Combine(standalone.Directory, "vise_core.dll")),
+            "standalone ViceHook must block direct installation");
+        Assert(File.ReadAllText(settings) == "mine" && !File.Exists(Path.Combine(nested.Directory, "vise_core.dll")), "user settings or bin prefix");
+        Assert(!Install(runtime, [conflict], http).Ok && File.ReadAllText(Path.Combine(conflict.Directory, "xinput1_4.dll")) == "other"
+            && !File.Exists(Path.Combine(conflict.Directory, "vise_core.dll")), "overwrote conflicting proxy");
+        using var pluginHttp = new HttpClient(new MockZipHandler(() => pluginZip));
+        var plugins = Install(plugin, [direct, nested, existing], pluginHttp);
+        Assert(plugins.Ok && plugins.InstalledCount == 3, plugins.Summary);
+        foreach (var (build, prefix) in new[] { (direct, ""), (nested, "bin/"), (existing, "bin/vise/") })
+        {
+            string loader = Path.Combine(build.Directory, prefix);
+            Assert(File.Exists(Path.Combine(loader, "plugins/sample.asi")), "plugin misplaced");
+            var runtimeRecord = reg.FindForTarget("mod", runtime.Id, build.Repo, build.Directory);
+            if (runtimeRecord is not null)
+                Assert(!LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok, "removed active prerequisite");
+            var pluginRecord = reg.FindForTarget("mod", plugin.Id, build.Repo, build.Directory)!;
+            Assert(LauncherWorkshopStore.UninstallModRecord(pluginRecord, reg, _ => null).Ok &&
+                File.Exists(Path.Combine(loader, "vise_core.dll")), "plugin removed prerequisite");
+            if (runtimeRecord is not null)
+            {
+                File.WriteAllText(Path.Combine(loader, "ViceHook.dll"), "replacement");
+                Assert(LauncherWorkshopStore.UninstallModRecord(runtimeRecord, reg, _ => null).Ok &&
+                    File.ReadAllText(Path.Combine(loader, "ViceHook.dll")) == "replacement" &&
+                    !File.Exists(Path.Combine(loader, "xinput1_4.dll")), "incorrect runtime ownership");
+            }
+        }
+        Assert(File.ReadAllText(settings) == "mine" && File.ReadAllText(Path.Combine(existing.Directory, "bin/vise/vise_core.dll")) == "manual",
+            "modified external files during uninstall");
+
+        var old = NewBuild("migration-origin", "bin/game.exe");
+        var next = NewBuild("migration-next", "game.exe");
+        Assert(Install(runtime, [old], http).Ok && Install(plugin, [old], pluginHttp).Ok, "migration setup failed");
+        var upgraded = new InstalledBuild { Repo = old.Repo, Version = "v2", BuildId = "default",
+            Directory = next.Directory, FileName = next.FileName };
+        var result = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgraded, reg, _ => null);
+        Assert(result.MigratedCount == 2 && File.Exists(Path.Combine(next.Directory, "xinput1_4.dll")) &&
+            File.Exists(Path.Combine(next.Directory, "plugins/sample.asi")) &&
+            !Directory.Exists(Path.Combine(next.Directory, "bin")), "runtime and plugin must migrate in order to the new runner directory");
+        var tracked = reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!;
+        Assert(LauncherWorkshopStore.SetModEnabled(tracked, false, reg, _ => null).Ok &&
+            !LauncherWorkshopStore.CanAddViseRuntime(next, runtime), "disabled loader must not be silently replaced");
+        Assert(LauncherWorkshopStore.SetModEnabled(reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!,
+            true, reg, _ => null).Ok, "failed to re-enable runtime");
+        byte[] incomplete = CreateZipBytes(("proxy/xinput1_4.dll", "truncated"u8.ToArray()));
+        using var incompleteHttp = new HttpClient(new MockZipHandler(() => incomplete));
+        Assert(!Install(runtime with { PackageSha256 = Sha256Hex(incomplete) }, [next], incompleteHttp).Ok &&
+            File.ReadAllText(Path.Combine(next.Directory, "xinput1_4.dll")) == "xinput", "malformed update replaced loader");
+    });
 
     Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
     {

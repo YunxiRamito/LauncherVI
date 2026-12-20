@@ -222,6 +222,7 @@ public sealed partial class SettingsPane : UserControl
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
+        _focusFrost.Attach(WorkshopControl.McpServiceButton);
         ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
@@ -621,6 +622,8 @@ public sealed partial class SettingsPane : UserControl
     {
         var previousNickname = _nickname;
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
+        // Only the active account supplies a UID. The browser handles its own session.
+        WorkshopControl.SetMcpAccess(_uid is not null);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
         _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);
         _canEditAccountPreferences = canEditPreferences && _nickname is not null;
@@ -657,6 +660,12 @@ public sealed partial class SettingsPane : UserControl
         RankValue.Visibility = badges.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    internal void RefreshRankStyles()
+    {
+        if (_accountPreferencesReady && !_accountPreferenceDirty && !_accountPreferenceBusy && _accountPreferences is { } prefs)
+            SetAccountPreferences(prefs, AccountPreferencesStatus.Text);
+    }
+
     internal void SetAccountPreferences(LauncherAccountPreferencesResponse? result, string? status = null)
     {
         // An earlier request can complete after local sign-out or a route change.
@@ -687,7 +696,8 @@ public sealed partial class SettingsPane : UserControl
                 new LauncherPreferenceOption("none", _text("accountPreferenceNone")),
                 new LauncherPreferenceOption("custom", _text("accountPreferenceCustom")),
             };
-            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text, result.Preferences.Color, _highContrast, _reduceMotion);
+            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text, result.Preferences.Color,
+                _highContrast, _reduceMotion, _launcherText?.Language);
             AccountTitleListView.ItemsSource = titleOptions;
             AccountColorComboBox.SelectedValue = result.Preferences.Color;
             string mode = result.Preferences.RankTags is null ? "auto" : result.Preferences.RankTags.Length == 0 ? "none" : "custom";
@@ -968,7 +978,7 @@ public sealed partial class SettingsPane : UserControl
 
         AccountDanmakuStyleLimited.Text = _text("styleLimited");
         AccountDanmakuStyleLimited.Visibility = _accountDanmakuStyle?.Limited == true ? Visibility.Visible : Visibility.Collapsed;
-        AccountDanmakuStyleSwatch.Fill = _accountDanmakuStyle is { } style && LauncherPalette.TryParseColor(style.Accent, out var color)
+        AccountDanmakuStyleSwatch.Fill = _accountDanmakuStyle is { } style && LauncherPalette.TryParseColor(style.DisplayAccent, out var color)
             ? Brush(color) : (Brush)Resources["CardBrush"];
         AccountDanmakuStyleSwatch.Visibility = _accountDanmakuStyle is null ? Visibility.Collapsed : Visibility.Visible;
         AccountDanmakuStyleValue.Text = _accountDanmakuStyle switch
@@ -2356,6 +2366,7 @@ public sealed partial class SettingsPane : UserControl
                 args.Handled = true;
                 int direction = key == VirtualKey.Right ? 1 : -1;
                 var next = repositoryPage ? RepositorySettingsControl.FindHorizontalStop(previewField, direction)
+                    : workshopPage ? WorkshopControl.FindHorizontalStop(previewField, direction)
                     : generalPage ? FindGeneralHorizontalStop(previewField, direction)
                     : updatesPage ? FindUpdateHorizontalStop(previewField, direction)
                     : launchParamsPage ? LaunchParamsControl.FindHorizontalStop(previewField, direction)

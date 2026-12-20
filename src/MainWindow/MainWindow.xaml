@@ -28,6 +28,19 @@
             <SolidColorBrush x:Key="FocusHaloBrush" Color="#F8F5F8" />
             <SolidColorBrush x:Key="BadgeBrush" Color="#FCE4EE" />
             <SolidColorBrush x:Key="BadgeLabelBrush" Color="#B1255C" />
+            <Style x:Key="TitleUpdateButtonStyle" TargetType="Button">
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Padding" Value="9,3" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="Height" Value="24" />
+                <Setter Property="Background" Value="{StaticResource BadgeBrush}" />
+                <Setter Property="Foreground" Value="{StaticResource BadgeLabelBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource FocusBrush}" />
+                <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource FocusHaloBrush}" />
+            </Style>
             <!-- 仓库面板的语义色（可部署 / 已部署 / New 标记）。这里的初值只是占位：
                  启动时由 MainWindow.Appearance 的 SetBrush 按调色板重写，别照抄去别处用。 -->
             <SolidColorBrush x:Key="RepositoryDeployableBrush" Color="#D62B6C" />
@@ -218,22 +231,20 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition x:Name="CaptionInset" Width="0" />
                 </Grid.ColumnDefinitions>
-                <StackPanel x:Name="TitleBarContent" Opacity="0" Orientation="Horizontal" Spacing="11" VerticalAlignment="Center" Margin="26,0,0,0">
-                    <TextBlock Foreground="{StaticResource TextBrush}" FontSize="22" FontWeight="SemiBold" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
-                    <Border x:Name="VersionBadge" VerticalAlignment="Center" Padding="6,3" CornerRadius="4" Background="{StaticResource BadgeBrush}">
-                        <TextBlock x:Name="VersionBadgeText" Text="v0.1.1.0" Foreground="{StaticResource BadgeLabelBrush}" FontSize="10" FontWeight="SemiBold" />
-                    </Border>
-                    <Button x:Name="UpdateChip" VerticalAlignment="Center" Padding="9,3" MinHeight="0" Height="24"
-                            Background="{StaticResource BadgeBrush}" Foreground="{StaticResource BadgeLabelBrush}"
-                            BorderThickness="0" CornerRadius="4" Visibility="Collapsed"
-                            FocusVisualPrimaryBrush="{StaticResource FocusBrush}" FocusVisualSecondaryBrush="{StaticResource FocusHaloBrush}"
-                            AutomationProperties.AutomationId="UpdateChip" Click="UpdateChip_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE895;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" />
-                            <TextBlock x:Name="UpdateChipText" FontSize="10" FontWeight="Medium" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
+                <Grid x:Name="TitleBarContent" Opacity="0" ColumnSpacing="11" VerticalAlignment="Center" Margin="26,0,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="TitleBrand" Orientation="Horizontal" Spacing="11">
+                        <TextBlock Foreground="{StaticResource TextBrush}" FontSize="22" FontWeight="SemiBold" AutomationProperties.Name="Launcher VI"><Run Text="Launcher " /><Run Text="VI" Foreground="{StaticResource GreetingAccentBrush}" /></TextBlock>
+                        <Border x:Name="VersionBadge" VerticalAlignment="Center" Padding="6,3" CornerRadius="4" Background="{StaticResource BadgeBrush}">
+                            <TextBlock x:Name="VersionBadgeText" Text="v0.1.1.0" Foreground="{StaticResource BadgeLabelBrush}" FontSize="10" FontWeight="SemiBold" />
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="TitleUpdateHost" Grid.Column="1" Orientation="Horizontal"
+                                Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left" />
+                </Grid>
                 <StackPanel x:Name="TitleBarRight" Opacity="0" Grid.Column="1" Orientation="Horizontal" Spacing="0"
                             VerticalAlignment="Center">
                     <Button x:Name="AiTitleButton" Width="48" Height="36" Padding="0" Background="Transparent"

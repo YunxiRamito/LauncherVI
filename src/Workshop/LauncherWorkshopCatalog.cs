@@ -32,11 +32,16 @@ internal sealed record WorkshopItem(
     bool BackupNotice = false,
     IReadOnlyDictionary<string, string>? BackupNoticeTexts = null,
     IReadOnlyList<string>? Dependencies = null,
-    IReadOnlyDictionary<string, string>? Changelogs = null)
+    IReadOnlyDictionary<string, string>? Changelogs = null,
+    Uri? PreviewImage = null)
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
 
-    internal IReadOnlyList<string> EffectiveDependencies => Dependencies ?? [];
+    internal IReadOnlyList<string> EffectiveDependencies =>
+        Kind == "mod" && InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        Dependencies?.Contains(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparer.OrdinalIgnoreCase) != true
+            ? [LauncherWorkshopCatalogParser.ViseRuntimeId, .. Dependencies ?? []]
+            : Dependencies ?? [];
 
     internal bool IsThemeBlocked(bool themePlaybackSupported) =>
         !themePlaybackSupported && string.Equals(Kind, "theme", StringComparison.OrdinalIgnoreCase);
@@ -121,12 +126,14 @@ internal static class LauncherWorkshopCatalogParser
     internal const string PublicAssetsBaseUrl = "https://dl.ramirinko.top/";
     internal const string WebWorkshopSubmitUrl = "https://vi.ramirinko.top/workshop/#submit";
     internal const string WebWorkshopDocsUrl = "https://vi.ramirinko.top/workshop/docs/";
+    internal const string WorkshopMcpClientUrl = "https://console.ramirinko.top/api/admin/launcher/workshop-mcp/client";
 
     internal const string LayoutModsDir = "mods-dir";
     internal const string LayoutAutoLarp = "auto-larp";
     internal const string LayoutProxyRoot = "proxy-root";
     internal const string LayoutAppDataMods = "appdata-mods";
     internal const string LayoutVisePlugins = "vise-plugins";
+    internal const string ViseRuntimeId = "community.vise";
 
     private const int MaxProxyFiles = 8;
     private const int MaxProxyMarkerLength = 128;
@@ -145,6 +152,20 @@ internal static class LauncherWorkshopCatalogParser
         LayoutAppDataMods,
         LayoutVisePlugins,
     };
+
+    // Artwork uses a narrower policy than install packages. Check the unnormalized
+    // path first so URI decoding cannot hide a traversal or an alternate authority.
+    internal static Uri? PreviewUri(string? raw, bool theme)
+    {
+        if (raw is not { Length: > 0 and <= 512 } ||
+            !raw.StartsWith(PublicAssetsBaseUrl + (theme ? "theme-packs/" : "workshop/"), StringComparison.Ordinal))
+            return null;
+        foreach (string part in raw[PublicAssetsBaseUrl.Length..].Split('/'))
+            if (part.Length is 0 or > 128 || part is "." or ".." ||
+                part.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.'))) return null;
+        return Path.GetExtension(raw).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp"
+            ? new Uri(raw, UriKind.Absolute) : null;
+    }
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
     {
@@ -526,7 +547,10 @@ internal static class LauncherWorkshopCatalogParser
                     BackupNotice: backupNotice,
                     BackupNoticeTexts: backupNoticeTexts,
                     Dependencies: dependencies,
-                    Changelogs: changelogs));
+                    Changelogs: changelogs,
+                    PreviewImage: item.TryGetProperty("screenshots", out var shots) && shots.ValueKind == JsonValueKind.Array &&
+                        shots.GetArrayLength() > 0 && shots[0].ValueKind == JsonValueKind.String
+                            ? PreviewUri(shots[0].GetString(), theme: false) : null));
             }
         }
 
@@ -585,7 +609,8 @@ internal static class LauncherWorkshopCatalogParser
                     Featured: false,
                     PublishedAt: string.Empty,
                     Changelog: string.Empty,
-                    ThemeEntry: pack));
+                    ThemeEntry: pack,
+                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true)));
             }
         }
 

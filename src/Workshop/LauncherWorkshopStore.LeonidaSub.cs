@@ -1,0 +1,140 @@
+using System.IO.Compression;
+using System.Net.Http;
+using System.Security.Cryptography;
+
+namespace LauncherVI;
+
+internal static partial class LauncherWorkshopStore
+{
+    // Only this reviewed program archive can request the pinned subtitle data.
+    private const string LeonidaProgramSha256 = "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787";
+    private const string LeonidaRelease =
+        "https://dl.ramirinko.top/workshop/data/leonidasub/2026.12.7/";
+    private const string LeonidaDbRoot = "plugins/LeonidaSub/db/";
+    private const double LeonidaProgramShare = 0.01;
+    private const double LeonidaDataShare = 0.97;
+
+    internal static IProgress<double>? LeonidaProgramProgress(WorkshopItem item, IProgress<double>? progress) =>
+        progress != null && string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase)
+            ? new LeonidaProgress(progress, 0, LeonidaProgramShare)
+            : progress;
+
+    private sealed record LeonidaArchive(string Channel, long Bytes, string Digest, (string File, long Bytes)[] Members);
+
+    // Member sizes from Rakanrkk/LeonidaSub v0.2.1 crates/leonida-pack/subtitles.json.
+    // Pin the whole release assets, including their ZIP metadata, before reading any entry.
+    // leonida-db/src/npc.rs also accepts the original fingerprints.sqlite as its tracks source.
+    private static readonly LeonidaArchive[] LeonidaLibraries =
+    [
+        new("Music", 50_673_095, "b8fa55e98699c6a19a0a9612b8650a69946d120b3231d70df1e56ea6a59be3d8",
+            [("subtitles.zh-Hans.sqlite", 4_603_904), ("subtitles.zh-Hant.sqlite", 4_603_904), ("tracks.sqlite", 2_981_888)]),
+        new("Radio", 36_241_317, "752cbc5989043e1823670ee5f25161eb730424a6d623ffcccd90371cb5705186",
+            [("subtitles.zh-Hans.sqlite", 6_737_920), ("subtitles.zh-Hant.sqlite", 6_733_824), ("tracks.sqlite", 7_536_640)]),
+        new("NPC", 83_148_109, "59e95a3fbc1a602ab12f02780d0c74ffccabf9b3a3e5015f47881e62a3efc991",
+            [("conversations.json", 5_193_325), ("fingerprints.sqlite", 53_387_264), ("subtitles.zh-Hans.sqlite", 40_484_864)])
+    ];
+
+    private static bool IsLeonidaPackage(WorkshopItem item) =>
+        item.Kind == "mod" && item.Version == "0.2.1" && item.PackageMode == "mod-package" &&
+        item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        string.Equals(item.PackageSha256, LeonidaProgramSha256, StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task AppendLeonidaSubAsync(WorkshopItem item, string tempFile, IProgress<double>? progress,
+        CancellationToken cancellation, HttpClient? httpClientOverride, string language)
+    {
+        if (!string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase)) return;
+        if (!IsLeonidaPackage(item))
+            throw new InvalidDataException(Loc(language,
+                "此版本的 LeonidaSub 与字幕库不匹配。", "此版本的 LeonidaSub 與字幕庫不相符。",
+                "This LeonidaSub release does not match the subtitle libraries.",
+                "この LeonidaSub は字幕ライブラリに対応していません。"));
+
+        await MergeLeonidaLibrariesAsync(tempFile, LeonidaProgramSha256, LeonidaLibraries, progress,
+            cancellation, httpClientOverride, language).ConfigureAwait(false);
+    }
+
+    private static async Task MergeLeonidaLibrariesAsync(string tempFile, string programHash,
+        LeonidaArchive[] libraries, IProgress<double>? progress, CancellationToken cancellation,
+        HttpClient? httpClientOverride, string language)
+    {
+        string candidate = tempFile + $".{Guid.NewGuid():N}.merge";
+        string asset = candidate + ".download";
+        string invalid = Loc(language,
+            "LeonidaSub 字幕库校验失败，已停止安装。", "LeonidaSub 字幕庫驗證失敗，已停止安裝。",
+            "LeonidaSub subtitle verification failed. Installation stopped.",
+            "LeonidaSub の字幕ライブラリを検証できなかったため、インストールを中止しました。");
+        try
+        {
+            cancellation.ThrowIfCancellationRequested();
+            using (var source = File.OpenRead(tempFile))
+            {
+                if (source.Length is <= 0 or > MaxPackageBytes ||
+                    !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(source, cancellation).ConfigureAwait(false)),
+                        programHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException(invalid);
+                source.Position = 0;
+                using var program = new ZipArchive(source, ZipArchiveMode.Read);
+                long remaining = MaxPackageBytes * 2 - libraries.Sum(a => a.Members.Sum(m => m.Bytes));
+                using var output = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                using var zip = new ZipArchive(output, ZipArchiveMode.Create);
+                foreach (var file in program.Entries)
+                {
+                    if (file.Name.Length == 0) continue;
+                    if (file.Length > remaining || file.FullName.Replace('\\', '/').TrimStart('/')
+                        .StartsWith(LeonidaDbRoot, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException(invalid);
+                    remaining -= file.Length;
+                    await CopyMember(file, file.FullName, file.Length).ConfigureAwait(false);
+                }
+
+                long downloaded = 0, total = libraries.Sum(a => a.Bytes);
+                progress?.Report(LeonidaProgramShare);
+                foreach (var library in libraries)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var uri = new Uri($"{LeonidaRelease}LocalizationPlus-Database-{library.Channel}-2026.12.7.zip");
+                    var meter = progress is null ? null : new LeonidaProgress(progress,
+                        LeonidaProgramShare + LeonidaDataShare * downloaded / total, LeonidaDataShare * library.Bytes / total);
+                    var result = await DownloadAndVerifyAsync(uri, asset, library.Digest, meter, cancellation,
+                        httpClientOverride, language, library.Bytes).ConfigureAwait(false);
+                    if (!result.Ok || new FileInfo(asset).Length != library.Bytes)
+                        throw new InvalidDataException($"{library.Channel} • {invalid}");
+                    using (var archive = ZipFile.OpenRead(asset))
+                    {
+                        foreach (var (file, size) in library.Members)
+                        {
+                            string relative = $"{library.Channel.ToLowerInvariant()}/{file}";
+                            var entry = archive.GetEntry("GameSub/" + relative) ?? throw new InvalidDataException(invalid);
+                            await CopyMember(entry, LeonidaDbRoot + relative, size).ConfigureAwait(false);
+                        }
+                    }
+                    File.Delete(asset);
+                    downloaded += library.Bytes;
+                    progress?.Report(LeonidaProgramShare + LeonidaDataShare * downloaded / total);
+                }
+
+                async Task CopyMember(ZipArchiveEntry entry, string name, long size)
+                {
+                    if (entry.Length != size || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
+                        throw new InvalidDataException(invalid);
+                    using var input = entry.Open();
+                    using var destination = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
+                    await input.CopyToAsync(destination, cancellation).ConfigureAwait(false);
+                }
+            }
+            cancellation.ThrowIfCancellationRequested();
+            if (new FileInfo(candidate).Length > MaxPackageBytes) throw new InvalidDataException(invalid);
+            File.Move(candidate, tempFile, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(asset);
+            File.Delete(candidate);
+        }
+    }
+
+    private sealed class LeonidaProgress(IProgress<double> progress, double start, double share) : IProgress<double>
+    {
+        public void Report(double value) => progress.Report(start + share * Math.Clamp(value, 0, 1));
+    }
+}

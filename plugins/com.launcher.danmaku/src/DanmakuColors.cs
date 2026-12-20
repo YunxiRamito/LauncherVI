@@ -87,8 +87,41 @@ internal static class DanmakuColors
         Argb(240, 0x30, 0x20, 0x17));
 
     internal static readonly DanmakuPalette OwnerRed = new("owner-red",
-        Argb(255, 0xEC, 0xA2, 0xB2), Argb(255, 0xFF, 0xC5, 0xCD), Argb(173, 0xF0, 0x7E, 0x9B),
-        Argb(242, 0x3A, 0x18, 0x28));
+        Argb(255, 0xE5, 0x39, 0x35), Argb(255, 0xFF, 0x65, 0x5C), Argb(184, 0xE5, 0x39, 0x35),
+        Argb(255, 0x38, 0x14, 0x14));
+
+    internal static readonly DanmakuPalette TianyiBlue = new("tianyi-blue",
+        Argb(255, 0x66, 0xCC, 0xFF), Argb(255, 0x66, 0xCC, 0xFF), Argb(184, 0x66, 0xCC, 0xFF),
+        Argb(245, 0x09, 0x2A, 0x41));
+
+    // The dot and the live stripe always use the canonical accent. Only the paired ink, surface
+    // and border change for a light background (site assets/winui-shell.css).
+    internal static DanmakuPalette ForTheme(DanmakuPalette palette, bool dark)
+    {
+        if (dark) return palette;
+        static Windows.UI.Color Color(uint rgb, byte alpha = 255) =>
+            Argb(alpha, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        DanmakuPalette Light(uint ink, uint border, byte alpha, uint surface, byte opacity = 242) =>
+            palette with { Ink = Color(ink), Border = Color(border, alpha), Surface = Color(surface, opacity) };
+        return palette.Name switch
+        {
+            "mint" => Light(0x0F5233, 0x147A4B, 107, 0xE8F9EF, 240),
+            "sky" => Light(0x0C4578, 0x0F62A8, 102, 0xE8F4FF),
+            "rose" => Light(0x63246E, 0x8A3C96, 102, 0xF8ECFB),
+            "vice-city-pink" => Light(0x8F1644, 0xC72562, 112, 0xFFECF4),
+            "lemon" => Light(0x4A5406, 0x788812, 112, 0xF8FBE0),
+            "star-scout" => Light(0x621C94, 0x8B2FC9, 107, 0xF5EBFF),
+            "gold" => Light(0x6B4300, 0xB87A0A, 117, 0xFFF6E0),
+            "tianyi-blue" => Light(0x08496C, 0x0989C7, 128, 0xDEF5FF, 245),
+            "owner-red" => Light(0xB91C1C, 0xE53935, 117, 0xFFF0EE, 255),
+            "kotori-red" => Light(0x7D152D, 0xB52444, 117, 0xFFEAEE),
+            "orange" => Light(0x7D360A, 0xC45E1C, 112, 0xFFF2E6),
+            "admin-teal" => Light(0x133F61, 0x1D5D8C, 112, 0xE8F4FC),
+            "moderator-teal" => Light(0x47305C, 0x664980, 112, 0xF2ECFA),
+            "hatsune-green" => Light(0x07544F, 0x0C7D75, 117, 0xE2F9F6),
+            _ => palette,
+        };
+    }
 
     internal static readonly DanmakuPalette KotoriRed = new("kotori-red",
         Argb(255, 0xC8, 0x3E, 0x5B), Argb(255, 0xFF, 0xAF, 0xBD), Argb(194, 0xE6, 0x70, 0x85),
@@ -127,7 +160,7 @@ internal static class DanmakuColors
     internal static readonly IReadOnlyList<DanmakuPalette> All =
     [
         Default, Mint, Sky, Rose, Lemon, StarScout, OwnerRed, AdminTeal, ModeratorTeal, HatsuneGreen,
-        Gold, Orange, KotoriRed, ViceCityPink, AiBlue, Moderation,
+        Gold, Orange, KotoriRed, ViceCityPink, AiBlue, Moderation, TianyiBlue,
     ];
 
     /// <summary>站点 <c>assets/danmaku-renderer.js:14</c> 的 MEMBER_COLORS（含 default）。</summary>
@@ -182,6 +215,9 @@ internal static class DanmakuColors
     internal static DanmakuPalette For(string name) =>
         Table.TryGetValue(name, out DanmakuPalette palette) ? palette : Default;
 
+    internal static bool IsPreset(string name) =>
+        name is not (null or "moderation" or "ai-blue") && Table.ContainsKey(name);
+
     /// <summary>
     /// 一条弹幕该用哪个语义色。逐条对照站点 <c>parseItem()</c> 与 CSS 的回落顺序：
     /// <list type="number">
@@ -204,8 +240,9 @@ internal static class DanmakuColors
         if (message.IsModeration)
             return Moderation;
 
-        if (color.Length > 0 && color != "default" && CanDisplay(color, message))
+        if (color.Length > 0 && CanDisplay(color, message))
             return For(color);
+        if (color.Length == 0 && message.Creator) return TianyiBlue;
 
         string staff = message.Staff.Trim().ToLowerInvariant();
         if (StaffColors.TryGetValue(staff, out string[]? allowed))
@@ -228,6 +265,8 @@ internal static class DanmakuColors
     /// </summary>
     internal static bool CanDisplay(string color, DanmakuMessage message)
     {
+        if (color == "tianyi-blue")
+            return message.Creator || message.StaffKey == "owner";
         if (MemberColors.Contains(color))
             return true;
         if (color is "star-scout" or "vice-city-pink")

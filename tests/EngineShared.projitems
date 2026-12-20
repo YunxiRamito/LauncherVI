@@ -3,6 +3,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.Packages.cs" Link="RepositoryDownloadRoutes.Packages.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPaths.cs" Link="LauncherPaths.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherIntegrity.cs" Link="LauncherIntegrity.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherRepositories.cs" Link="LauncherRepositories.cs" />

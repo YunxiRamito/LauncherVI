@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LauncherVI;
@@ -46,6 +47,15 @@ public sealed partial class SettingsPane
     }
 
     internal void RefreshWorkshopState() => WorkshopControl.OnOpened();
+
+    internal event Action<int> ModUpdateCountChanged
+    {
+        add => WorkshopControl.ModUpdateCountChanged += value;
+        remove => WorkshopControl.ModUpdateCountChanged -= value;
+    }
+
+    internal Task CheckModUpdatesAsync(CancellationToken cancellation) => WorkshopControl.CheckModUpdatesAsync(cancellation);
+    internal Task ShowModUpdatesAsync(XamlRoot root) => WorkshopControl.ShowModUpdatesAsync(root);
 
     internal void NotifyAccountStateChanged() => AiIntegrationControl.NotifyAccountStateChanged();
 

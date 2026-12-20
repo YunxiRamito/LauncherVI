@@ -15,7 +15,8 @@ internal sealed record ModRepoPickerResult(
     bool Confirmed,
     bool GoToRepoPicker,
     IReadOnlyList<ModTargetBuild> InstallTargets,
-    IReadOnlyList<WorkshopInstalledRecord> RemoveRecords);
+    IReadOnlyList<WorkshopInstalledRecord> RemoveRecords,
+    WorkshopModConflict? ManageConflict = null);
 
 /// <summary>
 /// Shared WinUI 3 <see cref="ContentDialog"/> flows for Workshop &amp; local Mod multi-repo
@@ -23,6 +24,29 @@ internal sealed record ModRepoPickerResult(
 /// </summary>
 internal static class WorkshopModDialogs
 {
+    internal static string DescribeConflict(WorkshopModConflict conflict, IReadOnlyList<WorkshopItem> catalog,
+        string language, Func<string, string, string> loc)
+    {
+        var build = conflict.Build;
+        string version = string.Join(" · ", new[] { build.Repo, build.Version, build.BuildId }.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct());
+        string incoming = conflict.Incoming.LocalizedTitle(language);
+        var record = conflict.Owner;
+        string current = conflict.Other?.LocalizedTitle(language) ??
+            (record?.SourceType == "workshop" ? catalog.FirstOrDefault(i => i.Kind == "mod" &&
+                i.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase))?.LocalizedTitle(language) : null) ??
+            record?.EffectiveDisplayName ?? "";
+        string text = conflict.Issue switch
+        {
+            WorkshopDllIssue.Unsupported => loc("workshopDllUnsupported", "此构建不支持「{0}」。"),
+            WorkshopDllIssue.Changed => loc("workshopDllChanged", "「{1}」的文件已变更。请核对后再安装「{0}」。"),
+            WorkshopDllIssue.Occupied => loc("workshopDllExclusive", "「{1}」和「{0}」只能二选一。停用仍会占用文件名，请先卸载此构建中的「{1}」，再安装「{0}」。"),
+            WorkshopDllIssue.SamePlan => loc("workshopDllPlan", "「{1}」和「{0}」需要同一个文件，无法同时安装。"),
+            WorkshopDllIssue.OriginalSdlRequired => loc("workshopDllRestore", "「{0}」需要原版 SDL3.dll。请核对该构建的原文件和备份，不会覆盖现有文件。"),
+            _ => loc("workshopDllUnverified", "无法核实此文件的安装记录。已保留文件，未安装「{0}」。"),
+        };
+        return $"{version} · {conflict.RelativePath}\n{string.Format(CultureInfo.CurrentCulture, text, incoming, current)}";
+    }
+
     internal static async Task<ModRepoPickerResult> ShowRepoPickerDialogAsync(
         XamlRoot root,
         LauncherDialogTheme theme,
@@ -36,7 +60,10 @@ internal static class WorkshopModDialogs
         string? backupNoticeText,
         Func<string, string, string> loc,
         string language,
-        Action<string>? sound = null)
+        Action<string>? sound = null,
+        WorkshopItem? viseRuntime = null,
+        IReadOnlyDictionary<ModTargetBuild, WorkshopModConflict>? conflicts = null,
+        IReadOnlyList<WorkshopItem>? catalog = null)
     {
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var titleBrush = new SolidColorBrush(theme.Title);
@@ -148,15 +175,15 @@ internal static class WorkshopModDialogs
         }
 
         var entries = new List<(ModTargetBuild Build, WorkshopInstalledRecord? Existing, CheckBox Box, bool CanInstall)>();
+        WorkshopModConflict? manageConflict = null;
+        ContentDialog? activeDialog = null;
         var listContainer = new StackPanel { Spacing = 8 };
 
         Border BuildRepoRow(ModTargetBuild build, bool isRecommended)
         {
             var existing = FindExisting(build);
             bool alreadyInstalled = existing is not null;
-            bool isOutdated = alreadyInstalled &&
-                              !string.IsNullOrWhiteSpace(targetVersion) &&
-                              !string.Equals(existing!.Version, targetVersion, StringComparison.OrdinalIgnoreCase);
+            bool isOutdated = alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
             bool defaultChecked = isManagingExisting
                 ? alreadyInstalled
                 : isRecommended;
@@ -180,25 +207,58 @@ internal static class WorkshopModDialogs
             if (mode == ResolvedModDeployMode.VisePlugins)
             {
                 string? prefix = LauncherWorkshopStore.VisePrefix(build.Directory);
-                canInstall = prefix is not null;
-                metaParts.Add(canInstall ? $"VISE · {prefix}plugins/" : language switch
+                bool fetch = prefix is null && viseRuntime is not null &&
+                    LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
+                canInstall = prefix is not null || fetch;
+                metaParts.Add(fetch ? language switch
                 {
-                    "en" => "VISE requires one vise_core.dll in the build root or bin.",
-                    "ja" => "ルートか bin の一方にだけ vise_core.dll が必要です。",
-                    "zh-Hant" or "zh-TW" => "請在根目錄或 bin 目錄中僅保留一份 vise_core.dll。",
-                    _ => "请在根目录或 bin 目录中仅保留一份 vise_core.dll。",
+                    "en" => "VISE will be installed first.",
+                    "ja" => "先に VISE を自動で導入します。",
+                    "zh-Hant" or "zh-TW" => "將自動安裝 VISE 前置元件。",
+                    _ => "将自动安装 VISE 前置组件。",
+                } : canInstall ? $"VISE · {prefix}plugins/" : language switch
+                {
+                    "en" => "VISE unavailable. Check compatibility, disabled files and duplicate loaders.",
+                    "ja" => "VISE を導入できません。互換性、無効化したファイル、ローダーの重複を確認してください。",
+                    "zh-Hant" or "zh-TW" => "VISE 不可用，請檢查相容性、已停用的檔案及重複的載入器。",
+                    _ => "VISE 不可用，请检查兼容性、已禁用的文件及重复的加载器。",
                 });
                 if (!canInstall) defaultChecked = alreadyInstalled;
             }
-            if (mode == ResolvedModDeployMode.ProxyRoot)
-                metaParts.Add(loc("workshopModProxyModeTag", "代理模式（winmm.dll，保护第三方文件）"));
+            if (mode == ResolvedModDeployMode.ProxyRoot && viseRuntime is not null)
+            {
+                canInstall = alreadyInstalled || LauncherWorkshopStore.CanAddViseRuntime(build, viseRuntime);
+                if (!canInstall) defaultChecked = false;
+                metaParts.Add(canInstall ? "VISE · xinput1_4.dll" : language switch
+                {
+                    "en" => "Existing VISE installation or unsupported build",
+                    "ja" => "VISE 導入済み、またはサポート対象外",
+                    "zh-Hant" or "zh-TW" => "已有 VISE 或此版本不受支援",
+                    _ => "已有 VISE 或此版本不受支持",
+                });
+            }
+            else if (mode == ResolvedModDeployMode.ProxyRoot)
+                metaParts.Add(language switch
+                {
+                    "en" => "Proxy mode · existing third-party files are protected",
+                    "ja" => "プロキシモード · 既存の他社ファイルを保護",
+                    "zh-Hant" or "zh-TW" => "代理模式 · 保護現有第三方檔案",
+                    _ => "代理模式 · 保护现有第三方文件",
+                });
             else if (mode == ResolvedModDeployMode.DllLoaderDir)
                 metaParts.Add("DLL_Loader/dlls");
 
+            var conflict = conflicts?.GetValueOrDefault(build);
+            if (conflict is not null)
+            {
+                canInstall = false;
+                defaultChecked = alreadyInstalled;
+                metaParts.Clear();
+            }
             var textStack = new StackPanel { Spacing = 2 };
             textStack.Children.Add(new TextBlock
             {
-                Text = build.Repo,
+                Text = conflict is null ? build.Repo : DescribeConflict(conflict, catalog ?? [], language, loc),
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = titleBrush,
@@ -228,9 +288,34 @@ internal static class WorkshopModDialogs
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
             AutomationProperties.SetAutomationId(box, "ModTargetRepo_" + LauncherPaths.SafeSegment(build.Repo));
-            AutomationProperties.SetName(box, build.Repo);
+            AutomationProperties.SetName(box, conflict is null ? build.Repo : DescribeConflict(conflict, catalog ?? [], language, loc));
 
             entries.Add((build, existing, box, canInstall));
+            var row = new StackPanel { Spacing = 6 };
+            row.Children.Add(box);
+            if (conflict is not null && conflict.Issue != WorkshopDllIssue.Unsupported)
+            {
+                bool manage = conflict.CanManage && catalog?.Any(i => i.Kind == "mod" &&
+                    i.Id.Equals(conflict.Owner!.Id, StringComparison.OrdinalIgnoreCase)) == true;
+                var button = new Button
+                {
+                    Content = manage ? loc("workshopDllManage", "管理已安装的 Mod") : loc("workshopDllFolder", "打开此构建目录"),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                };
+                AutomationProperties.SetAutomationId(button, "ModConflict_" + LauncherPaths.SafeSegment(build.Repo + "_" + build.BuildId));
+                button.Click += (_, _) =>
+                {
+                    sound?.Invoke("selected");
+                    if (manage)
+                    {
+                        manageConflict = conflict;
+                        activeDialog?.Hide();
+                    }
+                    else if (Directory.Exists(build.Directory))
+                        LauncherPaths.RevealInExplorer(build.Directory);
+                };
+                row.Children.Add(button);
+            }
             return new Border
             {
                 Background = itemBackground,
@@ -238,7 +323,7 @@ internal static class WorkshopModDialogs
                 BorderThickness = new Thickness(1),
                 CornerRadius = corner,
                 Padding = new Thickness(10, 7, 10, 7),
-                Child = box,
+                Child = row,
             };
         }
 
@@ -304,8 +389,9 @@ internal static class WorkshopModDialogs
             rootPanel,
             primaryButtonText: loc("workshopInstall", "安装"),
             secondaryButtonText: offerSecondaryDeployRepo ? loc("workshopModGoDeployRepo", "前往部署仓库") : null,
-            closeButtonText: loc("cancel", "取消"),
+            closeButtonText: conflicts?.Count > 0 ? loc("workshopDllKeep", "保留当前") : loc("cancel", "取消"),
             defaultButton: ContentDialogButton.Primary);
+        activeDialog = dialog;
         dialog.Resources["ContentDialogMaxWidth"] = 580d;
         AutomationProperties.SetAutomationId(dialog, "WorkshopModRepoPickerDialog");
 
@@ -330,8 +416,7 @@ internal static class WorkshopModDialogs
                     {
                         toInstall.Add(build);
                     }
-                    else if (!string.IsNullOrWhiteSpace(targetVersion) &&
-                             !string.Equals(existing.Version, targetVersion, StringComparison.OrdinalIgnoreCase))
+                    else if (LauncherWorkshopStore.HasModUpdate(existing, targetVersion))
                     {
                         toInstall.Add(build);
                     }
@@ -377,6 +462,8 @@ internal static class WorkshopModDialogs
         UpdatePrimaryButton();
 
         ContentDialogResult res = await ShowDialogSafeAsync(dialog).ConfigureAwait(true);
+        if (manageConflict is not null)
+            return new ModRepoPickerResult(false, false, [], [], manageConflict);
         if (res == ContentDialogResult.Secondary && offerSecondaryDeployRepo)
         {
             sound?.Invoke("selected");

@@ -27,6 +27,7 @@ public sealed partial class MainWindow
     private UpdateUiSnapshot _lastUpdateSnapshot = new(UpdateUiActivity.Idle);
     private CancellationTokenSource? _updateAction;
     private bool _updateDialogOpen;
+    private bool _updateBlockedByRollback;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _pendingUpdatePromotionTimer;
     private bool _pendingUpdatePromotionRetried;
 
@@ -61,7 +62,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 启动后延迟几秒静默检查一次：失败不打扰用户，只有在真的发现新版本（且没被「稍后」忽略）时才弹窗。
+    /// 启动后静默检查，标题栏提示可用版本。玩家点击提示后再弹窗。
     /// </summary>
     private async Task ScheduleStartupUpdateCheckAsync()
     {
@@ -191,8 +192,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 检查更新。手动（设置页按钮）会把失败原因说清楚；静默检查只在发现新版本时弹窗。
-    /// 被「稍后」忽略的版本不会在静默检查里弹，但手动检查仍然弹。
+    /// 手动检查直接展示版本说明，自动检查只更新标题栏提示。
     /// </summary>
     private async Task CheckForUpdatesAsync(bool interactive)
     {
@@ -206,10 +206,10 @@ public sealed partial class MainWindow
             return;
         }
 
-        string? previousSkip = LauncherRuntime.Settings.Updates.SkippedTag;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _updateAction = action;
         _availableUpdate = null;
+        _updateBlockedByRollback = false;
         _availableUpdateNotes = null;
         _availableUpdateNotesFailed = false;
         // 只有成功检查且没有新版时才发布 UpToDate，取消则回到待检查状态。
@@ -252,17 +252,16 @@ public sealed partial class MainWindow
             resultActivity = UpdateUiActivity.Available;
             LauncherLog.Write("update", $"检查更新：发现新版本 {release.Version}（选用最快源 {UpdateFeedClient.FormatSourceLabel(release.FeedUri)} / {release.FeedUri.Host}）");
 
-            bool blockedByRollback = false;
             if (UpdateWatchdog.TryGetCurrentInstallDirectory() is { } installDir)
             {
                 RollbackStateRecord? rollbackState = UpdateWatchdog.TryReadRollbackState(installDir);
-                blockedByRollback = UpdateWatchdog.ShouldSuppressAutoUpdate(rollbackState, release.Version, out bool shouldClearRollbackState);
+                _updateBlockedByRollback = UpdateWatchdog.ShouldSuppressAutoUpdate(rollbackState, release.Version, out bool shouldClearRollbackState);
                 if (shouldClearRollbackState)
                 {
                     UpdateWatchdog.TryClearRollbackState(installDir);
                     LauncherLog.Write("update", $"发现更新版本 {release.Version}，已自动清除曾触发回退版本 {rollbackState!.BlockedVersion} 的跳过状态");
                 }
-                else if (blockedByRollback && !interactive)
+                else if (_updateBlockedByRollback && !interactive)
                 {
                     LauncherLog.Write("update", $"已跳过曾触发自动回退的版本 {release.Version}");
                 }
@@ -275,10 +274,7 @@ public sealed partial class MainWindow
             if (_closed || action.IsCancellationRequested)
                 return;
 
-            bool skipped = !interactive
-                           && (blockedByRollback
-                               || string.Equals(previousSkip, release.Version, StringComparison.OrdinalIgnoreCase));
-            if (!skipped)
+            if (interactive)
                 await ShowUpdateDialogAsync(release.Version, action, _availableUpdateNotes, _availableUpdateNotesFailed).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
@@ -306,18 +302,9 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 发现新版本时的弹窗：标题带版本号，正文是可滚动的更新日志，
-    /// 「立即安装」走现有下载 + 校验 + helper 流程，「稍后」把这个版本记进 SkippedTag。
-    /// </summary>
-    /// <summary>
     /// 发现新版本时的弹窗：大标题「更新」，第二行「当前版本 → 新版本」，
     /// 第三行只读富文本（Markdown 渲染，可滚动翻页），下面是
     /// 「立即安装 / 稍后 / 该版本不再提醒」。只有「该版本不再提醒」会写 SkippedTag。
-    /// </summary>
-    /// <summary>
-    /// 发现新版本时的弹窗：大标题「更新」，第二行「当前版本 → 新版本」，
-    /// 第三行只读富文本（Markdown 渲染，可滚动翻页），下面是
-    /// 「立即安装 / 稍后 / 该版本不再提醒」。
     /// 点「立即安装」后弹窗不关闭：正文盖一层进度遮罩，主按钮变成「(33%) 正在下载」，
     /// 右侧只剩一个小的「取消」；取消后停止下载并恢复三个按钮。
     /// </summary>
@@ -663,6 +650,7 @@ public sealed partial class MainWindow
     private void PublishUpdateState(UpdateUiSnapshot snapshot)
     {
         _lastUpdateSnapshot = snapshot;
+        RefreshTitleUpdates();
         string? notes = _availableUpdateNotes;
         var updateSettings = LauncherRuntime.Settings.Updates;
         string? skipped = updateSettings.SkippedTag;

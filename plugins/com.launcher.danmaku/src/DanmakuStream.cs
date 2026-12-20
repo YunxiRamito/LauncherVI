@@ -957,14 +957,12 @@ internal sealed record DanmakuMessage(
     internal bool Member { get; init; }
 
     internal bool Sponsor { get; init; }
+    internal bool Creator { get; init; }
 
     /// <summary>站点给了 <c>anonymous:true</c>（匿名镜像消息）：头行整个不建，也不挂徽章。</summary>
     internal bool Anonymous { get; init; }
 
-    /// <summary>
-    /// 站点 <c>RANK_NAMES</c> 的六个徽章键（<c>assets/danmaku-renderer.js:48-56</c>），顺序即站点顺序。
-    /// </summary>
-    internal static readonly string[] RankTagKeys = ["owner", "admin", "moderator", "sponsor", "star-scout", "vice-city"];
+    private const int MaxRankTags = 32;
 
     /// <summary>站点「这次不挂徽章」的哨兵值（<c>assets/danmaku-renderer.js:113</c>）。</summary>
     internal const string RankTagNone = "none";
@@ -1009,13 +1007,11 @@ internal sealed record DanmakuMessage(
 
             // 站点 parseItem 的第 71 行：staff 只认 owner / admin / moderator，认不出但 admin 为真时算 admin。
             string staff = StaffKey;
-            return (staff.Length, Sponsor) switch
-            {
-                (0, false) => [],
-                (0, true) => ["sponsor"],
-                (_, false) => [staff],
-                (_, true) => [staff, "sponsor"],
-            };
+            var result = new List<string>(3);
+            if (staff.Length > 0) result.Add(staff);
+            if (Creator && staff != "owner") result.Add("creator");
+            if (Sponsor) result.Add("sponsor");
+            return result;
         }
     }
 
@@ -1140,7 +1136,7 @@ internal sealed record DanmakuMessage(
                 else if (hasRankTag && rankTagValue.ValueKind == JsonValueKind.String)
                 {
                     string value = rankTagValue.GetString() ?? string.Empty;
-                    if (IsKnownRankTag(value) || string.Equals(value, RankTagNone, StringComparison.Ordinal))
+                    if (IsRankTagId(value) || string.Equals(value, RankTagNone, StringComparison.Ordinal))
                         rankTag = value;
                 }
             }
@@ -1179,6 +1175,7 @@ internal sealed record DanmakuMessage(
                 Staff = staff,
                 Member = member,
                 Sponsor = sponsor,
+                Creator = member && !anonymous && kind.Length == 0 && ReadFlag(root, "creator"),
                 Anonymous = anonymous,
                 RankTag = rankTag,
                 RankTags = rankTags,
@@ -1246,7 +1243,7 @@ internal sealed record DanmakuMessage(
     }
 
     /// <summary>
-    /// <c>rankTags</c>：必须是数组、不重复、每一项都在 <see cref="RankTagKeys"/> 里、最多六项
+    /// <c>rankTags</c>：仅保留格式有效且不重复的展示 ID。新标签由宿主决定能否显示。
     /// （站点 <c>hasValidRankTags</c>，<c>api/_danmaku-history.js:39-42</c>）。
     /// 空数组是合法的「一个都不挂」；不合法就返回 <c>null</c>，等同于站点没给这个字段。
     /// </summary>
@@ -1255,30 +1252,25 @@ internal sealed record DanmakuMessage(
         if (value.ValueKind != JsonValueKind.Array)
             return null;
 
-        var keys = new List<string>(RankTagKeys.Length);
+        var keys = new List<string>();
         foreach (JsonElement entry in value.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.String)
                 return null;
             string key = entry.GetString() ?? string.Empty;
-            if (!IsKnownRankTag(key) || keys.Contains(key, StringComparer.Ordinal))
+            if (!IsRankTagId(key) || keys.Contains(key, StringComparer.Ordinal))
                 return null;
             keys.Add(key);
-            if (keys.Count > RankTagKeys.Length)
+            if (keys.Count > MaxRankTags)
                 return null;
         }
         return keys;
     }
 
-    private static bool IsKnownRankTag(string value)
-    {
-        foreach (string key in RankTagKeys)
-        {
-            if (string.Equals(key, value, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
-    }
+    // Only a display key. It never changes Staff, Admin, Sponsor or Creator.
+    internal static bool IsRankTagId(string value) => value is { Length: > 0 and <= 32 }
+        && value is not ("ai" or "none" or "auto" or "staff" or "moderation")
+        && char.IsAsciiLetterLower(value[0]) && value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
 
     internal static bool IsLowerHex(string value, int length)
     {

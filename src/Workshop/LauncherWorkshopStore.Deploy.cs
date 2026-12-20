@@ -40,13 +40,63 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    // Only consider the two documented loader locations within the selected build.
+    private static readonly string[] ViseLocations = ["", "bin/", "bin/vise/"];
+    private static readonly string[] ViseRuntimeFiles =
+        ["xinput1_4.dll", "vise_core.dll", "ViceHook.dll", "vise.ini", "profiles/1.0.2.1.json", "profiles/natives.1.0.2.1.json"];
+
+    private static bool IsViseRuntime(string id) =>
+        string.Equals(id, LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsViseRuntimePackage(WorkshopItem item) =>
+        IsViseRuntime(item.Id) && item.Kind == "mod" && item.PackageMode == "mod-package" &&
+        item.InstallLayout == LauncherWorkshopCatalogParser.LayoutProxyRoot &&
+        item.EffectiveProxyFiles.Contains("xinput1_4.dll", StringComparer.OrdinalIgnoreCase) &&
+        item.PackageSha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit) &&
+        LauncherWorkshopCatalogParser.IsAllowedPackageUrl(item.PackageUrl, out _);
+
+    // Existing VODKA installations may host the core under bin/vise/. For new installs
+    // the proxy must always sit beside the selected executable, never in a guessed folder.
     internal static string? VisePrefix(string root)
     {
-        bool direct = LauncherPaths.TryResolveFileInside(root, "vise_core.dll", out _);
-        bool nested = LauncherPaths.TryResolveFileInside(root, "bin/vise_core.dll", out _);
-        return direct == nested ? null : nested ? "bin/" : "";
+        string? found = null;
+        foreach (string prefix in ViseLocations)
+        {
+            if (!LauncherPaths.TryResolveFileInside(root, prefix + "vise_core.dll", out _)) continue;
+            if (found is not null) return null;
+            found = prefix;
+        }
+        return found;
     }
+
+    private static string? ViseRunnerPrefix(string root, string fileName)
+    {
+        if (!fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            !LauncherPaths.TryResolveFileInside(root, fileName, out string exe)) return null;
+        string dir = Path.GetDirectoryName(Path.GetRelativePath(root, exe)) ?? "";
+        return dir.Length == 0 ? "" : dir.Equals("bin", StringComparison.OrdinalIgnoreCase) ? "bin/" : null;
+    }
+
+    private static bool ViseCoreElsewhere(string root, string? allowed) =>
+        ViseLocations.Any(prefix => prefix != allowed &&
+            (Path.Exists(Path.Combine(root, prefix + "vise_core.dll")) ||
+             Path.Exists(Path.Combine(root, prefix + "vise_core.dll" + DisabledSuffix))));
+
+    private static bool HasStandaloneViceHook(string root) =>
+        Path.Exists(Path.Combine(root, "mods", "ViceHook.dll")) ||
+        Path.Exists(Path.Combine(root, "bin", "mods", "ViceHook.dll"));
+
+    internal static bool CanAddViseRuntime(ModTargetBuild target, WorkshopItem runtime) =>
+        IsViseRuntimePackage(runtime) && LauncherVersionRequirement.Allows(runtime.MinLauncherVersion) &&
+        (runtime.TargetRepos.Count == 0 || runtime.TargetRepos.Contains(target.Repo, StringComparer.OrdinalIgnoreCase)) &&
+        !HasStandaloneViceHook(target.Directory) && !ViseCoreElsewhere(target.Directory, null) &&
+        ViseRunnerPrefix(target.Directory, target.FileName) is not null;
+
+    private static string WithoutVisePrefix(string path) =>
+        path.StartsWith("bin/vise/", StringComparison.OrdinalIgnoreCase) ? path[9..] :
+        path.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? path[4..] : path;
+
+    private static bool ProtectedViseRecord(WorkshopInstalledRecord record) =>
+        record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins || IsViseRuntime(record.Id);
 
     private static bool SafeVisePath(string path) =>
         path.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase) &&
@@ -75,7 +125,8 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry registry,
         Func<string, string?>? runningProcessChecker,
         string language,
-        LocalModMigration? migration = null)
+        LocalModMigration? migration = null,
+        WorkshopModUpdate? update = null)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -95,19 +146,41 @@ internal static partial class LauncherWorkshopStore
                 ProcessLocked: true);
         }
 
+        if (IsXboxTrigger(id) && (migration != null || sourceType != "workshop" || version != "1.0.1" ||
+            packageSha256 != TriggerPackage || layout != LauncherWorkshopCatalogParser.LayoutProxyRoot ||
+            proxyFiles is not [Sdl] || !string.IsNullOrEmpty(proxyMarker) || !SupportsXboxTrigger(target)))
+            return TriggerConflict(language);
         if (!preview) LauncherPaths.EnsureDir(baseDir);
         string baseFull = Path.GetFullPath(baseDir);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
         bool useProxy = deployMode == ResolvedModDeployMode.ProxyRoot;
-        bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
-        string? visePrefix = vise ? VisePrefix(baseFull) : null;
+        bool runtime = IsViseRuntime(id);
+        bool vise = runtime || deployMode == ResolvedModDeployMode.VisePlugins;
+        string? visePrefix = runtime ? ViseRunnerPrefix(baseFull, target.FileName) : vise ? VisePrefix(baseFull) : null;
+        bool subtitles = id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase);
+        if (((runtime || subtitles) && HasStandaloneViceHook(baseFull)) ||
+            (subtitles && (visePrefix is null || !LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "ViceHook.dll", out _))))
+            return new(false, Loc(language,
+                "请检查 VISE 的 ViceHook 兼容组件，避免同时加载 mods 中的独立 ViceHook。未修改文件。",
+                "請檢查 VISE 的 ViceHook 相容元件，避免同時載入 mods 中的獨立 ViceHook。未修改檔案。",
+                "Check the VISE ViceHook bridge and avoid loading standalone ViceHook from mods. No files were changed.",
+                "VISE の ViceHook 互換機能を確認し、mods の単体版 ViceHook との併用は避けてください。ファイルは変更していません。"));
+        if (runtime && (!useProxy || visePrefix is null || ViseCoreElsewhere(baseFull, visePrefix)))
+            return new(false, Loc(language,
+                "无法确定唯一的 VISE 安装位置，请检查游戏程序和已有加载器。",
+                "無法確定唯一的 VISE 安裝位置，請檢查遊戲程式與現有載入器。",
+                "Cannot determine a unique VISE location. Check the runner and existing loaders.",
+                "VISE の導入先を特定できません。実行ファイルと既存のローダーを確認してください。"));
         if (vise && (visePrefix is null || !packageFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
             return new WorkshopOperationResult(false, Loc(language,
-                "请先安装 VISE，并确认仓库根目录和 bin 目录中只有一处包含 vise_core.dll。请选择插件 ZIP 包。",
-                "請先安裝 VISE，並確認儲存庫根目錄和 bin 目錄中只有一處包含 vise_core.dll。請選擇外掛 ZIP 檔。",
-                "Install VISE first. Keep vise_core.dll in either the build root or bin, not both. Select a plugin ZIP.",
-                "VISE を導入し、ルートか bin のどちらか一方に vise_core.dll を置いて、プラグインの ZIP を選択してください。"));
+                "请选择插件 ZIP，并确认根目录、bin/ 和 bin/vise/ 中只有一处包含 vise_core.dll。",
+                "請選擇外掛 ZIP，並確認根目錄、bin/ 和 bin/vise/ 中只有一處包含 vise_core.dll。",
+                "Choose a plugin ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
+                "プラグイン ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
+            return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
+                "The installation changed. Check for updates again.", "インストール状況が変わりました。もう一度更新を確認してください。"));
         if (migration is not null && previous is not null)
             return migration.Block("already_registered");
         var proxySet = new HashSet<string>(proxyFiles, StringComparer.OrdinalIgnoreCase);
@@ -131,7 +204,20 @@ internal static partial class LauncherWorkshopStore
                     deployMode,
                     visePrefix,
                     proxySet,
-                    plannedFiles, migration is not null);
+                    plannedFiles, migration is not null || runtime);
+                if (runtime)
+                {
+                    if (plannedFiles.Count != ViseRuntimeFiles.Length || !plannedFiles.Select(f => f.TargetRel)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ViseRuntimeFiles) ||
+                        !plannedFiles.Any(f => f.IsProxy && f.TargetRel.Equals("xinput1_4.dll", StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Invalid VISE runtime file list.");
+                    for (int i = 0; i < plannedFiles.Count; i++)
+                    {
+                        var file = plannedFiles[i];
+                        file.TargetRel = visePrefix + file.TargetRel;
+                        plannedFiles[i] = file;
+                    }
+                }
             }
             else
             {
@@ -152,6 +238,18 @@ internal static partial class LauncherWorkshopStore
                 plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
             }
 
+            if (IsXboxTrigger(id))
+            {
+                if (plannedFiles is not [{ IsProxy: true, TargetRel: Sdl, Sha256: TriggerDll }])
+                    return TriggerConflict(language);
+                return InstallXboxTrigger(target, plannedFiles[0].StagedPath, displayName, registry, language);
+            }
+
+            // A matching proxy hash or marker must not grant a second Mod ownership of the SDL backup.
+            if (plannedFiles.Any(p => IsTriggerSlot(p.TargetRel)) &&
+                registry.Load().Any(r => IsXboxTrigger(r.Id) && ClaimsTriggerSlot(r, baseFull)))
+                return TriggerConflict(language);
+
             if (plannedFiles.Count == 0)
             {
                 return new WorkshopOperationResult(false, Loc(language,
@@ -167,22 +265,32 @@ internal static partial class LauncherWorkshopStore
                 if (preview || !check.Ok) return check;
             }
 
+            // A title-bar update may replace only unmodified tracked files. Use the same
+            // staging, collision checks and rollback as VISE, including disabled files.
+            bool protectFiles = vise || update is not null;
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (vise && previous is not null)
+            if (protectFiles && previous is not null)
             {
                 if (previous.InstallLayout != layout)
-                    throw new InvalidDataException("VISE layout conflict.");
+                    throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
                     string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? rel + DisabledSuffix : rel;
-                    if (!SafeVisePath(rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase) ? rel[4..] : rel) ||
-                        !LauncherPaths.TryResolveInside(baseFull, actual, out string path))
-                        throw new InvalidDataException("Invalid VISE ledger path.");
+                    if ((vise && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
+                                  : SafeVisePath(WithoutVisePrefix(rel)))) ||
+                        !LauncherPaths.TryResolveInside(previous.InstalledPath, actual, out string path) ||
+                        LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
+                        new FileInfo(path).LinkTarget is not null)
+                        throw new InvalidDataException("Invalid Mod ledger path.");
                     if (File.Exists(path) && ViseFileMatches(previous, rel, path))
                         owned.Add(path);
                 }
             }
+
+            // Never adopt (or later delete) a player's pre-existing or edited settings.
+            if (runtime && LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "vise.ini", out string ini) && !owned.Contains(ini))
+                plannedFiles.RemoveAll(f => f.TargetRel.Equals(visePrefix + "vise.ini", StringComparison.OrdinalIgnoreCase));
 
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
@@ -192,7 +300,7 @@ internal static partial class LauncherWorkshopStore
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
                     return new WorkshopOperationResult(false, $"目标目录包含不安全的符号链接：{pf.TargetRel}");
 
-                if (vise)
+                if (protectFiles)
                 {
                     bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
                         (File.Exists(path) && !owned.Contains(path));
@@ -218,10 +326,12 @@ internal static partial class LauncherWorkshopStore
 
             // Clean up previously tracked files for this exact target build (safe proxy check inside CleanupTrackedModFiles).
             bool preserveDisabledState = previous is not null && !previous.Enabled;
-            if (vise)
+            if (protectFiles)
             {
                 foreach (string path in owned)
                 {
+                    if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _))
+                        throw new InvalidDataException("Mod file changed before backup.");
                     string backup = Path.Combine(tempStage, $"prior-{backups.Count}");
                     File.Move(path, backup);
                     backups.Add((path, backup));
@@ -242,14 +352,16 @@ internal static partial class LauncherWorkshopStore
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
                 string? destParent = Path.GetDirectoryName(destFull);
+                if (protectFiles && LauncherPaths.HasReparsePoint(baseFull, destParent ?? baseFull))
+                    throw new InvalidDataException("Mod destination changed during installation.");
                 if (migration is null && !string.IsNullOrEmpty(destParent))
                     Directory.CreateDirectory(destParent);
                 if (migration is not null)
                     migration.CreateFile(pf.StagedPath, destFull, pf.Sha256);
                 else
                 {
-                    File.Copy(pf.StagedPath, destFull, overwrite: !vise);
-                    if (vise) created.Add(destFull);
+                    File.Copy(pf.StagedPath, destFull, overwrite: !protectFiles);
+                    if (protectFiles) created.Add(destFull);
                 }
 
                 trackedRelFiles.Add(pf.TargetRel);
@@ -313,21 +425,30 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            if (!preview && vise && !committed)
+            if (!preview && (vise || update is not null) && !committed)
             {
                 bool restored = true;
                 foreach (string file in created)
                 {
-                    try { File.Delete(file); }
+                    try
+                    {
+                        if (LauncherPaths.TryResolveFileInside(baseFull, file, out _)) File.Delete(file);
+                        else restored = false;
+                    }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
                 foreach (var (original, backup) in backups)
                 {
-                    try { File.Move(backup, original); }
+                    try
+                    {
+                        if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(original) ?? baseFull))
+                            restored = false;
+                        else File.Move(backup, original);
+                    }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
                 if (!restored)
-                    LauncherLog.Write("workshop", $"VISE rollback incomplete, retained staged backups at {tempStage}");
+                    LauncherLog.Write("workshop", $"Mod rollback incomplete, retained staged backups at {tempStage}");
                 else
                     LauncherPaths.DeleteTree(tempStage);
             }
@@ -516,61 +637,98 @@ internal static partial class LauncherWorkshopStore
         IProgress<double>? progress,
         CancellationToken cancellation,
         HttpClient? httpClientOverride,
-        string language)
+        string language,
+        long declaredSize = 0)
     {
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-        var client = httpClientOverride ?? LauncherHttpAccess.Client;
+        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(uri.AbsoluteUri, out _) ||
+            declaredSize is < 0 or > MaxPackageBytes)
+            throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
+                "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
+        double completed = 0;
+        void Report(long received, long totalBytes)
+        {
+            if (totalBytes <= 0) return;
+            double next = Math.Clamp((double)received / totalBytes, 0, 0.90);
+            if (next <= completed) return;
+            completed = next;
+            progress?.Report(next);
+        }
+        try
+        {
+            string digest = await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
+                MaxPackageBytes, expectedSha256, Report, cancellation,
+                () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
+                    httpClientOverride, language, declaredSize)).ConfigureAwait(false);
+            return (true, string.Empty, digest);
+        }
+        catch (InvalidDataException invalid) { return (false, invalid.Message, string.Empty); }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested)
+        {
+            return (false, Loc(language, "安装包下载超时。", "安裝包下載逾時。", "Package download timed out.", "パッケージのダウンロードがタイムアウトしました。"), "");
+        }
+    }
+
+    private static async Task<string> DownloadWorkshopOriginAsync(Uri uri, string tempFile, string? expectedSha256,
+        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize)
+    {
+        var client = httpClientOverride ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        idle.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
         if (contentLength is > MaxPackageBytes)
         {
-            return (false, Loc(language,
+            throw new InvalidDataException(Loc(language,
                 "安装包体积超过安全上限（128 MB）。",
                 "安裝包體積超過安全上限（128 MB）。",
                 "Package exceeds the 128 MB safety limit.",
-                "パッケージサイズが 128 MB の安全上限を超えています。"), string.Empty);
+                "パッケージサイズが 128 MB の安全上限を超えています。"));
         }
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total = 0;
-        await using (var remote = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false))
+        await using (var remote = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false))
         await using (var local = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             byte[] buffer = new byte[81920];
-            int read;
-            while ((read = await remote.ReadAsync(buffer, cancellation).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                idle.CancelAfter(TimeSpan.FromSeconds(30));
+                int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                if (read == 0) break;
                 total += read;
                 if (total > MaxPackageBytes)
                 {
-                    return (false, Loc(language,
+                    throw new InvalidDataException(Loc(language,
                         "安装包体积超过安全上限（128 MB）。",
                         "安裝包體積超過安全上限（128 MB）。",
                         "Package exceeds the 128 MB safety limit.",
-                        "パッケージサイズが 128 MB の安全上限を超えています。"), string.Empty);
+                        "パッケージサイズが 128 MB の安全上限を超えています。"));
                 }
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
-                if (contentLength is > 0)
-                    progress?.Report(Math.Clamp((double)total / contentLength.Value, 0.0, 0.90));
+                report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
             }
         }
 
+        if (total <= 0 || (declaredSize > 0 && total != declaredSize) || (contentLength.HasValue && total != contentLength))
+            throw new InvalidDataException(Loc(language, "安装包大小不符。", "安裝包大小不符。", "Package size mismatch.", "パッケージのサイズが一致しません。"));
         string actualHash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
         if (!string.IsNullOrEmpty(expectedSha256) &&
             !string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
-            return (false, Loc(language,
+            throw new InvalidDataException(Loc(language,
                 "安装包 SHA-256 校验失败，已中止导入。",
                 "安裝包 SHA-256 校驗失敗，已中止匯入。",
                 "Package SHA-256 verification failed; installation aborted.",
-                "パッケージの SHA-256 検証に失敗したため中止しました。"), string.Empty);
+                "パッケージの SHA-256 検証に失敗したため中止しました。"));
         }
 
-        return (true, string.Empty, actualHash);
+        return actualHash;
     }
 
     internal static string ResolveModDestination(string? repoId, string itemId)
@@ -644,7 +802,7 @@ internal static partial class LauncherWorkshopStore
                 ? rel[..^DisabledSuffix.Length]
                 : rel;
 
-            if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+            if (ProtectedViseRecord(record) &&
                 (!ViseFileMatches(record, canonicalRel, resolved) ||
                  rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
                  record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)))

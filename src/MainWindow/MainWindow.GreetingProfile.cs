@@ -115,6 +115,7 @@ public sealed partial class MainWindow
     private async Task RefreshGreetingPresenceAsync(bool alreadyProbed = false)
     {
         if (_closed || _greetingPresenceInFlight || LauncherOnlineStatus.Current.Mode == OnlineMode.Offline) return;
+        _ = RefreshRankStylesAsync();
         var network = LauncherOnlineStatus.NetworkToken;
         _greetingPresenceInFlight = true;
         try

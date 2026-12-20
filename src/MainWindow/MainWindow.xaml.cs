@@ -67,6 +67,7 @@ public sealed partial class MainWindow : Window
         SmoothVisualEdges(Root);
         Title = $"Launcher VI · v{LauncherBuildInfo.DisplayVersion}";
         VersionBadgeText.Text = "v" + LauncherBuildInfo.DisplayVersion;
+        InitializeTitleUpdates();
         // Load this optional XBF outside MainWindow's XAML factory. A failed child
         // must not invalidate the entire shell or hide the underlying exception.
         RepositoryPickerPanel = LauncherRepositoryPickerPanel.CreateForShell(IsUpdateHealthProbeActive());
@@ -480,6 +481,7 @@ public sealed partial class MainWindow : Window
         // Equal centre spacing across the two app commands and three native caption buttons.
         double slot = inset > 0 ? Math.Clamp(inset / 3, 36, 60) : 48;
         AiTitleButton.Width = ConsoleButton.Width = slot;
+        UpdateTitleHitRegions();
     }
 
     private void ResizeScaledContent(double width, double height)
@@ -908,8 +910,9 @@ public sealed partial class MainWindow : Window
         _spatialControls.AddRange(new Control[]
         {
             GreetingAvatarButton, RepositoryPicker.FocusTargetButton, AiAssistantButton, SettingsButton, LaunchButton, ForceStopButton,
-            ParamsButton, AiTitleButton, ConsoleButton, UpdateChip
+            ParamsButton, AiTitleButton, ConsoleButton
         });
+        _spatialControls.AddRange(_titleUpdates.Buttons);
         _mainFocusFrost.Attach(GreetingAvatarButton);
         _mainFocusFrost.Attach(RepositoryPicker.FocusTargetButton);
         _mainFocusFrost.Attach(AiAssistantButton);
@@ -919,7 +922,8 @@ public sealed partial class MainWindow : Window
         _mainFocusFrost.Attach(ParamsButton);
         _mainFocusFrost.Attach(AiTitleButton);
         _mainFocusFrost.Attach(ConsoleButton);
-        _mainFocusFrost.Attach(UpdateChip);
+        foreach (var button in _titleUpdates.Buttons)
+            _mainFocusFrost.Attach(button);
         _mainFocusFrost.Attach(SettingsRailButton);
         Root.PreviewKeyDown += SpatialControl_PreviewKeyDown;
         HookRepositoryKeyboardDiagnostics();

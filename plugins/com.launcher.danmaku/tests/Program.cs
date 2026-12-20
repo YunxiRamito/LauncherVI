@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Net;
 using System.Threading.Channels;
 using LauncherVI.Plugins;
+using LauncherVI;
 using LauncherV.Danmaku;
 using Windows.Foundation;
 
@@ -12,6 +13,112 @@ void Assert(bool condition, string message)
     if (!condition)
         throw new InvalidOperationException($"Assertion failed: {message}");
     passed++;
+}
+
+if (args is [] or ["--rank-styles"])
+{
+    DanmakuMessage ParseRank(string json)
+    {
+        Assert(DanmakuMessage.TryParse(json, out var msg) && msg is not null, "rank message parse");
+        return msg!;
+    }
+    var creator = ParseRank("""{"member":true,"text":"a","creator":true,"sponsor":true,"color":"tianyi-blue"}""");
+    Assert(creator.StaffKey == "" && !creator.Admin && creator.VisibleRankTags.SequenceEqual(["creator", "sponsor"]),
+        "creator is independent of staff");
+    Assert(DanmakuColors.Resolve(creator).AccentHex == "#66CCFF", "Tianyi accent");
+    var owner = ParseRank("""{"member":true,"text":"a","staff":"owner","color":"owner-red"}""");
+    var red = DanmakuColors.Resolve(owner);
+    Assert(red.AccentHex == "#E53935" && red.InkHex == "#FF655C" && red.SurfaceHex == "#381414", "owner palette");
+    Assert(DanmakuColors.ForTheme(red, false) is { InkHex: "#B91C1C", SurfaceHex: "#FFF0EE" }, "light owner preview");
+    var presets = DanmakuColors.All.Where(p => DanmakuColors.IsPreset(p.Name)).ToArray();
+    Assert(presets.Length == 15 && !DanmakuColors.IsPreset("unknown"), "only real user colors");
+    foreach (var preset in presets)
+    {
+        var sent = ParseRank($$"""{"member":true,"text":"a","staff":"owner","color":"{{preset.Name}}"}""");
+        Assert(DanmakuColors.Resolve(sent) == preset, "explicit sent color " + preset.Name);
+        var light = DanmakuColors.ForTheme(preset, false);
+        Assert(light.AccentHex == preset.AccentHex && DanmakuColors.ForTheme(preset, true) == preset,
+            "keep the same accent in both themes " + preset.Name);
+        if (preset.Name != "default")
+            Assert(DanmakuColors.ContrastReport(light, light.Surface.A).OnLight >= 4.5,
+                "light preset contrast " + preset.Name);
+    }
+    Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, true) is { InkHex: "#66CCFF", SurfaceHex: "#092A41" },
+        "dark creator preview");
+    Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, false) is { InkHex: "#08496C", SurfaceHex: "#DEF5FF" },
+        "light creator preview");
+    Assert(DanmakuColors.CanDisplay("tianyi-blue", owner), "owner Tianyi blue");
+    Assert(owner.VisibleRankTags.SequenceEqual(["owner"]), "owner must not auto-equip creator");
+    var selectedOwner = ParseRank("""{"member":true,"staff":"owner","text":"a","rankTags":["creator"]}""");
+    Assert(selectedOwner.VisibleRankTags.SequenceEqual(["creator"]) && !selectedOwner.Creator,
+        "owner may display creator without gaining the role");
+    var custom = ParseRank("""{"member":true,"text":"a","rankTags":["future-tag","creator"],"color":"tianyi-blue"}""");
+    Assert(custom.VisibleRankTags.SequenceEqual(["future-tag", "creator"]) && !custom.Creator &&
+        !DanmakuColors.CanDisplay("tianyi-blue", custom) && !custom.Admin, "style IDs do not grant permissions");
+    var hidden = ParseRank("""{"member":true,"text":"a","creator":true,"rankTags":[]}""");
+    Assert(hidden.VisibleRankTags.Count == 0, "respect explicitly hidden badges");
+    var anonymous = ParseRank("""{"member":true,"text":"a","anonymous":true,"creator":true,"rankTags":["creator"]}""");
+    Assert(!anonymous.Creator && anonymous.VisibleRankTags.Count == 0, "no identity on anonymous posts");
+    string tag = """
+        {"id":"future-tag","label":{"zh-CN":"新标签","zh-TW":"新標籤","en":"New Badge","ja":"新バッジ"},
+         "base":"#66CCFF","foil":"#FFD36A","text":"#10243A"}
+        """;
+    bool ApplyRanks(string contents) => LauncherRankStyles.TryApply(System.Text.Encoding.UTF8.GetBytes(
+        "{\"version\":1,\"tags\":[" + contents + "]}"));
+    Assert(ApplyRanks(tag + "," + tag.Replace("future-tag", "owner")), "accept valid data");
+    var style = LauncherRankStyles.Find("future-tag");
+    Assert(style is { Base: 0x66CCFF, Foil: 0xFFD36A, Text: 0x10243A } &&
+        style.Label("zh-CN") == "新标签" && style.Label("zh-Hant") == "新標籤" &&
+        style.Label("en") == "New Badge" && style.Label("ja") == "新バッジ", "four localized labels");
+    Assert(LauncherRankStyles.Find("owner") is null, "built-in identity protected");
+    foreach (string invalid in new[] { tag.Replace("新标签", "<script>"), tag.Replace("#66CCFF", "#1234567"),
+                                        tag.Replace("future-tag", "bad id"), tag + "," + tag, "null" })
+        Assert(!ApplyRanks(invalid) && LauncherRankStyles.Find("future-tag") == style, "retain last good styles");
+    Assert(!LauncherRankStyles.TryApply(new byte[LauncherRankStyles.MaxBytes + 1]), "payload bound");
+    string motion = """
+        {"effect":"foil","durationMs":3200,"angle":110,"intensity":0.8,"reverse":false,
+         "colors":["#66CCFF","#F4CB7D","#66CCFF"]}
+        """;
+    uint[] blue = [0x249BDE, 0x66CCFF, 0xB6ECFF, 0xE6FAFF, 0x66CCFF, 0x39A9EA];
+    Assert(LauncherRankStyles.Find("creator") is { Base: 0x66CCFF, Foil: 0xBDEEFF, Text: 0x07344D, Motion: { } local } &&
+        local.Angle == 115 && local.Colors.SequenceEqual(blue), "offline creator blue foil");
+    string cachedCreator = tag.Replace("future-tag", "creator").Replace("#FFD36A", "#F4CB7D").TrimEnd()[..^1]
+        + ",\"motion\":" + motion + "}";
+    Assert(ApplyRanks(cachedCreator) && LauncherRankStyles.Find("creator") is
+        { Foil: 0xBDEEFF, Motion: { } received } && received.Colors.SequenceEqual(blue), "old gold creator definition");
+    Assert(ApplyRanks(cachedCreator.Replace("\"effect\":\"foil\"", "\"effect\":\"none\"")) &&
+        LauncherRankStyles.Find("creator")?.Motion is { } still && !still.CanAnimate(false) &&
+        still.Colors.SequenceEqual(blue), "static creator keeps blue foil");
+    Assert(ApplyRanks(cachedCreator.Replace("#F4CB7D", "#9DE8FF")) && LauncherRankStyles.Find("creator") is
+        { Foil: 0x9DE8FF, Motion: { } updated } && updated.Colors.SequenceEqual([0x66CCFFu, 0x9DE8FFu, 0x66CCFFu]),
+        "future creator definitions can update the palette");
+    LauncherRankMotion Motion(string value)
+    {
+        ApplyRanks(tag.TrimEnd()[..^1] + ",\"motion\":" + value + "}");
+        return LauncherRankStyles.Find("future-tag")!.Motion!;
+    }
+    foreach (string effect in new[] { "foil", "flow", "pulse" })
+    {
+        var config = Motion(motion.Replace("foil", effect));
+        Assert(config.Effect == effect && config.DurationMs == 3200 && config.Angle == 110 && config.Intensity == .8 &&
+            !config.Reverse && config.Colors.SequenceEqual([0x66CCFFu, 0xF4CB7Du, 0x66CCFFu]), "local motion template");
+        Assert(config.CanAnimate(false) && !config.CanAnimate(true), "reduce motion");
+    }
+    Assert(Motion(motion.Replace("3200", "15000").Replace("false", "true").Replace("110", "360"))
+        is { DurationMs: 15000, Angle: 360, Reverse: true }, "inclusive motion limits");
+    Assert(!Motion(motion.Replace("0.8", "0")).CanAnimate(false), "no zero-intensity animation");
+    foreach (string value in new[] { "null", "{}", motion.Replace("foil", "none"), motion.Replace("foil", "custom"),
+        motion.Replace("3200", "999"), motion.Replace("3200", "15001"), motion.Replace("110", "361"),
+        motion.Replace("110", "-1"), motion.Replace("0.8", "1.1"), motion.Replace("0.8", "-0.1"),
+        motion.Replace("false", "1"), motion.Replace("#66CCFF", "bad"),
+        motion.Replace("\"#F4CB7D\",", "").Replace("\"#66CCFF\",", ""),
+        motion.Replace("\"#F4CB7D\",", string.Concat(Enumerable.Repeat("\"#ABCDEF\",", 5))) })
+        Assert(Motion(value) == LauncherRankMotion.Static, "invalid motion must fall back to static");
+    if (args.Length != 0)
+    {
+        Console.WriteLine($"PASS: {passed} rank appearance checks");
+        return;
+    }
 }
 
 // Test actual layout math without creating a XAML window or requesting a live connection.
