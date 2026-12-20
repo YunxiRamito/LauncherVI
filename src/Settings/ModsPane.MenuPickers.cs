@@ -29,7 +29,7 @@ public sealed partial class ModsPane
         string caption = field.Type switch
         {
             "color" => T("modsMenuPickColor", "选择颜色"),
-            "hotkey" => T("modsMenuRecordKey", "录制快捷键"),
+            "hotkey" => T("modsMenuRecordKey", "绑定按键"),
             "file" => T("modsMenuChooseFile", "选择文件"),
             "folder" => T("modsMenuChooseFolder", "选择文件夹"),
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
@@ -163,7 +163,13 @@ public sealed partial class ModsPane
                     string rgb = $"{c.R:X2}{c.G:X2}{c.B:X2}";
                     SetValue(keepAlpha || c.A != 255 ? $"#{c.A:X2}{rgb}" : "#" + rgb);
                 };
-                flyout.Content = LauncherDialog.Scroll(picker, Math.Clamp(size.Height - 90, 110, 410));
+                var palette = CreateMenuPalette(field, label, hex =>
+                {
+                    picker.Color = MenuColor(hex);
+                    SetValue(hex);
+                });
+                var content = new StackPanel { Spacing = 10, Width = picker.Width, Children = { palette, picker } };
+                flyout.Content = LauncherDialog.Scroll(content, Math.Clamp(size.Height - 90, 110, 490));
             };
             flyout.Closed += (_, _) => flyout.Content = null;
         }
@@ -176,26 +182,26 @@ public sealed partial class ModsPane
                 if (!pick.Focus(FocusState.Programmatic)) return;
                 recording = true;
                 _cancelMenuRecording = StopRecording;
-                Hint(T("modsMenuPressKey", "请按快捷键，按 Esc 取消"));
+                Hint(T("modsMenuPressKey", "按下单键或组合键。Esc 取消，退格键清空。"));
                 SoundRequested?.Invoke(this, "selected");
             };
             pick.LostFocus += (_, _) => StopRecording();
             pick.PreviewKeyDown += (_, e) =>
             {
                 if (!recording) return;
-                // Navigation still belongs to WinUI. Moving focus cancels the recording.
-                if (e.Key is VirtualKey.Tab or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down
-                    or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown) return;
+                // Tab remains available to keyboard users even while capturing arrows.
+                if (e.Key == VirtualKey.Tab) { StopRecording(); return; }
                 e.Handled = true;
                 if (e.KeyStatus.WasKeyDown) return;
                 if (e.Key == VirtualKey.Escape) { StopRecording(); return; }
+                if (e.Key == VirtualKey.Back) { SetValue(""); return; }
                 if (e.Key is VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl
                     or VirtualKey.Menu or VirtualKey.LeftMenu or VirtualKey.RightMenu
                     or VirtualKey.Shift or VirtualKey.LeftShift or VirtualKey.RightShift) return;
-                var shortcut = MenuShortcut(e.Key);
+                var shortcut = MenuShortcut(e.Key, e.KeyStatus.IsExtendedKey);
                 if (shortcut is null || !field.Accepts(JsonSerializer.SerializeToElement(shortcut)))
                 {
-                    Hint(T("modsMenuInvalidKey", "仅支持 Ctrl、Alt、Shift 与字母、数字或 F1–F12 组合。"));
+                    Hint(T("modsMenuInvalidKey", "不支持此按键。请换一个键，或按 Esc 取消。"));
                     return;
                 }
                 SetValue(shortcut);
@@ -253,7 +259,7 @@ public sealed partial class ModsPane
             (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
     }
 
-    private static string? MenuShortcut(VirtualKey key)
+    private static string? MenuShortcut(VirtualKey key, bool extended)
     {
         static bool Down(VirtualKey k) =>
             InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(CoreVirtualKeyStates.Down);
@@ -263,6 +269,14 @@ public sealed partial class ModsPane
             >= VirtualKey.A and <= VirtualKey.Z or >= VirtualKey.Number0 and <= VirtualKey.Number9 =>
                 ((char)key).ToString(),
             >= VirtualKey.F1 and <= VirtualKey.F12 => key.ToString(),
+            VirtualKey.Enter => extended ? "NumPadEnter" : "Enter",
+            VirtualKey.Space or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down
+                or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown
+                or VirtualKey.Insert or VirtualKey.Delete => key.ToString(),
+            >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9 =>
+                "NumPad" + ((int)key - (int)VirtualKey.NumberPad0).ToString(CultureInfo.InvariantCulture),
+            VirtualKey.Add or VirtualKey.Subtract or VirtualKey.Multiply or VirtualKey.Divide or VirtualKey.Decimal =>
+                "NumPad" + key,
             _ => null,
         };
         if (main is null) return null;

@@ -277,6 +277,11 @@ try
             Values("tint", true, "#00FF12", "#8033ccFF");
             Values("tint", false, "123456", "#ABC", "#GG0000", "#1234567", "#123456\n", 123456);
             Values("bind", true, "", "A", "9", "F1", "F12", "Shift+Z", "Alt+F7", "Ctrl+Alt+Shift+1");
+            foreach (var key in new[] { "Space", "Enter", "Left", "Right", "Up", "Down", "Home", "End",
+                         "PageUp", "PageDown", "Insert", "Delete", "NumPadAdd", "NumPadSubtract", "NumPadMultiply",
+                         "NumPadDivide", "NumPadDecimal", "NumPadEnter" }.Concat(Enumerable.Range(0, 10).Select(i => $"NumPad{i}")))
+                Values("bind", true, key, $"Ctrl+Alt+Shift+{key}");
+            Values("bind", false, "Escape", "Tab", "Backspace", "NumPad", "NumPad10", "NumPad+", "Shift+left", "Ctrl+Enter+Space");
             Values("bind", false, "a", "f1", "F0", "F13", "Ctrl", "Ctrl+", "ctrl+A", "Alt+Ctrl+K",
                 "Ctrl+Ctrl+A", "Ctrl+Shift+Alt+B", "Ctrl+ A", "Win+X", "A+B", "A\n", "Ａ");
             foreach (string key in new[] { "playlist", "library" })
@@ -431,6 +436,130 @@ try
                 Toggles(1) + "," + Page(Container("group", "options", Toggles(1).Replace("flag0", "FLAG0")))
             })
                 Assert(Parse(invalid) is null, $"accepted invalid submenu {invalid}");
+        });
+
+        const string conditionalMenu = """
+            {"schema":1,"fields":[
+              {"key":"style","type":"submenu","label":{"en":"Style"},"visibleWhen":{"key":"enabled","equals":true},"fields":[
+                {"key":"fonts","type":"group","label":{"en":"Fonts"},"visibleWhen":{"key":"mode","equals":"custom"},"fields":[
+                  {"key":"family","type":"font","label":{"en":"Family"},"default":""}
+                ]},
+                {"key":"accent","type":"color","label":{"en":"Accent"},"default":"#123456",
+                 "palette":["#aBcDeF","#FFABCDEF"],"visibleWhen":{"equals":"custom","key":"mode"}}
+              ]},
+              {"key":"settings","type":"submenu","label":{"en":"Settings"},"fields":[
+                {"key":"sources","type":"group","label":{"en":"Sources"},"fields":[
+                  {"key":"enabled","type":"toggle","label":{"en":"Enabled"},"default":true},
+                  {"key":"mode","type":"choice","label":{"en":"Mode"},"choices":["auto","custom"],"default":"custom"}
+                ]}
+              ]},
+              {"key":"caption","type":"text","label":{"en":"Caption"},"default":"visible"},
+              {"key":"master","type":"toggle","label":{"en":"Master"},"default":true},
+              {"key":"fallback","type":"toggle","label":{"en":"Fallback"},"default":false,"visibleWhen":{"key":"enabled","equals":false}}
+            ]}
+            """;
+        ModMenu? ResolveVariant(string original, string replacement)
+        {
+            string json = conditionalMenu.Replace(original, replacement);
+            Assert(json != conditionalMenu, $"test did not change {original}");
+            return ModMenu.Resolve([InstallMenu("demo.variant", "17", json)]);
+        }
+
+        Check("Mod menu resolves conditions across pages and retains hidden inputs as flat settings", () =>
+        {
+            var record = InstallMenu("demo.conditional", "18", conditionalMenu);
+            var menu = ResolveMenu(record);
+            var style = menu.Fields.Single(f => f.Key == "style");
+            var fonts = style.Fields!.Single(f => f.Key == "fonts");
+            var inputs = menu.Inputs.ToDictionary(f => f.Key);
+            Assert(style.VisibleWhen is { Key: "enabled", EqualsValue.ValueKind: JsonValueKind.True } &&
+                fonts.VisibleWhen is { Key: "mode" } condition && condition.EqualsValue.GetString() == "custom" &&
+                inputs["accent"].VisibleWhen?.Key == "mode" && inputs["enabled"].VisibleWhen is null &&
+                inputs["fallback"].VisibleWhen is { Key: "enabled", EqualsValue.ValueKind: JsonValueKind.False },
+                "missing or incorrectly typed conditions");
+            Assert(inputs["family"].Default.GetString() == "" && inputs["family"].Palette is null &&
+                inputs["accent"].Palette!.SequenceEqual(["#aBcDeF", "#FFABCDEF"]), "font or palette defaults changed");
+            var values = Defaults(menu);
+            values["family"] = JsonSerializer.SerializeToElement("Uninstalled Font 7EA2");
+            values["accent"] = JsonSerializer.SerializeToElement("#80112233");
+            menu.Save(values);
+            var draft = menu.Read();
+            draft["enabled"] = JsonSerializer.SerializeToElement(false);
+            draft["mode"] = JsonSerializer.SerializeToElement("auto");
+            menu.Save(draft);
+            var saved = ResolveMenu(record).Read();
+            Assert(saved.Count == 7 && inputs.Keys.All(saved.ContainsKey) && !saved["enabled"].GetBoolean() &&
+                saved["mode"].GetString() == "auto" && saved["family"].GetString() == "Uninstalled Font 7EA2" &&
+                saved["accent"].GetString() == "#80112233", "hidden settings were lost, nested or constrained by palette");
+            saved["family"] = JsonSerializer.SerializeToElement("");
+            menu.Save(saved);
+            Assert(menu.Read()["family"].GetString() == "", "failed to restore the Mod font");
+        });
+
+        Check("Mod menu applies the same font name rules to defaults and player values", () =>
+        {
+            var font = ResolveMenu(InstallMenu("demo.font", "19", conditionalMenu)).Inputs.Single(f => f.Key == "family");
+            void FontName(object? value, bool allowed)
+            {
+                var element = JsonSerializer.SerializeToElement(value);
+                Assert(font.Accepts(element) == allowed, $"unexpected font acceptance for {element.GetRawText()}");
+                if (value is "") return; // The base declaration already resolved the empty default.
+                var menu = ResolveVariant("\"default\":\"\"", "\"default\":" + element.GetRawText());
+                Assert((menu != null) == allowed, $"unexpected font default acceptance for {element.GetRawText()}");
+            }
+            foreach (string name in new[] { "", "A", "未安装 字体", "Font.Name 2", new string('A', 98) + "🎵" })
+                FontName(name, true);
+            foreach (var value in new object?[] { null, 1, false, ".", "..", " ", "　", " F", "F ", "F　", "F\tX",
+                         "F\u007fX", "F\0X", new string('A', 99) + "🎵" })
+                FontName(value, false);
+            foreach (char c in "\\/:*?\"<>|#") FontName($"F{c}X", false);
+            Assert(ResolveVariant("\"type\":\"font\"", "\"type\":\"font\",\"maxLength\":10") is null,
+                "font accepted a text-only attribute");
+        });
+
+        Check("Mod menu validates optional color palettes independently of the selected color", () =>
+        {
+            const string palette = """["#aBcDeF","#FFABCDEF"]""";
+            string Colors(int count) => JsonSerializer.Serialize(Enumerable.Range(0, count).Select(i => $"#{i:X6}"));
+            foreach (int count in new[] { 1, 16 })
+                Assert(ResolveVariant(palette, Colors(count))?.Inputs.Single(f => f.Key == "accent").Palette?.Length == count,
+                    $"rejected a {count}-color palette");
+            foreach (string invalid in new[] {
+                "null", "[]", "{}", "true", "\"#123456\"", "[null]", "[123456]", Colors(17),
+                """["#12345Z"]""", """["#123"]""", """["123456"]""", """["#1234567"]""",
+                """["#123456","#aBcDeF","#ABCDEF"]""", """["#8aABCDEF","#8Aabcdef"]"""
+            })
+                Assert(ResolveVariant(palette, invalid) is null, $"accepted palette {invalid}");
+            Assert(ResolveVariant("\"type\":\"font\"", "\"type\":\"font\",\"palette\":" + palette) is null,
+                "non-color control accepted a palette");
+            Assert(ResolveVariant(palette, palette + ",\"palette\":" + palette) is null, "duplicate palette");
+        });
+
+        Check("Mod menu rejects ambiguous, conditional or invalid visibility sources", () =>
+        {
+            const string rule = """{"key":"enabled","equals":false}""";
+            foreach (string invalid in new[] {
+                "null", "[]", "true", "{}", """{"key":"enabled"}""", """{"equals":false}""",
+                """{"key":"enabled","equals":false,"extra":1}""", """{"key":"enabled","key":"enabled","equals":false}""",
+                """{"key":"enabled","equals":false,"equals":true}""", """{"key":"enabled","equals":null}""",
+                """{"key":null,"equals":false}""", """{"key":"Enabled","equals":false}""",
+                """{"key":"missing","equals":false}""", """{"key":"fallback","equals":false}""",
+                """{"key":"enabled","equals":"false"}""", """{"key":"enabled","equals":0}""",
+                """{"key":"mode","equals":false}""", """{"key":"mode","equals":"AUTO"}""",
+                """{"key":"mode","equals":"missing"}""", """{"key":"sources","equals":false}""",
+                """{"key":"caption","equals":"visible"}"""
+            })
+                Assert(ResolveVariant(rule, invalid) is null, $"accepted visibleWhen {invalid}");
+            Assert(ResolveVariant(rule, rule + ",\"visibleWhen\":" + rule) is null, "duplicate visibleWhen");
+            const string enabled = "\"key\":\"enabled\",\"type\":\"toggle\"";
+            Assert(ResolveVariant(enabled, enabled + ",\"visibleWhen\":{\"key\":\"fallback\",\"equals\":true}") is null,
+                "accepted circular toggle conditions");
+            foreach (string key in new[] { "enabled", "mode", "sources", "settings" })
+            {
+                string property = $"\"key\":\"{key}\",\"type\"";
+                Assert(ResolveVariant(property, $"\"key\":\"{key}\",\"visibleWhen\":{{\"key\":\"master\",\"equals\":true}},\"type\"") is null,
+                    $"accepted conditional source or ancestor {key}");
+            }
         });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }

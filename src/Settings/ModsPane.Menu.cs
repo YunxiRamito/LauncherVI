@@ -85,9 +85,9 @@ public sealed partial class ModsPane
         }
     }
 
-    private static Grid MenuGrid(ModMenu.Field[] fields, bool animate, Func<ModMenu.Field, Control> build)
+    private static Grid MenuGrid(ModMenu.Field[] fields, bool animate, Func<ModMenu.Field, FrameworkElement> build)
     {
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        var grid = new Grid { ColumnSpacing = 12 };
         for (int i = 0; i < 2; ++i)
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         if (animate)
@@ -119,7 +119,13 @@ public sealed partial class ModsPane
             while (grid.RowDefinitions.Count > row + 1)
                 grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
         }
-        foreach (var field in fields) grid.Children.Add(build(field));
+        // Margins collapse with hidden cells. RowSpacing would leave empty gaps.
+        foreach (var field in fields)
+        {
+            var cell = build(field);
+            cell.Margin = new Thickness(0, 0, 0, 12);
+            grid.Children.Add(cell);
+        }
         Arrange(0);
         grid.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
         return grid;
@@ -213,10 +219,40 @@ public sealed partial class ModsPane
         panel.Children.Add(LauncherDialog.Text(T("modsMenuShared", "此 Mod 的所有仓库和版本共用以下设置。"), theme));
         var readers = new Dictionary<string, Func<JsonElement>>();
         var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
-        var resets = new List<Action>();
+        var resets = new Dictionary<string, Action>();
+        var cells = new Dictionary<string, FrameworkElement>();
+        var submenus = new Dictionary<string, StackPanel>();
+        var hidden = new HashSet<string>();
+        bool ready = false;
+        void RefreshConditions()
+        {
+            if (!ready) return;
+            warning.Visibility = Visibility.Collapsed;
+            hidden.Clear();
+            void Apply(ModMenu.Field field, bool parentVisible)
+            {
+                bool visible = parentVisible;
+                if (visible && field.VisibleWhen is { } condition)
+                {
+                    var actual = readers[condition.Key]();
+                    var expected = condition.EqualsValue;
+                    visible = actual.ValueKind == expected.ValueKind &&
+                        (actual.ValueKind != JsonValueKind.String || actual.GetString() == expected.GetString());
+                }
+                if (!visible)
+                {
+                    hidden.Add(field.Key);
+                    if (submenus.TryGetValue(field.Key, out var subpage) && activePage == subpage) Navigate(panel);
+                }
+                cells[field.Key].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (field.Fields is { } children)
+                    foreach (var child in children) Apply(child, visible);
+            }
+            foreach (var field in menu.Fields) Apply(field, true);
+        }
         Grid BuildFields(ModMenu.Field[] fields, StackPanel page, Expander? group = null) =>
-            MenuGrid(fields, animate, field => BuildControl(field, page, group));
-        Control BuildControl(ModMenu.Field field, StackPanel page, Expander? group)
+            MenuGrid(fields, animate, field => cells[field.Key] = BuildControl(field, page, group));
+        FrameworkElement BuildControl(ModMenu.Field field, StackPanel page, Expander? group)
         {
             string label = WorkshopItem.PickLocalized(field.Label, _language, field.Key);
             var current = values.TryGetValue(field.Key, out var value) && field.Accepts(value) ? value : field.Default;
@@ -226,6 +262,7 @@ public sealed partial class ModsPane
             {
                 case "submenu":
                     var childPage = Section();
+                    submenus.Add(field.Key, childPage);
                     childPage.Visibility = Visibility.Collapsed;
                     var enter = MenuNavigationButton(label, false);
                     var back = MenuNavigationButton($"{T("back", "返回")} · {label}", true);
@@ -260,11 +297,11 @@ public sealed partial class ModsPane
                     };
                     readers[field.Key] = () => format.ParseDouble(number.Text) is double parsed && double.IsFinite(parsed)
                         ? JsonSerializer.SerializeToElement(parsed) : default;
-                    resets.Add(() =>
+                    resets[field.Key] = () =>
                     {
                         number.Value = field.Default.GetDouble();
                         number.Text = format.FormatDouble(number.Value);
-                    });
+                    };
                     control = number;
                     break;
                 case "text":
@@ -274,8 +311,13 @@ public sealed partial class ModsPane
                         AcceptsReturn = false, IsSpellCheckEnabled = false,
                     };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(text.Text);
-                    resets.Add(() => text.Text = field.Default.GetString()!);
+                    resets[field.Key] = () => text.Text = field.Default.GetString()!;
                     control = text;
+                    break;
+                case "font":
+                    control = CreateMenuFont(field, label, current.GetString()!, out var font, out var resetFont);
+                    readers[field.Key] = () => JsonSerializer.SerializeToElement(font());
+                    resets[field.Key] = resetFont;
                     break;
                 case "color":
                 case "hotkey":
@@ -283,12 +325,13 @@ public sealed partial class ModsPane
                 case "folder":
                     control = CreateMenuPicker(field, label, current.GetString()!, out var read, out var reset);
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(read());
-                    resets.Add(reset);
+                    resets[field.Key] = reset;
                     break;
                 case "toggle":
                     var toggle = new ToggleSwitch { Header = Header(label), IsOn = current.GetBoolean() };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(toggle.IsOn);
-                    resets.Add(() => toggle.IsOn = field.Default.GetBoolean());
+                    resets[field.Key] = () => toggle.IsOn = field.Default.GetBoolean();
+                    toggle.Toggled += (_, _) => RefreshConditions();
                     control = toggle;
                     break;
                 case "slider":
@@ -297,14 +340,15 @@ public sealed partial class ModsPane
                         Value = current.GetInt32(), Header = caption };
                     slider.ValueChanged += (_, e) => caption.Text = $"{label} · {e.NewValue:0}";
                     readers[field.Key] = () => JsonSerializer.SerializeToElement((int)Math.Round(slider.Value));
-                    resets.Add(() => slider.Value = field.Default.GetInt32());
+                    resets[field.Key] = () => slider.Value = field.Default.GetInt32();
                     control = slider;
                     break;
                 case "choice":
                     var combo = new ComboBox { Header = Header(label), ItemsSource = field.Choices,
                         SelectedItem = current.GetString(), HorizontalAlignment = HorizontalAlignment.Stretch };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(combo.SelectedItem as string);
-                    resets.Add(() => combo.SelectedItem = field.Default.GetString());
+                    resets[field.Key] = () => combo.SelectedItem = field.Default.GetString();
+                    combo.SelectionChanged += (_, _) => RefreshConditions();
                     control = combo;
                     break;
                 default: throw new InvalidDataException();
@@ -312,10 +356,39 @@ public sealed partial class ModsPane
             AutomationProperties.SetName(control, label);
             AutomationProperties.SetAutomationId(control, "ModSetting_" + field.Key);
             if (field.Layout.MinHeight > 0) control.MinHeight = Math.Max(control.MinHeight, field.Layout.MinHeight);
-            if (field.Fields is null) inputs[field.Key] = (control, page, group, label);
-            return control;
+            if (field.Fields is not null) return control;
+            inputs[field.Key] = (control, page, group, label);
+            var restore = new Button
+            {
+                Style = Resources["ModsSecondaryButtonStyle"] as Style,
+                Width = 30, Height = 30, MinHeight = 0, Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Content = new FontIcon { Glyph = "\uE777", FontSize = 14 },
+            };
+            var hint = $"{T("modsMenuResetOne", "恢复此项默认值")} · {label}";
+            AutomationProperties.SetName(restore, hint);
+            AutomationProperties.SetAutomationId(restore, "ModReset_" + field.Key);
+            ToolTipService.SetToolTip(restore, hint);
+            LauncherCornerStyle.Apply(restore, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+            restore.Click += (_, _) =>
+            {
+                if (_menuPickingPath) return;
+                _cancelMenuRecording?.Invoke();
+                resets[field.Key]();
+                warning.Visibility = Visibility.Collapsed;
+                SoundRequested?.Invoke(this, "selected");
+            };
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(restore, 1);
+            row.Children.Add(control);
+            row.Children.Add(restore);
+            return row;
         }
         panel.Children.Add(BuildFields(menu.Fields, panel));
+        ready = true;
+        RefreshConditions();
         LauncherCornerStyle.Sweep(pages, _rounded);
         var scroll = LauncherDialog.Scroll(pages, 380);
         scroll.Padding = new Thickness(0, 0, 12, 0);
@@ -345,7 +418,7 @@ public sealed partial class ModsPane
             e.Cancel = true;
             if (_menuPickingPath) return;
             warning.Visibility = Visibility.Collapsed;
-            foreach (var reset in resets) reset();
+            foreach (var reset in resets.Values) reset();
         };
         dialog.PrimaryButtonClick += (_, e) =>
         {
@@ -356,6 +429,9 @@ public sealed partial class ModsPane
             foreach (var field in menu.Inputs)
             {
                 var value = readers[field.Key]();
+                // A half-typed hidden number must never block saving or erase the previous value.
+                if (hidden.Contains(field.Key) && !field.Accepts(value))
+                    value = values.TryGetValue(field.Key, out var saved) && field.Accepts(saved) ? saved : field.Default;
                 if (!field.Accepts(value))
                 {
                     var input = inputs[field.Key];

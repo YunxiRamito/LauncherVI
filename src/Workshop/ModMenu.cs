@@ -25,12 +25,15 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
     }
 
     internal sealed record Layout(int Row, int Column, int Span, int MinHeight);
+    internal sealed record VisibilityCondition(string Key, JsonElement EqualsValue);
 
     internal sealed record Field(string Key, string Type, Dictionary<string, string> Label, JsonElement Default,
         double Min = 0, double Max = 100, string[]? Choices = null, int MaxLength = 256,
         double Step = 1, bool Expanded = false, Field[]? Fields = null)
     {
         internal Layout Layout { get; init; } = new(1, 1, 2, 0);
+        internal string[]? Palette { get; init; }
+        internal VisibilityCondition? VisibleWhen { get; init; }
         private bool ValidRange => Min >= -100000 && Min < Max && Max <= 100000;
 
         internal bool Accepts(JsonElement value) => Type switch
@@ -45,14 +48,33 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                         value.TryGetDouble(out double d) && d >= Min && d <= Max,
             "text" => MaxLength is >= 1 and <= 1024 && value.ValueKind == JsonValueKind.String &&
                       value.GetString() is { } text && text.Length <= MaxLength && !text.Any(char.IsControl),
-            "color" => value.ValueKind == JsonValueKind.String &&
-                       Regex.IsMatch(value.GetString()!, @"\A#(?:[A-Fa-f0-9]{2})?[A-Fa-f0-9]{6}\z"),
+            "color" => value.ValueKind == JsonValueKind.String && ValidColor(value.GetString()),
+            "font" => value.ValueKind == JsonValueKind.String && ValidFont(value.GetString()!),
             "hotkey" => value.ValueKind == JsonValueKind.String && (value.GetString() is "" ||
-                        Regex.IsMatch(value.GetString()!, @"\A(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F[1-9]|F1[0-2])\z")),
+                        Regex.IsMatch(value.GetString()!, @"\A(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F[1-9]|F1[0-2]|" +
+                            @"Space|Enter|Left|Right|Up|Down|Home|End|PageUp|PageDown|Insert|Delete|" +
+                            @"NumPad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter))\z")),
             "file" or "folder" => value.ValueKind == JsonValueKind.String &&
                                   ValidPlayerPath(value.GetString()!, Type == "folder"),
             _ => false,
         };
+    }
+
+    private static bool ValidFont(string name) => name.Length == 0 ||
+        (ValidText(name) && name == name.Trim() && name is not ("." or "..") &&
+         name.AsSpan().IndexOfAny("\\/:*?\"<>|#") < 0);
+
+    private static bool ValidColor(string? text) => text != null &&
+        Regex.IsMatch(text, @"\A#(?:[A-Fa-f0-9]{2})?[A-Fa-f0-9]{6}\z");
+
+    private static string[]? ParsePalette(JsonElement node)
+    {
+        if (!node.TryGetProperty("palette", out var palette)) return null;
+        if (palette.GetArrayLength() is < 1 or > 16) throw new JsonException();
+        var colors = palette.Deserialize<string[]>(Options)!;
+        if (!colors.All(ValidColor) || colors.Distinct(StringComparer.OrdinalIgnoreCase).Count() != colors.Length)
+            throw new JsonException();
+        return colors;
     }
 
     private static bool ValidPlayerPath(string path, bool folder)
@@ -78,7 +100,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
 
     private static readonly JsonSerializerOptions Options = new()
     {
-        // Root, fields, submenu, fields, group, fields, input, then label/choices/layout.
+        // Root, fields, submenu, fields, group, fields, input, then label/choices/layout/palette/visibleWhen.
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 8,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
@@ -95,11 +117,12 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         {
             bool allowed = type == null ? property.Name is "schema" or "fields" : property.Name switch
             {
-                "key" or "type" or "label" or "layout" => true,
+                "key" or "type" or "label" or "layout" or "visibleWhen" => true,
                 "default" => type is not ("group" or "submenu"),
                 "min" or "max" => type is "slider" or "number",
                 "step" => type == "number",
                 "choices" => type == "choice",
+                "palette" => type == "color",
                 "maxLength" => type == "text",
                 "expanded" => type == "group",
                 "fields" => type is "group" or "submenu",
@@ -107,6 +130,37 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
             };
             if (!allowed || !names.Add(property.Name)) throw new JsonException();
         }
+    }
+
+    private static VisibilityCondition? ParseCondition(JsonElement node)
+    {
+        if (!node.TryGetProperty("visibleWhen", out var condition)) return null;
+        if (condition.EnumerateObject().Count() != 2 ||
+            !condition.TryGetProperty("key", out var key) || !condition.TryGetProperty("equals", out var value))
+            throw new JsonException();
+        return new(key.GetString() ?? throw new JsonException(), value.Clone());
+    }
+
+    // Only permanently reachable controls can determine visibility, including across pages.
+    // Collect sources first so a condition may refer to a later field.
+    private static void ValidateConditions(Field[] fields)
+    {
+        var sources = new Dictionary<string, Field>(StringComparer.Ordinal);
+        var conditions = new List<VisibilityCondition>();
+        void Visit(Field[] siblings, bool conditionalParent)
+        {
+            foreach (var field in siblings)
+            {
+                if (field.VisibleWhen is { } condition) conditions.Add(condition);
+                bool conditional = conditionalParent || field.VisibleWhen != null;
+                if (!conditional && field.Type is ("toggle" or "choice")) sources.Add(field.Key, field);
+                if (field.Fields != null) Visit(field.Fields, conditional);
+            }
+        }
+        Visit(fields, false);
+        foreach (var condition in conditions)
+            if (!sources.TryGetValue(condition.Key, out var source) || !source.Accepts(condition.EqualsValue))
+                throw new JsonException();
     }
 
     private static Layout ParseLayout(JsonElement node, int defaultRow)
@@ -145,6 +199,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
             string key = node.GetProperty("key").GetString() ?? throw new JsonException();
             if (!ValidKey(key) || !keys.Add(key) || keys.Count > 24) throw new JsonException();
             var layout = ParseLayout(node, result.Count + 1);
+            var condition = ParseCondition(node);
             for (int col = layout.Column; col < layout.Column + layout.Span; ++col)
                 if (!occupied.Add((layout.Row, col))) throw new JsonException();
             var label = new Dictionary<string, string>();
@@ -159,7 +214,8 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 if (parent == "group" || (type == "submenu" && parent != null)) throw new JsonException();
                 result.Add(new Field(key, type, label, default,
                     Expanded: node.TryGetProperty("expanded", out var expanded) && expanded.GetBoolean(),
-                    Fields: ParseFields(node.GetProperty("fields"), keys, type)) { Layout = layout });
+                    Fields: ParseFields(node.GetProperty("fields"), keys, type))
+                    { Layout = layout, VisibleWhen = condition });
                 continue;
             }
 
@@ -169,7 +225,8 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 Min: Bound("min", 0), Max: Bound("max", 100),
                 Choices: node.TryGetProperty("choices", out var choices) ? choices.Deserialize<string[]>(Options) : null,
                 MaxLength: node.TryGetProperty("maxLength", out var length) ? length.GetInt32() : 256,
-                Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1) { Layout = layout };
+                Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1)
+                { Layout = layout, VisibleWhen = condition, Palette = ParsePalette(node) };
             if (!field.Accepts(field.Default) || (type is "file" or "folder" && field.Default.GetString() != ""))
                 throw new JsonException();
             result.Add(field);
@@ -199,7 +256,9 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 var root = doc.RootElement;
                 CheckProperties(root);
                 if (root.GetProperty("schema").GetInt32() != 1) continue;
-                return new(id, ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase)));
+                var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
+                ValidateConditions(fields);
+                return new(id, fields);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
                 or KeyNotFoundException or InvalidOperationException or FormatException) { }
