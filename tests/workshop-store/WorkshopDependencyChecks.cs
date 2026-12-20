@@ -1,0 +1,116 @@
+using System.Security.Cryptography;
+using LauncherVI;
+using LauncherVI.Engine;
+
+internal static class WorkshopDependencyChecks
+{
+    internal static void Run(string testRoot)
+    {
+        static void Require(bool value, string reason)
+        {
+            if (!value) throw new InvalidOperationException(reason);
+        }
+        const string core = "community.vise", luau = "community.vise-luau", leaf = "community.no-honor";
+        string dir = Path.Combine(testRoot, "dependency-checks");
+        var reg = new LauncherWorkshopRegistry(Path.Combine(dir, "records.json"));
+        WorkshopInstalledRecord Install(string name, string file, string build = "a", List<string>? dependencies = null)
+        {
+            string root = Path.Combine(dir, build);
+            string path = Path.Combine(root, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, name);
+            var record = new WorkshopInstalledRecord
+            {
+                Id = name, Kind = "mod", TargetRepo = "test/runner", TargetBuildId = build, TargetVersion = "v1",
+                InstalledPath = root, InstallLayout = file.StartsWith("plugins/") || file.StartsWith("scripts/")
+                    ? "vise-plugins" : "mods-dir", Files = [file], Dependencies = dependencies,
+                FileHashes = new() { [file] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) },
+                Version = "1.0", InstalledAt = "1", Enabled = true
+            };
+            reg.Upsert(record);
+            return record;
+        }
+        WorkshopInstalledRecord Get(string name, string build = "a") => reg.Load().Single(r => r.Id == name && r.TargetBuildId == build);
+        WorkshopOperationResult Toggle(string name, bool enable, IReadOnlyList<WorkshopInstalledRecord>? approved = null) =>
+            LauncherWorkshopStore.SetModEnabled(Get(name), enable, reg, _ => null, approvedDependents: approved);
+        foreach (var key in new[] { "a", "b" })
+        {
+            Install(core, "vise_core.dll", key);
+            Install(luau, "plugins/vise-luau.asi", key);
+            Install(leaf, "scripts/no_honor.luau", key);
+            Install("other", "mods/other.dll", key, [leaf]);
+        }
+
+        string Snapshot() => string.Join("|", Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Order()
+            .Select(f => f + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))));
+        string prior = Snapshot();
+        var affected = LauncherWorkshopStore.AffectedMods([Get(luau)], reg);
+        Require(affected.Count == 2 && affected.All(r => r.TargetBuildId == "a"), "transitive or cross-build impact");
+        Require(!Toggle(luau, false).Ok && !LauncherWorkshopStore.UninstallModRecord(Get(luau), reg, _ => null).Ok &&
+            !LauncherWorkshopStore.UninstallExtension("mod", luau, reg, runningProcessChecker: _ => null).Ok &&
+            !LauncherWorkshopStore.SyncModAcrossReposAsync(
+                LauncherWorkshopCatalogParser.ParseExtensionsJson("""{"items":[{"kind":"mod","id":"community.vise-luau","version":"1.0","packageMode":"mod-package"}]}""").Items.Single(),
+                [], [Get(luau)], null, default, reg, runningProcessChecker: _ => null).GetAwaiter().GetResult().Ok &&
+            Snapshot() == prior, "cancel or unconfirmed removal changed files");
+        var extra = Install("new", "mods/new.dll", dependencies: [luau]);
+        Require(!Toggle(luau, false, affected).Ok && Get(leaf).Enabled, "stale approval");
+        Require(LauncherWorkshopStore.UninstallModRecord(extra, reg, _ => null).Ok, "remove extra");
+        string blocked = Path.Combine(dir, "a", "plugins/vise-luau.asi.disabled");
+        File.WriteAllText(blocked, "mine");
+        Require(!Toggle(luau, false, affected).Ok && Get(leaf).Enabled && Get("other").Enabled &&
+            File.ReadAllText(blocked) == "mine", "failed parent did not roll back child");
+        File.Delete(blocked);
+        Require(Toggle(luau, false, affected).Ok && !Get(leaf).Enabled && !Get("other").Enabled && Get(leaf, "b").Enabled &&
+            !Toggle(leaf, true).Ok && !Toggle("other", true).Ok, "disabled prerequisite bypass");
+        Require(LauncherWorkshopStore.ChangeMods([Get("other"), Get(leaf), Get(luau)], true, [], reg, _ => null).Ok &&
+            Get("other").Enabled, "batch topological enable");
+        var approval = LauncherWorkshopStore.AffectedMods([Get(core)], reg);
+        Require(approval.Count == 3 && LauncherWorkshopStore.UninstallModRecord(Get(core), reg, _ => null, approvedDependents: approval).Ok &&
+            !Get(luau).Enabled && !Get(leaf).Enabled && !Get("other").Enabled && Get(luau,"b").Enabled &&
+            !Toggle(luau,true).Ok && File.Exists(Path.Combine(dir,"a","scripts/no_honor.luau.disabled")), "uninstall cascade");
+        Install("host", "mods/host.dll");
+        Install("legacy", "mods/legacy.dll");
+        var catalog = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"kind":"mod","id":"legacy","version":"1.0","packageMode":"mod-package","dependencies":["host"]}]}
+            """).Items;
+        reg.UpgradeDependencies(catalog);
+        Require(Get("legacy").Dependencies?.SequenceEqual(["host"]) == true && !Toggle("host", false).Ok, "catalog backfill");
+        var cycle1 = Install("cycle-a", "mods/cycle1.dll", dependencies: ["cycle-b"]);
+        Install("cycle-b", "mods/cycle2.dll", dependencies: ["cycle-a"]);
+        Require(!Toggle("cycle-a", false, LauncherWorkshopStore.AffectedMods([cycle1], reg)).Ok, "cycle");
+        Require(reg.Load().Where(r => r.TargetBuildId == "b").All(r => r.Enabled), "other build changed");
+
+        // Optional components are read-only. Never create a Workshop record or toggle their files.
+        var runtime = Get(core, "b");
+        var loader = Get(luau, "b");
+        string entry = Path.Combine(runtime.InstalledPath, "scripts", "vi_emotes.luau");
+        File.WriteAllText(entry, "fixture");
+        var manifest = new InstalledExtraManifest { Target = runtime.InstalledPath,
+            Files = [new InstalledExtraFile { RelativePath = "scripts/vi_emotes.luau", SizeBytes = 7 }] };
+        var build = new InstalledBuild { Repo = runtime.TargetRepo, Version = runtime.TargetVersion, BuildId = "b",
+            Directory = runtime.InstalledPath, FileName = "game.exe", Extras = new() { ["vi-emotes"] = manifest } };
+        LauncherInstalledBuilds.Record(build);
+        try
+        {
+            var approved = LauncherWorkshopStore.AffectedMods([runtime], reg);
+            string unchanged = Snapshot();
+            var denied = LauncherWorkshopStore.UninstallModRecord(loader, reg, _ => null, "en", approved);
+            Require(!denied.Ok && denied.Message.Contains("vi_emotes.luau") &&
+                !LauncherWorkshopStore.SetModEnabled(runtime, false, reg, _ => null, "ja", approved).Ok &&
+                Snapshot() == unchanged && LauncherWorkshopStore.BlockingExtra([Get(luau)], "en") is null &&
+                !reg.Load().Any(r => r.Id == "vi-emotes"), "extra removal, registration or cross-build leak");
+            File.Move(entry, entry + ".disabled");
+            Require(LauncherWorkshopStore.BlockingExtra([loader], "en") is null, "disabled extra still active");
+            File.Move(entry + ".disabled", entry);
+            manifest.Files[0].RelativePath = "scripts/../scripts/vi_emotes.luau";
+            LauncherInstalledBuilds.Record(build);
+            Require(LauncherWorkshopStore.BlockingExtra([loader], "en") is null, "unsafe extra path");
+            manifest.Target = Path.Combine(dir, "a");
+            manifest.Files[0].RelativePath = "scripts/vi_emotes.luau";
+            File.WriteAllText(Path.Combine(manifest.Target, "scripts", "vi_emotes.luau"), "fixture");
+            LauncherInstalledBuilds.Record(build);
+            Require(LauncherWorkshopStore.BlockingExtra([loader], "en") is null, "outside target");
+        }
+        finally { LauncherInstalledBuilds.Forget(build.Repo, build.Version, build.BuildId); }
+    }
+}

@@ -160,7 +160,25 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker,
         string language,
         LocalModMigration? migration = null,
-        WorkshopModUpdate? update = null)
+        WorkshopModUpdate? update = null,
+        IReadOnlyList<string>? dependencies = null)
+    {
+        lock (LauncherWorkshopRegistry.MutationGate)
+        {
+            var required = dependencies ?? [];
+            if (MissingDependency(registry.Load(), target, id, required) is { } missing)
+                return DependencyMissing(language, missing);
+            return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
+                installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
+                language, migration, update, required);
+        }
+    }
+
+    private static WorkshopOperationResult DeployChecked(
+        string packagePath, string packageFileName, string packageSha256, string id, string displayName, string version,
+        string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
+        ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
+        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -301,7 +319,8 @@ internal static partial class LauncherWorkshopStore
 
             // A title-bar update may replace only unmodified tracked files. Use the same
             // staging, collision checks and rollback as VISE, including disabled files.
-            bool protectFiles = vise || update is not null;
+            var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
+            bool protectFiles = vise || update is not null || keepConfigs.Count != 0;
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (protectFiles && previous is not null)
             {
@@ -317,7 +336,7 @@ internal static partial class LauncherWorkshopStore
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
                         throw new InvalidDataException("Invalid Mod ledger path.");
-                    if (File.Exists(path) && ViseFileMatches(previous, rel, path))
+                    if (!keepConfigs.Contains(rel) && File.Exists(path) && ViseFileMatches(previous, rel, path))
                         owned.Add(path);
                 }
             }
@@ -329,6 +348,7 @@ internal static partial class LauncherWorkshopStore
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
             {
+                if (keepConfigs.Contains(pf.TargetRel)) continue;
                 if (!LauncherPaths.TryResolveInside(baseFull, pf.TargetRel.Replace('/', Path.DirectorySeparatorChar), out string resolvedDest))
                     return new WorkshopOperationResult(false, $"Mod 目标路径校验失败：{pf.TargetRel}");
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
@@ -382,6 +402,12 @@ internal static partial class LauncherWorkshopStore
 
             foreach (var pf in plannedFiles)
             {
+                if (keepConfigs.Contains(pf.TargetRel))
+                {
+                    trackedRelFiles.Add(pf.TargetRel);
+                    fileHashes[pf.TargetRel] = pf.Sha256;
+                    continue;
+                }
                 bool writeDisabled = preserveDisabledState && IsToggleablePlugin(pf.TargetRel);
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
@@ -424,9 +450,11 @@ internal static partial class LauncherWorkshopStore
                 InstalledPath = baseFull,
                 Files = trackedRelFiles,
                 FileHashes = fileHashes,
+                PlayerConfigs = keepConfigs.Count == 0 ? null : trackedRelFiles.Where(keepConfigs.Contains).ToList(),
                 Enabled = !preserveDisabledState,
                 DisabledFiles = disabledRelFiles,
                 InstallLayout = layout,
+                Dependencies = [.. dependencies],
                 ProxyFiles = deployedProxyNames.Count > 0 ? deployedProxyNames : [.. proxyFiles],
                 ProxyMarker = proxyMarker,
                 ConfigPath = LauncherWorkshopCatalogParser.NormalizeSafeConfigPathToken(configPath),
@@ -438,6 +466,8 @@ internal static partial class LauncherWorkshopStore
             else
                 registry.Upsert(modRecord);
             committed = true;
+            if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0)
+                ModMenu.ApplyPreferences(modRecord);
 
             LauncherLog.Write("workshop",
                 $"Deployed mod {id} ({version}, layout={layout}, proxy={useProxy}, {trackedRelFiles.Count} files) -> {target.Repo} ({baseFull})");
@@ -673,7 +703,6 @@ internal static partial class LauncherWorkshopStore
         long declaredSize = 0,
         string hosting = "")
     {
-        using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
         if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
             declaredSize is < 0 or > MaxPackageBytes)
             throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
@@ -689,10 +718,15 @@ internal static partial class LauncherWorkshopStore
         }
         try
         {
-            string digest = await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
-                MaxPackageBytes, expectedSha256, Report, cancellation,
-                () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
-                    httpClientOverride, language, declaredSize, hosting)).ConfigureAwait(false);
+            string digest = await WorkshopPackageCache.FetchAsync(tempFile, expectedSha256, declaredSize, async () =>
+            {
+                using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+                return await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
+                    MaxPackageBytes, expectedSha256, Report, cancellation,
+                    () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
+                        httpClientOverride, language, declaredSize, hosting)).ConfigureAwait(false);
+            }, cancellation).ConfigureAwait(false);
+            Report(1, 1);
             return (true, string.Empty, digest);
         }
         catch (InvalidDataException invalid) { return (false, invalid.Message, string.Empty); }
@@ -862,8 +896,10 @@ internal static partial class LauncherWorkshopStore
                 toRemove.Add(rel.Replace('\\', '/'));
         }
 
+        var keepConfigs = ModMenu.ModifiedConfigs(record);
         foreach (string rel in toRemove)
         {
+            if (keepConfigs.Contains(rel)) continue;
             string candidate = Path.Combine(rootFull, rel.Replace('/', Path.DirectorySeparatorChar));
             if (!LauncherPaths.TryResolveInside(rootFull, candidate, out string resolved))
                 continue;

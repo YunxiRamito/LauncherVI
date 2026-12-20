@@ -118,6 +118,7 @@ internal static class LauncherLocalMods
         if (!TryResolveEntry(modsRoot, entryPath, language, out string full, out Result invalid))
             return invalid;
 
+        if (TrackedEntry(full, LauncherWorkshopRegistry.Default().Load())) return TrackedFailure(language, full);
         if (Directory.Exists(full) || !CanToggle(full))
         {
             return Fail(Loc(language,
@@ -193,6 +194,7 @@ internal static class LauncherLocalMods
         if (!TryResolveEntry(modsRoot, entryPath, language, out string full, out Result invalid))
             return invalid;
 
+        if (TrackedEntry(full, LauncherWorkshopRegistry.Default().Load())) return TrackedFailure(language, full);
         string root = Path.GetFullPath(modsRoot);
         if (LauncherWorkshopRegistry.SameNormalizedPath(full, root))
         {
@@ -260,8 +262,9 @@ internal static class LauncherLocalMods
         List<string> targets;
         try
         {
+            var tracked = LauncherWorkshopRegistry.Default().Load();
             targets = Directory.EnumerateFileSystemEntries(root)
-                .Where(path => File.Exists(path) && CanToggle(path))
+                .Where(path => File.Exists(path) && CanToggle(path) && !TrackedEntry(path, tracked))
                 .Where(path => IsDisabledName(Path.GetFileName(path)) == enable)
                 .ToList();
         }
@@ -339,6 +342,26 @@ internal static class LauncherLocalMods
     /// 把用户给的条目解析成绝对路径，并保证它就在 <paramref name="modsRoot"/> 里、不经过符号链接。
     /// 任何一条不满足都直接带上成品文案返回。
     /// </summary>
+    private static Result TrackedFailure(string language, string full) => Fail(Loc(language,
+        "此文件属于已安装的 Mod，请通过对应的 Mod 管理。", "此檔案屬於已安裝的 Mod，請透過對應的 Mod 管理。",
+        "Manage this file through its installed Mod.", "このファイルはインストール済みの Mod から管理してください。"), full);
+
+    // Raw file operations must never bypass the package dependency checks, including
+    // deleting a directory containing registered files or toggling a .disabled alias.
+    private static bool TrackedEntry(string full, IReadOnlyList<WorkshopInstalledRecord> records)
+    {
+        string normal = IsDisabledName(full) ? full[..^DisabledSuffix.Length] : full;
+        string prefix = normal + Path.DirectorySeparatorChar;
+        foreach (var record in records.Where(r => r.Kind == "mod" && !string.IsNullOrWhiteSpace(r.InstalledPath)))
+        foreach (var file in record.Files)
+        {
+            string entry = LauncherWorkshopRegistry.NormalizePath(Path.Combine(record.InstalledPath, file));
+            if (entry.Equals(normal, StringComparison.OrdinalIgnoreCase) || entry.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private static bool TryResolveEntry(string modsRoot, string entryPath, string language, out string full,
         out Result failure)
     {

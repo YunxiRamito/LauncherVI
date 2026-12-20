@@ -73,6 +73,11 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("fileHashes")]
     public Dictionary<string, string> FileHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    // Remember preserved configuration even if a subsequent package drops its menu.
+    [JsonPropertyName("playerConfigs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? PlayerConfigs { get; set; }
+
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
 
@@ -81,6 +86,10 @@ internal sealed class WorkshopInstalledRecord
 
     [JsonPropertyName("installLayout")]
     public string InstallLayout { get; set; } = LauncherWorkshopCatalogParser.LayoutModsDir;
+
+    // Null means this pre-1.0.3 record has not yet seen its matching catalog entry.
+    [JsonPropertyName("dependencies")]
+    public List<string>? Dependencies { get; set; }
 
     [JsonPropertyName("proxyFiles")]
     public List<string> ProxyFiles { get; set; } = [];
@@ -148,6 +157,7 @@ internal sealed partial class LauncherWorkshopRegistry
     internal const int CurrentSchemaVersion = 2;
 
     private static readonly object s_gate = new();
+    internal static object MutationGate => s_gate;
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
         WriteIndented = true,
@@ -889,7 +899,9 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null,
         HttpClient? httpClientOverride = null,
         Func<string, string?>? runningProcessChecker = null,
-        string language = "zh-CN", WorkshopModUpdate? update = null)
+        string language = "zh-CN", WorkshopModUpdate? update = null,
+        IReadOnlyList<WorkshopInstalledRecord>? approvedDependents = null,
+        IReadOnlyList<WorkshopItem>? dependencyCatalog = null)
     {
         if (update is not null && (item != update.Item || installTargets is not [var only] ||
             only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
@@ -993,7 +1005,7 @@ internal static partial class LauncherWorkshopStore
                             target: target,
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
-                            language: language, update: update);
+                            language: language, update: update, dependencies: ModDependencies(item, dependencyCatalog));
                         if (res.Ok)
                             installedCount++;
                         else
@@ -1008,7 +1020,7 @@ internal static partial class LauncherWorkshopStore
             foreach (var rec in removeRecords)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var res = UninstallModRecord(rec, reg, runningProcessChecker, language);
+                var res = UninstallModRecord(rec, reg, runningProcessChecker, language, approvedDependents);
                 if (res.Ok)
                     uninstalledCount++;
                 else
@@ -1185,6 +1197,9 @@ internal static partial class LauncherWorkshopStore
                 ProxyConflict: res.ProxyConflict, ProcessLocked: res.ProcessLocked));
         }
 
+        if (installedCount > 0 && migration is null)
+            WorkshopPackageCache.RememberAsync(sourceFilePath, sha, fileInfo.Length, CancellationToken.None)
+                .GetAwaiter().GetResult();
         string summary = BuildBatchSummary(language, displayName, installedCount, 0, failedCount, details);
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
     }
@@ -1335,6 +1350,7 @@ internal static partial class LauncherWorkshopStore
                 proxyFiles: item.EffectiveProxyFiles,
                 proxyMarker: item.ProxyMarker,
                 configPath: item.ConfigPath,
+                dependencies: ModDependencies(item),
                 target: targetBuild,
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
@@ -1354,7 +1370,7 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    internal static WorkshopOperationResult SetModEnabled(
+    private static WorkshopOperationResult SetModEnabledCore(
         WorkshopInstalledRecord record,
         bool enable,
         LauncherWorkshopRegistry? registry = null,
@@ -1520,7 +1536,7 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
-    internal static WorkshopOperationResult UninstallModRecord(
+    private static WorkshopOperationResult UninstallModRecordCore(
         WorkshopInstalledRecord record,
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null,
@@ -1542,15 +1558,6 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsXboxTrigger(record.Id))
                 return ChangeXboxTrigger(record, null, reg, language);
-            if (IsViseRuntime(record.Id) && reg.FindByRepo(record.TargetRepo).Any(other =>
-                other.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
-                LauncherWorkshopRegistry.SameNormalizedPath(other.InstalledPath, record.InstalledPath) &&
-                IsRecordPresentOnDisk(other)))
-                return new(false, Loc(language,
-                    "请先卸载此仓库中依赖 VISE 的插件。",
-                    "請先解除安裝此儲存庫中依賴 VISE 的外掛。",
-                    "Uninstall the plugins that depend on VISE in this build first.",
-                    "このビルドで VISE に依存するプラグインを先に削除してください。"));
             CleanupTrackedModFiles(record);
             reg.RemoveRecord(record);
             LauncherLog.Write("workshop", $"Uninstalled mod {record.Id} from {record.TargetRepo} ({record.InstalledPath})");
@@ -1669,7 +1676,7 @@ internal static partial class LauncherWorkshopStore
         return $"「{displayName}」" + string.Join(" · ", parts);
     }
 
-    private static string Loc(string language, string zhCn, string zhTw, string en, string ja) =>
+    internal static string Loc(string language, string zhCn, string zhTw, string en, string ja) =>
         language.ToLowerInvariant() switch
         {
             "zh-hant" or "zh-tw" => zhTw,

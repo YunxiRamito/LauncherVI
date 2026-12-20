@@ -57,8 +57,19 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--package-cache"])
+    {
+        Check("Workshop verified package cache", () => WorkshopCacheChecks.Run(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--dependencies"] or ["--vise"])
+    {
+        Check("VISE dependency protection, approvals and rollback", () => WorkshopDependencyChecks.Run(testRoot));
+        if (args is ["--dependencies"]) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-menu"])
     {
+        Check("Mod menu native configuration profiles, conflict detection and lifecycle", () => ModBindingChecks.Run(testRoot));
         const string declaration = """
             {"schema":1,"fields":[
               {"key":"active","type":"toggle","label":{"en":"Active"},"default":true},
@@ -1977,7 +1988,9 @@ try
             File.Exists(Path.Combine(next.Directory, "plugins/sample.asi")) &&
             !Directory.Exists(Path.Combine(next.Directory, "bin")), "runtime and plugin must migrate in order to the new runner directory");
         var tracked = reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!;
-        Assert(LauncherWorkshopStore.SetModEnabled(tracked, false, reg, _ => null).Ok &&
+        var dependents = LauncherWorkshopStore.AffectedMods([tracked], reg);
+        Assert(dependents.Count == 1 && !LauncherWorkshopStore.SetModEnabled(tracked, false, reg, _ => null).Ok &&
+            LauncherWorkshopStore.SetModEnabled(tracked, false, reg, _ => null, approvedDependents: dependents).Ok &&
             !LauncherWorkshopStore.CanAddViseRuntime(next, runtime), "disabled loader must not be silently replaced");
         Assert(LauncherWorkshopStore.SetModEnabled(reg.FindForTarget("mod", runtime.Id, old.Repo, next.Directory)!,
             true, reg, _ => null).Ok, "failed to re-enable runtime");

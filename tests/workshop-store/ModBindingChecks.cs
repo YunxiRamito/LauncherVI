@@ -1,0 +1,171 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using LauncherVI;
+using LauncherVI.Engine;
+
+internal static class ModBindingChecks
+{
+    private static void Require(bool ok, string detail)
+    {
+        if (!ok) throw new InvalidOperationException(detail);
+    }
+
+    private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+    private static Dictionary<string, JsonElement> Values(ModMenu menu)
+    {
+        var values = menu.Read();
+        foreach (var field in menu.Inputs) values.TryAdd(field.Key, field.Default);
+        return values;
+    }
+
+    internal static void Run(string testRoot)
+    {
+        string root = Directory.CreateDirectory(Path.Combine(testRoot, "bindings")).FullName;
+        using var profiles = JsonDocument.Parse(typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")!);
+        JsonElement Profile(string id) => profiles.RootElement.EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+        void Put(string path, string text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+        }
+        WorkshopInstalledRecord Install(string id, string folder, string anchor)
+        {
+            var profile = Profile(id);
+            var r = new WorkshopInstalledRecord { Kind = "mod", Id = id, Version = profile.GetProperty("version").GetString()!,
+                Sha256 = profile.GetProperty("sha256").GetString()!, InstalledPath = Path.Combine(root, folder), Files = [anchor] };
+            Put(Path.Combine(r.InstalledPath, anchor), "placeholder");
+            return r;
+        }
+        ModMenu Resolve(params WorkshopInstalledRecord[] records) => ModMenu.Resolve(records) ??
+            throw new InvalidDataException("Profile not available: " + records[0].Id);
+        var a = Install("community.jf-pc-native-controls", "a", "mods/native_input.dll");
+        var b = Install(a.Id, "b", "mods/native_input.dll");
+        string Jf(WorkshopInstalledRecord r) => Path.Combine(r.InstalledPath, "mods/native-input/native-input.ini");
+        Put(Jf(a), "# abc\nMenuKey=F7\nPhoneOnly=0\nOther=37");
+        var menu = Resolve(a, b);
+        var values = Values(menu);
+        Require(menu.MissingConfig && !File.Exists(Jf(b)), "created missing config");
+        Put(Jf(b), "MenuKey=F2\nPhoneOnly=0\n");
+        values = Values(menu);
+        Require(!menu.MissingConfig && values["MenuKey"].GetString() == "F7", "first read");
+        values["PhoneOnly"] = JsonSerializer.SerializeToElement(true);
+        File.AppendAllText(Jf(b), "# external");
+        try { menu.Save(values); throw new Exception("stale config written"); }
+        catch (Exception e) when (e is IOException or InvalidDataException) { }
+        Require(File.ReadAllText(Jf(a)).Contains("PhoneOnly=0"), "partial save");
+        values = Values(menu);
+        values["PhoneOnly"] = JsonSerializer.SerializeToElement(true);
+        menu.Save(values);
+        Require(File.ReadAllText(Jf(a)) == "# abc\nMenuKey=F7\nPhoneOnly=1\nOther=37" &&
+            File.ReadAllText(Jf(b)) == "MenuKey=F7\nPhoneOnly=1\n# external", "shared JF writes");
+        a.Sha256 = new string('0', 64);
+        Require(ModMenu.Resolve([a]) == null, "unapproved digest");
+
+        var editor = Install("community.modmee-character-editor", "editor", "bin/vise/plugins/modmee.asi");
+        var ini = Path.Combine(editor.InstalledPath, "bin/vise/plugins/modmee.ini");
+        Put(ini, "editor_key=F11\ngame_dir=G:\\Games");
+        menu = Resolve(editor);
+        values = Values(menu);
+        Require(!menu.Inputs.Single().Choices!.Contains("F4"), "reserved key");
+        values["editor_key"] = JsonSerializer.SerializeToElement("F12");
+        menu.Save(values);
+        Require(File.ReadAllText(ini) == "editor_key=F12\ngame_dir=G:\\Games", "Modmee path lost");
+
+        var panda = Install("pandamart", "panda", "mods/pandamart.ini");
+        var config = Path.Combine(panda.InstalledPath, panda.Files[0]);
+        Put(config, "[empire]\nsale_at_operation_percent=60\ndistance_bonus_percent_per_km=5\nprice=500000000");
+        panda.FileHashes[panda.Files[0]] = LauncherWorkshopStore.ComputeFileSha256(config);
+        menu = Resolve(panda);
+        values = Values(menu);
+        values["sale_at_operation_percent"] = JsonSerializer.SerializeToElement(72);
+        menu.Save(values);
+        Require(File.ReadAllText(config).Contains("percent=72") && File.ReadAllText(config).EndsWith("price=500000000") &&
+            ModMenu.ModifiedConfigs(panda).Contains(panda.Files[0]), "Panda config protection");
+        var world = Install("community.worldsmith", "world", "mods/worldsmith.dll");
+        Require(Resolve(world).Inputs.Single().Config?.Key == "menu_corner", "WorldSmith profile");
+        // Never access a player's actual LocalAppData.
+        var subs = Install("community.leonidasub", "sub", "bin/plugins/LeonidaSub.asi");
+        string toml = Path.Combine(subs.InstalledPath, "bin/plugins/LeonidaSub.toml");
+        Put(toml, "[general]\nlanguage=\"zh-Hans\"\n[render]\nopacity=1.0 # keep\nhdr_white_level = { mode = \"auto\" }\n");
+        menu = Resolve(subs);
+        values = Values(menu);
+        values["opacity"] = JsonSerializer.SerializeToElement(0.75);
+        menu.Save(values);
+        Require(File.ReadAllText(toml).Contains("opacity=0.75 # keep"), "subtitle opacity");
+        string extra = Path.Combine(root, "extra");
+        string json = Path.Combine(extra, "scripts/.data/vi_emotes.json");
+        Put(Path.Combine(extra, "scripts/vi_emotes.luau"), "fixture");
+        Put(json, """{"settings":{"music":true,"sync_radius":220,"unknown":27},"version":10}""");
+        var build = new InstalledBuild { Directory = extra, Extras = new() { ["emotes"] = new() { Target = extra,
+            SourceSha256 = Profile("community.vi-emotes").GetProperty("sha256").GetString()!,
+            Files = [new() { RelativePath = "scripts/vi_emotes.luau" }] } } };
+        menu = ModMenu.ExtraMenus([build]).Single().Menu;
+        values = Values(menu);
+        values["music"] = JsonSerializer.SerializeToElement(false);
+        menu.Save(values);
+        using var result = JsonDocument.Parse(File.ReadAllBytes(json));
+        var settings = result.RootElement.GetProperty("settings");
+        Require(!settings.GetProperty("music").GetBoolean() && settings.GetProperty("unknown").GetInt32() == 27
+            && result.RootElement.GetProperty("version").GetInt32() == 10, "Emotes state lost");
+        build.Extras["emotes"].SourceSha256 = "";
+        Require(!ModMenu.ExtraMenus([build]).Any(), "unrecognized extra");
+
+        const string declaration = """
+            {"schema":1,"fields":[{"key":"flip","type":"toggle","label":{"en":"Enabled"},"default":true,
+              "binding":{"format":"ini","file":"mods/demo.ini","key":"flag","trueValue":"on","falseValue":"off"}}]}
+            """;
+        var reg = new LauncherWorkshopRegistry(Path.Combine(root, "ledger.json"));
+        var target = new ModTargetBuild("sample/binding", "1", "a", Path.Combine(root, "native"));
+        Directory.CreateDirectory(target.Directory);
+        using var bytes = new MemoryStream();
+        using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, true))
+        {
+            void Add(string name, string text)
+            {
+                using var stream = zip.CreateEntry("mods/" + name).Open();
+                stream.Write(Encoding.UTF8.GetBytes(text));
+            }
+            Add("demo.vi-menu.json", declaration);
+            Add("demo.ini", "flag=on\nscore=370");
+            Add("demo.dll", "fixture");
+        }
+        var data = bytes.ToArray();
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new { items = new[] {
+            new { id = "demo", kind = "mod", packageMode = "mod-package", version = "1.0", installLayout = "mods-dir",
+                package = new { url = "workshop/demo.zip", sha256 = Hash(data), sizeBytes = data.Length } } } })).Items.Single();
+        using var client = new HttpClient(new MockZipHandler(() => data));
+        WorkshopInstalledRecord Deploy(ModTargetBuild build)
+        {
+            var op = LauncherWorkshopStore.SyncModAcrossReposAsync(item, [build], [], null, default, reg, client, _ => null)
+                .GetAwaiter().GetResult();
+            Require(op.Ok, op.Summary);
+            return reg.FindForTarget("mod", "demo", build.Repo, build.Directory)!;
+        }
+        var record = Deploy(target);
+        menu = Resolve(record);
+        values = Values(menu);
+        values["flip"] = JsonSerializer.SerializeToElement(false);
+        menu.Save(values);
+        var second = target with { Repo = "sample/other", Directory = Directory.CreateDirectory(Path.Combine(root, "other")).FullName };
+        var next = Deploy(second);
+        Require(File.ReadAllText(Path.Combine(next.InstalledPath, "mods/demo.ini")) == "flag=off\nscore=370", "did not inherit preferences");
+        var path = Path.Combine(target.Directory, "mods/demo.ini");
+        File.AppendAllText(path, "\ncustom=1");
+        record = Deploy(target);
+        Require(File.ReadAllText(path).EndsWith("custom=1"), "reinstall reset config");
+        string file = "mods/demo.vi-menu.json";
+        foreach (string bad in new[] { "mods/../demo.ini", "mods/other.ini", "mods/COM1.ini", "mods/demo.json" })
+        {
+            var badBody = declaration.Replace("mods/demo.ini", bad);
+            Put(Path.Combine(target.Directory, file), badBody);
+            record.FileHashes[file] = Hash(Encoding.UTF8.GetBytes(badBody));
+            Require(ModMenu.Resolve([record]) == null, "unsafe binding " + bad);
+        }
+        Put(Path.Combine(target.Directory, file), declaration);
+        record.FileHashes[file] = Hash(Encoding.UTF8.GetBytes(declaration));
+        Require(LauncherWorkshopStore.UninstallModRecord(record, reg, _ => null).Ok && File.Exists(path) &&
+            !File.Exists(Path.Combine(target.Directory, "mods/demo.dll")), "uninstall lost edited config");
+    }
+}

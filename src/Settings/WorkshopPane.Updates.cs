@@ -30,7 +30,10 @@ public sealed partial class WorkshopPane
             if (records.Any(r => r.Kind == "mod" && r.SourceType == "workshop"))
             {
                 if (refresh)
+                {
                     catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(cancellation)).Items;
+                    await Task.Run(() => LauncherWorkshopRegistry.Default().UpgradeDependencies(catalog), cancellation);
+                }
                 updates = await Task.Run(() => LauncherWorkshopStore.FindModUpdates(catalog, records,
                     LauncherWorkshopStore.LoadDeployedBuilds()), cancellation);
             }

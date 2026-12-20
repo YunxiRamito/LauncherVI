@@ -21,6 +21,13 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null)
     {
+        lock (LauncherWorkshopRegistry.MutationGate)
+            return MigrateUnderLock(newBuild, registry, runningProcessChecker);
+    }
+
+    private static ModMigrationSummary MigrateUnderLock(InstalledBuild newBuild, LauncherWorkshopRegistry? registry,
+        Func<string, string?>? runningProcessChecker)
+    {
         if (string.IsNullOrWhiteSpace(newBuild.Repo) ||
             string.IsNullOrWhiteSpace(newBuild.Directory) ||
             !Directory.Exists(newBuild.Directory))
@@ -49,19 +56,30 @@ internal static partial class LauncherWorkshopStore
         }
 
         // Group by (Id, SourceType) so we migrate the latest record for each distinct mod.
-        var groups = repoMods.OrderByDescending(r => IsViseRuntime(r.Id))
-            .GroupBy(r => $"{r.Id}|{r.SourceType}", StringComparer.OrdinalIgnoreCase);
-        foreach (var group in groups)
+        var pending = repoMods.GroupBy(r => $"{r.Id}|{r.SourceType}", StringComparer.OrdinalIgnoreCase)
+            .Where(group => !group.Any(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull)))
+            .Select(group => group.OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(IsRecordPresentOnDisk))
+            .OfType<WorkshopInstalledRecord>().ToList();
+        var destination = new ModTargetBuild(newBuild.Repo, newBuild.Version, newBuild.BuildId, newDirFull, newBuild.FileName);
+        while (pending.Count > 0)
         {
-            // Already recorded for this exact new build directory? Nothing to migrate.
-            if (group.Any(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull)))
-                continue;
-
-            var sourceRec = group
-                .OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault(IsRecordPresentOnDisk);
+            // Different old builds may supply each component. All edges now point to the new build.
+            var sourceRec = pending.FirstOrDefault(child => !Requires(child).Any(id =>
+                pending.Any(parent => parent.Id.Equals(id, StringComparison.OrdinalIgnoreCase))));
             if (sourceRec is null)
+            {
+                skipped += pending.Count;
+                warnings.Add($"跳过循环依赖：{string.Join(", ", pending.Select(r => r.Id))}");
+                break;
+            }
+            pending.Remove(sourceRec);
+            if (sourceRec.Enabled && MissingDependency(reg.Load(), destination, sourceRec.Id, Requires(sourceRec)) is { } missing)
+            {
+                skipped++;
+                warnings.Add($"跳过 {sourceRec.Id}：目标构建中缺少可用的 {missing}。");
                 continue;
+            }
 
             // Each build owns its own stock SDL. Never copy or detach the source build's backup.
             if (IsXboxTrigger(sourceRec.Id))
@@ -274,6 +292,7 @@ internal static partial class LauncherWorkshopStore
         Enabled = src.Enabled,
         DisabledFiles = [.. src.DisabledFiles],
         InstallLayout = src.InstallLayout,
+        Dependencies = src.Dependencies is null ? null : [.. src.Dependencies],
         ProxyFiles = [.. src.ProxyFiles],
         ProxyMarker = src.ProxyMarker,
         ConfigPath = src.ConfigPath,

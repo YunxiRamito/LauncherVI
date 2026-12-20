@@ -8,7 +8,7 @@ using LauncherVI.Engine;
 namespace LauncherVI;
 
 // Player-selected paths are preferences only. Package images are read from the menu's verified installation.
-internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
+internal sealed partial record ModMenu(string Id, ModMenu.Field[] Fields)
 {
     private WorkshopInstalledRecord? Installation { get; init; }
     internal IEnumerable<Field> Inputs => EnumerateFields(Fields).Where(field => field.IsInput);
@@ -37,6 +37,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         internal Dictionary<string, string>? Description { get; init; }
         internal VisibilityCondition? VisibleWhen { get; init; }
         internal ScriptAction[]? Script { get; init; }
+        internal Binding? Config { get; init; }
         internal bool IsInput => Type is not ("group" or "submenu" or "label" or "image" or "button");
         internal string Source { get; init; } = "";
         internal string Shape { get; init; } = "rounded";
@@ -137,6 +138,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 "key" or "type" or "label" or "layout" or "visibleWhen" => true,
                 "default" => type is not ("group" or "submenu" or "label" or "image" or "button"),
                 "script" => type == "button",
+                "binding" => type is "toggle" or "choice" or "slider" or "number" or "hotkey",
                 "align" => type is "label" or "image",
                 "style" => type == "label",
                 "source" or "shape" or "size" => type == "image",
@@ -363,6 +365,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1)
                 {
                     Layout = layout, VisibleWhen = condition, Palette = ParsePalette(node),
+                    Config = node.TryGetProperty("binding", out var binding) ? ParseBinding(binding, type) : null,
                     Description = node.TryGetProperty("description", out var description) ? ParseLabel(description) : null,
                 };
             if (!field.Accepts(field.Default) || (type is "file" or "folder" && field.Default.GetString() != ""))
@@ -373,7 +376,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
     }
 
     // Resolve once per Mod ID for every installed build. Switching repositories never switches preferences.
-    internal static ModMenu? Resolve(IEnumerable<WorkshopInstalledRecord> installations)
+    private static ModMenu? FromPackage(IEnumerable<WorkshopInstalledRecord> installations)
     {
         foreach (var record in installations.OrderByDescending(r => r.InstalledAt, StringComparer.Ordinal))
         {
@@ -392,13 +395,10 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash, StringComparison.OrdinalIgnoreCase)) continue;
                 // A button in a submenu's group adds an action array and an action object.
                 using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 10 });
-                var root = doc.RootElement;
-                CheckProperties(root);
-                if (root.GetProperty("schema").GetInt32() != 1) continue;
-                var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
-                ValidateConditions(fields);
-                ValidateScripts(fields);
-                return new(id, fields) { Installation = record };
+                var menu = ParseMenu(id, doc.RootElement) with { Installation = record };
+                if (menu.Inputs.Any(f => f.Config is { } c && !record.Files.Any(path =>
+                    path.Replace('\\', '/').Equals(c.File, StringComparison.OrdinalIgnoreCase)))) continue;
+                return menu;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
                 or KeyNotFoundException or InvalidOperationException or FormatException) { }
@@ -448,7 +448,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         return path;
     }
 
-    internal Dictionary<string, JsonElement> Read()
+    private Dictionary<string, JsonElement> ReadPreferences()
     {
         string path = SettingsPath();
         try
@@ -462,7 +462,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
 
     internal void Save(Dictionary<string, JsonElement> values)
     {
-        var stored = Read();
+        var stored = ReadPreferences();
         foreach (var field in Inputs)
         {
             if (!values.TryGetValue(field.Key, out var value) || !field.Accepts(value)) throw new InvalidDataException();
@@ -470,6 +470,6 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         }
         var json = JsonSerializer.Serialize(stored, Options);
         if (System.Text.Encoding.UTF8.GetByteCount(json) > 65536) throw new InvalidDataException();
-        LauncherPaths.WriteAllTextAtomic(SettingsPath(), json);
+        SaveBindings(values, () => LauncherPaths.WriteAllTextAtomic(SettingsPath(), json));
     }
 }

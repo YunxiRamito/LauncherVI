@@ -69,7 +69,8 @@ internal static partial class LauncherWorkshopStore
                 direct.ConnectCallback != null, "author transport must pin DNS and avoid proxy or credentials");
         foreach (string mode in new[] { "valid", "short", "bad-hash", "overrun" })
         {
-            byte[] payload = "author fixture"u8.ToArray();
+            // Each negative case must actually reach its own origin, even after a valid download.
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes("author fixture " + mode);
             string digest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
             string file = Path.Combine(root, "author-" + mode + ".zip");
             using var client = new HttpClient(new PackageHandler(request =>
@@ -137,6 +138,7 @@ internal static partial class LauncherWorkshopStore
             bool rangesMode = mode.EndsWith("-ranges");
             byte[] bytes = new byte[rangesMode ? 8 * 1024 * 1024 : 160];
             new Random(42).NextBytes(bytes);
+            System.Text.Encoding.ASCII.GetBytes(mode).CopyTo(bytes, 0);
             string digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
             string key = theme ? "theme-packs/a/1.vitheme" : mode == "cc-ranges"
                 ? "workshop/data/leonidasub/2026.12.7/LocalizationPlus-Database-Radio-2026.12.7.zip"
@@ -218,6 +220,14 @@ internal static partial class LauncherWorkshopStore
                     var result = await DownloadAndVerifyAsync(uri, destination, digest, null, cancel.Token, origin, "en", bytes.Length,
                         github ? "github" : "");
                     Expect(result.Ok && result.Sha256 == digest, "Bad workshop hash");
+                    if (mode is "cc" or "github-ranges")
+                    {
+                        string other = Path.Combine(folder, "other-build.zip");
+                        var hit = await DownloadAndVerifyAsync(uri, other, digest, null, cancel.Token, origin, "en",
+                            bytes.Length, github ? "github" : "");
+                        Expect(hit.Ok && File.ReadAllBytes(other).SequenceEqual(bytes), mode + " cache reuse");
+                        // The counters below must still describe only the first transfer.
+                    }
                 }
                 Expect(!manualFailure && File.ReadAllBytes(destination).SequenceEqual(bytes), mode + " unexpectedly succeeded");
             }

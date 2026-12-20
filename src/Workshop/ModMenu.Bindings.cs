@@ -1,0 +1,280 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using LauncherVI.Engine;
+
+namespace LauncherVI;
+
+internal sealed partial record ModMenu
+{
+    internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue);
+    private sealed record Target(string Root, string Build, Field[] Fields);
+    private sealed record Profile(string Id, string Version, string Sha256, string Anchor, JsonElement Menu,
+        string? LocalAppData = null, bool Extra = false, string? Title = null);
+    private static readonly Lazy<Profile[]> Profiles = new(() =>
+    {
+        using var stream = typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")
+            ?? throw new InvalidDataException();
+        return JsonSerializer.Deserialize<Profile[]>(stream, Options) ?? throw new InvalidDataException();
+    });
+
+    private static Binding ParseBinding(JsonElement node, string type)
+    {
+        var props = new Dictionary<string, string>();
+        foreach (var p in node.EnumerateObject())
+            if (p.Name is not ("file" or "format" or "section" or "key" or "trueValue" or "falseValue") ||
+                p.Value.GetString() is not { Length: > 0 } text || !props.TryAdd(p.Name, text)) throw new JsonException();
+        string format = props["format"], file = props["file"], section = props.GetValueOrDefault("section", "");
+        static bool Token(string s) => Regex.IsMatch(s, @"\A[a-zA-Z0-9_-]{1,64}\z");
+        string name = Path.GetFileName(file).ToLowerInvariant();
+        if (format is not ("ini" or "txt" or "json" or "toml") || file.Length > 160 ||
+            !file.Split('/').All(s => ValidPathSegment(s) && Regex.IsMatch(s, @"\A[a-zA-Z0-9_.-]{1,64}\z")) ||
+            !name.EndsWith("." + format, StringComparison.Ordinal) || name is "manifest.json" or "package.json" ||
+            name.EndsWith(".vi-menu.json", StringComparison.Ordinal) || name.EndsWith(".runtimeconfig.json", StringComparison.Ordinal) ||
+            name.EndsWith(".deps.json", StringComparison.Ordinal) || !Token(props["key"]) ||
+            section.Length > 0 && (format == "txt" || section.Split('.').Length > (format == "ini" ? 1 : 8) ||
+                !section.Split('.').All(Token))) throw new JsonException();
+
+        string yes = props.GetValueOrDefault("trueValue", "true"), no = props.GetValueOrDefault("falseValue", "false");
+        if (props.ContainsKey("trueValue") || props.ContainsKey("falseValue"))
+            if (type != "toggle" || !props.ContainsKey("trueValue") || !props.ContainsKey("falseValue") ||
+                (yes, no) is not (("true", "false") or ("1", "0") or ("on", "off") or ("yes", "no"))) throw new JsonException();
+        return new(file, format, section, props["key"], yes, no);
+    }
+
+    private static ModMenu ParseMenu(string id, JsonElement root)
+    {
+        CheckProperties(root);
+        if (root.GetProperty("schema").GetInt32() != 1) throw new JsonException();
+        var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
+        ValidateConditions(fields);
+        ValidateScripts(fields);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in EnumerateFields(fields))
+            if (field.Config is { } c && !seen.Add($"{c.File}/{c.Section}/{c.Key}")) throw new JsonException();
+        return new(id, fields);
+    }
+
+    private Target[] Targets { get; init; } = [];
+    private string? ConfigRoot { get; init; }
+    private bool BuiltIn { get; init; }
+    private static ModMenu? Combine(IEnumerable<ModMenu?> candidates)
+    {
+        var menus = candidates.OfType<ModMenu>().ToList();
+        if (menus.FirstOrDefault() is not { } first) return null;
+        // Each destination needs its own verified declaration. Never project one build's path onto another.
+        return first with { Targets = menus.Where(m => m.Id == first.Id && m.BuiltIn == first.BuiltIn)
+            .Select(m => new Target(m.ConfigRoot ?? m.Installation!.InstalledPath, m.Installation!.InstalledPath,
+                m.Inputs.Where(f => f.Config != null).ToArray())).ToArray() };
+    }
+
+    internal static ModMenu? Resolve(IEnumerable<WorkshopInstalledRecord> installations) =>
+        Combine(installations.OrderByDescending(r => r.InstalledAt, StringComparer.Ordinal)
+            .Select(r => FromPackage([r]) ?? FromProfile(r)));
+
+    private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
+    {
+        if (record.Kind != "mod" || record.SourceType != (extra ? "extra" : "workshop")) return null;
+        var profile = Profiles.Value.FirstOrDefault(p => p.Extra == extra && p.Version == record.Version &&
+            p.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase) &&
+            p.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase));
+        if (profile == null || !Path.IsPathFullyQualified(record.InstalledPath)) return null;
+        var anchors = record.Files.Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Replace('\\', '/')).Where(f =>
+                !Path.IsPathRooted(f) && !f.Contains(':') && !f.Split('/').Any(part => part is "" or "." or "..") &&
+                Path.GetFileName(f).Equals(profile.Anchor, StringComparison.OrdinalIgnoreCase))
+            .Where(f => LauncherPaths.TryResolveFileInside(record.InstalledPath, f, out _) ||
+                LauncherPaths.TryResolveFileInside(record.InstalledPath, f + LauncherWorkshopStore.DisabledSuffix, out _))
+            .Select(f => Path.GetDirectoryName(Path.Combine(record.InstalledPath, f))!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        if (anchors.Length != 1) return null;
+        var root = anchors[0];
+        if (profile.LocalAppData != null)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (local.Length == 0) return null;
+            root = Path.Combine(local, profile.LocalAppData);
+        }
+        return ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, BuiltIn = true };
+    }
+
+    // Repository extras keep their own ownership and uninstall model. These projections never enter the ledger.
+    internal static IEnumerable<(string Id, string Title, ModMenu Menu)> ExtraMenus(IEnumerable<InstalledBuild> builds)
+    {
+        foreach (var p in Profiles.Value.Where(p => p.Extra))
+        {
+            var menus = new List<ModMenu?>();
+            foreach (var build in builds)
+            foreach (var manifest in build.Extras?.Values.AsEnumerable() ?? [])
+            {
+                if (manifest?.Files == null || !p.Sha256.Equals(manifest.SourceSha256, StringComparison.OrdinalIgnoreCase)
+                    || !Path.IsPathFullyQualified(manifest.Target ?? "") ||
+                    !LauncherPaths.TryResolveInside(build.Directory, manifest.Target!, out var target)) continue;
+                var menu = FromProfile(new WorkshopInstalledRecord
+                {
+                    Kind = "mod", SourceType = "extra", Id = p.Id, Version = p.Version, Sha256 = manifest.SourceSha256,
+                    Files = manifest.Files.OfType<InstalledExtraFile>().Select(f => f.RelativePath).ToList(), InstalledPath = target,
+                }, true);
+                if (menu != null) menus.Add(menu with { Installation = new() { InstalledPath = build.Directory } });
+            }
+            if (Combine(menus) is { } combined) yield return (p.Id, p.Title ?? p.Id, combined);
+        }
+    }
+
+    private sealed record Snapshot(Field Field, ModConfigEdit Edit, string Build, JsonElement Previous);
+
+    // Keep the vendor digest in the ledger. Editing an option must not turn a player's file
+    // into a new vendor default that can later be deleted by maintenance.
+    internal static HashSet<string> ModifiedConfigs(WorkshopInstalledRecord record)
+    {
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rel in record.PlayerConfigs ?? [])
+            if (record.Files.Contains(rel, StringComparer.OrdinalIgnoreCase) &&
+                LauncherPaths.TryResolveFileInside(record.InstalledPath, rel, out _) &&
+                Path.GetExtension(rel).ToLowerInvariant() is ".ini" or ".txt" or ".json" or ".toml")
+                keep.Add(rel);
+        var menu = Resolve([record]);
+        if (menu == null || !menu.HasBindings) return keep;
+        foreach (var c in menu.Inputs.Select(f => f.Config).OfType<Binding>().DistinctBy(c => c.File))
+        {
+            if (!LauncherPaths.TryResolveFileInside(menu.ConfigRoot ?? record.InstalledPath, c.File, out var path)
+                || !LauncherPaths.IsInside(record.InstalledPath, path)) continue;
+            string rel = Path.GetRelativePath(record.InstalledPath, path).Replace('\\', '/');
+            if (record.FileHashes.TryGetValue(rel, out var digest) &&
+                !digest.Equals(LauncherWorkshopStore.ComputeFileSha256(path), StringComparison.OrdinalIgnoreCase))
+                keep.Add(rel);
+        }
+        return keep;
+    }
+
+    // On a new installation only apply confirmed, still valid preferences to pristine package files.
+    // Generated configs and existing player files are only written from the interactive menu.
+    internal static void ApplyPreferences(WorkshopInstalledRecord record)
+    {
+        try
+        {
+            var menu = Resolve([record]);
+            if (menu == null || !menu.HasBindings) return;
+            var saved = menu.ReadPreferences();
+            if (saved.Count == 0) return;
+            var edits = new List<ModConfigEdit>();
+            foreach (var field in menu.Inputs)
+            {
+                if (field.Config is not { } c || !saved.TryGetValue(field.Key, out var value) || !field.Accepts(value))
+                    continue;
+                string root = menu.ConfigRoot ?? record.InstalledPath;
+                if (!LauncherPaths.TryResolveFileInside(root, c.File, out var path) ||
+                    !LauncherPaths.IsInside(record.InstalledPath, path)) continue;
+                string rel = Path.GetRelativePath(record.InstalledPath, path).Replace('\\', '/');
+                if (record.FileHashes.TryGetValue(rel, out var digest))
+                    edits.Add(new(root, c.File, c.Format, c.Section, c.Key, Encode(field, value), ValueType(field), digest));
+            }
+            if (edits.Count > 0) ModConfigFiles.Apply(edits, () => { });
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException
+            or JsonException or ArgumentException or AggregateException)
+        {
+            LauncherLog.Write("workshop", "Skipped incompatible or modified configuration during deployment.");
+        }
+    }
+    private readonly List<Snapshot> _snapshots = [];
+    internal bool MissingConfig { get; private set; }
+    internal bool HasBindings => Inputs.Any(f => f.Config != null);
+    private static string ValueType(Field field) => field.Type switch
+    {
+        "number" or "slider" => "number",
+        "toggle" when field.Config is { Format: "json" or "toml", TrueValue: "1" } => "number",
+        "toggle" when field.Config is { Format: "json" or "toml", TrueValue: "on" or "yes" } => "string",
+        "toggle" => "boolean",
+        _ => "string",
+    };
+
+    private static JsonElement Decode(Field field, string? raw)
+    {
+        if (raw is null) return default;
+        var binding = field.Config!;
+        if (field.Type == "toggle")
+        {
+            if (raw.Equals(binding.TrueValue, StringComparison.OrdinalIgnoreCase)) return JsonSerializer.SerializeToElement(true);
+            if (raw.Equals(binding.FalseValue, StringComparison.OrdinalIgnoreCase)) return JsonSerializer.SerializeToElement(false);
+            if (binding.Format is "ini" or "txt" && raw.ToLowerInvariant() is "1" or "0" or "yes" or "no" or "on" or "off" or "true" or "false")
+                return JsonSerializer.SerializeToElement(raw.ToLowerInvariant() is "1" or "yes" or "true" or "on");
+            throw new InvalidDataException();
+        }
+        if (field.Type is "slider" or "number")
+        {
+            if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) || !double.IsFinite(n))
+                throw new InvalidDataException();
+            return JsonSerializer.SerializeToElement(n);
+        }
+        return JsonSerializer.SerializeToElement(raw);
+    }
+
+    private static string Encode(Field field, JsonElement value) => field.Type switch
+    {
+        "toggle" => value.GetBoolean() ? field.Config!.TrueValue : field.Config!.FalseValue,
+        "number" or "slider" => value.GetDouble().ToString("R", CultureInfo.InvariantCulture),
+        _ => value.GetString()!,
+    };
+
+    internal Dictionary<string, JsonElement> Read()
+    {
+        var values = ReadPreferences();
+        _snapshots.Clear();
+        MissingConfig = false;
+        if (!HasBindings) return values;
+        var snapshots = new List<Snapshot>();
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var inputs = Inputs.ToDictionary(f => f.Key);
+        foreach (var target in Targets)
+        foreach (var field in target.Fields)
+        {
+            if (!inputs.TryGetValue(field.Key, out var input) || input.Type != field.Type || input.Config == null) continue;
+            var c = field.Config!;
+            if (!LauncherPaths.TryResolveFileInside(target.Root, c.File, out var path))
+            {
+                MissingConfig = true;
+                continue;
+            }
+            if (!seen.Add($"{path}/{c.Section}/{c.Key}")) continue;
+            if (!files.TryGetValue(path, out var digest))
+            {
+                if (files.Count >= 256 || new FileInfo(path).Length > 1024 * 1024 ||
+                    LauncherPaths.HasReparsePoint(Path.GetPathRoot(path)!, target.Root)) throw new InvalidDataException();
+                files[path] = digest = LauncherWorkshopStore.ComputeFileSha256(path);
+            }
+            var edit = new ModConfigEdit(target.Root, c.File, c.Format, c.Section, c.Key, "", ValueType(field), digest);
+            var old = Decode(field, ModConfigFiles.Read(edit));
+            if (old.ValueKind != JsonValueKind.Undefined && (!field.Accepts(old) || !input.Accepts(old)))
+                throw new InvalidDataException();
+            snapshots.Add(new(field, edit, target.Build, old));
+            if ((!values.TryGetValue(field.Key, out var stored) || !input.Accepts(stored)) && input.Accepts(old))
+                values[field.Key] = old;
+        }
+        _snapshots.AddRange(snapshots);
+        return values;
+    }
+
+    private void SaveBindings(Dictionary<string, JsonElement> values, Action commit)
+    {
+        if (!HasBindings) { commit(); return; }
+        if (MissingConfig || _snapshots.Count == 0) throw new InvalidDataException();
+        var edits = new List<ModConfigEdit>();
+        foreach (var snapshot in _snapshots)
+        {
+            var field = snapshot.Field;
+            var value = values[field.Key];
+            if (!field.Accepts(value)) throw new InvalidDataException();
+            var encoded = Encode(field, value);
+            if (snapshot.Previous.ValueKind != JsonValueKind.Undefined && Encode(field, snapshot.Previous) == encoded) continue;
+            edits.Add(snapshot.Edit with { Value = encoded });
+        }
+        foreach (var build in _snapshots.Select(s => s.Build).Distinct(StringComparer.OrdinalIgnoreCase))
+            if (LauncherWorkshopStore.FindRunningProcessLockingRepo(build) != null) throw new IOException();
+        foreach (var snapshot in _snapshots.DistinctBy(s => (s.Edit.Root, s.Edit.File)))
+            _ = ModConfigFiles.Read(snapshot.Edit);
+        ModConfigFiles.Apply(edits, commit);
+        _snapshots.Clear();
+    }
+}

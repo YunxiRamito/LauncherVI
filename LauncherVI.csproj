@@ -95,6 +95,7 @@
       runtime decompresses transparently, so the JSON format is unchanged.
     -->
     <EmbeddedResource Include="Resources/compiled/launcher-defaults.json.gz" LogicalName="LauncherVI.DefaultConfig" />
+    <EmbeddedResource Include="Resources/mod-config-profiles.json" LogicalName="LauncherVI.ModConfigProfiles" />
     <!-- Optional local output from tools/New-ThemePreviews.cjs. Source-only builds use the catalog. -->
     <EmbeddedResource Include="themepack/previews/*.jpg" LogicalName="LauncherVI.ThemePreview.%(Filename)%(Extension)" WithCulture="false" />
     <EmbeddedResource Include="Resources/compiled/launcher-strings.json.gz" LogicalName="LauncherVI.Strings" />
