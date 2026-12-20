@@ -4332,6 +4332,15 @@ async Task CheckRepositoryContractsAsync()
         cold, new LauncherSettings(), "owner/first", wanted, CancellationToken.None);
     Check((await Local("v1"))?.Directory == first.Build!.Directory && await Local("v2") is null && downloads == 1,
         "离线切换明确指定的本地已装版本，无下载且不换版");
+    LauncherInstalledBuilds.Record(new InstalledBuild
+    {
+        Repo = "owner/first", Version = "v1", BuildId = "adopt", Source = "adopt",
+        Directory = Path.Combine(Path.GetTempPath(), "missing-adoption-" + Guid.NewGuid().ToString("N")),
+        FileName = "missing.exe", SizeBytes = first.Build.SizeBytes, Sha256 = first.Build.Sha256,
+    });
+    Check((await Local("v1"))?.Directory == first.Build.Directory,
+        "a damaged adopted record does not hide a verified official build of the same version");
+    LauncherInstalledBuilds.Forget("owner/first", "v1", "adopt");
     string external = Path.Combine(Path.GetTempPath(), "adopt-switch-" + Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(external);
     string importedExe = Path.Combine(external, "port.exe");

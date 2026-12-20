@@ -57,7 +57,14 @@ string initialSettingsJson = JsonSerializer.Serialize(new
     schema = 1,
     gameDir = string.Empty,
     deployRoot = string.Empty,
-    shaderRoot = string.Empty,
+    shaderRoot = Path.Combine(workRoot, "old-shader-root"),
+    precompile = new
+    {
+        defaultsVersion = 4,
+        cacheMode = "shared",
+        compiled = new Dictionary<string, string> { ["test-owner/test-port"] = "v1.0.0|2026-12-20T00:00:00Z" },
+        pipelineWarm = new Dictionary<string, string> { ["test-owner/test-port"] = "v1.0.0|1|2026-12-20T00:00:00Z|0|0|warm" },
+    },
     ui = new { selectedRepo = "test-owner/test-port", selectedVersion = "v1.0.0", language = "" },
     installed = new Dictionary<string, object>
     {
@@ -331,7 +338,8 @@ try
                 language = "en",
                 appearance = new { theme = "Light", material = "MicaAlt" },
                 connection = new { proxyUrl = "http://127.0.0.1:8888", automaticSource = false },
-                precompile = new { autoPruneCache = true, autoPruneMaxGb = 25, clearOnVersionChange = true }
+                directories = new { shaderRoot = Path.Combine(workRoot, "new-shader-root") },
+                precompile = new { autoPruneCache = true, autoPruneMaxGb = 25, clearOnVersionChange = true, cacheMode = "perPort" }
             }
         }
     }), out bool updErr);
@@ -357,6 +365,12 @@ try
     Check(settingsAfter["precompile"]?["autoPruneCache"]?.GetValue<bool>() == true &&
           settingsAfter["precompile"]?["autoPruneMaxGb"]?.GetValue<int>() == 25,
         "precompile auto-prune settings persisted");
+    JsonObject persistedSettings = JsonNode.Parse(File.ReadAllText(Path.Combine(dataDir, "settings.json")))!.AsObject();
+    Check(settingsAfter["directories"]?["shaderRoot"]?.GetValue<string>() == Path.Combine(workRoot, "new-shader-root") &&
+          settingsAfter["precompile"]?["cacheMode"]?.GetValue<string>() == "perPort" &&
+          persistedSettings["precompile"]?["compiled"]?.AsObject().Count == 0 &&
+          persistedSettings["precompile"]?["pipelineWarm"]?.AsObject().Count == 0,
+        "MCP shader path and cache mode changes clear completion state for the previous cache");
 
     string beforeRejectedChanges = File.ReadAllText(Path.Combine(dataDir, "settings.json"));
     var deniedConsent = UnwrapToolResult(await SendAsync(new

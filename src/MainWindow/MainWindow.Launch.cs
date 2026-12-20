@@ -1425,6 +1425,25 @@ public sealed partial class MainWindow
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         bool needsInstall = installed is null
             || (wanted.Length > 0 && !string.Equals(installed.Version, wanted, StringComparison.OrdinalIgnoreCase));
+        if (!needsInstall && installed!.IsAdopted)
+        {
+            var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
+                repo, targetVersion, token).ConfigureAwait(true);
+            if (verified is null)
+            {
+                // A damaged imported executable may have a verified official build beside it,
+                // or can be repaired from the catalog. Re-enter the normal install path below.
+                needsInstall = true;
+            }
+            else if (!string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
+                     || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase)
+                     || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
+            {
+                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
+                LauncherRuntime.Save();
+                return installed;
+            }
+        }
         if (!needsInstall)
         {
             // 退役版本没有线上副本可以重新校验或重下：即使端口记录写着同一个版本号，
@@ -1474,17 +1493,6 @@ public sealed partial class MainWindow
             result = new RepositoryInstallResult(RepositoryInstallFailure.None, string.Empty, local);
         else
         {
-            if (LauncherInstalledBuilds.Load().Any(item => item.Source == "adopt"
-                    && string.Equals(item.Repo, repo, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(item.Version, wanted, StringComparison.OrdinalIgnoreCase)))
-            {
-                string invalid = _text.Get("repoAdoptInvalid");
-                ReportLaunchJobFailure(job, "deploy-install", invalid, operation: "NoVersion");
-                job.Log(invalid, "error");
-                await FailAsync(_text.Get("launchDeployFailedTitle"), invalid).ConfigureAwait(true);
-                return null;
-            }
-
             RepositoryCatalog catalog;
             try
             {

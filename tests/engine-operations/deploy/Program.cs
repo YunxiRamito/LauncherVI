@@ -93,6 +93,19 @@ Check(string.Equals(LauncherSettings.DefaultDeployRootFor(sampleGameDir),
     && string.Equals(LauncherSettings.DefaultShaderRootFor(sampleGameDir),
         Path.Combine(root, "Games", "LauncherVI-Cache"), StringComparison.OrdinalIgnoreCase),
     "Default deploy and shader roots sit as siblings outside gameDir");
+var gameDirSettings = new LauncherSettings();
+gameDirSettings.Precompile.Compiled[repo] = "v1|2026-12-20T00:00:00Z";
+gameDirSettings.Precompile.PipelineWarm[repo] = "v1|1|2026-12-20T00:00:00Z|0|0|warm";
+gameDirSettings.SetGameDirectory(sampleGameDir);
+Check(gameDirSettings.Precompile.Compiled.Count == 0 && gameDirSettings.Precompile.PipelineWarm.Count == 0,
+    "selecting a game directory clears completion records for the previous cache path");
+var explicitShaderDirSettings = new LauncherSettings { ShaderRoot = Path.Combine(root, "fixed-cache") };
+explicitShaderDirSettings.Precompile.Compiled[repo] = "v1|2026-12-20T00:00:00Z";
+explicitShaderDirSettings.Precompile.PipelineWarm[repo] = "v1|1|2026-12-20T00:00:00Z|0|0|warm";
+explicitShaderDirSettings.SetGameDirectory(sampleGameDir);
+Check(explicitShaderDirSettings.Precompile.Compiled.ContainsKey(repo)
+    && explicitShaderDirSettings.Precompile.PipelineWarm.ContainsKey(repo),
+    "changing the game directory preserves cache progress when the explicit shader root stays the same");
 if (OperatingSystem.IsWindows())
 {
     string osDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";

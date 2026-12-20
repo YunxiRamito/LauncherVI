@@ -966,6 +966,8 @@ internal static partial class McpToolExecutor
             {
                 if (!McpToolHelpers.TryValidateDirectoryPath(shaderRoot, "shaderRoot", out string norm, out string err))
                     return McpToolResult.Fail("unsafe_directory", err);
+                if (!string.Equals(settings.ShaderRoot, norm, StringComparison.OrdinalIgnoreCase))
+                    settings.ResetCacheProgress();
                 settings.ShaderRoot = norm;
                 settingsChanged = true;
                 updatedFields.Add("directories.shaderRoot");
@@ -998,6 +1000,8 @@ internal static partial class McpToolExecutor
             {
                 if (cacheMode is not ("perPort" or "shared"))
                     return McpToolResult.Fail("invalid_cache_mode", "cacheMode must be 'perPort' or 'shared'.");
+                if (!string.Equals(settings.Precompile.CacheMode, cacheMode, StringComparison.Ordinal))
+                    settings.ResetCacheProgress();
                 settings.Precompile.CacheMode = cacheMode;
                 settingsChanged = true;
                 updatedFields.Add("precompile.cacheMode");

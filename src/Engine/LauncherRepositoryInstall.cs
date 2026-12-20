@@ -106,7 +106,7 @@ internal static class LauncherRepositoryInstall
                 LauncherLog.Write("repository", $"本地纳管版本无法复用：{error.Message}");
             }
         }
-        if (adopted.Count > 0 || repository is null || version is null)
+        if (repository is null || version is null)
             return null;
 
         var candidates = version.Builds.Where(build => RepositoryDownloader.IsSha256(build.Asset.Sha256)

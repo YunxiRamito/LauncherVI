@@ -515,6 +515,7 @@ internal sealed class LauncherSettings
     internal bool SetGameDirectory(string? gameDir)
     {
         string cleaned = (gameDir ?? string.Empty).Trim();
+        string previousShaderRoot = ShaderRoot;
         GameDir = cleaned;
         GameExe = cleaned.Length > 0 ? LauncherScan.GameExeName : string.Empty;
         if (cleaned.Length == 0)
@@ -531,6 +532,8 @@ internal sealed class LauncherSettings
             ShaderRoot = DefaultShaderRootFor(cleaned);
             changed = true;
         }
+        if (!string.Equals(previousShaderRoot, ShaderRoot, StringComparison.OrdinalIgnoreCase))
+            ResetCacheProgress();
         return changed;
     }
 
