@@ -18,6 +18,7 @@ internal sealed class LocalPortCandidate
 {
     internal string Directory { get; init; } = string.Empty;
     internal string ExecutablePath { get; init; } = string.Empty;
+    internal IReadOnlyList<string> Executables { get; init; } = [];
     internal string RelativeExe { get; init; } = string.Empty;
     internal string Sha256 { get; init; } = string.Empty;
     internal long FileSizeBytes { get; init; }
@@ -33,7 +34,8 @@ internal sealed class PortAdoptOutcome
     internal InstalledPort? Port { get; init; }
     internal InstalledBuild? Build { get; init; }
     internal string Error { get; init; } = string.Empty;
-    internal bool Ok => Port is not null && Build is not null && Error.Length == 0;
+    internal string? ErrorKey { get; init; }
+    internal bool Ok => Port is not null && Build is not null && ErrorKey is null && Error.Length == 0;
 }
 
 /// <summary>
@@ -103,13 +105,12 @@ internal static class LauncherPortAdoption
             return null;
         }
 
-        string exe = string.Empty;
-        if (!string.IsNullOrWhiteSpace(preferredExe) && LauncherPaths.TryResolveFileInside(fullDir, preferredExe, out string resolved))
-            exe = resolved;
-        else
-            exe = LauncherExe.Find(fullDir) ?? string.Empty;
-
-        if (exe.Length == 0 || !LauncherPaths.TryResolveFileInside(fullDir, exe, out exe))
+        var executables = ListExecutables(fullDir);
+        string? selected = string.IsNullOrWhiteSpace(preferredExe) ? executables.FirstOrDefault() : preferredExe;
+        if (selected is null || !LauncherPaths.TryResolveFileInside(fullDir, selected, out string exe))
+            return null;
+        string relative = LauncherExe.RelativeExe(fullDir, exe).Replace('\\', '/');
+        if (!executables.Contains(relative, StringComparer.OrdinalIgnoreCase))
             return null;
 
         string sha;
@@ -138,7 +139,8 @@ internal static class LauncherPortAdoption
         {
             Directory = fullDir,
             ExecutablePath = exe,
-            RelativeExe = LauncherExe.RelativeExe(fullDir, exe).Replace('\\', '/'),
+            RelativeExe = relative,
+            Executables = executables,
             Sha256 = sha,
             FileSizeBytes = size,
             Match = match,
@@ -243,9 +245,13 @@ internal static class LauncherPortAdoption
         string? buildId,
         RepositoryCatalog? catalog,
         LauncherSettings? settings = null,
-        Action<InstalledBuild>? recordBuild = null,
+        string? expectedSha256 = null,
         Action<InstalledPort>? savePort = null)
     {
+        using var operation = LauncherRuntime.PortOperation.TryEnter();
+        if (operation is null)
+            return new PortAdoptOutcome { ErrorKey = "repoAdoptBusy" };
+
         string cleanRepo = (repo ?? string.Empty).Trim();
         if (cleanRepo.Length == 0)
             return new PortAdoptOutcome { Error = "请选择所属仓库" };
@@ -256,28 +262,46 @@ internal static class LauncherPortAdoption
         if (IsReparsePoint(fullDir) || IsRootDrive(fullDir))
             return new PortAdoptOutcome { Error = "不支持纳管根目录或符号链接" };
 
-        string exe = !string.IsNullOrWhiteSpace(exePath) && LauncherPaths.TryResolveFileInside(fullDir, exePath, out string selected)
-            ? selected
-            : LauncherExe.Find(fullDir) ?? string.Empty;
-        if (exe.Length == 0 || !LauncherPaths.TryResolveFileInside(fullDir, exe, out exe) || !File.Exists(exe))
-            return new PortAdoptOutcome { Error = "该目录内没有找到可执行文件" };
+        string? selected = string.IsNullOrWhiteSpace(exePath) ? LauncherExe.Find(fullDir) : exePath;
+        if (selected is null || !LauncherPaths.TryResolveFileInside(fullDir, selected, out string exe)
+            || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(exe))
+            return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
 
         string cleanVersion = string.IsNullOrWhiteSpace(version) ? "local" : version.Trim();
         string cleanBuildId = string.IsNullOrWhiteSpace(buildId) ? "adopt" : buildId.Trim();
         string relativeExe = LauncherExe.RelativeExe(fullDir, exe).Replace('\\', '/');
         string now = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
 
-        long exeSize;
-        string sha;
+        FileStream executable;
         try
         {
-            exeSize = new FileInfo(exe).Length;
-            sha = ComputeSha256(exe);
+            executable = File.OpenRead(exe);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return new PortAdoptOutcome { Error = $"无法读取主程序文件：{error.Message}" };
         }
+
+        // 从复核到两份登记写完都持有只读句柄，防止提交途中替换入口。
+        using var pin = executable;
+        long exeSize;
+        string sha;
+        try
+        {
+            exeSize = pin.Length;
+            sha = Convert.ToHexString(SHA256.HashData(pin)).ToLowerInvariant();
+        }
+        catch (IOException)
+        {
+            return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
+        }
+        if (expectedSha256 is not null && !string.Equals(sha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
+        if (cleanBuildId != "adopt" && catalog?.Find(cleanRepo)?.Versions
+                .FirstOrDefault(v => string.Equals(v.Name, cleanVersion, StringComparison.OrdinalIgnoreCase))?.Builds
+                .Any(b => string.Equals(b.Id, cleanBuildId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(b.Asset.Sha256, sha, StringComparison.OrdinalIgnoreCase)) != true)
+            return new PortAdoptOutcome { ErrorKey = "repoAdoptChanged" };
 
         var activeSettings = settings ?? LauncherSettingsStore.Current;
         var adapter = LauncherRuntime.AdapterFor(cleanRepo);
@@ -309,15 +333,15 @@ internal static class LauncherPortAdoption
 
         try
         {
-            if (recordBuild is not null)
-                recordBuild(build);
-            else
-                LauncherInstalledBuilds.Record(build);
-
-            if (savePort is not null)
-                savePort(port);
-            else
-                LauncherSettingsStore.SaveInstallation(port);
+            bool registered = LauncherInstalledBuilds.TryRecordAdoption(build, () =>
+            {
+                if (savePort is not null)
+                    savePort(port);
+                else
+                    LauncherSettingsStore.SaveInstallation(port);
+            });
+            if (!registered)
+                return new PortAdoptOutcome { ErrorKey = "repoAdoptConflict" };
 
             return new PortAdoptOutcome { Port = port, Build = build };
         }
@@ -332,24 +356,9 @@ internal static class LauncherPortAdoption
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             return [];
 
-        var list = new List<string>();
-        try
-        {
-            foreach (string file in Directory.EnumerateFiles(directory, "*.exe", SearchOption.AllDirectories))
-            {
-                string rel = LauncherExe.RelativeExe(directory, file).Replace('\\', '/');
-                int depth = rel.Count(c => c == '/');
-                if (depth <= 2)
-                    list.Add(rel);
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-
-        list.Sort(StringComparer.OrdinalIgnoreCase);
-        return list;
+        return LauncherExe.Candidates(directory)
+            .Where(file => LauncherPaths.TryResolveFileInside(directory, file, out _))
+            .Select(file => LauncherExe.RelativeExe(directory, file).Replace('\\', '/')).ToList();
     }
 
     private static bool HasDirectOrBinExecutable(string directory)

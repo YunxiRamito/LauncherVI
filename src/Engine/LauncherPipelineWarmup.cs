@@ -19,6 +19,44 @@ namespace LauncherVI.Engine;
 /// </summary>
 internal static class LauncherPipelineWarmup
 {
+    private static readonly EnumerationOptions ArtifactSearch = new()
+    {
+        RecurseSubdirectories = true,
+        IgnoreInaccessible = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+    };
+
+    /// <summary>
+    /// 判断 <c>blobs*</c> 目录里的文件是否为已编译管线缓存：
+    /// 除常规 <c>.blob/.bin/.pso</c> 外，还识别 VODKA/larp 内容寻址的
+    /// 无扩展名十六进制 blob（<c>blobs/&lt;2hex&gt;/&lt;30hex&gt;</c>）。
+    /// </summary>
+    internal static bool IsCompiledBlobFileName(string fileName, string? parentDirName, bool includeManifests)
+    {
+        if (IsLarpWarmManifestFile(fileName))
+            return includeManifests;
+        string ext = Path.GetExtension(fileName).ToLowerInvariant();
+        if (ext is ".blob" or ".bin" or ".pso")
+            return true;
+        return ext.Length == 0
+            && fileName.Length is >= 16 and <= 64
+            && IsHexString(fileName)
+            && parentDirName is { Length: 2 }
+            && IsHexString(parentDirName);
+    }
+
+    private static bool IsHexString(ReadOnlySpan<char> value)
+    {
+        if (value.IsEmpty)
+            return false;
+        foreach (char c in value)
+        {
+            if (!Uri.IsHexDigit(c))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// 端口预热阶段的成果台账：每预热成功一条管线写一行 <c>&lt;host key&gt; &lt;pipeline hash&gt;</c>，
     /// 中断后再跑会接着它往下做。真机确认过：它不是「一次跑完了」的一次性标记 —— 我中止在一趟
@@ -290,12 +328,11 @@ internal static class LauncherPipelineWarmup
                 return manifest;
             try
             {
-                foreach (string blob in Directory.EnumerateFiles(blobDir, "*", SearchOption.AllDirectories))
+                foreach (string blob in Directory.EnumerateFiles(blobDir, "*", ArtifactSearch))
                 {
-                    if (IsLarpWarmManifestFile(Path.GetFileName(blob)))
-                        continue;
                     var info = new FileInfo(blob);
-                    if (info.Length <= 0)
+                    if (!IsCompiledBlobFileName(info.Name, info.Directory?.Name, includeManifests: false)
+                        || info.Length <= 0)
                         continue;
                     if (since is null || info.LastWriteTimeUtc >= since.Value)
                         return new WarmOutput(true, Path.GetFileName(blobDir), blobDir);
@@ -321,6 +358,8 @@ internal static class LauncherPipelineWarmup
                     string name = Path.GetFileName(sub);
                     if (!name.Equals(LarpBlobsDir, StringComparison.OrdinalIgnoreCase)
                         && !name.StartsWith(LarpBlobsDir + "-", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (File.GetAttributes(sub).HasFlag(FileAttributes.ReparsePoint))
                         continue;
                     var blobResult = CheckBlobDir(sub, since);
                     if (blobResult.Produced)
@@ -351,12 +390,12 @@ internal static class LauncherPipelineWarmup
     }
 
     /// <summary>
-    /// 本地缓存目录里是否已有可直接复用的着色器或管线产物（<c>shaders/</c> 非空，
+    /// 本地缓存目录里是否已有可直接复用的着色器或管线产物（<c>shaders/</c> 中存在非空编译文件，
     /// 或 larp 的 <c>blobs*</c> / <c>warm-manifest-v1.bin</c> 已落盘）。
     /// 用于仓库升级且未开「版本隔离」时避免误提示重跑着色器预编译；仅有输入清单（如 <c>drawn-pipelines.txt</c>）
     /// 或上次着色器编译中途中断（存在 <see cref="ShaderIncompleteMarker"/>）时一律不算就绪。
     /// </summary>
-    internal static bool HasReusableCache(string cacheDir, bool isLarp)
+    internal static bool HasReusableCache(string cacheDir, bool isLarp, string? pipelineDir = null)
     {
         if (string.IsNullOrWhiteSpace(cacheDir) || !Directory.Exists(cacheDir))
             return false;
@@ -367,15 +406,22 @@ internal static class LauncherPipelineWarmup
         try
         {
             string shadersDir = Path.Combine(cacheDir, "shaders");
-            if (Directory.Exists(shadersDir) && Directory.EnumerateFileSystemEntries(shadersDir).Any())
-                return true;
+            if (Directory.Exists(shadersDir) && !File.GetAttributes(shadersDir).HasFlag(FileAttributes.ReparsePoint))
+            {
+                foreach (string file in Directory.EnumerateFiles(shadersDir, "*", ArtifactSearch))
+                {
+                    if (Path.GetExtension(file).ToLowerInvariant() is ".dxil" or ".dxbc" or ".spv" or ".bin" or ".cache" or ".cso"
+                        && new FileInfo(file).Length > 0)
+                        return true;
+                }
+            }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
                                           or NotSupportedException or PathTooLongException)
         {
         }
 
-        return isLarp && OutputLarp(cacheDir, null).Produced;
+        return isLarp && OutputLarp(pipelineDir ?? cacheDir, null).Produced;
     }
 
     /// <summary>开始一轮预编译/预热前写下未完成标记；只有进程正常跑完（退出码 0）才会清除。</summary>

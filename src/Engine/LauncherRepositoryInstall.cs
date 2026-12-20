@@ -75,12 +75,40 @@ internal static class LauncherRepositoryInstall
     internal static async Task<InstalledBuild?> FindVerifiedLocalAsync(RepositoryCatalog? catalog,
         LauncherSettings settings, string repo, string wanted, CancellationToken cancellation)
     {
-        if (wanted.Length == 0 || catalog?.Find(repo) is not { } repository
-            || repository.Versions.FirstOrDefault(v => Same(v.Name, wanted)) is not { } version)
+        if (wanted.Length == 0)
             return null;
 
+        var repository = catalog?.Find(repo);
+        var version = repository?.Versions.FirstOrDefault(v => Same(v.Name, wanted));
         var installed = LauncherInstalledBuilds.Load()
-            .Where(item => Same(item.Repo, repository.Repo) && Same(item.Version, version.Name)).ToList();
+            .Where(item => Same(item.Repo, repo) && Same(item.Version, wanted)).ToList();
+
+        // 手工导入保留原目录。退役版本仍需匹配留存的官方构建，不能仅凭本地摘要启动。
+        var adopted = installed.Where(item => Same(item.Source, "adopt")).ToList();
+        foreach (var item in adopted)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (version is { Retired: true }
+                && !version.Builds.Any(build => LauncherRepositoryContractCache.MatchesBuild(item, build)))
+                continue;
+            if (!RepositoryDownloader.IsSha256(item.Sha256) || !Path.IsPathFullyQualified(item.Directory)
+                || Path.IsPathRooted(item.FileName) || !item.FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                || !LauncherPaths.TryResolveFileInside(item.Directory, item.FileName, out string executable))
+                continue;
+            try
+            {
+                if (new FileInfo(executable).Length == item.SizeBytes
+                    && await RepositoryDownloader.MatchesAsync(executable, item.Sha256, cancellation).ConfigureAwait(false))
+                    return item;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LauncherLog.Write("repository", $"本地纳管版本无法复用：{error.Message}");
+            }
+        }
+        if (repository is null || version is null)
+            return null;
+
         var candidates = version.Builds.Where(build => RepositoryDownloader.IsSha256(build.Asset.Sha256)
             && installed.Any(item => LauncherRepositoryContractCache.MatchesBuild(item, build))).ToList();
         if (candidates.Count == 0)

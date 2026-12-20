@@ -2436,6 +2436,14 @@ try
         "existing blobs-windows-v1-* cache is recognized as reusable across larp version upgrades");
     string darnerReusable = Path.Combine(recoveryRoot, "darner-reusable");
     Directory.CreateDirectory(Path.Combine(darnerReusable, "shaders"));
+    Directory.CreateDirectory(Path.Combine(darnerReusable, "shaders", "empty"));
+    File.WriteAllText(Path.Combine(darnerReusable, "shaders", "trace.log"), "log");
+    File.WriteAllBytes(Path.Combine(darnerReusable, "shaders", "empty.dxil"), []);
+    Directory.CreateDirectory(Path.Combine(darnerReusable, "pipelines", "blobs"));
+    File.WriteAllText(Path.Combine(darnerReusable, "pipelines", "blobs", "readme.txt"), "notes");
+    File.WriteAllBytes(Path.Combine(darnerReusable, "pipelines", "blobs", "empty.bin"), []);
+    Check(!LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: true),
+        "empty directories, zero-byte caches, logs and notes do not count as shader or pipeline outputs");
     File.WriteAllBytes(Path.Combine(darnerReusable, "shaders", "s1.dxil"), [1, 2]);
     Check(LauncherPipelineWarmup.HasReusableCache(darnerReusable, isLarp: false),
         "non-empty shaders/ folder is recognized as reusable local shader cache");
@@ -4324,6 +4332,39 @@ async Task CheckRepositoryContractsAsync()
         cold, new LauncherSettings(), "owner/first", wanted, CancellationToken.None);
     Check((await Local("v1"))?.Directory == first.Build!.Directory && await Local("v2") is null && downloads == 1,
         "离线切换明确指定的本地已装版本，无下载且不换版");
+    LauncherInstalledBuilds.Record(new InstalledBuild
+    {
+        Repo = "owner/first", Version = "v1", BuildId = "adopt", Source = "adopt",
+        Directory = Path.Combine(Path.GetTempPath(), "missing-adoption-" + Guid.NewGuid().ToString("N")),
+        FileName = "missing.exe", SizeBytes = first.Build.SizeBytes, Sha256 = first.Build.Sha256,
+    });
+    Check((await Local("v1"))?.Directory == first.Build.Directory,
+        "a damaged adopted record does not hide a verified official build of the same version");
+    LauncherInstalledBuilds.Forget("owner/first", "v1", "adopt");
+    string external = Path.Combine(Path.GetTempPath(), "adopt-switch-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(external);
+    string importedExe = Path.Combine(external, "port.exe");
+    try
+    {
+        File.WriteAllBytes(importedExe, payload);
+        LauncherInstalledBuilds.Record(new InstalledBuild
+        {
+            Repo = "owner/first", Version = "v3", BuildId = "adopt", Source = "adopt",
+            Directory = external, FileName = "port.exe", SizeBytes = payload.Length, Sha256 = first.Build!.Sha256,
+        });
+        Check((await Local("v3"))?.Directory == external && (await Local("v1"))?.Directory == first.Build.Directory
+            && (await Local("v3"))?.Source == "adopt" && downloads == 1,
+            "可离线切回外部纳管目录且不重复下载");
+        File.WriteAllBytes(importedExe, Enumerable.Repeat((byte)1, payload.Length).ToArray());
+        Check(await Local("v3") is null, "同尺寸替换的外部入口不能复用");
+    }
+    finally
+    {
+        LauncherInstalledBuilds.Forget("owner/first", "v3", "adopt");
+        File.Delete(importedExe);
+        Directory.Delete(external);
+    }
+
     string firstExe = Path.Combine(first.Build!.Directory, first.Build.FileName);
     File.WriteAllBytes(firstExe, Enumerable.Repeat((byte)1, payload.Length).ToArray());
     Check(await Local("v1") is null, "本地同尺寸文件 SHA-256 不符时禁止复用");

@@ -343,31 +343,45 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private static bool HasReusableLocalCache(LauncherSettings settings, string repo)
+    private (string Cache, string Pipelines) PrecompileDirectories(LauncherSettings settings, string repo)
     {
-        string cacheDir = LauncherPrecompile.PortCacheDir(settings, repo);
-        return LauncherPipelineWarmup.HasReusableCache(cacheDir, LauncherPipelineWarmup.IsLarpRepo(repo));
+        string cache = LauncherPrecompile.PortCacheDir(settings, repo);
+        PrecompilePlan? plan = null;
+        if (settings.FindInstalled(repo) is { } installed
+            && VersionFor(repo, installed.Version) is { ShaderCache.Supported: true } version)
+        {
+            var context = BuildContractContext(installed, version);
+            plan = LauncherVersionContract.BuildPrecompilePlan(version, context, out _);
+            cache = plan?.CacheDir ?? LauncherVersionContract.ResolveShaderCacheDir(version, context,
+                LauncherVersionContract.ResolveSettings(version, context));
+        }
+        return (cache, LauncherPrecompile.PipelineDirectory(settings, repo, cache, plan));
     }
 
-    private static bool PipelineWarmupPending(LauncherJob job, LauncherSettings settings, string repo, string version)
+    private bool HasReusableLocalCache(LauncherSettings settings, string repo)
+    {
+        var dirs = PrecompileDirectories(settings, repo);
+        return LauncherPipelineWarmup.HasReusableCache(dirs.Cache, LauncherPipelineWarmup.IsLarpRepo(repo), dirs.Pipelines);
+    }
+
+    private bool PipelineWarmupPending(LauncherJob job, LauncherSettings settings, string repo, string version)
     {
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(repo);
-        // 上一趟管线预热如果中途取消/异常退出，不能拿半截 warm-done.txt 冒充「已完成」。
-        bool pipelineInterrupted = LauncherPipelineWarmup.HasPipelineIncompleteMarker(
-            LauncherPrecompile.PortCacheDir(settings, repo));
+        var dirs = PrecompileDirectories(settings, repo);
+        bool pipelineInterrupted = LauncherPipelineWarmup.HasPipelineIncompleteMarker(dirs.Cache);
         // 1) 端口的预热台账已经有内容（Darner: warm-done.txt；larp: warm-manifest-v1/v2 / blobs）。
         //    对 larp 而言，如果管线清单（drawn-pipelines.txt / created-pipelines.bin）在本次发生了变化，
         //    仍应继续走第 3 步补热新增管线，而不是被旧的 blobs 永久挡住。
-        var index = settings.CurrentPipelineIndex(repo);
+        var index = settings.CurrentPipelineIndex(repo, dirs.Pipelines);
         bool indexChanged = index.Exists && settings.RecordedPipelineIndex(repo, version) != index;
         if (!pipelineInterrupted && (!isLarp || !indexChanged))
         {
-            var done = LauncherPrecompile.PipelineWarmupOutput(settings, repo);
+            var done = LauncherPipelineWarmup.Output([dirs.Pipelines], null, isLarp);
             if (done.Produced)
             {
-                if (!settings.IsPipelineWarm(repo, version))
+                if (!settings.IsPipelineWarm(repo, version, dirs.Pipelines))
                 {
-                    settings.MarkPipelineWarmed(repo, version);
+                    settings.MarkPipelineWarmed(repo, version, dirs.Pipelines);
                     LauncherRuntime.Save();
                     job.Log($"端口已写下 {done.Evidence}（{done.Dir}），记为管线已预热");
                 }
@@ -382,7 +396,7 @@ public sealed partial class MainWindow
         }
 
         // 2) 记过、且那时的索引和现在一模一样 → 这一版的预热仍然算数。
-        if (settings.IsPipelineWarm(repo, version))
+        if (settings.IsPipelineWarm(repo, version, dirs.Pipelines))
             return false;
 
         // 3) 索引出现了（或又变了）：管线清单是玩出来的（或刚合并社区种子），现在才真的能预热。
@@ -1411,6 +1425,25 @@ public sealed partial class MainWindow
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
         bool needsInstall = installed is null
             || (wanted.Length > 0 && !string.Equals(installed.Version, wanted, StringComparison.OrdinalIgnoreCase));
+        if (!needsInstall && installed!.IsAdopted)
+        {
+            var verified = await LauncherRepositoryInstall.FindVerifiedLocalAsync(ActiveRepositoryCatalog, settings,
+                repo, targetVersion, token).ConfigureAwait(true);
+            if (verified is null)
+            {
+                // A damaged imported executable may have a verified official build beside it,
+                // or can be repaired from the catalog. Re-enter the normal install path below.
+                needsInstall = true;
+            }
+            else if (!string.Equals(installed.PortDir, verified.Directory, StringComparison.OrdinalIgnoreCase)
+                     || !string.Equals(installed.Exe, verified.FileName, StringComparison.OrdinalIgnoreCase)
+                     || !string.Equals(installed.Source, verified.Source, StringComparison.OrdinalIgnoreCase))
+            {
+                installed = LauncherRuntime.RegisterInstalledPort(settings, repo, verified, adapter);
+                LauncherRuntime.Save();
+                return installed;
+            }
+        }
         if (!needsInstall)
         {
             // 退役版本没有线上副本可以重新校验或重下：即使端口记录写着同一个版本号，
@@ -1507,7 +1540,7 @@ public sealed partial class MainWindow
         else if (settings.Precompile.CacheMode != "perPort" && HasReusableLocalCache(settings, repo))
         {
             settings.MarkShaderCompiled(repo, port.Version);
-            job.Log($"本地缓存已有可复用的着色器产物（{LauncherPrecompile.PortCacheDir(settings, repo)}），升级版本后无需重跑着色器预编译");
+            job.Log($"本地缓存已有可复用的着色器产物（{PrecompileDirectories(settings, repo).Cache}），升级版本后无需重跑着色器预编译");
         }
         LauncherRuntime.Save();
 
@@ -1737,7 +1770,7 @@ public sealed partial class MainWindow
 
         LauncherPrecompile.RecordCompletion(settings, installed,
             cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
-            (line, level) => job.Log(line, level));
+            (line, level) => job.Log(line, level), contract);
         LauncherRuntime.Save();
         return PrecompileOutcome.Succeeded;
     }
@@ -1906,6 +1939,7 @@ public sealed partial class MainWindow
         if (installed.IsAdopted)
         {
             var missingNames = new List<string>();
+            var missingKeys = new List<string>();
             foreach (var (extra, target) in required)
             {
                 token.ThrowIfCancellationRequested();
@@ -1913,14 +1947,17 @@ public sealed partial class MainWindow
                 var check = await RepositoryExtras.CheckRequiredFilesAsync(extra, target, token, installed.PortDir);
                 token.ThrowIfCancellationRequested();
                 if (!check.Installed)
+                {
                     missingNames.Add(Localized(extra.Titles, extra.Id));
+                    missingKeys.Add(extra.Id + "\0" + RepositoryExtras.InstalledState(extra, target));
+                }
             }
-            if (missingNames.Count == 0)
-                return true;
-
-            string list = string.Join("、", missingNames);
-            job.Log($"已纳管的本地版本缺少必需运行库（{list}），为避免覆盖手动文件，不自动写入", "warn");
-            return await AskAdoptedMissingExtrasAsync(list, token);
+            return await requiredExtras.ConfirmAdoptedAsync(repo, installed.Version, installed.PortDir, missingKeys, () =>
+            {
+                string list = string.Join("、", missingNames);
+                job.Log($"已纳管的本地版本缺少必需运行库（{list}），为避免覆盖手动文件，不自动写入", "warn");
+                return AskAdoptedMissingExtrasAsync(list, token);
+            });
         }
 
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
