@@ -74,7 +74,7 @@ internal static partial class LauncherWorkshopStore
                     throw new InvalidDataException(invalid);
                 source.Position = 0;
                 using var program = new ZipArchive(source, ZipArchiveMode.Read);
-                long remaining = MaxPackageBytes * 2 - libraries.Sum(a => a.Members.Sum(m => m.Bytes));
+                long remaining = MaxExpandedBytes - libraries.Sum(a => a.Members.Sum(m => m.Bytes));
                 using var output = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 using var zip = new ZipArchive(output, ZipArchiveMode.Create);
                 foreach (var file in program.Entries)

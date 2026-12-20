@@ -25,6 +25,7 @@ internal enum WorkshopInstallState
     UpdateAvailable,
     BuiltIn,
     RepoExtraOnly,
+    SourceOnly,
 }
 
 internal sealed record ModTargetBuild(
@@ -441,7 +442,8 @@ internal sealed partial class LauncherWorkshopRegistry
 /// </summary>
 internal static partial class LauncherWorkshopStore
 {
-    internal const long MaxPackageBytes = 128L * 1024 * 1024;
+    internal const long MaxPackageBytes = 1L << 30;
+    internal const long MaxExpandedBytes = MaxPackageBytes * 2;
     internal const string DisabledSuffix = ".disabled";
 
     private static readonly HashSet<string> s_nativeModsRepos = new(StringComparer.OrdinalIgnoreCase)
@@ -592,6 +594,7 @@ internal static partial class LauncherWorkshopStore
 
         if (string.Equals(item.Kind, "mod", StringComparison.OrdinalIgnoreCase))
         {
+            if (item.SourceOnly) return WorkshopInstallState.SourceOnly;
             var summary = InspectModInstalls(item, records);
             if (summary.InstalledRepoCount > 0)
                 return summary.HasUpdate ? WorkshopInstallState.UpdateAvailable : WorkshopInstallState.Installed;
@@ -795,7 +798,8 @@ internal static partial class LauncherWorkshopStore
             return false;
 
         var info = new FileInfo(filePath);
-        if (info.Length <= 0 || info.Length > MaxPackageBytes)
+        // This probe loads a single proxy DLL into memory. Its budget is independent of ZIP size.
+        if (info.Length <= 0 || info.Length > 128L * 1024 * 1024)
             return false;
 
         byte[] utf8Needle = Encoding.UTF8.GetBytes(marker.ToLowerInvariant());
@@ -1082,10 +1086,10 @@ internal static partial class LauncherWorkshopStore
         if (fileInfo.Length <= 0 || fileInfo.Length > MaxPackageBytes)
         {
             string msg = Loc(language,
-                "本地 Mod 文件为空或超过 128 MB 安全上限。",
-                "本機 Mod 檔案為空或超過 128 MB 安全上限。",
-                "Local mod file is empty or exceeds the 128 MB safety limit.",
-                "ローカル Mod ファイルが空か、128 MB の安全上限を超えています。");
+                "本地 Mod 文件为空或超过 1 GiB 安全上限。",
+                "本機 Mod 檔案為空或超過 1 GiB 安全上限。",
+                "Local mod file is empty or exceeds the 1 GiB safety limit.",
+                "ローカル Mod ファイルが空か、1 GiB の安全上限を超えています。");
             return new ModBatchOperationResult(false, msg, 0, 0, 1, []);
         }
 
@@ -1106,7 +1110,7 @@ internal static partial class LauncherWorkshopStore
         string displayName = string.IsNullOrWhiteSpace(displayNameOverride) ? stem : displayNameOverride.Trim();
         string fileName = Path.GetFileName(sourceFilePath);
 
-        // Use the ASI entry points, not a versioned ZIP filename, as the local VISE identity.
+        // VISE identity follows the ASI or Luau entry points across archive renames.
         string layout = LauncherWorkshopCatalogParser.LayoutModsDir;
         List<string> detectedProxyFiles = [];
         if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase))

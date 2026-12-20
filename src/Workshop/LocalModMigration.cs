@@ -50,9 +50,11 @@ internal sealed class LocalModMigration
         _ct.ThrowIfCancellationRequested();
         if (_expected is not null && (_expected.Sha256 != sha || _expected.Layout != layout.ToString() ||
             !_expected.Destinations!.SequenceEqual(paths))) return Block("source_or_target_changed");
-        if (paths.Length > 128 || layout == ResolvedModDeployMode.ProxyRoot ||
+        bool vise = layout == ResolvedModDeployMode.VisePlugins;
+        if (paths.Length > (vise ? 512 : 128) || layout == ResolvedModDeployMode.ProxyRoot ||
             !paths.Any(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
-                (layout == ResolvedModDeployMode.VisePlugins && p.EndsWith(".asi", StringComparison.OrdinalIgnoreCase))))
+                (vise && (p.EndsWith(".asi", StringComparison.OrdinalIgnoreCase) ||
+                          p.EndsWith(".luau", StringComparison.OrdinalIgnoreCase)))))
             return Block("unsupported_layout");
 
         var tracked = registry.Load().Where(r => r.Kind == "mod" && LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, target.Directory))
@@ -117,7 +119,7 @@ internal sealed class LocalModMigration
         var (names, truncated) = folder ? McpWindowsFiles.Enumerate(tree!.Directory, 512, ct)
             : (new List<string> { source.Leaf }, false);
         List<LocalModItem> items = [];
-        long remaining = 256L * 1024 * 1024;
+        long remaining = LauncherWorkshopStore.MaxPackageBytes;
         foreach (string name in names.Order(StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();

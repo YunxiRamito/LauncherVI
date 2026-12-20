@@ -37,6 +37,12 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
 
+    // Older catalogues omit "mods" for genuine repository extras. Only an explicit
+    // empty mapping and an original HTTPS link identify a reference-only listing.
+    internal bool EmptyModMapping { get; init; }
+    internal bool SourceOnly => EmptyModMapping && Kind == "mod" && PackageMode == "mod-extra" &&
+        string.IsNullOrWhiteSpace(PackageUrl) && !string.IsNullOrWhiteSpace(SourceUrl);
+
     internal IReadOnlyList<string> EffectiveDependencies =>
         Kind == "mod" && InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
         Dependencies?.Contains(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparer.OrdinalIgnoreCase) != true
@@ -550,7 +556,12 @@ internal static class LauncherWorkshopCatalogParser
                     Changelogs: changelogs,
                     PreviewImage: item.TryGetProperty("screenshots", out var shots) && shots.ValueKind == JsonValueKind.Array &&
                         shots.GetArrayLength() > 0 && shots[0].ValueKind == JsonValueKind.String
-                            ? PreviewUri(shots[0].GetString(), theme: false) : null));
+                            ? PreviewUri(shots[0].GetString(), theme: false) : null)
+                {
+                    EmptyModMapping = item.TryGetProperty("mods", out var mods) &&
+                        mods.ValueKind == JsonValueKind.Array && mods.GetArrayLength() == 0 &&
+                        (!item.TryGetProperty("package", out var package) || package.ValueKind == JsonValueKind.Null),
+                });
             }
         }
 

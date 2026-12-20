@@ -1987,6 +1987,134 @@ try
             File.ReadAllText(Path.Combine(next.Directory, "xinput1_4.dll")) == "xinput", "malformed update replaced loader");
     });
 
+    Check("VISE and workshop limits accept 1 GiB packages and 2 GiB expanded exactly", () =>
+    {
+        const long gib = 1073741824L;
+        Assert(LauncherWorkshopStore.MaxPackageBytes == gib && LauncherWorkshopStore.MaxExpandedBytes == 2 * gib &&
+            LauncherThemeCatalog.MaxPackBytes == gib && LauncherThemePackStore.MaxExpandedBytes == 2 * gib, "wrong package budgets");
+        var origin = new Uri("https://dl.ramirinko.top/theme-packs/themes.json");
+        LauncherThemeCatalog Catalog(long size) => LauncherThemeCatalog.Parse(JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, packs = new[] { new
+            {
+                id = "sunset", displayName = "Sunset", gameVariant = "vi", version = "1.0.0",
+                sizeBytes = size, sha256 = new string('a', 64), minLauncherVersion = "1.0.3",
+                url = "theme-packs/sunset/1.0.0/sunset.vitheme"
+            } }
+        }), origin);
+        Assert(Catalog(gib).Packs.Single().SizeBytes == gib && Catalog(gib + 1).Skipped == 1, "theme size boundary");
+
+        // Artificial central-directory lengths keep this test tiny. The ignored metadata member
+        // still counts against the aggregate budget. No large allocations or downloads.
+        string root = Path.Combine(testRoot, "vise-size");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-size.json"));
+        var target = new ModTargetBuild("demo/size", "v1", "default", root, "game.exe");
+        string zip = Path.Combine(testRoot, "size.zip");
+        bool Import(uint ignored)
+        {
+            var bytes = CreateZipBytes(("__MACOSX/info", [1]), ("scripts/size.luau", [1]));
+            int central = bytes.AsSpan().IndexOf("PK\u0001\u0002"u8);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(central + 24), ignored);
+            File.WriteAllBytes(zip, bytes);
+            return LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: registry, runningProcessChecker: _ => null).Ok;
+        }
+        Assert(!Import(2147483648) && !File.Exists(Path.Combine(root, "scripts/size.luau")), "expanded limit exceeded");
+        Assert(Import(2147483647), "exact expanded limit should pass");
+        byte[] small = CreateZipBytes(("plugin.json", "{}"u8.ToArray()));
+        var plugin = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"id":"community.size","kind":"plugin","package":{"url":"workshop/plugins/size.zip"}}]}
+            """).Items.Single() with { PackageSha256 = Sha256Hex(small) };
+        int requests = 0;
+        using var http = new HttpClient(new MockZipHandler(() => { requests++; return small; }));
+        bool Install(long declared) => LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+            plugin with { SizeBytes = declared }, null, null, default, registry, Path.Combine(testRoot, "users-plugins"),
+            httpClientOverride: http).GetAwaiter().GetResult().Ok;
+        Assert(!Install(gib + 1) && requests == 0, "oversized plugin fetched");
+        Assert(!Install(gib) && requests == 1, "exact maximum must reach HTTP and reject the short payload");
+        Assert(Install(small.Length) && requests == 2, "small plugin could not be extracted");
+    });
+
+    Check("VISE 1.0.3 metadata prevents old clients from installing a partial mixed package", () =>
+    {
+        var entries = new List<(string, byte[])> {
+            ("plugins/demo.asi", [1]), ("plugins/demo.ini", [2]), ("scripts/demo.luau", [3]),
+            ("scripts/lib/functions.luau", [4]), ("scripts/demo/rdr/voice/start.wav", [5])
+        };
+        for (int i = 0; i < 491; i++) entries.Add(($"scripts/demo/rdr/frames/{i}.png", [6]));
+        byte[] zip = CreateZipBytes(entries.ToArray());
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
+        {
+            items = new[] { new
+            {
+                id = "community.demo", kind = "mod", packageMode = "mod-package", installLayout = "vise-plugins",
+                version = "1.2.1", minLauncherVersion = "1.0.3",
+                visePackage = new { url = "workshop/mods/demo.zip", sizeBytes = zip.Length, sha256 = Sha256Hex(zip) }
+            } }
+        })).Items.Single();
+        Assert(item.EffectiveDependencies.Contains("community.vise") &&
+            !LauncherVersionRequirement.Allows(item.MinLauncherVersion, new Version(1, 0, 2)) &&
+            LauncherVersionRequirement.Allows(item.MinLauncherVersion, new Version(1, 0, 3)), "old-client gate or VISE dependency missing");
+        string root = Path.Combine(testRoot, "vise-mixed");
+        string loader = Path.Combine(root, "bin/vise");
+        Directory.CreateDirectory(loader);
+        File.WriteAllText(Path.Combine(loader, "vise_core.dll"), "VISE");
+        var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-mixed.json"));
+        var target = new ModTargetBuild("demo/mixed", "v1", "default", root, "game.exe");
+        using var http = new HttpClient(new MockZipHandler(() => zip));
+        // The test assembly has its own version. The real minimum was checked above.
+        var result = LauncherWorkshopStore.SyncModAcrossReposAsync(item with { MinLauncherVersion = "" },
+            [target], [], null, default, registry: registry, httpClientOverride: http, runningProcessChecker: _ => null)
+            .GetAwaiter().GetResult();
+        Assert(result.Ok, result.Summary);
+        var record = registry.Load().Single();
+        Assert(record.Files.Count == 496 && record.FileHashes.Count == 496 &&
+            entries.All(e => File.ReadAllBytes(Path.Combine(loader, e.Item1)).SequenceEqual(e.Item2)), "incomplete mixed install");
+        Assert(LauncherWorkshopStore.SetModEnabled(record, false, registry, _ => null).Ok &&
+            registry.Load().Single().DisabledFiles.Count == 3 && File.Exists(Path.Combine(loader, "scripts/lib/functions.luau.disabled")) &&
+            File.Exists(Path.Combine(loader, "plugins/demo.ini")), "mixed disable left code active or moved data");
+        string ini = Path.Combine(loader, "plugins/demo.ini");
+        File.WriteAllText(ini, "custom");
+        Assert(LauncherWorkshopStore.UninstallModRecord(registry.Load().Single(), registry, _ => null).Ok &&
+            File.ReadAllText(ini) == "custom" && Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length == 2,
+            "uninstall must preserve the loader and modified settings only");
+    });
+
+    Check("VISE script-only ZIP preserves disabled updates and refuses conflicting or unsafe scripts", () =>
+    {
+        string root = Path.Combine(testRoot, "vise-scripts");
+        string main = Path.Combine(root, "scripts/main.luau");
+        Directory.CreateDirectory(Path.GetDirectoryName(main)!);
+        var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-scripts.json"));
+        var target = new ModTargetBuild("demo/scripts", "v1", "default", root, "game.exe");
+        bool Import(string version, string extra = "scripts/lib/helper.luau")
+        {
+            string zip = Path.Combine(testRoot, $"scripts-{version}.zip");
+            File.WriteAllBytes(zip, CreateZipBytes(("scripts/main.luau", Encoding.UTF8.GetBytes(version)), (extra, [1])));
+            return LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: reg, runningProcessChecker: _ => null).Ok;
+        }
+        Assert(!Import("v1") && !File.Exists(main), "script-only import without VISE");
+        File.WriteAllText(Path.Combine(root, "vise_core.dll"), "VISE");
+        File.WriteAllText(main + ".disabled", "foreign");
+        Assert(!Import("v1") && !File.Exists(main), "unowned disabled script overwritten");
+        File.Delete(main + ".disabled");
+        Assert(Import("v1"), "script-only install failed");
+        var record = reg.Load().Single();
+        foreach (string path in new[] { "scripts/../escape", "scripts/a./test", "scripts/NUL.txt", "scripts/file:stream",
+            "scripts//x", "scripts/temp.disabled", "scripts/MAIN.LUAU", "scripts/main.luau/data", "/scripts/absolute", "proxy/winmm.dll" })
+            Assert(!Import("v2", path) && File.ReadAllText(main) == "v1" && reg.Load().Single().Sha256 == record.Sha256,
+                "unsafe path or incomplete rollback: " + path);
+        Assert(LauncherWorkshopStore.SetModEnabled(record, false, reg, _ => null).Ok && Import("v2"), "disabled update failed");
+        var updated = reg.Load().Single();
+        Assert(updated.Id == record.Id && !updated.Enabled && File.ReadAllText(main + ".disabled") == "v2" &&
+            LauncherWorkshopStore.SetModEnabled(updated, true, reg, _ => null).Ok, "unstable identity or disabled state");
+        File.WriteAllText(main, "edited");
+        Assert(!Import("v3") && !LauncherWorkshopStore.SetModEnabled(reg.Load().Single(), false, reg, _ => null).Ok &&
+            LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(), reg, _ => null).Ok &&
+            File.ReadAllText(main) == "edited", "user script must survive update, toggle and uninstall");
+    });
+
     Check("VISE catalog package installs only plugins beside the loader at the build root or in bin", () =>
     {
         byte[] zip = CreateZipBytes(
@@ -2091,7 +2219,7 @@ try
         var reg = new LauncherWorkshopRegistry(Path.Combine(testRoot, "vise-migration.json"));
         var target = new ModTargetBuild("demo/vise", "v1", "default", oldDir, "game.exe");
         string zip = Path.Combine(testRoot, "migration.zip");
-        File.WriteAllBytes(zip, CreateZipBytes(("plugins/demo.asi", "entry"u8.ToArray())));
+        File.WriteAllBytes(zip, CreateZipBytes(("plugins/demo.asi", "entry"u8.ToArray()), ("scripts/main.luau", [1])));
         var result = LauncherWorkshopStore.ImportLocalModToRepos(zip, [target], registry: reg, runningProcessChecker: _ => null);
         Assert(result.Ok && LauncherWorkshopStore.SetModEnabled(reg.Load().Single(), false, reg, _ => null).Ok, "setup failed");
         var build = new InstalledBuild { Repo = target.Repo, Version = "v2", BuildId = "default", Directory = newDir, FileName = "game.exe" };
@@ -2099,7 +2227,8 @@ try
         Assert(skipped.SkippedCount == 1 && !Directory.EnumerateFileSystemEntries(newDir).Any(), "missing VISE must block migration");
         File.WriteAllText(Path.Combine(newDir, "vise_core.dll"), "VISE");
         var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(build, reg, _ => null);
-        Assert(migrated.MigratedCount == 1 && File.Exists(Path.Combine(newDir, "plugins", "demo.asi.disabled")), "incorrect migration");
+        Assert(migrated.MigratedCount == 1 && File.Exists(Path.Combine(newDir, "plugins", "demo.asi.disabled")) &&
+            File.Exists(Path.Combine(newDir, "scripts", "main.luau.disabled")), "incorrect migration");
         var record = reg.Load().Single();
         Assert(LauncherWorkshopStore.SetModEnabled(record, true, reg, _ => null).Ok, "enable after migration");
         string plugin = Path.Combine(newDir, "plugins", "demo.asi");

@@ -1188,7 +1188,7 @@ public sealed partial class WorkshopPane : UserControl
                     state.Message = string.Format(CultureInfo.CurrentCulture,
                         T("workshopDepFailed", "前置依赖「{0}」安装失败：{1}"),
                         dep.LocalizedTitle(_language),
-                        T("workshopRepoExtra", "随仓库可选组件部署"));
+                        dep.SourceOnly ? T("workshopSource", "源码/详情") : T("workshopRepoExtra", "随仓库可选组件部署"));
                     return;
                 }
 

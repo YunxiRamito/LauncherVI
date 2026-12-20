@@ -16,6 +16,20 @@ internal static class MinimumChecks
             Expect(!LauncherVersionRequirement.Allows(blocked, current), $"Unexpected compatibility with '{blocked}'");
         Expect(LauncherVersionRequirement.Allows("1.0.0.0", new Version(1, 0)), "Missing components should be zero");
 
+        const string listings = """
+            {"items":[
+              {"id":"link","kind":"mod","packageMode":"mod-extra","package":null,"mods":[],"sourceUrl":"https://example.org/mod"},
+              {"id":"extra","kind":"mod","packageMode":"mod-extra","package":null,"mods":[{"id":"demo"}],"sourceUrl":"https://example.org/mod"},
+              {"id":"legacy","kind":"mod","packageMode":"mod-extra","package":null,"sourceUrl":"https://example.org/mod"}
+            ]}
+            """;
+        var references = LauncherWorkshopCatalogParser.ParseExtensionsJson(listings).Items;
+        WorkshopInstallState State(WorkshopItem item) => LauncherWorkshopStore.ComputeState(item, [], new HashSet<string>(), null, null);
+        Expect(State(references[0]) == WorkshopInstallState.SourceOnly && references[0].SourceUrl == "https://example.org/mod",
+            "A source-only Mod must not offer a repository or package install");
+        Expect(State(references[1]) == WorkshopInstallState.RepoExtraOnly && State(references[2]) == WorkshopInstallState.RepoExtraOnly,
+            "Mapped and legacy extras still use the repository picker");
+
         const string catalog = """
             {"items":[
               {"id":"legacy","kind":"plugin"},

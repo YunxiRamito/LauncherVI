@@ -206,9 +206,9 @@ internal sealed class LauncherThemePackStore
     private const int MaxFramesPerSequence = 4096;
     private const int MaxButtonSounds = 128;
     private const int MaxManifestBytes = 1024 * 1024;
-    private const long MaxArchiveBytes = 256L * 1024 * 1024;
+    private const long MaxArchiveBytes = LauncherThemeCatalog.MaxPackBytes;
     private const long MaxSingleFileBytes = 64L * 1024 * 1024;
-    private const long MaxExpandedBytes = 512L * 1024 * 1024;
+    internal const long MaxExpandedBytes = MaxArchiveBytes * 2;
     private const int MinFrameDurationMilliseconds = 16;
     private const int MaxFrameDurationMilliseconds = 10_000;
     private const string StagingPrefix = ".staging-";
