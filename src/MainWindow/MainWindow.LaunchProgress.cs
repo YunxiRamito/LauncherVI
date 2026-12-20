@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LauncherVI.Shared;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -11,7 +12,7 @@ public sealed partial class MainWindow
     private double? _inlineLaunchPercent;
     private string? _inlineLaunchDetail;
     private Storyboard? _launchProgressCardStoryboard;
-    private Storyboard? _launchProgressValueStoryboard;
+    private long? _launchProgressFrame;
     private readonly Dictionary<FrameworkElement, RectangleGeometry> _launchWidgetClips = new();
 
     // Keep the widget layout intact even when the compact dock grows upwards. Collapsing a
@@ -65,8 +66,7 @@ public sealed partial class MainWindow
         _inlineLaunchDetail = null;
         _launchProgressCardStoryboard?.Stop();
         _launchProgressCardStoryboard = null;
-        _launchProgressValueStoryboard?.Stop();
-        _launchProgressValueStoryboard = null;
+        StopLaunchProgressAnimation();
 
         // 独立进度卡片负责承载详细副文案与真进度条，避免窄启动按钮内文案被截断。
         LaunchHint.Visibility = Visibility.Collapsed;
@@ -201,49 +201,56 @@ public sealed partial class MainWindow
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        if (snapshot.IsIndeterminate)
+        if (snapshot.Percentage is not { } target)
         {
-            _launchProgressValueStoryboard?.Stop();
-            _launchProgressValueStoryboard = null;
-            LaunchCardProgressBar.IsIndeterminate = true;
+            StopLaunchProgressAnimation();
+            if (!LaunchCardProgressBar.IsIndeterminate)
+                LaunchCardProgressBar.IsIndeterminate = true;
         }
-        else if (snapshot.Percentage is { } targetValue)
+        else if (_reduceMotion || LaunchCardProgressBar.IsIndeterminate || target <= LaunchCardProgressBar.Value)
         {
-            bool wasIndeterminate = LaunchCardProgressBar.IsIndeterminate;
-            LaunchCardProgressBar.IsIndeterminate = false;
-            if (_reduceMotion || wasIndeterminate || Math.Abs(LaunchCardProgressBar.Value - targetValue) < 0.25)
-            {
-                _launchProgressValueStoryboard?.Stop();
-                _launchProgressValueStoryboard = null;
-                LaunchCardProgressBar.Value = targetValue;
-            }
-            else
-            {
-                _launchProgressValueStoryboard?.Stop();
-                var anim = new DoubleAnimation
-                {
-                    From = LaunchCardProgressBar.Value,
-                    To = targetValue,
-                    Duration = TimeSpan.FromMilliseconds(220),
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                    EnableDependentAnimation = true,
-                };
-                Storyboard.SetTarget(anim, LaunchCardProgressBar);
-                Storyboard.SetTargetProperty(anim, "Value");
-                var storyboard = new Storyboard();
-                storyboard.Children.Add(anim);
-                storyboard.Completed += (_, _) =>
-                {
-                    if (ReferenceEquals(_launchProgressValueStoryboard, storyboard))
-                        LaunchCardProgressBar.Value = targetValue;
-                };
-                _launchProgressValueStoryboard = storyboard;
-                storyboard.Begin();
-            }
+            // First measurement, a real restart, or reduced motion: show the actual value.
+            StopLaunchProgressAnimation();
+            if (LaunchCardProgressBar.IsIndeterminate)
+                LaunchCardProgressBar.IsIndeterminate = false;
+            if (LaunchCardProgressBar.Value != target)
+                LaunchCardProgressBar.Value = target;
+        }
+        else if (_launchProgressFrame is null)
+        {
+            // Speed, timer and byte reports share one frame clock. Stopping and restarting
+            // a Value storyboard here would expose its old base value between reports.
+            _launchProgressFrame = Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += RenderLaunchProgress;
         }
 
         AutomationProperties.SetName(LaunchProgressCard, snapshot.AccessibleSummary);
         AutomationProperties.SetHelpText(LaunchButton, snapshot.AccessibleSummary);
+    }
+
+    private void RenderLaunchProgress(object? sender, object args)
+    {
+        if (_closed || _inlineLaunchPercent is not { } target || _launchProgressFrame is not { } last)
+        {
+            StopLaunchProgressAnimation();
+            return;
+        }
+
+        long now = Stopwatch.GetTimestamp();
+        _launchProgressFrame = now;
+        double value = LaunchProgressPresentation.AdvanceBar(
+            LaunchCardProgressBar.Value, target, Stopwatch.GetElapsedTime(last, now), _reduceMotion);
+        LaunchCardProgressBar.Value = value;
+        if (value == target)
+            StopLaunchProgressAnimation();
+    }
+
+    private void StopLaunchProgressAnimation()
+    {
+        if (_launchProgressFrame is null)
+            return;
+        CompositionTarget.Rendering -= RenderLaunchProgress;
+        _launchProgressFrame = null;
     }
 
     private void EndInlineLaunchProgress()
@@ -257,8 +264,7 @@ public sealed partial class MainWindow
         _inlineLaunchDetail = null;
         _launchProgressCardStoryboard?.Stop();
         _launchProgressCardStoryboard = null;
-        _launchProgressValueStoryboard?.Stop();
-        _launchProgressValueStoryboard = null;
+        StopLaunchProgressAnimation();
 
         if (LaunchProgressCard is null)
             return;

@@ -254,6 +254,7 @@ public sealed partial class MainWindow : Window
         {
             LauncherCrashContext.Record(LauncherCrashContext.Action.Closed);
             _closed = true;
+            StopLaunchProgressAnimation();
             _onlineStatusTimer.Stop();
             DisposeOnlineStatusUi();
             Ai.LauncherAiSettingsStore.SettingsChanged -= OnAiSettingsChanged;
