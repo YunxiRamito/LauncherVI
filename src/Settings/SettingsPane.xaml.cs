@@ -975,7 +975,7 @@ public sealed partial class SettingsPane : UserControl
 
         AccountDanmakuStyleLimited.Text = _text("styleLimited");
         AccountDanmakuStyleLimited.Visibility = _accountDanmakuStyle?.Limited == true ? Visibility.Visible : Visibility.Collapsed;
-        AccountDanmakuStyleSwatch.Fill = _accountDanmakuStyle is { } style && LauncherPalette.TryParseColor(style.Accent, out var color)
+        AccountDanmakuStyleSwatch.Fill = _accountDanmakuStyle is { } style && LauncherPalette.TryParseColor(style.DisplayAccent, out var color)
             ? Brush(color) : (Brush)Resources["CardBrush"];
         AccountDanmakuStyleSwatch.Visibility = _accountDanmakuStyle is null ? Visibility.Collapsed : Visibility.Visible;
         AccountDanmakuStyleValue.Text = _accountDanmakuStyle switch

@@ -28,8 +28,21 @@ if (args is [] or ["--rank-styles"])
     Assert(DanmakuColors.Resolve(creator).AccentHex == "#66CCFF", "Tianyi accent");
     var owner = ParseRank("""{"member":true,"text":"a","staff":"owner","color":"owner-red"}""");
     var red = DanmakuColors.Resolve(owner);
-    Assert(red.AccentHex == "#ECA2B2" && red.InkHex == "#FFC5CD" && red.SurfaceHex == "#3A1828", "owner palette");
-    Assert(DanmakuColors.ForTheme(red, false) is { InkHex: "#821833", SurfaceHex: "#FFECF0" }, "light owner preview");
+    Assert(red.AccentHex == "#E53935" && red.InkHex == "#FF655C" && red.SurfaceHex == "#381414", "owner palette");
+    Assert(DanmakuColors.ForTheme(red, false) is { InkHex: "#B91C1C", SurfaceHex: "#FFF0EE" }, "light owner preview");
+    var presets = DanmakuColors.All.Where(p => DanmakuColors.IsPreset(p.Name)).ToArray();
+    Assert(presets.Length == 15 && !DanmakuColors.IsPreset("unknown"), "only real user colors");
+    foreach (var preset in presets)
+    {
+        var sent = ParseRank($$"""{"member":true,"text":"a","staff":"owner","color":"{{preset.Name}}"}""");
+        Assert(DanmakuColors.Resolve(sent) == preset, "explicit sent color " + preset.Name);
+        var light = DanmakuColors.ForTheme(preset, false);
+        Assert(light.AccentHex == preset.AccentHex && DanmakuColors.ForTheme(preset, true) == preset,
+            "keep the same accent in both themes " + preset.Name);
+        if (preset.Name != "default")
+            Assert(DanmakuColors.ContrastReport(light, light.Surface.A).OnLight >= 4.5,
+                "light preset contrast " + preset.Name);
+    }
     Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, true) is { InkHex: "#66CCFF", SurfaceHex: "#092A41" },
         "dark creator preview");
     Assert(DanmakuColors.ForTheme(DanmakuColors.TianyiBlue, false) is { InkHex: "#08496C", SurfaceHex: "#DEF5FF" },
@@ -66,6 +79,19 @@ if (args is [] or ["--rank-styles"])
         {"effect":"foil","durationMs":3200,"angle":110,"intensity":0.8,"reverse":false,
          "colors":["#66CCFF","#F4CB7D","#66CCFF"]}
         """;
+    uint[] blue = [0x249BDE, 0x66CCFF, 0xB6ECFF, 0xE6FAFF, 0x66CCFF, 0x39A9EA];
+    Assert(LauncherRankStyles.Find("creator") is { Base: 0x66CCFF, Foil: 0xBDEEFF, Text: 0x07344D, Motion: { } local } &&
+        local.Angle == 115 && local.Colors.SequenceEqual(blue), "offline creator blue foil");
+    string cachedCreator = tag.Replace("future-tag", "creator").Replace("#FFD36A", "#F4CB7D").TrimEnd()[..^1]
+        + ",\"motion\":" + motion + "}";
+    Assert(ApplyRanks(cachedCreator) && LauncherRankStyles.Find("creator") is
+        { Foil: 0xBDEEFF, Motion: { } received } && received.Colors.SequenceEqual(blue), "old gold creator definition");
+    Assert(ApplyRanks(cachedCreator.Replace("\"effect\":\"foil\"", "\"effect\":\"none\"")) &&
+        LauncherRankStyles.Find("creator")?.Motion is { } still && !still.CanAnimate(false) &&
+        still.Colors.SequenceEqual(blue), "static creator keeps blue foil");
+    Assert(ApplyRanks(cachedCreator.Replace("#F4CB7D", "#9DE8FF")) && LauncherRankStyles.Find("creator") is
+        { Foil: 0x9DE8FF, Motion: { } updated } && updated.Colors.SequenceEqual([0x66CCFFu, 0x9DE8FFu, 0x66CCFFu]),
+        "future creator definitions can update the palette");
     LauncherRankMotion Motion(string value)
     {
         ApplyRanks(tag.TrimEnd()[..^1] + ",\"motion\":" + value + "}");

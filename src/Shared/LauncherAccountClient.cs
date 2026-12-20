@@ -24,6 +24,7 @@ internal sealed record LauncherPreferenceSaveResponse(LauncherAccountPreferences
 
 internal sealed record LauncherDanmakuStyle(string Id, string Accent, bool Limited)
 {
+    internal string DisplayAccent => Id == "owner-red" ? "#E53935" : Accent;
     internal string? LabelKey => Id switch
     {
         "default" => "styleDefault", "mint" => "styleMint", "sky" => "styleSky", "rose" => "styleRose",
@@ -101,7 +102,7 @@ internal static class LauncherAccountClient
             ["rose"] = "#DFB6E4",
             ["lemon"] = "#D7E69B",
             ["star-scout"] = "#D65BFF",
-            ["owner-red"] = "#ECA2B2",
+            ["owner-red"] = "#E53935",
             ["tianyi-blue"] = "#66CCFF",
             ["admin-teal"] = "#6F98BD",
             ["moderator-teal"] = "#A28AB5",

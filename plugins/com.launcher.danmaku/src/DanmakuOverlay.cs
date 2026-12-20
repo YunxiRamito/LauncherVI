@@ -124,6 +124,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
     /// <summary>样式面板自己注册的重绘回调：偏好一變就把色块 / 勾选改过来，不重建整个弹层。</summary>
     private Action<DanmakuPreferencesResult>? _paintPreferences;
+    private Action? _refreshSwatches;
 
     /// <summary>上一次保存没成功、已经排进待同步队列（界面显示"恢复后自动同步"）。</summary>
     private bool _preferencesQueued;
@@ -711,6 +712,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         ApplyThinkingDockTheme();
         ApplyModerationTheme();
+        _refreshSwatches?.Invoke();
 
         foreach (FontIcon icon in new[] { _historyIcon, _styleIcon, _adminIcon, _sendIcon, _collapseIcon })
             icon.FontFamily = iconFont;
@@ -4418,6 +4420,7 @@ internal sealed class DanmakuOverlay : IDisposable
             CloseMentionPopup();
             _styleFlyout?.Hide();
             _paintPreferences = null;
+            _refreshSwatches = null;
             _styleLoadGen++;
             _styleSaveGen++;
             // 上一个人的配色不能跟着下一个人的名义发出去：缓存、排队的那一笔一起作废。
@@ -4631,6 +4634,7 @@ internal sealed class DanmakuOverlay : IDisposable
                     return;
                 _styleFlyout = null;
                 _paintPreferences = null;
+                _refreshSwatches = null;
                 UpdateThinkingDockVisibility();
             };
             _styleFlyout = flyout;
@@ -4738,7 +4742,7 @@ internal sealed class DanmakuOverlay : IDisposable
         host.Children.Clear();
 
         IReadOnlyList<string> colors = prefs.Colors.Count > 0
-            ? prefs.Colors
+            ? prefs.Colors.Where(DanmakuColors.IsPreset).Distinct(StringComparer.Ordinal).ToArray()
             : ["default", "mint", "sky", "rose", "lemon"];
 
         bool showTagPicker = prefs.RankTags.Count > 0;
@@ -4759,13 +4763,25 @@ internal sealed class DanmakuOverlay : IDisposable
         };
         host.Children.Add(notice);
 
-        host.Children.Add(new TextBlock
+        var colorHeading = new TextBlock
         {
             Text = DanmakuLocale.PreferenceColorsHeading(_context.Language),
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = _theme.TextBrush,
-        });
+            TextWrapping = TextWrapping.Wrap,
+        };
+        host.Children.Add(colorHeading);
+        string ColorLabel(string id) => Text(id switch
+        {
+            "default" => "styleDefault", "mint" => "styleMint", "sky" => "styleSky", "rose" => "styleRose",
+            "lemon" => "styleLemon", "star-scout" => "styleStarScout", "owner-red" => "styleRed",
+            "admin-teal" => "styleAdminBlue", "moderator-teal" => "styleModeratorViolet", "hatsune-green" => "styleMiku",
+            "gold" => "styleGold", "orange" => "styleOrange", "kotori-red" => "styleKotoriRed",
+            "vice-city-pink" => "styleViceCityPink", "tianyi-blue" => "styleTianyiBlue", _ => "styleUnavailable",
+        }, id);
+        void Describe(string? id) => colorHeading.Text = DanmakuLocale.PreferenceColorsHeading(_context.Language)
+            + (id is null ? "" : " · " + ColorLabel(id));
 
         var swatchButtons = new List<(string Name, Button Button)>();
         var tagChecks = new List<(string Key, CheckBox Box)>();
@@ -4773,6 +4789,7 @@ internal sealed class DanmakuOverlay : IDisposable
 
         void PaintSwatches(string? activeColor)
         {
+            Describe(activeColor);
             foreach (var pair in swatchButtons)
             {
                 bool active = string.Equals(pair.Name, activeColor, StringComparison.Ordinal);
@@ -4818,38 +4835,19 @@ internal sealed class DanmakuOverlay : IDisposable
             for (int i = start; i < end; i++)
             {
                 string colorName = colors[i];
-                DanmakuPalette palette = DanmakuColors.For(colorName);
-                DanmakuTheme.CardAppearance preview = _theme.ResolveCard(palette, 1.0, history: true);
-                bool showInk = colorName is "owner-red" or "tianyi-blue";
-                var dot = new Border
-                {
-                    Width = 16,
-                    Height = 16,
-                    CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(8),
-                    Background = new SolidColorBrush(showInk ? preview.Background : preview.Stripe ?? _theme.AccentColor),
-                    Child = showInk ? new TextBlock
-                    {
-                        Text = "A", FontSize = 10, Foreground = new SolidColorBrush(preview.BodyInk),
-                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                    } : null,
-                    BorderBrush = new SolidColorBrush(preview.Border),
-                    BorderThickness = new Thickness(1),
-                };
                 var btn = new Button
                 {
-                    Content = dot,
                     Padding = new Thickness(4),
-                    MinWidth = 28,
+                    MinWidth = 34,
                     MinHeight = 28,
-                    CornerRadius = _theme.ControlRadius(),
-                    Background = new SolidColorBrush(preview.Background),
-                    BorderThickness = new Thickness(string.Equals(colorName, _selectedColor, StringComparison.Ordinal) ? 2 : 1),
-                    BorderBrush = string.Equals(colorName, _selectedColor, StringComparison.Ordinal)
-                        ? _theme.AccentBrush
-                        : _theme.LineBrush,
                 };
-                ToolTipService.SetToolTip(btn, colorName);
-                AutomationProperties.SetName(btn, colorName);
+                var label = ColorLabel(colorName);
+                ToolTipService.SetToolTip(btn, label);
+                AutomationProperties.SetName(btn, label);
+                btn.GotFocus += (_, _) => Describe(colorName);
+                btn.LostFocus += (_, _) => Describe(_selectedColor);
+                btn.PointerEntered += (_, _) => Describe(colorName);
+                btn.PointerExited += (_, _) => Describe(_selectedColor);
                 AutomationProperties.SetAutomationId(btn, $"DanmakuColor_{colorName}");
                 string captured = colorName;
                 btn.Click += async (_, _) =>
@@ -4882,6 +4880,13 @@ internal sealed class DanmakuOverlay : IDisposable
             swatchRows.Children.Add(row);
         }
         host.Children.Add(swatchRows);
+        _refreshSwatches = () =>
+        {
+            foreach (var pair in swatchButtons)
+                _theme.PaintSwatch(pair.Button, DanmakuColors.For(pair.Name), _board.CardOpacity);
+            PaintSwatches(_selectedColor);
+        };
+        _refreshSwatches();
 
         if (showTagPicker)
         {
@@ -5913,6 +5918,7 @@ internal sealed class DanmakuOverlay : IDisposable
         catch (Exception error) when (error is InvalidOperationException) { _ = error; }
 
         _paintPreferences = null;
+        _refreshSwatches = null;
         _historyMenuOpen = 0;
         if (_historyScroll is not null)
             _historyScroll.IsHitTestVisible = true;

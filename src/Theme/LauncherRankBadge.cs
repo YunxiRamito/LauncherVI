@@ -116,7 +116,7 @@ public sealed class LauncherRankBadge : UserControl
             ApplyRankMotion(effect, style, data.ReduceMotion);
             return;
         }
-        bool gold = data.Id is "vice-city" or "creator";
+        bool gold = data.Id == "vice-city";
         var drift = new TranslateTransform { X = -0.7 };
         var fill = new LinearGradientBrush
         {
@@ -194,7 +194,7 @@ public sealed class LauncherRankBadge : UserControl
                 StartPoint = gradient.StartPoint, EndPoint = gradient.EndPoint, Opacity = motion.Intensity,
             };
             gradient.GradientStops.Add(new GradientStop { Offset = .34, Color = Colors.Transparent });
-            gradient.GradientStops.Add(new GradientStop { Offset = .5, Color = Argb(0xA1FFF8DA) });
+            gradient.GradientStops.Add(new GradientStop { Offset = .5, Color = Argb(0xA1E6FAFF) });
             gradient.GradientStops.Add(new GradientStop { Offset = .66, Color = Colors.Transparent });
             _foilHost.Children.Add(new Border { Background = gradient, CornerRadius = _frame.CornerRadius });
             start = -1;

@@ -55,6 +55,7 @@ internal sealed class DanmakuCanvas : IDisposable
 
     private readonly IOverlayContext _context;
     private readonly DanmakuSettings _settings;
+    internal double CardOpacity => _settings.Opacity;
     private readonly DanmakuTheme _theme;
 
     /// <summary>宿主的身份标签工厂（主界面那枚带金属薄膜动效的），没给就退回自绘。</summary>

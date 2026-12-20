@@ -47,7 +47,12 @@ internal static class LauncherRankStyles
     internal const int MaxBytes = 32 * 1024;
     internal const int MaxTags = 32;
     private static volatile Dictionary<string, LauncherRankStyle> _tags = new(StringComparer.Ordinal);
-    internal static LauncherRankStyle? Find(string id) => _tags.GetValueOrDefault(id);
+    private static readonly LauncherRankMotion CreatorFoil = new("foil", 3200, 115, 0.8, false,
+        [0x249BDE, 0x66CCFF, 0xB6ECFF, 0xE6FAFF, 0x66CCFF, 0x39A9EA]);
+    private static readonly LauncherRankStyle Creator = new("社区创作者", "社群創作者", "Community Creator",
+        "コミュニティクリエイター", 0x66CCFF, 0xBDEEFF, 0x07344D, CreatorFoil);
+    internal static LauncherRankStyle? Find(string id) =>
+        _tags.GetValueOrDefault(id) ?? (id == "creator" ? Creator : null);
 
     internal static uint ReadColor(JsonElement item)
     {
@@ -84,10 +89,16 @@ internal static class LauncherRankStyles
                 }
                 uint Color(string key) => ReadColor(tag.GetProperty(key));
                 var motion = tag.TryGetProperty("motion", out var effect) ? LauncherRankMotion.Read(effect) : null;
-                if (!next.TryAdd(id, new(Name("zh-CN"), Name("zh-TW"), Name("en"), Name("ja"),
-                    Color("base"), Color("foil"), Color("text"), motion))) return false;
+                var style = new LauncherRankStyle(Name("zh-CN"), Name("zh-TW"), Name("en"), Name("ja"),
+                    Color("base"), Color("foil"), Color("text"), motion);
+                // Older servers used a gold overlay. Retain subsequent custom palettes and motion settings.
+                static bool OldGold(uint value) => value is 0xF4CB7D or 0xFFE19A or 0xFFF3CE;
+                if (id == "creator" && (OldGold(style.Foil) || motion?.Colors.Any(OldGold) == true))
+                    style = style with { Base = Creator.Base, Foil = Creator.Foil, Text = Creator.Text,
+                        Motion = (motion ?? CreatorFoil) with { Colors = CreatorFoil.Colors } };
+                if (!next.TryAdd(id, style)) return false;
             }
-            if (next.Count == _tags.Count && next.All(p => Find(p.Key) == p.Value)) return false;
+            if (next.Count == _tags.Count && next.All(p => _tags.GetValueOrDefault(p.Key) == p.Value)) return false;
             _tags = next;
             return true;
         }

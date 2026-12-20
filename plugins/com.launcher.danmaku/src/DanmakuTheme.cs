@@ -160,7 +160,7 @@ internal sealed class DanmakuTheme : IDisposable
     /// <summary>
     /// 按启动器当前主题 + 弹幕语义色生成 WinUI Fluent 卡片配色。
     /// 普通/游客弹幕完全跟随启动器表面与边框；带站点语义色 / AI / 管理公告的弹幕保留彩色辨识度，
-    /// 通过左侧 3px 强调条与低饱和度 tint 融入深浅主题，并保证文字对比度 ≥ 4.5:1。
+    /// 预设色的强调条使用站点原色，字色与底色按深浅主题成对切换。
     /// </summary>
     internal CardAppearance ResolveCard(DanmakuPalette palette, double opacity, bool history)
     {
@@ -204,7 +204,7 @@ internal sealed class DanmakuTheme : IDisposable
         }
         else if (isDefault)
         {
-            baseSurface = history ? Mix(surface, text, dark ? 0.04 : 0.025) : surface;
+            baseSurface = surface;
             border = line;
             hoverBorder = SurfaceHoverBorderColor;
             stripe = null;
@@ -234,7 +234,7 @@ internal sealed class DanmakuTheme : IDisposable
             bodyInk = text;
             quoteBorder = aiAccent;
         }
-        else if (palette.Name is "owner-red" or "tianyi-blue")
+        else
         {
             // Use the site's paired light/dark ink and background in the picker, history and live cards.
             palette = DanmakuColors.ForTheme(palette, dark);
@@ -243,22 +243,8 @@ internal sealed class DanmakuTheme : IDisposable
             text = bodyInk = palette.Ink;
             muted = Mix(palette.Ink, palette.Surface, 0.15);
             border = palette.Border;
-            stripe = nameInk = quoteBorder = hoverBorder = hostAccentStrong = palette.Accent;
-        }
-        else
-        {
-            Color accent = palette.Accent;
-            // 浅色主题下过亮的高明度语义色（如柠檬黄/薄荷绿）先朝文字方向压暗少许，让色条和边框更耐看。
-            Color visibleAccent = !dark && Luminance(accent) > 0.62
-                ? Mix(accent, Color.FromArgb(255, 0x24, 0x1E, 0x2B), 0.28)
-                : accent;
-            baseSurface = Mix(surface, visibleAccent, dark ? 0.11 : 0.085);
-            border = Mix(line, visibleAccent, dark ? 0.38 : 0.36);
-            hoverBorder = Mix(line, visibleAccent, dark ? 0.65 : 0.62);
-            stripe = visibleAccent;
-            nameInk = ReadableAccent(visibleAccent, baseSurface, text);
-            bodyInk = text;
-            quoteBorder = visibleAccent;
+            stripe = quoteBorder = hoverBorder = palette.Accent;
+            nameInk = hostAccentStrong = ReadableAccent(palette.Accent, baseSurface, text);
         }
 
         Color cardBg = WithAlpha(baseSurface, cardAlpha);
@@ -326,6 +312,29 @@ internal sealed class DanmakuTheme : IDisposable
         Color border = Mix(LineColor, adjusted, IsDark ? 0.44 : 0.40);
         Color ink = ReadableAccent(adjusted, bg, TextColor);
         return (bg, border, ink);
+    }
+
+    internal void PaintSwatch(Button button, DanmakuPalette palette, double opacity)
+    {
+        var preview = ResolveCard(palette, opacity, history: false);
+        var sample = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        if (preview.Stripe is { } stripe)
+            sample.Children.Add(new Border
+            {
+                Width = 9, Height = 9, CornerRadius = PillRadius(9),
+                Background = new SolidColorBrush(stripe),
+            });
+        sample.Children.Add(new TextBlock
+        {
+            Text = "A", FontSize = 11, Foreground = new SolidColorBrush(preview.BodyInk),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        button.CornerRadius = ControlRadius();
+        button.Background = new SolidColorBrush(preview.Background);
+        // WinUI otherwise replaces the swatch with the launcher's hover/pressed background.
+        button.Resources["ButtonBackgroundPointerOver"] = button.Background;
+        button.Resources["ButtonBackgroundPressed"] = button.Background;
+        button.Content = sample;
     }
 
     private Brush ResolveBrush(string key, Color fallback)

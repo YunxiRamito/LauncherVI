@@ -253,7 +253,7 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
         ["rose"] = "#DFB6E4",
         ["lemon"] = "#D7E69B",
         ["star-scout"] = "#D65BFF",
-        ["owner-red"] = "#ECA2B2",
+        ["owner-red"] = "#E53935",
         ["tianyi-blue"] = "#66CCFF",
         ["admin-teal"] = "#6F98BD",
         ["moderator-teal"] = "#A28AB5",
@@ -294,7 +294,7 @@ internal readonly record struct LauncherPalette(Color Background, Color Surface,
 
         bool hasThemeAccent = TryParseColor(localAccentOverride, out var themeAccent);
         Color accountAccent = default;
-        bool hasAccountAccent = style is not null && TryParseColor(style.Accent, out accountAccent);
+        bool hasAccountAccent = style is not null && TryParseColor(style.DisplayAccent, out accountAccent);
 
         // A local theme color controls emphasis only; keep the launcher surfaces neutral.
         var background = hasThemeAccent

@@ -74,8 +74,8 @@ internal static class DanmakuChip
                 (0.50, 0xA28AB5), (0.62, 0xDECEE8), (0.70, 0xF0E8F5), (0.84, 0x9A80AF), (1.00, 0xC8B5D7),
             ]),
         new("creator", "社区创作者",
-            Color.FromArgb(255, 0x07, 0x34, 0x4D), Color.FromArgb(255, 0xF4, 0xCB, 0x7D),
-            [(0, 0x66CCFF), (0.24, 0xF4CB7D), (0.30, 0xFFF5CE), (0.40, 0x66CCFF), (0.7, 0xF4CB7D), (1, 0x66CCFF)]),
+            Color.FromArgb(255, 0x07, 0x34, 0x4D), Color.FromArgb(255, 0xBD, 0xEE, 0xFF),
+            [(0, 0x249BDE), (0.2, 0x66CCFF), (0.4, 0xB6ECFF), (0.6, 0xE6FAFF), (0.8, 0x66CCFF), (1, 0x39A9EA)]),
         new("sponsor", "共创",
             Color.FromArgb(255, 0x2B, 0x1A, 0x00), Color.FromArgb(255, 0xF7, 0xE3, 0xA1),
             [
