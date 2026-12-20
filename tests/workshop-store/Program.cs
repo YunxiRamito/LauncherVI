@@ -57,6 +57,146 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--mod-menu"])
+    {
+        const string declaration = """
+            {"schema":1,"fields":[
+              {"key":"active","type":"toggle","label":{"en":"Active"},"default":true},
+              {"key":"level","type":"slider","label":{"en":"Level"},"default":2,"min":-5,"max":8},
+              {"key":"mode","type":"choice","label":{"en":"Mode"},"default":"low","choices":["low","high"]}
+            ]}
+            """;
+        WorkshopInstalledRecord InstallMenu(string id, string build, string json = declaration)
+        {
+            string root = Path.Combine(testRoot, "menus", build);
+            string file = $"mods/{id}.vi-menu.json";
+            Directory.CreateDirectory(Path.Combine(root, "mods"));
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            File.WriteAllBytes(Path.Combine(root, file), bytes);
+            return new WorkshopInstalledRecord
+            {
+                Kind = "mod", Id = id, SourceType = "workshop", InstalledPath = root,
+                TargetRepo = $"demo/{build}", TargetVersion = build, TargetBuildId = build,
+                InstalledAt = $"2026-12-20T12:00:{build}Z", Files = [file], FileHashes = new() { [file] = Sha256Hex(bytes) },
+            };
+        }
+        ModMenu ResolveMenu(params WorkshopInstalledRecord[] records) =>
+            ModMenu.Resolve(records) ?? throw new InvalidDataException("Expected a verified menu.");
+        Dictionary<string, JsonElement> Defaults(ModMenu menu) => menu.Fields.ToDictionary(f => f.Key, f => f.Default);
+
+        Check("Mod menu shares one settings file across repositories and builds, with separate IDs isolated", () =>
+        {
+            var first = InstallMenu("demo.shared", "01");
+            var second = InstallMenu("Demo.Shared", "02", declaration.Replace("\"default\":2", "\"default\":5"));
+            var menu = ResolveMenu(first, second);
+            var values = Defaults(menu);
+            Assert(menu.Id == "demo.shared" && values["level"].GetInt32() == 5, "latest verified declaration wins");
+            Assert(menu.Read().Count == 0, "defaults were persisted without confirmation");
+            values["level"] = JsonSerializer.SerializeToElement(-3);
+            menu.Save(values);
+            Assert(ResolveMenu(first).Read()["level"].GetInt32() == -3, "first build missed shared settings");
+            var other = ResolveMenu(InstallMenu("demo.other", "03"));
+            Assert(other.Read().Count == 0, "preferences leaked across IDs");
+            other.Save(Defaults(other));
+            Assert(ResolveMenu(second).Read()["level"].GetInt32() == -3, "second ID overwrote the first");
+            Assert(Directory.GetFiles(Path.Combine(LauncherPaths.DataDir, "mod-menus"), "mod-demo.shared.json").Length == 1,
+                "settings should be keyed by canonical Mod ID");
+        });
+
+        Check("Mod menu enforces typed defaults, slider bounds and allowed choices before writing", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.types", "04"));
+            var values = Defaults(menu);
+            Assert(values["active"].GetBoolean() && values["level"].GetInt32() == 2 &&
+                values["mode"].GetString() == "low", "incorrect defaults");
+            values["active"] = JsonSerializer.SerializeToElement(false);
+            values["mode"] = JsonSerializer.SerializeToElement("high");
+            foreach (int limit in new[] { -5, 8 })
+            {
+                values["level"] = JsonSerializer.SerializeToElement(limit);
+                menu.Save(values);
+                Assert(menu.Read()["level"].GetInt32() == limit, "inclusive bound rejected");
+            }
+            foreach (var (key, bad) in new (string, object)[] {
+                ("level", 9), ("level", -6), ("level", 1.5), ("level", "1"), ("active", 1), ("mode", "auto")
+            })
+            {
+                var invalid = Defaults(menu);
+                invalid[key] = JsonSerializer.SerializeToElement(bad);
+                try { menu.Save(invalid); throw new Exception($"accepted {key}={bad}"); }
+                catch (InvalidDataException) { }
+            }
+            var saved = menu.Read();
+            Assert(!saved["active"].GetBoolean() && saved["level"].GetInt32() == 8 &&
+                saved["mode"].GetString() == "high", "failed save partially replaced earlier preferences");
+        });
+
+        Check("Mod menu reads legacy values without rewriting on cancel and preserves unrelated preferences on save", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.legacy", "05"));
+            string path = Path.Combine(Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "mod-menus")).FullName,
+                "mod-demo.legacy.json");
+            const string original = """{ "level": 999, "mode": "high", "old": { "value": 17 } }""";
+            File.WriteAllText(path, original);
+            var draft = menu.Read();
+            Assert(!menu.Fields.Single(f => f.Key == "level").Accepts(draft["level"]), "stale value accepted");
+            draft["mode"] = JsonSerializer.SerializeToElement("low");
+            Assert(File.ReadAllText(path) == original && menu.Read()["mode"].GetString() == "high",
+                "reading or abandoning edits changed settings");
+            var confirmed = Defaults(menu);
+            confirmed["extra"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(confirmed);
+            var saved = menu.Read();
+            Assert(saved["old"].GetProperty("value").GetInt32() == 17 && !saved.ContainsKey("extra"),
+                "save removed old keys or added undeclared input");
+        });
+
+        Check("Mod menu requires one registered workshop file with a matching digest and owner", () =>
+        {
+            var record = InstallMenu("demo.trust", "06");
+            string file = record.Files.Single();
+            string hash = record.FileHashes[file];
+            Assert(ModMenu.Resolve([]) is null, "empty inventory offered a menu");
+            record.Files.Clear();
+            Assert(ModMenu.Resolve([record]) is null, "loose file became a menu");
+            record.Files.Add(file);
+            record.SourceType = "local";
+            Assert(ModMenu.Resolve([record]) is null, "local Mod offered workshop menu");
+            record.SourceType = "workshop";
+            record.FileHashes.Clear();
+            Assert(ModMenu.Resolve([record]) is null, "unhashed menu");
+            record.FileHashes[file] = hash;
+            record.Files.Add("other/demo.trust.vi-menu.json");
+            Assert(ModMenu.Resolve([record]) is null, "ambiguous menu");
+            record.Files.RemoveAt(1);
+            record.Id = "demo.another";
+            Assert(ModMenu.Resolve([record]) is null, "foreign ID adopted menu");
+            record.Id = "demo.trust";
+            File.AppendAllText(Path.Combine(record.InstalledPath, file), " ");
+            Assert(ModMenu.Resolve([record]) is null, "valid JSON with a changed digest");
+        });
+
+        Check("Mod menu rejects invalid schemas, unknown fields, commands and invalid defaults", () =>
+        {
+            foreach (var (original, replacement) in new[] {
+                ("\"schema\":1,", ""), ("\"schema\":1", "\"schema\":2"),
+                ("\"schema\":1", "\"schema\":1,\"command\":\"run\""),
+                ("\"active\"", "\"active\",\"unknown\":true"), ("\"toggle\"", "\"command\""),
+                ("\"level\"", "\"ACTIVE\""), ("\"level\"", "\"../level\""),
+                ("\"default\":true", "\"default\":1"), ("\"default\":2", "\"default\":9"),
+                ("\"min\":-5", "\"min\":8"), ("\"low\",\"high\"", "\"low\",\"low\""),
+                ("\"default\":\"low\"", "\"default\":\"missing\"")
+            })
+            {
+                string json = declaration.Replace(original, replacement);
+                Assert(json != declaration && ModMenu.Resolve([InstallMenu("demo.bad", "07", json)]) is null,
+                    $"accepted {original} → {replacement}");
+            }
+            foreach (string json in new[] { "{", """{"schema":1,"fields":[]}""", declaration + new string(' ', 32768) })
+                Assert(ModMenu.Resolve([InstallMenu("demo.bad", "07", json)]) is null, "malformed, empty or oversized");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--installed-mods"])
     {
         (string Root, InstalledBuild Build) MakeFolder(string id, string version)

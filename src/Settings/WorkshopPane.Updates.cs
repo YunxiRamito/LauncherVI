@@ -52,7 +52,7 @@ public sealed partial class WorkshopPane
         }
     }
 
-    internal async Task ShowModUpdatesAsync(XamlRoot root)
+    internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null)
     {
         if (_showingModUpdates || _lifetime.IsCancellationRequested) return;
         var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
@@ -66,11 +66,15 @@ public sealed partial class WorkshopPane
         _showingModUpdates = true;
         try
         {
-            var updates = await RecountModUpdatesAsync(cancellation: _lifetime, interactive: true);
+            var updates = await RecountModUpdatesAsync(refresh: selectedInstall is not null,
+                cancellation: _lifetime, interactive: true);
             if (_lifetime.IsCancellationRequested) return;
+            if (selectedInstall is not null)
+                updates = updates.Where(u => u.Matches(selectedInstall)).ToArray();
             if (updates.Count == 0)
             {
-                await Notice(T("workshopModUpdateEmpty", "已没有可更新的模组。"));
+                await Notice(selectedInstall is null ? T("workshopModUpdateEmpty", "已没有可更新的模组。")
+                    : T("modsNoUpgrade", "此安装当前没有可用的兼容更新。"));
                 return;
             }
 
@@ -233,7 +237,7 @@ public sealed partial class WorkshopPane
         catch (Exception error)
         {
             LauncherLog.Write("workshop", $"Mod update failed: {error.Message}");
-            if (!_lifetime.IsCancellationRequested) await Notice(T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。"));
+            if (!_lifetime.IsCancellationRequested) await Notice(T("modsCheckFailed", "无法核对模组状态，请稍后重试。"));
         }
         finally { _showingModUpdates = false; }
     }

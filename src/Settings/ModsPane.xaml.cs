@@ -330,8 +330,11 @@ public sealed partial class ModsPane : UserControl
         }
 
         var rows = new List<(string Repo, string Name, Func<Border> Card)>();
+        var menus = mods.Where(m => m.SourceType == "workshop").GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => ModMenu.Resolve(g), StringComparer.OrdinalIgnoreCase);
         foreach (var mod in mods)
-            rows.Add((mod.TargetRepo, mod.EffectiveDisplayName, () => BuildModCard(mod)));
+            rows.Add((mod.TargetRepo, mod.EffectiveDisplayName, () => BuildModCard(mod,
+                mod.SourceType == "workshop" ? menus.GetValueOrDefault(mod.Id) : null)));
         foreach (var file in files)
             rows.Add((file.Repo, Path.GetFileName(file.Path), () => BuildInstalledFileCard(file)));
         var groups = rows.OrderBy(r => string.IsNullOrWhiteSpace(r.Repo) ? "~" : r.Repo, StringComparer.OrdinalIgnoreCase)
@@ -384,13 +387,19 @@ public sealed partial class ModsPane : UserControl
             Render, installed: true);
         Grid.SetColumn(toggle, 1);
         head.Children.Add(toggle);
+        var actions = BuildModActions($"File_{_installedFileRows.Count}_{LauncherPaths.SafeSegment(name)}", null, null, () =>
+        {
+            string current = toggle.IsOn ? path : path + LauncherLocalMods.DisabledSuffix;
+            return UninstallLocalModAsync(Path.GetDirectoryName(path)!, current, Path.GetFileName(current));
+        });
         var card = new Border { Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 11, 14, 11), Child = head };
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 11, 14, 11),
+            Child = new StackPanel { Spacing = 7, Children = { head, actions } } };
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
     }
 
-    private Border BuildModCard(WorkshopInstalledRecord mod)
+    private Border BuildModCard(WorkshopInstalledRecord mod, ModMenu? menu)
     {
         string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}");
         bool isLocal = string.Equals(mod.SourceType, "local", StringComparison.OrdinalIgnoreCase);
@@ -500,52 +509,18 @@ public sealed partial class ModsPane : UserControl
         head.Children.Add(toggle);
         stack.Children.Add(head);
 
-        // Action row (config folder, mod folder, per-repo uninstall)
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        if (!string.IsNullOrWhiteSpace(mod.ConfigPath) &&
-            LauncherWorkshopCatalogParser.TryResolveSafeConfigPath(mod.ConfigPath, mod.InstalledPath, out string resolvedConfigDir))
-        {
-            var cfgBtn = CreateActionButton(T("workshopOpenConfigFolder", "打开配置目录"), $"ModOpenConfig_{safeKey}");
-            cfgBtn.Click += (_, _) =>
+        var actions = BuildModActions(safeKey,
+            menu is null ? null : () => ShowMenuAsync(menu, mod.EffectiveDisplayName),
+            mod.SourceType == "workshop" && CheckUpdateAsync is not null ? () => CheckUpdateAsync(mod) : null,
+            async () =>
             {
-                SoundRequested?.Invoke(this, "selected");
-                try
-                {
-                    LauncherPaths.EnsureDir(resolvedConfigDir);
-                    LauncherPaths.RevealInExplorer(resolvedConfigDir);
-                }
-                catch (Exception ex)
-                {
-                    StatusText.Text = ex.Message;
-                }
-            };
-            actions.Children.Add(cfgBtn);
-        }
-
-        var openBtn = CreateActionButton(T("workshopOpenFolder", "打开目录"), $"ModOpen_{safeKey}");
-        openBtn.Click += (_, _) =>
-        {
-            SoundRequested?.Invoke(this, "selected");
-            string modsSub = Path.Combine(mod.InstalledPath, "mods");
-            string targetDir = Directory.Exists(modsSub) ? modsSub : mod.InstalledPath;
-            if (Directory.Exists(targetDir))
-                LauncherPaths.RevealInExplorer(targetDir);
-        };
-        actions.Children.Add(openBtn);
-
-        var removeBtn = CreateActionButton(T("workshopUninstall", "卸载"), $"ModUninstall_{safeKey}");
-        removeBtn.Click += (_, _) =>
-        {
-            SoundRequested?.Invoke(this, "selected");
-            var res = LauncherWorkshopStore.UninstallModRecord(mod, language: _language);
-            StatusText.Text = res.Message;
-            if (res.Ok)
-            {
+                if (!await ConfirmRemovalAsync(mod)) return;
+                var res = LauncherWorkshopStore.UninstallModRecord(mod, language: _language);
+                StatusText.Text = res.Message;
+                if (!res.Ok) return;
                 ModsChanged?.Invoke(this, EventArgs.Empty);
                 Refresh();
-            }
-        };
-        actions.Children.Add(removeBtn);
+            });
 
         stack.Children.Add(actions);
         stack.Children.Add(new TextBlock
