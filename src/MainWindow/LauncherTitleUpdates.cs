@@ -93,8 +93,8 @@ internal sealed class LauncherTitleUpdates
             };
             AutomationProperties.SetName(entry.Button, label);
             ToolTipService.SetToolTip(entry.Button, tip);
-            // Measure actual localized content, including system font scaling, even in overflow mode.
-            var content = (StackPanel)entry.Button.Content;
+            // Focus frost wraps the label panel in a Grid. Measure the current visual, including its wrapper.
+            var content = (UIElement)entry.Button.Content;
             content.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
             _fullWidth += Math.Ceiling(content.DesiredSize.Width) + entry.Button.Padding.Left + entry.Button.Padding.Right + 6;
         }
