@@ -143,7 +143,25 @@ try
         }
         ModMenu ResolveMenu(params WorkshopInstalledRecord[] records) =>
             ModMenu.Resolve(records) ?? throw new InvalidDataException("Expected a verified menu.");
-        Dictionary<string, JsonElement> Defaults(ModMenu menu) => menu.Fields.ToDictionary(f => f.Key, f => f.Default);
+        Dictionary<string, JsonElement> Defaults(ModMenu menu) => menu.Inputs.ToDictionary(f => f.Key, f => f.Default);
+
+        Check("Mod menu author example covers every control and round-trips through the launcher", () =>
+        {
+            using var example = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("community.example.vi-menu.json") ?? throw new InvalidDataException("Missing example.");
+            using var reader = new StreamReader(example, Encoding.UTF8);
+            var menu = ResolveMenu(InstallMenu("community.example", "08", reader.ReadToEnd()));
+            Assert(menu.Fields.Count(f => f.Type == "group") == 2 &&
+                menu.Inputs.Select(f => f.Type).ToHashSet().SetEquals(
+                    ["toggle", "slider", "choice", "number", "text", "color", "hotkey", "file", "folder"]),
+                "example lacks controls");
+            Assert(menu.Inputs.Concat(menu.Fields).All(f => new[] { "zh-CN", "zh-Hant", "en", "ja" }.All(f.Label.ContainsKey)),
+                "missing example translation");
+            menu.Save(Defaults(menu));
+            var saved = menu.Read();
+            Assert(saved.Count == 9 && saved["scale"].GetDouble() == 1.25 &&
+                saved["tint"].GetString() == "#FF2478D4" && saved["art"].GetString() == "", "unexpected sample settings");
+        });
 
         Check("Mod menu shares one settings file across repositories and builds, with separate IDs isolated", () =>
         {
@@ -255,6 +273,126 @@ try
             }
             foreach (string json in new[] { "{", """{"schema":1,"fields":[]}""", declaration + new string(' ', 32768) })
                 Assert(ModMenu.Resolve([InstallMenu("demo.bad", "07", json)]) is null, "malformed, empty or oversized");
+        });
+
+        const string extended = """
+            {"schema":1,"fields":[
+              {"key":"bind","type":"hotkey","label":{"en":"Shortcut"},"default":"Ctrl+Shift+F12"},
+              {"key":"audio","type":"group","label":{"en":"Audio"},"expanded":true,"fields":[
+                {"key":"gain","type":"number","label":{"en":"Gain"},"default":0.1,"min":-3.5,"max":6.25,"step":0.25},
+                {"key":"caption","type":"text","label":{"en":"Caption"},"default":"","maxLength":4},
+                {"key":"tint","type":"color","label":{"en":"Tint"},"default":"#6699DD"},
+                {"key":"playlist","type":"file","label":{"en":"Playlist"},"default":""},
+                {"key":"library","type":"folder","label":{"en":"Library"},"default":""}
+              ]},
+              {"key":"more","type":"group","label":{"en":"More"},"fields":[
+                {"key":"notes","type":"text","label":{"en":"Notes"},"default":""},
+                {"key":"offset","type":"number","label":{"en":"Offset"},"default":0}
+              ]}
+            ]}
+            """;
+        Check("Mod menu keeps group layout but saves only flat input keys shared across builds", () =>
+        {
+            var first = InstallMenu("demo.grouped", "08", extended);
+            var second = InstallMenu("demo.grouped", "09", extended);
+            var menu = ResolveMenu(first, second);
+            Assert(menu.Fields.Length == 3 && menu.Fields[1].Expanded && !menu.Fields[2].Expanded &&
+                menu.Fields[1].Fields is { Length: 5 }, "group nesting or initial expansion changed");
+            string[] keys = ["bind", "gain", "caption", "tint", "playlist", "library", "notes", "offset"];
+            Assert(menu.Inputs.Select(f => f.Key).SequenceEqual(keys), "flattened inputs lost order or included a group");
+            var values = Defaults(menu);
+            values["gain"] = JsonSerializer.SerializeToElement(0.17); // Step controls increments, not allowed precision.
+            values["caption"] = JsonSerializer.SerializeToElement("电台");
+            values["tint"] = JsonSerializer.SerializeToElement("#806699DD");
+            values["bind"] = JsonSerializer.SerializeToElement("Ctrl+Alt+Shift+0");
+            values["playlist"] = JsonSerializer.SerializeToElement(@"D:\音乐 库\list.m3u");
+            values["library"] = JsonSerializer.SerializeToElement(@"D:\音乐 库");
+            menu.Save(values);
+            var saved = ResolveMenu(first).Read();
+            Assert(saved.Count == keys.Length && keys.All(k => saved[k].GetRawText() == values[k].GetRawText()),
+                "group values were nested, dropped or converted");
+            var draft = ResolveMenu(second).Read();
+            draft["gain"] = JsonSerializer.SerializeToElement(1.1);
+            draft["library"] = JsonSerializer.SerializeToElement(@"\\server\shared");
+            try { menu.Save(draft); throw new Exception("invalid nested path saved"); }
+            catch (InvalidDataException) { }
+            Assert(ResolveMenu(second).Read()["gain"].GetDouble() == 0.17, "invalid group partially replaced preferences");
+        });
+
+        Check("Mod menu validates numbers, text, colors, hotkeys and local paths as typed player input", () =>
+        {
+            var fields = ResolveMenu(InstallMenu("demo.values", "10", extended)).Inputs.ToDictionary(f => f.Key);
+            void Values(string key, bool allowed, params object[] samples)
+            {
+                foreach (object value in samples)
+                    Assert(fields[key].Accepts(JsonSerializer.SerializeToElement(value)) == allowed,
+                        $"{key} {(allowed ? "rejected" : "accepted")} {value}");
+            }
+            Assert(fields["offset"].Step == 1 && fields["notes"].MaxLength == 256, "implicit step or length changed");
+            Values("gain", true, -3.5, 0.17, 6.25);
+            Values("gain", false, -3.51, 6.26, "1", true);
+            Values("caption", true, "", "1234");
+            Values("caption", false, "12345", "A\nB", "A\0B", 3);
+            Values("notes", true, new string('x', 256));
+            Values("notes", false, new string('x', 257));
+            Values("tint", true, "#00FF12", "#8033ccFF");
+            Values("tint", false, "123456", "#ABC", "#GG0000", "#1234567", "#123456\n", 123456);
+            Values("bind", true, "", "A", "9", "F1", "F12", "Shift+Z", "Alt+F7", "Ctrl+Alt+Shift+1");
+            Values("bind", false, "a", "f1", "F0", "F13", "Ctrl", "Ctrl+", "ctrl+A", "Alt+Ctrl+K",
+                "Ctrl+Ctrl+A", "Ctrl+Shift+Alt+B", "Ctrl+ A", "Win+X", "A+B", "A\n", "Ａ");
+            foreach (string key in new[] { "playlist", "library" })
+            {
+                Values(key, true, "", @"C:\媒体 文件\local", @"d:\List.m3u");
+                Values(key, false, "relative.txt", @"C:relative", @"\relative", @"\\server\share\file",
+                    @"\\?\C:\file", @"\\.\C:\file", @"C:\file:stream", @"C:\..\file", @"C:\bad*file",
+                    @"C:\NUL.txt", "C:\\file\n", true);
+            }
+        });
+
+        Check("Mod menu rejects duplicate properties, conflicting keys, unrelated attributes and unsafe defaults", () =>
+        {
+            foreach (var (original, replacement) in new[] {
+                ("\"schema\":1", "\"schema\":2,\"schema\":1"),
+                ("\"key\":\"gain\"", "\"key\":\"other\",\"key\":\"gain\""),
+                ("\"en\":\"Gain\"", "\"en\":\"Other\",\"en\":\"Gain\""),
+                ("\"gain\"", "\"BIND\""),
+                ("\"offset\"", "\"GAIN\""),
+                ("\"notes\"", "\"MORE\""),
+                ("\"expanded\":true", "\"expanded\":1"),
+                ("\"expanded\":true", "\"default\":false"),
+                ("\"step\":0.25", "\"step\":0"),
+                ("\"step\":0.25", "\"step\":200001"),
+                ("\"step\":0.25", "\"choices\":[\"a\",\"b\"]"),
+                ("\"min\":-3.5", "\"min\":-100001"),
+                ("\"max\":6.25", "\"max\":100001"),
+                ("\"default\":0.1", "\"default\":6.26"),
+                ("\"maxLength\":4", "\"maxLength\":0"),
+                ("\"maxLength\":4", "\"maxLength\":1025"),
+                ("\"maxLength\":4", "\"expanded\":false"),
+                ("\"maxLength\":4", "\"command\":\"run\""),
+                ("#6699DD", "#GG99DD"),
+                ("Ctrl+Shift+F12", "Shift+Ctrl+F12"),
+                ("\"Playlist\"},\"default\":\"\"", "\"Playlist\"},\"default\":\"C:\\\\list\""),
+                ("\"Library\"},\"default\":\"\"", "\"Library\"},\"default\":\"C:\\\\music\"")
+            })
+            {
+                string json = extended.Replace(original, replacement);
+                Assert(json != extended && ModMenu.Resolve([InstallMenu("demo.reject", "11", json)]) is null,
+                    $"accepted {original} → {replacement}");
+            }
+        });
+
+        Check("Mod menu counts groups toward the limit and rejects empty or nested groups", () =>
+        {
+            string Group(string key, string children) =>
+                $$"""{"key":"{{key}}","type":"group","label":{"en":"Group"},"fields":[{{children}}]}""";
+            string Children(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                $$"""{"key":"toggle{{i}}","type":"toggle","label":{"en":"Show"},"default":false}"""));
+            ModMenu? ResolveGroup(string members) => ModMenu.Resolve([InstallMenu("demo.size", "12",
+                """{"schema":1,"fields":[""" + Group("outer", members) + "]}")]);
+            Assert(ResolveGroup(Children(23))?.Inputs.Count() == 23, "24 items including the group should be allowed");
+            Assert(ResolveGroup(Children(24)) is null, "25 items including the group");
+            Assert(ResolveGroup("") is null && ResolveGroup(Group("inner", Children(1))) is null, "empty or nested group");
         });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
