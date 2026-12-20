@@ -145,6 +145,10 @@ internal static partial class LauncherWorkshopStore
                 ProcessLocked: true);
         }
 
+        if (IsXboxTrigger(id) && (migration != null || sourceType != "workshop" || version != "1.0.1" ||
+            packageSha256 != TriggerPackage || layout != LauncherWorkshopCatalogParser.LayoutProxyRoot ||
+            proxyFiles is not [Sdl] || !string.IsNullOrEmpty(proxyMarker) || !SupportsXboxTrigger(target)))
+            return TriggerConflict(language);
         if (!preview) LauncherPaths.EnsureDir(baseDir);
         string baseFull = Path.GetFullPath(baseDir);
         var deployMode = ResolveDeployMode(layout, target.Repo, baseFull);
@@ -229,6 +233,18 @@ internal static partial class LauncherWorkshopStore
                 if (!preview) File.Copy(packagePath, staged, overwrite: true);
                 plannedFiles.Add((staged, rel, isProxyFile, preview ? packageSha256 : ComputeFileSha256(staged)));
             }
+
+            if (IsXboxTrigger(id))
+            {
+                if (plannedFiles is not [{ IsProxy: true, TargetRel: Sdl, Sha256: TriggerDll }])
+                    return TriggerConflict(language);
+                return InstallXboxTrigger(target, plannedFiles[0].StagedPath, displayName, registry, language);
+            }
+
+            // A matching proxy hash or marker must not grant a second Mod ownership of the SDL backup.
+            if (plannedFiles.Any(p => IsTriggerSlot(p.TargetRel)) &&
+                registry.Load().Any(r => IsXboxTrigger(r.Id) && ClaimsTriggerSlot(r, baseFull)))
+                return TriggerConflict(language);
 
             if (plannedFiles.Count == 0)
             {
@@ -599,61 +615,98 @@ internal static partial class LauncherWorkshopStore
         IProgress<double>? progress,
         CancellationToken cancellation,
         HttpClient? httpClientOverride,
-        string language)
+        string language,
+        long declaredSize = 0)
     {
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-        var client = httpClientOverride ?? LauncherHttpAccess.Client;
+        if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(uri.AbsoluteUri, out _) ||
+            declaredSize is < 0 or > MaxPackageBytes)
+            throw new InvalidDataException(Loc(language, "安装包地址或大小无效。", "安裝包網址或大小無效。",
+                "Invalid package URL or size.", "パッケージの URL またはサイズが無効です。"));
+        double completed = 0;
+        void Report(long received, long totalBytes)
+        {
+            if (totalBytes <= 0) return;
+            double next = Math.Clamp((double)received / totalBytes, 0, 0.90);
+            if (next <= completed) return;
+            completed = next;
+            progress?.Report(next);
+        }
+        try
+        {
+            string digest = await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
+                MaxPackageBytes, expectedSha256, Report, cancellation,
+                () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
+                    httpClientOverride, language, declaredSize)).ConfigureAwait(false);
+            return (true, string.Empty, digest);
+        }
+        catch (InvalidDataException invalid) { return (false, invalid.Message, string.Empty); }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested)
+        {
+            return (false, Loc(language, "安装包下载超时。", "安裝包下載逾時。", "Package download timed out.", "パッケージのダウンロードがタイムアウトしました。"), "");
+        }
+    }
+
+    private static async Task<string> DownloadWorkshopOriginAsync(Uri uri, string tempFile, string? expectedSha256,
+        Action<long, long> report, CancellationToken cancellation, HttpClient? httpClientOverride, string language, long declaredSize)
+    {
+        var client = httpClientOverride ?? RepositoryDownloadRoutes.PackageClient(LauncherHttpAccess.Client);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        idle.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
             .ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? contentLength = response.Content.Headers.ContentLength;
         if (contentLength is > MaxPackageBytes)
         {
-            return (false, Loc(language,
+            throw new InvalidDataException(Loc(language,
                 "安装包体积超过安全上限（128 MB）。",
                 "安裝包體積超過安全上限（128 MB）。",
                 "Package exceeds the 128 MB safety limit.",
-                "パッケージサイズが 128 MB の安全上限を超えています。"), string.Empty);
+                "パッケージサイズが 128 MB の安全上限を超えています。"));
         }
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long total = 0;
-        await using (var remote = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false))
+        await using (var remote = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false))
         await using (var local = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             byte[] buffer = new byte[81920];
-            int read;
-            while ((read = await remote.ReadAsync(buffer, cancellation).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                idle.CancelAfter(TimeSpan.FromSeconds(30));
+                int read = await remote.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                if (read == 0) break;
                 total += read;
                 if (total > MaxPackageBytes)
                 {
-                    return (false, Loc(language,
+                    throw new InvalidDataException(Loc(language,
                         "安装包体积超过安全上限（128 MB）。",
                         "安裝包體積超過安全上限（128 MB）。",
                         "Package exceeds the 128 MB safety limit.",
-                        "パッケージサイズが 128 MB の安全上限を超えています。"), string.Empty);
+                        "パッケージサイズが 128 MB の安全上限を超えています。"));
                 }
                 sha.AppendData(buffer, 0, read);
                 await local.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
-                if (contentLength is > 0)
-                    progress?.Report(Math.Clamp((double)total / contentLength.Value, 0.0, 0.90));
+                report(total, declaredSize > 0 ? declaredSize : contentLength ?? 0);
             }
         }
 
+        if (total <= 0 || (declaredSize > 0 && total != declaredSize) || (contentLength.HasValue && total != contentLength))
+            throw new InvalidDataException(Loc(language, "安装包大小不符。", "安裝包大小不符。", "Package size mismatch.", "パッケージのサイズが一致しません。"));
         string actualHash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
         if (!string.IsNullOrEmpty(expectedSha256) &&
             !string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
-            return (false, Loc(language,
+            throw new InvalidDataException(Loc(language,
                 "安装包 SHA-256 校验失败，已中止导入。",
                 "安裝包 SHA-256 校驗失敗，已中止匯入。",
                 "Package SHA-256 verification failed; installation aborted.",
-                "パッケージの SHA-256 検証に失敗したため中止しました。"), string.Empty);
+                "パッケージの SHA-256 検証に失敗したため中止しました。"));
         }
 
-        return (true, string.Empty, actualHash);
+        return actualHash;
     }
 
     internal static string ResolveModDestination(string? repoId, string itemId)

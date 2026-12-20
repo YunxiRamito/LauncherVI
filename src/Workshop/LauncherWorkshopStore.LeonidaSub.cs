@@ -6,10 +6,10 @@ namespace LauncherVI;
 
 internal static partial class LauncherWorkshopStore
 {
-    // Only this reviewed program archive can request optional data from outside our package hosts.
+    // Only this reviewed program archive can request the pinned subtitle data.
     private const string LeonidaProgramSha256 = "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787";
     private const string LeonidaRelease =
-        "https://github.com/liusihang/Veyra-LocalizationPlus/releases/download/localizationplus-db-2026.12.7/";
+        "https://dl.ramirinko.top/workshop/data/leonidasub/2026.12.7/";
     private const string LeonidaDbRoot = "plugins/LeonidaSub/db/";
     private const double LeonidaProgramShare = 0.01;
     private const double LeonidaDataShare = 0.97;
@@ -93,7 +93,7 @@ internal static partial class LauncherWorkshopStore
                     var meter = progress is null ? null : new LeonidaProgress(progress,
                         LeonidaProgramShare + LeonidaDataShare * downloaded / total, LeonidaDataShare * library.Bytes / total);
                     var result = await DownloadAndVerifyAsync(uri, asset, library.Digest, meter, cancellation,
-                        httpClientOverride, language).ConfigureAwait(false);
+                        httpClientOverride, language, library.Bytes).ConfigureAwait(false);
                     if (!result.Ok || new FileInfo(asset).Length != library.Bytes)
                         throw new InvalidDataException($"{library.Channel} • {invalid}");
                     using (var archive = ZipFile.OpenRead(asset))

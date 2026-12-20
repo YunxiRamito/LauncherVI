@@ -62,6 +62,21 @@ try
         Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
         return failed == 0 ? 0 : 1;
     }
+    if (args is ["--package-routes"])
+    {
+        Check("Workshop and theme package routes", () => LauncherWorkshopStore.CheckPackageRoutesAsync(testRoot).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--mod-conflicts"])
+    {
+        Check("Workshop DLL ownership and build isolation", () => WorkshopModConflictChecks.Run(testRoot));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--xbox-trigger", var fixtures])
+    {
+        Check("Xbox trigger verified SDL replacement", () => XboxTriggerChecks.Run(testRoot, fixtures));
+        return failed == 0 ? 0 : 1;
+    }
     if (args is ["--leonidasub"])
     {
         Check("LeonidaSub subtitle download and validation", () => LeonidaSubChecks.Run(testRoot));

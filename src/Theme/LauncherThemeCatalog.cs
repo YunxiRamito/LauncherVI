@@ -594,17 +594,22 @@ internal sealed class LauncherThemeCatalogClient
         attempt.CancelAfter(DownloadTimeout);
         try
         {
-            long received = await DownloadBodyAsync(entry, partialPath, progress, attempt.Token)
-                .ConfigureAwait(false);
-
-            if (received != entry.SizeBytes)
+            async Task<string> FromOrigin()
             {
-                throw new LauncherThemeDownloadException(LauncherThemeDownloadFailure.SizeMismatch,
-                    $"Received {received} bytes but the catalogue says {entry.SizeBytes}.");
+                long received = await DownloadBodyAsync(entry, partialPath, progress, attempt.Token).ConfigureAwait(false);
+                if (received != entry.SizeBytes)
+                    throw new LauncherThemeDownloadException(LauncherThemeDownloadFailure.SizeMismatch,
+                        $"Received {received} bytes but the catalogue says {entry.SizeBytes}.");
+                progress?.Report(new LauncherThemeDownloadProgress(received, entry.SizeBytes));
+                await VerifyAsync(partialPath, entry.SizeBytes, entry.Sha256, attempt.Token).ConfigureAwait(false);
+                return entry.Sha256;
             }
-
-            progress?.Report(new LauncherThemeDownloadProgress(received, entry.SizeBytes));
-            await VerifyAsync(partialPath, entry.SizeBytes, entry.Sha256, attempt.Token).ConfigureAwait(false);
+            await RepositoryDownloadRoutes.DownloadPackageAsync(entry.Url, partialPath, entry.SizeBytes, entry.SizeBytes,
+                entry.Sha256, (received, total) => progress?.Report(new LauncherThemeDownloadProgress(received, total)),
+                attempt.Token, FromOrigin, error => error is LauncherThemeDownloadException
+                    { Failure: LauncherThemeDownloadFailure.Network or LauncherThemeDownloadFailure.SizeMismatch or LauncherThemeDownloadFailure.HashMismatch })
+                .ConfigureAwait(false);
+            attempt.Token.ThrowIfCancellationRequested();
             File.Move(partialPath, finalPath, overwrite: true);
             return finalPath;
         }
@@ -657,7 +662,7 @@ internal sealed class LauncherThemeCatalogClient
         {
             using var probe = new HttpRequestMessage(HttpMethod.Get, url);
             probe.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-            using var response = await _client.SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, token)
+            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false);
             if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
                 return false;
@@ -676,7 +681,7 @@ internal sealed class LauncherThemeCatalogClient
         IProgress<LauncherThemeDownloadProgress>? progress, CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, entry.Url);
-        using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+        using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
@@ -739,7 +744,7 @@ internal sealed class LauncherThemeCatalogClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, entry.Url);
             request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(start, end);
-            using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false);
             if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
             {

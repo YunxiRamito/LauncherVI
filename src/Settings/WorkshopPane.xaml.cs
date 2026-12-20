@@ -882,9 +882,9 @@ public sealed partial class WorkshopPane : UserControl
         return btn;
     }
 
-    private async Task ManageModAsync(WorkshopItem item)
+    private async Task ManageModAsync(WorkshopItem item, WorkshopModConflict? manageOnly = null)
     {
-        SoundRequested?.Invoke(this, "selected");
+        if (manageOnly is null) SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
         if (state.Busy)
@@ -896,7 +896,12 @@ public sealed partial class WorkshopPane : UserControl
         ReloadLocalState();
         var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
-        bool compatible = LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        bool compatible = manageOnly is null && LauncherVersionRequirement.Allows(item.MinLauncherVersion);
+        if (manageOnly is not null)
+        {
+            deployedBuilds = deployedBuilds.Where(b => b == manageOnly.Build).ToArray();
+            if (deployedBuilds.Count != 1 || !modSummary.ActiveRecords.Any(r => SameOwner(r, manageOnly))) return;
+        }
         if (!compatible)
         {
             // The picker normally schedules updates for every checked outdated build.
@@ -920,14 +925,43 @@ public sealed partial class WorkshopPane : UserControl
                 T("workshopBackupNoticeDefault", "提示：修改器或存档类 Mod 可能修改游戏进度，建议先在「存档」页备份存档。"))
             : null;
 
+        var conflicts = new Dictionary<ModTargetBuild, WorkshopModConflict>();
+        var records = _installedRecords;
+        var catalog = _items;
+        if (compatible)
+        {
+            var runtime = item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
+                ? catalog.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null;
+            state.Busy = true;
+            _states[key] = state;
+            try
+            {
+                await Task.Run(() =>
+                {
+                    foreach (var build in deployedBuilds)
+                    {
+                        var candidate = runtime is not null && LauncherWorkshopStore.VisePrefix(build.Directory) is null
+                            ? runtime : item;
+                        if (WorkshopModConflict.Find(candidate, build, records) is { } issue)
+                            conflicts[build] = issue;
+                    }
+                }).ConfigureAwait(true);
+            }
+            finally { state.Busy = false; }
+            if (XamlRoot is null || _lifetime.IsCancellationRequested) return;
+        }
+
         var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(
             XamlRoot,
             dialogTheme,
             title,
-            compatible ? intro : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
+            manageOnly is not null
+                ? T("workshopDllManageIntro", "仅管理此构建。取消勾选并确认可卸载当前 Mod。完成后请重新选择要安装的 Mod。") +
+                    "\n" + manageOnly.Build.Directory
+                : compatible ? intro : LauncherVersionRequirement.Label(item.MinLauncherVersion, _language),
             deployedBuilds,
             compatible ? item.TargetRepos : [],
-            modSummary.ActiveRecords,
+            manageOnly is null ? modSummary.ActiveRecords : modSummary.ActiveRecords.Where(r => SameOwner(r, manageOnly)).ToArray(),
             compatible ? item.Version : null,
             item.InstallLayout,
             backupNotice,
@@ -936,7 +970,17 @@ public sealed partial class WorkshopPane : UserControl
             s => SoundRequested?.Invoke(this, s),
             viseRuntime: LauncherWorkshopStore.IsViseRuntimePackage(item) ? item :
                 compatible && item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
-                    ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null).ConfigureAwait(true);
+                    ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
+            conflicts: conflicts,
+            catalog: catalog).ConfigureAwait(true);
+
+        if (picker.ManageConflict is { CanManage: true } selected)
+        {
+            var owner = catalog.FirstOrDefault(i => i.Kind == "mod" &&
+                i.Id.Equals(selected.Owner!.Id, StringComparison.OrdinalIgnoreCase));
+            if (owner is not null) await ManageModAsync(owner, selected).ConfigureAwait(true);
+            return;
+        }
 
         if (picker.GoToRepoPicker)
         {
@@ -1006,6 +1050,33 @@ public sealed partial class WorkshopPane : UserControl
         try
         {
             var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
+
+            // Re-read the ledger after all dialogs, before any dependency, removal or download.
+            var blocked = await Task.Run(() =>
+            {
+                var latest = LauncherWorkshopRegistry.Default().Load();
+                if (manageOnly is not null)
+                {
+                    var check = WorkshopModConflict.Find(manageOnly.Incoming, manageOnly.Build, latest);
+                    if (check?.CanManage != true || !SameOwner(check.Owner!, manageOnly) ||
+                        picker.RemoveRecords.Count != 1 || !SameOwner(picker.RemoveRecords[0], manageOnly))
+                        return check ?? (manageOnly with { Issue = WorkshopDllIssue.Unverified });
+                }
+                var planned = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
+                foreach (var target in picker.InstallTargets)
+                {
+                    foreach (var dep in dependenciesToInstall.Where(d => d.Kind == "mod" && NeedsDependency(d, target, latest)))
+                        if (WorkshopModConflict.Find(dep, target, latest, planned) is { } missing) return missing;
+                    if (WorkshopModConflict.Find(item, target, latest, planned) is { } issue) return issue;
+                }
+                return null;
+            }).ConfigureAwait(true);
+            if (blocked is not null)
+            {
+                state.IsError = true;
+                state.Message = WorkshopModDialogs.DescribeConflict(blocked, catalog, _language, T);
+                return;
+            }
 
             // Install missing dependencies first in topological order, dispatching each by its Kind.
             foreach (var dep in dependenciesToInstall)
@@ -1099,12 +1170,7 @@ public sealed partial class WorkshopPane : UserControl
                 }
 
                 var missingTargets = picker.InstallTargets
-                    .Where(target => LauncherWorkshopStore.IsViseRuntimePackage(dep)
-                        ? LauncherWorkshopStore.VisePrefix(target.Directory) is null
-                        : !_installedRecords.Any(r =>
-                            string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
-                            LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
-                            LauncherWorkshopStore.IsRecordPresentOnDisk(r)))
+                    .Where(target => NeedsDependency(dep, target, _installedRecords))
                     .ToList();
 
                 if (missingTargets.Count == 0)
@@ -1180,6 +1246,20 @@ public sealed partial class WorkshopPane : UserControl
             RenderList();
         }
     }
+
+    private static bool SameOwner(WorkshopInstalledRecord record, WorkshopModConflict conflict) =>
+        conflict.Owner is { } owner && record.SourceType == "workshop" && record.Id.Equals(owner.Id, StringComparison.OrdinalIgnoreCase) &&
+        record.Sha256 == owner.Sha256 && record.InstalledAt == owner.InstalledAt && record.Enabled == owner.Enabled &&
+        LauncherWorkshopStore.MatchesTargetBuild(record, conflict.Build) &&
+        LauncherWorkshopRegistry.SameNormalizedPath(record.InstalledPath, owner.InstalledPath);
+
+    private static bool NeedsDependency(WorkshopItem dep, ModTargetBuild target, IReadOnlyList<WorkshopInstalledRecord> records) =>
+        LauncherWorkshopStore.IsViseRuntimePackage(dep)
+            ? LauncherWorkshopStore.VisePrefix(target.Directory) is null
+            : !records.Any(r =>
+                string.Equals(r.Id, dep.Id, StringComparison.OrdinalIgnoreCase) &&
+                LauncherWorkshopStore.MatchesTargetBuild(r, target) &&
+                LauncherWorkshopStore.IsRecordPresentOnDisk(r));
 
     private HashSet<string> ComputeInstalledExtensionIdsForTargets(IReadOnlyList<ModTargetBuild> targets)
     {

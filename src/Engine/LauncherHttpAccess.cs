@@ -13,26 +13,30 @@ internal static class LauncherHttpAccess
     private static readonly object Gate = new();
     private static HttpClient? _client;
     private static string _signature = string.Empty;
+    private static HttpClient? _packageClient;
+    private static string _packageSignature = string.Empty;
 
     /// <summary>
     /// 代理是在 连接 页改的，但 HttpClient/Handler 建一次就吃定了当时的代理。
     /// 这里按"当前代理设置"留签名，设置变了就换一个新 client（旧的不 Dispose，
     /// 可能还有请求挂在上面；每次改设置漏一个 client 可接受）。
     /// </summary>
-    internal static HttpClient Client
+    internal static HttpClient Client => GetClient(ref _client, ref _signature, allowRedirects: true);
+
+    // Only workshop and theme package bodies are pinned to the original origin.
+    internal static HttpClient PackageClient => GetClient(ref _packageClient, ref _packageSignature, allowRedirects: false);
+
+    private static HttpClient GetClient(ref HttpClient? client, ref string signature, bool allowRedirects)
     {
-        get
+        string current = Signature();
+        lock (Gate)
         {
-            string signature = Signature();
-            lock (Gate)
+            if (client is null || !string.Equals(signature, current, StringComparison.Ordinal))
             {
-                if (_client is null || !string.Equals(_signature, signature, StringComparison.Ordinal))
-                {
-                    _client = Build();
-                    _signature = signature;
-                }
-                return _client;
+                client = Build(allowRedirects);
+                signature = current;
             }
+            return client;
         }
     }
 
@@ -49,10 +53,10 @@ internal static class LauncherHttpAccess
         }
     }
 
-    private static HttpClient Build()
+    private static HttpClient Build(bool allowRedirects)
     {
         var handler = LauncherConnectionHttp.CreateHandler(LauncherConnectionRuntime.Settings, LauncherNetworkScope.Download);
-        handler.AllowAutoRedirect = true;
+        handler.AllowAutoRedirect = allowRedirects;
         handler.MaxAutomaticRedirections = 6;
         handler.AutomaticDecompression = System.Net.DecompressionMethods.GZip
             | System.Net.DecompressionMethods.Deflate

@@ -952,7 +952,7 @@ internal static partial class LauncherWorkshopStore
                     downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
                     var (dlOk, dlErr, sha) = await DownloadAndVerifyAsync(
                         uri!, downloadedFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                        cancellation, httpClientOverride, language).ConfigureAwait(false);
+                        cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
@@ -1243,7 +1243,7 @@ internal static partial class LauncherWorkshopStore
         {
             var (dlOk, dlErr, actualHash) = await DownloadAndVerifyAsync(
                 uri!, tempFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                cancellation, httpClientOverride, language).ConfigureAwait(false);
+                cancellation, httpClientOverride, language, item.SizeBytes).ConfigureAwait(false);
             if (!dlOk)
                 return new WorkshopOperationResult(false, dlErr);
 
@@ -1380,6 +1380,8 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
+            if (IsXboxTrigger(record.Id))
+                return ChangeXboxTrigger(record, enable, reg, language);
             if (ProtectedViseRecord(record))
             {
                 foreach (string rel in record.Files.Where(IsToggleablePlugin))
@@ -1530,6 +1532,8 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
+            if (IsXboxTrigger(record.Id))
+                return ChangeXboxTrigger(record, null, reg, language);
             if (IsViseRuntime(record.Id) && reg.FindByRepo(record.TargetRepo).Any(other =>
                 other.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
                 LauncherWorkshopRegistry.SameNormalizedPath(other.InstalledPath, record.InstalledPath) &&

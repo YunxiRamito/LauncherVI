@@ -56,12 +56,16 @@ internal static partial class LauncherWorkshopStore
         byte[] program = Pack(["plugins/LeonidaSub.asi", "plugins/LeonidaSub/NOTICE.md"]);
         File.WriteAllBytes(path, program);
         var files = new Dictionary<string, byte[]>();
+        const string rootUrl = "https://dl.ramirinko.top/workshop/data/leonidasub/2026.12.7/";
+        Expect(LeonidaRelease == rootUrl, "Subtitle requests must use the project mirror");
+        Expect(LeonidaLibraries.Select(a => (a.Channel, a.Bytes)).SequenceEqual(
+            [("Music", 50_673_095L), ("Radio", 36_241_317L), ("NPC", 83_148_109L)]), "Wrong pinned subtitle sizes");
         var libraries = LeonidaLibraries.Select(a =>
         {
             var members = a.Members.Select(m => (m.File, Bytes: 1L)).ToArray();
             byte[] data = Pack(members.Select(m => $"GameSub/{a.Channel.ToLowerInvariant()}/{m.File}")
                 .Append("GameSub/../../untrusted.exe").Append("plugins/untrusted.asi"));
-            files[$"{LeonidaRelease}LocalizationPlus-Database-{a.Channel}-2026.12.7.zip"] = data;
+            files[$"{rootUrl}LocalizationPlus-Database-{a.Channel}-2026.12.7.zip"] = data;
             return new LeonidaArchive(a.Channel, data.Length, Digest(data), members);
         }).ToArray();
         var handler = new LibraryHandler(files);

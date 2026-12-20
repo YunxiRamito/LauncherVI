@@ -63,6 +63,30 @@ internal static partial class LauncherWorkshopStore
             if (sourceRec is null)
                 continue;
 
+            // Each build owns its own stock SDL. Never copy or detach the source build's backup.
+            if (IsXboxTrigger(sourceRec.Id))
+            {
+                try
+                {
+                    var target = new ModTargetBuild(newBuild.Repo, newBuild.Version, newBuild.BuildId, newDirFull, newBuild.FileName);
+                    if (ValidTriggerRecord(sourceRec) && InstallXboxTrigger(target,
+                        Path.Combine(sourceRec.InstalledPath, sourceRec.Enabled ? Sdl : TriggerDisabled),
+                        sourceRec.EffectiveDisplayName, reg, "zh-CN", sourceRec.Enabled).Ok)
+                    {
+                        migrated++;
+                        migratedNames.Add(sourceRec.EffectiveDisplayName);
+                        continue;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    LauncherLog.Write("workshop", $"Xbox trigger migration failed: {error.Message}");
+                }
+                skipped++;
+                warnings.Add($"跳过 {sourceRec.Id}，请检查源文件和新仓库的 SDL3.dll。");
+                continue;
+            }
+
             // appdata-mods lives outside version directories; just update version metadata.
             if (string.Equals(sourceRec.InstallLayout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase))
             {
