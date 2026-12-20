@@ -7,25 +7,26 @@ using LauncherVI.Engine;
 
 namespace LauncherVI;
 
-// Package menus contain data only. Paths can come only from the player and are never opened here.
+// Player-selected paths are preferences only. Package images are read from the menu's verified installation.
 internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
 {
-    internal IEnumerable<Field> Inputs => EnumerateInputs(Fields);
+    private WorkshopInstalledRecord? Installation { get; init; }
+    internal IEnumerable<Field> Inputs => EnumerateFields(Fields).Where(field => field.IsInput);
 
-    private static IEnumerable<Field> EnumerateInputs(Field[] fields)
+    private static IEnumerable<Field> EnumerateFields(Field[] fields)
     {
         foreach (var field in fields)
         {
-            if (field.Fields == null)
-                yield return field;
-            else
-                foreach (var child in EnumerateInputs(field.Fields))
+            yield return field;
+            if (field.Fields != null)
+                foreach (var child in EnumerateFields(field.Fields))
                     yield return child;
         }
     }
 
     internal sealed record Layout(int Row, int Column, int Span, int MinHeight);
     internal sealed record VisibilityCondition(string Key, JsonElement EqualsValue);
+    internal sealed record ScriptAction(string Op, string? Key, JsonElement Value, string? Url);
 
     internal sealed record Field(string Key, string Type, Dictionary<string, string> Label, JsonElement Default,
         double Min = 0, double Max = 100, string[]? Choices = null, int MaxLength = 256,
@@ -33,7 +34,15 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
     {
         internal Layout Layout { get; init; } = new(1, 1, 2, 0);
         internal string[]? Palette { get; init; }
+        internal Dictionary<string, string>? Description { get; init; }
         internal VisibilityCondition? VisibleWhen { get; init; }
+        internal ScriptAction[]? Script { get; init; }
+        internal bool IsInput => Type is not ("group" or "submenu" or "label" or "image" or "button");
+        internal string Source { get; init; } = "";
+        internal string Shape { get; init; } = "rounded";
+        internal int Size { get; init; } = 96;
+        internal string Align { get; init; } = "start";
+        internal string Style { get; init; } = "body";
         private bool ValidRange => Min >= -100000 && Min < Max && Max <= 100000;
 
         internal bool Accepts(JsonElement value) => Type switch
@@ -89,18 +98,26 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         {
             var part = parts[i];
             if (part.Length == 0) return folder && i == parts.Length - 1;
-            if (part.Length > 255 || part[^1] is '.' or ' ') return false;
-            var stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
-            if (stem is "AUX" or "NUL" or "PRN" or "CON" or "CONIN$" or "CONOUT$" ||
-                (stem.Length == 4 && (stem[..3] is "COM" or "LPT") && "0123456789¹²³".Contains(stem[3])))
-                return false;
+            if (!ValidPathSegment(part)) return false;
         }
         return true;
     }
 
+    private static bool ValidPathSegment(string part)
+    {
+        if (part.Length is 0 or > 255 || part[^1] is '.' or ' ') return false;
+        var stem = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        return stem is not ("AUX" or "NUL" or "PRN" or "CON" or "CONIN$" or "CONOUT$") &&
+            !(stem.Length == 4 && (stem[..3] is "COM" or "LPT") && "0123456789¹²³".Contains(stem[3]));
+    }
+
+    private static bool ValidImageSource(string source) =>
+        source.Length is >= 1 and <= 240 && !source.Any(char.IsControl) &&
+        source.AsSpan().IndexOfAny("\\:*?\"<>|") < 0 && source.Split('/').All(ValidPathSegment) &&
+        Path.GetExtension(source).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg";
+
     private static readonly JsonSerializerOptions Options = new()
     {
-        // Root, fields, submenu, fields, group, fields, input, then label/choices/layout/palette/visibleWhen.
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 8,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
@@ -118,11 +135,16 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
             bool allowed = type == null ? property.Name is "schema" or "fields" : property.Name switch
             {
                 "key" or "type" or "label" or "layout" or "visibleWhen" => true,
-                "default" => type is not ("group" or "submenu"),
+                "default" => type is not ("group" or "submenu" or "label" or "image" or "button"),
+                "script" => type == "button",
+                "align" => type is "label" or "image",
+                "style" => type == "label",
+                "source" or "shape" or "size" => type == "image",
                 "min" or "max" => type is "slider" or "number",
                 "step" => type == "number",
                 "choices" => type == "choice",
                 "palette" => type == "color",
+                "description" => type == "hotkey",
                 "maxLength" => type == "text",
                 "expanded" => type == "group",
                 "fields" => type is "group" or "submenu",
@@ -130,6 +152,18 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
             };
             if (!allowed || !names.Add(property.Name)) throw new JsonException();
         }
+    }
+
+    private static Dictionary<string, string> ParseLabel(JsonElement node)
+    {
+        var label = new Dictionary<string, string>();
+        foreach (var item in node.EnumerateObject())
+        {
+            string? text = item.Value.GetString();
+            if (!ValidText(text) || !label.TryAdd(item.Name, text!)) throw new JsonException();
+        }
+        if (label.Count is 0 or > 8) throw new JsonException();
+        return label;
     }
 
     private static VisibilityCondition? ParseCondition(JsonElement node)
@@ -163,6 +197,80 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 throw new JsonException();
     }
 
+    private static bool ValidScriptUrl(string url)
+    {
+        if (url.Length is 0 or > 1024 || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            url.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || url.Contains('\\') ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
+            uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback || uri.Port != 443 ||
+            uri.UserInfo.Length != 0 || !uri.IsWellFormedOriginalString()) return false;
+
+        // Reject even an empty user-info segment. A DNS host must have at least two real labels.
+        string authority = url[8..].Split('/', '?', '#')[0];
+        if (authority.Contains('@') || authority.EndsWith(':')) return false;
+        string host = uri.IdnHost;
+        if (!host.Contains('.') || host.Length > 253 || Uri.CheckHostName(host) != UriHostNameType.Dns ||
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.Split('.').Any(s => s.Length is 0 or > 63 || s[0] == '-' || s[^1] == '-' ||
+                s.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))) return false;
+
+        // A script can only point at a literal URL. Check escaped templates as well.
+        string decoded = Uri.UnescapeDataString(url);
+        return decoded.AsSpan().IndexOfAny("\\{}<>") < 0 && !decoded.Any(char.IsControl) &&
+            !Regex.IsMatch(decoded, @"\$[A-Za-z_(]|%[A-Za-z_][A-Za-z0-9_]*%");
+    }
+
+    private static ScriptAction[] ParseScript(JsonElement script)
+    {
+        if (script.GetArrayLength() is < 1 or > 8) throw new JsonException();
+        var actions = new List<ScriptAction>();
+        foreach (var action in script.EnumerateArray())
+        {
+            string op = action.GetProperty("op").GetString() ?? throw new JsonException();
+            if (op is not ("set" or "reset" or "page" or "openUrl") ||
+                (op is ("page" or "openUrl") && actions.Count != script.GetArrayLength() - 1))
+                throw new JsonException();
+
+            // Require every named property below. The exact count rules out duplicates and extras.
+            if (action.EnumerateObject().Count() != (op == "set" ? 3 : 2)) throw new JsonException();
+            if (op == "openUrl")
+            {
+                string url = action.GetProperty("url").GetString() ?? throw new JsonException();
+                if (!ValidScriptUrl(url)) throw new JsonException();
+                actions.Add(new(op, null, default, url));
+            }
+            else
+            {
+                string key = action.GetProperty("key").GetString() ?? throw new JsonException();
+                actions.Add(new(op, key, op == "set" ? action.GetProperty("value").Clone() : default, null));
+            }
+        }
+        return actions.ToArray();
+    }
+
+    // Button presses are the only entry point. No action may target another button.
+    private static void ValidateScripts(Field[] fields)
+    {
+        var byKey = EnumerateFields(fields).ToDictionary(f => f.Key, StringComparer.Ordinal);
+        foreach (var field in byKey.Values)
+        {
+            if (field.Script == null) continue;
+            foreach (var action in field.Script)
+            {
+                if (action.Op == "openUrl") continue;
+                if (!byKey.TryGetValue(action.Key!, out var target)) throw new JsonException();
+                bool allowed = action.Op switch
+                {
+                    "set" => target.IsInput && target.Type is not ("file" or "folder") && target.Accepts(action.Value),
+                    "reset" => target.IsInput,
+                    "page" => target.Type == "submenu", // ParseFields limits submenus to the root.
+                    _ => false,
+                };
+                if (!allowed) throw new JsonException();
+            }
+        }
+    }
+
     private static Layout ParseLayout(JsonElement node, int defaultRow)
     {
         if (!node.TryGetProperty("layout", out var layout)) return new(defaultRow, 1, 2, 0);
@@ -186,6 +294,27 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         return new(values.GetValueOrDefault("row", defaultRow), column, span, values.GetValueOrDefault("minHeight"));
     }
 
+    private static Field ParseDisplay(JsonElement node, Field field)
+    {
+        string Option(string name, string fallback) => node.TryGetProperty(name, out var property)
+            ? property.GetString() ?? throw new JsonException() : fallback;
+        string align = Option("align", field.Align);
+        if (align is not ("start" or "center" or "end")) throw new JsonException();
+        if (field.Type == "label")
+        {
+            string style = Option("style", field.Style);
+            if (style is not ("body" or "title" or "muted")) throw new JsonException();
+            return field with { Align = align, Style = style };
+        }
+
+        string source = node.GetProperty("source").GetString() ?? throw new JsonException();
+        string shape = Option("shape", field.Shape);
+        int size = node.TryGetProperty("size", out var dimension) ? dimension.GetInt32() : field.Size;
+        if (!ValidImageSource(source) || shape is not ("circle" or "square" or "rounded") ||
+            size is < 24 or > 256) throw new JsonException();
+        return field with { Align = align, Source = source, Shape = shape, Size = size };
+    }
+
     private static Field[] ParseFields(JsonElement fields, HashSet<string> keys, string? parent = null)
     {
         if (fields.GetArrayLength() == 0 || fields.GetArrayLength() > 24 - keys.Count) throw new JsonException();
@@ -202,13 +331,19 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
             var condition = ParseCondition(node);
             for (int col = layout.Column; col < layout.Column + layout.Span; ++col)
                 if (!occupied.Add((layout.Row, col))) throw new JsonException();
-            var label = new Dictionary<string, string>();
-            foreach (var item in node.GetProperty("label").EnumerateObject())
+            var label = ParseLabel(node.GetProperty("label"));
+            if (type == "button")
             {
-                string? text = item.Value.GetString();
-                if (!ValidText(text) || !label.TryAdd(item.Name, text!)) throw new JsonException();
+                result.Add(new Field(key, type, label, default)
+                    { Layout = layout, VisibleWhen = condition, Script = ParseScript(node.GetProperty("script")) });
+                continue;
             }
-            if (label.Count is 0 or > 8) throw new JsonException();
+            if (type is "label" or "image")
+            {
+                result.Add(ParseDisplay(node, new Field(key, type, label, default)
+                    { Layout = layout, VisibleWhen = condition }));
+                continue;
+            }
             if (type is "group" or "submenu")
             {
                 if (parent == "group" || (type == "submenu" && parent != null)) throw new JsonException();
@@ -226,7 +361,10 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 Choices: node.TryGetProperty("choices", out var choices) ? choices.Deserialize<string[]>(Options) : null,
                 MaxLength: node.TryGetProperty("maxLength", out var length) ? length.GetInt32() : 256,
                 Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1)
-                { Layout = layout, VisibleWhen = condition, Palette = ParsePalette(node) };
+                {
+                    Layout = layout, VisibleWhen = condition, Palette = ParsePalette(node),
+                    Description = node.TryGetProperty("description", out var description) ? ParseLabel(description) : null,
+                };
             if (!field.Accepts(field.Default) || (type is "file" or "folder" && field.Default.GetString() != ""))
                 throw new JsonException();
             result.Add(field);
@@ -252,18 +390,52 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 byte[] bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
                 if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash, StringComparison.OrdinalIgnoreCase)) continue;
-                using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = Options.MaxDepth });
+                // A button in a submenu's group adds an action array and an action object.
+                using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 10 });
                 var root = doc.RootElement;
                 CheckProperties(root);
                 if (root.GetProperty("schema").GetInt32() != 1) continue;
                 var fields = ParseFields(root.GetProperty("fields"), new(StringComparer.OrdinalIgnoreCase));
                 ValidateConditions(fields);
-                return new(id, fields);
+                ValidateScripts(fields);
+                return new(id, fields) { Installation = record };
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException
                 or KeyNotFoundException or InvalidOperationException or FormatException) { }
         }
         return null;
+    }
+
+    internal byte[]? ReadImage(Field field)
+    {
+        if (field.Type != "image" || Installation is not { } record ||
+            !EnumerateFields(Fields).Any(item => ReferenceEquals(item, field)) ||
+            !ValidImageSource(field.Source)) return null;
+        try
+        {
+            string source = field.Source;
+            string root = record.InstalledPath;
+            if (!record.Files.Any(f => string.Equals(f?.Replace('\\', '/'), source, StringComparison.OrdinalIgnoreCase)) ||
+                !record.FileHashes.TryGetValue(source, out var hash) || hash is not { Length: 64 } ||
+                !Path.IsPathFullyQualified(root) || Path.GetPathRoot(root) is not { } drive ||
+                LauncherPaths.HasReparsePoint(drive, root) ||
+                !LauncherPaths.TryResolveFileInside(root, source, out var path)) return null;
+
+            using var stream = File.OpenRead(path);
+            long length = stream.Length;
+            if (length is <= 0 or > 2 * 1024 * 1024) return null;
+            byte[] bytes = new byte[(int)length];
+            stream.ReadExactly(bytes);
+            if (!WorkshopPreview.MatchesType(source, bytes) ||
+                !Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return bytes;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or System.Security.SecurityException or CryptographicException)
+        {
+            return null;
+        }
     }
 
     private string SettingsPath()

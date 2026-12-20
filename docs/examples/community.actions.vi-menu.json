@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "key": "title",
+      "type": "label",
+      "label": {
+        "zh-CN": "音乐播放设置",
+        "zh-Hant": "音樂播放設定",
+        "en": "Music playback",
+        "ja": "音楽の再生設定"
+      },
+      "style": "title",
+      "align": "center"
+    },
+    {
+      "key": "roundPhoto",
+      "type": "image",
+      "label": {
+        "zh-CN": "圆形专辑封面",
+        "zh-Hant": "圓形專輯封面",
+        "en": "Circular album cover",
+        "ja": "円形のアルバムカバー"
+      },
+      "source": "mods/art/cover.png",
+      "shape": "circle",
+      "size": 96,
+      "align": "center",
+      "layout": { "row": 2, "span": 1 }
+    },
+    {
+      "key": "squarePhoto",
+      "type": "image",
+      "label": {
+        "zh-CN": "方形专辑封面",
+        "zh-Hant": "方形專輯封面",
+        "en": "Square album cover",
+        "ja": "正方形のアルバムカバー"
+      },
+      "source": "mods/art/cover.png",
+      "shape": "square",
+      "size": 96,
+      "align": "center",
+      "layout": { "row": 2, "column": 2 }
+    },
+    {
+      "key": "softPhoto",
+      "type": "image",
+      "label": {
+        "zh-CN": "圆角专辑封面",
+        "zh-Hant": "圓角專輯封面",
+        "en": "Album cover with rounded corners",
+        "ja": "角丸のアルバムカバー"
+      },
+      "source": "mods/art/cover.png",
+      "shape": "rounded",
+      "size": 128,
+      "align": "center",
+      "layout": { "row": 3 }
+    },
+    {
+      "key": "enabled",
+      "type": "toggle",
+      "label": {
+        "zh-CN": "播放音乐",
+        "zh-Hant": "播放音樂",
+        "en": "Play music",
+        "ja": "音楽を再生"
+      },
+      "default": false,
+      "layout": { "row": 4, "span": 1 }
+    },
+    {
+      "key": "details",
+      "type": "submenu",
+      "label": {
+        "zh-CN": "音量设置",
+        "zh-Hant": "音量設定",
+        "en": "Volume settings",
+        "ja": "音量設定"
+      },
+      "layout": { "row": 4, "column": 2 },
+      "fields": [
+        {
+          "key": "volume",
+          "type": "number",
+          "label": {
+            "zh-CN": "音量",
+            "zh-Hant": "音量",
+            "en": "Volume",
+            "ja": "音量"
+          },
+          "min": 0,
+          "max": 100,
+          "default": 40
+        }
+      ]
+    },
+    {
+      "key": "preset",
+      "type": "button",
+      "label": {
+        "zh-CN": "开启音乐并将音量设为 75",
+        "zh-Hant": "開啟音樂並將音量設為 75",
+        "en": "Enable music and set volume to 75",
+        "ja": "音楽を有効にして音量を 75 に設定"
+      },
+      "layout": { "row": 5 },
+      "script": [
+        { "op": "set", "key": "enabled", "value": true },
+        { "op": "set", "key": "volume", "value": 75 },
+        { "op": "page", "key": "details" }
+      ]
+    },
+    {
+      "key": "resetVolume",
+      "type": "button",
+      "label": {
+        "zh-CN": "恢复默认音量",
+        "zh-Hant": "還原預設音量",
+        "en": "Reset volume",
+        "ja": "音量を初期値に戻す"
+      },
+      "layout": { "row": 6, "span": 1 },
+      "script": [
+        { "op": "reset", "key": "volume" }
+      ]
+    },
+    {
+      "key": "account",
+      "type": "button",
+      "label": {
+        "zh-CN": "在浏览器中打开账号页",
+        "zh-Hant": "在瀏覽器中開啟帳號頁",
+        "en": "Open account page in browser",
+        "ja": "ブラウザーでアカウントページを開く"
+      },
+      "layout": { "row": 6, "column": 2 },
+      "script": [
+        { "op": "openUrl", "url": "https://example.com/account" }
+      ]
+    }
+  ]
+}

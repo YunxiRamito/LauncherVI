@@ -22,7 +22,7 @@ public sealed partial class ModsPane
     private Action? _cancelMenuRecording;
 
     private Control CreateMenuPicker(ModMenu.Field field, string label, string current,
-        out Func<string> read, out Action reset)
+        out Func<string> read, out Action<string> write)
     {
         bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
         string id = "ModSetting_" + field.Key;
@@ -53,6 +53,9 @@ public sealed partial class ModsPane
 
         var pick = MakeButton(caption, "_Pick");
         var clear = MakeButton(T("modsMenuClearValue", "清空"), "_Clear");
+        bool binding = field.Type == "hotkey";
+        string initial = field.Default.GetString() ?? "";
+        Button? restore = null;
         var actions = new Grid { ColumnSpacing = 6 };
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         actions.Children.Add(pick);
@@ -72,8 +75,11 @@ public sealed partial class ModsPane
         // Build the final parent once. AddDeleteThemeTransition retains a removed child
         // until the exit animation completes, so reparenting a live value label fails.
         var body = new StackPanel { Spacing = 5 };
-        body.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush });
-        if (field.Type != "color") body.Children.Add(valueText);
+        if (!binding)
+        {
+            body.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush });
+            if (field.Type != "color") body.Children.Add(valueText);
+        }
         if (animate)
             body.ChildrenTransitions = new TransitionCollection
             {
@@ -91,6 +97,19 @@ public sealed partial class ModsPane
         string value = current;
         bool recording = false;
         SolidColorBrush? swatch = null;
+        void UpdateBinding()
+        {
+            if (!binding) return;
+            bool modified = value != initial;
+            valueText.Text = recording ? T("keybindsCaptureWaiting", "请按键…") :
+                value.Length == 0 ? T("keybindsUnbound", "未绑定") : value;
+            valueText.Foreground = recording || modified ? _onAccentSoftBrush : value.Length == 0 ? _mutedBrush : _textBrush;
+            pick.Background = recording || modified ? _accentSoftBrush : (Brush)Resources["ModsSurfaceBrush"];
+            pick.BorderBrush = recording || modified ? _accentBrush : _lineBrush;
+            clear.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (restore != null) restore.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(pick, $"{label} · {caption} · {valueText.Text}");
+        }
         void Hint(string text = "")
         {
             detail.Text = text;
@@ -101,6 +120,7 @@ public sealed partial class ModsPane
             if (!recording) return;
             recording = false;
             _cancelMenuRecording = null;
+            UpdateBinding();
             Hint();
         }
         void SetValue(string next)
@@ -112,10 +132,11 @@ public sealed partial class ModsPane
             valueText.Text = value.Length == 0 ? T("modsMenuUnset", "未设置") : value;
             AutomationProperties.SetName(pick, $"{label} · {caption} · {valueText.Text}");
             clear.IsEnabled = value.Length != 0;
+            UpdateBinding();
             if (swatch is not null) swatch.Color = MenuColor(value);
         }
-        read = () => { StopRecording(); return value; };
-        reset = () => SetValue(field.Default.GetString() ?? "");
+        read = () => value;
+        write = SetValue;
         host.Unloaded += (_, _) => { ++revision; StopRecording(); };
         clear.Click += (_, _) =>
         {
@@ -175,12 +196,67 @@ public sealed partial class ModsPane
         }
         else if (field.Type == "hotkey")
         {
+            // Follow LaunchParamsPane's action row: text on the left, then the bound
+            // key itself, clear if bound, and reset only for a modified binding.
+            var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+            labels.Children.Add(new TextBlock { Text = label, Foreground = _textBrush, FontSize = 13,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            string fallback = string.Format(T("modsKeyDefault", "默认按键 {0}"),
+                initial.Length == 0 ? T("keybindsUnbound", "未绑定") : initial);
+            labels.Children.Add(new TextBlock { Foreground = _mutedBrush, FontSize = 11.5,
+                Text = field.Description is { } description
+                    ? WorkshopItem.PickLocalized(description, _language, fallback) : fallback,
+                TextWrapping = TextWrapping.Wrap });
+            valueText.FontFamily = new FontFamily("Consolas");
+            valueText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            valueText.TextAlignment = TextAlignment.Center;
+            pick.Content = valueText;
+            pick.MinHeight = 30;
+            pick.MinWidth = 68;
+            pick.Padding = new Thickness(10, 4, 10, 4);
+            ToolTipService.SetToolTip(pick, caption);
+            restore = MakeButton(T("modsMenuResetOne", "恢复此项默认值"), "_Reset");
+            AutomationProperties.SetAutomationId(restore, "ModReset_" + field.Key);
+            restore.Click += (_, _) => { SetValue(initial); SoundRequested?.Invoke(this, "selected"); };
+            foreach (var small in new[] { clear, restore })
+            {
+                small.Height = small.MinHeight = 28;
+                small.Padding = new Thickness(6, 2, 6, 2);
+                small.Content = new FontIcon { Glyph = small == clear ? "\uE711" : "\uE7A7", FontSize = 11 };
+                ToolTipService.SetToolTip(small, AutomationProperties.GetName(small));
+                LauncherCornerStyle.Apply(small, Control.CornerRadiusProperty, new CornerRadius(5), _rounded);
+            }
+            actions.ColumnSpacing = 5;
+            actions.ColumnDefinitions[0].Width = GridLength.Auto;
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(restore, 2);
+            actions.Children.Add(restore);
+            actions.VerticalAlignment = VerticalAlignment.Center;
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            var row = new Grid { ColumnSpacing = 8, RowSpacing = 4, Children = { labels, actions } };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            void Arrange(double width)
+            {
+                bool slim = width < 290;
+                Grid.SetColumnSpan(labels, slim ? 2 : 1);
+                Grid.SetRow(actions, slim ? 1 : 0);
+                Grid.SetColumn(actions, slim ? 0 : 1);
+                Grid.SetColumnSpan(actions, slim ? 2 : 1);
+                pick.MaxWidth = Math.Clamp(slim ? width - 72 : width * .48, 68, 194);
+            }
+            Arrange(320);
+            row.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+            body.Children.Add(row);
             pick.Click += (_, _) =>
             {
                 if (recording) { StopRecording(); return; }
                 _cancelMenuRecording?.Invoke();
                 if (!pick.Focus(FocusState.Programmatic)) return;
                 recording = true;
+                UpdateBinding();
                 _cancelMenuRecording = StopRecording;
                 Hint(T("modsMenuPressKey", "按下单键或组合键。Esc 取消，退格键清空。"));
                 SoundRequested?.Invoke(this, "selected");
@@ -246,7 +322,7 @@ public sealed partial class ModsPane
                 }
             };
         }
-        body.Children.Add(actions);
+        if (!binding) body.Children.Add(actions);
         body.Children.Add(detail);
         SetValue(current);
         return host;

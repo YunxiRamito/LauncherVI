@@ -84,7 +84,33 @@ try
             ModMenu.Resolve(records) ?? throw new InvalidDataException("Expected a verified menu.");
         Dictionary<string, JsonElement> Defaults(ModMenu menu) => menu.Inputs.ToDictionary(f => f.Key, f => f.Default);
 
-        Check("Mod menu author example covers every control and round-trips through the launcher", () =>
+        Check("Mod menu appearance and action examples save only preferences without invoking buttons", () =>
+        {
+            foreach (string id in new[] { "community.appearance", "community.actions" })
+            {
+                using var stream = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream(id + ".vi-menu.json") ?? throw new InvalidDataException(id);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var menu = ResolveMenu(InstallMenu(id, id, reader.ReadToEnd()));
+                menu.Save(Defaults(menu));
+                var saved = menu.Read();
+                Assert(id == "community.actions"
+                    ? saved.Count == 2 && !saved["enabled"].GetBoolean() && saved["volume"].GetInt32() == 40
+                    : saved.Count == 6 && saved["toggleKey"].GetString() == "Space" && saved["fontSize"].GetDouble() == 24,
+                    "unexpected preferences from " + id);
+            }
+        });
+        Check("Mod menu key descriptions use localized labels and do not become preferences", () =>
+        {
+            const string binding = """
+                {"schema":1,"fields":[{"key":"play","type":"hotkey","label":{"en":"Play"},"description":{"en":"Resume audio"},"default":"Space"}]}
+                """;
+            var menu = ResolveMenu(InstallMenu("demo.description", "desc", binding));
+            Assert(menu.Fields.Single().Description?["en"] == "Resume audio" && Defaults(menu).Count == 1, "bad key hint");
+            foreach (string json in new[] { binding.Replace("hotkey", "text"), binding.Replace("Resume audio", " ") })
+                Assert(ModMenu.Resolve([InstallMenu("demo.description", "desc", json)]) == null, "invalid key description");
+        });
+        Check("Mod menu basic controls round-trip through the launcher", () =>
         {
             using var example = System.Reflection.Assembly.GetExecutingAssembly()
                 .GetManifestResourceStream("community.example.vi-menu.json") ?? throw new InvalidDataException("Missing example.");
@@ -560,6 +586,208 @@ try
                 Assert(ResolveVariant(property, $"\"key\":\"{key}\",\"visibleWhen\":{{\"key\":\"master\",\"equals\":true}},\"type\"") is null,
                     $"accepted conditional source or ancestor {key}");
             }
+        });
+
+        const string displayMenu = """
+            {"schema":1,"fields":[
+              {"key":"intro","type":"label","label":{"zh-CN":"说明","zh-Hant":"說明","en":"About","ja":"説明"}},
+              {"key":"cover","type":"image","label":{"en":"Cover"},"source":"mods/art/cover.png"},
+              {"key":"section","type":"group","label":{"en":"Section"},"fields":[
+                {"key":"heading","type":"label","label":{"en":"Heading"},"style":"title","align":"center"},
+                {"key":"avatar","type":"image","label":{"en":"Avatar"},"source":"art/avatar.JPG","shape":"circle","size":24,"align":"end"},
+                {"key":"caption","type":"label","label":{"en":"Caption"},"style":"muted","align":"end"},
+                {"key":"banner","type":"image","label":{"en":"Banner"},"source":"art/banner.JpEg","shape":"square","size":256,"align":"center"}
+              ]},
+              {"key":"show","type":"toggle","label":{"en":"Show"},"default":true}
+            ]}
+            """;
+
+        Check("Mod menu keeps localized labels and image presentation out of preferences", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.display", "20", displayMenu));
+            var intro = menu.Fields[0];
+            Assert(intro is { Style: "body", Align: "start" } && intro.Label["zh-CN"] == "说明" &&
+                intro.Label["zh-Hant"] == "說明" && intro.Label["en"] == "About" && intro.Label["ja"] == "説明",
+                "localized label text or default style changed");
+            Assert(menu.Fields[1] is { Source: "mods/art/cover.png", Shape: "rounded", Size: 96, Align: "start" },
+                "wrong default image presentation");
+            var section = menu.Fields[2].Fields!;
+            Assert(section[0] is { Style: "title", Align: "center" } && section[1] is { Shape: "circle", Size: 24, Align: "end" } &&
+                section[2] is { Style: "muted", Align: "end" } && section[3] is { Shape: "square", Size: 256, Align: "center" },
+                "nested display options changed");
+            Assert(menu.Inputs.Single().Key == "show", "display item exposed as an input");
+            var draft = Defaults(menu);
+            draft["intro"] = draft["cover"] = JsonSerializer.SerializeToElement("ignore");
+            menu.Save(draft);
+            Assert(menu.Read().Keys.Single() == "show", "display item persisted");
+        });
+
+        Check("Mod menu verifies registered image bytes and digest on each read", () =>
+        {
+            var record = InstallMenu("demo.image", "21", displayMenu);
+            const string source = "mods/art/cover.png";
+            var path = Path.Combine(record.InstalledPath, source);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            byte[] png = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+            File.WriteAllBytes(path, png);
+            byte[]? ReadCover()
+            {
+                var current = ResolveMenu(record);
+                return current.ReadImage(current.Fields.Single(f => f.Key == "cover"));
+            }
+            record.FileHashes[source] = Sha256Hex(png);
+            Assert(ReadCover() is null, "accepted an image missing from the file list");
+            record.Files.Add(source);
+            record.FileHashes.Remove(source);
+            Assert(ReadCover() is null, "accepted an image without a digest");
+            record.FileHashes[source] = Sha256Hex(png);
+            var menu = ResolveMenu(record);
+            var cover = menu.Fields.Single(f => f.Key == "cover");
+            Assert(menu.ReadImage(cover)?.SequenceEqual(png) == true && menu.ReadImage(menu.Fields[0]) is null,
+                "registered PNG not returned or label treated as an image");
+            File.WriteAllBytes(path, [.. png, 0]);
+            Assert(menu.ReadImage(cover) is null, "reused stale bytes or ignored a modified PNG");
+            File.WriteAllBytes(path, png);
+            record.FileHashes[source] = new string('0', 64);
+            Assert(ReadCover() is null, "accepted a mismatched registered digest");
+            byte[] wrongType = [0xff, 0xd8, 0xff, 0xd9];
+            File.WriteAllBytes(path, wrongType);
+            record.FileHashes[source] = Sha256Hex(wrongType);
+            Assert(ReadCover() is null, "accepted a mismatched format despite a matching digest");
+        });
+
+        Check("Mod menu rejects unsafe image paths and malformed display attributes", () =>
+        {
+            ModMenu? Display(string original, string replacement)
+            {
+                string json = displayMenu.Replace(original, replacement);
+                Assert(json != displayMenu, $"test did not change {original}");
+                return ModMenu.Resolve([InstallMenu("demo.bad-display", "22", json)]);
+            }
+            const string source = "\"mods/art/cover.png\"";
+            Assert(Display(source, JsonSerializer.Serialize(new string('a', 236) + ".PnG")) != null, "240-character source rejected");
+            foreach (string invalid in new[] {
+                "", "/cover.png", "C:/cover.png", @"mods\cover.png", "//server/share/cover.png", "mods//cover.png",
+                "mods/../cover.png", "./cover.png", "art./cover.png", "art /cover.png", "art\n/cover.png",
+                "art/cover.png ", "art/cover.gif", "art/cover.png.exe", new string('a', 237) + ".png"
+            }.Concat(":*?\"<>|".Select(c => $"art/a{c}b.png")))
+                Assert(Display(source, JsonSerializer.Serialize(invalid)) is null, $"accepted image source {invalid}");
+            foreach (var (original, replacement) in new[] {
+                (",\"source\":" + source, ""), (source, "null"), (source, source + ",\"source\":" + source),
+                ("\"title\"", "\"heading\""), ("\"muted\"", "null"), ("\"center\"", "\"left\""),
+                ("\"circle\"", "\"oval\""), ("\"square\"", "null"), ("\"size\":24", "\"size\":23"),
+                ("\"size\":256", "\"size\":257"), ("\"size\":24", "\"size\":24.5"),
+                ("\"type\":\"label\"", "\"type\":\"label\",\"default\":\"\""),
+                ("\"type\":\"image\"", "\"type\":\"image\",\"default\":null"),
+                ("\"type\":\"label\"", "\"type\":\"label\",\"size\":64"),
+                ("\"type\":\"image\"", "\"type\":\"image\",\"style\":\"body\"")
+            })
+                Assert(Display(original, replacement) is null, $"accepted {original} → {replacement}");
+        });
+
+        ModMenu? ButtonMenu(string? script, string extra = "", string otherAction = """{"op":"reset","key":"level"}""")
+        {
+            string attributes = (script == null ? "" : ",\"script\":" + script) + extra;
+            string json = """
+                {"schema":1,"fields":[
+                  {"key":"apply","type":"button","label":{"en":"Apply"},"layout":{"span":1},
+                   "visibleWhen":{"key":"enabled","equals":true}ATTRIBUTES},
+                  {"key":"enabled","type":"toggle","label":{"en":"Enabled"},"default":true},
+                  {"key":"info","type":"label","label":{"en":"Info"}},
+                  {"key":"details","type":"submenu","label":{"en":"Details"},"fields":[
+                    {"key":"options","type":"group","label":{"en":"Options"},"fields":[
+                      {"key":"mode","type":"choice","label":{"en":"Mode"},"choices":["auto","custom"],"default":"auto"},
+                      {"key":"level","type":"slider","label":{"en":"Level"},"min":1,"max":8,"default":3},
+                      {"key":"song","type":"file","label":{"en":"Song"},"default":""},
+                      {"key":"folder","type":"folder","label":{"en":"Folder"},"default":""},
+                      {"key":"other","type":"button","label":{"en":"Other"},"script":[OTHER_ACTION]}
+                    ]}
+                  ]}
+                ]}
+                """.Replace("OTHER_ACTION", otherAction).Replace("ATTRIBUTES", attributes);
+            return ModMenu.Resolve([InstallMenu("demo.button", "23", json)]);
+        }
+
+        Check("Mod menu parses typed button scripts without executing or saving the buttons", () =>
+        {
+            const string script = """
+                [{"op":"set","key":"enabled","value":false},{"op":"set","key":"mode","value":"custom"},
+                 {"op":"set","key":"level","value":8},{"op":"reset","key":"song"},{"op":"reset","key":"folder"},
+                 {"op":"reset","key":"level"},{"op":"reset","key":"mode"},{"op":"page","key":"details"}]
+                """;
+            var menu = ButtonMenu(script) ?? throw new InvalidDataException("valid eight-action script rejected");
+            var button = menu.Fields.Single(f => f.Key == "apply");
+            var actions = button.Script!;
+            Assert(button.Layout.Span == 1 && button.VisibleWhen?.Key == "enabled" &&
+                actions.Select(a => a.Op).SequenceEqual(["set", "set", "set", "reset", "reset", "reset", "reset", "page"]) &&
+                actions.Select(a => a.Key).SequenceEqual(["enabled", "mode", "level", "song", "folder", "level", "mode", "details"]) &&
+                !actions[0].Value.GetBoolean() && actions[1].Value.GetString() == "custom" && actions[2].Value.GetInt32() == 8,
+                "button lost attributes, action order or typed values");
+            Assert(menu.Read().Count == 0 && menu.Inputs.Select(f => f.Key).SequenceEqual(["enabled", "mode", "level", "song", "folder"]),
+                "script ran on load or a button became an input");
+            var values = Defaults(menu);
+            values["apply"] = values["other"] = JsonSerializer.SerializeToElement(true);
+            menu.Save(values);
+            var saved = menu.Read();
+            Assert(saved.Count == 5 && saved["enabled"].GetBoolean() && saved["mode"].GetString() == "auto" &&
+                saved["level"].GetInt32() == 3, "button persisted or ran on save");
+        });
+
+        Check("Mod menu limits scripts to typed actions on exact input or page keys", () =>
+        {
+            const string reset = """{"op":"reset","key":"level"}""";
+            const string page = """{"op":"page","key":"details"}""";
+            const string link = """{"op":"openUrl","url":"https://example.org/"}""";
+            string single = $"[{reset}]";
+            Assert(ButtonMenu(single) != null, "single action rejected");
+            Assert(ButtonMenu(single, otherAction: """{"op":"reset","key":"apply"}""") is null,
+                "nested button targeted another button");
+            Assert(ButtonMenu("""[{"op":"call","key":"other"}]""", otherAction: """{"op":"call","key":"apply"}""") is null,
+                "accepted reciprocal button calls");
+            Assert(ButtonMenu(single, ",\"default\":false") is null &&
+                ButtonMenu(single, ",\"script\":" + single) is null, "button accepted a default or duplicate script");
+            foreach (var script in new string?[] {
+                null, "null", "[]", "{}", "[null]", reset, "[" + string.Join(",", Enumerable.Repeat(reset, 9)) + "]",
+                $"[{page},{reset}]", $"[{link},{reset}]", $"[{page},{link}]", $"[{link},{page}]"
+            })
+                Assert(ButtonMenu(script) is null, $"accepted invalid script {script}");
+            foreach (string action in new[] {
+                """{"key":"level"}""", """{"op":"call","key":"other"}""", """{"op":"reset","key":"other"}""",
+                """{"op":"reset","key":"apply"}""", """{"op":"reset","key":"info"}""", """{"op":"reset","key":"details"}""",
+                """{"op":"reset","key":"missing"}""", """{"op":"reset","key":"Level"}""", """{"op":"reset","key":null}""",
+                """{"op":"reset","key":"level","value":1}""", """{"op":"reset","op":"reset","key":"level"}""",
+                """{"op":"reset","key":"level","key":"mode"}""", """{"op":"set","key":"level","value":5,"value":6}""",
+                """{"op":"set","key":"level"}""", """{"op":"set","key":"level","value":9}""",
+                """{"op":"set","key":"enabled","value":1}""", """{"op":"set","key":"mode","value":"CUSTOM"}""",
+                """{"op":"set","key":"song","value":""}""", """{"op":"set","key":"folder","value":""}""",
+                """{"op":"set","key":"enabled","value":true,"extra":1}""", """{"op":"page","key":"options"}""",
+                """{"op":"page","key":"Details"}""", """{"op":"page","key":"mode"}""",
+                """{"op":"page","key":"details","url":"https://example.org"}""",
+                """{"op":"openUrl","url":"https://example.org","key":"details"}""",
+                """{"op":"openUrl","url":null}""", """{"op":"openUrl","key":"details"}"""
+            })
+                Assert(ButtonMenu($"[{action}]") is null, $"accepted invalid action {action}");
+        });
+
+        Check("Mod menu only accepts literal HTTPS domain links as the last action", () =>
+        {
+            ModMenu? Link(string url) => ButtonMenu(JsonSerializer.Serialize(new object[] {
+                new { op = "reset", key = "mode" }, new { op = "openUrl", url }
+            }));
+            const string prefix = "https://example.org/";
+            string longest = prefix + new string('a', 1024 - prefix.Length);
+            foreach (string url in new[] { prefix, "https://docs.example.org:443/help?q=1#setup", longest })
+                Assert(Link(url)?.Fields[0].Script?[1] is { Op: "openUrl" } action && action.Url == url,
+                    "valid literal URL rejected or changed");
+            foreach (string url in new[] {
+                "", longest + "a", "http://example.org", "file:///C:/readme", "//example.org", "https://localhost/",
+                "https://intranet/", "https://127.0.0.1", "https://[::1]", "https://192.0.2.1/", "https://example.org:8443/",
+                "https://user@example.org", "https://user:pass@example.org", "https://@example.org", @"https://example.org\a",
+                prefix + "a b", prefix + "a\tb", prefix + "a\nb", prefix + "a\u0001b", prefix + "{mode}",
+                prefix + "$mode", prefix + "%7Bmode%7D", prefix + "%25MODE%25"
+            })
+                Assert(Link(url) is null, $"accepted invalid link {url[..Math.Min(url.Length, 60)]}");
         });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }

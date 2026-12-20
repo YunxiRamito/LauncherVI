@@ -123,7 +123,7 @@ public sealed partial class ModsPane
         foreach (var field in fields)
         {
             var cell = build(field);
-            cell.Margin = new Thickness(0, 0, 0, 12);
+            cell.Margin = new Thickness(0, 0, 0, field.Type == "hotkey" ? 5 : 12);
             grid.Children.Add(cell);
         }
         Arrange(0);
@@ -131,12 +131,12 @@ public sealed partial class ModsPane
         return grid;
     }
 
-    private Button MenuNavigationButton(string label, bool back)
+    private Button MenuNavigationButton(string label, bool back, bool script = false)
     {
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        var icon = new FontIcon { Glyph = back ? "\uE72B" : "\uE72A", FontSize = 14 };
+        var icon = new FontIcon { Glyph = script ? "\uE768" : back ? "\uE72B" : "\uE72A", FontSize = 14 };
         var text = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
         Grid.SetColumn(icon, back ? 0 : 1);
         Grid.SetColumn(text, back ? 1 : 0);
@@ -220,9 +220,12 @@ public sealed partial class ModsPane
         var readers = new Dictionary<string, Func<JsonElement>>();
         var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
         var resets = new Dictionary<string, Action>();
+        var writers = new Dictionary<string, Action<JsonElement>>();
+        Action<ModMenu.Field, Button>? requestScript = null;
         var cells = new Dictionary<string, FrameworkElement>();
         var submenus = new Dictionary<string, StackPanel>();
         var hidden = new HashSet<string>();
+        var filters = new List<Action>();
         bool ready = false;
         void RefreshConditions()
         {
@@ -249,17 +252,120 @@ public sealed partial class ModsPane
                     foreach (var child in children) Apply(child, visible);
             }
             foreach (var field in menu.Fields) Apply(field, true);
+            foreach (var filter in filters) filter();
         }
-        Grid BuildFields(ModMenu.Field[] fields, StackPanel page, Expander? group = null) =>
-            MenuGrid(fields, animate, field => cells[field.Key] = BuildControl(field, page, group));
+        static bool KeyGroup(ModMenu.Field field) =>
+            field.Type == "group" && field.Fields!.All(child => child.Type == "hotkey");
+        Grid BindingHeader(string label)
+        {
+            var header = new Grid { ColumnSpacing = 8 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var line = new Border { Height = 1, Background = _lineBrush, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(line, 1);
+            header.Children.Add(new TextBlock { Text = label, MaxWidth = 180, TextWrapping = TextWrapping.Wrap,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 12, Foreground = _accentBrush });
+            header.Children.Add(line);
+            return header;
+        }
+        var keyGroups = new Dictionary<string, Action<bool>>();
+        FrameworkElement BuildFields(ModMenu.Field[] fields, StackPanel page, Expander? group = null)
+        {
+            var grid = MenuGrid(fields, animate, field => cells[field.Key] = BuildControl(field, page, group));
+            var groups = fields.Where(KeyGroup).ToArray();
+            var bindings = fields.Where(field => field.Type == "hotkey")
+                .Concat(groups.SelectMany(g => g.Fields!)).ToArray();
+            if (bindings.Length < 4) return grid;
+            var search = new TextBox { PlaceholderText = T("keybindsFilterPlaceholder", "筛选动作名称或按键…") };
+            AutomationProperties.SetAutomationId(search, "ModKeyFilter_" + bindings[0].Key);
+            AutomationProperties.SetName(search, search.PlaceholderText);
+            var empty = LauncherDialog.Text(T("keybindsFilterEmpty", "没有匹配的按键绑定。"), theme);
+            void Filter()
+            {
+                string query = search.Text.Trim();
+                int shown = 0;
+                foreach (var binding in bindings)
+                {
+                    var key = binding.Key;
+                    string value = readers[key]().GetString()!;
+                    if (value.Length == 0) value = T("keybindsUnbound", "未绑定");
+                    bool match = !hidden.Contains(key) &&
+                        $"{inputs[key].Label} {value}".Contains(query, StringComparison.CurrentCultureIgnoreCase);
+                    cells[key].Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+                    if (match) shown++;
+                }
+                foreach (var item in groups)
+                {
+                    bool any = item.Fields!.Any(f => cells[f.Key].Visibility == Visibility.Visible);
+                    cells[item.Key].Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+                    keyGroups[item.Key](query.Length > 0);
+                }
+                empty.Visibility = shown == 0 && query.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+            search.TextChanged += (_, _) => Filter();
+            filters.Add(Filter);
+            var section = Section();
+            section.Children.Add(search);
+            if (groups.Length == 0) section.Children.Add(BindingHeader(T("keybindsBindingsTitle", "按键绑定")));
+            section.Children.Add(empty);
+            section.Children.Add(grid);
+            return section;
+        }
         FrameworkElement BuildControl(ModMenu.Field field, StackPanel page, Expander? group)
         {
             string label = WorkshopItem.PickLocalized(field.Label, _language, field.Key);
+            // Keyboard-only groups share the launch settings list layout and a page-wide filter.
+            if (KeyGroup(field))
+            {
+                var groupRows = MenuGrid(field.Fields!, animate,
+                    child => cells[child.Key] = BuildControl(child, page, null));
+                var headingRow = BindingHeader(label);
+                headingRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var chevron = new FontIcon { FontSize = 10, Foreground = _mutedBrush };
+                Grid.SetColumn(chevron, 2);
+                headingRow.Children.Add(chevron);
+                var toggleGroup = new Button
+                {
+                    Style = Resources["ModsSecondaryButtonStyle"] as Style, Content = headingRow,
+                    Background = null, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+                    MinHeight = 23, HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                };
+                AutomationProperties.SetName(toggleGroup, label);
+                AutomationProperties.SetAutomationId(toggleGroup, "ModSetting_" + field.Key);
+                bool expanded = field.Expanded;
+                void Expand(bool filtering)
+                {
+                    groupRows.Visibility = filtering || expanded ? Visibility.Visible : Visibility.Collapsed;
+                    chevron.Glyph = filtering || expanded ? "\uE70D" : "\uE76C";
+                }
+                toggleGroup.Click += (_, _) =>
+                {
+                    expanded = groupRows.Visibility != Visibility.Visible;
+                    Expand(false);
+                    SoundRequested?.Invoke(this, "toggle");
+                };
+                keyGroups[field.Key] = Expand;
+                Expand(false);
+                return new StackPanel { Spacing = 3, MinHeight = field.Layout.MinHeight, Children = { toggleGroup, groupRows } };
+            }
+            if (field.Type is "image" or "label")
+            {
+                var display = CreateMenuDisplay(menu, field, label);
+                AutomationProperties.SetAutomationId(display, "ModSetting_" + field.Key);
+                display.MinHeight = field.Layout.MinHeight;
+                return display;
+            }
             var current = values.TryGetValue(field.Key, out var value) && field.Accepts(value) ? value : field.Default;
             TextBlock Header(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
             Control control;
             switch (field.Type)
             {
+                case "button":
+                    var button = MenuNavigationButton(label, false, script: true);
+                    button.Click += (_, _) => requestScript?.Invoke(field, button);
+                    control = button;
+                    break;
                 case "submenu":
                     var childPage = Section();
                     submenus.Add(field.Key, childPage);
@@ -297,9 +403,9 @@ public sealed partial class ModsPane
                     };
                     readers[field.Key] = () => format.ParseDouble(number.Text) is double parsed && double.IsFinite(parsed)
                         ? JsonSerializer.SerializeToElement(parsed) : default;
-                    resets[field.Key] = () =>
+                    writers[field.Key] = next =>
                     {
-                        number.Value = field.Default.GetDouble();
+                        number.Value = next.GetDouble();
                         number.Text = format.FormatDouble(number.Value);
                     };
                     control = number;
@@ -311,26 +417,26 @@ public sealed partial class ModsPane
                         AcceptsReturn = false, IsSpellCheckEnabled = false,
                     };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(text.Text);
-                    resets[field.Key] = () => text.Text = field.Default.GetString()!;
+                    writers[field.Key] = next => text.Text = next.GetString()!;
                     control = text;
                     break;
                 case "font":
-                    control = CreateMenuFont(field, label, current.GetString()!, out var font, out var resetFont);
+                    control = CreateMenuFont(field, label, current.GetString()!, out var font, out var writeFont);
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(font());
-                    resets[field.Key] = resetFont;
+                    writers[field.Key] = next => writeFont(next.GetString()!);
                     break;
                 case "color":
                 case "hotkey":
                 case "file":
                 case "folder":
-                    control = CreateMenuPicker(field, label, current.GetString()!, out var read, out var reset);
+                    control = CreateMenuPicker(field, label, current.GetString()!, out var read, out var write);
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(read());
-                    resets[field.Key] = reset;
+                    writers[field.Key] = next => write(next.GetString()!);
                     break;
                 case "toggle":
                     var toggle = new ToggleSwitch { Header = Header(label), IsOn = current.GetBoolean() };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(toggle.IsOn);
-                    resets[field.Key] = () => toggle.IsOn = field.Default.GetBoolean();
+                    writers[field.Key] = next => toggle.IsOn = next.GetBoolean();
                     toggle.Toggled += (_, _) => RefreshConditions();
                     control = toggle;
                     break;
@@ -340,14 +446,14 @@ public sealed partial class ModsPane
                         Value = current.GetInt32(), Header = caption };
                     slider.ValueChanged += (_, e) => caption.Text = $"{label} · {e.NewValue:0}";
                     readers[field.Key] = () => JsonSerializer.SerializeToElement((int)Math.Round(slider.Value));
-                    resets[field.Key] = () => slider.Value = field.Default.GetInt32();
+                    writers[field.Key] = next => slider.Value = next.GetInt32();
                     control = slider;
                     break;
                 case "choice":
                     var combo = new ComboBox { Header = Header(label), ItemsSource = field.Choices,
                         SelectedItem = current.GetString(), HorizontalAlignment = HorizontalAlignment.Stretch };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(combo.SelectedItem as string);
-                    resets[field.Key] = () => combo.SelectedItem = field.Default.GetString();
+                    writers[field.Key] = next => combo.SelectedItem = next.GetString();
                     combo.SelectionChanged += (_, _) => RefreshConditions();
                     control = combo;
                     break;
@@ -356,8 +462,10 @@ public sealed partial class ModsPane
             AutomationProperties.SetName(control, label);
             AutomationProperties.SetAutomationId(control, "ModSetting_" + field.Key);
             if (field.Layout.MinHeight > 0) control.MinHeight = Math.Max(control.MinHeight, field.Layout.MinHeight);
-            if (field.Fields is not null) return control;
+            if (!field.IsInput) return control;
+            resets[field.Key] = () => writers[field.Key](field.Default);
             inputs[field.Key] = (control, page, group, label);
+            if (field.Type == "hotkey") return control; // The key row has its own compact reset button.
             var restore = new Button
             {
                 Style = Resources["ModsSecondaryButtonStyle"] as Style,
@@ -401,12 +509,100 @@ public sealed partial class ModsPane
         dialog.Resources["ContentDialogMaxWidth"] = 600d;
         // The intrinsic width of a short label can otherwise keep a two-column page
         // below the breakpoint even when the launcher window is maximized.
-        void ResizeMenu() => body.Width = Math.Clamp(root.Size.Width - 96, 1, 520);
+        void ResizeMenu()
+        {
+            body.Width = Math.Clamp(root.Size.Width - 96, 1, 520);
+            scroll.MaxHeight = Math.Clamp(root.Size.Height - 240, 130, 560);
+        }
         ResizeMenu();
         dialog.SizeChanged += (_, _) => ResizeMenu();
+        // One XamlRoot supports a single ContentDialog. Keep the editor alive behind
+        // the confirmation and consume its first close/Esc without losing edits.
+        var review = Section();
+        var reviewScroll = LauncherDialog.Scroll(review, 380);
+        reviewScroll.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(reviewScroll, "ModScriptConfirmation");
+        body.Children.Add(reviewScroll);
+        ModMenu.Field? pending = null;
+        Button? origin = null;
+        var heading = (TextBlock)dialog.Title;
+        void EndReview()
+        {
+            pending = null;
+            reviewScroll.Visibility = Visibility.Collapsed;
+            scroll.Visibility = Visibility.Visible;
+            heading.Text = title;
+            dialog.PrimaryButtonText = T("modsMenuSave", "保存");
+            dialog.SecondaryButtonText = T("modsMenuDefaults", "恢复默认");
+            origin?.Focus(FocusState.Programmatic);
+        }
+        requestScript = (field, button) =>
+        {
+            if (pending != null || _menuPickingPath) return;
+            _cancelMenuRecording?.Invoke();
+            warning.Visibility = Visibility.Collapsed;
+            pending = field;
+            origin = button;
+            heading.Text = T("modsScriptConfirm", "运行此脚本？");
+            review.Children.Clear();
+            review.Children.Add(LauncherDialog.Text($"{title} · {menu.Id}\n{AutomationProperties.GetName(button)}", theme));
+            review.Children.Add(LauncherDialog.Text(T("modsScriptHint", "请核对以下操作。设置改动将在保存后生效，外部链接会立即在浏览器中打开。"), theme));
+            foreach (var action in field.Script!)
+            {
+                var target = action.Key is { } key && inputs.TryGetValue(key, out var input)
+                    ? $"{input.Label} ({key})" : action.Key;
+                string line = action.Op switch
+                {
+                    "set" => $"{target} → {action.Value}",
+                    "reset" => $"{T("modsMenuResetOne", "恢复此项默认值")} · {target}",
+                    "page" => $"{T("modsScriptPage", "转到页面")} · {target}",
+                    "openUrl" => $"{T("modsScriptUrl", "在浏览器中打开")} · {new Uri(action.Url!).IdnHost}\n{action.Url}",
+                    _ => throw new InvalidDataException(),
+                };
+                review.Children.Add(LauncherDialog.Text(line, theme));
+            }
+            scroll.Visibility = Visibility.Collapsed;
+            reviewScroll.Visibility = Visibility.Visible;
+            reviewScroll.ChangeView(null, 0, null, true);
+            dialog.PrimaryButtonText = T("modsScriptRun", "确认运行");
+            dialog.SecondaryButtonText = "";
+            dialog.Focus(FocusState.Programmatic);
+        };
+        async Task RunScriptAsync(ModMenu.Field field)
+        {
+            foreach (var action in field.Script!)
+            {
+                switch (action.Op)
+                {
+                    case "set": writers[action.Key!](action.Value); break;
+                    case "reset": resets[action.Key!](); break;
+                    case "page":
+                        if (hidden.Contains(action.Key!))
+                        {
+                            warning.Text = T("modsScriptHidden", "目标页面已隐藏，请检查显示条件。");
+                            warning.Visibility = Visibility.Visible;
+                            return;
+                        }
+                        var page = submenus[action.Key!];
+                        Navigate(page, (Button)page.Children[0]);
+                        break;
+                    case "openUrl":
+                        bool opened;
+                        try { opened = await Windows.System.Launcher.LaunchUriAsync(new Uri(action.Url!)); }
+                        catch (Exception) { opened = false; }
+                        if (!opened)
+                        {
+                            warning.Text = T("modsScriptUrlFailed", "无法打开浏览器。");
+                            warning.Visibility = Visibility.Visible;
+                        }
+                        break;
+                }
+            }
+        }
         dialog.Closing += (_, e) =>
         {
             if (_menuPickingPath) e.Cancel = true;
+            else if (pending != null) { e.Cancel = true; EndReview(); }
             else if (e.Result == ContentDialogResult.None && _cancelMenuRecording is { } cancel)
             {
                 e.Cancel = true;
@@ -416,14 +612,20 @@ public sealed partial class ModsPane
         dialog.SecondaryButtonClick += (_, e) =>
         {
             e.Cancel = true;
-            if (_menuPickingPath) return;
+            if (_menuPickingPath || pending != null) return;
             warning.Visibility = Visibility.Collapsed;
             foreach (var reset in resets.Values) reset();
         };
-        dialog.PrimaryButtonClick += (_, e) =>
+        dialog.PrimaryButtonClick += (sender, e) =>
         {
             e.Cancel = true;
             if (_menuPickingPath) return;
+            if (pending is { } script)
+            {
+                EndReview();
+                _ = RunScriptAsync(script);
+                return;
+            }
             _cancelMenuRecording?.Invoke();
             var edited = new Dictionary<string, JsonElement>();
             foreach (var field in menu.Inputs)
@@ -459,7 +661,15 @@ public sealed partial class ModsPane
                 warning.Visibility = Visibility.Visible;
             }
         };
-        if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
-            StatusText.Text = T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+        try
+        {
+            if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary)
+                StatusText.Text = T("modsMenuSaved", "已保存此 Mod 的共享设置。");
+        }
+        finally
+        {
+            _cancelMenuRecording?.Invoke();
+            _menuImages.Remove(menu);
+        }
     }
 }

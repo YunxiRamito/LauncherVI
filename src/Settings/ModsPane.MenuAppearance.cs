@@ -38,7 +38,7 @@ public sealed partial class ModsPane
     }
 
     private Control CreateMenuFont(ModMenu.Field field, string label, string current,
-        out Func<string> read, out Action reset)
+        out Func<string> read, out Action<string> write)
     {
         var families = MenuFontFamilies();
         string id = "ModSetting_" + field.Key;
@@ -149,7 +149,7 @@ public sealed partial class ModsPane
             SoundRequested?.Invoke(this, "selected");
         };
         read = () => value;
-        reset = () => SetValue(field.Default.GetString() ?? "");
+        write = SetValue;
         SetValue(current);
         return host;
     }

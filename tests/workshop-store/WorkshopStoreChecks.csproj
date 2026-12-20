@@ -9,6 +9,8 @@
   <ItemGroup>
     <EmbeddedResource Include="../../docs/examples/community.example.vi-menu.json" LogicalName="community.example.vi-menu.json" />
     <EmbeddedResource Include="../../docs/examples/community.layout.vi-menu.json" LogicalName="WorkshopMenuLayoutExample" />
+    <EmbeddedResource Include="../../docs/examples/community.appearance.vi-menu.json" LogicalName="community.appearance.vi-menu.json" />
+    <EmbeddedResource Include="../../docs/examples/community.actions.vi-menu.json" LogicalName="community.actions.vi-menu.json" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.Parallel.cs" Link="RepositoryDownloadRoutes.Parallel.cs" />
