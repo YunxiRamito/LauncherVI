@@ -1,0 +1,286 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Core;
+
+namespace LauncherVI;
+
+public sealed partial class ModsPane
+{
+    // The enclosing settings dialog guards its own save, reset and dismissal while a
+    // native picker owns the window. At most one focused button can be recording.
+    private bool _menuPickingPath;
+    private Action? _cancelMenuRecording;
+
+    private Control CreateMenuPicker(ModMenu.Field field, string label, string current,
+        out Func<string> read, out Action reset)
+    {
+        bool animate = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        string id = "ModSetting_" + field.Key;
+        string caption = field.Type switch
+        {
+            "color" => T("modsMenuPickColor", "选择颜色"),
+            "hotkey" => T("modsMenuRecordKey", "录制快捷键"),
+            "file" => T("modsMenuChooseFile", "选择文件"),
+            "folder" => T("modsMenuChooseFolder", "选择文件夹"),
+            _ => throw new ArgumentOutOfRangeException(nameof(field)),
+        };
+
+        Button MakeButton(string title, string suffix)
+        {
+            var button = new Button
+            {
+                Style = Resources["ModsSecondaryButtonStyle"] as Style,
+                MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap },
+            };
+            AutomationProperties.SetName(button, $"{label} · {title}");
+            AutomationProperties.SetAutomationId(button, id + suffix);
+            if (animate) LauncherButtonMotion.AttachFade(button);
+            return button;
+        }
+
+        var pick = MakeButton(caption, "_Pick");
+        var clear = MakeButton(T("modsMenuClearValue", "清空"), "_Clear");
+        var actions = new Grid { ColumnSpacing = 6 };
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actions.Children.Add(pick);
+        if (field.Type != "color")
+        {
+            actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(clear, 1);
+            actions.Children.Add(clear);
+        }
+
+        var valueText = new TextBlock { Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        var detail = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(valueText, id + "_Value");
+        AutomationProperties.SetAutomationId(detail, id + "_Notice");
+        AutomationProperties.SetLiveSetting(valueText, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(detail, AutomationLiveSetting.Polite);
+        var body = new StackPanel { Spacing = 5, Children =
+        {
+            new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush },
+            valueText, actions, detail,
+        } };
+        if (animate)
+            body.ChildrenTransitions = new TransitionCollection
+            {
+                new EntranceThemeTransition { FromVerticalOffset = 5 },
+                new RepositionThemeTransition(), new AddDeleteThemeTransition(),
+            };
+        var host = new ContentControl
+        {
+            Content = body, IsTabStop = false, MinWidth = 0,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+
+        long revision = 0;
+        string value = current;
+        bool recording = false;
+        SolidColorBrush? swatch = null;
+        void Hint(string text = "")
+        {
+            detail.Text = text;
+            detail.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        void StopRecording()
+        {
+            if (!recording) return;
+            recording = false;
+            _cancelMenuRecording = null;
+            Hint();
+        }
+        void SetValue(string next)
+        {
+            ++revision;
+            StopRecording();
+            Hint();
+            value = next;
+            valueText.Text = value.Length == 0 ? T("modsMenuUnset", "未设置") : value;
+            AutomationProperties.SetName(pick, $"{label} · {caption} · {valueText.Text}");
+            clear.IsEnabled = value.Length != 0;
+            if (swatch is not null) swatch.Color = MenuColor(value);
+        }
+        read = () => { StopRecording(); return value; };
+        reset = () => SetValue(field.Default.GetString() ?? "");
+        host.Unloaded += (_, _) => { ++revision; StopRecording(); };
+        clear.Click += (_, _) =>
+        {
+            SetValue("");
+            SoundRequested?.Invoke(this, "selected");
+        };
+
+        if (field.Type == "color")
+        {
+            swatch = new SolidColorBrush();
+            var sample = new Border
+            {
+                Width = 24, Height = 18, Background = swatch, BorderBrush = _lineBrush,
+                BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Center,
+            };
+            var colorRow = new Grid { ColumnSpacing = 8 };
+            colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            colorRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            body.Children.Remove(valueText);
+            colorRow.Children.Add(sample);
+            Grid.SetColumn(valueText, 1);
+            colorRow.Children.Add(valueText);
+            body.Children.Insert(1, colorRow);
+
+            // Defer the spectrum until opened. The parent can contain many color fields.
+            var flyout = new Flyout();
+            pick.Flyout = flyout;
+            flyout.Opening += (_, _) =>
+            {
+                var size = host.XamlRoot.Size;
+                var picker = new ColorPicker
+                {
+                    MinWidth = 0, Width = Math.Clamp(size.Width - 64, 180, 280),
+                    IsAlphaEnabled = true, IsHexInputVisible = true,
+                    Color = MenuColor(value),
+                };
+                AutomationProperties.SetName(picker, label);
+                AutomationProperties.SetAutomationId(picker, id + "_Color");
+                bool keepAlpha = value.Length == 9;
+                picker.ColorChanged += (_, e) =>
+                {
+                    var c = e.NewColor;
+                    string rgb = $"{c.R:X2}{c.G:X2}{c.B:X2}";
+                    SetValue(keepAlpha || c.A != 255 ? $"#{c.A:X2}{rgb}" : "#" + rgb);
+                };
+                flyout.Content = LauncherDialog.Scroll(picker, Math.Clamp(size.Height - 90, 110, 410));
+            };
+            flyout.Closed += (_, _) => flyout.Content = null;
+        }
+        else if (field.Type == "hotkey")
+        {
+            pick.Click += (_, _) =>
+            {
+                if (recording) { StopRecording(); return; }
+                _cancelMenuRecording?.Invoke();
+                if (!pick.Focus(FocusState.Programmatic)) return;
+                recording = true;
+                _cancelMenuRecording = StopRecording;
+                Hint(T("modsMenuPressKey", "请按快捷键，按 Esc 取消"));
+                SoundRequested?.Invoke(this, "selected");
+            };
+            pick.LostFocus += (_, _) => StopRecording();
+            pick.PreviewKeyDown += (_, e) =>
+            {
+                if (!recording) return;
+                // Navigation still belongs to WinUI. Moving focus cancels the recording.
+                if (e.Key is VirtualKey.Tab or VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down
+                    or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown) return;
+                e.Handled = true;
+                if (e.KeyStatus.WasKeyDown) return;
+                if (e.Key == VirtualKey.Escape) { StopRecording(); return; }
+                if (e.Key is VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl
+                    or VirtualKey.Menu or VirtualKey.LeftMenu or VirtualKey.RightMenu
+                    or VirtualKey.Shift or VirtualKey.LeftShift or VirtualKey.RightShift) return;
+                var shortcut = MenuShortcut(e.Key);
+                if (shortcut is null || !field.Accepts(JsonSerializer.SerializeToElement(shortcut)))
+                {
+                    Hint(T("modsMenuInvalidKey", "仅支持 Ctrl、Alt、Shift 与字母、数字或 F1–F12 组合。"));
+                    return;
+                }
+                SetValue(shortcut);
+                SoundRequested?.Invoke(this, "selected");
+            };
+        }
+        else
+        {
+            pick.Click += async (_, _) =>
+            {
+                if (_menuPickingPath) return;
+                _menuPickingPath = true;
+                long ticket = ++revision;
+                bool Current() => ticket == revision && host.IsLoaded;
+                try
+                {
+                    pick.IsEnabled = clear.IsEnabled = false;
+                    Hint();
+                    string? path = await PickModMenuPathAsync(field.Type == "folder");
+                    if (!Current() || path is null) return;
+                    if (path.Length == 0 || !field.Accepts(JsonSerializer.SerializeToElement(path)))
+                    {
+                        Hint(T("modsMenuInvalidPath", "请选择本机磁盘上的有效路径。"));
+                        return;
+                    }
+                    SetValue(path);
+                    SoundRequested?.Invoke(this, "selected");
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception)
+                {
+                    if (Current()) Hint(T("modsMenuPickerFailed", "无法打开选择器，请重试。"));
+                }
+                finally
+                {
+                    _menuPickingPath = false;
+                    if (host.IsLoaded)
+                    {
+                        pick.IsEnabled = true;
+                        clear.IsEnabled = value.Length != 0;
+                    }
+                }
+            };
+        }
+        SetValue(current);
+        return host;
+    }
+
+    private static Color MenuColor(string value)
+    {
+        uint argb = uint.Parse(value.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        return Color.FromArgb(value.Length == 7 ? (byte)255 : (byte)(argb >> 24),
+            (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb);
+    }
+
+    private static string? MenuShortcut(VirtualKey key)
+    {
+        static bool Down(VirtualKey k) =>
+            InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(CoreVirtualKeyStates.Down);
+        if (Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows)) return null;
+        string? main = key switch
+        {
+            >= VirtualKey.A and <= VirtualKey.Z or >= VirtualKey.Number0 and <= VirtualKey.Number9 =>
+                ((char)key).ToString(),
+            >= VirtualKey.F1 and <= VirtualKey.F12 => key.ToString(),
+            _ => null,
+        };
+        if (main is null) return null;
+        return (Down(VirtualKey.Control) ? "Ctrl+" : "") + (Down(VirtualKey.Menu) ? "Alt+" : "") +
+            (Down(VirtualKey.Shift) ? "Shift+" : "") + main;
+    }
+
+    private static async Task<string?> PickModMenuPathAsync(bool folder)
+    {
+        nint handle = App.MainWindowHandle();
+        if (handle == 0) throw new InvalidOperationException();
+        if (folder)
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+            return (await picker.PickSingleFolderAsync())?.Path;
+        }
+        else
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+            return (await picker.PickSingleFileAsync())?.Path;
+        }
+    }
+}
