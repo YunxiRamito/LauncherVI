@@ -450,7 +450,7 @@ public sealed partial class PrecompilePane : UserControl
             {
                 LauncherPrecompile.RecordCompletion(settings, installed,
                     cacheDir.Length > 0 ? cacheDir : targetCacheDir, stageStartedAt,
-                    (line, level) => job.Log(line, level));
+                    (line, level) => job.Log(line, level), contractPlan);
                 LauncherRuntime.Save();
             }
         }

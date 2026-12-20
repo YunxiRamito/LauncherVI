@@ -220,7 +220,12 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         if (_loading)
             return;
-        LauncherRuntime.Settings.Precompile.CacheMode = VersionIsolationToggle.IsOn ? "perPort" : "shared";
+        var settings = LauncherRuntime.Settings;
+        string mode = VersionIsolationToggle.IsOn ? "perPort" : "shared";
+        if (mode == settings.Precompile.CacheMode)
+            return;
+        settings.Precompile.CacheMode = mode;
+        settings.ResetCacheProgress();
         LauncherRuntime.Save();
         UpdateCacheSize();
     }
@@ -611,7 +616,10 @@ public sealed partial class GameDirectoryPane : UserControl
                 return;
             }
         }
-        LauncherRuntime.Settings.ShaderRoot = cleaned;
+        var settings = LauncherRuntime.Settings;
+        if (!string.Equals(settings.ShaderRoot, cleaned, StringComparison.OrdinalIgnoreCase))
+            settings.ResetCacheProgress();
+        settings.ShaderRoot = cleaned;
         LauncherRuntime.Save();
         SetScanStatus(string.Empty);
         UpdateStorageAvailability();

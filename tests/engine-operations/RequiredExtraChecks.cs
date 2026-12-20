@@ -65,6 +65,18 @@ internal static class RequiredExtraChecks
             "partial component clearing also keeps remembered choices");
 
         var flow = new RequiredExtraPolicy();
+        int confirmations = 0;
+        Task<bool> Confirm(RequiredExtraPolicy policy, params string[] missing) =>
+            policy.ConfirmAdoptedAsync("test/port", "v", directory, missing, () =>
+            {
+                confirmations++;
+                return Task.FromResult(true);
+            });
+        check(await Confirm(flow, "a", "b") && await Confirm(flow, "b", "a") && confirmations == 1,
+            "rechecking the same adopted components prompts only once per launch");
+        check(await Confirm(flow, "a", "c") && await Confirm(flow) && await Confirm(flow, "a", "c")
+            && await Confirm(new RequiredExtraPolicy(), "a", "c") && confirmations == 4,
+            "changed, reappearing and next-launch missing components require confirmation");
         var prompts = new List<RequiredExtraPrompt>();
         Task<RequiredExtraResult> Ensure(RequiredExtraPolicy policy, Func<Task<RepositoryExtraInstallOutcome>> install,
             Func<RequiredExtraPrompt, RequiredExtraChoice> decide, string build = "v") =>

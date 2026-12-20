@@ -86,6 +86,8 @@ internal static class LauncherRuntime
 
 internal static class LauncherExe
 {
+    internal static IReadOnlyList<string> Candidates(string dir) =>
+        Directory.EnumerateFiles(dir, "*.exe", SearchOption.AllDirectories).ToList();
     internal static string? Find(string dir) =>
         Directory.Exists(dir)
             ? Directory.EnumerateFiles(dir, "*.exe", SearchOption.AllDirectories).FirstOrDefault()
