@@ -333,6 +333,105 @@ try
             Assert(ResolveGroup(Children(24)) is null, "25 items including the group");
             Assert(ResolveGroup("") is null && ResolveGroup(Group("inner", Children(1))) is null, "empty or nested group");
         });
+
+        Check("Mod menu layout author example saves every default as a flat setting", () =>
+        {
+            using var example = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetManifestResourceStream("WorkshopMenuLayoutExample") ?? throw new InvalidDataException("Missing layout example.");
+            using var reader = new StreamReader(example, Encoding.UTF8);
+            var record = InstallMenu("community.layout", "13", reader.ReadToEnd());
+            var menu = ResolveMenu(record);
+            var page = menu.Fields.Single(f => f.Type == "submenu");
+            Assert(page.Fields!.Any(f => f.Type == "group") &&
+                menu.Inputs.Select(f => f.Key).SequenceEqual(["showSpeed", "speedUnit", "scale", "offsetX", "offsetY"]),
+                "missing example controls or incorrect input order");
+            Assert(menu.Inputs.Single(f => f.Key == "scale").Layout is { Row: 1, Column: 1, Span: 2, MinHeight: 72 },
+                "height-only layout should use the page's first row");
+            var defaults = Defaults(menu);
+            menu.Save(defaults);
+            var saved = ResolveMenu(record).Read();
+            Assert(saved.Count == defaults.Count && defaults.All(pair => saved.TryGetValue(pair.Key, out var value) &&
+                JsonSerializer.Serialize(value) == JsonSerializer.Serialize(pair.Value)), "incorrect example settings");
+        });
+
+        const string layoutDeclaration = """
+            {"schema":1,"fields":[
+              {"key":"end","type":"toggle","label":{"en":"End"},"default":true,"layout":{"row":24,"minHeight":320}},
+              {"key":"second","type":"toggle","label":{"en":"Second"},"default":true,"layout":{"column":2}},
+              {"key":"page","type":"submenu","label":{"en":"Page"},"layout":{"row":2,"span":1,"minHeight":32},"fields":[
+                {"key":"extra","type":"toggle","label":{"en":"Extra"},"default":false,"layout":{"row":2}},
+                {"key":"options","type":"group","label":{"en":"Options"},"layout":{"row":1},"fields":[
+                  {"key":"right","type":"toggle","label":{"en":"Right"},"default":true,"layout":{"row":1,"column":2}},
+                  {"key":"left","type":"toggle","label":{"en":"Left"},"default":false,"layout":{"row":1,"span":1}}
+                ]}
+              ]},
+              {"key":"plain","type":"toggle","label":{"en":"Plain"},"default":false}
+            ]}
+            """;
+
+        Check("Mod menu sorts each grid independently and flattens inputs in display order", () =>
+        {
+            var menu = ResolveMenu(InstallMenu("demo.layout", "14", layoutDeclaration));
+            Assert(menu.Fields.Select(f => f.Key).SequenceEqual(["page", "second", "plain", "end"]) &&
+                menu.Fields[0].Layout is { Row: 2, Column: 1, Span: 1, MinHeight: 32 } &&
+                menu.Fields[1].Layout is { Row: 2, Column: 2, Span: 1, MinHeight: 0 } &&
+                menu.Fields[2].Layout is { Row: 4, Column: 1, Span: 2, MinHeight: 0 } &&
+                menu.Fields[3].Layout is { Row: 24, Column: 1, Span: 2, MinHeight: 320 },
+                "incorrect bounds, defaults or layout order");
+            var page = menu.Fields[0].Fields!;
+            Assert(page.Select(f => f.Key).SequenceEqual(["options", "extra"]) &&
+                page[0].Fields!.Select(f => f.Key).SequenceEqual(["left", "right"]), "unsorted page or group");
+            Assert(menu.Inputs.Select(f => f.Key).SequenceEqual(["left", "right", "extra", "second", "plain", "end"]),
+                "expected depth-first input order without containers");
+        });
+
+        Check("Mod menu rejects malformed layouts, out-of-bounds cells and overlapping siblings", () =>
+        {
+            foreach (var layout in new[] {
+                "null", "{}", "[]", "1", """{"unknown":1}""", """{"row":1,"row":2}""",
+                """{"row":null}""", """{"row":"1"}""", """{"row":1.5}""", """{"row":0}""", """{"row":25}""",
+                """{"column":0}""", """{"column":3}""", """{"span":0}""", """{"span":3}""",
+                """{"column":2,"span":2}""", """{"minHeight":0}""", """{"minHeight":31}""", """{"minHeight":321}""",
+                """{"row":1},"layout":{"row":1}""", """{"row":4,"column":2}""", """{"row":2,"span":1}"""
+            })
+            {
+                string json = layoutDeclaration.Replace("""{"row":24,"minHeight":320}""", layout);
+                Assert(json != layoutDeclaration && ModMenu.Resolve([InstallMenu("demo.badlayout", "15", json)]) is null,
+                    $"accepted layout {layout}");
+            }
+            foreach (var (original, replacement) in new[] {
+                ("""{"row":2}""", """{"row":1}"""),
+                ("""{"row":1,"span":1}""", """{"row":1,"span":2}"""),
+                ("""{"row":1,"column":2}""", """{"row":1,"column":2,"minHeight":null}""")
+            })
+            {
+                string json = layoutDeclaration.Replace(original, replacement);
+                Assert(json != layoutDeclaration && ModMenu.Resolve([InstallMenu("demo.badlayout", "15", json)]) is null,
+                    $"accepted nested layout {replacement}");
+            }
+        });
+
+        Check("Mod menu restricts submenus to the root and counts keys and fields across all levels", () =>
+        {
+            string Container(string type, string key, string members, string extra = "") =>
+                $$"""{"type":"{{type}}","key":"{{key}}","label":{"en":"Section"},{{extra}}"fields":[{{members}}]}""";
+            string Page(string members, string extra = "") => Container("submenu", "page", members, extra);
+            string Toggles(int count) => string.Join(",", Enumerable.Range(0, count).Select(i =>
+                $$"""{"key":"flag{{i}}","type":"toggle","label":{"en":"Flag"},"default":false}"""));
+            ModMenu? Parse(string fields) => ModMenu.Resolve([InstallMenu("demo.pages", "16",
+                """{"schema":1,"fields":[""" + fields + "]}")]);
+            string options = Container("group", "options", Toggles(22));
+            Assert(Parse(Page(options))?.Inputs.Count() == 22, "24 items including page and group should be allowed");
+            Assert(Parse(Page(Container("group", "options", Toggles(23)))) is null, "25 items across three levels");
+            Assert(Parse(Page(options) + "," + Toggles(1).Replace("flag0", "last")) is null, "25th item after a page");
+            foreach (string invalid in new[] {
+                Page(""), Page(Toggles(1), "\"expanded\":false,"), Page(Toggles(1), "\"default\":null,"),
+                Page(Container("submenu", "nested", Toggles(1))), Container("group", "outer", Page(Toggles(1))),
+                Page(Container("group", "options", Toggles(1).Replace("flag0", "PAGE"))),
+                Toggles(1) + "," + Page(Container("group", "options", Toggles(1).Replace("flag0", "FLAG0")))
+            })
+                Assert(Parse(invalid) is null, $"accepted invalid submenu {invalid}");
+        });
         if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args.Length == 0 || args is ["--installed-mods"])

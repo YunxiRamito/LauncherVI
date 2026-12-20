@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "key": "showSpeed",
+      "type": "toggle",
+      "label": {
+        "zh-CN": "显示车速",
+        "zh-Hant": "顯示車速",
+        "en": "Show speed",
+        "ja": "車速を表示"
+      },
+      "default": true,
+      "layout": { "row": 1, "column": 1, "span": 1 }
+    },
+    {
+      "key": "speedUnit",
+      "type": "choice",
+      "label": {
+        "zh-CN": "速度单位",
+        "zh-Hant": "速度單位",
+        "en": "Speed unit",
+        "ja": "速度の単位"
+      },
+      "choices": ["km/h", "mph"],
+      "default": "km/h",
+      "layout": { "row": 1, "column": 2 }
+    },
+    {
+      "key": "appearance",
+      "type": "submenu",
+      "label": {
+        "zh-CN": "显示设置",
+        "zh-Hant": "顯示設定",
+        "en": "Display settings",
+        "ja": "表示設定"
+      },
+      "layout": { "row": 2, "span": 2 },
+      "fields": [
+        {
+          "key": "scale",
+          "type": "number",
+          "label": {
+            "zh-CN": "车速表缩放比例",
+            "zh-Hant": "車速表縮放比例",
+            "en": "Speedometer scale",
+            "ja": "スピードメーターの倍率"
+          },
+          "min": 0.5,
+          "max": 3,
+          "step": 0.05,
+          "default": 1.25,
+          "layout": { "minHeight": 72 }
+        },
+        {
+          "key": "position",
+          "type": "group",
+          "label": {
+            "zh-CN": "屏幕位置",
+            "zh-Hant": "螢幕位置",
+            "en": "Screen position",
+            "ja": "画面上の位置"
+          },
+          "expanded": true,
+          "fields": [
+            {
+              "key": "offsetX",
+              "type": "number",
+              "label": {
+                "zh-CN": "水平偏移",
+                "zh-Hant": "水平偏移",
+                "en": "Horizontal offset",
+                "ja": "横方向のオフセット"
+              },
+              "min": -500,
+              "max": 500,
+              "default": 16,
+              "layout": { "row": 1, "span": 1 }
+            },
+            {
+              "key": "offsetY",
+              "type": "number",
+              "label": {
+                "zh-CN": "垂直偏移",
+                "zh-Hant": "垂直偏移",
+                "en": "Vertical offset",
+                "ja": "縦方向のオフセット"
+              },
+              "min": -500,
+              "max": 500,
+              "default": 24,
+              "layout": { "row": 1, "column": 2 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

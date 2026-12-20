@@ -10,12 +10,27 @@ namespace LauncherVI;
 // Package menus contain data only. Paths can come only from the player and are never opened here.
 internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
 {
-    internal IEnumerable<Field> Inputs => Fields.SelectMany(field => field.Fields ?? [field]);
+    internal IEnumerable<Field> Inputs => EnumerateInputs(Fields);
+
+    private static IEnumerable<Field> EnumerateInputs(Field[] fields)
+    {
+        foreach (var field in fields)
+        {
+            if (field.Fields == null)
+                yield return field;
+            else
+                foreach (var child in EnumerateInputs(field.Fields))
+                    yield return child;
+        }
+    }
+
+    internal sealed record Layout(int Row, int Column, int Span, int MinHeight);
 
     internal sealed record Field(string Key, string Type, Dictionary<string, string> Label, JsonElement Default,
         double Min = 0, double Max = 100, string[]? Choices = null, int MaxLength = 256,
         double Step = 1, bool Expanded = false, Field[]? Fields = null)
     {
+        internal Layout Layout { get; init; } = new(1, 1, 2, 0);
         private bool ValidRange => Min >= -100000 && Min < Max && Max <= 100000;
 
         internal bool Accepts(JsonElement value) => Type switch
@@ -63,6 +78,7 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
 
     private static readonly JsonSerializerOptions Options = new()
     {
+        // Root, fields, submenu, fields, group, fields, input, then label/choices/layout.
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 8,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
@@ -79,29 +95,58 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
         {
             bool allowed = type == null ? property.Name is "schema" or "fields" : property.Name switch
             {
-                "key" or "type" or "label" => true,
-                "default" => type != "group",
+                "key" or "type" or "label" or "layout" => true,
+                "default" => type is not ("group" or "submenu"),
                 "min" or "max" => type is "slider" or "number",
                 "step" => type == "number",
                 "choices" => type == "choice",
                 "maxLength" => type == "text",
-                "expanded" or "fields" => type == "group",
+                "expanded" => type == "group",
+                "fields" => type is "group" or "submenu",
                 _ => false,
             };
             if (!allowed || !names.Add(property.Name)) throw new JsonException();
         }
     }
 
-    private static Field[] ParseFields(JsonElement fields, HashSet<string> keys, bool nested = false)
+    private static Layout ParseLayout(JsonElement node, int defaultRow)
+    {
+        if (!node.TryGetProperty("layout", out var layout)) return new(defaultRow, 1, 2, 0);
+        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var property in layout.EnumerateObject())
+        {
+            int value = property.Value.GetInt32();
+            bool valid = property.Name switch
+            {
+                "row" => value is >= 1 and <= 24,
+                "column" or "span" => value is 1 or 2,
+                "minHeight" => value is >= 32 and <= 320,
+                _ => false,
+            };
+            if (!valid || !values.TryAdd(property.Name, value)) throw new JsonException();
+        }
+        if (values.Count == 0) throw new JsonException();
+        int column = values.GetValueOrDefault("column", 1);
+        int span = values.GetValueOrDefault("span", 3 - column);
+        if (column + span > 3) throw new JsonException();
+        return new(values.GetValueOrDefault("row", defaultRow), column, span, values.GetValueOrDefault("minHeight"));
+    }
+
+    private static Field[] ParseFields(JsonElement fields, HashSet<string> keys, string? parent = null)
     {
         if (fields.GetArrayLength() == 0 || fields.GetArrayLength() > 24 - keys.Count) throw new JsonException();
         var result = new List<Field>();
+        // Layout coordinates are local to the page or group. Keys are global across the whole menu.
+        var occupied = new HashSet<(int Row, int Column)>();
         foreach (var node in fields.EnumerateArray())
         {
             string type = node.GetProperty("type").GetString() ?? throw new JsonException();
             CheckProperties(node, type);
-            string? key = node.GetProperty("key").GetString();
-            if (!ValidKey(key) || !keys.Add(key!) || keys.Count > 24) throw new JsonException();
+            string key = node.GetProperty("key").GetString() ?? throw new JsonException();
+            if (!ValidKey(key) || !keys.Add(key) || keys.Count > 24) throw new JsonException();
+            var layout = ParseLayout(node, result.Count + 1);
+            for (int col = layout.Column; col < layout.Column + layout.Span; ++col)
+                if (!occupied.Add((layout.Row, col))) throw new JsonException();
             var label = new Dictionary<string, string>();
             foreach (var item in node.GetProperty("label").EnumerateObject())
             {
@@ -109,27 +154,27 @@ internal sealed record ModMenu(string Id, ModMenu.Field[] Fields)
                 if (!ValidText(text) || !label.TryAdd(item.Name, text!)) throw new JsonException();
             }
             if (label.Count is 0 or > 8) throw new JsonException();
-            if (type == "group")
+            if (type is "group" or "submenu")
             {
-                if (nested) throw new JsonException();
-                result.Add(new Field(key!, type, label, default,
+                if (parent == "group" || (type == "submenu" && parent != null)) throw new JsonException();
+                result.Add(new Field(key, type, label, default,
                     Expanded: node.TryGetProperty("expanded", out var expanded) && expanded.GetBoolean(),
-                    Fields: ParseFields(node.GetProperty("fields"), keys, nested: true)));
+                    Fields: ParseFields(node.GetProperty("fields"), keys, type)) { Layout = layout });
                 continue;
             }
 
             double Bound(string name, double fallback) => !node.TryGetProperty(name, out var bound) ? fallback :
                 type == "slider" ? bound.GetInt32() : bound.GetDouble();
-            var field = new Field(key!, type, label, node.GetProperty("default").Clone(),
+            var field = new Field(key, type, label, node.GetProperty("default").Clone(),
                 Min: Bound("min", 0), Max: Bound("max", 100),
                 Choices: node.TryGetProperty("choices", out var choices) ? choices.Deserialize<string[]>(Options) : null,
                 MaxLength: node.TryGetProperty("maxLength", out var length) ? length.GetInt32() : 256,
-                Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1);
+                Step: node.TryGetProperty("step", out var step) ? step.GetDouble() : 1) { Layout = layout };
             if (!field.Accepts(field.Default) || (type is "file" or "folder" && field.Default.GetString() != ""))
                 throw new JsonException();
             result.Add(field);
         }
-        return result.ToArray();
+        return result.OrderBy(f => f.Layout.Row).ThenBy(f => f.Layout.Column).ToArray();
     }
 
     // Resolve once per Mod ID for every installed build. Switching repositories never switches preferences.

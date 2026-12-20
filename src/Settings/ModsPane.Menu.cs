@@ -85,6 +85,68 @@ public sealed partial class ModsPane
         }
     }
 
+    private static Grid MenuGrid(ModMenu.Field[] fields, bool animate, Func<ModMenu.Field, Control> build)
+    {
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        for (int i = 0; i < 2; ++i)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (animate)
+            grid.ChildrenTransitions = new TransitionCollection
+            {
+                new EntranceThemeTransition { FromVerticalOffset = 6 }, new RepositionThemeTransition(),
+            };
+
+        // Keep controls attached when resizing. Only the cell assignments change.
+        bool? wide = null;
+        void Arrange(double width)
+        {
+            bool next = width >= 416;
+            if (wide == next) return;
+            wide = next;
+            int row = -1, previous = 0;
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var layout = fields[i].Layout;
+                if (!next || layout.Row != previous) row++;
+                previous = layout.Row;
+                var child = (FrameworkElement)grid.Children[i];
+                Grid.SetRow(child, row);
+                Grid.SetColumn(child, next ? layout.Column - 1 : 0);
+                Grid.SetColumnSpan(child, next ? layout.Span : 2);
+            }
+            while (grid.RowDefinitions.Count <= row)
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            while (grid.RowDefinitions.Count > row + 1)
+                grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
+        }
+        foreach (var field in fields) grid.Children.Add(build(field));
+        Arrange(0);
+        grid.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        return grid;
+    }
+
+    private Button MenuNavigationButton(string label, bool back)
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = back ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        var icon = new FontIcon { Glyph = back ? "\uE72B" : "\uE72A", FontSize = 14 };
+        var text = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(icon, back ? 0 : 1);
+        Grid.SetColumn(text, back ? 1 : 0);
+        row.Children.Add(icon);
+        row.Children.Add(text);
+        var button = new Button
+        {
+            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            Content = row, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
+        AutomationProperties.SetName(button, label);
+        return button;
+    }
+
     private async Task ShowMenuAsync(ModMenu menu, string title)
     {
         if (XamlRoot is not { } root) return;
@@ -98,12 +160,63 @@ public sealed partial class ModsPane
                 section.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 6 } };
             return section;
         }
+        var pages = new Grid();
         var panel = Section();
+        pages.Children.Add(panel);
+        var activePage = panel;
+        // Animate the page opacity explicitly. An implicit hide animation would also
+        // hold the dialog's visual tree alive while WinUI detaches the popup.
+        void SetPageVisible(StackPanel page, bool show)
+        {
+            page.IsHitTestVisible = show;
+            if (!animate)
+            {
+                page.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                return;
+            }
+            page.Visibility = Visibility.Visible;
+            var fade = new DoubleAnimation
+            {
+                From = show ? 0 : 1, To = show ? 1 : 0,
+                Duration = TimeSpan.FromMilliseconds(show ? 175 : 110),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
+            };
+            Storyboard.SetTarget(fade, page);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            var transition = new Storyboard { Children = { fade } };
+            if (!show) transition.Completed += (_, _) =>
+            {
+                if (page != activePage) page.Visibility = Visibility.Collapsed;
+            };
+            transition.Begin();
+        }
+        var warning = LauncherDialog.Text("", theme);
+        warning.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(warning, "ModMenuWarning");
+        void Navigate(StackPanel destination, Control? focus = null)
+        {
+            if (_menuPickingPath || destination == activePage) return;
+            _cancelMenuRecording?.Invoke();
+            warning.Visibility = Visibility.Collapsed;
+            var previous = activePage;
+            activePage = destination;
+            SetPageVisible(previous, false);
+            SetPageVisible(destination, true);
+            if (focus != null)
+            {
+                SoundRequested?.Invoke(this, "selected");
+                focus.Focus(FocusState.Programmatic);
+                focus.StartBringIntoView();
+            }
+        }
         panel.Children.Add(LauncherDialog.Text(T("modsMenuShared", "此 Mod 的所有仓库和版本共用以下设置。"), theme));
         var readers = new Dictionary<string, Func<JsonElement>>();
-        var inputs = new Dictionary<string, (Control Control, Expander? Group, string Label)>();
+        var inputs = new Dictionary<string, (Control Control, StackPanel Page, Expander? Group, string Label)>();
         var resets = new List<Action>();
-        void AddField(ModMenu.Field field, StackPanel parent, Expander? group = null)
+        Grid BuildFields(ModMenu.Field[] fields, StackPanel page, Expander? group = null) =>
+            MenuGrid(fields, animate, field => BuildControl(field, page, group));
+        Control BuildControl(ModMenu.Field field, StackPanel page, Expander? group)
         {
             string label = WorkshopItem.PickLocalized(field.Label, _language, field.Key);
             var current = values.TryGetValue(field.Key, out var value) && field.Accepts(value) ? value : field.Default;
@@ -111,15 +224,27 @@ public sealed partial class ModsPane
             Control control;
             switch (field.Type)
             {
+                case "submenu":
+                    var childPage = Section();
+                    childPage.Visibility = Visibility.Collapsed;
+                    var enter = MenuNavigationButton(label, false);
+                    var back = MenuNavigationButton($"{T("back", "返回")} · {label}", true);
+                    AutomationProperties.SetAutomationId(back, "ModMenuBack_" + field.Key);
+                    enter.Click += (_, _) => Navigate(childPage, back);
+                    back.Click += (_, _) => Navigate(panel, enter);
+                    childPage.Children.Add(back);
+                    childPage.Children.Add(BuildFields(field.Fields!, childPage));
+                    pages.Children.Add(childPage);
+                    control = enter;
+                    break;
                 case "group":
-                    var section = Section();
                     var expander = new Expander
                     {
-                        Header = Header(label), IsExpanded = field.Expanded, Content = section,
+                        Header = Header(label), IsExpanded = field.Expanded,
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     };
-                    foreach (var child in field.Fields!) AddField(child, section, expander);
+                    expander.Content = BuildFields(field.Fields!, page, expander);
                     expander.Expanding += (_, _) => SoundRequested?.Invoke(this, "toggle");
                     expander.Collapsed += (_, _) => SoundRequested?.Invoke(this, "toggle");
                     control = expander;
@@ -186,15 +311,13 @@ public sealed partial class ModsPane
             }
             AutomationProperties.SetName(control, label);
             AutomationProperties.SetAutomationId(control, "ModSetting_" + field.Key);
-            if (field.Type != "group") inputs[field.Key] = (control, group, label);
-            parent.Children.Add(control);
+            if (field.Layout.MinHeight > 0) control.MinHeight = Math.Max(control.MinHeight, field.Layout.MinHeight);
+            if (field.Fields is null) inputs[field.Key] = (control, page, group, label);
+            return control;
         }
-        foreach (var field in menu.Fields) AddField(field, panel);
-        LauncherCornerStyle.Sweep(panel, _rounded);
-        var warning = LauncherDialog.Text("", theme);
-        warning.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetAutomationId(warning, "ModMenuWarning");
-        var scroll = LauncherDialog.Scroll(panel, 380);
+        panel.Children.Add(BuildFields(menu.Fields, panel));
+        LauncherCornerStyle.Sweep(pages, _rounded);
+        var scroll = LauncherDialog.Scroll(pages, 380);
         scroll.Padding = new Thickness(0, 0, 12, 0);
         var body = new StackPanel { Spacing = 8, Children = { scroll, warning } };
         var dialog = LauncherDialog.Create(root, theme, title, body,
@@ -202,6 +325,12 @@ public sealed partial class ModsPane
             closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
         ApplyMenuPalette(dialog.Resources);
+        dialog.Resources["ContentDialogMaxWidth"] = 600d;
+        // The intrinsic width of a short label can otherwise keep a two-column page
+        // below the breakpoint even when the launcher window is maximized.
+        void ResizeMenu() => body.Width = Math.Clamp(root.Size.Width - 96, 1, 520);
+        ResizeMenu();
+        dialog.SizeChanged += (_, _) => ResizeMenu();
         dialog.Closing += (_, e) =>
         {
             if (_menuPickingPath) e.Cancel = true;
@@ -230,6 +359,7 @@ public sealed partial class ModsPane
                 if (!field.Accepts(value))
                 {
                     var input = inputs[field.Key];
+                    Navigate(input.Page);
                     if (input.Group is not null) input.Group.IsExpanded = true;
                     warning.Text = string.Format(T("modsMenuInvalid", "请检查「{0}」的值。"), input.Label);
                     if (field.Type == "number")
