@@ -24,6 +24,17 @@ public static partial class LaunchProgressPresentation
     internal static double? StagePercent(long completed, long total) =>
         total > 0 ? Math.Clamp(completed / (double)total * 100, 0, 100) : null;
 
+    // Follow the latest measurement from the displayed value, independently of report
+    // frequency. A 45 ms time constant closes 96% of the gap between 150 ms CC reports.
+    internal static double AdvanceBar(double current, double target, TimeSpan elapsed, bool reduceMotion)
+    {
+        if (reduceMotion || target <= current)
+            return target;
+
+        double remaining = (target - current) * Math.Exp(-Math.Max(0, elapsed.TotalMilliseconds) / 45);
+        return remaining < 0.02 ? target : target - remaining;
+    }
+
     internal static bool OverlapsControls(double left, double top, double right, double bottom,
         double panelWidth, double panelHeight) =>
         panelWidth > 0 && panelHeight > 0 && right > left && bottom > top &&
