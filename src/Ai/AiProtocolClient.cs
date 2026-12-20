@@ -162,6 +162,35 @@ internal static class AiProtocolClient
 
     // ── Official AI (哦鲸鲸) ───────────────────────────────────────────────
 
+    // Best-effort lifecycle metadata only. Never renew credentials, retry or submit model input.
+    internal static async Task ReportTurnAsync(AiTurnRecovery turn, string status, bool offered = false)
+    {
+        try
+        {
+            if (LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline ||
+                LauncherAuth.AccessToken is not { Length: > 0 } token || ResolveOfficialOrigins().FirstOrDefault() is not { } origin)
+                return;
+            var payload = new JsonObject
+            {
+                ["sessionId"] = turn.SessionId, ["operationId"] = turn.OperationId, ["attempt"] = turn.Attempt,
+                ["attemptIndex"] = turn.AttemptIndex, ["status"] = status
+            };
+            if (status == "feedback") payload["retest"] = turn.Retest;
+            if (status == "completed") payload["retestOffered"] = offered;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(LauncherOnlineStatus.NetworkToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(6));
+            using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/api/launcher-ai/turn"))
+            {
+                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
+            using var response = await GetHttpClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception) { /* A missing receipt cannot invalidate a reply or trigger a second request. */ }
+    }
+
     internal static async Task<AiQuotaStatus> GetOfficialQuotaAsync(CancellationToken ct)
     {
         if (LauncherOnlineStatus.AccountsDisabled) return new AiQuotaStatus { Ok = false, ErrorCode = "ip_direct" };

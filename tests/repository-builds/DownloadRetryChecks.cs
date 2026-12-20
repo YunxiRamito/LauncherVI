@@ -45,13 +45,17 @@ internal static class DownloadRetryChecks
             using var finalRequest = finalUrl is null ? null : new HttpRequestMessage(HttpMethod.Get, finalUrl);
             using var client = new HttpClient(new FixtureHttpHandler((_, _) =>
                 Task.FromResult(new HttpResponseMessage(httpStatus) { RequestMessage = finalRequest })));
+            var trace = new RepositoryDownloadTrace(wanted);
             var result = await LauncherRepositoryInstall.InstallAsync(catalog,
                 new LauncherSettings(), new RepositoryDownloader(client),
-                repo, wanted, null, null, CancellationToken.None);
+                repo, wanted, null, null, CancellationToken.None, trace);
             check(result.Failure == RepositoryInstallFailure.Network &&
                 result.Cause is HttpRequestException error && error.StatusCode == httpStatus &&
                 result.Message == $"下载失败 HTTP {(int)httpStatus}", "download preserves error behavior");
             string expectedVersion = wanted is { Length: > 0 } ? wanted : version;
+            check(trace.TargetVersion == expectedVersion && trace.TargetBuild == "default" && trace.AssetId == "main"
+                && (trace.Source == "r2") == publicMissing && trace.Fallback == "none",
+                "receipt describes the actual target and only a verified R2 redirect");
             (string Repo, string Version)? expected = publicMissing ? (repo, expectedVersion) : null;
             check(result.PublicDownload404 == expected,
                 "only a public file 404 marks the explicit version or automatically selected latest version");

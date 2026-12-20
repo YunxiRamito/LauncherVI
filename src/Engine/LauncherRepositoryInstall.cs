@@ -119,7 +119,7 @@ internal static class LauncherRepositoryInstall
         string? versionName,
         string? accessToken,
         IProgress<(long Received, long Total)>? progress,
-        CancellationToken cancellation)
+        CancellationToken cancellation, RepositoryDownloadTrace? trace = null)
     {
         if (repo.Length == 0 || catalog.Repositories.Count == 0)
             return new RepositoryInstallResult(RepositoryInstallFailure.NoRepository,
@@ -136,6 +136,11 @@ internal static class LauncherRepositoryInstall
                 versionName is { Length: > 0 } ? "所选版本已不可下载，请刷新目录后重新选择" : "这个仓库还没有可用版本");
 
         var (build, reason) = PickBuild(version);
+        if (trace != null)
+        {
+            trace.TargetVersion = version.Name;
+            trace.TargetBuild = build?.Id;
+        }
         if (build is null)
             return new RepositoryInstallResult(RepositoryInstallFailure.NoBuild, reason);
 
@@ -143,7 +148,7 @@ internal static class LauncherRepositoryInstall
         try
         {
             var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
-                    deployRoot: settings.EffectivePortsDir)
+                    deployRoot: settings.EffectivePortsDir, trace: trace)
                 .ConfigureAwait(false);
             var entry = new InstalledBuild
             {

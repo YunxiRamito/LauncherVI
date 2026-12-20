@@ -684,6 +684,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         SynchronizeOfficialDisclosure();
         UpdateAttachmentButton();
         UpdateComposerStatus();
+        UpdateTurnActions();
         bool paused = OfficialPaused;
         QuickPrompt1.IsEnabled = QuickPrompt2.IsEnabled = QuickPrompt3.IsEnabled = QuickPrompt4.IsEnabled =
             ResumeErrorDiagnoseButton.IsEnabled = !paused;
@@ -868,6 +869,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             }
             MessagesPanel.Visibility = restored.Count != 0 ? Visibility.Visible : Visibility.Collapsed;
             EmptyStatePanel.Visibility = restored.Count != 0 ? Visibility.Collapsed : Visibility.Visible;
+            UpdateTurnActions();
             ChatScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
         }
         finally
@@ -961,19 +963,22 @@ public sealed partial class AiChatDrawerPane : UserControl
     {
         if (_isStreaming)
         {
+            _stopRequested = true;
             CancelActiveTurn();
             return;
         }
         _ = SendCurrentInputAsync();
     }
 
-    private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null)
+    private async Task SendCurrentInputAsync(AiErrorContext? diagnostic = null, AiTurnRecovery? resume = null)
     {
         if (IsBusy || !_isOpen || _isClosing || !IsLoaded) return;
         if (diagnostic is not null && _pendingAttachments.Count != 0) return;
         var submission = new AiComposerSubmission(InputBox.Text, _draftRevision,
             _conversationGeneration, _animationGeneration, _pendingAttachments.ToArray());
-        string text = diagnostic is null ? submission.Draft.Trim() : AiErrorContextFormatter.FormatDiagnosticPrompt(diagnostic);
+        string text = resume?.Question ?? (diagnostic is null ? submission.Draft.Trim() : AiErrorContextFormatter.FormatDiagnosticPrompt(diagnostic));
+        if (resume is not null && (!resume.CanResume || !ReferenceEquals(resume, _lastOperation) ||
+            resume.ConversationId != _activeLocalConversationId || resume.Scope != _activeConversationScope)) return;
         if (text.Length == 0 && _pendingAttachments.Count != 0)
             text = T("aiAttachmentsOnlyPrompt", "请查看我附加的文件并协助处理。");
         if (text.Length == 0 || _importing || _isStreaming || _isPreparingSkills || _isResettingConversation)
@@ -1002,7 +1007,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             return;
         }
         if (_settings.Mode == AiServiceMode.Official && !InputBox.IsEnabled) return;
-        if (diagnostic is null && _pendingAttachments.Count == 0 && _settings.AllowLauncherTools &&
+        if (resume is null && diagnostic is null && _pendingAttachments.Count == 0 && _settings.AllowLauncherTools &&
             text == T("aiQuickPromptDirs", "打开目录设置页") && _orchestrator.LocalProtocolDispatch is { } dispatch)
         {
             if (dispatch(new LauncherProtocolRequest(LauncherProtocolActivation.OpenPage, Target: "settings/directories")))
@@ -1018,7 +1023,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         try
         {
             BusyChanged?.Invoke(this, true);
-            await SendTurnAsync(submission, text, diagnostic);
+            await SendTurnAsync(submission, text, diagnostic, resume);
         }
         finally
         {
@@ -1027,14 +1032,14 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
     }
 
-    private async Task SendTurnAsync(AiComposerSubmission submission, string text, AiErrorContext? diagnostic)
+    private async Task SendTurnAsync(AiComposerSubmission submission, string text, AiErrorContext? diagnostic, AiTurnRecovery? resume)
     {
-        bool persistConversation = diagnostic is null;
-        bool localSettings = persistConversation && submission.Attachments.Length == 0 &&
+        bool persistConversation = diagnostic is null && resume?.Diagnostic != true;
+        bool localSettings = resume is null && persistConversation && submission.Attachments.Length == 0 &&
             _settings.AllowLauncherTools && text == T("aiQuickPromptSettings", "查看当前启动器配置");
-        bool localShaders = persistConversation && submission.Attachments.Length == 0 &&
+        bool localShaders = resume is null && persistConversation && submission.Attachments.Length == 0 &&
             _settings.AllowLauncherTools && text == T("aiQuickPromptShaders", "检查着色器缓存");
-        if (!localSettings && !localShaders && !_skillsCheckedForConversation)
+        if (resume is null && !localSettings && !localShaders && !_skillsCheckedForConversation)
         {
             int preparationGeneration = _conversationGeneration;
             string preparationScope = _activeConversationScope;
@@ -1068,20 +1073,31 @@ public sealed partial class AiChatDrawerPane : UserControl
             _pendingErrorContext = null;
             UpdatePendingErrorBanner();
         }
-        else if (submission.OwnsDraft(InputBox.Text, _draftRevision))
+        else if (resume is null && submission.OwnsDraft(InputBox.Text, _draftRevision))
         {
             InputBox.Text = string.Empty;
         }
-        var turnAttachments = submission.Attachments;
-        ClearComposerAttachments();
+        var turnAttachments = resume is null ? submission.Attachments : [];
+        if (resume is null) ClearComposerAttachments();
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         MessagesPanel.Visibility = Visibility.Visible;
 
         string transcriptText = turnAttachments.Length == 0 ? text : text + Environment.NewLine + string.Join(Environment.NewLine, turnAttachments.Select(file => "[" + file.FileName + "]"));
-        AppendUserBubble(transcriptText);
+        if (resume is null || _orchestrator.History.LastOrDefault()?.Role != "tool") AppendUserBubble(transcriptText);
         var (assistantBubbleText, toolStack, actionStack) = AppendAssistantBubblePlaceholder();
         var turnMode = _settings.Mode;
         var turnSettings = _settings;
+        var operation = turnMode == AiServiceMode.Official && !localSettings && !localShaders
+            ? resume is null
+                ? AiTurnRecovery.New(_activeConversationScope, _activeLocalConversationId, _orchestrator.SessionId, text, _lastOperation)
+                : resume with { AttemptIndex = resume.AttemptIndex + 1, Updated = DateTimeOffset.UtcNow }
+            : null;
+        var store = RecoveryStore;
+        bool saveFailed = false;
+        string endStatus = "interrupted";
+        if (operation is not null && resume is not null) saveFailed = !store.Save(operation);
+        _stopRequested = false;
+        TurnActions.Visibility = Visibility.Collapsed;
         var reasoning = turnMode == AiServiceMode.Official ? AiReasoningPolicy.Official : _reasoningEffort;
         _suppressActivityTerminal = false;
         _outputSpeed = null;
@@ -1126,6 +1142,14 @@ public sealed partial class AiChatDrawerPane : UserControl
                 ? new AiTurnMemory(preferences) : null;
             var callbacks = new AiTurnCallbacks
             {
+                Operation = operation,
+                Diagnostic = diagnostic,
+                Checkpoint = state =>
+                {
+                    operation = state;
+                    saveFailed = !store.Save(state);
+                    if (saveFailed) store.Delete(state.ConversationId);
+                },
                 Memory = memory,
                 ImportReceipt = imports,
                 OnContextTrimmed = () => dispatcher.TryEnqueue(() =>
@@ -1181,7 +1205,9 @@ public sealed partial class AiChatDrawerPane : UserControl
             };
 
             var memes = AiOfficialMemeCatalog.Empty;
-            if (localSettings || localShaders)
+            if (resume is not null)
+                await _orchestrator.ResumeConclusionAsync(operation!, callbacks, ct).ConfigureAwait(true);
+            else if (localSettings || localShaders)
             {
                 string replyText = await BuildLocalOverviewAsync(localShaders, ct);
                 if (!CurrentTurn() || ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
@@ -1226,6 +1252,12 @@ public sealed partial class AiChatDrawerPane : UserControl
             if (string.IsNullOrWhiteSpace(assistantBubbleText.Text) && actionStack.Children.Count == 0)
                 assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。" );
             LastReplySucceeded = !string.IsNullOrWhiteSpace(finalText) || actionStack.Children.Count > 0;
+            endStatus = string.IsNullOrWhiteSpace(_orchestrator.History.LastOrDefault()?.Content) ? "empty" : "completed";
+            if (endStatus == "completed" && operation is not null)
+            {
+                string advice = AiReplyPresentation.StripActions(finalText, out _);
+                operation = operation with { Answer = AiTurnRecovery.Clean(advice, 700), Updated = DateTimeOffset.UtcNow };
+            }
             ShowActivityTerminal("done");
             LiveAnnouncementText.Text = T("aiResponseAvailable", "AI 回复已就绪。");
             if ((!_isOpen || _isClosing) && CurrentTurn())
@@ -1307,6 +1339,24 @@ public sealed partial class AiChatDrawerPane : UserControl
                 timeline.Finish(_suppressActivityTerminal ? ActivityText("aiActivityStopped") : ActivityLabel.Text);
                 StopActivity();
                 SetStreamingState(false);
+                if (operation is not null)
+                {
+                    if (_stopRequested) endStatus = "cancelled";
+                    bool offered = endStatus == "completed" && operation.Answer is { Length: > 0 } &&
+                        (operation.Diagnostic || operation.LastResult is not null ||
+                         operation.Evidence.Contains("diagnos", StringComparison.Ordinal));
+                    bool keep = offered || (endStatus is "interrupted" or "empty") &&
+                        (operation.CanResume || operation.Unconfirmed is not null);
+                    if (keep) saveFailed = !store.Save(operation);
+                    else store.Delete(operation.ConversationId);
+                    if (turnGeneration == _conversationGeneration && !ConversationScopeChanged(turnSettings))
+                    {
+                        _lastOperation = keep ? operation : null;
+                        _recoverySaveFailed = saveFailed;
+                        UpdateTurnActions();
+                        _ = AiProtocolClient.ReportTurnAsync(operation, endStatus, offered && TurnActions.Visibility == Visibility.Visible);
+                    }
+                }
                 if (turnGeneration == _conversationGeneration && IsLoaded) ScrollToBottom();
             }
             finally
@@ -1674,7 +1724,7 @@ public sealed partial class AiChatDrawerPane : UserControl
     }
 
     // Timeline, code copy and action buttons follow their message in tab order.
-    private IEnumerable<Button> ActivityButtons => TranscriptButtons(MessagesPanel);
+    private IEnumerable<Button> ActivityButtons => TranscriptButtons(MessagesPanel).Concat(TranscriptButtons(TurnActions));
 
     private static IEnumerable<Button> TranscriptButtons(Panel panel)
     {

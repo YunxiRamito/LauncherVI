@@ -32,6 +32,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     private bool _hasSelectedSection;
     private bool _reduceMotion;
     private LauncherJob? _job;
+    private LauncherJob? _cancelledByButton;
     private string? _actionNoticeKey;
     private Brush _cardBrush = null!;
     private Brush _lineBrush = null!;
@@ -712,9 +713,10 @@ public sealed partial class LauncherRepositoryPane : UserControl
             ShowActionNotice("shaderCleanupBusy");
             return;
         }
+        var download = new RepositoryDownloadTrace(version.Name) { TargetBuild = build.Id, AssetId = build.Asset.AssetId };
         if (version.Retired || !build.Asset.IsUsable)
         {
-            MainWindow.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild");
+            MainWindow.ReportLaunchFailure("deploy-install", repo: repository.Repo, operation: "NoBuild", download: download);
             ShowActionNotice("repositoryActionUnavailable");
             return;
         }
@@ -760,7 +762,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         {
             if (!installed && !token.IsCancellationRequested && job.State != LauncherJobState.Cancelled && ReferenceEquals(_job, job))
                 MainWindow.ReportLaunchFailure(stage, error: error, repo: repository.Repo, operation: failureOperation,
-                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
         }
 
         try
@@ -768,7 +770,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), progress,
-                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir).ConfigureAwait(true);
+                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
             token.ThrowIfCancellationRequested();
@@ -825,6 +827,14 @@ public sealed partial class LauncherRepositoryPane : UserControl
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested || job.State == LauncherJobState.Cancelled)
         {
+            // Do not report voluntary cancellation as a failure. If the mirror already
+            // failed, record the transport failure and how the subsequent fallback ended.
+            if (ReferenceEquals(_cancelledByButton, job) && download is { MirrorTransferFailed: true, Fallback: "cancelled" })
+            {
+                download.CancelledFallbackByUser = true;
+                MainWindow.ReportLaunchFailure("deploy-download", repo: repository.Repo, operation: "Network",
+                    elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
+            }
             row.DemoStatus.Text = Get("repositoryDemoStepStopped");
         }
         catch (Exception error) when (error is IOException or HttpRequestException or InvalidDataException
@@ -846,6 +856,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             {
                 job.Finish(installed ? LauncherJobState.Done : LauncherJobState.Failed);
                 _job = null;
+                _cancelledByButton = null;
                 DemoCancelButton.Visibility = Visibility.Collapsed;
                 row.InstallButton.IsEnabled = SelectedVersion(row) is { Retired: false };
                 row.DemoBar.Visibility = Visibility.Collapsed;
@@ -862,6 +873,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
     {
         if (_job is null)
             return;
+        _cancelledByButton = _job;
         _job.Cancel();
         DemoProgressStep.Text = Get("repositoryDemoStepStopped");
     }

@@ -12,6 +12,8 @@
     <Compile Include="../../src/Ai/AiIssueDraft.cs" Link="AiIssueDraft.cs" />
     <Compile Include="AiIssueDraftChecks.cs" />
     <Compile Include="../../src/Ai/AiConversationStore.cs" Link="AiConversationStore.cs" />
+    <Compile Include="../../src/Ai/AiTurnRecovery.cs" Link="AiTurnRecovery.cs" />
+    <Compile Include="../../src/Ai/AiDiagnosticEvidence.cs" Link="AiDiagnosticEvidence.cs" />
     <Compile Include="AiReplyPresentationChecks.cs" />
     <Compile Include="../../src/Ai/AiDiagnosticReport.cs" Link="AiDiagnosticReport.cs" />
     <Compile Include="../../src/Ai/AiReasoningPolicy.cs" Link="AiReasoningPolicy.cs" />

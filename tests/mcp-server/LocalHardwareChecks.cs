@@ -123,6 +123,41 @@ internal static class LocalHardwareChecks
             check(stats.ForRepo("tiny")["reason"]?.GetValue<string>() == "insufficient_samples" &&
                   stats.ForRepo("tiny")["avgFps"] is null && stats.ForRepo("zero")["reason"]?.GetValue<string>() == "no_fps_samples",
                   "Zero and insufficient samples are distinguished without guessing FPS");
+            var context = new JsonObject { ["catalogStatus"] = "ready" };
+            var fresh = McpStarScoutSamples.Read(cache, hybrid, context);
+            JsonObject Row(string name, string sample, bool compatible = true)
+            {
+                var observation = fresh.ForRepo(sample);
+                if (compatible) observation["compatibleVersion"] = "v2";
+                return new() { ["repoId"] = name, ["downloadable"] = true, ["performance"] = observation };
+            }
+            var rows = new JsonArray(Row("a", "port"), Row("b", "incomplete"), Row("c", "port", false),
+                Row("d", "tiny"), Row("e", "other"));
+            JsonObject Compare(string locale = "en") => McpStarScoutSamples.Compare(context, rows, locale);
+            var ranking = Compare();
+            check(ranking["listed"]!.GetValue<int>() == 5 && ranking["compatible"]!.GetValue<int>() == 4 &&
+                ranking["withSamples"]!.GetValue<int>() == 2 && ranking["preferredRepo"] == null &&
+                ranking["reason"]!.GetValue<string>() == "missing_quartiles", "coverage excludes incompatible, sparse and different GPUs");
+            rows[1]!["performance"]!["fpsRange"] = new JsonArray(18d, 25d);
+            check(Compare()["reason"]!.GetValue<string>() == "overlapping_quartiles", "overlapping observations lack a clear winner");
+            rows[1]!["performance"]!["fpsRange"] = new JsonArray(18d, 23d);
+            check(Compare()["reason"]!.GetValue<string>() == "limited_samples", "small groups cannot decide the preferred port");
+            rows[0]!["performance"]!["fpsSamples"] = 14;
+            rows[1]!["performance"]!["fpsSamples"] = 17;
+            check(Compare()["preferredRepo"]?.GetValue<string>() == "a" && Compare()["confidence"]?.GetValue<string>() == "moderate",
+                "adequate same-GPU evidence and separated ranges can suggest one compatible candidate");
+            check(new[] { "zh-CN", "zh-TW", "en", "ja" }.Select(l => Compare(l)["guidance"]!.GetValue<string>()).Distinct().Count() == 4,
+                "comparison guidance in all four languages");
+            context["catalogTruncated"] = true;
+            check(Compare()["preferredRepo"] == null && Compare()["candidatesByMedian"] == null, "partial catalog cannot rank");
+            context["catalogTruncated"] = false;
+            context["catalogStatus"] = "offline";
+            check(Compare()["reason"]!.GetValue<string>() == "catalog_unverified", "offline catalog cannot recommend downloads");
+            context["catalogStatus"] = "ready";
+            File.SetLastWriteTimeUtc(cache, DateTime.UtcNow.AddDays(-2));
+            _ = McpStarScoutSamples.Read(cache, hybrid, context);
+            check(Compare()["reason"]!.GetValue<string>() == "stale_cache" && Compare()["preferredRepo"] == null,
+                "stale observations are historical only");
         }
         finally { File.Delete(cache); }
         var malformed = reader.Normalize("""

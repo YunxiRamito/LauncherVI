@@ -11,6 +11,7 @@ namespace LauncherVI.Engine;
 /// <summary>Handled operation failures are separate from process crashes and never trigger rollback.</summary>
 internal sealed record LauncherFailureReport(string Source, string Type, string Message, string Frames, string Repo, string InstalledVersion)
 {
+    internal CrashOperation? Context { get; init; }
     private static readonly Dictionary<string, long> Recent = new();
     private static string Classify(string text, Exception? cause, int? status, int? win32, int? exit, string operation)
     {
@@ -39,7 +40,8 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
     }
 
     internal static LauncherFailureReport? Create(string stage, string? detail, Exception? error,
-        int? exitCode, string? officialRepo, string? operation, double? elapsedSeconds, string? installedVersion)
+        int? exitCode, string? officialRepo, string? operation, double? elapsedSeconds, string? installedVersion,
+        CrashOperation? context = null)
     {
         if (stage is not ("deploy-catalog" or "deploy-install" or "deploy-download" or "deploy-update"
             or "launch-preflight" or "launch-game-dir" or "launch-archives" or "launch-cache" or "launch-plan"
@@ -62,7 +64,7 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
         // Never copy arbitrary installed names or a custom repository's version.
         string version = repo is not ("custom" or "unknown") && installedVersion is { Length: <= 40 }
             && Regex.IsMatch(installedVersion,
-                @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+)?)\z")
+                @"\A(?:[0-9]{8}_[0-9]+|v[0-9]{4}-r[0-9]+|(?:v|amd-)?[0-9]+(?:[.-][0-9]+){1,5}(?:-rc\.[0-9]+|-hotfix[0-9]+)?)\z")
             ? installedVersion : "unknown";
         int? http = (int?)(error as HttpRequestException)?.StatusCode;
         // The outer HTTP error knows the failed phase. GetBaseException can
@@ -93,12 +95,21 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             + $" arch={RuntimeInformation.ProcessArchitecture} cpuCount={Environment.ProcessorCount}";
         return new(source, $"{source}.{stage}.{reason}", summary,
             $"stage={stage} repo={repo} op={op} exception={type} exit={exitCode?.ToString("X8") ?? "-"}\n" +
-            string.Join('\n', frames), repo, version);
+            string.Join('\n', frames), repo, version)
+        {
+            Context = (context ?? new()) with
+            {
+                InstalledVersion = version == "unknown" ? null : version,
+                RuntimeMs = stage == "launch-early-exit" && op != "Custom" && elapsedSeconds is >= 0 and <= 86400
+                    ? (long)(elapsedSeconds.Value * 1000) : null
+            }
+        };
     }
 
     internal bool ShouldQueue(long now)
     {
-        string key = Type + "|" + Frames + "|" + InstalledVersion;
+        string key = string.Join("|", Type, Frames, InstalledVersion, Context?.TargetVersion,
+            Context?.TargetBuild, Context?.AssetId, Context?.DownloadSource, Context?.FallbackResult);
         lock (Recent)
         {
             if (Recent.TryGetValue(key, out long last) && now - last < 60000) return false;
@@ -111,5 +122,5 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
     internal string? Write(string version, string queue, string locale, NativeFault? fault = null) =>
         LauncherCrashReporter.WriteCrashReceipt(version, Source, exceptionTypeOverride: Type,
             messageOverride: Message, stackTraceOverride: Frames, selectedRepo: Repo,
-            locale: locale, queueDirectory: queue, includeLauncherLog: false, nativeFault: fault);
+            locale: locale, queueDirectory: queue, includeLauncherLog: false, nativeFault: fault, operation: Context);
 }

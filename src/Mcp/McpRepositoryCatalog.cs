@@ -68,9 +68,14 @@ internal static class McpRepositoryCatalog
 
         var samples = hardware is null ? null : McpStarScoutSamples.Read(
             Path.Combine(LauncherPaths.DataDir, "portwatch-cache", "site-stats.json"), hardware, result);
+        // Inventory.Name can be a family label ("GeForce RTX 40"). Use the exact
+        // hardware reader model for samples and classify it separately for build matching.
+        GpuAdapter[] primaryAdapters = result["performanceGpu"]?.GetValue<string>() is { } gpu
+            ? [LauncherGpuInventory.Classify(gpu)] : [];
+        bool compare = samples != null && filter.Length == 0 && offset == 0;
         // The official API truncates a tool message at 24k characters. Keep whole, valid JSON
         // rows and reserve space for counts and fallback information even for very large installs.
-        int remaining = 22_000 - result.ToJsonString().Length;
+        int remaining = (compare ? 20_500 : 22_000) - result.ToJsonString().Length;
         while (remaining < 15_000 && installed.Count > 0)
         {
             remaining += installed[^1]!.ToJsonString().Length;
@@ -121,7 +126,12 @@ internal static class McpRepositoryCatalog
             }
             row["nextVersionOffset"] = offset + listed.Count < versions.Count ? offset + listed.Count : null;
             if (samples is not null)
-                row["performance"] = samples.ForRepo(repo.Repo);
+            {
+                var sample = samples.ForRepo(repo.Repo);
+                sample["compatibleVersion"] = primaryAdapters.Length == 0 ? null : versions.FirstOrDefault(v =>
+                    v.Builds.Any(b => b.Asset.IsUsable && RepositoryBuildMatcher.IsCompatible(b, primaryAdapters)))?.Name;
+                row["performance"] = sample;
+            }
             int length = row.ToJsonString().Length + 1;
             while (length > remaining && listed.Count > 1)
             {
@@ -137,6 +147,7 @@ internal static class McpRepositoryCatalog
             remaining -= length;
             rows.Add(row);
         }
+        if (compare) result["scoutComparison"] = McpStarScoutSamples.Compare(result, rows, language);
         return new McpToolResult(result, IsError: catalog is null);
     }
 

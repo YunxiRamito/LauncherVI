@@ -68,10 +68,12 @@ internal static partial class RepositoryDownloadRoutes
         return quota;
     }
 
-    internal static async Task<Uri> ResolveAsync(Uri original, long requiredBytes, CancellationToken cancellation, long offset = 0)
+    internal static async Task<Uri> ResolveAsync(Uri original, long requiredBytes, CancellationToken cancellation, long offset = 0,
+        Action? onCcAttempt = null)
     {
         var settings = Settings();
         if (!settings.UseCc || !IsR2(original)) return original;
+        onCcAttempt?.Invoke();
         using var client = Client(settings.Handler);
         return await ResolveCcAsync(client, original, requiredBytes, offset, settings.Auto, cancellation).ConfigureAwait(false);
     }

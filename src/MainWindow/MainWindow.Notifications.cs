@@ -117,7 +117,9 @@ public sealed partial class MainWindow
 
     private async Task ShowGameCrashDialogAsync(string reason, int exitCode, string diagnosticReport,
         bool decoys = true, NvidiaProfileCrashFix? nvidiaProfileFix = null,
-        Rdna4UpscalerCrashFix? rdna4UpscalerFix = null)
+        Rdna4UpscalerCrashFix? rdna4UpscalerFix = null,
+        string? runRepo = null, string? runVersion = null, double? runtimeSeconds = null,
+        DateTimeOffset? occurredAt = null)
     {
         if (_closed || _errorDialogOpen || Root.XamlRoot is not { } xamlRoot)
             return;
@@ -280,8 +282,13 @@ public sealed partial class MainWindow
                 Summary: reason,
                 ExitCode: exitCode,
                 Stage: "game_crash",
-                RepoId: SelectedRepository,
-                LogExcerpt: diagnosticReport);
+                RepoId: runRepo ?? SelectedRepository,
+                LogExcerpt: diagnosticReport)
+            {
+                Version = runVersion,
+                RuntimeSeconds = runtimeSeconds,
+                OccurredAt = occurredAt,
+            };
             dialog.Hide();
         };
         AttachDialogBackSound(dialog);

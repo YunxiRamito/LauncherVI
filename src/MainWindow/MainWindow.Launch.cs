@@ -32,14 +32,14 @@ public sealed partial class MainWindow
 
     // Late callbacks may only report failures for their own launch.
     private void ReportLaunchJobFailure(LauncherJob job, string stage, string? detail = null,
-        Exception? error = null, int? exitCode = null, string? operation = null)
+        Exception? error = null, int? exitCode = null, string? operation = null, RepositoryDownloadTrace? download = null)
     {
         if (!ReferenceEquals(_launchJob, job) || _launchFailureReported || _closed || _forceStoppedByUser ||
             _launchCancellation?.IsCancellationRequested != false || job.State == LauncherJobState.Cancelled)
             return;
         _launchFailureReported = true;
         ReportLaunchFailure(stage, detail, error, exitCode, job.Repo, operation,
-            (DateTime.UtcNow - (_launchFlowStartedAt ?? job.StartedAt)).TotalSeconds);
+            (DateTime.UtcNow - (_launchFlowStartedAt ?? job.StartedAt)).TotalSeconds, download: download);
     }
 
     private DateTime? _launchFlowStartedAt;
@@ -1417,6 +1417,7 @@ public sealed partial class MainWindow
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
         string targetVersion = wanted.Length > 0 ? wanted : installed?.Version ?? string.Empty;
+        var download = new RepositoryDownloadTrace(VersionFor(repo, wanted)?.Name);
         if (RepositoryInstallAction(installed, wanted) is null)
         {
             // 退役版本没有线上副本可以重新校验或重下：即使端口记录写着同一个版本号，
@@ -1428,7 +1429,7 @@ public sealed partial class MainWindow
             if (verified is null)
             {
                 const string localInvalid = "已下架版本的本地文件未通过校验，无法启动。请重新选择仓库版本或重新安装。";
-                ReportLaunchJobFailure(job, "deploy-install", localInvalid, operation: "NoVersion");
+                ReportLaunchJobFailure(job, "deploy-install", localInvalid, operation: "NoVersion", download: download);
                 job.Log(localInvalid, "error");
                 await FailAsync(_text.Get("launchDeployFailedTitle"), localInvalid).ConfigureAwait(true);
                 return null;
@@ -1479,12 +1480,12 @@ public sealed partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 ReportLaunchJobFailure(job, "deploy-catalog", error: error,
-                    operation: error is OperationCanceledException ? "Timeout" : null);
+                    operation: error is OperationCanceledException ? "Timeout" : null, download: download);
                 await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
                 return null;
             }
             result = await LauncherRepositoryInstall
-                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token)
+                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download)
                 .ConfigureAwait(true);
         }
         if (!result.Ok)
@@ -1493,7 +1494,7 @@ public sealed partial class MainWindow
             string stage = result.Failure is RepositoryInstallFailure.Network or RepositoryInstallFailure.Quota
                 or RepositoryInstallFailure.Authorization ? "deploy-download" : "deploy-install";
             if (result.Failure != RepositoryInstallFailure.MirrorQuota)
-                ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString());
+                ReportLaunchJobFailure(job, stage, result.Message, error: result.Cause, operation: result.Failure.ToString(), download: download);
             job.Log(result.Message, "error");
             await FailAsync(_text.Get("launchDeployFailedTitle"), DescribeInstallFailure(result), result.PublicDownload404)
                 .ConfigureAwait(true);
@@ -2488,6 +2489,7 @@ public sealed partial class MainWindow
         bool outcomeReported = false;
         bool exitCodeKnown = false;
         double? processSeconds = null;
+        DateTimeOffset? processExitedAt = null;
         runVersion ??= LauncherRuntime.InstalledFor(repo)?.Version;
         LauncherNativeFault? nativeExit = null;
         bool knownStart = true;
@@ -2518,6 +2520,7 @@ public sealed partial class MainWindow
                     try
                     {
                         DateTime exitedUtc = process.ExitTime.ToUniversalTime();
+                        processExitedAt = new DateTimeOffset(exitedUtc);
                         processSeconds = Math.Max(0, (exitedUtc - startedUtc).TotalSeconds);
                         // A custom executable's filename may itself contain private information.
                         if (repo != CustomRepositoryId && plan is not null)
@@ -2735,7 +2738,9 @@ public sealed partial class MainWindow
                 catch (OperationCanceledException) { }
             }
             await ShowGameCrashDialogAsync(reason, code, diagnosticReport,
-                nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix).ConfigureAwait(true);
+                nvidiaProfileFix: nvFix, rdna4UpscalerFix: rdna4Fix,
+                runRepo: repo, runVersion: runVersion, runtimeSeconds: processSeconds,
+                occurredAt: processExitedAt).ConfigureAwait(true);
         }
         finally
         {

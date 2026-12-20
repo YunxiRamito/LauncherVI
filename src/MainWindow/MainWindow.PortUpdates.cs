@@ -231,13 +231,14 @@ public sealed partial class MainWindow
                 PreferencesPane.SetPortUpdateProgress(targets.Length, done, note);
 
                 var job = LauncherRuntime.Jobs.Start("update", repo, repo);
+                var download = new RepositoryDownloadTrace(targetVersion);
                 LauncherJobState state = LauncherJobState.Failed;
                 DeployOutcome? outcome = null;
                 string? failure = null;
                 try
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, job.Token);
-                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token).ConfigureAwait(true);
+                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token, download).ConfigureAwait(true);
                     linked.Token.ThrowIfCancellationRequested();
                     if (outcome.Ok)
                         state = LauncherJobState.Done;
@@ -248,7 +249,7 @@ public sealed partial class MainWindow
                             skippedReason ??= outcome.Error;
                         else if (!_closed)
                             ReportLaunchFailure("deploy-update", outcome.Error, repo: repo,
-                                operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                                operation: silent ? "Automatic" : "Manual", elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
                     }
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested || job.Token.IsCancellationRequested)
@@ -262,7 +263,7 @@ public sealed partial class MainWindow
                     if (!_closed && !cancellation.IsCancellationRequested && !job.Token.IsCancellationRequested)
                         ReportLaunchFailure("deploy-update", error: error, repo: repo,
                             operation: error is OperationCanceledException ? "Timeout" : silent ? "Automatic" : "Manual",
-                            elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
+                            elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds, download: download);
                     throw;
                 }
                 finally

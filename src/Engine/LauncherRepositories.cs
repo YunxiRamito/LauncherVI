@@ -1246,6 +1246,18 @@ internal sealed class RepositoryAuthorizationException : Exception
 
 internal readonly record struct RepositoryDownloadOutcome(string File, long Bytes, bool Reused);
 
+// Per operation, never shared across retries of unrelated assets or parallel jobs.
+internal sealed class RepositoryDownloadTrace(string? targetVersion)
+{
+    internal string? TargetVersion { get; set; } = targetVersion;
+    internal string? TargetBuild { get; set; }
+    internal string? AssetId { get; set; }
+    internal string Source { get; set; } = "unknown";
+    internal string Fallback { get; set; } = "none";
+    internal bool MirrorTransferFailed { get; set; }
+    internal bool CancelledFallbackByUser { get; set; }
+}
+
 internal sealed class RepositoryPublicDownloadNotFoundException()
     : HttpRequestException("下载失败 HTTP 404", null, HttpStatusCode.NotFound)
 {
@@ -1458,8 +1470,9 @@ internal sealed class RepositoryDownloader
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
-        string? deployRoot = null, TimeSpan? idleTimeout = null)
+        string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null)
     {
+        if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
         cancellation.ThrowIfCancellationRequested();
         if (!asset.IsUsable)
@@ -1544,7 +1557,8 @@ internal sealed class RepositoryDownloader
             bool automatic = RepositoryDownloadRoutes.Automatic;
             try
             {
-                var route = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start, cancellation)
+                var route = await RepositoryDownloadRoutes.ResolveAsync(original, asset.SizeBytes - start, cancellation,
+                    onCcAttempt: () => { if (trace != null) trace.Source = "cc"; })
                     .ConfigureAwait(false);
                 if (route != original)
                     return await TransferAsync(route, mirror: true).ConfigureAwait(false);
@@ -1563,17 +1577,29 @@ internal sealed class RepositoryDownloader
                 }
                 // Quota can change between the preflight and GET. Switch once, without
                 // retrying CC or forwarding an account credential to the mirror.
+                if (trace != null) trace.MirrorTransferFailed = error is HttpRequestException;
                 ValidatePaths();
                 start = File.Exists(part) ? new FileInfo(part).Length : 0;
                 if (start >= asset.SizeBytes) start = 0;
             }
         }
-        return await TransferAsync(consoleUri, mirror: false).ConfigureAwait(false);
+        bool fallback = trace?.Source == "cc";
+        try
+        {
+            var outcome = await TransferAsync(consoleUri, mirror: false).ConfigureAwait(false);
+            if (fallback) trace!.Fallback = "succeeded";
+            return outcome;
+        }
+        catch
+        {
+            if (fallback) trace!.Fallback = cancellation.IsCancellationRequested ? "cancelled" : "failed";
+            throw;
+        }
 
         async Task<RepositoryDownloadOutcome> TransferAsync(Uri uri, bool mirror)
         {
             var attempt = await DownloadPartAsync(uri, asset, part, start, mirror ? null : accessToken, progress,
-                cancellation, timeout, ValidatePaths, retry: false, mirror: mirror).ConfigureAwait(false);
+                cancellation, timeout, ValidatePaths, retry: false, mirror: mirror, trace: trace).ConfigureAwait(false);
             if (attempt.Delay is { } delay)
             {
                 await Task.Delay(delay, cancellation).ConfigureAwait(false);
@@ -1582,7 +1608,7 @@ internal sealed class RepositoryDownloader
                 if (attempt.Received > 0 && new FileInfo(part).Length != attempt.Received)
                     throw new InvalidDataException("断点已变化，请重新下载");
                 attempt = await DownloadPartAsync(uri, asset, part, attempt.Received, mirror ? null : accessToken, progress,
-                    cancellation, timeout, ValidatePaths, retry: true, mirror: mirror).ConfigureAwait(false);
+                    cancellation, timeout, ValidatePaths, retry: true, mirror: mirror, trace: trace).ConfigureAwait(false);
             }
             ValidatePaths();
             var writeTime = File.GetLastWriteTimeUtc(part);
@@ -1618,8 +1644,9 @@ internal sealed class RepositoryDownloader
 
     private async Task<(long Received, TimeSpan? Delay)> DownloadPartAsync(Uri uri, RepositoryBuildAsset asset,
         string part, long start, string? accessToken, IProgress<(long Received, long Total)>? progress,
-        CancellationToken cancellation, TimeSpan timeout, Action validatePaths, bool retry, bool mirror)
+        CancellationToken cancellation, TimeSpan timeout, Action validatePaths, bool retry, bool mirror, RepositoryDownloadTrace? trace)
     {
+        if (trace != null) trace.Source = mirror ? "cc" : "console";
         Exception InvalidResponse(string message) =>
             mirror ? new HttpRequestException(message) : new InvalidDataException(message);
 
@@ -1650,6 +1677,13 @@ internal sealed class RepositoryDownloader
             finally { idle.CancelAfter(Timeout.InfiniteTimeSpan); }
         }
         using var response = await GetHeadersAsync().ConfigureAwait(false);
+        if (trace != null && !mirror && response.RequestMessage?.RequestUri is { IsAbsoluteUri: true } actual)
+            trace.Source = actual.GetLeftPart(UriPartial.Authority) switch
+            {
+                "https://dl.ramirinko.top" => "r2",
+                ConsoleBase or "https://console.vi.ramirinko.top" => "console",
+                _ => "unknown",
+            };
         if (mirror && response.StatusCode == HttpStatusCode.TooManyRequests)
             throw new RepositoryMirrorQuotaException();
         if (mirror && response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))

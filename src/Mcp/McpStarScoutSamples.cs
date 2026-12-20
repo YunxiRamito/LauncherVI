@@ -44,7 +44,18 @@ internal sealed class McpStarScoutSamples
             if (data.RootElement.ValueKind != JsonValueKind.Object ||
                 !data.RootElement.TryGetProperty("repos", out var repos) || repos.ValueKind != JsonValueKind.Array)
                 return Missing("invalid_cache");
-            result["performanceCachedAtUtc"] = File.GetLastWriteTimeUtc(path);
+            var cached = new DateTimeOffset(File.GetLastWriteTimeUtc(path));
+            result["performanceCachedAtUtc"] = cached;
+            var oldest = cached;
+            if (data.RootElement.TryGetProperty("totals", out var totals) && totals.ValueKind == JsonValueKind.Object &&
+                totals.TryGetProperty("updatedAt", out var at) && at.ValueKind == JsonValueKind.String &&
+                at.TryGetDateTimeOffset(out var updated))
+            {
+                result["performanceUpdatedAtUtc"] = updated;
+                if (updated < oldest) oldest = updated;
+            }
+            var now = DateTimeOffset.UtcNow;
+            result["performanceStale"] = oldest < now.AddDays(-1) || cached > now.AddMinutes(5);
             foreach (var repo in repos.EnumerateArray())
             {
                 if (repo.ValueKind != JsonValueKind.Object || !repo.TryGetProperty("repo", out var id) ||
@@ -62,6 +73,59 @@ internal sealed class McpStarScoutSamples
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Missing("cache_unreadable"); }
         catch (JsonException) { return Missing("invalid_cache"); }
+    }
+
+    // Mixed build/settings observations can suggest candidates, never predict this PC's FPS.
+    // Counts refer to observations. Do not interpret them as independent devices or a CI.
+    internal static JsonObject Compare(JsonObject result, JsonArray catalog, string language)
+    {
+        var eligible = new List<(string Repo, double Median, JsonArray? Range, int Count)>();
+        int compatible = 0;
+        foreach (var row in catalog.OfType<JsonObject>())
+        {
+            if (row["performance"] is not JsonObject sample || sample["compatibleVersion"] is null ||
+                row["downloadable"]?.GetValue<bool>() != true || row["repoId"]?.GetValue<string>() is not { } repo) continue;
+            compatible++;
+            if (sample["reason"]?.GetValue<string>() == "same_gpu" && sample["fpsSamples"]?.GetValue<int>() is >= 3 and var n &&
+                sample["medianFps"]?.GetValue<double>() is > 0 and var fps)
+                eligible.Add((repo, fps, sample["fpsRange"] as JsonArray, n));
+        }
+        var sorted = eligible.OrderByDescending(e => e.Median).ThenByDescending(e => e.Count)
+            .ThenBy(e => e.Repo, StringComparer.Ordinal).ToArray();
+        string? reason = result["catalogStatus"]?.GetValue<string>() != "ready" ? "catalog_unverified" :
+            result["catalogTruncated"]?.GetValue<bool>() == true ? "catalog_truncated" :
+            result["performanceSource"]?.GetValue<string>() != "star_scout_cache" ?
+                result["performanceReason"]?.GetValue<string>() ?? "unavailable" :
+            result["performanceStale"]?.GetValue<bool>() != false ? "stale_cache" :
+            compatible < 2 ? "insufficient_compatible_repos" :
+            sorted.Length < 2 ? "insufficient_same_gpu_coverage" : null;
+        bool comparable = reason == null;
+        if (comparable)
+        {
+            if (sorted.Any(e => e.Range == null)) reason = "missing_quartiles";
+            else if (sorted.Skip(1).Any(e => e.Range![1]!.GetValue<double>() >= sorted[0].Range![0]!.GetValue<double>()))
+                reason = "overlapping_quartiles";
+            else if (sorted.Any(e => e.Count < 10)) reason = "limited_samples";
+        }
+        string description = language switch
+        {
+            "en" or "en-US" => "Same GPU, mixed builds and settings. Show sample counts, median and 1% low when available. No FPS guarantee. Without a clear lead, explain the limits.",
+            "ja" or "ja-JP" => "同じ GPU の異なるビルドと設定を集計。サンプル数、中央値、1% Low を示し、比較できない理由も説明してください。実際の FPS は保証できません。",
+            "zh-TW" or "zh-Hant" => "同型號顯示卡，混合版本與設定。列出樣本數、中位數及可用的 1% 低幀，說明不可比原因，不保證實際幀率。",
+            _ => "同型号显卡，混合版本和设置。列出样本数、中位数及可用的 1% 低帧，说明不可比原因，不保证实际帧率。"
+        };
+        return new JsonObject
+        {
+            ["scope"] = "listed_repos_same_primary_gpu",
+            ["listed"] = catalog.Count,
+            ["compatible"] = compatible,
+            ["withSamples"] = eligible.Count,
+            ["confidence"] = !comparable ? "insufficient" : reason == null ? "moderate" : "limited",
+            ["reason"] = reason ?? "separated_quartiles",
+            ["preferredRepo"] = reason == null ? sorted[0].Repo : null,
+            ["candidatesByMedian"] = comparable ? new JsonArray(sorted.Take(3).Select(e => (JsonNode?)JsonValue.Create(e.Repo)).ToArray()) : null,
+            ["guidance"] = description
+        };
     }
 
     private static JsonObject Match(JsonElement repo, string normalized)

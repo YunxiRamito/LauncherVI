@@ -54,6 +54,9 @@ internal sealed record AiToolExecutionUpdate(
 
 internal sealed record AiTurnCallbacks
 {
+    internal AiTurnRecovery? Operation { get; init; }
+    internal AiErrorContext? Diagnostic { get; init; }
+    internal Action<AiTurnRecovery>? Checkpoint { get; init; }
     internal AiTurnMemory? Memory { get; init; }
     internal AiImportReceipt? ImportReceipt { get; init; }
     public Action? OnContextTrimmed { get; init; }
@@ -131,15 +134,55 @@ internal sealed class AiChatOrchestrator
         SettingsUndo.Clear();
     }
 
-    internal void RestoreHistory(IReadOnlyList<AiChatMessage> messages)
+    internal void RestoreHistory(IReadOnlyList<AiChatMessage> messages, string? recoveredSessionId = null)
     {
         ClearHistory();
+        if (Guid.TryParseExact(recoveredSessionId, "N", out _)) SessionId = recoveredSessionId!;
         _history.AddRange(messages);
         try { TrimHistory(_history); }
         catch (AiApiException) { _history.Clear(); throw; }
     }
 
     internal int LastTurnStart => _history.FindLastIndex(m => m.Role == "user");
+
+    // A continuation has no tool registry or dispatcher. Rebuild only the conclusion from
+    // bounded evidence, then commit a single question/answer pair on a valid terminal frame.
+    internal async Task ResumeConclusionAsync(AiTurnRecovery operation, AiTurnCallbacks callbacks, CancellationToken ct)
+    {
+        string originalSession = SessionId;
+        var answer = new StringBuilder();
+        bool done = false;
+        void Receive(AiStreamEvent frame)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (originalSession != SessionId) throw new OperationCanceledException(ct);
+            if (done || frame.Kind is AiStreamEventKind.ToolCalls or AiStreamEventKind.Error)
+                throw AiResponseReader.IncompleteStream();
+            if (frame.Kind == AiStreamEventKind.Delta && frame.DeltaText is { } text)
+            {
+                if (text.Length > AiConversationLimits.MaxContextChars - answer.Length) throw ContextTooLarge();
+                answer.Append(text);
+                callbacks.OnTextDelta?.Invoke(text);
+            }
+            if (frame.Quota is not null) callbacks.OnQuotaUpdated?.Invoke(frame.Quota);
+            if (frame.Moderation is not null) callbacks.OnModeration?.Invoke(frame.Moderation);
+            if (frame.Kind == AiStreamEventKind.Done && frame.FinishReason != "tool_calls") done = true;
+        }
+        ct.ThrowIfCancellationRequested();
+        await AiProtocolClient.StreamOfficialChatAsync(
+            [new AiChatMessage { Role = "user", Content = operation.ResumePrompt() }], null,
+            new JsonObject { ["launcherVersion"] = LauncherBuildInfo.DisplayVersion, ["jingjingVersion"] = 2,
+                ["finalAnswerOnly"] = true, ["jingjingTurn"] = operation.Metadata() },
+            operation.SessionId, Receive, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        string text = AiReplyPresentation.StripActions(answer.ToString(), out _);
+        if (!done || string.IsNullOrWhiteSpace(text)) throw AiResponseReader.IncompleteStream();
+        if (originalSession != SessionId) throw new OperationCanceledException(ct);
+        int start = LastTurnStart;
+        if (start >= 0 && _history[^1].Role == "tool") _history.RemoveRange(start, _history.Count - start);
+        AppendLocalTurn(operation.Question, text, true);
+        SessionId = operation.SessionId;
+    }
 
     internal void AppendLocalTurn(string question, string answer, bool official)
     {
@@ -342,7 +385,8 @@ internal sealed class AiChatOrchestrator
         bool plainOfficial = official && attachments is not { Count: > 0 };
         bool successReply = plainOfficial && AiToolRouting.IsSuccessReply(trimmed);
         bool greeting = plainOfficial && AiToolRouting.IsGreeting(trimmed);
-        bool noTools = successReply || greeting;
+        bool bundledDiagnostic = plainOfficial && AiDiagnosticEvidence.Supports(callbacks.Diagnostic);
+        bool noTools = successReply || greeting || bundledDiagnostic;
         var performance = _performance;
         bool trimmedHistory = TrimHistory(history, official);
         AiLocalCapabilitiesSnapshot localCapabilities = AiLocalCapabilities.Current;
@@ -442,6 +486,22 @@ internal sealed class AiChatOrchestrator
         string systemPrompt = BuildByokSystemPrompt(settings, turnState) + "\n\n" + AiHarnessReplyContract.ActionInstructions;
         string decryptedKey = settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : string.Empty;
         JsonObject? launcherContext = official ? BuildOfficialLauncherContext(noTools ? null : memes, turnState) : null;
+        var operation = official ? callbacks.Operation : null;
+        if (operation is not null) launcherContext!["jingjingTurn"] = operation.Metadata();
+        string? diagnosticEvidence = null;
+        if (bundledDiagnostic)
+        {
+            diagnosticEvidence = await AiDiagnosticEvidence.CollectAsync(callbacks.Diagnostic!, settings, localCapabilities,
+                fileSession, ct).ConfigureAwait(false);
+            if (turnSession != SessionId) throw new OperationCanceledException(ct);
+            launcherContext!["finalAnswerOnly"] = true;
+            launcherContext.Remove("launcherActions");
+            if (operation is not null)
+            {
+                operation = operation with { Evidence = diagnosticEvidence };
+                callbacks.Checkpoint?.Invoke(operation);
+            }
+        }
         if (greeting)
         {
             launcherContext!.Remove("launcherActions");
@@ -529,6 +589,20 @@ internal sealed class AiChatOrchestrator
             else if (official)
                 outbound = SelectAttachments(history, trimmed);
             var requestHistory = callbacks.Memory?.ForRequest(outbound, outbound.FindLastIndex(m => m.Role == "user"), official) ?? outbound;
+            if (diagnosticEvidence is not null || operation?.RetestContext is not null)
+            {
+                var enriched = requestHistory.ToList();
+                int userIndex = enriched.FindLastIndex(m => m.Role == "user");
+                if (userIndex >= 0)
+                {
+                    string question = enriched[userIndex].Content;
+                    if (diagnosticEvidence is not null)
+                        question = AiErrorContextFormatter.WithoutCompletedLog(question) + "\n\n" + diagnosticEvidence;
+                    if (operation?.RetestContext is { } retest) question += "\n\n" + retest;
+                    enriched[userIndex] = enriched[userIndex] with { Content = question };
+                }
+                requestHistory = enriched;
+            }
             if (streamOverride is not null)
             {
                 await streamOverride(requestHistory, roundTools, HandleEvent, ct).ConfigureAwait(false);
@@ -604,6 +678,11 @@ internal sealed class AiChatOrchestrator
                     ct.ThrowIfCancellationRequested();
                     if (turnSession != SessionId) throw new OperationCanceledException(ct);
                     JsonObject parsedArgs = arguments[completed];
+                    if (operation is not null)
+                    {
+                        operation = operation.Before(call.Name, parsedArgs);
+                        if (operation.Unconfirmed is not null) callbacks.Checkpoint?.Invoke(operation);
+                    }
                     long toolStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                     callbacks.OnToolUpdate?.Invoke(new AiToolExecutionUpdate(call.Name, call.Id, IsCompleted: false, Ok: true, Summary: "执行中…"));
 
@@ -667,8 +746,14 @@ internal sealed class AiChatOrchestrator
                     });
                     completed++;
                     trimmedHistory |= TrimHistory(journal, official);
-                    callbacks.OnToolUpdate?.Invoke(AiToolExecutionUpdate.Completed(call.Name, call.Id, ok, summary, resultJson)
-                        with { Duration = toolDuration });
+                    var update = AiToolExecutionUpdate.Completed(call.Name, call.Id, ok, summary, resultJson)
+                        with { Duration = toolDuration };
+                    if (operation is not null)
+                    {
+                        operation = operation.After(update, resultJson);
+                        callbacks.Checkpoint?.Invoke(operation);
+                    }
+                    callbacks.OnToolUpdate?.Invoke(update);
                 }
             }
             finally

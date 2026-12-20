@@ -103,6 +103,127 @@ if (args.Contains("--quota-only") || args.Length == 0)
     }
 }
 
+if (args.Contains("--recovery-only"))
+{
+    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u })
+    {
+        var report = new AiErrorContext("crash", "ignored", unchecked((int)code), "game_crash", LogExcerpt: "SECRET-LOG")
+        {
+            Version = "0.8.1.1", RuntimeSeconds = code == 0x887A0005 ? 30.001 : 30, OccurredAt = DateTimeOffset.UnixEpoch
+        };
+        int calls = 0;
+        var evidence = await AiDiagnosticEvidence.CollectAsync(report, true, true, (name, inputArgs, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            if (name == "site_diagnose_error")
+            {
+                if (inputArgs.Count != 1 || inputArgs["exitCode"]!.GetValue<string>() != $"0x{code:X8}")
+                    throw new InvalidDataException();
+                return Task.FromResult("""{"matchedGuides":[{"title":"guide-one","url":"SECRET-URL"}]}""");
+            }
+            if (name == "read_local_skill") return Task.FromResult("""{"matches":[{"content":"local-guide"}]}""");
+            return Task.FromResult("""{"launcherLogTail":["SECRET-LOG"],"runtimeHealth":{"vcRedistPresent":true}}""");
+        }, default);
+        Check(calls == 3 && evidence.Contains("guide-one") && evidence.Contains("local-guide") &&
+            evidence.Contains("vcRedistPresent=True") && evidence.Contains("0.8.1.1") &&
+            evidence.Contains("1970-01-01") && !evidence.Contains("SECRET-") &&
+            evidence.Contains(code == 0x887A0005 ? "runtime_exit" : "early_exit"),
+            $"Compact evidence uses three authorized reads with safe arguments for 0x{code:X8}");
+    }
+    var deniedContext = new AiErrorContext("crash", "ignored", unchecked((int)0xC0000005), "prelaunch");
+    int deniedCalls = 0;
+    var restricted = await AiDiagnosticEvidence.CollectAsync(deniedContext, false, true, (_, _, _) =>
+    {
+        deniedCalls++;
+        throw new UnauthorizedAccessException();
+    }, default);
+    Check(deniedCalls == 1 && restricted.Contains("denied") && restricted.Contains("disabled") &&
+        restricted.Contains("before_launch"), "Disabled sources are skipped and a denied site query is not a successful result");
+    Check(!AiDiagnosticEvidence.Supports(deniedContext with { ExitCode = 78 }) &&
+        AiDiagnosticEvidence.Phase(deniedContext with { Stage = "game_crash" }) == "unknown",
+        "Other errors and unknown elapsed times are not classified by guesswork");
+    var tempRoot = Path.Combine(Path.GetTempPath(), "ai-turn-" + Guid.NewGuid().ToString("N"));
+    const string testScope = "official-101";
+    var testStore = new AiRecoveryStore(tempRoot, testScope);
+    var sourceChat = new AiChatOrchestrator();
+    string input = AiErrorContextFormatter.FormatDiagnosticPrompt(new("闪退", "启动时退出", -1073741819,
+        LogExcerpt: "RECOVERY-PRIVATE-LOG"));
+    var turn = AiTurnRecovery.New(testScope, Guid.NewGuid(), sourceChat.SessionId, input, null);
+    int executions = 0, round = 0;
+    try
+    {
+        try
+        {
+            // The injected stream has no advertised registry. Use an ordinary prompt so the
+            // generated-report allowlist cannot mistake the fixture for an unavailable tool.
+            await sourceChat.SendUserMessageCoreAsync("Check the exit code", LauncherAiSettings.Defaults, new AiTurnCallbacks
+            {
+                Operation = turn, Checkpoint = state => Check(testStore.Save(state), "Checkpoint writes atomically")
+            }, (history, tools, emit, ct) =>
+            {
+                if (++round > 1) throw new IOException("interrupted");
+                emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("test-id", "get_diagnostics", "{}")]));
+                emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                return Task.CompletedTask;
+            }, (name, toolArgs, ct) =>
+            {
+                executions++;
+                return Task.FromResult((true, """{"exitCode":"0xC0000005","log":"PRIVATE-TOOL"}""", "ok"));
+            }, default);
+        }
+        catch (IOException) { }
+        var restored = new AiRecoveryStore(tempRoot, testScope).Read(null)!;
+        Check(executions == 1 && restored is { CanResume: true } && restored.OperationId == turn.OperationId, "Recovery after restart finds the executed operation");
+        Check(!restored!.ResumePrompt().Contains("RECOVERY-PRIVATE-LOG") && !restored.ResumePrompt().Contains("PRIVATE-TOOL"),
+            "No logs or raw results in the resumed request");
+        Check(!Encoding.UTF8.GetString(File.ReadAllBytes(Directory.GetFiles(tempRoot, "*.bin", SearchOption.AllDirectories).Single())).Contains(turn.OperationId),
+            "Recovery storage is encrypted");
+        Check(new AiRecoveryStore(tempRoot, "official-202").Read(null) is null, "Switching account does not expose evidence");
+        var uncertain = restored.Before("file_write", new JsonObject());
+        var queued = restored.After(new("download_repository", "req", true, true, "requested", Status: "download_requested"), "{}");
+        Check(!queued.CanResume && !queued.After(new("get_diagnostics", "read", true, true, "ok"), "{}").CanResume,
+            "A queued download does not count as a confirmed installation");
+        Check(!uncertain.CanResume && testStore.Save(uncertain) && testStore.Read(null)?.Unconfirmed == "file_write",
+            "A write of unknown status is never replayed or asserted successful");
+        var resumed = restored with { AttemptIndex = 1 };
+        var secondChat = new AiChatOrchestrator();
+        secondChat.RestoreHistory([], restored.SessionId);
+        Check(secondChat.SessionId == restored.SessionId, "Recover the transport ID for post-restart feedback and follow-ups");
+        int modelCalls = 0;
+        AiProtocolClient.StreamHandler = (history, tools, emit, ct) =>
+        {
+            modelCalls++;
+            Check(tools is null && history.Count == 1 && history[0].Content.Contains("get_diagnostics") &&
+                AiProtocolClient.SentContext?["jingjingTurn"]?["operationId"]?.GetValue<string>() == turn.OperationId &&
+                AiProtocolClient.SentContext?["finalAnswerOnly"]?.GetValue<bool>() == true,
+                "No tools or repeated writes in a continuation");
+            emit(new(AiStreamEventKind.Delta, DeltaText: "Check the module."));
+            return Task.CompletedTask;
+        };
+        await secondChat.ResumeConclusionAsync(resumed, new(), default);
+        Check(secondChat.History.Count == 2 && secondChat.SessionId == turn.SessionId && executions == 1,
+            "Commit one complete turn under the original session");
+        try { await secondChat.ResumeConclusionAsync(resumed, new(), new CancellationToken(true)); }
+        catch (OperationCanceledException) { }
+        Check(modelCalls == 1, "Cancellation does not contact the model again");
+        var feedback = resumed with { Answer = "Check the module.", Retest = "unresolved" };
+        Check(testStore.Save(feedback) && testStore.Save(feedback) && Directory.GetFiles(tempRoot, "*.bin", SearchOption.AllDirectories).Length == 1,
+            "Feedback updates the same operation");
+        var next = AiTurnRecovery.New(testScope, turn.ConversationId, turn.SessionId, "another question", testStore.Read(null));
+        Check(next.PreviousOperationId == turn.OperationId && next.OperationId != turn.OperationId &&
+            next.RetestContext!.Contains("Check the module."), "Next turn remembers the unsuccessful step without replay");
+        testStore.Delete(turn.ConversationId);
+        Check(testStore.Read(null) is null, "A dismissed checkpoint stays dismissed after restart");
+    }
+    finally
+    {
+        AiProtocolClient.StreamHandler = null;
+        if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+    }
+    Console.WriteLine($"Recovery: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
+
 if (args.Contains("--routing-only"))
 {
     await AiRoutingChecks.RunAsync(Check);
