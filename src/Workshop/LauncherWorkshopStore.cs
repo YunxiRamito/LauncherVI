@@ -529,8 +529,7 @@ internal static partial class LauncherWorkshopStore
             active.Add(r);
             if (r.Enabled)
                 enabled++;
-            if (!string.IsNullOrWhiteSpace(item.Version) &&
-                !string.Equals(r.Version, item.Version, StringComparison.OrdinalIgnoreCase))
+            if (HasModUpdate(r, item.Version))
                 outdated++;
         }
 
@@ -886,8 +885,12 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry? registry = null,
         HttpClient? httpClientOverride = null,
         Func<string, string?>? runningProcessChecker = null,
-        string language = "zh-CN")
+        string language = "zh-CN", WorkshopModUpdate? update = null)
     {
+        if (update is not null && (item != update.Item || installTargets is not [var only] ||
+            only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
+            throw new InvalidOperationException("Invalid workshop update selection.");
+
         if (installTargets.Count > 0 && !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new ModBatchOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language),
                 0, 0, installTargets.Count, []);
@@ -985,7 +988,7 @@ internal static partial class LauncherWorkshopStore
                             target: target,
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
-                            language: language);
+                            language: language, update: update);
                         if (res.Ok)
                             installedCount++;
                         else

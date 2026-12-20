@@ -4,7 +4,6 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
@@ -67,22 +66,7 @@ public sealed partial class WorkshopPane : UserControl
         _accentBrush = (Brush)Resources["WorkshopAccentBrush"];
         _accentSoftBrush = (Brush)Resources["WorkshopAccentSoftBrush"];
         _onAccentSoftBrush = (Brush)Resources["WorkshopOnAccentSoftBrush"];
-        if (_animateDetails)
-        {
-            var compositor = ElementCompositionPreview.GetElementVisual(McpServiceButton).Compositor;
-            var ease = compositor.CreateCubicBezierEasingFunction(new(0.16f, 1f), new(0.30f, 1f));
-            Microsoft.UI.Composition.ScalarKeyFrameAnimation Fade(float from, float to, int ms)
-            {
-                var fade = compositor.CreateScalarKeyFrameAnimation();
-                fade.Target = "Opacity";
-                fade.InsertKeyFrame(0, from);
-                fade.InsertKeyFrame(1, to, ease);
-                fade.Duration = TimeSpan.FromMilliseconds(ms);
-                return fade;
-            }
-            ElementCompositionPreview.SetImplicitShowAnimation(McpServiceButton, Fade(0, 1, 175));
-            ElementCompositionPreview.SetImplicitHideAnimation(McpServiceButton, Fade(1, 0, 120));
-        }
+        if (_animateDetails) LauncherButtonMotion.AttachFade(McpServiceButton);
         UpdateKindFilterVisuals();
     }
 
@@ -98,6 +82,7 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void RefreshLocalStateIfLoaded()
     {
+        _ = RecountModUpdatesAsync();
         if (!_loadedOnce)
             return;
         ReloadLocalState();
@@ -298,6 +283,11 @@ public sealed partial class WorkshopPane : UserControl
         {
             var snapshot = await LauncherWorkshopClient.FetchCatalogAsync(_lifetime).ConfigureAwait(true);
             _items = snapshot.Items;
+            if (snapshot.ExtensionsError is null)
+            {
+                _modUpdateCatalog = snapshot.Items;
+                _ = RecountModUpdatesAsync();
+            }
             _loadedOnce = true;
             _catalogNotice = !string.IsNullOrEmpty(snapshot.ExtensionsError) && !string.IsNullOrEmpty(snapshot.ThemesError)
                 ? T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。")
@@ -1063,12 +1053,20 @@ public sealed partial class WorkshopPane : UserControl
         if (!picker.Confirmed || (picker.InstallTargets.Count == 0 && picker.RemoveRecords.Count == 0))
             return;
 
+        await ApplyModSelectionAsync(item, picker, state, catalog, XamlRoot, dialogTheme, manageOnly);
+    }
+
+    private async Task ApplyModSelectionAsync(WorkshopItem item, ModRepoPickerResult picker, RowState state,
+        IReadOnlyList<WorkshopItem> catalog, XamlRoot root, LauncherDialogTheme dialogTheme,
+        WorkshopModConflict? manageOnly = null, WorkshopModUpdate? update = null)
+    {
+        string key = ItemKey(item.Kind, item.Id);
         // Prerequisite dependency resolution across selected install targets (cycle-safe).
         IReadOnlyList<WorkshopItem> dependenciesToInstall = [];
         if (picker.InstallTargets.Count > 0 && item.EffectiveDependencies.Count > 0)
         {
             var installedIds = ComputeInstalledExtensionIdsForTargets(picker.InstallTargets);
-            var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, _items, installedIds);
+            var depPlan = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog, installedIds);
             // Check the entire plan before downloading or installing any earlier dependency.
             var incompatible = depPlan.MissingDependencies.FirstOrDefault(
                 dep => dep.IsThemeBlocked(LauncherThemeSupport.IsSupported)
@@ -1087,7 +1085,7 @@ public sealed partial class WorkshopPane : UserControl
             }
             // The picker already disclosed the automatic VISE install per build.
             // Keep the existing confirmation for any other dependency or warning.
-            if (depPlan.MissingDependencies.Count == 1 &&
+            if (update is null && depPlan.MissingDependencies.Count == 1 &&
                 item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
                 LauncherWorkshopStore.IsViseRuntimePackage(depPlan.MissingDependencies[0]) &&
                 depPlan.UnresolvedDependencyIds.Count == 0 && !depPlan.CycleDetected)
@@ -1097,7 +1095,7 @@ public sealed partial class WorkshopPane : UserControl
             else if (depPlan.MissingDependencies.Count > 0 || depPlan.UnresolvedDependencyIds.Count > 0)
             {
                 bool proceed = await WorkshopModDialogs.ShowDependencyConfirmDialogAsync(
-                    XamlRoot,
+                    root,
                     dialogTheme,
                     item,
                     depPlan,
@@ -1110,6 +1108,7 @@ public sealed partial class WorkshopPane : UserControl
             }
         }
 
+        if (_lifetime.IsCancellationRequested) return;
         state.Busy = true;
         state.IsError = false;
         state.Progress = 0;
@@ -1120,8 +1119,33 @@ public sealed partial class WorkshopPane : UserControl
         _states[key] = state;
         RenderList();
 
+        ContentDialog? progress = null;
+        Task<ContentDialogResult>? progressClosed = null;
+        using var action = update is null ? null : CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        var cancellation = action?.Token ?? _lifetime;
         try
         {
+            // Take the same lease used by launch and repository deployments only after
+            // all confirmations. It is released before the result dialog is awaited.
+            using var operation = update is null ? null : LauncherRuntime.PortOperation.TryEnter();
+            if (update is not null)
+            {
+                if (operation is null)
+                {
+                    state.IsError = true;
+                    state.Message = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+                    return;
+                }
+                if (!await Task.Run(() => LauncherWorkshopStore.IsCurrentModUpdate(update), cancellation))
+                {
+                    state.IsError = true;
+                    state.Message = T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
+                    return;
+                }
+                cancellation.ThrowIfCancellationRequested();
+                progress = CreateModProgress(root, dialogTheme, item, state, action!);
+                progressClosed = LauncherDialog.ShowSerializedAsync(progress, "workshop");
+            }
             var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
 
             // Re-read the ledger after all dialogs, before any dependency, removal or download.
@@ -1154,6 +1178,7 @@ public sealed partial class WorkshopPane : UserControl
             // Install missing dependencies first in topological order, dispatching each by its Kind.
             foreach (var dep in dependenciesToInstall)
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (!LauncherWorkshopCatalogParser.IsAllowedPackageUrl(dep.PackageUrl, out _))
                 {
                     state.IsError = true;
@@ -1178,7 +1203,7 @@ public sealed partial class WorkshopPane : UserControl
                         dep,
                         requestedRepo: null,
                         extProgress,
-                        _lifetime,
+                        cancellation,
                         language: _language).ConfigureAwait(true);
 
                     if (!pluginDepRes.Ok)
@@ -1225,11 +1250,11 @@ public sealed partial class WorkshopPane : UserControl
                         double ratio = p.Total > 0 ? Math.Clamp((double)p.Received / p.Total, 0.0, 0.95) : 0;
                         ReportRowProgress(state, ratio);
                     });
-                    string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, _lifetime).ConfigureAwait(true);
+                    string downloaded = await _themeClient.DownloadAsync(dep.ThemeEntry, cacheDir, themeProgress, cancellation).ConfigureAwait(true);
                     try
                     {
                         var installedDepTheme = await _themeStore
-                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, _lifetime).ConfigureAwait(true);
+                            .InstallArchiveAsync(downloaded, dep.ThemeEntry.Id, cancellation).ConfigureAwait(true);
                         _themeRecords?.Record(installedDepTheme.Id, dep.ThemeEntry.Version, DateTimeOffset.UtcNow);
                     }
                     finally
@@ -1258,7 +1283,7 @@ public sealed partial class WorkshopPane : UserControl
                     missingTargets,
                     removeRecords: [],
                     extProgress,
-                    _lifetime,
+                    cancellation,
                     language: _language).ConfigureAwait(true);
 
                 if (depResult.InstalledCount > 0)
@@ -1278,13 +1303,14 @@ public sealed partial class WorkshopPane : UserControl
             state.Message = T("workshopDownloading", "正在下载并校验安装包…");
             RenderList();
 
+            cancellation.ThrowIfCancellationRequested();
             var batchResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
                 item,
                 picker.InstallTargets,
                 picker.RemoveRecords,
                 extProgress,
-                _lifetime,
-                language: _language).ConfigureAwait(true);
+                cancellation,
+                language: _language, update: update).ConfigureAwait(true);
 
             state.IsError = !batchResult.Ok;
             string message = batchResult.Summary;
@@ -1305,7 +1331,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         catch (OperationCanceledException)
         {
-            state.Message = string.Empty;
+            state.Message = update is null ? string.Empty : T("consoleStateCancelled", "已取消");
         }
         catch (Exception ex)
         {
@@ -1316,7 +1342,18 @@ public sealed partial class WorkshopPane : UserControl
         {
             state.Busy = false;
             state.ProgressBar = null;
+            _ = RecountModUpdatesAsync();
             RenderList();
+            if (progress is not null && progressClosed is not null)
+            {
+                if (_lifetime.IsCancellationRequested) progress.Hide();
+                else
+                {
+                    progress.Content = LauncherDialog.Scroll(new TextBlock { Text = state.Message, TextWrapping = TextWrapping.Wrap });
+                    progress.CloseButtonText = T("close", "关闭");
+                    await progressClosed;
+                }
+            }
         }
     }
 
@@ -1514,7 +1551,7 @@ public sealed partial class WorkshopPane : UserControl
                 Interlocked.Exchange(ref state.ProgressDispatchPending, 0);
                 if (!state.Busy)
                     return;
-                var bar = state.ProgressBar;
+                var bar = state.DialogProgress ?? state.ProgressBar;
                 if (bar is null)
                     return;
                 double current = state.Progress;
@@ -1613,6 +1650,7 @@ public sealed partial class WorkshopPane : UserControl
         public string Message { get; set; } = string.Empty;
         public bool IsError { get; set; }
         public ProgressBar? ProgressBar { get; set; }
+        public ProgressBar? DialogProgress { get; set; }
         public long LastProgressUiTick;
         public int ProgressDispatchPending;
     }

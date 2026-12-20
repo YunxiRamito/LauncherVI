@@ -125,7 +125,8 @@ internal static partial class LauncherWorkshopStore
         LauncherWorkshopRegistry registry,
         Func<string, string?>? runningProcessChecker,
         string language,
-        LocalModMigration? migration = null)
+        LocalModMigration? migration = null,
+        WorkshopModUpdate? update = null)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -177,6 +178,9 @@ internal static partial class LauncherWorkshopStore
                 "Choose a plugin ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
                 "プラグイン ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
+            return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
+                "The installation changed. Check for updates again.", "インストール状況が変わりました。もう一度更新を確認してください。"));
         if (migration is not null && previous is not null)
             return migration.Block("already_registered");
         var proxySet = new HashSet<string>(proxyFiles, StringComparer.OrdinalIgnoreCase);
@@ -261,19 +265,24 @@ internal static partial class LauncherWorkshopStore
                 if (preview || !check.Ok) return check;
             }
 
+            // A title-bar update may replace only unmodified tracked files. Use the same
+            // staging, collision checks and rollback as VISE, including disabled files.
+            bool protectFiles = vise || update is not null;
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (vise && previous is not null)
+            if (protectFiles && previous is not null)
             {
                 if (previous.InstallLayout != layout)
-                    throw new InvalidDataException("VISE layout conflict.");
+                    throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
                     string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? rel + DisabledSuffix : rel;
-                    if (!(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
-                                  : SafeVisePath(WithoutVisePrefix(rel))) ||
-                        !LauncherPaths.TryResolveInside(baseFull, actual, out string path))
-                        throw new InvalidDataException("Invalid VISE ledger path.");
+                    if ((vise && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
+                                  : SafeVisePath(WithoutVisePrefix(rel)))) ||
+                        !LauncherPaths.TryResolveInside(previous.InstalledPath, actual, out string path) ||
+                        LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
+                        new FileInfo(path).LinkTarget is not null)
+                        throw new InvalidDataException("Invalid Mod ledger path.");
                     if (File.Exists(path) && ViseFileMatches(previous, rel, path))
                         owned.Add(path);
                 }
@@ -291,7 +300,7 @@ internal static partial class LauncherWorkshopStore
                 if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
                     return new WorkshopOperationResult(false, $"目标目录包含不安全的符号链接：{pf.TargetRel}");
 
-                if (vise)
+                if (protectFiles)
                 {
                     bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
                         (File.Exists(path) && !owned.Contains(path));
@@ -317,10 +326,12 @@ internal static partial class LauncherWorkshopStore
 
             // Clean up previously tracked files for this exact target build (safe proxy check inside CleanupTrackedModFiles).
             bool preserveDisabledState = previous is not null && !previous.Enabled;
-            if (vise)
+            if (protectFiles)
             {
                 foreach (string path in owned)
                 {
+                    if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _))
+                        throw new InvalidDataException("Mod file changed before backup.");
                     string backup = Path.Combine(tempStage, $"prior-{backups.Count}");
                     File.Move(path, backup);
                     backups.Add((path, backup));
@@ -341,14 +352,16 @@ internal static partial class LauncherWorkshopStore
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
                 string? destParent = Path.GetDirectoryName(destFull);
+                if (protectFiles && LauncherPaths.HasReparsePoint(baseFull, destParent ?? baseFull))
+                    throw new InvalidDataException("Mod destination changed during installation.");
                 if (migration is null && !string.IsNullOrEmpty(destParent))
                     Directory.CreateDirectory(destParent);
                 if (migration is not null)
                     migration.CreateFile(pf.StagedPath, destFull, pf.Sha256);
                 else
                 {
-                    File.Copy(pf.StagedPath, destFull, overwrite: !vise);
-                    if (vise) created.Add(destFull);
+                    File.Copy(pf.StagedPath, destFull, overwrite: !protectFiles);
+                    if (protectFiles) created.Add(destFull);
                 }
 
                 trackedRelFiles.Add(pf.TargetRel);
@@ -412,21 +425,30 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            if (!preview && vise && !committed)
+            if (!preview && (vise || update is not null) && !committed)
             {
                 bool restored = true;
                 foreach (string file in created)
                 {
-                    try { File.Delete(file); }
+                    try
+                    {
+                        if (LauncherPaths.TryResolveFileInside(baseFull, file, out _)) File.Delete(file);
+                        else restored = false;
+                    }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
                 foreach (var (original, backup) in backups)
                 {
-                    try { File.Move(backup, original); }
+                    try
+                    {
+                        if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(original) ?? baseFull))
+                            restored = false;
+                        else File.Move(backup, original);
+                    }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
                 if (!restored)
-                    LauncherLog.Write("workshop", $"VISE rollback incomplete, retained staged backups at {tempStage}");
+                    LauncherLog.Write("workshop", $"Mod rollback incomplete, retained staged backups at {tempStage}");
                 else
                     LauncherPaths.DeleteTree(tempStage);
             }

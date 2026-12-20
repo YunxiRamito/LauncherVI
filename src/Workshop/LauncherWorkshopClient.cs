@@ -18,6 +18,17 @@ internal static class LauncherWorkshopClient
         return client;
     }
 
+    internal static async Task<(IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt)>
+        FetchExtensionsAsync(CancellationToken cancellation)
+    {
+        using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+        using var client = CreateWebsiteClient(TimeSpan.FromSeconds(12));
+        using var response = await client.GetAsync(LauncherWorkshopCatalogParser.ExtensionsCatalogUrl, cancellation).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
+        return LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+    }
+
     internal static async Task<WorkshopCatalogSnapshot> FetchCatalogAsync(CancellationToken cancellation)
     {
         IReadOnlyList<WorkshopItem> extensions = [];
@@ -27,15 +38,7 @@ internal static class LauncherWorkshopClient
         string? themeError = null;
         LauncherThemeCatalog? themeCatalog = null;
 
-        var extTask = Task.Run(async () =>
-        {
-            using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
-            using var client = CreateWebsiteClient(TimeSpan.FromSeconds(12));
-            using var response = await client.GetAsync(LauncherWorkshopCatalogParser.ExtensionsCatalogUrl, cancellation).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
-            return LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
-        }, cancellation);
+        var extTask = Task.Run(() => FetchExtensionsAsync(cancellation), cancellation);
 
         var themeTask = Task.Run(async () =>
         {

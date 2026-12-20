@@ -183,9 +183,7 @@ internal static class WorkshopModDialogs
         {
             var existing = FindExisting(build);
             bool alreadyInstalled = existing is not null;
-            bool isOutdated = alreadyInstalled &&
-                              !string.IsNullOrWhiteSpace(targetVersion) &&
-                              !string.Equals(existing!.Version, targetVersion, StringComparison.OrdinalIgnoreCase);
+            bool isOutdated = alreadyInstalled && LauncherWorkshopStore.HasModUpdate(existing!, targetVersion);
             bool defaultChecked = isManagingExisting
                 ? alreadyInstalled
                 : isRecommended;
@@ -418,8 +416,7 @@ internal static class WorkshopModDialogs
                     {
                         toInstall.Add(build);
                     }
-                    else if (!string.IsNullOrWhiteSpace(targetVersion) &&
-                             !string.Equals(existing.Version, targetVersion, StringComparison.OrdinalIgnoreCase))
+                    else if (LauncherWorkshopStore.HasModUpdate(existing, targetVersion))
                     {
                         toInstall.Add(build);
                     }

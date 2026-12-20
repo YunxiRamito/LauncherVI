@@ -1,0 +1,136 @@
+using LauncherVI.Engine;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using System.IO;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Windows.Graphics;
+
+namespace LauncherVI;
+
+public sealed partial class MainWindow
+{
+    private LauncherTitleUpdates _titleUpdates = null!;
+    private int _pendingPorts, _pendingMods;
+    private bool _titleUpdateBusy;
+
+    private void InitializeTitleUpdates()
+    {
+        _titleUpdates = new LauncherTitleUpdates(TitleUpdateHost, (Style)Root.Resources["TitleUpdateButtonStyle"], _reduceMotion);
+        _titleUpdates.Requested += OnTitleUpdateRequested;
+        TitleBarContent.SizeChanged += (_, _) => Resize();
+        TitleBrand.SizeChanged += (_, _) => Resize();
+        TitleUpdateHost.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        TitleBarRight.SizeChanged += (_, _) => UpdateTitleHitRegions();
+        // Leave a drag target between the last update and the window commands.
+        void Resize()
+        {
+            _titleUpdates.Layout(TitleBarContent.ActualWidth - TitleBrand.ActualWidth - TitleBarContent.ColumnSpacing - 44);
+            UpdateTitleHitRegions();
+        }
+        PreferencesPane.ModUpdateCountChanged += count =>
+        {
+            _pendingMods = count;
+            RefreshTitleUpdates();
+        };
+    }
+
+    // SetTitleBar owns the drag area. Only pass the two command groups through to XAML.
+    private void UpdateTitleHitRegions()
+    {
+        if (_closed || !_customTitleBarRegistered || TitleBar.XamlRoot is not { } root) return;
+        try
+        {
+            double scale = root.RasterizationScale;
+            var regions = new List<RectInt32>(2);
+            foreach (var group in new[] { TitleUpdateHost, TitleBarRight })
+            {
+                if (group.ActualWidth <= 0 || group.ActualHeight <= 0) continue;
+                var pos = group.TransformToVisual(Root).TransformPoint(new(0, 0));
+                regions.Add(new RectInt32((int)Math.Floor(pos.X * scale), (int)Math.Floor(pos.Y * scale),
+                    (int)Math.Ceiling(group.ActualWidth * scale), (int)Math.Ceiling(group.ActualHeight * scale)));
+            }
+            InputNonClientPointerSource.GetForWindowId(AppWindow.Id)
+                .SetRegionRects(NonClientRegionKind.Passthrough, regions.ToArray());
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException)
+        {
+            LauncherLog.Write("ui", $"无法更新标题栏按钮区域：{error.Message}");
+        }
+    }
+
+    private void SetPortUpdateCount(int count)
+    {
+        _pendingPorts = count;
+        RefreshTitleUpdates();
+    }
+
+    private string? PendingLauncherVersion =>
+        _availableUpdate is { } release && _lastUpdateSnapshot.CanInstall && !_lastUpdateSnapshot.IsWorking &&
+        !_updateBlockedByRollback &&
+        !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase)
+            ? release.Version : null;
+
+    private void RefreshTitleUpdates()
+    {
+        if (!_closed) _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods);
+    }
+
+    private async Task CheckWorkshopUpdatesAsync(bool startup = false)
+    {
+        try
+        {
+            if (startup) await Task.Delay(TimeSpan.FromSeconds(10), _lifetime.Token);
+            if (_closed || LauncherOnlineStatus.ManualOffline || (startup && !LauncherRuntime.Settings.Updates.AutoCheck))
+                return;
+            await PreferencesPane.CheckModUpdatesAsync(_lifetime.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException
+            or JsonException or ArgumentException or UnauthorizedAccessException or COMException)
+        {
+            LauncherLog.Write("workshop", $"检查模组更新失败：{error.Message}");
+        }
+    }
+
+    private async void OnTitleUpdateRequested(TitleUpdateKind kind)
+    {
+        if (MainInteractionBlocked || _titleUpdateBusy || _updateDialogOpen || Root.XamlRoot is not { } root)
+            return;
+        _titleUpdateBusy = true;
+        try
+        {
+            PlayThemeSound("selected");
+            switch (kind)
+            {
+                case TitleUpdateKind.Launcher when PendingLauncherVersion is { } version && _updateAction is null:
+                    using (var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
+                    {
+                        _updateAction = action;
+                        try { await ShowUpdateDialogAsync(version, action, _availableUpdateNotes, _availableUpdateNotesFailed); }
+                        finally
+                        {
+                            if (ReferenceEquals(_updateAction, action)) _updateAction = null;
+                            if (!_closed) PublishUpdateState(_lastUpdateSnapshot);
+                        }
+                    }
+                    break;
+                case TitleUpdateKind.Repositories:
+                    await ShowPortUpdatesDialogAsync();
+                    break;
+                case TitleUpdateKind.Mods:
+                    await PreferencesPane.ShowModUpdatesAsync(root);
+                    break;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException
+            or IOException or HttpRequestException or UnauthorizedAccessException or JsonException)
+        {
+            LauncherLog.Write("updates", $"标题栏更新失败：{error.Message}");
+            if (!_closed) ShowLauncherNotice("updates.failure", _text.Get("updates"), _text.Get("updateFailed"));
+        }
+        finally { _titleUpdateBusy = false; }
+    }
+}

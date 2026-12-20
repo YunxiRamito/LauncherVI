@@ -34,13 +34,16 @@ internal static partial class LauncherWorkshopStore
             [("conversations.json", 5_193_325), ("fingerprints.sqlite", 53_387_264), ("subtitles.zh-Hans.sqlite", 40_484_864)])
     ];
 
+    private static bool IsLeonidaPackage(WorkshopItem item) =>
+        item.Kind == "mod" && item.Version == "0.2.1" && item.PackageMode == "mod-package" &&
+        item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
+        string.Equals(item.PackageSha256, LeonidaProgramSha256, StringComparison.OrdinalIgnoreCase);
+
     internal static async Task AppendLeonidaSubAsync(WorkshopItem item, string tempFile, IProgress<double>? progress,
         CancellationToken cancellation, HttpClient? httpClientOverride, string language)
     {
         if (!string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase)) return;
-        if (item.Kind != "mod" || item.Version != "0.2.1" || item.PackageMode != "mod-package" ||
-            item.InstallLayout != LauncherWorkshopCatalogParser.LayoutVisePlugins ||
-            !string.Equals(item.PackageSha256, LeonidaProgramSha256, StringComparison.OrdinalIgnoreCase))
+        if (!IsLeonidaPackage(item))
             throw new InvalidDataException(Loc(language,
                 "此版本的 LeonidaSub 与字幕库不匹配。", "此版本的 LeonidaSub 與字幕庫不相符。",
                 "This LeonidaSub release does not match the subtitle libraries.",

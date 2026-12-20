@@ -57,6 +57,112 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args.Length == 0 || args is ["--mod-updates"])
+    {
+        Check("Mod version direction and source", () =>
+        {
+            var record = new WorkshopInstalledRecord { Kind = "mod" };
+            foreach (var (from, to) in new[] { ("v6", "v10"), ("1.9", "1.10"), ("1.2.0-rc.2", "1.2"),
+                ("2026.12.1.3", "2026.12.2"), ("1.0-beta2", "1.0-rc1") })
+            {
+                record.Version = from;
+                Assert(LauncherWorkshopStore.HasModUpdate(record, to), $"{from} → {to}");
+                record.Version = to;
+                Assert(!LauncherWorkshopStore.HasModUpdate(record, from), $"downgrade {to} → {from}");
+            }
+            record.Version = "1.2";
+            foreach (string to in new[] { "1.2", "V1.2.0.0", "1.2+repack", "latest", "", "release" })
+                Assert(!LauncherWorkshopStore.HasModUpdate(record, to), "ambiguous " + to);
+            record.SourceType = "local";
+            Assert(!LauncherWorkshopStore.HasModUpdate(record, "2"), "local Mod update");
+        });
+        Check("Mod update selection, compatibility, ownership and stale records", () =>
+        {
+            var registry = new LauncherWorkshopRegistry(Path.Combine(testRoot, "mod-updates.json"));
+            var targets = new[] { "first", "second" }.Select(id =>
+                new ModTargetBuild("demo/mod", "1", id, Directory.CreateDirectory(Path.Combine(testRoot, id)).FullName)).ToArray();
+            byte[] zip = CreateZipBytes(("mods/sample.dll", "old"u8.ToArray()));
+            using var http = new HttpClient(new MockZipHandler(() => zip));
+            var mod = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+                {"items":[{"kind":"mod","id":"sample","version":"1.0","package":{"url":"workshop/mods/sample.zip"}}]}
+                """).Items.Single() with { PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
+            ModBatchOperationResult Apply(WorkshopItem item, IReadOnlyList<ModTargetBuild> builds, WorkshopModUpdate? update = null) =>
+                LauncherWorkshopStore.SyncModAcrossReposAsync(item, builds, [], null, default, registry, http, _ => null,
+                    update: update).GetAwaiter().GetResult();
+            Assert(Apply(mod, targets).InstalledCount == 2, "install both builds");
+            zip = CreateZipBytes(("mods/sample.dll", "new"u8.ToArray()));
+            var next = mod with { Version = "1.1", PackageSha256 = Sha256Hex(zip), SizeBytes = zip.Length };
+            var records = registry.Load();
+            var updates = LauncherWorkshopStore.FindModUpdates([next, next], records, targets);
+            Assert(updates.Count == 2 && updates.Select(u => u.Item.Id).Distinct().Count() == 1, "distinct mod and builds");
+            Assert(LauncherWorkshopStore.FindModUpdates([next with { MinLauncherVersion = "999.0" },
+                next with { Id = "unknown" }], records, targets).Count == 0, "incompatible or not installed");
+            Assert(LauncherWorkshopStore.FindModUpdates([next with { TargetRepos = ["unsupported"] }], records, targets).Count == 0,
+                "wrong repo");
+            var update = updates.Single(u => u.Build == targets[0]);
+            string first = Path.Combine(targets[0].Directory, "mods", "sample.dll");
+            string second = Path.Combine(targets[1].Directory, "mods", "sample.dll");
+            File.WriteAllText(first, "custom");
+            Assert(!Apply(next, [targets[0]], update).Ok && File.ReadAllText(first) == "custom", "protect edits");
+            File.WriteAllText(first, "old");
+            using (var cancelled = new CancellationTokenSource())
+            {
+                cancelled.Cancel();
+                try
+                {
+                    LauncherWorkshopStore.SyncModAcrossReposAsync(next, [targets[0]], [], null, cancelled.Token,
+                        registry, http, _ => null, update: update).GetAwaiter().GetResult();
+                    throw new InvalidOperationException("Cancelled update completed.");
+                }
+                catch (OperationCanceledException) { }
+                Assert(File.ReadAllText(first) == "old" && registry.Load().All(r => r.Version == "1.0"), "cancel changed files");
+            }
+            string outside = Directory.CreateDirectory(Path.Combine(testRoot, "outside")).FullName;
+            string link = Path.Combine(targets[0].Directory, "redirect");
+            string external = Path.Combine(outside, "old.dll");
+            File.WriteAllText(external, "outside");
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    // Directory junctions do not require Developer Mode or elevated symbolic-link privileges.
+                    var createLink = new System.Diagnostics.ProcessStartInfo("pwsh")
+                    {
+                        UseShellExecute = false, CreateNoWindow = true,
+                        ArgumentList = { "-NoProfile", "-NonInteractive", "-Command",
+                            "New-Item -ItemType Junction -Path $env:MOD_TEST_LINK -Target $env:MOD_TEST_TARGET -ErrorAction Stop | Out-Null" },
+                        Environment = { ["MOD_TEST_LINK"] = link, ["MOD_TEST_TARGET"] = outside },
+                    };
+                    using var helper = System.Diagnostics.Process.Start(createLink)!;
+                    helper.WaitForExit();
+                    Assert(helper.ExitCode == 0 && new DirectoryInfo(link).LinkTarget is not null, "junction setup");
+                }
+                else Directory.CreateSymbolicLink(link, outside);
+                var record = update.Installed;
+                record.Files.Add("redirect/old.dll");
+                record.FileHashes["redirect/old.dll"] = Sha256Hex("outside"u8.ToArray());
+                registry.Upsert(record);
+                Assert(!Apply(next, [targets[0]], update).Ok && File.ReadAllText(external) == "outside"
+                    && File.ReadAllText(first) == "old", "linked ledger path must block the update before backup");
+                record.Files.Remove("redirect/old.dll");
+                record.FileHashes.Remove("redirect/old.dll");
+                registry.Upsert(record);
+                Console.WriteLine("PASS  Reparse-point source retained");
+            }
+            finally
+            {
+                if (new DirectoryInfo(link).LinkTarget is not null) Directory.Delete(link);
+            }
+            Assert(Apply(next, [targets[0]], update).Ok, "install update");
+            Assert(File.ReadAllText(first) == "new" && File.ReadAllText(second) == "old", "apply selected build only");
+            Assert(!Apply(next, [targets[0]], update).Ok, "stale record");
+            Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Single().Build == targets[1],
+                "remaining update");
+            File.Delete(second);
+            Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Count == 0, "missing files");
+        });
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args is ["--workshop-compatibility"])
     {
         Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
