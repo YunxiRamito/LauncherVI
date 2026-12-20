@@ -47,6 +47,34 @@ Assert(LaunchProgressPresentation.StagePercent(1, 0) is null &&
 Assert(LaunchProgressPresentation.StagePercent(100, 99) == 100 &&
     LaunchProgressPresentation.StagePercent(-1, 10) == 0, "stage percentage must stay in range");
 
+// CC reports every 150 ms, sooner than the old 220 ms storyboard could finish.
+// Include duplicate status updates and a timer tick while the bar is moving.
+double bar = 12;
+double goal = LaunchProgressPresentation.StagePercent(129, 480)!.Value;
+foreach (int frameMs in new[] { 8, 16, 33 })
+{
+    bar = 12;
+    for (int ms = 0; ms < 1500; ms += frameMs)
+    {
+        double measured = Math.Min(goal, 12 + 2 * (1 + ms / 150));
+        string detail = ms % 100 < 50 ? "CC · 1.3 MB/s" : "CC · 1.4 MB/s";
+        var report = LaunchProgressPresentation.Build(detail, measured, "部署仓库", TimeSpan.FromMilliseconds(ms));
+        double next = LaunchProgressPresentation.AdvanceBar(bar, report.Percentage!.Value,
+            TimeSpan.FromMilliseconds(frameMs), false);
+        Assert(next >= bar && next <= measured, $"bar jumped at {ms} ms: {bar} -> {next}");
+        if (ms >= 120 && ms < 150)
+            Assert(next > 13.8, "bar must move before the next download report");
+        bar = next;
+    }
+    Assert(bar == goal && LaunchProgressPresentation.Build(null, bar, "部署仓库").PercentText == "27%",
+        "12.9 / 48 MB must settle at the correct fraction without another report");
+}
+Assert(LaunchProgressPresentation.AdvanceBar(12, 27, TimeSpan.Zero, false) == 12 &&
+    LaunchProgressPresentation.AdvanceBar(12, 27, TimeSpan.Zero, true) == 27 &&
+    LaunchProgressPresentation.AdvanceBar(27, 0, TimeSpan.FromMilliseconds(1), false) == 0 &&
+    LaunchProgressPresentation.AdvanceBar(27, 100, TimeSpan.FromSeconds(1), false) == 100,
+    "same-frame refresh, reduced motion, true restart and resume after a stall");
+
 // 5. 540 DIP 窄窗的排行榜和估帧卡可能分别与启动面板相交。扩宽后两张卡独立恢复。
 Assert(LaunchProgressPresentation.OverlapsControls(-56, -90, 324, 58, 384, 234), "compact leaderboard collides");
 Assert(LaunchProgressPresentation.OverlapsControls(-56, 70, 324, 206, 384, 234), "compact FPS card collides");
@@ -68,6 +96,11 @@ Assert(xaml.Contains("x:Name=\"LaunchProgressDetailText\"") && xaml.Contains("Te
 Assert(xaml.Contains("x:Name=\"LaunchCardProgressBar\""), "LaunchCardProgressBar missing");
 Assert(Regex.IsMatch(xaml, @"x:Name=""Disabled""[\s\S]{0,200}To=""0\.82"""), "LaunchButton Disabled opacity should be >= 0.82");
 Assert(progressCs.Contains("preservePercentWhenNull") && progressCs.Contains("_reduceMotion"), "LaunchProgress.cs must preserve percent and respect _reduceMotion");
+Assert(progressCs.Contains("CompositionTarget.Rendering += RenderLaunchProgress") &&
+    progressCs.Contains("CompositionTarget.Rendering -= RenderLaunchProgress") &&
+    progressCs.Contains("LaunchProgressPresentation.AdvanceBar(") &&
+    !progressCs.Contains("Storyboard.SetTarget(anim, LaunchCardProgressBar)"),
+    "progress reports must share a frame clock and release it when idle");
 Assert(progressCs.Contains("LayoutUpdated += AvoidLaunchWidgetOverlap") && progressCs.Contains("LayoutUpdated -= AvoidLaunchWidgetOverlap") &&
     progressCs.Contains("_launchWidgetClips.Clear()"), "temporary widget clips and event subscription must be released");
 Assert(themesCs.Contains("if (_launchLoadingScreenOpen)") && themesCs.Contains("BeginInlineLaunchProgress()") && themesCs.Contains("EndInlineLaunchProgress()"),
