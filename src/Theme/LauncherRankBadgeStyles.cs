@@ -47,10 +47,20 @@ internal static class LauncherRankBadgeStyles
         [0x64162C, 0x9D263F, 0xD34B61, 0xF0BD78, 0xC83E5B, 0x78203A, 0xE27A70, 0xF3CE85, 0x7D1C37, 0xCF4C60],
         0x2EFFE5B2, 0xC7FFEABE, 0xB3360816, 0x80FFE6BE);
 
-    internal static Foil? Get(string rank, string? color) => rank != "sponsor" ? ByRank.GetValueOrDefault(rank) : color switch
+    private static Foil Metallic(uint background, uint foil, uint text) =>
+        Style(text, foil, background,
+            [background, background, foil, 0xFFF5CE, background, background, background, foil, background, background],
+            0x33FFF8E6, 0xDBFFFFFF, 0x3810243A, 0x73FFFFFF);
+
+    private static readonly Foil Creator = Metallic(0x66CCFF, 0xF4CB7D, 0x07344D);
+
+    internal static Foil? Get(string rank, string? color) => LauncherRankStyles.Find(rank) is { } custom
+        ? Metallic(custom.Base, custom.Foil, custom.Text)
+        : rank == "creator" ? Creator : rank != "sponsor" ? ByRank.GetValueOrDefault(rank) : color switch
     {
         "hatsune-green" => SponsorTeal,
         "kotori-red" => SponsorRed,
+        "tianyi-blue" => TintedSponsor(0x66CCFF),
         "default" => TintedSponsor(0x756690), "mint" => TintedSponsor(0x4FA980), "sky" => TintedSponsor(0x548FC6),
         "rose" => TintedSponsor(0xAE6CB5), "lemon" => TintedSponsor(0xA4B24A), "star-scout" => TintedSponsor(0xF3C0FF),
         "owner-red" => TintedSponsor(0xC55F76), "admin-teal" => TintedSponsor(0x527FAD), "moderator-teal" => TintedSponsor(0x8666A3),

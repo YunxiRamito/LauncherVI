@@ -62,6 +62,17 @@ try
         Check("Workshop launcher and theme runtime requirements", MinimumChecks.Run);
         return failed == 0 ? 0 : 1;
     }
+    if (args is ["--preview-fixtures", var artwork])
+    {
+        Check("Workshop Windows image decoder", () => WorkshopPreviewChecks.CheckImagesAsync(artwork).GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--previews"])
+    {
+        Check("Workshop preview origins, first screenshot, theme merge and static formats",
+            () => WorkshopPreviewChecks.RunAsync().GetAwaiter().GetResult());
+        return failed == 0 ? 0 : 1;
+    }
     if (args is ["--package-routes"])
     {
         Check("Workshop and theme package routes", () => LauncherWorkshopStore.CheckPackageRoutesAsync(testRoot).GetAwaiter().GetResult());

@@ -51,7 +51,7 @@ internal static class DanmakuChip
     ];
 
     /// <summary>
-    /// 七种金属身份徽章（保留官网与启动器主页一致的身份辨识度，圆角跟随 Win11 / Win10 风格）。
+    /// 内置金属身份徽章，宿主无法提供时使用。
     /// </summary>
     private static readonly BadgeSpec[] Badges =
     [
@@ -73,6 +73,9 @@ internal static class DanmakuChip
                 (0.00, 0x9B82AE), (0.12, 0xB39CC3), (0.24, 0xD6C5E1), (0.30, 0xF4EEF8), (0.38, 0xB8A0CA),
                 (0.50, 0xA28AB5), (0.62, 0xDECEE8), (0.70, 0xF0E8F5), (0.84, 0x9A80AF), (1.00, 0xC8B5D7),
             ]),
+        new("creator", "社区创作者",
+            Color.FromArgb(255, 0x07, 0x34, 0x4D), Color.FromArgb(255, 0xF4, 0xCB, 0x7D),
+            [(0, 0x66CCFF), (0.24, 0xF4CB7D), (0.30, 0xFFF5CE), (0.40, 0x66CCFF), (0.7, 0xF4CB7D), (1, 0x66CCFF)]),
         new("sponsor", "共创",
             Color.FromArgb(255, 0x2B, 0x1A, 0x00), Color.FromArgb(255, 0xF7, 0xE3, 0xA1),
             [
@@ -778,7 +781,7 @@ internal static class DanmakuChip
                     string? sponsorColorId = followColor
                         ? (string.IsNullOrWhiteSpace(message.Color) ? "default" : message.Color)
                         : null;
-                    FrameworkElement badge = BuildBadge(spec, style, palette, followColor, sponsorColorId);
+                    if (BuildBadge(spec, style, palette, followColor, sponsorColorId) is not { } badge) continue;
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     fixedWidth += badge.DesiredSize.Width;
                     items++;
@@ -1324,8 +1327,8 @@ internal static class DanmakuChip
 
         foreach (string key in message.VisibleRankTags)
         {
-            if (Find(key) is { } spec)
-                yield return spec;
+            if (DanmakuMessage.IsRankTagId(key))
+                yield return Find(key) ?? new BadgeSpec(key, key, default, default, []);
         }
     }
 
@@ -1339,7 +1342,7 @@ internal static class DanmakuChip
         return null;
     }
 
-    private static FrameworkElement BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor,
+    private static FrameworkElement? BuildBadge(BadgeSpec spec, ChipStyle style, DanmakuPalette palette, bool followColor,
         string? sponsorColorId)
     {
         // 标签字号比昵称还小一档（官网 .danmaku-rank 是 0.9em，头行昵称 0.74em），
@@ -1353,6 +1356,7 @@ internal static class DanmakuChip
             return hostBadge;
         }
 
+        if (spec.Stops.Count == 0) return null; // A future tag must have a validated host definition.
         double font = badgeFont;
         Brush background;
         Color borderColor;

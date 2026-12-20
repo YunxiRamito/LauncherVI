@@ -13,14 +13,14 @@ using static LauncherVI.LauncherRankBadgeStyles;
 namespace LauncherVI;
 
 internal sealed record LauncherRankBadgeData(string Id, string Label, string? ColorId, bool HighContrast, bool ReduceMotion,
-    double FontSize = 12)
+    double FontSize = 12, LauncherRankStyle? Definition = null)
 {
     internal static LauncherRankBadgeData[] Create(IEnumerable<string> ranks, Func<string, string> text,
-        string? colorId, bool highContrast, bool reduceMotion) => ranks
+        string? colorId, bool highContrast, bool reduceMotion, string? language) => ranks
         .Distinct(StringComparer.Ordinal)
         .Where(LauncherPreferenceLabels.IsTitle)
-        .Select(id => new LauncherRankBadgeData(id, text(LauncherPreferenceLabels.Title(id)),
-            id == "sponsor" ? colorId : null, highContrast, reduceMotion))
+        .Select(id => new LauncherRankBadgeData(id, LauncherPreferenceLabels.RankName(id, language, text),
+            id == "sponsor" ? colorId : null, highContrast, reduceMotion, Definition: LauncherRankStyles.Find(id)))
         .ToArray();
 }
 
@@ -108,10 +108,15 @@ public sealed class LauncherRankBadge : UserControl
         if (IsLoaded) _motion?.Begin();
     }
 
-    // Move only brush coordinates. No child composition visual or animated parent opacity.
+    // Animate only local brushes. A rank definition never supplies XAML, property names or executable code.
     private void ApplyFoil(LauncherRankBadgeData data, Foil style)
     {
-        bool gold = data.Id == "vice-city";
+        if (LauncherRankStyles.Find(data.Id)?.Motion is { } effect)
+        {
+            ApplyRankMotion(effect, style, data.ReduceMotion);
+            return;
+        }
+        bool gold = data.Id is "vice-city" or "creator";
         var drift = new TranslateTransform { X = -0.7 };
         var fill = new LinearGradientBrush
         {
@@ -149,6 +154,63 @@ public sealed class LauncherRankBadge : UserControl
         }
     }
 
+    private void ApplyRankMotion(LauncherRankMotion motion, Foil style, bool reduceMotion)
+    {
+        var colors = motion.Colors.Length == 0 ? style.Stops : motion.Colors;
+        double radians = motion.Angle * Math.PI / 180;
+        double x = Math.Sin(radians), y = -Math.Cos(radians);
+        double span = Math.Abs(x) + Math.Abs(y);
+        x *= span;
+        y *= span;
+        var gradient = new LinearGradientBrush
+        {
+            StartPoint = new Point((1 - x) / 2, (1 - y) / 2),
+            EndPoint = new Point((1 + x) / 2, (1 + y) / 2),
+        };
+        for (int i = 0; i < colors.Length; i++)
+        {
+            Color color = Rgb(colors[i]);
+            if (motion.Effect == "flow") color = LauncherPalette.Mix(style.Base, color, motion.Intensity);
+            gradient.GradientStops.Add(new GradientStop { Offset = (double)i / (colors.Length - 1), Color = color });
+        }
+        _frame.Background = gradient;
+        if (!motion.CanAnimate(reduceMotion)) return;
+        _motion = new Storyboard();
+        double seconds = motion.DurationMs / 1000d;
+        if (motion.Effect == "pulse")
+        {
+            var glow = new SolidColorBrush(style.Stroke);
+            _foilHost.Children.Add(new Border { Background = glow, CornerRadius = _frame.CornerRadius });
+            double peak = 0.5 * motion.Intensity;
+            Animate(glow, motion.Reverse ? peak : 0, motion.Reverse ? 0 : peak, seconds / 2,
+                reverse: true, property: nameof(Brush.Opacity));
+            return;
+        }
+        double start = 0, end = 1;
+        if (motion.Effect == "foil")
+        {
+            gradient = new LinearGradientBrush
+            {
+                StartPoint = gradient.StartPoint, EndPoint = gradient.EndPoint, Opacity = motion.Intensity,
+            };
+            gradient.GradientStops.Add(new GradientStop { Offset = .34, Color = Colors.Transparent });
+            gradient.GradientStops.Add(new GradientStop { Offset = .5, Color = Argb(0xA1FFF8DA) });
+            gradient.GradientStops.Add(new GradientStop { Offset = .66, Color = Colors.Transparent });
+            _foilHost.Children.Add(new Border { Background = gradient, CornerRadius = _frame.CornerRadius });
+            start = -1;
+        }
+        else
+        {
+            gradient.SpreadMethod = GradientSpreadMethod.Reflect;
+            end = 2;
+        }
+        if (motion.Reverse) (start, end) = (end, start);
+        var drift = new TranslateTransform();
+        gradient.RelativeTransform = drift;
+        Animate(drift, x * start, x * end, seconds, false);
+        Animate(drift, y * start, y * end, seconds, false, nameof(TranslateTransform.Y));
+    }
+
     private void AddGlint(double x, double y, Color color)
     {
         var center = new Point(x, y);
@@ -161,7 +223,8 @@ public sealed class LauncherRankBadge : UserControl
         _foilHost.Children.Add(new Border { Background = brush });
     }
 
-    private void Animate(TranslateTransform target, double from, double to, double seconds, bool reverse)
+    private void Animate(DependencyObject target, double from, double to, double seconds, bool reverse,
+        string property = nameof(TranslateTransform.X))
     {
         var animation = new DoubleAnimation
         {
@@ -171,7 +234,7 @@ public sealed class LauncherRankBadge : UserControl
             EnableDependentAnimation = true,
         };
         Storyboard.SetTarget(animation, target);
-        Storyboard.SetTargetProperty(animation, nameof(TranslateTransform.X));
+        Storyboard.SetTargetProperty(animation, property);
         _motion!.Children.Add(animation);
     }
 }

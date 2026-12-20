@@ -657,6 +657,12 @@ public sealed partial class SettingsPane : UserControl
         RankValue.Visibility = badges.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    internal void RefreshRankStyles()
+    {
+        if (_accountPreferencesReady && !_accountPreferenceDirty && !_accountPreferenceBusy && _accountPreferences is { } prefs)
+            SetAccountPreferences(prefs, AccountPreferencesStatus.Text);
+    }
+
     internal void SetAccountPreferences(LauncherAccountPreferencesResponse? result, string? status = null)
     {
         // An earlier request can complete after local sign-out or a route change.
@@ -687,7 +693,8 @@ public sealed partial class SettingsPane : UserControl
                 new LauncherPreferenceOption("none", _text("accountPreferenceNone")),
                 new LauncherPreferenceOption("custom", _text("accountPreferenceCustom")),
             };
-            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text, result.Preferences.Color, _highContrast, _reduceMotion);
+            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text, result.Preferences.Color,
+                _highContrast, _reduceMotion, _launcherText?.Language);
             AccountTitleListView.ItemsSource = titleOptions;
             AccountColorComboBox.SelectedValue = result.Preferences.Color;
             string mode = result.Preferences.RankTags is null ? "auto" : result.Preferences.RankTags.Length == 0 ? "none" : "custom";

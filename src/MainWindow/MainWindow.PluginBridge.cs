@@ -132,7 +132,7 @@ public sealed partial class MainWindow : IPluginHostBridge
         {
             DataContext = new LauncherRankBadgeData(
                 id,
-                ai ? _text.Get("rankAi") : _text.Get(LauncherPreferenceLabels.Title(id)),
+                ai ? _text.Get("rankAi") : LauncherPreferenceLabels.RankName(id, _text.Language, _text.Get),
                 string.Equals(id, "sponsor", StringComparison.Ordinal) ? colorId : null,
                 _highContrast,
                 _reduceMotion,

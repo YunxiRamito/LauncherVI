@@ -30,7 +30,7 @@ internal sealed record LauncherDanmakuStyle(string Id, string Accent, bool Limit
         "lemon" => "styleLemon", "star-scout" => "styleStarScout", "owner-red" => "styleRed",
         "admin-teal" => "styleAdminBlue", "moderator-teal" => "styleModeratorViolet", "hatsune-green" => "styleMiku",
         "gold" => "styleGold", "orange" => "styleOrange", "kotori-red" => "styleKotoriRed",
-        "vice-city-pink" => "styleViceCityPink", _ => null
+        "vice-city-pink" => "styleViceCityPink", "tianyi-blue" => "styleTianyiBlue", _ => null
     };
 
     internal bool IsValid => LabelKey is not null && LauncherPalette.TryParseColor(Accent, out _) &&
@@ -55,14 +55,19 @@ internal static class LauncherPreferenceLabels
         "default" => "styleDefault", "mint" => "styleMint", "sky" => "styleSky", "rose" => "styleRose",
         "lemon" => "styleLemon", "star-scout" => "styleStarScout", "owner-red" => "styleRed",
         "admin-teal" => "styleAdminBlue", "moderator-teal" => "styleModeratorViolet", "hatsune-green" => "styleMiku",
-        "gold" => "styleGold", "orange" => "styleOrange", "kotori-red" => "styleKotoriRed", "vice-city-pink" => "styleViceCityPink", _ => "styleUnavailable"
+        "gold" => "styleGold", "orange" => "styleOrange", "kotori-red" => "styleKotoriRed", "vice-city-pink" => "styleViceCityPink",
+        "tianyi-blue" => "styleTianyiBlue", _ => "styleUnavailable"
     };
-    internal static bool IsTitle(string id) => Title(id) != "accountNoRank";
+    internal static bool IsTitle(string id) => !string.IsNullOrEmpty(id) &&
+        (Title(id) != "accountNoRank" || LauncherRankStyles.Find(id) is not null);
+
+    internal static string RankName(string id, string? language, Func<string, string> text) =>
+        LauncherRankStyles.Find(id)?.Label(language) ?? text(Title(id));
 
     internal static string Title(string id) => id switch
     {
         "owner" => "rankOwner", "admin" => "rankAdmin", "moderator" => "rankModerator", "sponsor" => "rankSponsor",
-        "star-scout" => "rankStarScout", "vice-city" => "rankViceCity", _ => "accountNoRank"
+        "star-scout" => "rankStarScout", "vice-city" => "rankViceCity", "creator" => "rankCreator", _ => "accountNoRank"
     };
     internal static string? Bundle(string id) => id switch
     {
@@ -97,6 +102,7 @@ internal static class LauncherAccountClient
             ["lemon"] = "#D7E69B",
             ["star-scout"] = "#D65BFF",
             ["owner-red"] = "#ECA2B2",
+            ["tianyi-blue"] = "#66CCFF",
             ["admin-teal"] = "#6F98BD",
             ["moderator-teal"] = "#A28AB5",
             ["hatsune-green"] = "#39C5BB",
@@ -267,7 +273,7 @@ internal static class LauncherAccountClient
             throw new InvalidDataException("Invalid launcher authorization response.");
         if (account is null || string.IsNullOrWhiteSpace(account.Username) || account.Username.Length > 80 ||
             account.Nickname is null || account.Nickname.Length > 128 || account.Uid <= 0 ||
-            account.RankTags is not { Length: <= 6 })
+            account.RankTags is not { Length: <= LauncherRankStyles.MaxTags })
             throw new InvalidDataException("Invalid launcher account profile.");
         cancellation.ThrowIfCancellationRequested();
         // 关掉启动器不再等于退出登录：把令牌、到期时刻与资料存下来，下次启动直接续用。
@@ -350,7 +356,8 @@ internal static class LauncherAccountClient
                 }
                 response.EnsureSuccessStatusCode();
                 var result = await response.Content.ReadFromJsonAsync<LauncherAccountPreferencesResponse>(LauncherData.Json, cancellation).ConfigureAwait(false);
-                if (result is null || result.Colors is not { Length: > 0 and <= 32 } || result.RankTags is not { Length: <= 6 } ||
+                if (result is null || result.Colors is not { Length: > 0 and <= 32 } ||
+                    result.RankTags is not { Length: <= LauncherRankStyles.MaxTags } ||
                     result.Bundles is { Length: > 32 } || result.Preferences is null ||
                     !result.Colors.Contains(result.Preferences.Color, StringComparer.Ordinal))
                     throw new InvalidDataException("Invalid launcher account preferences.");

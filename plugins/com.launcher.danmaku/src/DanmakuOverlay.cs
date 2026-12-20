@@ -4742,6 +4742,8 @@ internal sealed class DanmakuOverlay : IDisposable
             : ["default", "mint", "sky", "rose", "lemon"];
 
         bool showTagPicker = prefs.RankTags.Count > 0;
+        var automaticTags = prefs.RankTags.Contains("owner", StringComparer.Ordinal)
+            ? prefs.RankTags.Where(id => id != "creator").ToArray() : prefs.RankTags;
         string noticeText = offline
             ? DanmakuLocale.PreferenceOfflineUsingLast(_context.Language)
             : _preferencesQueued
@@ -4786,7 +4788,7 @@ internal sealed class DanmakuOverlay : IDisposable
         {
             if (tagChecks.Count == 0)
                 return;
-            var active = new HashSet<string>(activeTags ?? prefs.RankTags, StringComparer.Ordinal);
+            var active = new HashSet<string>(activeTags ?? automaticTags, StringComparer.Ordinal);
             revertingChecks = true;
             try
             {
@@ -4818,12 +4820,18 @@ internal sealed class DanmakuOverlay : IDisposable
                 string colorName = colors[i];
                 DanmakuPalette palette = DanmakuColors.For(colorName);
                 DanmakuTheme.CardAppearance preview = _theme.ResolveCard(palette, 1.0, history: true);
+                bool showInk = colorName is "owner-red" or "tianyi-blue";
                 var dot = new Border
                 {
                     Width = 16,
                     Height = 16,
                     CornerRadius = _theme.SquareCorners ? new CornerRadius(0) : new CornerRadius(8),
-                    Background = new SolidColorBrush(preview.Stripe ?? _theme.AccentColor),
+                    Background = new SolidColorBrush(showInk ? preview.Background : preview.Stripe ?? _theme.AccentColor),
+                    Child = showInk ? new TextBlock
+                    {
+                        Text = "A", FontSize = 10, Foreground = new SolidColorBrush(preview.BodyInk),
+                        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    } : null,
                     BorderBrush = new SolidColorBrush(preview.Border),
                     BorderThickness = new Thickness(1),
                 };
@@ -4885,14 +4893,16 @@ internal sealed class DanmakuOverlay : IDisposable
                 Foreground = _theme.TextBrush,
             });
 
-            var activeSet = new HashSet<string>(_selectedRankTags ?? prefs.RankTags, StringComparer.Ordinal);
+            var activeSet = new HashSet<string>(_selectedRankTags ?? automaticTags, StringComparer.Ordinal);
             var tagRow = new StackPanel { Orientation = Orientation.Vertical, Spacing = 2 };
 
             foreach (string tag in prefs.RankTags)
             {
+                if (!DanmakuMessage.IsRankTagId(tag)) continue;
                 var box = new CheckBox
                 {
-                    Content = DanmakuLocale.RankTagName(_context.Language, tag),
+                    Content = (object?)_rankBadges?.Create(tag, _selectedColor, 12)
+                        ?? DanmakuLocale.RankTagName(_context.Language, tag),
                     IsChecked = activeSet.Contains(tag),
                     FontSize = 12,
                     MinHeight = 24,
@@ -4915,7 +4925,7 @@ internal sealed class DanmakuOverlay : IDisposable
                     if (!saved.Ok && !saved.Queued && !_disposed)
                     {
                         _selectedRankTags = prevTags;
-                        var rollbackSet = new HashSet<string>(prevTags ?? prefs.RankTags, StringComparer.Ordinal);
+                        var rollbackSet = new HashSet<string>(prevTags ?? automaticTags, StringComparer.Ordinal);
                         revertingChecks = true;
                         try
                         {

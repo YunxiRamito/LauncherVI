@@ -595,7 +595,7 @@ public sealed partial class WorkshopPane : UserControl
                     modSummary.InstalledRepoCount, string.Join(" / ", installedRepoNames));
             details.Add(installedSummary);
         }
-        if (details.Count > 0)
+        if (details.Count > 0 || item.PreviewImage is not null)
             AddCardDetails(item, key, headerTools, root, string.Join(Environment.NewLine, details));
 
         // Active progress or row message
@@ -794,12 +794,16 @@ public sealed partial class WorkshopPane : UserControl
         var label = new TextBlock { FontSize = 12 };
         toggle.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { label, arrow } };
         headerTools.Children.Add(toggle);
+        bool hasDetails = text.Length != 0;
+        if (!hasDetails) toggle.Visibility = Visibility.Collapsed;
+        Action<bool>? resizePreview = item.PreviewImage is null ? null :
+            AttachPreview(root, item, toggle, expanded);
         var body = new TextBlock
         {
             Text = text, FontSize = 11.5, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap,
             Visibility = expanded ? Visibility.Visible : Visibility.Collapsed,
         };
-        root.Children.Add(body);
+        if (hasDetails) root.Children.Add(body);
         UpdateLabel();
 
         void UpdateLabel()
@@ -817,6 +821,8 @@ public sealed partial class WorkshopPane : UserControl
             if (expanded) _expandedDetails.Add(key); else _expandedDetails.Remove(key);
             UpdateLabel();
             SoundRequested?.Invoke(this, expanded ? "selected" : "back");
+            resizePreview?.Invoke(expanded);
+            if (!hasDetails) return;
             double from = body.Visibility == Visibility.Visible ? body.ActualHeight : 0;
             double opacity = body.Visibility == Visibility.Visible ? body.Opacity : 0;
             active?.Stop();

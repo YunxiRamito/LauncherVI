@@ -90,6 +90,19 @@ internal static class DanmakuColors
         Argb(255, 0xEC, 0xA2, 0xB2), Argb(255, 0xFF, 0xC5, 0xCD), Argb(173, 0xF0, 0x7E, 0x9B),
         Argb(242, 0x3A, 0x18, 0x28));
 
+    internal static readonly DanmakuPalette TianyiBlue = new("tianyi-blue",
+        Argb(255, 0x66, 0xCC, 0xFF), Argb(255, 0x66, 0xCC, 0xFF), Argb(184, 0x66, 0xCC, 0xFF),
+        Argb(245, 0x09, 0x2A, 0x41));
+
+    internal static DanmakuPalette ForTheme(DanmakuPalette palette, bool dark) => (palette.Name, dark) switch
+    {
+        ("tianyi-blue", false) => new(palette.Name, Argb(255, 0x06, 0x69, 0x94), Argb(255, 0x08, 0x49, 0x6C),
+            Argb(128, 0x09, 0x89, 0xC7), Argb(245, 0xDE, 0xF5, 0xFF)),
+        ("owner-red", false) => new(palette.Name, Argb(255, 0xB8, 0x29, 0x4A), Argb(255, 0x82, 0x18, 0x33),
+            Argb(112, 0xB8, 0x29, 0x4A), Argb(242, 0xFF, 0xEC, 0xF0)),
+        _ => palette,
+    };
+
     internal static readonly DanmakuPalette KotoriRed = new("kotori-red",
         Argb(255, 0xC8, 0x3E, 0x5B), Argb(255, 0xFF, 0xAF, 0xBD), Argb(194, 0xE6, 0x70, 0x85),
         Argb(245, 0x45, 0x14, 0x24));
@@ -127,7 +140,7 @@ internal static class DanmakuColors
     internal static readonly IReadOnlyList<DanmakuPalette> All =
     [
         Default, Mint, Sky, Rose, Lemon, StarScout, OwnerRed, AdminTeal, ModeratorTeal, HatsuneGreen,
-        Gold, Orange, KotoriRed, ViceCityPink, AiBlue, Moderation,
+        Gold, Orange, KotoriRed, ViceCityPink, AiBlue, Moderation, TianyiBlue,
     ];
 
     /// <summary>站点 <c>assets/danmaku-renderer.js:14</c> 的 MEMBER_COLORS（含 default）。</summary>
@@ -206,6 +219,7 @@ internal static class DanmakuColors
 
         if (color.Length > 0 && color != "default" && CanDisplay(color, message))
             return For(color);
+        if (color.Length == 0 && message.Creator) return TianyiBlue;
 
         string staff = message.Staff.Trim().ToLowerInvariant();
         if (StaffColors.TryGetValue(staff, out string[]? allowed))
@@ -228,6 +242,8 @@ internal static class DanmakuColors
     /// </summary>
     internal static bool CanDisplay(string color, DanmakuMessage message)
     {
+        if (color == "tianyi-blue")
+            return message.Creator || message.StaffKey == "owner";
         if (MemberColors.Contains(color))
             return true;
         if (color is "star-scout" or "vice-city-pink")

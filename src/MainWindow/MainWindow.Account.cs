@@ -28,8 +28,6 @@ public sealed partial class MainWindow
     private DateTimeOffset _lastAuthRejectedAttempt = DateTimeOffset.MinValue;
     private LauncherAccount? _rememberedAccount;
 
-    private static readonly string[] RankIds = ["owner", "admin", "moderator", "sponsor", "star-scout", "vice-city"];
-
     private async void AccountActionRequested(object? sender, EventArgs args)
     {
         if (_closed)

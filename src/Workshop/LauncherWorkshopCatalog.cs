@@ -32,7 +32,8 @@ internal sealed record WorkshopItem(
     bool BackupNotice = false,
     IReadOnlyDictionary<string, string>? BackupNoticeTexts = null,
     IReadOnlyList<string>? Dependencies = null,
-    IReadOnlyDictionary<string, string>? Changelogs = null)
+    IReadOnlyDictionary<string, string>? Changelogs = null,
+    Uri? PreviewImage = null)
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
 
@@ -150,6 +151,20 @@ internal static class LauncherWorkshopCatalogParser
         LayoutAppDataMods,
         LayoutVisePlugins,
     };
+
+    // Artwork uses a narrower policy than install packages. Check the unnormalized
+    // path first so URI decoding cannot hide a traversal or an alternate authority.
+    internal static Uri? PreviewUri(string? raw, bool theme)
+    {
+        if (raw is not { Length: > 0 and <= 512 } ||
+            !raw.StartsWith(PublicAssetsBaseUrl + (theme ? "theme-packs/" : "workshop/"), StringComparison.Ordinal))
+            return null;
+        foreach (string part in raw[PublicAssetsBaseUrl.Length..].Split('/'))
+            if (part.Length is 0 or > 128 || part is "." or ".." ||
+                part.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.'))) return null;
+        return Path.GetExtension(raw).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp"
+            ? new Uri(raw, UriKind.Absolute) : null;
+    }
 
     internal static bool IsAllowedPackageUrl(string? raw, out Uri? uri)
     {
@@ -531,7 +546,10 @@ internal static class LauncherWorkshopCatalogParser
                     BackupNotice: backupNotice,
                     BackupNoticeTexts: backupNoticeTexts,
                     Dependencies: dependencies,
-                    Changelogs: changelogs));
+                    Changelogs: changelogs,
+                    PreviewImage: item.TryGetProperty("screenshots", out var shots) && shots.ValueKind == JsonValueKind.Array &&
+                        shots.GetArrayLength() > 0 && shots[0].ValueKind == JsonValueKind.String
+                            ? PreviewUri(shots[0].GetString(), theme: false) : null));
             }
         }
 
@@ -590,7 +608,8 @@ internal static class LauncherWorkshopCatalogParser
                     Featured: false,
                     PublishedAt: string.Empty,
                     Changelog: string.Empty,
-                    ThemeEntry: pack));
+                    ThemeEntry: pack,
+                    PreviewImage: PreviewUri(pack.PreviewImage, theme: true)));
             }
         }
 

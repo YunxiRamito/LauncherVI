@@ -234,6 +234,17 @@ internal sealed class DanmakuTheme : IDisposable
             bodyInk = text;
             quoteBorder = aiAccent;
         }
+        else if (palette.Name is "owner-red" or "tianyi-blue")
+        {
+            // Use the site's paired light/dark ink and background in the picker, history and live cards.
+            palette = DanmakuColors.ForTheme(palette, dark);
+            cardAlpha = Math.Min(cardAlpha, palette.Surface.A);
+            surface = baseSurface = palette.Surface;
+            text = bodyInk = palette.Ink;
+            muted = Mix(palette.Ink, palette.Surface, 0.15);
+            border = palette.Border;
+            stripe = nameInk = quoteBorder = hoverBorder = hostAccentStrong = palette.Accent;
+        }
         else
         {
             Color accent = palette.Accent;
@@ -612,12 +623,13 @@ internal static class DanmakuLocale
         Pick(language, "账号令牌不可用，暂时只能看不能改", "帳號權杖不可用，暫時只能看不能改",
             "The account token is unavailable, so this is read-only for now", "アカウントトークンが使えないため、今は閲覧のみです");
 
-    /// <summary>身份标签的显示名（站点 <c>rankTags</c> 的六个键）。</summary>
+    /// <summary>内置身份标签的显示名。</summary>
     internal static string RankTagName(string? language, string key) => key switch
     {
         "owner" => Pick(language, "站长", "站長", "Owner", "管理者"),
         "admin" => Pick(language, "管理", "管理", "Admin", "運営"),
         "moderator" => Pick(language, "纪委", "紀委", "Moderator", "モデレーター"),
+        "creator" => Pick(language, "社区创作者", "社群創作者", "Community Creator", "コミュニティクリエイター"),
         "sponsor" => Pick(language, "共创", "共創", "Sponsor", "スポンサー"),
         "star-scout" => Pick(language, "星探", "星探", "Star scout", "スカウト"),
         "vice-city" => Pick(language, "罪都", "罪都", "Vice City", "バイスシティ"),
