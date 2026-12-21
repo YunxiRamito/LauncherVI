@@ -34,7 +34,7 @@ internal static partial class LauncherWorkshopStore
             catalog.Any(i => i.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && i.Kind == "mod"))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-    private static IEnumerable<string> Requires(WorkshopInstalledRecord record)
+    internal static IEnumerable<string> Requires(WorkshopInstalledRecord record)
     {
         if (record.Dependencies is not null)
             foreach (var id in record.Dependencies)
@@ -67,6 +67,8 @@ internal static partial class LauncherWorkshopStore
     internal static bool DependencyActive(WorkshopInstalledRecord record)
     {
         if (!record.Enabled || record.Files.Count == 0 || !IsRecordPresentOnDisk(record)) return false;
+        if ((IsViseRuntime(record.Id) || record.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase)) &&
+            GetModHealth(record) != ModHealth.Ready) return false;
         return record.Files.Where(IsToggleablePlugin).All(path =>
             LauncherPaths.TryResolveFileInside(record.InstalledPath, path, out _) &&
             !Path.Exists(Path.Combine(record.InstalledPath, path + DisabledSuffix)));
@@ -186,7 +188,7 @@ internal static partial class LauncherWorkshopStore
         string language = "zh-CN", IReadOnlyList<WorkshopInstalledRecord>? approvedDependents = null) =>
         ChangeMods([record], null, approvedDependents, registry, runningProcessChecker, language);
 
-    // null removes the single selected package. Dependents are disabled, never uninstalled.
+    // null removes the selected packages. Unselected dependents are only disabled after approval.
     internal static WorkshopOperationResult ChangeMods(IReadOnlyList<WorkshopInstalledRecord> selection, bool? enable,
         IReadOnlyList<WorkshopInstalledRecord>? approvedDependents, LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null, string language = "zh-CN")
@@ -199,7 +201,7 @@ internal static partial class LauncherWorkshopStore
                 "安装状态或依赖关系已更改，请刷新后重试。", "安裝狀態或相依關係已變更，請重新整理後再試。",
                 "The installation or dependencies changed. Refresh and try again.",
                 "インストール状態または依存関係が変わりました。更新して再試行してください。"));
-            if (enable is null && selection.Count != 1) return Changed();
+            if (selection.Count == 0) return Changed();
             var targets = new List<WorkshopInstalledRecord>();
             foreach (var requested in selection)
             {
@@ -215,6 +217,7 @@ internal static partial class LauncherWorkshopStore
                     return new(false, blocked);
                 foreach (var child in affected)
                 {
+                    if (targets.Any(t => SameInstall(t, child))) continue;
                     if (approvedDependents?.Any(r => SameInstall(r, child)) != true)
                         return new(false, Loc(language,
                             $"「{child.EffectiveDisplayName}」依赖此 Mod，请先确认同时禁用。",
@@ -229,12 +232,21 @@ internal static partial class LauncherWorkshopStore
             var order = DependencyOrder(changes);
             if (order is null) return Changed();
             if (enable != true) order.Reverse();
+            // Check every build before the first irreversible deletion.
+            if (enable is null && targets.Count > 1)
+                foreach (var item in order.DistinctBy(r => r.InstalledPath, StringComparer.OrdinalIgnoreCase))
+                    if (CheckRunningProcess(item.InstalledPath, null, runningProcessChecker) is { Length: > 0 } proc)
+                        return new(false, FormatProcessLocked(language, item.TargetRepo, proc), ProcessLocked: true);
+            int removed = 0;
             var done = new List<WorkshopInstalledRecord>();
             WorkshopOperationResult result = new(true, "");
             foreach (var record in order)
             {
                 if (enable is null && targets.Contains(record))
+                {
                     result = UninstallModRecordCore(record, reg, runningProcessChecker, language);
+                    if (result.Ok) removed++;
+                }
                 else
                 {
                     bool desired = enable == true;
@@ -247,6 +259,12 @@ internal static partial class LauncherWorkshopStore
                 }
                 if (!result.Ok)
                 {
+                    // Do not re-enable a child after its prerequisite has been removed.
+                    if (removed != 0)
+                        return new(false, Loc(language,
+                            $"已卸载 {removed} 项，其余操作已停止。", $"已解除安裝 {removed} 項，其餘操作已停止。",
+                            $"Removed {removed} items. Remaining operations stopped.",
+                            $"{removed} 件を削除し、残りの操作を中止しました。") + " " + result.Message);
                     foreach (var previous in done.AsEnumerable().Reverse())
                         if (!SetModEnabledCore(previous, enable != true, reg, runningProcessChecker, language).Ok)
                             return new(false, Loc(language,
@@ -261,7 +279,9 @@ internal static partial class LauncherWorkshopStore
                 selection[i].Enabled = targets[i].Enabled;
                 selection[i].DisabledFiles = targets[i].DisabledFiles;
             }
-            return result;
+            return removed > 1 ? new(true, Loc(language,
+                $"已卸载 {removed} 项。", $"已解除安裝 {removed} 項。",
+                $"Uninstalled {removed} items.", $"{removed} 件をアンインストールしました。")) : result;
         }
     }
 }

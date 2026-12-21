@@ -133,8 +133,20 @@ internal static partial class LauncherWorkshopStore
     private static bool ProtectedViseRecord(WorkshopInstalledRecord record) =>
         record.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins || IsViseRuntime(record.Id);
 
-    private static bool SafeVisePath(string path) =>
-        IsViseFolder(path) && LocalModMigration.SafeRelative(path) &&
+    // VISE 0.9.x resolves these four wheel fonts from its root. No other ZIP gets root writes.
+    private static bool HasWheelFonts(string sourceType, string id, string version, string sha256) =>
+        sourceType == "workshop" && EmotesId.Equals(id, StringComparison.OrdinalIgnoreCase) && version == "2.0.1" &&
+        "7812e1754d6a95b3b2e4d2173a0cd0e122dea43dd109e8db102c2d680005c652".Equals(sha256, StringComparison.OrdinalIgnoreCase);
+
+    private static bool WheelFont(string path) => path is
+        "vi_emotes/ui/fn/fonts/BurbankBigCondensed-Black.ttf" or "vi_emotes/ui/fn/fonts/burbanksmall-bold.ttf" or
+        "vi_emotes/ui/fn/fonts/HeadingNow_76BoldItalic.otf" or "vi_emotes/ui/fn/fonts/HeadingNow_86BoldItalic.otf";
+
+    private static bool SafeVisePath(string path, WorkshopInstalledRecord? owner = null) =>
+        SafeVisePath(path, owner != null && HasWheelFonts(owner.SourceType, owner.Id, owner.Version, owner.Sha256));
+
+    private static bool SafeVisePath(string path, bool wheelFonts) =>
+        (IsViseFolder(path) || wheelFonts && WheelFont(path)) && LocalModMigration.SafeRelative(path) &&
         !path.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) &&
         (!IsToggleablePlugin(path) || Path.GetFileName(path).Length + DisabledSuffix.Length <= 255);
 
@@ -260,7 +272,7 @@ internal static partial class LauncherWorkshopStore
                     deployMode,
                     visePrefix,
                     proxySet,
-                    plannedFiles, migration is not null || runtime);
+                    plannedFiles, migration is not null || runtime, HasWheelFonts(sourceType, id, version, packageSha256));
                 if (runtime)
                 {
                     if (plannedFiles.Count != ViseRuntimeFiles.Length || !plannedFiles.Select(f => f.TargetRel)
@@ -335,7 +347,7 @@ internal static partial class LauncherWorkshopStore
                     string actual = previous.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
                         ? rel + DisabledSuffix : rel;
                     if ((vise && !(runtime ? ViseRuntimeFiles.Contains(WithoutVisePrefix(rel), StringComparer.OrdinalIgnoreCase)
-                                  : SafeVisePath(WithoutVisePrefix(rel)))) ||
+                                  : SafeVisePath(WithoutVisePrefix(rel), previous))) ||
                         !LauncherPaths.TryResolveInside(previous.InstalledPath, actual, out string path) ||
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
@@ -534,7 +546,7 @@ internal static partial class LauncherWorkshopStore
         string? visePrefix,
         HashSet<string> proxySet,
         List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles,
-        bool migration = false)
+        bool migration = false, bool wheelFonts = false)
     {
         using var archive = OpenPackage(zipPath);
         if (migration && archive.Entries.Count > 512) throw new InvalidDataException("Too many Mod files.");
@@ -570,8 +582,8 @@ internal static partial class LauncherWorkshopStore
             {
                 case ResolvedModDeployMode.VisePlugins:
                     string payload = VisePayloadPath(norm);
-                    if (!IsViseFolder(payload)) continue;
-                    if (!SafeVisePath(payload) || entry.FullName[0] is '/' or '\\' ||
+                    if (!IsViseFolder(payload) && !(wheelFonts && WheelFont(payload))) continue;
+                    if (!SafeVisePath(payload, wheelFonts) || entry.FullName[0] is '/' or '\\' ||
                         (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                         ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000)
                         throw new InvalidDataException($"Invalid VISE entry: {norm}");
@@ -917,10 +929,11 @@ internal static partial class LauncherWorkshopStore
                 ? rel[..^DisabledSuffix.Length]
                 : rel;
 
-            if (ProtectedViseRecord(record) &&
-                (!ViseFileMatches(record, canonicalRel, resolved) ||
-                 rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
-                 record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)))
+            // A replaced file or a manually added opposite-state entry is never ours to remove.
+            if (((ProtectedViseRecord(record) || record.FileHashes.ContainsKey(canonicalRel)) &&
+                 !ViseFileMatches(record, canonicalRel, resolved)) ||
+                rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
+                record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase))
                 continue;
 
             // Never delete a third-party proxy DLL (e.g. if user replaced winmm.dll with MFG Unlocker).

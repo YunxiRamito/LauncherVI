@@ -77,9 +77,9 @@ public sealed class DanmakuPlugin : ILauncherPlugin, IOverlaySurfaceProvider, IP
             _actions = new DanmakuActions(context.Log, _host.Http, context.Settings,
                 () => _stream?.ActiveStreamUrl ?? _settings?.StreamUrl ?? DanmakuSettings.DefaultStreamUrl, _host.Account);
 
-            _overlay = new DanmakuOverlay(context, _theme, _canvas, _actions, _host.Badges);
-
             _notice = _host.Services.TryGet<IDanmakuNotifications>();
+            _overlay = new DanmakuOverlay(context, _theme, _canvas, _actions, _host.Badges,
+                () => _notice?.CurrentUid ?? 0, _host.RequestRefresh);
             _mentionLifetime = new CancellationTokenSource();
             _connectedAt = DateTimeOffset.UtcNow;
             _stream.ThinkingChanged += t =>

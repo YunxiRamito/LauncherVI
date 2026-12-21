@@ -6,6 +6,7 @@ internal static class LegacyExtraChecks
 {
     internal static void Run(string root)
     {
+        CheckReviewedWheelPaths();
         static void Require(bool ok, string message)
         {
             if (!ok) throw new InvalidDataException(message);
@@ -74,5 +75,26 @@ internal static class LegacyExtraChecks
             Require(!LegacyExtraPending(EmotesId, target) && registry.Load().Count == 1, "interrupted transfer not resumed");
         }
         finally { LauncherInstalledBuilds.Forget(build.Repo, build.Version, build.BuildId); }
+    }
+}
+
+namespace LauncherVI
+{
+    internal static partial class LauncherWorkshopStore
+    {
+        internal static void CheckReviewedWheelPaths()
+        {
+            const string font = "vi_emotes/ui/fn/fonts/HeadingNow_76BoldItalic.otf";
+            var owner = new WorkshopInstalledRecord { Id = EmotesId, SourceType = "workshop", Version = "2.0.1",
+                Sha256 = "7812e1754d6a95b3b2e4d2173a0cd0e122dea43dd109e8db102c2d680005c652" };
+            if (SafeVisePath(font) || !SafeVisePath(font, owner) ||
+                SafeVisePath("vi_emotes/ui/fn/fonts/other.ttf", owner) || SafeVisePath(font + ".dll", owner))
+                throw new InvalidDataException("Wheel font destinations must be exact and package-specific.");
+            owner.SourceType = "local";
+            if (SafeVisePath(font, owner)) throw new InvalidDataException("Local package got workshop path privileges.");
+            owner.SourceType = "workshop";
+            owner.Sha256 = EmotesArchive;
+            if (SafeVisePath(font, owner)) throw new InvalidDataException("Wrong release digest accepted.");
+        }
     }
 }

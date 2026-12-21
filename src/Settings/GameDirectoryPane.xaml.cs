@@ -90,6 +90,13 @@ public sealed partial class GameDirectoryPane : UserControl
         AutoPruneShadersToggle.OnContent = _loc("gameDirAutoPruneOn");
         AutoPruneShadersToggle.OffContent = _loc("gameDirAutoPruneOff");
         AutoPruneLimitLabel.Text = _loc("gameDirAutoPruneLimitLabel");
+        DownloadsTitle.Text = _loc("gameDirDownloadsTitle");
+        DownloadsHint.Text = _loc("gameDirDownloadsHint");
+        DownloadsMove.Content = _loc("gameDirDownloadsMove");
+        DownloadsReset.Content = _loc("gameDirDownloadsReset");
+        DownloadsClear.Content = DownloadsConfirm.Content = _loc("gameDirDownloadsClear");
+        DownloadsClearNotice.Text = _loc("gameDirDownloadsConfirm");
+        AutomationProperties.SetName(DownloadsPath, DownloadsTitle.Text);
         DataDirLabel.Text = _loc("gameDirDataLabel");
         DataDirHint.Text = _loc("gameDirDataHint");
         ShaderBrowseButton.Content = _loc("gameDirBrowse");
@@ -132,7 +139,8 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         Control[] stops = [GameDirBox, BrowseButton, RevealButton, ScanButton, PortsDirBox, PortsBrowseButton,
             PortsOpenButton, ShaderDirBox, ShaderBrowseButton, ShaderOpenButton, VersionIsolationToggle, ClearCacheButton,
-            AutoPruneShadersToggle, AutoPruneLimitBox, DataDirBox, DataDirBrowseButton, OpenDataButton, DataDirApplyButton];
+            AutoPruneShadersToggle, AutoPruneLimitBox, DownloadsPath, DownloadsMove, DownloadsClear, DownloadsReset,
+            DataDirBox, DataDirBrowseButton, OpenDataButton, DataDirApplyButton];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -153,6 +161,7 @@ public sealed partial class GameDirectoryPane : UserControl
         UpdateStorageAvailability();
         UpdateDetected();
         UpdateCacheSize();
+        _ = RefreshDownloadsAsync();
         // 每次真正显示目录页（打开设置 / 导航回来 / 换语言）都把已保存的目录复检一遍：
         // 目录被移动、主程序被删、归档被解到别的层，都该在这里看到，而不是等点了启动才发现。
         // 落盘流程自己会写检查结果，用 _applyingGameDir 防止一次操作出两套文案。
@@ -236,6 +245,81 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         CacheStatus.Text = _loc("precompileClearing");
         CacheStatus.Text = await ClearShadersAsync();
+    }
+
+    private bool _managingDownloads;
+    private int _downloadsGeneration;
+
+    private void DownloadsMessage(string key)
+    {
+        DownloadsStatus.Text = _loc(key);
+        DownloadsStatus.Visibility = Visibility.Visible;
+    }
+
+    private async Task RefreshDownloadsAsync()
+    {
+        if (!IsLoaded || Visibility != Visibility.Visible || _managingDownloads) return;
+        int generation = ++_downloadsGeneration;
+        DownloadsStatus.Visibility = Visibility.Collapsed;
+        DownloadsUsage.Text = "…";
+        try
+        {
+            var data = await Task.Run(() => (DownloadPackageCache.Location, Usage: DownloadPackageCache.Measure()));
+            if (generation != _downloadsGeneration) return;
+            DownloadsPath.Text = data.Location;
+            ToolTipService.SetToolTip(DownloadsPath, data.Location);
+            DownloadsUsage.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsUsage"),
+                data.Usage.Count, LauncherPaths.FormatBytes(data.Usage.Bytes));
+            if (data.Usage.EarliestExpiry is DateTime expiry)
+                DownloadsUsage.Text += " · " + string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsExpiry"),
+                    expiry.ToLocalTime().ToString("d", CultureInfo.CurrentCulture));
+            DownloadsClear.IsEnabled = data.Usage.Count > 0;
+            DownloadsReset.IsEnabled = !data.Location.Equals(DownloadPackageCache.DefaultRoot,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            if (generation == _downloadsGeneration) DownloadsUsage.Text = _loc("gameDirDownloadsFailure");
+        }
+    }
+
+    private async Task ManageDownloadsAsync(Func<Task<bool>> operation)
+    {
+        if (_managingDownloads) return;
+        _managingDownloads = true;
+        _downloadsGeneration++;
+        DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = false;
+        DownloadsMessage("gameDirDownloadsWorking");
+        bool done;
+        try { done = await Task.Run(operation); }
+        finally
+        {
+            _managingDownloads = false;
+            DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = true;
+        }
+        await RefreshDownloadsAsync();
+        DownloadsMessage(done ? "gameDirDownloadsDone" : "gameDirDownloadsFailure");
+    }
+
+    private async void DownloadsMove_Click(object sender, RoutedEventArgs args)
+    {
+        if (await PickFolderAsync() is not { } folder) return;
+        var settings = LauncherRuntime.Settings;
+        if (!DownloadPackageCache.CanChoose(folder, settings.EffectivePortsDir, settings.EffectiveShaderDir))
+        {
+            DownloadsMessage("gameDirDownloadsConflict");
+            return;
+        }
+        await ManageDownloadsAsync(() => DownloadPackageCache.MoveAsync(folder));
+    }
+
+    private async void DownloadsReset_Click(object sender, RoutedEventArgs args) =>
+        await ManageDownloadsAsync(() => DownloadPackageCache.MoveAsync(null));
+
+    private async void DownloadsConfirm_Click(object sender, RoutedEventArgs args)
+    {
+        DownloadsClearFlyout.Hide();
+        await ManageDownloadsAsync(() => Task.FromResult(DownloadPackageCache.Clean(all: true)));
     }
 
     private void UpdateAutoPruneUi(int limitGb)
@@ -568,6 +652,11 @@ public sealed partial class GameDirectoryPane : UserControl
         if (_loading || !LauncherRuntime.HasGameDirectory)
             return;
         string cleaned = (PortsDirBox.Text ?? string.Empty).Trim();
+        if (Path.IsPathFullyQualified(cleaned) && DownloadPackageCache.Overlaps(cleaned))
+        {
+            DownloadsMessage("gameDirDownloadsConflict");
+            return;
+        }
         if (cleaned.Length > 0)
         {
             try
@@ -603,6 +692,11 @@ public sealed partial class GameDirectoryPane : UserControl
         if (_loading || !LauncherRuntime.HasGameDirectory)
             return;
         string cleaned = (ShaderDirBox.Text ?? string.Empty).Trim();
+        if (Path.IsPathFullyQualified(cleaned) && DownloadPackageCache.Overlaps(cleaned))
+        {
+            DownloadsMessage("gameDirDownloadsConflict");
+            return;
+        }
         if (cleaned.Length > 0)
         {
             try

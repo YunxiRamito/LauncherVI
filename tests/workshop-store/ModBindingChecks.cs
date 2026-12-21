@@ -87,6 +87,18 @@ internal static class ModBindingChecks
         Require(Resolve(world).Inputs.Single().Config?.Key == "menu_corner", "WorldSmith profile");
         // Never access a player's actual LocalAppData.
         var subs = Install("community.leonidasub", "sub", "bin/plugins/LeonidaSub.asi");
+        foreach (var (id, version, anchor) in new[] {
+            ("community.leonidasub", "0.2.2", "plugins/LeonidaSub.asi"),
+            ("community.vi-emotes", "2.0.1", "scripts/vi_emotes.luau") })
+        {
+            var release = Install(id, "new-" + version, anchor);
+            release.Version = version;
+            Require(ModMenu.Resolve([release]) == null, "new version accepted old hash");
+            release.Sha256 = Profile(id).GetProperty("compatibleReleases").GetProperty(version).GetString()!;
+            Require(Resolve(release).HasBindings, "reviewed release missing bindings");
+            release.Version = "9.9.9";
+            Require(ModMenu.Resolve([release]) == null, "unreviewed version accepted");
+        }
         string toml = Path.Combine(subs.InstalledPath, "bin/plugins/LeonidaSub.toml");
         Put(toml, "[general]\nlanguage=\"zh-Hans\"\n[render]\nopacity=1.0 # keep\nhdr_white_level = { mode = \"auto\" }\n");
         menu = Resolve(subs);

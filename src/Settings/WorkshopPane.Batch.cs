@@ -1,0 +1,194 @@
+using LauncherVI.Engine;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace LauncherVI;
+
+// Shared by the deployment wizard and the Workshop. This operation is additive:
+// existing or disabled installations must be changed explicitly in Mod management.
+internal static class WorkshopBatch
+{
+    internal static bool Supports(WorkshopItem item, ModTargetBuild build) =>
+        item.Kind == "mod" && item.TryPackage(out _) && LauncherVersionRequirement.Allows(item.MinLauncherVersion) &&
+        (item.TargetRepos.Count == 0 || item.TargetRepos.Contains(build.Repo, StringComparer.OrdinalIgnoreCase)) &&
+        LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, build) &&
+        (!LauncherWorkshopStore.IsXboxTrigger(item.Id) || LauncherWorkshopStore.SupportsXboxTrigger(build));
+
+    internal static async Task<string> InstallAsync(IReadOnlyList<WorkshopItem> selection, ModTargetBuild target,
+        IReadOnlyList<WorkshopItem> catalog, LauncherText text, Action<string> status, CancellationToken token,
+        Func<string, int, IProgress<double>>? onStep = null)
+    {
+        using var cache = DownloadPackageCache.BeginBatch();
+        string language = text.Language;
+        int done = 0, skipped = 0;
+        var failures = new List<string>();
+        var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int index = 0;
+        foreach (var item in selection)
+        {
+            index++;
+            token.ThrowIfCancellationRequested();
+            var title = item.LocalizedTitle(language);
+            try
+            {
+                if (!LauncherWorkshopStore.LoadDeployedBuilds().Contains(target) || !Supports(item, target))
+                {
+                    failures.Add(title + " · " + text.Get("workshopModUpdateChanged"));
+                    continue;
+                }
+                var records = LauncherWorkshopRegistry.Default().Load();
+                var existing = records.Where(r => LauncherWorkshopStore.MatchesTargetBuild(r, target)).ToList();
+                if (existing.Any(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    skipped++;
+                    continue;
+                }
+                var active = existing.Where(LauncherWorkshopStore.DependencyActive)
+                    .Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (LauncherWorkshopStore.VisePrefix(target.Directory) != null)
+                    active.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
+                var graph = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog, active);
+                var order = graph.MissingDependencies.Append(item).ToList();
+                if (graph.CycleDetected || graph.UnresolvedDependencyIds.Count != 0 ||
+                    order.Any(dep => !Supports(dep, target) || existing.Any(r => r.Id.Equals(dep.Id, StringComparison.OrdinalIgnoreCase))))
+                {
+                    failures.Add(title + " · " + text.Get("workshopModUpdateDependency"));
+                    continue;
+                }
+                var blocked = await Task.Run(() =>
+                {
+                    var proxies = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
+                    return order.Select(dep => WorkshopModConflict.Find(dep, target, records, proxies)).FirstOrDefault(c => c != null);
+                }, token);
+                if (blocked != null)
+                {
+                    failures.Add(title + " · " + text.Get("modsFileChanged") + " · " + blocked.RelativePath);
+                    continue;
+                }
+                string? problem = null;
+                foreach (var step in order)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!attempted.Add(step.Id)) { problem = text.Get("workshopModUpdateDependency"); break; }
+                    string source = DownloadPackageCache.Contains(step.PackageSha256, step.SizeBytes)
+                        ? text.Get("modsFromCache") : text.Get("workshopDownloading");
+                    var label = step.LocalizedTitle(language) + " · " + source;
+                    status(label);
+                    var progress = onStep?.Invoke(label, index);
+                    var result = await LauncherWorkshopStore.SyncModAcrossReposAsync(step, [target], [], progress, token,
+                        language: language, dependencyCatalog: catalog);
+                    if (!result.Ok) { problem = result.Summary; break; }
+                    if (result.InstalledCount > 0)
+                        _ = LauncherWorkshopClient.ReportDownloadAsync(step.Id, step.Kind, CancellationToken.None);
+                }
+                if (problem == null) done++;
+                else failures.Add(title + " · " + problem);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error) { failures.Add(title + " · " + error.Message); }
+        }
+        return string.Format(text.Get("modsBulkSummary"), done, skipped, failures.Count)
+            + (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures));
+    }
+}
+
+public sealed partial class WorkshopPane
+{
+    private bool _installingSelection;
+
+    private async Task InstallSelectedAsync(WorkshopItem[] selected)
+    {
+        if (_installingSelection || XamlRoot is not { } root || _text is not { } text) return;
+        _installingSelection = true;
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var catalog = _items;
+        try
+        {
+            var targets = LauncherWorkshopStore.LoadDeployedBuilds().Where(b => selected.Any(i => WorkshopBatch.Supports(i, b))).ToArray();
+            var list = new StackPanel { Spacing = 6 };
+            list.Children.Add(LauncherDialog.Text(T("modsBatchTip", ""), theme));
+            var choices = new List<(ModTargetBuild Build, CheckBox Box)>();
+            foreach (var target in targets)
+            {
+                var compatible = selected.Where(i => WorkshopBatch.Supports(i, target)).ToList();
+                var box = new CheckBox { Content = new TextBlock { TextWrapping = TextWrapping.Wrap,
+                    Text = $"{target.Repo} · {target.Version} · {target.BuildId} ({compatible.Count}/{selected.Length})" },
+                    IsChecked = targets.Length == 1, HorizontalAlignment = HorizontalAlignment.Stretch };
+                AutomationProperties.SetAutomationId(box, "WorkshopBatchTarget" + choices.Count);
+                choices.Add((target, box));
+                list.Children.Add(box);
+            }
+            if (targets.Length == 0) list.Children.Add(LauncherDialog.Text(T("workshopModNoReposBody", "—"), theme));
+            var summary = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            list.Children.Add(summary);
+            var confirm = LauncherDialog.Create(root, theme, T("modsChooseTarget", ""), LauncherDialog.Scroll(list),
+                primaryButtonText: T("workshopInstall", "安装"), closeButtonText: T("cancel", "取消"),
+                defaultButton: ContentDialogButton.Close);
+            AutomationProperties.SetAutomationId(confirm, "WorkshopBatchDialog");
+            void Update()
+            {
+                var builds = choices.Where(c => c.Box.IsChecked == true).Select(c => c.Build).ToArray();
+                confirm.IsPrimaryButtonEnabled = builds.Length > 0;
+                var lines = new List<string>();
+                foreach (var item in selected)
+                {
+                    string line = item.LocalizedTitle(_language);
+                    int supported = builds.Count(b => WorkshopBatch.Supports(item, b));
+                    if (builds.Length > 1 || builds.Length != supported) line += $" · {supported}/{builds.Length}";
+                    if (supported > 0 && builds.Where(b => WorkshopBatch.Supports(item, b)).All(b =>
+                        _installedRecords.Any(r => r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase) &&
+                            LauncherWorkshopStore.MatchesTargetBuild(r, b))))
+                        line += " · " + T("workshopModRepoInstalled", "已安装");
+                    var deps = WorkshopModDialogs.Requirements(item, catalog, _language);
+                    if (deps.Length != 0) line += " · " + string.Join(" + ", deps.Select(d => d.Name));
+                    if (item.BackupNotice) line += "\n" + item.LocalizedBackupNotice(_language, T("workshopBackupNoticeDefault", ""));
+                    lines.Add(line);
+                }
+                summary.Text = string.Join("\n", lines);
+            }
+            foreach (var choice in choices) choice.Box.Click += (_, _) => Update();
+            Update();
+            if (await LauncherDialog.ShowSerializedAsync(confirm, "workshop") != ContentDialogResult.Primary) return;
+            var messages = new List<string>();
+            using (var operation = LauncherRuntime.PortOperation.TryEnter())
+            {
+                if (operation == null) { StatusText.Text = T("repoAdoptBusy", ""); return; }
+                using var cache = DownloadPackageCache.BeginBatch();
+                var work = choices.Where(c => c.Box.IsChecked == true)
+                    .Select(c => (c.Build, Items: selected.Where(i => WorkshopBatch.Supports(i, c.Build)).ToArray())).ToArray();
+                int count = work.Sum(entry => entry.Items.Length);
+                int offset = 0;
+                using (var transfer = StartTransfer())
+                {
+                    try
+                    {
+                        foreach (var (build, compatible) in work)
+                        {
+                            transfer.Token.ThrowIfCancellationRequested();
+                            transfer.Stage(build.Repo + " · " + build.Version, offset + 1, count);
+                            messages.Add($"{build.Repo} · {build.Version}\n" + await WorkshopBatch.InstallAsync(
+                                compatible, build, catalog, text, note => StatusText.Text = note, transfer.Token,
+                                (caption, index) => transfer.StartStep($"{caption} · {build.Version}", offset + index, count)));
+                            offset += compatible.Length;
+                        }
+                    }
+                    finally
+                    {
+                        ReloadLocalState();
+                        RenderList();
+                        ModsChanged?.Invoke(this, EventArgs.Empty);
+                    }
+                }
+            }
+            string results = string.Join("\n\n", messages);
+            if (PresentTransferResult(results))
+                await LauncherDialog.ShowSerializedAsync(LauncherDialog.Create(root, theme, T("workshopInstall", "安装"),
+                    LauncherDialog.Scroll(LauncherDialog.Text(results, theme)),
+                    closeButtonText: T("close", "关闭")), "workshop");
+        }
+        catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
+        catch (Exception error) { PresentTransferResult(error.Message); }
+        finally { _installingSelection = false; }
+    }
+}

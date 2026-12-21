@@ -18,7 +18,10 @@ internal sealed record PendingRepositoryExtra(
     bool IsSeedExtra,
     string Title,
     string Description,
-    long SizeBytes);
+    long SizeBytes,
+    string? ModId = null,
+    bool Migrate = false,
+    string[]? Requires = null);
 
 internal enum RepositoryExtrasDialogAction
 {
@@ -200,7 +203,7 @@ internal static class RepositoryExtrasDialog
                 var box = new CheckBox
                 {
                     Content = itemContent,
-                    IsChecked = defaultChecked,
+                    IsChecked = defaultChecked || item.Migrate,
                     MinWidth = 0,
                     MinHeight = 0,
                     Padding = hasDescription ? new Thickness(8, 5, 0, 2) : new Thickness(8, 0, 0, 0),
@@ -565,11 +568,39 @@ internal static class RepositoryExtrasDialog
                     UpdateSummary();
                 };
             }
-            foreach (var (_, box) in section.Boxes)
+            void Propagate(PendingRepositoryExtra item, bool check)
             {
-                box.Checked += (_, _) => { if (!syncing) UpdateSummary(); };
-                box.Unchecked += (_, _) => { if (!syncing) UpdateSummary(); };
+                if (syncing) return;
+                syncing = true;
+                try
+                {
+                    var pending = new Queue<PendingRepositoryExtra>();
+                    pending.Enqueue(item);
+                    while (pending.TryDequeue(out var current))
+                    {
+                        if (current.ModId == null) continue;
+                        foreach (var (other, box) in section.Boxes)
+                        {
+                            if (other.ModId == null || box.IsChecked == check) continue;
+                            bool linked = check
+                                ? current.Requires?.Contains(other.ModId, StringComparer.OrdinalIgnoreCase) == true
+                                : other.Requires?.Contains(current.ModId, StringComparer.OrdinalIgnoreCase) == true;
+                            if (!linked) continue;
+                            box.IsChecked = check;
+                            pending.Enqueue(other);
+                        }
+                    }
+                }
+                finally { syncing = false; }
+                UpdateSummary();
             }
+            foreach (var (item, box) in section.Boxes)
+            {
+                box.Checked += (_, _) => Propagate(item, true);
+                box.Unchecked += (_, _) => Propagate(item, false);
+            }
+            foreach (var (item, box) in section.Boxes)
+                if (box.IsChecked == true && item.ModId != null) Propagate(item, true);
         }
 
         UpdateSummary();

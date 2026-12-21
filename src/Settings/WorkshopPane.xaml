@@ -168,41 +168,30 @@
             <Setter Property="BorderBrush" Value="{StaticResource WorkshopAccentBrush}" />
         </Style>
     </UserControl.Resources>
-    <ScrollViewer x:Name="WorkshopScrollViewer"
+    <Grid RowDefinitions="Auto,Auto,*">
+    <Border x:Name="TransferHost" Visibility="Collapsed" Margin="3,0,30,4"/>
+
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="6,0,30,4" ColumnSpacing="8">
+        <TextBlock x:Name="StatusText" MinHeight="28" Padding="0,5,0,0" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"
+                   Foreground="{StaticResource WorkshopMutedBrush}" TextWrapping="Wrap"
+                   AutomationProperties.AutomationId="WorkshopStatusText" />
+        <Border Grid.Column="1" x:Name="BatchHost" />
+    </Grid>
+    <ScrollViewer Grid.Row="2" x:Name="WorkshopScrollViewer"
                   IsTabStop="False"
                   VerticalScrollBarVisibility="Visible"
                   HorizontalScrollMode="Disabled"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="0,0,18,0">
-        <StackPanel Spacing="12" Padding="3,4,12,18">
+        <StackPanel Spacing="6" Padding="3,4,12,18">
             <Border x:Name="HeaderCard"
                     Background="{StaticResource WorkshopCardBrush}"
                     BorderBrush="{StaticResource WorkshopLineBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
-                    Padding="18,14">
-                <StackPanel Spacing="10">
-                    <Grid x:Name="HeaderGrid" ColumnSpacing="10" SizeChanged="HeaderGrid_SizeChanged">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel x:Name="HeaderIntro" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="HeadingText"
-                                       Text="创意工坊"
-                                       FontSize="16"
-                                       FontWeight="SemiBold"
-                                       Foreground="{StaticResource WorkshopTextBrush}" />
-                            <TextBlock x:Name="SubtitleText"
-                                       Text="浏览并一键安装启动器插件、游戏 Mod 与主题包。"
-                                       FontSize="12"
-                                       Foreground="{StaticResource WorkshopMutedBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
+                    Padding="10,8">
+                <StackPanel Spacing="6">
+                    <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
                         <StackPanel x:Name="HeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <StackPanel.Transitions>
                                 <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
@@ -241,17 +230,13 @@
                                 </Button>
                             </StackPanel>
                         </StackPanel>
-                    </Grid>
 
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
                         <TextBox x:Name="SearchBox"
                                  TextChanged="SearchBox_TextChanged"
                                  PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
                                  AutomationProperties.AutomationId="WorkshopSearchBox" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto">
                         <CheckBox x:Name="InstalledOnlyCheckBox"
                                   Grid.Column="1"
                                   Content="仅看已安装"
@@ -259,27 +244,19 @@
                                   Unchecked="InstalledOnlyCheckBox_Changed"
                                   VerticalAlignment="Center"
                                   AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
-                    </Grid>
-
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
                         <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
                         <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />
                         <Button x:Name="FilterThemeButton" Tag="theme" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterTheme" />
                     </StackPanel>
+                    </Grid>
                 </StackPanel>
             </Border>
 
-            <TextBlock x:Name="StatusText"
-                       FontSize="12"
-                       Foreground="{StaticResource WorkshopMutedBrush}"
-                       TextWrapping="Wrap"
-                       Margin="4,0,4,0"
-                       AutomationProperties.AutomationId="WorkshopStatusText" />
-
-            <StackPanel x:Name="ItemsHost"
-                        Spacing="10"
+            <Grid x:Name="ItemsHost" RowSpacing="10" ColumnSpacing="10"
                         AutomationProperties.AutomationId="WorkshopItemsHost" />
         </StackPanel>
     </ScrollViewer>
+    </Grid>
 </UserControl>

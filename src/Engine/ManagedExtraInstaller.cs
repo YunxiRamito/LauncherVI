@@ -91,8 +91,14 @@ internal static class ManagedExtraInstaller
     }
 
     internal static Task<ManagedExtraResult> InstallAsync(ManagedExtraPlan approved, Func<ManagedExtraPlan?> current,
-        CancellationToken token) => InstallAsync(approved, current, token, static (file, path, ct) =>
-            RepositoryExtras.DownloadRoutedAsync(file.Url, path, file.SizeBytes, file.SizeBytes, null, ct, file.Sha256));
+        CancellationToken token) => InstallAsync(approved, current, token, static async (file, path, ct) =>
+        {
+            using var package = await DownloadPackageCache.AcquireAsync(file.Sha256, ct).ConfigureAwait(false);
+            if (package != null && await package.RestoreAsync(path, file.SizeBytes, ct).ConfigureAwait(false)) return;
+            await RepositoryExtras.DownloadRoutedAsync(file.Url, path, file.SizeBytes, file.SizeBytes, null, ct, file.Sha256)
+                .ConfigureAwait(false);
+            if (package != null) await package.StoreAsync(path, file.SizeBytes, ct).ConfigureAwait(false);
+        });
 
     private sealed record Change(RepositoryExtras.RequiredFile Entry, string Temp, string? Original)
     {

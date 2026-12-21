@@ -6,8 +6,9 @@ namespace LauncherVI;
 
 internal static partial class LauncherWorkshopStore
 {
-    // Only this reviewed program archive can request the pinned subtitle data.
+    // Pair each reviewed program archive with its version before requesting subtitle assets.
     private const string LeonidaProgramSha256 = "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787";
+    private const string Leonida022Sha256 = "86c8692f72a99c504227a4b47ec9770b7d2ea082fd88deca80421ed441e53ac5";
     private const string LeonidaRelease =
         "https://dl.ramirinko.top/workshop/data/leonidasub/2026.12.7/";
     private const string LeonidaDbRoot = "plugins/LeonidaSub/db/";
@@ -21,7 +22,7 @@ internal static partial class LauncherWorkshopStore
 
     private sealed record LeonidaArchive(string Channel, long Bytes, string Digest, (string File, long Bytes)[] Members);
 
-    // Member sizes from Rakanrkk/LeonidaSub v0.2.1 crates/leonida-pack/subtitles.json.
+    // v0.2.1 and v0.2.2 ship the same crates/leonida-pack/subtitles.json manifest.
     // Pin the whole release assets, including their ZIP metadata, before reading any entry.
     // leonida-db/src/npc.rs also accepts the original fingerprints.sqlite as its tracks source.
     private static readonly LeonidaArchive[] LeonidaLibraries =
@@ -35,9 +36,10 @@ internal static partial class LauncherWorkshopStore
     ];
 
     private static bool IsLeonidaPackage(WorkshopItem item) =>
-        item.Kind == "mod" && item.Version == "0.2.1" && item.PackageMode == "mod-package" &&
+        item.Kind == "mod" && item.PackageMode == "mod-package" &&
         item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
-        string.Equals(item.PackageSha256, LeonidaProgramSha256, StringComparison.OrdinalIgnoreCase);
+        (item.Version, item.PackageSha256?.ToLowerInvariant()) is
+            ("0.2.1", LeonidaProgramSha256) or ("0.2.2", Leonida022Sha256);
 
     internal static async Task AppendLeonidaSubAsync(WorkshopItem item, string tempFile, IProgress<double>? progress,
         CancellationToken cancellation, HttpClient? httpClientOverride, string language)
@@ -49,7 +51,7 @@ internal static partial class LauncherWorkshopStore
                 "This LeonidaSub release does not match the subtitle libraries.",
                 "この LeonidaSub は字幕ライブラリに対応していません。"));
 
-        await MergeLeonidaLibrariesAsync(tempFile, LeonidaProgramSha256, LeonidaLibraries, progress,
+        await MergeLeonidaLibrariesAsync(tempFile, item.PackageSha256!, LeonidaLibraries, progress,
             cancellation, httpClientOverride, language).ConfigureAwait(false);
     }
 

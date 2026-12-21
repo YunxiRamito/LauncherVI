@@ -83,13 +83,25 @@ public sealed partial class MainWindow
         // restyles from inside a theme notification would otherwise re-enter ApplyAppearance
         // while the window is still laying out.
         _pluginHost.ThemeOverridesChanged = QueuePluginRepaint;
-        _pluginHost.WidgetRefreshRequested += (_, _) =>
+        _pluginHost.WidgetRefreshRequested += (_, pluginId) =>
         {
+            if (pluginId == PluginStartupPolicy.DanmakuId)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_closed) return;
+                    RefreshNicknameRankBadges();
+                    PreferencesPane.RefreshRankStyles();
+                });
+                return;
+            }
             DispatcherQueue.TryEnqueue(RefreshPluginSurfaceWidgets);
         };
         _pluginHost.CleanupRemoved();
         _pluginHost.Start();
         PreferencesPane.AttachPluginHost(_pluginHost);
+        // Account restoration can finish before the widget settings are available.
+        if (_account != null) RefreshNicknameRankBadges();
 
         _portWatchClient = new PortWatchClient(
             refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),

@@ -27,7 +27,7 @@ internal delegate void ExtraLog(string line, string level);
 /// 这一层只认 <c>version.json</c> 的 <c>extras[]</c> 契约，代码里没有任何"哪个仓库要装什么"的知识：
 /// <list type="bullet">
 /// <item><c>extras[].source</c> —— 启动器自己下载（走「连接」页的代理 / 镜像 / 续传），按 <c>target</c> 落盘；
-/// 归档以 <c>source.sha256</c> 为键缓存在 <c>&lt;data&gt;/extras-cache/</c>，同一份内容只下一次网；</item>
+/// 归档以 <c>source.sha256</c> 为键保留在统一下载缓存中；</item>
 /// <item><c>extras[].command</c> —— 端口自己的下载子命令，只当 source 没写或没成时兜底；</item>
 /// <item><c>extras[].marker</c> —— 就绪判据（相对 target，整棵子树里找，支持通配）；</item>
 /// <item>设置里 <c>extra.&lt;id&gt;</c> —— 已结算记录：<c>skip</c> / <c>done</c> / <c>failed@&lt;秒&gt;</c>，
@@ -58,6 +58,14 @@ internal static class RepositoryExtras
     internal static HashSet<string> ParseIdList(string? value) =>
         new((value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             StringComparer.OrdinalIgnoreCase);
+
+    internal static HashSet<string>? MigrationExclusions(IReadOnlyDictionary<string, string> profile)
+    {
+        if (profile.GetValueOrDefault(RememberKey) != "1") return null;
+        return ParseIdList(profile.GetValueOrDefault(UnchosenKey))
+            .Where(id => id.StartsWith("mod:", StringComparison.OrdinalIgnoreCase))
+            .Select(id => id[4..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
 
     /// <summary>remember / chosen / unchosen are user preferences, not per-component install state.</summary>
     internal static bool IsExtraPreferenceKey(string key) =>
@@ -629,14 +637,8 @@ internal static class RepositoryExtras
         return Judge(extra, target, verified, log);
     }
 
-    /// <summary>
-    /// <c>source.kind = "zip"</c>：下整个归档，按 entries 只取需要的条目再落盘。
-    /// <para>
-    /// 归档按 <c>source.sha256</c> 缓存在 <c>&lt;data&gt;/extras-cache/&lt;sha256&gt;.zip</c>：
-    /// 同一份内容一辈子只下一次网。larp 每装一个新版本都要这套 18 MB 的着色器，
-    /// 而新版本的归档和上一版逐字节相同 —— 以前每版重下一遍，现在第二次就是本机解包。
-    /// </para>
-    /// </summary>
+    /// <summary>Keep resumable downloads separate from committed packages. A cancelled extraction
+    /// must not invalidate the shared, verified archive.</summary>
     private static async Task<RepositoryExtraInstallOutcome> InstallArchiveAsync(RepositoryExtra extra,
         RepositoryExtraSource source, string target, ExtraLog log, Action<string, double?> report,
         CancellationToken token, string repo = "", string version = "")
@@ -645,64 +647,32 @@ internal static class RepositoryExtras
             return new(false, "kind = zip 时 source.url 不能为空");
 
         string cacheKey = CacheKeyOf(source.Sha256);
-        string archivePath;
-        bool fromCache = false;
-        if (cacheKey.Length == 0)
-        {
-            // 没有内容键就没有复用的依据（契约没写整包 sha256）：沿用老行为，只落在下载目录。
-            string archiveName = FileNameOf(source.Url);
-            if (archiveName.Length == 0)
-                archiveName = extra.Id + ".zip";
-            archivePath = Path.Combine(LauncherPaths.DownloadDir, "extras", Sanitize(archiveName));
-            LauncherPaths.EnsureDir(Path.GetDirectoryName(archivePath)!);
-        }
-        else
-        {
-            archivePath = CacheArchivePath(cacheKey);
-            LauncherPaths.EnsureDir(LauncherPaths.ExtrasCacheDir);
-            fromCache = await CacheHitAsync(cacheKey, archivePath, source, extra.Id, log, token).ConfigureAwait(false);
-        }
-
-        if (fromCache)
-        {
-            log($"可选文件 {extra.Id}：命中 extras 缓存 {cacheKey}.zip" +
-                $"（{LauncherPaths.FormatBytes(LengthOf(archivePath))}），不联网，直接解包", "info");
-            report($"正在解包 {extra.Id}", null);
-        }
-        else
-        {
-            if (cacheKey.Length > 0)
-                log($"可选文件 {extra.Id}：extras 缓存里没有 {ShortHash(cacheKey)}，开始下载", "info");
-            var download = await DownloadWithFallbackAsync(extra, source.Url, archivePath, source.Sha256,
-                source.SizeBytes, log, report, token, FileNameOf(source.Url)).ConfigureAwait(false);
-            if (!download.Ok)
-            {
-                // 半成品（.part）留着给下次续传，但它不是 .zip，永远不会被当成缓存命中。
-                return download;
-            }
-            log($"可选文件 {extra.Id}：归档 {Path.GetFileName(archivePath)} " +
-                $"（{LauncherPaths.FormatBytes(LengthOf(archivePath))}）已就位，开始解包", "info");
-        }
-
-        RepositoryExtraInstallOutcome outcome;
+        string staging = Path.Combine(LauncherPaths.DownloadDir, "extras");
+        LauncherPaths.EnsureDir(staging);
+        if (LauncherPaths.HasReparsePoint(LauncherPaths.DataDir, staging))
+            throw new InvalidDataException("可选组件暂存目录不安全");
+        using var lease = await DownloadPackageCache.AcquireAsync(cacheKey, token).ConfigureAwait(false);
+        string archivePath = Path.Combine(staging, (lease == null ? Guid.NewGuid().ToString("N") : cacheKey) + ".zip");
         try
         {
-            outcome = ExtractArchive(extra, source, archivePath, target, log, token, repo, version, cacheKey);
+            if (lease != null) report($"正在校验 {extra.Id}", null);
+            bool hit = lease != null && await lease.RestoreAsync(archivePath, source.SizeBytes, token).ConfigureAwait(false);
+            if (!hit)
+            {
+                var download = await DownloadCandidatesAsync(extra, [source.Url], archivePath, source.Sha256,
+                    source.SizeBytes, log, report, token, TimeSpan.FromSeconds(25), FileNameOf(source.Url)).ConfigureAwait(false);
+                if (!download.Ok) return download;
+                if (lease != null) await lease.StoreAsync(archivePath, source.SizeBytes, token).ConfigureAwait(false);
+            }
+            else log($"可选文件 {extra.Id}：命中下载缓存，离线解包", "info");
+            report(hit ? $"正在从缓存解包 {extra.Id}" : $"正在解包 {extra.Id}", null);
+            return ExtractArchive(extra, source, archivePath, target, log, token, repo, version, cacheKey);
         }
-        catch
+        finally
         {
-            // 解不开、解一半：这份归档留不得 —— 留着的话下次"命中缓存"还会在同一处再炸一遍。
-            if (cacheKey.Length > 0)
-                DiscardArchive(archivePath, extra.Id, "解包失败", log);
-            throw;
+            try { File.Delete(archivePath); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-
-        if (outcome.Ok && cacheKey.Length > 0)
-        {
-            WriteMeta(cacheKey, archivePath, source, extra.Id, firstDownload: !fromCache, log);
-            PruneCache(CacheMaxEntries, CacheMaxBytes, log);
-        }
-        return outcome;
     }
 
     /// <summary>
@@ -933,13 +903,6 @@ internal static class RepositoryExtras
         }
     }
 
-    // ------------------------------------------------------------------ extras 归档内容缓存
-    /// <summary>缓存保留的份数上限（LRU 淘汰）。larp 一个端口也就一两份，20 份足够覆盖几个端口。</summary>
-    internal const int CacheMaxEntries = 20;
-
-    /// <summary>缓存总字节上限；份数与字节两个条件谁先破就从最久没用过的那份开始删。</summary>
-    internal const long CacheMaxBytes = 2048L * 1024 * 1024;
-
     /// <summary>可选组件就绪状态，供启动参数设置页提前提示当前选中仓库的准备情况。</summary>
     internal enum ExtraReadiness { NotApplicable, Ready, Skipped, PendingDownload }
 
@@ -1033,214 +996,6 @@ internal static class RepositoryExtras
         return text;
     }
 
-    /// <summary>缓存里这份归档的路径。</summary>
-    internal static string CacheArchivePath(string cacheKey) =>
-        Path.Combine(LauncherPaths.ExtrasCacheDir, cacheKey + ".zip");
-
-    /// <summary>缓存里这份归档的说明文件路径（可选，损坏只影响淘汰顺序）。</summary>
-    internal static string CacheMetaPath(string cacheKey) =>
-        Path.Combine(LauncherPaths.ExtrasCacheDir, cacheKey + ".json");
-
-    /// <summary>缓存说明：来源、大小、首次下载时间、最近使用时间。为人工排查而写，读不出来也照样命中。</summary>
-    private sealed class CacheMeta
-    {
-        public string Sha256 { get; set; } = string.Empty;
-        public string Url { get; set; } = string.Empty;
-        public long Bytes { get; set; }
-        public string ExtrasId { get; set; } = string.Empty;
-        public string FirstDownloadedAt { get; set; } = string.Empty;
-        public string LastUsedAt { get; set; } = string.Empty;
-    }
-
-    private static readonly JsonSerializerOptions CacheJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-
-    /// <summary>
-    /// 缓存里有没有这份归档，而且它还是契约要的那份内容。
-    /// 命中要重新算一遍 SHA-256：几 MB 只要几十毫秒，换来的是"缓存坏了就当没缓存"，
-    /// 而不是每次启动都对着一个坏 zip 解包失败、又因为失败不进缓存而永远修不好。
-    /// </summary>
-    private static async Task<bool> CacheHitAsync(string cacheKey, string archivePath, RepositoryExtraSource source,
-        string id, ExtraLog log, CancellationToken token)
-    {
-        try
-        {
-            var info = new FileInfo(archivePath);
-            if (!info.Exists)
-                return false;
-            if (info.Length <= 0)
-            {
-                DiscardArchive(archivePath, id, "缓存里的归档是空的", log);
-                return false;
-            }
-            if (source.SizeBytes > 0 && info.Length != source.SizeBytes)
-            {
-                DiscardArchive(archivePath, id,
-                    $"缓存大小 {LauncherPaths.FormatBytes(info.Length)} 与契约登记的 " +
-                    $"{LauncherPaths.FormatBytes(source.SizeBytes)} 不符", log);
-                return false;
-            }
-
-            string actual = await LauncherNet.Sha256Async(archivePath, token).ConfigureAwait(false);
-            if (!string.Equals(actual, cacheKey, StringComparison.Ordinal))
-            {
-                DiscardArchive(archivePath, id, "缓存里的归档 SHA-256 与契约不符", log);
-                return false;
-            }
-            return true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-                                          or NotSupportedException)
-        {
-            log($"可选文件 {id}：读 extras 缓存失败（{error.Message}），改为重新下载", "warn");
-            return false;
-        }
-    }
-
-    /// <summary>写/更新缓存说明；失败只影响淘汰顺序，不影响这次安装，所以只记 info。</summary>
-    private static void WriteMeta(string cacheKey, string archivePath, RepositoryExtraSource source, string id,
-        bool firstDownload, ExtraLog log)
-    {
-        try
-        {
-            var existing = firstDownload ? null : ReadMeta(cacheKey);
-            string now = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture);
-            var meta = new CacheMeta
-            {
-                Sha256 = cacheKey,
-                Url = source.Url,
-                Bytes = LengthOf(archivePath),
-                ExtrasId = id,
-                FirstDownloadedAt = existing is { FirstDownloadedAt.Length: > 0 } ? existing.FirstDownloadedAt : now,
-                LastUsedAt = now,
-            };
-            LauncherPaths.WriteAllTextAtomic(CacheMetaPath(cacheKey), JsonSerializer.Serialize(meta, CacheJson));
-            if (firstDownload)
-                log($"可选文件 {id}：归档已存进 extras 缓存 {cacheKey}.zip" +
-                    $"（{LauncherPaths.FormatBytes(meta.Bytes)}）", "info");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
-                                          or ArgumentException or NotSupportedException)
-        {
-            log($"可选文件 {id}：缓存说明没写成（{error.Message}），不影响这次安装", "info");
-        }
-    }
-
-    private static CacheMeta? ReadMeta(string cacheKey)
-    {
-        try
-        {
-            string path = CacheMetaPath(cacheKey);
-            if (!File.Exists(path))
-                return null;
-            return JsonSerializer.Deserialize<CacheMeta>(File.ReadAllText(path), CacheJson);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
-                                          or ArgumentException or NotSupportedException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>删掉缓存里的这份归档（连同说明文件），并把原因写进日志。</summary>
-    private static void DiscardArchive(string archivePath, string id, string reason, ExtraLog log)
-    {
-        try
-        {
-            if (File.Exists(archivePath))
-                File.Delete(archivePath);
-            string meta = Path.ChangeExtension(archivePath, ".json");
-            if (File.Exists(meta))
-                File.Delete(meta);
-            log($"可选文件 {id}：已删除 extras 缓存 {Path.GetFileName(archivePath)}（{reason}）", "warn");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
-                                          or NotSupportedException)
-        {
-            log($"可选文件 {id}：删除 extras 缓存 {Path.GetFileName(archivePath)} 失败（{error.Message}）", "warn");
-        }
-    }
-
-    /// <summary>
-    /// 清缓存：份数或总字节超上限时，从最久没用过的那份开始删，删掉的逐个写日志。
-    /// <para>
-    /// 为什么按"最近使用"而不是"首次下载"：同一份归档会被很多个版本共用，按首次下载淘汰
-    /// 会优先删掉最早存下、却正被新版本复用的那份，下次又得重下 —— 正好削掉这条缓存的意义。
-    /// </para>
-    /// 返回删掉的份数。
-    /// </summary>
-    internal static int PruneCache(int maxEntries, long maxBytes, ExtraLog log)
-    {
-        int removed = 0;
-        try
-        {
-            if (!Directory.Exists(LauncherPaths.ExtrasCacheDir))
-                return 0;
-
-            var entries = new List<(string Path, long Bytes, DateTimeOffset Used)>();
-            foreach (string path in Directory.EnumerateFiles(LauncherPaths.ExtrasCacheDir, "*.zip"))
-            {
-                string key = CacheKeyOf(Path.GetFileNameWithoutExtension(path));
-                var meta = key.Length == 0 ? null : ReadMeta(key);
-                entries.Add((path, LengthOf(path), LastUsedAt(path, meta)));
-            }
-            if (entries.Count == 0)
-                return 0;
-
-            long total = entries.Sum(item => item.Bytes);
-            if (entries.Count <= maxEntries && total <= maxBytes)
-                return 0;
-
-            foreach (var item in entries.OrderBy(item => item.Used))
-            {
-                if (entries.Count - removed <= maxEntries && total <= maxBytes)
-                    break;
-                try
-                {
-                    File.Delete(item.Path);
-                    string meta = Path.ChangeExtension(item.Path, ".json");
-                    if (File.Exists(meta))
-                        File.Delete(meta);
-                    removed++;
-                    total -= item.Bytes;
-                    log($"extras 缓存淘汰 {Path.GetFileName(item.Path)}" +
-                        $"（{LauncherPaths.FormatBytes(item.Bytes)}，最近使用 " +
-                        $"{item.Used.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}）", "info");
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    // 删不掉就跳过：清缓存失败不能把安装搞挂。
-                    log($"extras 缓存淘汰 {Path.GetFileName(item.Path)} 失败：{error.Message}", "warn");
-                }
-            }
-
-            if (removed > 0)
-                log($"extras 缓存：淘汰 {removed.ToString(CultureInfo.InvariantCulture)} 份，" +
-                    $"剩 {(entries.Count - removed).ToString(CultureInfo.InvariantCulture)} 份 / " +
-                    $"{LauncherPaths.FormatBytes(total)}（上限 {maxEntries.ToString(CultureInfo.InvariantCulture)} 份 / " +
-                    $"{LauncherPaths.FormatBytes(maxBytes)}）", "info");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            log($"extras 缓存清理跳过：{error.Message}", "warn");
-        }
-        return removed;
-    }
-
-    private static DateTimeOffset LastUsedAt(string archivePath, CacheMeta? meta)
-    {
-        if (meta is not null && DateTimeOffset.TryParse(meta.LastUsedAt, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out DateTimeOffset stamp))
-            return stamp;
-        try
-        {
-            return new DateTimeOffset(File.GetLastWriteTimeUtc(archivePath), TimeSpan.Zero);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return DateTimeOffset.MinValue;
-        }
-    }
-
     private static long LengthOf(string path)
     {
         try
@@ -1253,8 +1008,6 @@ internal static class RepositoryExtras
             return 0;
         }
     }
-
-    private static string ShortHash(string cacheKey) => cacheKey.Length <= 12 ? cacheKey : cacheKey[..12] + "…";
 
     /// <summary>
     /// 装完的判据：契约的 marker 在 = 一定算成功；marker 不在但契约把文件清单和 SHA-256 都写死了
@@ -1287,11 +1040,41 @@ internal static class RepositoryExtras
     /// 同一份文件用同一个 <c>.part</c>，自动选源时从 CC 回退 R2 仍可续传。
     /// <paramref name="displayName"/> 只影响日志：缓存里的文件名是哈希，日志里仍要让人看出下的是什么。
     /// </summary>
-    private static Task<RepositoryExtraInstallOutcome> DownloadWithFallbackAsync(RepositoryExtra extra,
+    private static async Task<RepositoryExtraInstallOutcome> DownloadWithFallbackAsync(RepositoryExtra extra,
         string url, string destination, string sha256, long declaredSize, ExtraLog log,
-        Action<string, double?> report, CancellationToken token, string displayName = "") =>
-        DownloadCandidatesAsync(extra, [url], destination, sha256, declaredSize, log, report, token,
-            TimeSpan.FromSeconds(25), displayName);
+        Action<string, double?> report, CancellationToken token, string displayName = "")
+    {
+        using var lease = await DownloadPackageCache.AcquireAsync(sha256, token).ConfigureAwait(false);
+        if (lease != null && await lease.RestoreAsync(destination, declaredSize, token).ConfigureAwait(false))
+        {
+            report($"正在从缓存安装 {displayName}", null);
+            log($"可选文件 {extra.Id}：{displayName} 命中下载缓存", "info");
+            return new(true, "已从缓存安装");
+        }
+        var result = await DownloadCandidatesAsync(extra, [url], destination, sha256, declaredSize, log, report, token,
+            TimeSpan.FromSeconds(25), displayName).ConfigureAwait(false);
+        if (result.Ok && lease != null)
+            await lease.StoreAsync(destination, declaredSize, token).ConfigureAwait(false);
+        return result;
+    }
+
+    // Keep log messages diagnostic and translate only the fixed progress headings, never filenames.
+    internal static string LocalizeProgress(string text, Func<string, string> loc)
+    {
+        int split = text.IndexOf(' ');
+        if (split < 0) return text;
+        string? key = text[..split] switch
+        {
+            "正在校验" => "extraProgressVerify",
+            "正在从缓存解包" => "extraProgressCachedExtract",
+            "正在解包" => "extraProgressExtract",
+            "正在从缓存安装" => "extraProgressCachedInstall",
+            "正在下载" => "extraProgressDownload",
+            "正在安装" => "extraProgressInstall",
+            _ => null,
+        };
+        return key == null ? text : string.Format(CultureInfo.CurrentCulture, loc(key), text[(split + 1)..]);
+    }
 
     private static bool IsIntegrityFailure(Exception error) =>
         error is InvalidDataException or UnauthorizedAccessException or System.Security.SecurityException

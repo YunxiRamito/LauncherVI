@@ -563,6 +563,9 @@ internal static class LauncherRepositoryRemoval
                 return "是启动器数据目录的直系子目录";
         }
 
+        if (DownloadPackageCache.Overlaps(full))
+            return "与下载缓存目录重叠";
+
         if (!string.IsNullOrWhiteSpace(gameDir) && LauncherPaths.IsInside(full, gameDir))
             return "是游戏目录本身或它的上级";
 
@@ -577,12 +580,14 @@ internal static class LauncherRepositoryRemoval
     internal static RepositoryRemovalOutcome Execute(RepositoryRemovalPlan plan,
         Action<RepositoryRemovalProgress>? progress = null)
     {
+        using var cacheBatch = DownloadPackageCache.BeginBatch();
         var deleted = new List<string>();
         var leftover = new List<string>();
         if (progress is null)
         {
             foreach (string folder in plan.Folders)
             {
+                if (DownloadPackageCache.Overlaps(folder)) { leftover.Add(folder); continue; }
                 if (!Directory.Exists(folder))
                 {
                     deleted.Add(folder);
@@ -603,6 +608,7 @@ internal static class LauncherRepositoryRemoval
             int totalItems = 0;
             foreach (string folder in plan.Folders)
             {
+                if (DownloadPackageCache.Overlaps(folder)) { leftover.Add(folder); continue; }
                 string label = Path.GetFileName(folder.TrimEnd(Separators));
                 if (label.Length == 0)
                     label = folder;

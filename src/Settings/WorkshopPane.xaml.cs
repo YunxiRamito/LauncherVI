@@ -20,7 +20,7 @@ public sealed partial class WorkshopPane : UserControl
 
     private readonly Dictionary<string, RowState> _states = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<Button> _dynamicButtons = [];
-    private readonly HashSet<string> _expandedDetails = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Control> _picks = [];
     private readonly bool _animateDetails = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
 
     private LauncherPluginHost? _pluginHost;
@@ -38,7 +38,7 @@ public sealed partial class WorkshopPane : UserControl
     private Dictionary<string, RecordedInstall> _themeRecordMap = new(StringComparer.OrdinalIgnoreCase);
     private string? _activeThemeId;
 
-    private string _kindFilter = "all";
+    private string _kindFilter = "mod";
     private string _searchQuery = string.Empty;
     private bool _installedOnly;
     private bool _loading;
@@ -66,7 +66,18 @@ public sealed partial class WorkshopPane : UserControl
         _accentBrush = (Brush)Resources["WorkshopAccentBrush"];
         _accentSoftBrush = (Brush)Resources["WorkshopAccentSoftBrush"];
         _onAccentSoftBrush = (Brush)Resources["WorkshopOnAccentSoftBrush"];
-        if (_animateDetails) LauncherButtonMotion.AttachFade(McpServiceButton);
+        if (_animateDetails)
+        {
+            LauncherButtonMotion.AttachFade(McpServiceButton);
+            ItemsHost.ChildrenTransitions = new TransitionCollection
+            {
+                new EntranceThemeTransition { FromVerticalOffset = 8, IsStaggeringEnabled = false },
+                new RepositionThemeTransition(), new AddDeleteThemeTransition()
+            };
+        }
+        StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            ToolTipService.SetToolTip(StatusText, StatusText.Text));
+        ItemsHost.SizeChanged += (_, args) => ArrangeTiles(args.NewSize.Width);
         UpdateKindFilterVisuals();
     }
 
@@ -124,8 +135,7 @@ public sealed partial class WorkshopPane : UserControl
     {
         _text = text;
         _language = text.Language;
-        HeadingText.Text = T("settingsWorkshop", "创意工坊");
-        SubtitleText.Text = T("workshopSubtitle", "浏览并一键安装启动器插件、游戏 Mod 与主题包。");
+        ToolTipService.SetToolTip(SearchBox, T("workshopSubtitle", ""));
         RefreshButtonText.Text = T("workshopRefresh", "刷新");
         SubmitWebButtonText.Text = T("workshopSubmitWeb", "前往投稿");
         DocsWebButtonText.Text = T("workshopDocsWeb", "编写文档");
@@ -196,7 +206,8 @@ public sealed partial class WorkshopPane : UserControl
             FilterThemeButton,
         };
         if (McpServiceButton.Visibility != Visibility.Visible) stops.Remove(McpServiceButton);
-        stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
+        stops.AddRange(_picks);
+        stops.AddRange(_dynamicButtons.Where(b => b.IsLoaded && b.IsEnabled && b.Visibility == Visibility.Visible));
         return stops.ToArray();
     }
 
@@ -207,11 +218,20 @@ public sealed partial class WorkshopPane : UserControl
             _ = RefreshCatalogAsync();
         else
             RenderList();
+        if (_pendingTransferResult is { } result && !_loading)
+        {
+            StatusText.Text = result;
+            _pendingTransferResult = null;
+        }
     }
 
     internal void SetKindFilter(string kind)
     {
-        _kindFilter = string.IsNullOrWhiteSpace(kind) ? "all" : kind.ToLowerInvariant();
+        _kindFilter = string.IsNullOrWhiteSpace(kind) ? "mod" : kind.ToLowerInvariant();
+        _highlightedKey = null;
+        _scrollToHighlighted = false;
+        _searchQuery = SearchBox.Text = "";
+        WorkshopScrollViewer.ChangeView(null, 0, null, true);
         _installedOnly = false;
         InstalledOnlyCheckBox.IsChecked = false;
         UpdateKindFilterVisuals();
@@ -313,15 +333,16 @@ public sealed partial class WorkshopPane : UserControl
     }
 
     private void HeaderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+        => ArrangeToolbar(e.NewSize.Width);
+
+    private void ArrangeToolbar(double width)
     {
-        double width = e.NewSize.Width;
-        bool stacked = width < 660;
-        Grid.SetColumnSpan(HeaderIntro, stacked ? 2 : 1);
+        bool stacked = width < (McpServiceButton.Visibility == Visibility.Visible ? 685 : 570);
+        Grid.SetColumnSpan(SearchBox, stacked ? 2 : 1);
         Grid.SetRow(HeaderActions, stacked ? 1 : 0);
         Grid.SetColumn(HeaderActions, stacked ? 0 : 1);
         Grid.SetColumnSpan(HeaderActions, stacked ? 2 : 1);
-        HeaderActions.Margin = stacked ? new Thickness(0, 8, 0, 0) : new Thickness(0);
-        HeaderActions.Orientation = width < 440 ? Orientation.Vertical : Orientation.Horizontal;
+        HeaderActions.Orientation = width < 465 ? Orientation.Vertical : Orientation.Horizontal;
     }
 
     internal void SetMcpAccess(bool allowed)
@@ -329,6 +350,7 @@ public sealed partial class WorkshopPane : UserControl
         if (!allowed && McpServiceButton.FocusState != FocusState.Unfocused)
             DocsWebButton.Focus(FocusState.Programmatic);
         McpServiceButton.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
+        ArrangeToolbar(HeaderGrid.ActualWidth);
     }
 
     internal Control? FindHorizontalStop(Control current, int direction)
@@ -391,6 +413,7 @@ public sealed partial class WorkshopPane : UserControl
         if (sender is Button btn && btn.Tag is string kind)
         {
             _kindFilter = kind;
+            WorkshopScrollViewer.ChangeView(null, 0, null, true);
             SoundRequested?.Invoke(this, "select");
             UpdateKindFilterVisuals();
             RenderList();
@@ -432,6 +455,8 @@ public sealed partial class WorkshopPane : UserControl
     private void RenderList()
     {
         ClearDynamicButtons();
+        _picks.Clear();
+        BatchHost.Child = null;
         ItemsHost.Children.Clear();
         foreach (var row in _states.Values)
             row.ProgressBar = null;
@@ -457,6 +482,7 @@ public sealed partial class WorkshopPane : UserControl
             return true;
         })
         .OrderByDescending(i => string.Equals(ItemKey(i.Kind, i.Id), _highlightedKey, StringComparison.OrdinalIgnoreCase))
+        .ThenBy(i => i.Kind switch { "mod" => 0, "theme" => 1, _ => 2 })
         .ThenByDescending(i => i.Featured)
         .ThenByDescending(i => i.Downloads)
         .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
@@ -474,16 +500,27 @@ public sealed partial class WorkshopPane : UserControl
         else
             StatusText.Text = string.Format(CultureInfo.CurrentCulture, T("workshopCount", "共 {0} 项工坊内容"), filtered.Count);
 
+        var selection = new PackageSelection<WorkshopItem>("WorkshopBatch", T, _picks,
+            () => SoundRequested?.Invoke(this, "toggle"));
         Border? highlightedCard = null;
         foreach (var item in filtered)
         {
             var installState = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds);
-            var card = BuildCard(item, installState);
+            var card = BuildCard(item, installState, selection);
             LauncherCornerStyle.Sweep(card, _rounded);
             ItemsHost.Children.Add(card);
             if (highlightedCard is null && string.Equals(ItemKey(item.Kind, item.Id), _highlightedKey, StringComparison.OrdinalIgnoreCase))
                 highlightedCard = card;
         }
+
+        ArrangeTiles(ItemsHost.ActualWidth, force: true);
+        if (selection.Count > 0)
+        {
+            selection.Action(CreateActionButton(T("workshopInstall", "安装"), true, false, "WorkshopBatchInstall"),
+                InstallSelectedAsync);
+            BatchHost.Child = selection.Tools;
+        }
+        else _picks.Clear();
 
         if (_scrollToHighlighted && highlightedCard is not null)
         {
@@ -520,7 +557,24 @@ public sealed partial class WorkshopPane : UserControl
         }
     }
 
-    private Border BuildCard(WorkshopItem item, WorkshopInstallState state)
+    private void ArrangeTiles(double width, bool force = false)
+    {
+        int columns = width >= 884 ? 3 : width >= 532 ? 2 : 1;
+        if (!force && ItemsHost.ColumnDefinitions.Count == columns) return;
+        ItemsHost.ColumnDefinitions.Clear();
+        ItemsHost.RowDefinitions.Clear();
+        for (int i = 0; i < columns; i++)
+            ItemsHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < ItemsHost.Children.Count; i++)
+        {
+            if (i % columns == 0) ItemsHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var tile = (FrameworkElement)ItemsHost.Children[i];
+            Grid.SetColumn(tile, i % columns);
+            Grid.SetRow(tile, i / columns);
+        }
+    }
+
+    private Border BuildCard(WorkshopItem item, WorkshopInstallState state, PackageSelection<WorkshopItem> selection)
     {
         string key = ItemKey(item.Kind, item.Id);
         _states.TryGetValue(key, out var rowState);
@@ -532,20 +586,19 @@ public sealed partial class WorkshopPane : UserControl
             BorderBrush = isHighlighted ? _accentBrush : _lineBrush,
             BorderThickness = new Thickness(isHighlighted ? 1.5 : 1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(16, 12, 16, 12),
+            Padding = new Thickness(10, 7, 10, 7),
         };
 
-        var root = new StackPanel { Spacing = 8 };
-
-        // Top row: Title + Kind badge
-        var topGrid = new Grid { ColumnSpacing = 10 };
-        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var titleStack = new StackPanel { Spacing = 2 };
-        titleStack.Children.Add(new TextBlock
+        var root = new StackPanel { Spacing = 3 };
+        var layout = new Grid { RowSpacing = 7 };
+        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Grid.SetRow(root, 1);
+        layout.Children.Add(root);
+        root.Children.Add(new TextBlock
         {
-            Text = item.LocalizedTitle(_language),
+            Text = item.LocalizedTitle(_language), MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 14,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = _textBrush,
@@ -554,41 +607,20 @@ public sealed partial class WorkshopPane : UserControl
 
         var metaParts = new List<string>
         {
-            $"{T("workshopAuthorPrefix", "作者：")}{item.DisplayAuthor}",
+            item.DisplayAuthor,
             $"v{item.Version}",
         };
         if (item.SizeBytes > 0)
             metaParts.Add(FormatBytes(item.SizeBytes));
         if (item.Downloads > 0)
             metaParts.Add($"↓ {item.Downloads}");
-        titleStack.Children.Add(new TextBlock
+        root.Children.Add(new TextBlock
         {
-            Text = string.Join(" · ", metaParts),
+            Text = string.Join(" · ", metaParts), MaxLines = 1, TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 11.5,
             Foreground = _mutedBrush,
             TextWrapping = TextWrapping.Wrap,
         });
-        topGrid.Children.Add(titleStack);
-
-        var kindBadge = new Border
-        {
-            Background = _accentSoftBrush,
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(8, 3, 8, 3),
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = KindLabel(item.Kind),
-                FontSize = 11,
-                Foreground = _onAccentSoftBrush,
-            },
-        };
-        var headerTools = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right };
-        kindBadge.HorizontalAlignment = HorizontalAlignment.Right;
-        headerTools.Children.Add(kindBadge);
-        Grid.SetColumn(headerTools, 1);
-        topGrid.Children.Add(headerTools);
-        root.Children.Add(topGrid);
 
         var details = new List<string>();
         bool themeBlocked = item.IsThemeBlocked(LauncherThemeSupport.IsSupported);
@@ -611,6 +643,7 @@ public sealed partial class WorkshopPane : UserControl
             root.Children.Add(new TextBlock
             {
                 Text = desc,
+                MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis,
                 FontSize = 12.5,
                 Foreground = _mutedBrush,
                 TextWrapping = TextWrapping.Wrap,
@@ -654,8 +687,16 @@ public sealed partial class WorkshopPane : UserControl
                     modSummary.InstalledRepoCount, string.Join(" / ", installedRepoNames));
             details.Add(installedSummary);
         }
-        if (details.Count > 0 || item.PreviewImage is not null)
-            AddCardDetails(item, key, headerTools, root, string.Join(Environment.NewLine, details));
+        if (item.Id == "community.vi-emotes") details.Add(T("modsOverlayTip", ""));
+        if (item.Id == "community.leonidasub") details.Add(T("modsSubtitleTip", ""));
+        AttachPreview(root, layout, item);
+        details.Insert(0, string.Join(" · ", metaParts));
+        if (desc.Length > 0) details.Insert(0, desc);
+        if (details.Count > 0)
+            ToolTipService.SetToolTip(root, new TextBlock
+            {
+                MaxWidth = 410, TextWrapping = TextWrapping.Wrap, Text = string.Join(Environment.NewLine, details)
+            });
 
         // Active progress or row message
         if (rowState is not null && rowState.Busy)
@@ -684,7 +725,7 @@ public sealed partial class WorkshopPane : UserControl
         }
 
         // Action row
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var actions = new StackPanel { Spacing = 4 };
         bool busy = rowState?.Busy == true;
 
         if (state == WorkshopInstallState.BuiltIn)
@@ -715,8 +756,7 @@ public sealed partial class WorkshopPane : UserControl
             }
             else if (modSummary is { InstalledRepoCount: > 0 })
             {
-                primaryLabel = string.Format(CultureInfo.CurrentCulture,
-                    T("workshopModManageRepos", "管理安装 (已装 {0} 仓)"), modSummary.InstalledRepoCount);
+                primaryLabel = T("workshopManageShort", "管理安装");
             }
             else
             {
@@ -836,96 +876,66 @@ public sealed partial class WorkshopPane : UserControl
             actions.Children.Add(srcBtn);
         }
 
-        root.Children.Add(actions);
-        card.Child = root;
-        return card;
-    }
-
-    private void AddCardDetails(WorkshopItem item, string key, StackPanel headerTools, StackPanel root, string text)
-    {
-        bool expanded = _expandedDetails.Contains(key);
-        string expand = T("repositoryPickerExpand", "展开");
-        string collapse = T("repositoryPickerCollapse", "收起");
-        var toggle = CreateActionButton(expand, false, true, $"WorkshopDetails_{item.Kind}_{item.Id}");
-        toggle.MinHeight = 24;
-        toggle.Padding = new Thickness(8, 2, 8, 2);
-        var arrow = new FontIcon { FontSize = 10, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
-        var label = new TextBlock { FontSize = 12 };
-        toggle.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { label, arrow } };
-        headerTools.Children.Add(toggle);
-        bool hasDetails = text.Length != 0;
-        if (!hasDetails) toggle.Visibility = Visibility.Collapsed;
-        Action<bool>? resizePreview = item.PreviewImage is null ? null :
-            AttachPreview(root, item, toggle, expanded);
-        var body = new TextBlock
+        var tools = new Grid { ColumnSpacing = 6,
+            VerticalAlignment = VerticalAlignment.Center };
+        tools.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        tools.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        tools.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        if (actions.Children.FirstOrDefault() is Border badge)
         {
-            Text = text, FontSize = 11.5, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap,
-            Visibility = expanded ? Visibility.Visible : Visibility.Collapsed,
-        };
-        if (hasDetails) root.Children.Add(body);
-        UpdateLabel();
-
-        void UpdateLabel()
-        {
-            label.Text = expanded ? collapse : expand;
-            arrow.Glyph = expanded ? "\uE70E" : "\uE70D";
-            AutomationProperties.SetName(toggle, $"{label.Text} · {item.LocalizedTitle(_language)}");
+            actions.Children.Remove(badge);
+            badge.HorizontalAlignment = HorizontalAlignment.Left;
+            root.Children.Add(badge);
         }
-
-        // Keep this button in place so pointer and keyboard toggles never rebuild the card or move focus.
-        Storyboard? active = null;
-        void Toggle()
+        if (actions.Children.FirstOrDefault() is Button primary)
         {
-            expanded = !expanded;
-            if (expanded) _expandedDetails.Add(key); else _expandedDetails.Remove(key);
-            UpdateLabel();
-            SoundRequested?.Invoke(this, expanded ? "selected" : "back");
-            resizePreview?.Invoke(expanded);
-            if (!hasDetails) return;
-            double from = body.Visibility == Visibility.Visible ? body.ActualHeight : 0;
-            double opacity = body.Visibility == Visibility.Visible ? body.Opacity : 0;
-            active?.Stop();
-            active = null;
-            if (!_animateDetails || root.ActualWidth <= 0)
+            actions.Children.Remove(primary);
+            primary.MinWidth = 80;
+            primary.Padding = new Thickness(8, 4, 8, 4);
+            Grid.SetColumn(primary, 2);
+            tools.Children.Add(primary);
+        }
+        if (actions.Children.Count > 0)
+        {
+            var more = CreateActionButton(T("more", "更多"), false, true, $"WorkshopMore_{item.Kind}_{item.Id}");
+            more.Content = new TextBlock
             {
-                body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-                return;
-            }
-            body.Visibility = Visibility.Visible;
-            body.Measure(new Windows.Foundation.Size(root.ActualWidth, double.PositiveInfinity));
-            var animation = new Storyboard();
-            AddAnimation("Height", from, expanded ? body.DesiredSize.Height : 0);
-            AddAnimation("Opacity", opacity, expanded ? 1 : 0);
-            animation.Completed += (_, _) =>
-            {
-                if (active != animation) return;
-                if (!expanded) body.Visibility = Visibility.Collapsed;
-                animation.Stop();
-                active = null;
+                Text = "···", FontFamily = new FontFamily("Segoe UI"), FontSize = 18,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             };
-            active = animation;
-            animation.Begin();
-
-            void AddAnimation(string property, double start, double end)
+            ToolTipService.SetToolTip(more, T("more", "更多"));
+            more.Padding = new Thickness(0);
+            more.Width = 38;
+            var flyout = new Flyout { Content = actions };
+            foreach (var button in actions.Children.OfType<Button>())
             {
-                var step = new DoubleAnimation
-                {
-                    From = start, To = end, EnableDependentAnimation = property == "Height",
-                    Duration = TimeSpan.FromMilliseconds(expanded ? 190 : 140),
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                };
-                Storyboard.SetTarget(step, body);
-                Storyboard.SetTargetProperty(step, property);
-                animation.Children.Add(step);
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.Click += (_, _) => flyout.Hide();
             }
+            more.Flyout = flyout;
+            Grid.SetColumn(more, 1);
+            tools.Children.Add(more);
         }
-        toggle.Click += (_, _) => Toggle();
-        toggle.PreviewKeyDown += (_, args) =>
-        {
-            if (args.Key != Windows.System.VirtualKey.Enter) return;
-            args.Handled = true;
-            if (!args.KeyStatus.WasKeyDown) Toggle();
-        };
+        Grid.SetRow(tools, 2);
+        layout.Children.Add(tools);
+        var tags = new Grid { ColumnSpacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        tags.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        tags.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        if (!busy && isMod && compatible && item.TryPackage(out _))
+            tags.Children.Add(selection.Add(item, item.LocalizedTitle(_language), $"WorkshopSelect_{item.Id}"));
+        var status = modSummary is { InstalledRepoCount: > 0 }
+            ? T("workshopModRepoInstalled", "已安装") : KindLabel(item.Kind);
+        if (item.EffectiveDependencies.Count > 0 && modSummary is not { InstalledRepoCount: > 0 })
+            status = WorkshopModDialogs.RequiredCount(WorkshopModDialogs.Requirements(item, _items, _language).Length, _language);
+        var tag = new TextBlock { Text = status, FontSize = 11.5, Foreground = _mutedBrush,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(tag, 1);
+        ToolTipService.SetToolTip(tag, status);
+        tags.Children.Add(tag);
+        tools.Children.Add(tags);
+        card.Child = layout;
+        return card;
     }
 
     private Button CreateActionButton(string label, bool primary, bool enabled, string automationId)
@@ -1066,6 +1076,7 @@ public sealed partial class WorkshopPane : UserControl
         IReadOnlyList<WorkshopItem>? approvedDependencies = null, CancellationToken? batchToken = null)
     {
         string key = ItemKey(item.Kind, item.Id);
+        using var cacheBatch = DownloadPackageCache.BeginBatch();
         // Prerequisite dependency resolution across selected install targets (cycle-safe).
         IReadOnlyList<WorkshopItem> dependenciesToInstall = [];
         if (picker.InstallTargets.Count > 0 && item.EffectiveDependencies.Count > 0)
@@ -1148,6 +1159,14 @@ public sealed partial class WorkshopPane : UserControl
         var approvedDependents = await WorkshopDependencyDialog.ConfirmAsync(
             root, dialogTheme, _language, picker.RemoveRecords, uninstall: true);
         if (approvedDependents is null || _lifetime.IsCancellationRequested) return;
+        // The user may return home and start a game while the download is running.
+        // A batch update already holds the same lease for its entire queue.
+        using var operation = update == null ? LauncherRuntime.PortOperation.TryEnter() : null;
+        if (update == null && operation == null)
+        {
+            StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+            return;
+        }
         state.Busy = true;
         state.IsError = false;
         state.Progress = 0;
@@ -1158,7 +1177,10 @@ public sealed partial class WorkshopPane : UserControl
         _states[key] = state;
         RenderList();
 
-        var cancellation = batchToken ?? _lifetime;
+        using var ownTransfer = update == null && picker.InstallTargets.Count > 0 ? StartTransfer() : null;
+        state.Activity = ownTransfer ?? state.Activity;
+        state.Activity?.Stage(item.LocalizedTitle(_language));
+        var cancellation = batchToken ?? ownTransfer?.Token ?? _lifetime;
         try
         {
             if (update is not null)
@@ -1204,6 +1226,8 @@ public sealed partial class WorkshopPane : UserControl
             foreach (var dep in dependenciesToInstall)
             {
                 cancellation.ThrowIfCancellationRequested();
+                state.Progress = 0;
+                state.Activity?.Stage(dep.LocalizedTitle(_language));
                 if (!dep.TryPackage(out _))
                 {
                     state.IsError = true;
@@ -1329,6 +1353,8 @@ public sealed partial class WorkshopPane : UserControl
             RenderList();
 
             cancellation.ThrowIfCancellationRequested();
+            state.Progress = 0;
+            state.Activity?.Stage(item.LocalizedTitle(_language));
             var batchResult = await LauncherWorkshopStore.SyncModAcrossReposAsync(
                 item,
                 picker.InstallTargets,
@@ -1370,6 +1396,7 @@ public sealed partial class WorkshopPane : UserControl
         {
             state.Busy = false;
             state.ProgressBar = null;
+            state.Activity = null;
             if (update is null) _ = RecountModUpdatesAsync();
             RenderList();
         }
@@ -1456,6 +1483,9 @@ public sealed partial class WorkshopPane : UserControl
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
         if (state.Busy)
             return;
+        using var transfer = StartTransfer();
+        transfer.Stage(item.LocalizedTitle(_language));
+        state.Activity = transfer;
         state.Busy = true;
         state.IsError = false;
         state.Progress = 0;
@@ -1483,12 +1513,12 @@ public sealed partial class WorkshopPane : UserControl
                     ReportRowProgress(state, ratio);
                 });
                 bool upgrading = _installedThemeIds.Contains(item.Id);
-                string downloaded = await _themeClient.DownloadAsync(item.ThemeEntry, cacheDir, progress, _lifetime).ConfigureAwait(true);
+                string downloaded = await _themeClient.DownloadAsync(item.ThemeEntry, cacheDir, progress, transfer.Token).ConfigureAwait(true);
                 try
                 {
                     var installedTheme = upgrading
-                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true)
-                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, _lifetime).ConfigureAwait(true);
+                        ? await _themeStore.UpgradeArchiveAsync(downloaded, item.Id, transfer.Token).ConfigureAwait(true)
+                        : await _themeStore.InstallArchiveAsync(downloaded, item.Id, transfer.Token).ConfigureAwait(true);
                     _themeRecords?.Record(installedTheme.Id, item.ThemeEntry.Version, DateTimeOffset.UtcNow);
                 }
                 finally
@@ -1509,7 +1539,7 @@ public sealed partial class WorkshopPane : UserControl
                 item,
                 requestedRepo: null,
                 extProgress,
-                _lifetime,
+                transfer.Token,
                 language: _language).ConfigureAwait(true);
 
             state.IsError = !result.Ok;
@@ -1536,6 +1566,7 @@ public sealed partial class WorkshopPane : UserControl
         }
         finally
         {
+            state.Activity = null;
             state.Busy = false;
             state.ProgressBar = null;
             RenderList();
@@ -1571,7 +1602,8 @@ public sealed partial class WorkshopPane : UserControl
                 Interlocked.Exchange(ref state.ProgressDispatchPending, 0);
                 if (!state.Busy)
                     return;
-                var bar = state.DialogProgress ?? state.ProgressBar;
+                state.Activity?.Update(state.Progress);
+                var bar = state.ProgressBar;
                 if (bar is null)
                     return;
                 double current = state.Progress;
@@ -1675,7 +1707,7 @@ public sealed partial class WorkshopPane : UserControl
         public string Message { get; set; } = string.Empty;
         public bool IsError { get; set; }
         public ProgressBar? ProgressBar { get; set; }
-        public ProgressBar? DialogProgress { get; set; }
+        public Transfer? Activity { get; set; }
         public long LastProgressUiTick;
         public int ProgressDispatchPending;
     }

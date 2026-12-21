@@ -168,31 +168,20 @@
                   HorizontalScrollMode="Disabled"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="0,0,18,0">
-        <StackPanel Spacing="12" Padding="3,4,12,18">
+        <StackPanel Spacing="6" Padding="3,4,12,18">
             <Border x:Name="HeaderCard"
                     Background="{StaticResource ModsCardBrush}"
                     BorderBrush="{StaticResource ModsLineBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
-                    Padding="18,14">
-                <StackPanel Spacing="10">
+                    Padding="10,8">
+                <StackPanel Spacing="6">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="HeadingText"
-                                       Text="Mod 管理"
-                                       FontSize="16"
-                                       FontWeight="SemiBold"
-                                       Foreground="{StaticResource ModsTextBrush}" />
-                            <TextBlock x:Name="SubtitleText"
-                                       Text="管理已安装的创意工坊 Mod 与游戏/端口目录中的 mods 文件夹。"
-                                       FontSize="12"
-                                       Foreground="{StaticResource ModsMutedBrush}"
-                                       TextWrapping="Wrap" />
-                        </StackPanel>
+                        <TextBlock x:Name="TargetFolderLabel" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource ModsTextBrush}" />
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <Button x:Name="ImportLocalButton"
                                     Style="{StaticResource ModsSecondaryButtonStyle}"
@@ -220,11 +209,6 @@
                     </Grid>
 
                     <StackPanel Spacing="6">
-                        <TextBlock x:Name="TargetFolderLabel"
-                                   Text="目标 mods 文件夹"
-                                   FontSize="12"
-                                   FontWeight="SemiBold"
-                                   Foreground="{StaticResource ModsTextBrush}" />
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -245,10 +229,6 @@
                                 </StackPanel>
                             </Button>
                         </Grid>
-                        <TextBlock x:Name="FolderPathText"
-                                   FontSize="11.5"
-                                   Foreground="{StaticResource ModsMutedBrush}"
-                                   TextWrapping="Wrap" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -260,7 +240,7 @@
                        Foreground="{StaticResource ModsTextBrush}"
                        Margin="4,4,4,0" />
             <StackPanel x:Name="WorkshopModsHost"
-                        Spacing="8"
+                        Spacing="4"
                         AutomationProperties.AutomationId="ModsWorkshopList" />
 
             <Grid Margin="4,6,4,0">

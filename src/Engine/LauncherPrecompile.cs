@@ -1063,6 +1063,6 @@ internal static class LauncherPrecompile
         if (string.Equals(Path.GetFullPath(dir), Path.GetFullPath(LauncherPaths.DataDir), StringComparison.OrdinalIgnoreCase))
             return;
 
-        LauncherPaths.DeleteTree(dir);
+        if (!DownloadPackageCache.Overlaps(dir)) LauncherPaths.DeleteTree(dir);
     }
 }

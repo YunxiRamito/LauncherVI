@@ -74,6 +74,10 @@ internal static partial class LauncherWorkshopStore
             {"items":[{"id":"unrelated","kind":"mod","version":"0.2.1"}]}
             """).Items.Single();
         var meter = new LibraryMeter();
+        var review = item with { Id = "community.leonidasub", InstallLayout = "vise-plugins",
+            PackageMode = "mod-package", Version = "0.2.2", PackageSha256 = Leonida022Sha256 };
+        Expect(IsLeonidaPackage(review) && !IsLeonidaPackage(review with { Version = "0.2.1" }) &&
+               !IsLeonidaPackage(review with { Version = "0.2.3" }), "Only the matching release may attach libraries");
         Expect(ReferenceEquals(LeonidaProgramProgress(item, meter), meter), "Other Mods must keep their progress");
         LeonidaProgramProgress(item with { Id = "community.leonidasub" }, meter)!.Report(1);
         Expect(meter.Values.Single() == 0.01, "Program download should occupy one percent");

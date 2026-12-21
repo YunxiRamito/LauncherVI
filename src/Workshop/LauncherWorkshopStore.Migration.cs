@@ -19,14 +19,15 @@ internal static partial class LauncherWorkshopStore
     internal static ModMigrationSummary MigrateModsOnRepoUpgrade(
         InstalledBuild newBuild,
         LauncherWorkshopRegistry? registry = null,
-        Func<string, string?>? runningProcessChecker = null)
+        Func<string, string?>? runningProcessChecker = null,
+        IReadOnlySet<string>? selectedIds = null, IReadOnlySet<string>? excludedIds = null)
     {
         lock (LauncherWorkshopRegistry.MutationGate)
-            return MigrateUnderLock(newBuild, registry, runningProcessChecker);
+            return MigrateUnderLock(newBuild, registry, runningProcessChecker, selectedIds, excludedIds);
     }
 
     private static ModMigrationSummary MigrateUnderLock(InstalledBuild newBuild, LauncherWorkshopRegistry? registry,
-        Func<string, string?>? runningProcessChecker)
+        Func<string, string?>? runningProcessChecker, IReadOnlySet<string>? selectedIds, IReadOnlySet<string>? excludedIds)
     {
         if (string.IsNullOrWhiteSpace(newBuild.Repo) ||
             string.IsNullOrWhiteSpace(newBuild.Directory) ||
@@ -36,15 +37,20 @@ internal static partial class LauncherWorkshopStore
         }
 
         var reg = registry ?? LauncherWorkshopRegistry.Default();
-        var repoMods = reg.FindByRepo(newBuild.Repo);
+        var inventory = reg.ReadInventory();
+        var repoMods = inventory.Where(r => r.Kind == "mod" &&
+            r.TargetRepo.Equals(newBuild.Repo, StringComparison.OrdinalIgnoreCase) &&
+            (selectedIds == null || selectedIds.Contains(r.Id)) && excludedIds?.Contains(r.Id) != true).ToList();
         if (repoMods.Count == 0)
             return new ModMigrationSummary(0, 0, [], []);
 
         string newDirFull = LauncherWorkshopRegistry.NormalizePath(newBuild.Directory);
+        var owners = inventory.Where(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull)).ToList();
         var migratedNames = new List<string>();
         var warnings = new List<string>();
         int migrated = 0;
         int skipped = 0;
+        bool accessDenied = false;
 
         string? lockedProc = CheckRunningProcess(newDirFull, newBuild.FileName, runningProcessChecker);
         if (!string.IsNullOrEmpty(lockedProc))
@@ -55,12 +61,38 @@ internal static partial class LauncherWorkshopStore
             return new ModMigrationSummary(0, repoMods.Count, migratedNames, warnings);
         }
 
-        // Group by (Id, SourceType) so we migrate the latest record for each distinct mod.
-        var pending = repoMods.GroupBy(r => $"{r.Id}|{r.SourceType}", StringComparer.OrdinalIgnoreCase)
-            .Where(group => !group.Any(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull)))
-            .Select(group => group.OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault(IsRecordPresentOnDisk))
-            .OfType<WorkshopInstalledRecord>().ToList();
+        // A missing installation is repairable. Preserve the target's version, layout and toggle
+        // state. Never let an unrelated build change those choices when a directory is recreated.
+        var pending = new List<WorkshopInstalledRecord>();
+        var repairs = new Dictionary<WorkshopInstalledRecord, WorkshopInstalledRecord>();
+        foreach (var group in repoMods.GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            var existing = group.FirstOrDefault(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull));
+            if (existing != null)
+            {
+                var health = GetModHealth(existing);
+                if (health == ModHealth.Ready) continue;
+                if (health == ModHealth.Conflict || IsXboxTrigger(existing.Id))
+                {
+                    skipped++;
+                    warnings.Add($"跳过 {group.Key}：目标文件冲突，请检查安装目录。");
+                    continue;
+                }
+            }
+            var source = group.Where(r => r != existing &&
+                (existing == null || (existing.Version == r.Version && existing.Sha256 == r.Sha256 &&
+                    existing.SourceType == r.SourceType && existing.InstallLayout == r.InstallLayout)))
+                .OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(r => GetModHealth(r) == ModHealth.Ready);
+            if (source == null)
+            {
+                skipped++;
+                warnings.Add($"跳过 {group.Key}：没有完整的本地副本。");
+                continue;
+            }
+            pending.Add(source);
+            if (existing != null) repairs.Add(source, existing);
+        }
         var destination = new ModTargetBuild(newBuild.Repo, newBuild.Version, newBuild.BuildId, newDirFull, newBuild.FileName);
         while (pending.Count > 0)
         {
@@ -80,7 +112,14 @@ internal static partial class LauncherWorkshopStore
                 warnings.Add($"跳过 {sourceRec.Id}：目标版本不兼容或尚有旧组件未接管。");
                 continue;
             }
-            if (sourceRec.Enabled && MissingDependency(reg.Load(), destination, sourceRec.Id, Requires(sourceRec)) is { } missing)
+            var prior = repairs.GetValueOrDefault(sourceRec);
+            if (prior != null && owners.Any(r => r != prior && Overlaps(prior, r)))
+            {
+                skipped++;
+                warnings.Add($"跳过 {sourceRec.Id}：目标构建存在其他归属。");
+                continue;
+            }
+            if ((prior ?? sourceRec).Enabled && MissingDependency(reg.Load(), destination, sourceRec.Id, Requires(prior ?? sourceRec)) is { } missing)
             {
                 skipped++;
                 warnings.Add($"跳过 {sourceRec.Id}：目标构建中缺少可用的 {missing}。");
@@ -123,10 +162,11 @@ internal static partial class LauncherWorkshopStore
 
             try
             {
-                var (ok, warnMsg, newRecord) = MigrateSingleModRecord(sourceRec, newBuild, newDirFull);
+                var (ok, warnMsg, newRecord) = prior != null
+                    ? RestoreMissingFiles(sourceRec, prior, newBuild)
+                    : MigrateSingleModRecord(sourceRec, newBuild, newDirFull, reg, owners);
                 if (ok && newRecord is not null)
                 {
-                    reg.ReplaceRecord(sourceRec, newRecord);
                     migrated++;
                     migratedNames.Add(newRecord.EffectiveDisplayName);
                     LauncherLog.Write("workshop",
@@ -142,22 +182,23 @@ internal static partial class LauncherWorkshopStore
                     }
                 }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception error) when (InventoryError(error))
             {
                 skipped++;
+                accessDenied |= error is UnauthorizedAccessException;
                 string warn = $"迁移 Mod {sourceRec.Id} 到 {newBuild.Repo} ({newBuild.Version}) 失败：{error.Message}";
                 warnings.Add(warn);
                 LauncherLog.Write("workshop", warn);
             }
         }
 
-        return new ModMigrationSummary(migrated, skipped, migratedNames, warnings);
+        return new ModMigrationSummary(migrated, skipped, migratedNames, warnings, accessDenied);
     }
 
     private static (bool Ok, string Warning, WorkshopInstalledRecord? Record) MigrateSingleModRecord(
         WorkshopInstalledRecord sourceRec,
         InstalledBuild newBuild,
-        string newDirFull)
+        string newDirFull, LauncherWorkshopRegistry reg, IReadOnlyList<WorkshopInstalledRecord> owners)
     {
         string oldRoot = Path.GetFullPath(sourceRec.InstalledPath);
         bool oldRootIsModsSubdir = string.Equals(
@@ -178,8 +219,9 @@ internal static partial class LauncherWorkshopStore
             return (false, $"跳过 {sourceRec.Id}：新版本中需要且只能有一份可用的 vise_core.dll。", null);
 
         // Build copy plan first so proxy conflicts abort cleanly before copying anything.
-        var copyPlan = new List<(string SrcFull, string DstFull, string CanonicalRel, string ActualRel, bool IsDisabled, string? Sha256)>();
+        var copyPlan = new List<(string SrcFull, string DstFull, string CanonicalRel, string ActualRel, bool IsDisabled, string Sha256)>();
         var disabledSet = new HashSet<string>(sourceRec.DisabledFiles, StringComparer.OrdinalIgnoreCase);
+        var configs = ModMenu.ModifiedConfigs(sourceRec);
 
         foreach (string rawRel in sourceRec.Files)
         {
@@ -196,10 +238,8 @@ internal static partial class LauncherWorkshopStore
                   File.Exists(Path.Combine(oldRoot, (rel + DisabledSuffix).Replace('/', Path.DirectorySeparatorChar)))));
 
             string srcRel = isDisabled ? rel + DisabledSuffix : rel;
-            if (vise && !ViseFileMatches(sourceRec, rel, srcRel))
-                return (false, $"跳过 {sourceRec.Id}：源插件文件缺失或已修改。", null);
             if (!LauncherPaths.TryResolveFileInside(oldRoot, srcRel.Replace('/', Path.DirectorySeparatorChar), out string srcFull))
-                continue;
+                return (false, $"跳过 {sourceRec.Id}：源文件缺失。", null);
 
             string canonicalDestRel = oldRootIsModsSubdir && !rel.StartsWith("mods/", StringComparison.OrdinalIgnoreCase) && !isProxy
                 ? "mods/" + rel
@@ -207,37 +247,29 @@ internal static partial class LauncherWorkshopStore
             if (vise)
             {
                 string relative = WithoutVisePrefix(rel);
-                if (!(runtime ? ViseRuntimeFiles.Contains(relative, StringComparer.OrdinalIgnoreCase) : SafeVisePath(relative)))
+                if (!(runtime ? ViseRuntimeFiles.Contains(relative, StringComparer.OrdinalIgnoreCase) : SafeVisePath(relative, sourceRec)))
                     return (false, $"跳过 {sourceRec.Id}：无效的 VISE 文件位置。", null);
                 canonicalDestRel = prefix + relative;
-                string path = Path.Combine(newDirFull, canonicalDestRel);
-                if (Path.Exists(path) || Path.Exists(path + DisabledSuffix) ||
-                    new FileInfo(path).LinkTarget is not null || new FileInfo(path + DisabledSuffix).LinkTarget is not null)
-                    return (false, $"跳过 {sourceRec.Id}：目标已有同名文件。", null);
             }
             string actualDestRel = isDisabled ? canonicalDestRel + DisabledSuffix : canonicalDestRel;
 
             if (!LauncherPaths.TryResolveInside(newDirFull, actualDestRel.Replace('/', Path.DirectorySeparatorChar), out string dstFull) ||
                 LauncherPaths.HasReparsePoint(newDirFull, Path.GetDirectoryName(dstFull) ?? newDirFull))
-                continue;
+                return (false, $"跳过 {sourceRec.Id}：目标路径无效。", null);
 
             string fileSha = ComputeFileSha256(srcFull);
-
-            // Proxy conflict check on the new build directory!
-            if (isProxy)
+            if (sourceRec.FileHashes.TryGetValue(rel, out var original))
             {
-                string activeProxyFull = Path.Combine(newDirFull, canonicalDestRel.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(activeProxyFull))
-                {
-                    sourceRec.FileHashes.TryGetValue(rel, out string? trackedSha);
-                    if (!IsOwnedProxyFile(activeProxyFull, sourceRec.ProxyMarker, trackedSha, fileSha))
-                    {
-                        return (false,
-                            $"迁移 Mod {sourceRec.Id} 到 {newBuild.Repo} ({newBuild.Version}) 时跳过：检测到第三方代理文件 {Path.GetFileName(canonicalDestRel)}。",
-                            null);
-                    }
-                }
+                if (!fileSha.Equals(original, StringComparison.OrdinalIgnoreCase) &&
+                    !configs.Contains(rel) && !IsPersonalSetting(sourceRec, rel))
+                    return (false, $"跳过 {sourceRec.Id}：源文件已更改。", null);
+                fileSha = original; // Preserve the vendor digest, including when copying player preferences.
             }
+            else if (vise)
+                return (false, $"跳过 {sourceRec.Id}：缺少源插件校验信息。", null);
+            string active = Path.Combine(newDirFull, canonicalDestRel);
+            if (Occupied(active) || Occupied(active + DisabledSuffix))
+                return (false, $"跳过 {sourceRec.Id}：目标已有同名文件。", null);
 
             copyPlan.Add((srcFull, dstFull, canonicalDestRel, actualDestRel, isDisabled, fileSha));
         }
@@ -245,10 +277,18 @@ internal static partial class LauncherWorkshopStore
         if (copyPlan.Count == 0 || (vise && copyPlan.Count != sourceRec.Files.Count))
             return (false, $"迁移 Mod {sourceRec.Id} 时未找到可复制的已追踪文件。", null);
 
-        var newFiles = new List<string>(copyPlan.Count);
-        var newDisabled = new List<string>();
-        var newHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var migratedRec = CloneRecord(sourceRec);
+        migratedRec.TargetVersion = newBuild.Version;
+        migratedRec.TargetBuildId = newBuild.BuildId;
+        migratedRec.InstalledPath = newDirFull;
+        migratedRec.FileHashes = copyPlan.ToDictionary(p => p.CanonicalRel, p => p.Sha256, StringComparer.OrdinalIgnoreCase);
+        migratedRec.Files = [.. migratedRec.FileHashes.Keys];
+        migratedRec.DisabledFiles = copyPlan.Where(p => p.IsDisabled).Select(p => p.ActualRel).ToList();
+        migratedRec.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
+        if (owners.Any(o => Overlaps(migratedRec, o)))
+            return (false, $"跳过 {sourceRec.Id}：文件已有其他归属。", null);
 
+        int created = 0;
         try
         {
             foreach (var entry in copyPlan)
@@ -256,29 +296,18 @@ internal static partial class LauncherWorkshopStore
                 string? parent = Path.GetDirectoryName(entry.DstFull);
                 if (!string.IsNullOrEmpty(parent))
                     Directory.CreateDirectory(parent);
-                File.Copy(entry.SrcFull, entry.DstFull, overwrite: !vise);
-                newFiles.Add(entry.CanonicalRel);
-                if (entry.IsDisabled)
-                    newDisabled.Add(entry.ActualRel);
-                if (!string.IsNullOrEmpty(entry.Sha256))
-                    newHashes[entry.CanonicalRel] = entry.Sha256;
+                File.Copy(entry.SrcFull, entry.DstFull, overwrite: false);
+                created++;
             }
+            reg.Upsert(migratedRec);
+            return (true, string.Empty, migratedRec);
         }
-        catch when (vise)
+        catch
         {
-            foreach (var entry in copyPlan.Take(newFiles.Count)) File.Delete(entry.DstFull);
+            foreach (var entry in copyPlan.Take(created))
+                if (LauncherPaths.TryResolveFileInside(newDirFull, entry.DstFull, out _)) File.Delete(entry.DstFull);
             throw;
         }
-
-        var migratedRec = CloneRecord(sourceRec);
-        migratedRec.TargetVersion = newBuild.Version;
-        migratedRec.TargetBuildId = newBuild.BuildId;
-        migratedRec.InstalledPath = newDirFull;
-        migratedRec.Files = newFiles;
-        migratedRec.DisabledFiles = newDisabled;
-        migratedRec.FileHashes = newHashes;
-        migratedRec.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
-        return (true, string.Empty, migratedRec);
     }
 
     private static WorkshopInstalledRecord CloneRecord(WorkshopInstalledRecord src) => new()
@@ -295,6 +324,7 @@ internal static partial class LauncherWorkshopStore
         InstalledPath = src.InstalledPath,
         Files = [.. src.Files],
         FileHashes = new Dictionary<string, string>(src.FileHashes, StringComparer.OrdinalIgnoreCase),
+        PlayerConfigs = src.PlayerConfigs is null ? null : [.. src.PlayerConfigs],
         Enabled = src.Enabled,
         DisabledFiles = [.. src.DisabledFiles],
         InstallLayout = src.InstallLayout,

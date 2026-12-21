@@ -1476,7 +1476,8 @@ internal sealed class RepositoryDownloader
     /// </summary>
     internal async Task<RepositoryDownloadOutcome> DownloadAsync(RepositoryBuildAsset asset, string directory,
         string? accessToken, IProgress<(long Received, long Total)>? progress, CancellationToken cancellation,
-        string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null)
+        string? deployRoot = null, TimeSpan? idleTimeout = null, RepositoryDownloadTrace? trace = null,
+        bool reusePackage = false)
     {
         if (trace != null) trace.AssetId = asset.AssetId;
         using var online = new OnlineOperation(OnlineFeature.Downloads, cancellation);
@@ -1526,6 +1527,8 @@ internal sealed class RepositoryDownloader
             progress?.Report((asset.SizeBytes, asset.SizeBytes));
         }
 
+        using var package = await DownloadPackageCache.AcquireAsync(reusePackage ? asset.Sha256 : null, cancellation)
+            .ConfigureAwait(false);
         ValidatePaths();
 
         if (File.Exists(destination))
@@ -1535,6 +1538,14 @@ internal sealed class RepositoryDownloader
                     .ConfigureAwait(false))
                 return new RepositoryDownloadOutcome(destination, existing.Length, true);
             // Keep the installed file until a verified replacement can be moved into place.
+        }
+
+        if (package != null && await package.RestoreAsync(destination, asset.SizeBytes, cancellation, ValidatePaths)
+            .ConfigureAwait(false))
+        {
+            if (trace != null) trace.Source = "cache";
+            progress?.Report((asset.SizeBytes, asset.SizeBytes));
+            return new RepositoryDownloadOutcome(destination, asset.SizeBytes, true);
         }
 
         long start = 0;
@@ -1548,6 +1559,7 @@ internal sealed class RepositoryDownloader
                 && await MatchesAsync(part, asset.Sha256, cancellation).ConfigureAwait(false))
             {
                 PublishPartial(pending.LastWriteTimeUtc);
+                if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
                 return new RepositoryDownloadOutcome(destination, partial, true);
             }
             if (partial > 0 && partial < asset.SizeBytes)
@@ -1652,6 +1664,7 @@ internal sealed class RepositoryDownloader
 
             if (mirror || attempt.Meter != null) RepositoryDownloadRoutes.ReportRoute(mirror, switched, github != null);
             PublishPartial(writeTime);
+            if (package != null) await package.StoreAsync(destination, asset.SizeBytes, cancellation).ConfigureAwait(false);
             attempt.Meter?.Complete();
             return attempt;
         }

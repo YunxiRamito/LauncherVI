@@ -145,7 +145,8 @@ internal sealed record ModMigrationSummary(
     int MigratedCount,
     int SkippedCount,
     IReadOnlyList<string> MigratedModNames,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    bool AccessDenied = false);
 
 /// <summary>
 /// Persists exact installed Workshop plugin &amp; mod records in <c>workshop-installed.json</c> (v2 schema,
@@ -1420,19 +1421,23 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsXboxTrigger(record.Id))
                 return ChangeXboxTrigger(record, enable, reg, language);
-            if (ProtectedViseRecord(record))
+            if (GetModHealth(record) != ModHealth.Ready)
+                return new(false, Loc(language,
+                    "文件缺失或存在冲突，请先校验并修复。", "檔案遺失或存在衝突，請先驗證並修復。",
+                    "Files are missing or in conflict. Verify and repair them first.",
+                    "ファイルが不足または競合しています。先に検証して修復してください。"));
+            foreach (string rel in record.Files.Where(IsToggleablePlugin))
             {
-                foreach (string rel in record.Files.Where(IsToggleablePlugin))
-                {
-                    string source = record.Enabled ? rel : rel + DisabledSuffix;
-                    string other = record.Enabled ? rel + DisabledSuffix : rel;
-                    if (!ViseFileMatches(record, rel, source) || Path.Exists(Path.Combine(rootFull, other)))
-                        return new WorkshopOperationResult(false, Loc(language,
-                            $"VISE 文件已更改、缺失或同名文件冲突，未切换状态：{rel}",
-                            $"VISE 檔案已變更、遺失或同名檔案衝突，未切換狀態：{rel}",
-                            $"No changes made. A VISE file is missing, modified or conflicts with an existing file: {rel}",
-                            $"VISE ファイルの変更、欠落、重複があるため切り替えませんでした：{rel}"), rootFull, record);
-                }
+                string source = record.Enabled ? rel : rel + DisabledSuffix;
+                if ((!ProtectedViseRecord(record) && !record.FileHashes.ContainsKey(rel)) ||
+                    ViseFileMatches(record, rel, source)) continue;
+                if (IsProxyRelativePath(rel, record.ProxyFiles))
+                    return new(false, FormatProxyConflict(language, Path.GetFileName(rel), record.TargetRepo),
+                        rootFull, record, ProxyConflict: true);
+                return new(false, Loc(language,
+                    $"文件已更改，未切换状态：{rel}", $"檔案已變更，未切換狀態：{rel}",
+                    $"The file has changed. No changes made: {rel}",
+                    $"ファイルが変更されたため切り替えませんでした：{rel}"), rootFull, record);
             }
 
             if (!enable)
@@ -1464,7 +1469,7 @@ internal static partial class LauncherWorkshopStore
                             }
                         }
 
-                        File.Move(src, dst, overwrite: !ProtectedViseRecord(record));
+                        File.Move(src, dst, overwrite: false);
                         moved.Add((src, dst));
                         disabledList.Add(disabledRel);
                     }
@@ -1522,7 +1527,7 @@ internal static partial class LauncherWorkshopStore
                         }
                     }
 
-                    File.Move(src, dst, overwrite: !ProtectedViseRecord(record));
+                    File.Move(src, dst, overwrite: false);
                     moved.Add((src, dst));
                 }
 

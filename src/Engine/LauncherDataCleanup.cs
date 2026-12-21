@@ -248,6 +248,11 @@ internal static class LauncherDataCleanup
                 continue;
             }
 
+            if (DownloadPackageCache.Overlaps(item.CacheDir))
+            {
+                failed.Add(item.CacheDir);
+                continue;
+            }
             long bytes = LauncherPaths.DirSize(item.CacheDir);
             try
             {

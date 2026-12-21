@@ -183,12 +183,14 @@ public sealed partial class MainWindow
     {
         if (_closed || _portUpdateRunning || _portUpdateDialogOpen || repos.Count == 0)
             return;
+        bool showLoading = !silent && !_launchInFlight && !_launchLoadingScreenOpen && !_inlineLaunchLoading;
 
         _portUpdateRunning = true;
         using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _portUpdateAction = action;
         try
         {
+            if (showLoading) await BeginGameLaunchLoadingAsync("launchSwitchVersion");
             await ApplyPortUpdatesCoreAsync(repos, silent, action.Token, checkedResult).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (action.IsCancellationRequested)
@@ -204,6 +206,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            if (showLoading && !_closed) await ReturnFromLaunchLoadingAsync();
             if (ReferenceEquals(_portUpdateAction, action))
                 _portUpdateAction = null;
             _portUpdateRunning = false;
@@ -229,6 +232,8 @@ public sealed partial class MainWindow
                     ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), _text.Get("shaderCleanupBusy"));
                 return;
             }
+            if (!silent) _launchFlowGeneration++;
+            using var cacheBatch = DownloadPackageCache.BeginBatch();
             int done = 0;
             foreach (var (repo, targetVersion) in targets)
             {
@@ -236,6 +241,7 @@ public sealed partial class MainWindow
                 if (_closed) return;
                 string note = string.Format(_text.Get("portUpdateWorking"), done + 1, targets.Length, repo);
                 PreferencesPane.SetPortUpdateProgress(targets.Length, done, note);
+                if (!silent) SetGameLaunchLoadingStatus(note, 100d * done / targets.Length);
 
                 var job = LauncherRuntime.Jobs.Start("update", repo, repo);
                 var download = new RepositoryDownloadTrace(targetVersion);
@@ -245,7 +251,17 @@ public sealed partial class MainWindow
                 try
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, job.Token);
-                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token, download).ConfigureAwait(true);
+                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token, download, deferMods: !silent).ConfigureAwait(true);
+                    if (!silent && outcome.Ok && outcome.Port is { } port)
+                    {
+                        var build = LauncherInstalledBuilds.Load().FirstOrDefault(b =>
+                            LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, port.PortDir));
+                        if (build != null && !await EnsureExtrasAsync(job, port, repo, new RequiredExtraPolicy(), linked.Token, build))
+                        {
+                            state = LauncherJobState.Cancelled;
+                            return;
+                        }
+                    }
                     linked.Token.ThrowIfCancellationRequested();
                     if (outcome.Ok)
                         state = LauncherJobState.Done;

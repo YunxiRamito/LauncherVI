@@ -186,6 +186,11 @@ Mod 作者可以在工坊安装包中附带一份 UTF-8 JSON 声明，不加 BOM
 
 [内置适配清单](../Resources/mod-config-profiles.json)以 ID、版本、原包 SHA-256 和已登记入口匹配。仅这些经审核的适配可定位游戏生成的配置或指定的用户目录。包内声明不能提供外部目录。
 
+配置格式兼容的新版本可以在内置清单的 `compatibleReleases` 中登记版本与完整包 SHA-256 的对应关系。每个版本独立校验，不能交换摘要。此字段仅供启动器维护者使用，不会扩大旧仓库组件的接管范围。
+
+- VI Emotes 2.0.1 使用完整包，沿用 `scripts/.data/vi_emotes.json`，支持设置车内轮盘。只为核验通过的完整包复制 `vi_emotes/ui/fn/fonts/` 下指定的四个字体，其他 VISE 包仍局限于原有目录。保留玩家已修改的 `plugins/vi-emotes-pose.ini`。
+- LeonidaSub 0.2.2 沿用 0.2.1 的字幕库和 `plugins/LeonidaSub.toml` 配置。默认按反斜杠键打开设置，Page Up 切换字幕，关闭设置面板后按 End 预览。
+
 VI Emotes 1.2.1 通过工坊部署到 VODKA 0.7.6 及以上或 LMB 0.6.1 及以上版本。可在「设置 → Mod → 已安装 Mod」打开菜单。启动器只将匹配旧组件摘要、文件清单和入口校验的安装移交给工坊。原包中旧组件未部署的 INI 和游戏生成的 JSON 不纳入旧安装的卸载清单。未能接管的安装仍保留「扩展组件」菜单。
 
 [旧组件文件索引](../Resources/legacy-workshop-files.tsv)按行记录 SHA-256、解压字节数和相对路径，以制表符分隔。它对应配置清单中的 1.2.1 原包，排除 `plugins/vi-emotes-pose.ini`。卸载时以原版摘要判断归属，修改过的文件会保留。

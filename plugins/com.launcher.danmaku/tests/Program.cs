@@ -26,6 +26,31 @@ if (args is [] or ["--rank-styles"])
     Assert(creator.StaffKey == "" && !creator.Admin && creator.VisibleRankTags.SequenceEqual(["creator", "sponsor"]),
         "creator is independent of staff");
     Assert(DanmakuColors.Resolve(creator).AccentHex == "#66CCFF", "Tianyi accent");
+    var prefs = new BadgeTestSettings();
+    Assert(!SponsorBadgePreference.Read(prefs, 42) && SponsorBadgePreference.Color(false, "sky") is null,
+        "default sponsor badge uses its own foil");
+    SponsorBadgePreference.Save(prefs, 42, true);
+    var reopened = new BadgeTestSettings { Saved = prefs.Saved };
+    Assert(SponsorBadgePreference.Read(reopened, 42) && !SponsorBadgePreference.Read(reopened, 17)
+        && !SponsorBadgePreference.Read(reopened, 0), "follow preference survives reopening and stays account-scoped");
+    foreach (var color in new[] { "default", "mint", "rose", "sky", "lemon", "tianyi-blue", "vice-city-pink" })
+        Assert(SponsorBadgePreference.Color(true, color) == color, "changing the swatch repaints the badge");
+    Assert(SponsorBadgePreference.Color(true, null) == "default", "follow without an explicit color");
+    Assert(SponsorBadgePreference.ShouldSend(true, true, null) &&
+        SponsorBadgePreference.ShouldSend(true, true, ["sponsor"]) &&
+        !SponsorBadgePreference.ShouldSend(true, true, ["creator"]) &&
+        !SponsorBadgePreference.ShouldSend(true, true, []) &&
+        !SponsorBadgePreference.ShouldSend(true, false, null) &&
+        !SponsorBadgePreference.ShouldSend(false, true, ["sponsor"]), "send only for an equipped contributor badge");
+    var followed = ParseRank("""{"member":true,"text":"a","rankTags":["sponsor"],"color":"sky","sponsorTagFollowColor":true}""");
+    SponsorBadgePreference.Save(reopened, 42, false);
+    Assert(!SponsorBadgePreference.Read(new BadgeTestSettings { Saved = reopened.Saved }, 42) &&
+        SponsorBadgePreference.Color(followed.SponsorTagFollowColor, followed.Color) == "sky" &&
+        SponsorBadgePreference.Color(creator.SponsorTagFollowColor, creator.Color) is null,
+        "turning follow off persists without recoloring history");
+    Assert(!ParseRank("""{"member":true,"text":"a","rankTags":[],"sponsorTagFollowColor":true}""").SponsorTagFollowColor &&
+        !ParseRank("""{"anonymous":true,"text":"a","sponsor":true,"sponsorTagFollowColor":true}""").SponsorTagFollowColor,
+        "anonymous messages and absent badges ignore follow");
     var owner = ParseRank("""{"member":true,"text":"a","staff":"owner","color":"owner-red"}""");
     var red = DanmakuColors.Resolve(owner);
     Assert(red.AccentHex == "#E53935" && red.InkHex == "#FF655C" && red.SurfaceHex == "#381414", "owner palette");

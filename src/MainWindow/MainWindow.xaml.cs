@@ -202,6 +202,7 @@ public sealed partial class MainWindow : Window
                 OpenRepositoryPicker();
         };
         PreferencesPane.WorkshopRepositoryPickerRequested += repo => _ = OpenRepositoryPickerForAsync(repo);
+        InitializeWorkshopProgress();
         Root.PreviewKeyDown += SettingsPane_GlobalPreviewKeyDown;
         Root.PreviewKeyDown += RepositoryPanel_GlobalPreviewKeyDown;
         PreferencesPane.Opened += (_, _) =>

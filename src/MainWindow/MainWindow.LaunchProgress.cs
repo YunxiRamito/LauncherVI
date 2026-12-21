@@ -2,6 +2,7 @@ using System.Diagnostics;
 using LauncherVI.Shared;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
@@ -9,6 +10,40 @@ namespace LauncherVI;
 
 public sealed partial class MainWindow
 {
+    private WorkshopTransferCard? _homeTransfer;
+    private WorkshopPane.Transfer? _workshopTransfer;
+
+    private void InitializeWorkshopProgress()
+    {
+        // Same auto-sized dock slot, separate controls and cancellation. Launch/port tasks always win.
+        _homeTransfer = new WorkshopTransferCard("HomeWorkshop", LaunchProgressCard.Background,
+            LaunchProgressCard.BorderBrush, LaunchProgressStageText.Foreground, LaunchCardProgressBar.Foreground);
+        var card = _homeTransfer.Card;
+        card.Margin = LaunchProgressCard.Margin;
+        Grid.SetColumn(card, Grid.GetColumn(LaunchProgressCard));
+        Grid.SetColumnSpan(card, Grid.GetColumnSpan(LaunchProgressCard));
+        ControlPanel.Children.Add(card);
+        card.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => TrackProgressWidgets());
+        LaunchProgressCard.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+        {
+            ShowWorkshopProgress();
+            TrackProgressWidgets();
+        });
+        PreferencesPane.WorkshopTransferChanged += transfer =>
+        {
+            _workshopTransfer = transfer;
+            ShowWorkshopProgress();
+        };
+    }
+
+    private void ShowWorkshopProgress()
+    {
+        if (_closed || _homeTransfer == null) return;
+        bool available = LaunchProgressCard.Visibility != Visibility.Visible;
+        _homeTransfer.Show(available ? _workshopTransfer : null, available && !_reduceMotion,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+    }
+
     private double? _inlineLaunchPercent;
     private string? _inlineLaunchDetail;
     private Storyboard? _launchProgressCardStoryboard;
@@ -17,9 +52,28 @@ public sealed partial class MainWindow
 
     // Keep the widget layout intact even when the compact dock grows upwards. Collapsing a
     // widget would make the surface reflow, so use a temporary empty clip on each overlap.
+    private bool _trackingProgressWidgets;
+    private void TrackProgressWidgets()
+    {
+        bool visible = !_closed && (LaunchProgressCard.Visibility == Visibility.Visible ||
+            _homeTransfer?.Card.Visibility == Visibility.Visible);
+        if (visible == _trackingProgressWidgets) return;
+        _trackingProgressWidgets = visible;
+        if (visible)
+        {
+            ControlPanel.LayoutUpdated += AvoidLaunchWidgetOverlap;
+            return;
+        }
+        ControlPanel.LayoutUpdated -= AvoidLaunchWidgetOverlap;
+        foreach (var (widget, clip) in _launchWidgetClips)
+            if (ReferenceEquals(widget.Clip, clip))
+                widget.Clip = null;
+        _launchWidgetClips.Clear();
+    }
+
     private void AvoidLaunchWidgetOverlap(object? sender, object args)
     {
-        if (_closed || !_inlineLaunchLoading || !ControlPanel.IsLoaded)
+        if (_closed || !_trackingProgressWidgets || !ControlPanel.IsLoaded)
             return;
         try
         {
@@ -81,7 +135,6 @@ public sealed partial class MainWindow
 
         if (LaunchProgressCard.Visibility != Visibility.Visible)
         {
-            ControlPanel.LayoutUpdated += AvoidLaunchWidgetOverlap;
             LaunchProgressCard.Visibility = Visibility.Visible;
             if (_reduceMotion)
             {
@@ -255,11 +308,6 @@ public sealed partial class MainWindow
 
     private void EndInlineLaunchProgress()
     {
-        ControlPanel.LayoutUpdated -= AvoidLaunchWidgetOverlap;
-        foreach (var (widget, clip) in _launchWidgetClips)
-            if (ReferenceEquals(widget.Clip, clip))
-                widget.Clip = null;
-        _launchWidgetClips.Clear();
         _inlineLaunchPercent = null;
         _inlineLaunchDetail = null;
         _launchProgressCardStoryboard?.Stop();

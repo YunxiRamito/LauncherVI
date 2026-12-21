@@ -4,6 +4,13 @@ namespace LauncherVI;
 
 public partial class App : Application
 {
+    internal static void RecoverWorkshop()
+    {
+        LauncherWorkshopRegistry.Default().AdoptLegacyExtras();
+        _ = Task.Run(() => LauncherWorkshopStore.RecoverModRecords());
+        Engine.DownloadPackageCache.StartCleanup();
+    }
+
     private static int _unhandledCrashOccurred;
     private static int _rollbackLaunched;
     private static Exception? _lastReportedException;
@@ -214,7 +221,7 @@ public partial class App : Application
 
         LauncherProtocol.EnsureCurrentUserRegistration();
         if (!MainWindow.IsUpdateHealthProbeActive())
-            LauncherWorkshopRegistry.Default().AdoptLegacyExtras();
+            App.RecoverWorkshop();
         var window = new MainWindow();
         _window = window;
         string icon = System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "launcher-vi.ico");
