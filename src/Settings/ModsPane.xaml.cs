@@ -4,6 +4,7 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -76,7 +77,6 @@ public sealed partial class ModsPane : UserControl
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
         AutomationProperties.SetName(FolderComboBox, T("modsScope", "管理范围"));
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
-        ModSearch.PlaceholderText = T("modsSearch", "搜索名称或 ID，勾选后可同步到其他仓库");
         CheckScope.Content = T("aiCheckUpdate", "检查更新");
         RepairMissing.Content = T("modsBulkRepair", "修复");
         ExtrasSectionTitle.Text = T("modsExtrasTitle", "扩展组件");
@@ -98,6 +98,16 @@ public sealed partial class ModsPane : UserControl
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
         PaneAdaptivePalette.ApplyExtended(Resources, "Mods", surface, onAccentSoft, highContrast);
+        if (!highContrast)
+        {
+            UpdateScope.Background = new SolidColorBrush(DialogTheme.ControlAccent);
+            UpdateScope.Foreground = new SolidColorBrush(DialogTheme.OnAccent);
+        }
+        else
+        {
+            UpdateScope.ClearValue(BackgroundProperty);
+            UpdateScope.ClearValue(ForegroundProperty);
+        }
         Refresh();
     }
 
@@ -126,7 +136,7 @@ public sealed partial class ModsPane : UserControl
         var stops = new List<Control>
         {
             FolderComboBox, OpenFolderButton, ImportLocalButton, OpenWorkshopButton, RefreshButton,
-            ModSearch, CheckScope, FilterAll, FilterEnabled, FilterUpdates, FilterIssues, FilterDependencies, RepairMissing,
+            ModSearch, CheckScope, UpdateScope, FilterAll, FilterEnabled, FilterUpdates, FilterIssues, FilterDependencies, RepairMissing,
             LocalFilesExpander, LocalFilesBatchButton,
         };
         stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
@@ -337,6 +347,7 @@ public sealed partial class ModsPane : UserControl
     private void RenderWorkshopMods()
     {
         _refreshModTitles = null;
+        _updateRowRefresh.Clear();
         ClearDynamicControls();
         WorkshopModsHost.Children.Clear();
         var allMods = _inventory;
@@ -438,25 +449,30 @@ public sealed partial class ModsPane : UserControl
             FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = mod.Enabled ? _textBrush : _mutedBrush, TextWrapping = TextWrapping.Wrap,
         };
-        string Metadata()
+        var meta = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Foreground = _mutedBrush };
+        void RefreshMetadata()
         {
-            var fields = new List<string> { isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}" };
+            meta.Inlines.Clear();
+            meta.Inlines.Add(new Run { Text = isLocal ? T("modsVersionLocal", "本地文件") : "v" + mod.Version.TrimStart('v', 'V') });
+            if (UpdateFor(mod) is { } update)
+            {
+                meta.Inlines.Add(new Run { Text = " → " });
+                meta.Inlines.Add(new Run { Text = "v" + update.Item.Version.TrimStart('v', 'V'),
+                    Foreground = _accentBrush, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            }
+            var fields = new List<string>();
             if (health != ModHealth.Ready)
                 fields.Add(health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突"));
             else if (!mod.Enabled)
                 fields.Add(T("modsStateDisabled", "已禁用"));
-            if (HasUpdate(mod))
-                fields.Add(T("modsFilterUpdates", "可更新"));
             if (dependentCount is int count)
                 fields.Add(string.Format(CultureInfo.CurrentCulture, T("modsUsedByCountFormat", "{0} 个 Mod 依赖"), count));
             if (mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Contains(f, StringComparer.OrdinalIgnoreCase)))
                 fields.Add(T("modsProxyTag", "代理模式"));
-            return string.Join(" · ", fields);
+            if (fields.Count > 0)
+                meta.Inlines.Add(new Run { Text = " · " + string.Join(" · ", fields),
+                    Foreground = health == ModHealth.Ready ? _mutedBrush : _accentBrush });
         }
-        var meta = new TextBlock
-        {
-            FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
-        };
         var head = new StackPanel { Spacing = 1, Children = { nameText, meta } };
         string source = isLocal ? T("modsSourceLocal", "本地导入") : T("modsSourceWorkshop", "创意工坊");
         string files = string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count);
@@ -485,24 +501,25 @@ public sealed partial class ModsPane : UserControl
                 }
                 SoundRequested?.Invoke(this, "toggle");
                 nameText.Foreground = desired ? _textBrush : _mutedBrush;
-                meta.Text = Metadata();
+                RefreshMetadata();
                 OnModToggled();
                 ModsChanged?.Invoke(this, EventArgs.Empty);
             }
             finally { toggle.IsEnabled = true; }
         };
         _dynamicToggles.Add(toggle);
-        var actions = BuildModActions(safeKey, mod, health, menu, out var more);
+        var actions = BuildModActions(safeKey, mod, health, menu, out var updateButton, out var more);
+        var refreshProgress = BindUpdateProgress(mod, safeKey, head, updateButton);
         var pick = batch.Add(mod, ModTitle(mod), "ModSelect_" + safeKey);
         void RefreshTitle()
         {
             string title = ModTitle(mod);
             nameText.Text = title;
-            meta.Text = Metadata();
-            meta.Foreground = health != ModHealth.Ready || HasUpdate(mod) ? _accentBrush : _mutedBrush;
+            RefreshMetadata();
             AutomationProperties.SetName(pick, title);
             AutomationProperties.SetName(toggle, $"{title} ({mod.TargetRepo} {mod.TargetVersion})");
             AutomationProperties.SetName(more, $"{title} · {T("more", "更多")}");
+            refreshProgress();
         }
         RefreshTitle();
         _refreshModTitles += RefreshTitle;
@@ -1023,14 +1040,15 @@ public sealed partial class ModsPane : UserControl
         return confirmed;
     }
 
-    private Button CreateActionButton(string label, string automationId, bool local = false)
+    private Button CreateActionButton(string label, string automationId, bool local = false, Thickness? padding = null, bool accent = false)
     {
         var btn = new Button
         {
             Content = label,
-            Style = Resources["ModsSecondaryButtonStyle"] as Style,
+            Style = Resources[accent ? "ModsAccentButtonStyle" : "ModsSecondaryButtonStyle"] as Style,
             MinHeight = 28,
-            Padding = new Thickness(10, 3, 10, 3),
+            // FocusButtonCreated moves the padding inside the focus overlay. Set it before registration.
+            Padding = padding ?? new Thickness(10, 3, 10, 3),
             FontSize = 12,
         };
         LauncherCornerStyle.Apply(btn, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);

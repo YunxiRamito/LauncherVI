@@ -20,6 +20,7 @@ internal sealed class PackageSelection<T>
     internal string Id { get; }
     internal LauncherRankBadgeWrapPanel Tools { get; } = new();
     internal int Count => _rows.Count;
+    internal event Action? SelectionChanged;
     internal T[] Selected => _rows.Where(r => r.Check.IsChecked == true).Select(r => r.Item).ToArray();
 
     internal PackageSelection(string id, Func<string, string, string> text, List<Control> stops, Action sound,
@@ -75,6 +76,7 @@ internal sealed class PackageSelection<T>
         int n = _rows.Count(r => r.Check.IsChecked == true);
         _all.IsChecked = n == 0 ? false : n == Count ? true : null;
         _all.Content = string.Format(_format, n, Count);
+        SelectionChanged?.Invoke();
         if (_hasSelection == (n != 0)) return;
         _hasSelection = n != 0;
         foreach (var button in _actions)
@@ -109,7 +111,7 @@ public sealed partial class ModsPane
         row.Children.Add(toggle);
         void Layout(double width)
         {
-            bool wide = width >= 370;
+            bool wide = width >= 460;
             Grid.SetColumnSpan(head, wide ? 1 : 2);
             Grid.SetColumn(actions, wide ? 2 : 1);
             Grid.SetColumnSpan(actions, wide ? 1 : 3);
@@ -127,7 +129,20 @@ public sealed partial class ModsPane
             batch.Action(CreateActionButton(T(key, label), batch.Id + action), selected => ApplySelectionAsync(selected, action));
         Add("enable", "modsBulkEnable", "启用");
         Add("disable", "modsBulkDisable", "禁用");
-        Add("update", "aiCheckUpdate", "检查更新");
+        var update = CreateActionButton("", batch.Id + "update");
+        batch.Action(update, selected => ApplySelectionAsync(selected.Where(HasUpdate).ToArray(), "update"));
+        void RefreshBatchUpdate()
+        {
+            int count = batch.Selected.Count(HasUpdate);
+            string label = string.Format(T("workshopModUpdateSelected", "更新所选（{0}）"), count);
+            update.Content = label;
+            AutomationProperties.SetName(update, label);
+            update.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            batch.Tools.InvalidateMeasure();
+        }
+        batch.SelectionChanged += RefreshBatchUpdate;
+        _refreshModTitles += RefreshBatchUpdate;
+        RefreshBatchUpdate();
         Add("verify", "modsVerify", "校验文件");
         Add("repair", "modsBulkRepair", "修复");
         Add("remove", "workshopUninstall", "卸载");

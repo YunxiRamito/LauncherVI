@@ -1,8 +1,6 @@
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -13,10 +11,21 @@ public sealed partial class WorkshopPane
     private bool _showingModUpdates;
 
     internal event Action<int>? ModUpdateCountChanged;
+    internal event Action<WorkshopModUpdate, ModUpdatePhase, double, string>? ModUpdateProgressChanged;
+
+    private void ReportUpdate(WorkshopModUpdate update, ModUpdatePhase phase, double ratio = 0, string message = "")
+    {
+        if (!_lifetime.IsCancellationRequested)
+            ModUpdateProgressChanged?.Invoke(update, phase, ratio, message);
+    }
+
     internal event Action<IReadOnlyList<WorkshopItem>, IReadOnlyList<WorkshopModUpdate>>? CatalogChecked;
 
     internal Task CheckModUpdatesAsync(CancellationToken cancellation) =>
         RecountModUpdatesAsync(refresh: true, cancellation);
+
+    internal Task RefreshUpdatesAsync() =>
+        RecountModUpdatesAsync(refresh: true, cancellation: _lifetime, interactive: true);
 
     private async Task<IReadOnlyList<WorkshopModUpdate>> RecountModUpdatesAsync(
         bool refresh = false, CancellationToken cancellation = default, bool interactive = false)
@@ -42,7 +51,7 @@ public sealed partial class WorkshopPane
                 return [];
             _modUpdateCatalog = catalog;
             CatalogChecked?.Invoke(catalog, updates);
-            ModUpdateCountChanged?.Invoke(updates.Select(u => u.Item.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            ModUpdateCountChanged?.Invoke(WorkshopModUpdate.ModCount(updates));
             return updates;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested)
@@ -75,9 +84,8 @@ public sealed partial class WorkshopPane
             var updates = await RecountModUpdatesAsync(refresh: selectedInstall is not null || selection is not null,
                 cancellation: _lifetime, interactive: true);
             if (_lifetime.IsCancellationRequested) return;
-            if (selectedInstall is not null)
-                updates = updates.Where(u => u.Matches(selectedInstall)).ToArray();
-            if (selection is not null) updates = updates.Where(u => selection.Any(u.Matches)).ToArray();
+            if (selectedInstall is not null) updates = WorkshopModUpdate.InScope(updates, [selectedInstall]);
+            if (selection is not null) updates = WorkshopModUpdate.InScope(updates, selection);
             if (updates.Count == 0)
             {
                 await Notice(selectedInstall is null ? T("workshopModUpdateEmpty", "已没有可更新的模组。")
@@ -86,85 +94,8 @@ public sealed partial class WorkshopPane
             }
 
             var catalog = _modUpdateCatalog!;
-            var panel = new StackPanel { Spacing = 8 };
-            if (_animateDetails)
-                panel.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 6 } };
-            panel.Children.Add(new TextBlock
-            {
-                Text = T("workshopModUpdatePrompt", "要更新选中的模组吗？未勾选的安装保持原样。"),
-                TextWrapping = TextWrapping.Wrap,
-            });
-            var dialog = LauncherDialog.Create(root, theme, title, LauncherDialog.Scroll(panel),
-                primaryButtonText: T("workshopUpdate", "更新"), closeButtonText: T("cancel", "取消"),
-                defaultButton: ContentDialogButton.Close);
-            AutomationProperties.SetAutomationId(dialog, "WorkshopModUpdateDialog");
-            ReloadLocalState();
-            var choices = new List<(CheckBox Box, WorkshopModUpdate Update)>();
             var approved = new Dictionary<WorkshopModUpdate, IReadOnlyList<WorkshopItem>>();
-            var all = new CheckBox { IsChecked = true, MinWidth = 0 };
-            AutomationProperties.SetAutomationId(all, "WorkshopModUpdateSelectAll");
-            AutomationProperties.SetName(all, T("extraBatchSelectAllName", "全选"));
-            panel.Children.Add(all);
-            bool syncing = false;
-            void RefreshSelection()
-            {
-                int count = choices.Count(c => c.Box.IsChecked == true);
-                all.IsChecked = count == 0 ? false : count == choices.Count ? true : null;
-                all.Content = string.Format(T("extraBatchSelectAllFormat", "全选 ({0}/{1})"), count, choices.Count);
-                dialog.IsPrimaryButtonEnabled = count > 0;
-                dialog.PrimaryButtonText = count == choices.Count ? T("portUpdateAll", "全部更新")
-                    : string.Format(T("workshopModUpdateSelected", "更新选中项（{0}）"), count);
-            }
-            all.Click += (_, _) =>
-            {
-                syncing = true;
-                foreach (var choice in choices) choice.Box.IsChecked = all.IsChecked == true;
-                syncing = false;
-                SoundRequested?.Invoke(this, "toggle");
-                RefreshSelection();
-            };
-            void Changed(object sender, RoutedEventArgs e)
-            {
-                if (syncing) return;
-                SoundRequested?.Invoke(this, "toggle");
-                RefreshSelection();
-            }
-            foreach (var update in updates)
-            {
-                var (item, installed, build) = update;
-                string target = string.Join(" · ", new[] { build.Repo, build.Version, build.BuildId }
-                    .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
-                string label = $"{item.LocalizedTitle(_language)}   {installed.Version} → {item.Version}\n{target}";
-                if (!installed.Enabled) label += " · " + T("workshopModRepoInstalledDisabled", "已安装（已禁用）");
-                var plan = LauncherWorkshopCatalogParser.ResolveDependencies(item, catalog,
-                    ComputeInstalledExtensionIdsForTargets([build]));
-                approved[update] = plan.MissingDependencies;
-                if (plan.MissingDependencies.Count > 0)
-                    label += "\n" + T("workshopModUpdateRequires", "同时安装前置依赖：") +
-                        string.Join("、", plan.MissingDependencies.Select(dep => dep.LocalizedTitle(_language)));
-                if (plan.UnresolvedDependencyIds.Count > 0 || plan.CycleDetected)
-                    label += "\n" + T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。");
-                var option = new CheckBox
-                {
-                    IsChecked = true, MinWidth = 0,
-                    Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                };
-                AutomationProperties.SetName(option, label);
-                AutomationProperties.SetAutomationId(option, $"WorkshopModUpdateTarget_{choices.Count + 1}");
-                ToolTipService.SetToolTip(option, installed.InstalledPath);
-                option.Checked += Changed;
-                option.Unchecked += Changed;
-                choices.Add((option, update));
-                panel.Children.Add(option);
-            }
-            RefreshSelection();
-            LauncherCornerStyle.Sweep(panel, theme.Rounded);
-            if (await LauncherDialog.ShowSerializedAsync(dialog, "workshop") != ContentDialogResult.Primary ||
-                _lifetime.IsCancellationRequested) return;
-
-            var selected = choices.Where(c => c.Box.IsChecked == true).Select(c => c.Update).ToArray();
+            var selected = await ConfirmModUpdatesAsync(root, theme, title, updates, catalog, approved);
             if (selected.Length == 0) return;
             if (catalog != _modUpdateCatalog)
             {
@@ -182,26 +113,35 @@ public sealed partial class WorkshopPane
                     return;
                 }
                 using var transfer = StartTransfer();
+                var pending = selected.ToHashSet();
                 async Task<(bool Ok, string Message)> ApplyOne(WorkshopModUpdate update, int index)
                 {
                     string key = ItemKey("mod", update.Item.Id);
                     if (_states.TryGetValue(key, out var row) && row.Busy)
                         return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
                     ReloadLocalState();
-                    transfer.Stage($"{update.Item.LocalizedTitle(_language)} · {update.Build.Repo}", index, selected.Length);
                     var state = new RowState { Activity = transfer };
                     try
                     {
+                        transfer.ActiveUpdate = update;
+                        transfer.Stage($"{update.Item.LocalizedTitle(_language)} · {update.Build.Repo}", index, selected.Length);
                         var picker = new ModRepoPickerResult(true, false, [update.Build], []);
                         await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
                             update: update, approvedDependencies: approved[update], batchToken: transfer.Token);
+                        pending.Remove(update);
+                        ReportUpdate(update, state.IsError ? ModUpdatePhase.Failed : ModUpdatePhase.Done, message: state.Message);
                         return (!state.IsError, state.Message);
                     }
-                    finally { state.Activity = null; }
+                    finally
+                    {
+                        transfer.ActiveUpdate = null;
+                        state.Activity = null;
+                    }
                 }
 
                 try
                 {
+                    foreach (var update in selected) ReportUpdate(update, ModUpdatePhase.Queued);
                     var results = await LauncherWorkshopStore.RunModUpdatesAsync(selected,
                         T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"), ApplyOne, transfer.Token);
                     if (_lifetime.IsCancellationRequested) return;
@@ -210,9 +150,17 @@ public sealed partial class WorkshopPane
                         done, results.Count - done, selected.Length - results.Count);
                     if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
                     foreach (var (update, _, message) in results.Where(r => !r.Ok))
+                    {
+                        // Failed dependencies can skip ApplyOne entirely.
+                        if (pending.Remove(update)) ReportUpdate(update, ModUpdatePhase.Failed, message: message);
                         summary += $"\n\n{update.Item.LocalizedTitle(_language)} · {update.Build.Repo} · {update.Build.BuildId}\n{message}";
+                    }
                 }
-                finally { _ = RecountModUpdatesAsync(); }
+                finally
+                {
+                    foreach (var update in pending) ReportUpdate(update, ModUpdatePhase.Idle);
+                    _ = RecountModUpdatesAsync();
+                }
             }
             if (PresentTransferResult(summary)) await Notice(summary);
         }

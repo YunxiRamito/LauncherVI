@@ -955,6 +955,11 @@ try
                 "wrong repo");
             var update = updates.Single(u => u.Build == targets[0]);
             var secondUpdate = updates.Single(u => u.Build == targets[1]);
+            Assert(WorkshopModUpdate.ModCount(updates) == 1 && WorkshopModUpdate.InScope(updates, records).Length == 2,
+                "one mod must retain both installation choices");
+            Assert(WorkshopModUpdate.InScope(updates, [secondUpdate.Installed, secondUpdate.Installed]).SequenceEqual([secondUpdate]),
+                "a filtered update must not include another build or duplicate the same target");
+            Assert(WorkshopModUpdate.InScope(updates, []).Length == 0, "empty selection must not default to all");
             var shared = update with { Item = next with { Id = "shared" } };
             var child = update with { Item = next with { Id = "child", Dependencies = ["shared"] } };
             var other = update with { Item = next with { Id = "other", Dependencies = ["shared"] } };
@@ -1046,6 +1051,8 @@ try
             Assert(batch.Single().Ok, "install selected update");
             Assert(File.ReadAllText(first) == "new" && File.ReadAllText(second) == "old", "apply selected build only");
             Assert(!Apply(next, [targets[0]], update).Ok, "stale record");
+            Assert(WorkshopModUpdate.InScope(updates, registry.Load()).SequenceEqual([secondUpdate]),
+                "a refreshed ledger must drop the updated installation from the original selection");
             Assert(LauncherWorkshopStore.FindModUpdates([next], registry.Load(), targets).Single().Build == targets[1],
                 "remaining update");
             File.Delete(second);

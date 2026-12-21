@@ -4,6 +4,14 @@ namespace LauncherVI;
 
 internal sealed record WorkshopModUpdate(WorkshopItem Item, WorkshopInstalledRecord Installed, ModTargetBuild Build)
 {
+    // A mod can have several installations. Deduplicate only for the summary, never for selection.
+    internal static int ModCount(IEnumerable<WorkshopModUpdate> updates) =>
+        updates.DistinctBy(update => update.Item.Id, StringComparer.OrdinalIgnoreCase).Count();
+
+    internal static WorkshopModUpdate[] InScope(IEnumerable<WorkshopModUpdate> updates,
+        IReadOnlyList<WorkshopInstalledRecord> installations) =>
+        updates.Where(update => installations.Any(update.Matches)).ToArray();
+
     internal bool Matches(WorkshopInstalledRecord? current) =>
         current is { Kind: "mod", SourceType: "workshop" } &&
         current.Id.Equals(Item.Id, StringComparison.OrdinalIgnoreCase) &&

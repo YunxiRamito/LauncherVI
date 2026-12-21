@@ -1,3 +1,4 @@
+using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -12,6 +13,9 @@ public sealed partial class ModsPane
     private Dictionary<WorkshopInstalledRecord, ModMenu> _menusByInstall = [];
     private Action? _refreshModTitles;
     private WorkshopInstalledRecord[] _scope = [];
+    private WorkshopInstalledRecord[] _visibleMods = [];
+    private bool _checkingUpdates;
+    internal Func<Task>? RefreshUpdatesAsync { get; set; }
     private WorkshopInstalledRecord[] _missing = [];
     private IReadOnlyList<WorkshopModUpdate> _updates = [];
     private IReadOnlyDictionary<string, WorkshopItem> _catalog = new Dictionary<string, WorkshopItem>();
@@ -39,7 +43,29 @@ public sealed partial class ModsPane
         ScopeCommands.Margin = new Thickness(0, wide ? 0 : 6, 0, 0);
     }
 
-    private bool HasUpdate(WorkshopInstalledRecord record) => _updates.Any(update => update.Matches(record));
+    private void UpdateBar_SizeChanged(object sender, SizeChangedEventArgs args) => LayoutUpdates();
+
+    private void LayoutUpdates()
+    {
+        bool longLabels = _language is "en" or "ja";
+        ModSearch.PlaceholderText = UpdateBar.ActualWidth >= (longLabels ? 760 : 535)
+            ? T("modsSearch", "搜索名称或 ID，勾选后可同步到其他仓库")
+            : T("modsSearchShort", "搜索名称或 ID");
+        bool wide = UpdateBar.ActualWidth >= (longLabels ? 560 : 440);
+        Grid.SetColumnSpan(ModSearch, wide ? 1 : 2);
+        Grid.SetRow(UpdateCommands, wide ? 0 : 1);
+        Grid.SetColumn(UpdateCommands, wide ? 1 : 0);
+        Grid.SetColumnSpan(UpdateCommands, wide ? 1 : 2);
+        UpdateCommands.Margin = new Thickness(0, wide ? 0 : 6, 0, 0);
+        bool inline = UpdateBar.ActualWidth >= (longLabels ? 680 : 540);
+        Grid.SetColumnSpan(Filters, inline ? 1 : 2);
+        Grid.SetRow(UpdateSummary, inline ? 0 : 1);
+        Grid.SetColumn(UpdateSummary, inline ? 1 : 0);
+        Grid.SetColumnSpan(UpdateSummary, inline ? 1 : 2);
+    }
+
+    private WorkshopModUpdate? UpdateFor(WorkshopInstalledRecord record) => _updates.FirstOrDefault(update => update.Matches(record));
+    private bool HasUpdate(WorkshopInstalledRecord record) => UpdateFor(record) is not null;
 
     internal void SetCatalog(IReadOnlyList<WorkshopItem> catalog, IReadOnlyList<WorkshopModUpdate> updates)
     {
@@ -76,13 +102,12 @@ public sealed partial class ModsPane
             ModTitle(mod).Contains(query, StringComparison.OrdinalIgnoreCase) ||
             mod.EffectiveDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
             mod.Id.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
-        UpdateCounts();
         var filtered = _scope.Where(mod =>
             _filter == FilterAll || (_filter == FilterEnabled && mod.Enabled && HealthOf(mod) == ModHealth.Ready) ||
             (_filter == FilterUpdates && HasUpdate(mod)) || (_filter == FilterIssues && HealthOf(mod) != ModHealth.Ready) ||
             (ShowDependencies && IsSharedDependency(mod, all))).ToList();
-        CheckScope.IsEnabled = filtered.Any(m => m.SourceType == "workshop");
-        CheckScope.Tag = filtered.Where(m => m.SourceType == "workshop").ToArray();
+        _visibleMods = filtered.ToArray();
+        UpdateCounts();
         _missing = filtered.Where(m => HealthOf(m) == ModHealth.Missing).ToArray();
         IssueSummary.Visibility = _missing.Length > 0 && !_showAllBuilds ? Visibility.Visible : Visibility.Collapsed;
         IssueLabel.Text = string.Format(T("modsMissingCount", "{0} 个 Mod 缺少文件"), _missing.Length);
@@ -102,6 +127,27 @@ public sealed partial class ModsPane
         Set(FilterUpdates, T("modsFilterUpdates", "可更新"), _scope.Count(HasUpdate));
         Set(FilterIssues, T("modsFilterIssues", "异常"), _scope.Count(m => HealthOf(m) != ModHealth.Ready));
         Set(FilterDependencies, T("modsFilterDeps", "前置"), _scope.Count(m => IsSharedDependency(m, _inventory)));
+        UpdateCommandsState();
+    }
+
+    private void UpdateCommandsState(bool checkedNow = false, bool failed = false)
+    {
+        var targets = WorkshopModUpdate.InScope(_updates, _visibleMods);
+        int mods = WorkshopModUpdate.ModCount(targets);
+        CheckScope.IsEnabled = !_checkingUpdates && _inventory.Any(m => m.SourceType == "workshop");
+        UpdateScope.IsEnabled = !_checkingUpdates && targets.Length > 0;
+        UpdateScope.Visibility = targets.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateScope.Content = string.Format(T("modsUpdateAll", "全部更新 ({0})"), targets.Length);
+        // The parent uses an Auto column. Give both star columns the same finite allocation.
+        double commandWidth = _language switch { "en" => 132, "ja" => 118, _ => 96 };
+        UpdateCommands.Width = targets.Length > 0 ? 2 * commandWidth + 6 : commandWidth;
+        UpdateCommands.ColumnDefinitions[1].Width = targets.Length > 0 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        UpdateCommands.ColumnSpacing = targets.Length > 0 ? 6 : 0;
+        UpdateSummary.Text = _checkingUpdates ? T("updateChecking", "正在检查更新…")
+            : failed ? T("modsCheckFailed", "无法核对模组状态，请稍后重试。")
+            : targets.Length > 0 ? string.Format(T("modsUpdateScope", "{0} 个模组，涉及 {1} 份安装"), mods, targets.Length)
+            : checkedNow ? T("modsNoVisibleUpdates", "当前列表没有可用更新。") : "";
+        LayoutUpdates();
     }
 
     private void OnModToggled()
@@ -132,8 +178,30 @@ public sealed partial class ModsPane
 
     private async void CheckScope_Click(object sender, RoutedEventArgs args)
     {
-        if (CheckScope.Tag is WorkshopInstalledRecord[] { Length: > 0 } items)
-            await ApplySelectionAsync(items, "update");
+        if (_checkingUpdates || _modActionBusy || RefreshUpdatesAsync is not { } refresh) return;
+        SoundRequested?.Invoke(this, "selected");
+        _checkingUpdates = true;
+        UpdateCommandsState();
+        bool failed = false;
+        try { await refresh(); }
+        catch (Exception error)
+        {
+            failed = true;
+            LauncherLog.Write("mods", $"Update check failed: {error.Message}");
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            UpdateCommandsState(checkedNow: true, failed: failed);
+        }
+    }
+
+    private async void UpdateScope_Click(object sender, RoutedEventArgs args)
+    {
+        var targets = _visibleMods.Where(HasUpdate).ToArray();
+        if (targets.Length == 0 || _modActionBusy || _checkingUpdates) return;
+        SoundRequested?.Invoke(this, "selected");
+        await ApplySelectionAsync(targets, "update");
     }
 
     private async void RepairMissing_Click(object sender, RoutedEventArgs args)
