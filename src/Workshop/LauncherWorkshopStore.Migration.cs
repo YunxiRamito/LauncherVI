@@ -74,6 +74,12 @@ internal static partial class LauncherWorkshopStore
                 break;
             }
             pending.Remove(sourceRec);
+            if (!SupportsWorkshopBuild(sourceRec.Id, destination) || LegacyExtraPending(sourceRec.Id, destination))
+            {
+                skipped++;
+                warnings.Add($"跳过 {sourceRec.Id}：目标版本不兼容或尚有旧组件未接管。");
+                continue;
+            }
             if (sourceRec.Enabled && MissingDependency(reg.Load(), destination, sourceRec.Id, Requires(sourceRec)) is { } missing)
             {
                 skipped++;

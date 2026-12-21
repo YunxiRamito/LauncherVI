@@ -71,7 +71,8 @@ internal static partial class LauncherWorkshopStore
                     !IsRecordPresentOnDisk(record)) continue;
                 // A shared appdata-mods installation can serve multiple builds. Offer it only once.
                 var build = builds.FirstOrDefault(b => MatchesTargetBuild(record, b));
-                if (build is null || WorkshopModConflict.Find(item, build, records) is not null) continue;
+                if (build is null || !SupportsWorkshopBuild(item.Id, build) ||
+                    WorkshopModConflict.Find(item, build, records) is not null) continue;
                 if (item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins && VisePrefix(build.Directory) is null &&
                     (runtime is null || !CanAddViseRuntime(build, runtime) || WorkshopModConflict.Find(runtime, build, records) is not null))
                     continue;

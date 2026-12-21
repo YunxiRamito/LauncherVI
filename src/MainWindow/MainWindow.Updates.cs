@@ -783,6 +783,8 @@ public sealed partial class MainWindow
             LauncherLog.Write("update", ready
                 ? $"自更新健康检查握手完成（READY，version={arguments.ElementAtOrDefault(3) ?? "?"}）"
                 : "自更新健康检查握手未收到 READY 确认");
+            if (ready)
+                LauncherWorkshopRegistry.Default().AdoptLegacyExtras();
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or TimeoutException or ArgumentException)
         {

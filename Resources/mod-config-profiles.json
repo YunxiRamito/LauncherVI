@@ -307,7 +307,7 @@
     "version": "1.2.1",
     "sha256": "4141b67f0c73a31d62f3fa47cf11ab55e0179df65adbf4ccf131b47525671a68",
     "anchor": "vi_emotes.luau",
-    "extra": true,
+    "legacyExtra": true,
     "menu": {
       "schema": 1,
       "fields": [

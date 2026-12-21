@@ -11,7 +11,7 @@ internal sealed partial record ModMenu
     internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue);
     private sealed record Target(string Root, string Build, Field[] Fields);
     private sealed record Profile(string Id, string Version, string Sha256, string Anchor, JsonElement Menu,
-        string? LocalAppData = null, bool Extra = false, string? Title = null);
+        string? LocalAppData = null, bool LegacyExtra = false, string? Title = null);
     private static readonly Lazy<Profile[]> Profiles = new(() =>
     {
         using var stream = typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")
@@ -76,7 +76,7 @@ internal sealed partial record ModMenu
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {
         if (record.Kind != "mod" || record.SourceType != (extra ? "extra" : "workshop")) return null;
-        var profile = Profiles.Value.FirstOrDefault(p => p.Extra == extra && p.Version == record.Version &&
+        var profile = Profiles.Value.FirstOrDefault(p => (!extra || p.LegacyExtra) && p.Version == record.Version &&
             p.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase) &&
             p.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase));
         if (profile == null || !Path.IsPathFullyQualified(record.InstalledPath)) return null;
@@ -98,10 +98,10 @@ internal sealed partial record ModMenu
         return ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, BuiltIn = true };
     }
 
-    // Repository extras keep their own ownership and uninstall model. These projections never enter the ledger.
+    // Keep settings accessible for old components that could not be safely adopted.
     internal static IEnumerable<(string Id, string Title, ModMenu Menu)> ExtraMenus(IEnumerable<InstalledBuild> builds)
     {
-        foreach (var p in Profiles.Value.Where(p => p.Extra))
+        foreach (var p in Profiles.Value.Where(p => p.LegacyExtra))
         {
             var menus = new List<ModMenu?>();
             foreach (var build in builds)

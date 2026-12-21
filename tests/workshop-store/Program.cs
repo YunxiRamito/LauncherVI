@@ -64,6 +64,7 @@ try
     }
     if (args.Length == 0 || args is ["--dependencies"] or ["--vise"])
     {
+        Check("VISE legacy extra ownership transfer", () => LegacyExtraChecks.Run(testRoot));
         Check("VISE dependency protection, approvals and rollback", () => WorkshopDependencyChecks.Run(testRoot));
         if (args is ["--dependencies"]) return failed == 0 ? 0 : 1;
     }

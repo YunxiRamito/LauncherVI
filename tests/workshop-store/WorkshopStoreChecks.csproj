@@ -39,6 +39,9 @@
     <Compile Include="WorkshopDependencyChecks.cs" />
     <Compile Include="WorkshopCacheChecks.cs" />
     <Compile Include="ModBindingChecks.cs" />
+    <Compile Include="LegacyExtraChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.LegacyExtras.cs" Link="LauncherWorkshopStore.LegacyExtras.cs" />
+    <EmbeddedResource Include="../../Resources/legacy-workshop-files.tsv" LogicalName="LauncherVI.LegacyWorkshopFiles" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Deploy.cs" Link="LauncherWorkshopStore.Deploy.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Migration.cs" Link="LauncherWorkshopStore.Migration.cs" />
     <Compile Include="..\..\src\Workshop\LocalModMigration.cs" Link="LocalModMigration.cs" />
