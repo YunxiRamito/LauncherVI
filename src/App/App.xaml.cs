@@ -213,6 +213,8 @@ public partial class App : Application
         }
 
         LauncherProtocol.EnsureCurrentUserRegistration();
+        if (!MainWindow.IsUpdateHealthProbeActive())
+            LauncherWorkshopRegistry.Default().AdoptLegacyExtras();
         var window = new MainWindow();
         _window = window;
         string icon = System.IO.Path.Combine(AppContext.BaseDirectory, "assets", "launcher-vi.ico");

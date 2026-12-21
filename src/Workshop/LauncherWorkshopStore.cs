@@ -191,14 +191,14 @@ internal sealed partial class LauncherWorkshopRegistry
         }
     }
 
-    private List<WorkshopInstalledRecord> LoadCore()
+    private List<WorkshopInstalledRecord> LoadCore(bool strict = false)
     {
         if (!File.Exists(_filePath))
             return [];
         try
         {
             string raw = File.ReadAllText(_filePath);
-            if (string.IsNullOrWhiteSpace(raw))
+            if (!strict && string.IsNullOrWhiteSpace(raw))
                 return [];
 
             List<WorkshopInstalledRecord>? list = null;
@@ -210,11 +210,17 @@ internal sealed partial class LauncherWorkshopRegistry
                 }
                 else if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
+                    if (strict && (!doc.RootElement.TryGetProperty("records", out var entries) ||
+                        entries.ValueKind != JsonValueKind.Array || !doc.RootElement.TryGetProperty("schemaVersion", out var schema) ||
+                        !schema.TryGetInt32(out var version) || version != CurrentSchemaVersion))
+                        throw new JsonException("Unknown workshop ledger.");
                     var envelope = JsonSerializer.Deserialize<RegistryEnvelopeV2>(raw, s_jsonOptions);
                     list = envelope?.Records;
                 }
             }
 
+            if (strict && (list is null || list.Any(r => r == null || string.IsNullOrWhiteSpace(r.Id))))
+                throw new JsonException("Invalid workshop ledger.");
             if (list is null)
                 return [];
 
@@ -228,7 +234,7 @@ internal sealed partial class LauncherWorkshopRegistry
             }
             return normalized;
         }
-        catch
+        catch when (!strict)
         {
             return [];
         }
@@ -909,6 +915,14 @@ internal static partial class LauncherWorkshopStore
 
         if (installTargets.Count > 0 && !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
             return new ModBatchOperationResult(false, LauncherVersionRequirement.Label(item.MinLauncherVersion, language),
+                0, 0, installTargets.Count, []);
+
+        if (installTargets.Any(t => LegacyExtraPending(item.Id, t)))
+            return new(false, LegacyExtraNotice(language), 0, 0, installTargets.Count, []);
+
+        if (installTargets.Any(t => !SupportsWorkshopBuild(item.Id, t)))
+            return new(false, Loc(language, "此 Mod 不支持所选仓库版本。", "此 Mod 不支援所選儲存庫版本。",
+                "This mod does not support the selected build.", "選択したビルドはこの Mod に対応していません。"),
                 0, 0, installTargets.Count, []);
 
         if (installTargets.Count > 0 && IsViseRuntime(item.Id) &&

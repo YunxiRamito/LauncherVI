@@ -2110,6 +2110,8 @@ public sealed partial class MainWindow
         {
             token.ThrowIfCancellationRequested();
             if (extra.Required) continue;
+            // An offline repository snapshot may still advertise the former Workshop component.
+            if (extra.Id.Equals(LauncherWorkshopStore.EmotesExtra, StringComparison.OrdinalIgnoreCase)) continue;
 
             // 契约说这个档位用不着（dlss = off、fgType = off 之类），那就别下。
             if (extra.SettingKey.Length > 0

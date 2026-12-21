@@ -961,6 +961,8 @@ public sealed partial class WorkshopPane : UserControl
         ReloadLocalState();
         var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
         var modSummary = LauncherWorkshopStore.InspectModInstalls(item, _installedRecords);
+        deployedBuilds = deployedBuilds.Where(b => LauncherWorkshopStore.SupportsWorkshopBuild(item.Id, b) ||
+            modSummary.ActiveRecords.Any(r => LauncherWorkshopStore.MatchesTargetBuild(r, b))).ToArray();
         bool compatible = manageOnly is null && LauncherVersionRequirement.Allows(item.MinLauncherVersion);
         if (manageOnly is not null)
         {

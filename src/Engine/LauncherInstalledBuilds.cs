@@ -54,7 +54,7 @@ internal static class LauncherInstalledBuilds
 
     internal static IReadOnlyList<InstalledBuild> Load() => Load(forUpdate: false);
 
-    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate)
+    private static IReadOnlyList<InstalledBuild> Load(bool forUpdate, bool requireComplete = false)
     {
         lock (Gate)
         {
@@ -63,9 +63,12 @@ internal static class LauncherInstalledBuilds
                 string json = System.IO.File.ReadAllText(StoreFile);
                 var list = JsonSerializer.Deserialize<List<InstalledBuild>>(json, Options)
                     ?? throw new JsonException("Expected an installed-build array.");
-                return list.Where(entry => entry is not null && !string.IsNullOrEmpty(entry.Repo) &&
+                var valid = list.Where(entry => entry is not null && !string.IsNullOrEmpty(entry.Repo) &&
                     !string.IsNullOrEmpty(entry.Version) && !string.IsNullOrEmpty(entry.BuildId) &&
                     !string.IsNullOrEmpty(entry.Directory) && !string.IsNullOrEmpty(entry.FileName)).ToArray();
+                if (requireComplete && valid.Length != list.Count)
+                    throw new JsonException("Invalid build record during ownership transfer.");
+                return valid;
             }
             catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -156,6 +159,17 @@ internal static class LauncherInstalledBuilds
                     File.Delete(StoreFile);
                 throw;
             }
+        }
+    }
+
+    // The receiver commits its ledger first. On interruption the exact same transfer can be retried.
+    internal static void TransferExtras(Func<IReadOnlyList<InstalledBuild>, bool> transfer)
+    {
+        lock (Gate)
+        {
+            var builds = Load(forUpdate: true, requireComplete: true).ToList();
+            if (transfer(builds))
+                Write(builds);
         }
     }
 

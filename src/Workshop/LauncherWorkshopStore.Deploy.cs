@@ -165,6 +165,10 @@ internal static partial class LauncherWorkshopStore
     {
         lock (LauncherWorkshopRegistry.MutationGate)
         {
+            if (LegacyExtraPending(id, target)) return new(false, LegacyExtraNotice(language));
+            if (!SupportsWorkshopBuild(id, target))
+                return new(false, Loc(language, "此 Mod 不支持所选仓库版本。", "此 Mod 不支援所選儲存庫版本。",
+                    "This mod does not support the selected build.", "選択したビルドはこの Mod に対応していません。"));
             var required = dependencies ?? [];
             if (MissingDependency(registry.Load(), target, id, required) is { } missing)
                 return DependencyMissing(language, missing);
@@ -342,8 +346,11 @@ internal static partial class LauncherWorkshopStore
             }
 
             // Never adopt (or later delete) a player's pre-existing or edited settings.
-            if (runtime && LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "vise.ini", out string ini) && !owned.Contains(ini))
-                plannedFiles.RemoveAll(f => f.TargetRel.Equals(visePrefix + "vise.ini", StringComparison.OrdinalIgnoreCase));
+            string? settings = runtime ? visePrefix + "vise.ini" :
+                vise && sourceType == "workshop" && id.Equals(EmotesId, StringComparison.OrdinalIgnoreCase)
+                    ? visePrefix + "plugins/vi-emotes-pose.ini" : null;
+            if (settings != null && LauncherPaths.TryResolveFileInside(baseFull, settings, out string ini) && !owned.Contains(ini))
+                plannedFiles.RemoveAll(f => f.TargetRel.Equals(settings, StringComparison.OrdinalIgnoreCase));
 
             // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
             foreach (var pf in plannedFiles)
