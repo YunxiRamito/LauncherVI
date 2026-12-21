@@ -63,7 +63,7 @@ public sealed partial class ModsPane
     private Task<IReadOnlyList<WorkshopInstalledRecord>?> ConfirmImpactAsync(
         IReadOnlyList<WorkshopInstalledRecord> targets, bool uninstall) =>
         WorkshopDependencyDialog.ConfirmAsync(XamlRoot,
-            WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush),
+            DialogTheme,
             _language, targets, uninstall, ModTitle);
 
     private async Task RemoveTrackedModAsync(WorkshopInstalledRecord mod)

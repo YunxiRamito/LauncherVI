@@ -175,7 +175,6 @@ public sealed partial class ModsPane
                     Color = MenuColor(value),
                 };
                 AutomationProperties.SetName(picker, label);
-                ApplyMenuPalette(picker.Resources);
                 AutomationProperties.SetAutomationId(picker, id + "_Color");
                 bool keepAlpha = value.Length == 9;
                 picker.ColorChanged += (_, e) =>
@@ -191,6 +190,7 @@ public sealed partial class ModsPane
                 });
                 var content = new StackPanel { Spacing = 10, Width = picker.Width, Children = { palette, picker } };
                 flyout.Content = LauncherDialog.Scroll(content, Math.Clamp(size.Height - 90, 110, 490));
+                LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
             };
             flyout.Closed += (_, _) => flyout.Content = null;
         }

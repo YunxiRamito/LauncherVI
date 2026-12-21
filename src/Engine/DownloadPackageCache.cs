@@ -261,6 +261,47 @@ internal static class DownloadPackageCache
         }
     }
 
+    // Read-only inspection never renews the 30-day lease. Use the same whitelist as maintenance.
+    internal static IEnumerable<(string Path, long Bytes, DateTime LastUsed)> Inventory()
+    {
+        foreach (var file in Packages())
+            yield return (file.FullName, file.Length, LastUsed(file));
+    }
+
+    internal static (int Count, long Bytes) RemoveSelected(
+        IReadOnlyDictionary<string, (long Bytes, DateTime LastUsed)> selected, CancellationToken token)
+    {
+        if (selected.Count == 0 || !TryMaintain()) return default;
+        int count = 0;
+        long bytes = 0;
+        try
+        {
+            foreach (var file in Packages())
+            {
+                token.ThrowIfCancellationRequested();
+                if (!selected.TryGetValue(file.FullName, out var expected)) continue;
+                try
+                {
+                    file.Refresh();
+                    if (!Safe(file.DirectoryName!) ||
+                        !LauncherPaths.TryResolveFileInside(file.DirectoryName!, file.Name, out _) ||
+                        file.Length != expected.Bytes || LastUsed(file) != expected.LastUsed) continue;
+                    lock (State)
+                    {
+                        if (_users != 0) break;
+                        RemovePackage(file.FullName);
+                        count++;
+                        bytes += expected.Bytes;
+                    }
+                }
+                catch (Exception e) when (Optional(e)) { }
+            }
+        }
+        catch (Exception e) when (Optional(e)) { }
+        finally { ReleaseMaintenance(); }
+        return (count, bytes);
+    }
+
     internal static (int Count, long Bytes, DateTime? EarliestExpiry) Measure()
     {
         int count = 0;

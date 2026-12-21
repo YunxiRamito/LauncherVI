@@ -34,6 +34,10 @@ var line = (Brush)Root.Resources["LineBrush"];
 调色板来源是 `LauncherPalette`，主题色由 `LauncherAppearanceSettings` 决定。
 写死颜色在切换主题色（罪城粉 / 蓝调 / 用户自选）时会被漏掉。
 
+**弹窗和浮层需要单独传主题**。WinUI 的 Popup 有独立的资源查找范围，单设 RequestedTheme 只能切换明暗。设置页把当前 LauncherPalette 和窗口风格交给 LauncherDialogTheme.FromPalette，弹窗统一用 LauncherDialog.Create。强调文字用 Accent，实色控件用 ControlAccent 和 OnAccent 配对，避免用半透明卡片反推背景。Flyout 和 MenuFlyout 在 Opening 中准备好内容后调用 LauncherDialog.ApplyFlyoutPalette。新增控件的模板资源在共用工厂补齐，避免在某个业务面板单独覆盖。
+
+验收时将 Windows 强调色和启动器自选色设成明显不同的颜色，实际打开弹窗和二级浮层。分别在深浅色下核对底色、主次按钮、勾选及半选、悬停与按下，换色后重新打开，再核对方角、圆角和系统高对比度。只看页面截图或网页预览无法验收原生弹窗。
+
 **AutomationId 必须给**，且要稳定：
 
 ```xml

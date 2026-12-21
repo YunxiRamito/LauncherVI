@@ -12,7 +12,7 @@ internal readonly record struct PrecompileProgress(double Percent, int Current, 
 /// Precompile engine (shader / pipeline warm-up) with a cache folder the launch
 /// step reuses. Ports without a precompile step report that instead of failing.
 /// </summary>
-internal static class LauncherPrecompile
+internal static partial class LauncherPrecompile
 {
     private static readonly Regex Placeholder = new(@"\{([a-zA-Z0-9_]+)\}", RegexOptions.Compiled);
     private static readonly Regex SinglePlaceholder = new(@"^\{[a-zA-Z0-9_]+\}$", RegexOptions.Compiled);
@@ -192,50 +192,6 @@ internal static class LauncherPrecompile
 
     internal static string PortCacheDir(LauncherSettings settings, string repo)
         => ResolveCacheDir(settings, repo);
-
-    /// <summary>收集启动器管理的全部着色器缓存根目录（供超限自动清理旧着色器使用，已去重且仅返回存在的目录）。</summary>
-    internal static IReadOnlyList<string> ManagedShaderCacheRoots(LauncherSettings settings)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var roots = new List<string>();
-
-        void AddIfExists(string? dir)
-        {
-            string full = SafeFullPath(dir ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (full.Length > 0 && Directory.Exists(full) && seen.Add(full))
-                roots.Add(full);
-        }
-
-        // 自定义根可能由多个应用共用。只从安装记录推导目录，不能靠目录结构猜归属。
-        bool custom = HasUserCacheDir(settings);
-        void AddRegistered(string repo, string version)
-        {
-            if (string.IsNullOrWhiteSpace(repo) || repo == LauncherLocalRepository.Id)
-                return;
-            string name = LauncherPaths.RepoSegment(repo);
-            if (name.EndsWith('.') || name.Equals("per-version", StringComparison.OrdinalIgnoreCase))
-                return;
-            AddIfExists(PrivateCacheDir(repo));
-            if (custom)
-                AddIfExists(Path.Combine(settings.ShaderRoot, name));
-
-            if (string.IsNullOrWhiteSpace(version))
-                return;
-            string tag = LauncherPaths.RepoSegment(version);
-            if (tag.EndsWith('.'))
-                return;
-            AddIfExists(VersionScopedCacheDir(repo, version));
-            if (custom)
-                AddIfExists(Path.Combine(settings.ShaderRoot, "per-version", name, tag));
-        }
-
-        foreach (var (repo, port) in settings.Installed)
-            AddRegistered(repo, port.Version);
-        foreach (var build in LauncherInstalledBuilds.Load())
-            AddRegistered(build.Repo, build.Version);
-
-        return roots;
-    }
 
     /// <summary>当设置中启用了“缓存过大时自动清理旧着色器”且总占用超过上限时，按最久未修改优先清理旧着色器。</summary>
     /// <param name="shouldStop">清理途中复查：返回 true 立刻停手（例如玩家这时点了启动）。</param>

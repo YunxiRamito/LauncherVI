@@ -61,7 +61,7 @@ public sealed partial class WorkshopPane
         IReadOnlyList<WorkshopInstalledRecord>? selection = null)
     {
         if (_showingModUpdates || _lifetime.IsCancellationRequested) return;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         string title = T("workshopModUpdateTitle", "模组更新");
         Task<ContentDialogResult> Notice(string message) => LauncherDialog.ShowSerializedAsync(
             LauncherDialog.Create(root, theme, title, LauncherDialog.Scroll(new TextBlock

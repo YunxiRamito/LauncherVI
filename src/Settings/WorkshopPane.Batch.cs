@@ -101,7 +101,7 @@ public sealed partial class WorkshopPane
     {
         if (_installingSelection || XamlRoot is not { } root || _text is not { } text) return;
         _installingSelection = true;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         var catalog = _items;
         try
         {

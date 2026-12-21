@@ -181,6 +181,50 @@ public sealed partial class RepositoryManagePane
 
         bool deleteFiles = answer == ContentDialogResult.Primary;
         bool deleteShaders = deleteFiles && deleteShadersRequested;
+        var plan = LauncherRepositoryRemoval.PlanVersionRemoval(
+            repository.Repo,
+            snapshots,
+            targetVersion?.Version,
+            repoExtraInstallDirs: [repository.PrimaryDirectory],
+            repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
+            perVersionShaderIsolation: perPort,
+            deleteFiles: deleteFiles,
+            deleteShaders: deleteShaders,
+            dataDir: LauncherPaths.DataDir,
+            gameDir: settings.GameDir);
+
+        return await ExecuteRemovalPlanAsync(repository, targetVersion, plan, deleteFiles, report);
+    }
+
+    // The storage dialog already confirmed exact paths and holds the shared operation lease.
+    // Rebuild the plan from the live registry. Never fall back to removing a whole repository.
+    internal async Task<bool> RemoveAnalyzedVersionAsync(StorageEntry entry)
+    {
+        var settings = LauncherRuntime.Settings;
+        if (_busy || _uninstallDialogOpen || PortInUse?.Invoke() == true ||
+            entry.Kind != StorageKind.Repository || !entry.CanClean || string.IsNullOrWhiteSpace(entry.Version) ||
+            !await Task.Run(() => LauncherStorage.CanUninstall(settings, entry))) return false;
+        Reload(scanDisk: false);
+        var repo = _repositories.FirstOrDefault(r => Same(r.Repo, entry.Repo));
+        var version = repo?.Versions.FirstOrDefault(v => Same(v.Version, entry.Version));
+        if (repo == null || version == null || version.Current || settings != LauncherRuntime.Settings ||
+            PortInUse?.Invoke() == true || LauncherStorage.IsCurrent(settings, entry.Repo, entry.Version))
+            return false;
+
+        var plan = LauncherRepositoryRemoval.PlanVersionRemoval(repo.Repo, repo.Versions.Select(ToSnapshot).ToList(),
+            version.Version, [], [], settings.Precompile.CacheMode == "perPort", true, false,
+            LauncherPaths.DataDir, settings.GameDir);
+        if (plan.Scope != RepositoryRemovalScope.SingleVersionKeepCurrent || plan.DiskPlan.Refused.Count != 0 ||
+            plan.DiskPlan.Folders.Count == 0 || plan.RemovesShaderCache ||
+            !entry.Directories.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(plan.DiskPlan.Folders))
+            return false;
+        return await ExecuteRemovalPlanAsync(repo, version, plan, true, _ => { }) == "removed";
+    }
+
+    private async Task<string> ExecuteRemovalPlanAsync(LocalRepository repository, LocalVersion? targetVersion,
+        VersionRemovalPlan plan, bool deleteFiles, Action<string> report)
+    {
+        var settings = LauncherRuntime.Settings;
         string targetLabel = targetVersion is not null
             ? $"{repository.Title} · {targetVersion.Title}"
             : repository.Title;
@@ -189,18 +233,6 @@ public sealed partial class RepositoryManagePane
         SetRemovalBusyUi(true, targetLabel, deleteFiles);
         try
         {
-            var plan = LauncherRepositoryRemoval.PlanVersionRemoval(
-                repository.Repo,
-                snapshots,
-                targetVersion?.Version,
-                repoExtraInstallDirs: [repository.PrimaryDirectory],
-                repoLevelShaderDirs: repository.RepoLevelShaderDirectories,
-                perVersionShaderIsolation: perPort,
-                deleteFiles: deleteFiles,
-                deleteShaders: deleteShaders,
-                dataDir: LauncherPaths.DataDir,
-                gameDir: settings.GameDir);
-
             void ReportProgress(RepositoryRemovalProgress progress)
             {
                 DispatcherQueue?.TryEnqueue(() => UpdateRemovalProgressUi(targetLabel, progress));

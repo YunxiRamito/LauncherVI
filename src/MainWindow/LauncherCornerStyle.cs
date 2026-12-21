@@ -60,7 +60,9 @@ internal static class LauncherCornerStyle
 
     internal static int Sweep(DependencyObject? root, bool rounded)
     {
-        if (root is null)
+        // ToggleSwitch 开启时的滑块是带圆角的 Border，关闭时是 Rectangle。
+        // 两者都是开关本身的图形，不能把窗口直角样式套到它的模板内部。
+        if (root is null or ToggleSwitch)
             return 0;
 
         int applied = 0;

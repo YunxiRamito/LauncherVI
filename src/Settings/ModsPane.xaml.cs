@@ -28,8 +28,8 @@ public sealed partial class ModsPane : UserControl
     private readonly List<Control> _dynamicToggles = [];
     private readonly List<ModFolderOption> _folders = [];
     private bool _syncingCombo;
+    internal LauncherDialogTheme DialogTheme { get; set; }
     private bool _rounded = true;
-    private bool _menuHighContrast;
     private LauncherText? _text;
     private string _language = "zh-CN";
 
@@ -97,7 +97,6 @@ public sealed partial class ModsPane : UserControl
 
     internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast = false)
     {
-        _menuHighContrast = highContrast;
         PaneAdaptivePalette.ApplyExtended(Resources, "Mods", surface, onAccentSoft, highContrast);
         Refresh();
     }
@@ -1001,7 +1000,7 @@ public sealed partial class ModsPane : UserControl
     {
         if (XamlRoot is not { } root)
             return false;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         string body = string.Format(CultureInfo.CurrentCulture,
             T("modsLocalUninstallBody", "将从 mods 文件夹删除「{0}」：\n{1}\n\n删除后无法恢复。"), name, entry);
         var dialog = LauncherDialog.Create(root, theme, T("modsLocalUninstallTitle", "卸载本地 Mod"),
@@ -1254,7 +1253,7 @@ public sealed partial class ModsPane : UserControl
             return;
 
         var deployedBuilds = LauncherWorkshopStore.LoadDeployedBuilds();
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         string fileName = Path.GetFileName(filePath);
 
         var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(

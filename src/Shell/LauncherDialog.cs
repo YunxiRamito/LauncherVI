@@ -23,9 +23,12 @@ internal readonly record struct LauncherDialogTheme(
     bool IsDark,
     bool Rounded)
 {
+    // Accent 用于文字，可能已调整对比度。填充需与原配的 OnAccent 成对使用。
+    internal Color ControlAccent { get; init; } = Accent;
+
     internal static LauncherDialogTheme FromPalette(LauncherPalette palette, bool rounded) =>
         new(palette.Surface, palette.Line, palette.Text, palette.Text, palette.Muted, palette.AccentStrong,
-            palette.AccentText, palette.IsDark, rounded);
+            palette.AccentText, palette.IsDark, rounded) { ControlAccent = palette.Accent };
 
     /// <summary>设置页只有画刷：暗色按卡片底色的亮度推断，圆角默认跟主窗口一致。</summary>
     internal static LauncherDialogTheme FromBrushes(Brush surface, Brush line, Brush title, Brush text, Brush muted,
@@ -105,10 +108,11 @@ internal static class LauncherDialog
         string? primaryButtonText = null, string? secondaryButtonText = null, string? closeButtonText = null,
         ContentDialogButton defaultButton = ContentDialogButton.Primary)
     {
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
         var dialog = new ContentDialog
         {
             XamlRoot = root,
-            RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light,
+            RequestedTheme = highContrast ? ElementTheme.Default : theme.IsDark ? ElementTheme.Dark : ElementTheme.Light,
             Background = new SolidColorBrush(theme.Surface),
             BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
@@ -132,21 +136,105 @@ internal static class LauncherDialog
         if (closeButtonText is not null)
             dialog.CloseButtonText = closeButtonText;
 
-        // 模板里的默认画刷不会因为我们给元素赋值就跟着变，这里直接覆盖模板用到的几个键。
-        SolidColorBrush accent = new(theme.Accent);
-        SolidColorBrush onAccent = new(theme.OnAccent);
-        dialog.Resources["ContentDialogBackground"] = new SolidColorBrush(theme.Surface);
-        dialog.Resources["ContentDialogBorderBrush"] = new SolidColorBrush(theme.Line);
-        dialog.Resources["ContentDialogTopOverlay"] = new SolidColorBrush(Colors.Transparent);
-        dialog.Resources["ContentDialogSeparatorBorderBrush"] = new SolidColorBrush(theme.Line);
-        dialog.Resources["AccentButtonBackground"] = accent;
-        dialog.Resources["AccentButtonBackgroundPointerOver"] = accent;
-        dialog.Resources["AccentButtonBackgroundPressed"] = accent;
-        dialog.Resources["AccentButtonForeground"] = onAccent;
-        dialog.Resources["AccentButtonForegroundPointerOver"] = onAccent;
-        dialog.Resources["AccentButtonForegroundPressed"] = onAccent;
+        if (!highContrast)
+        {
+            dialog.Resources["ContentDialogBackground"] = dialog.Background;
+            dialog.Resources["ContentDialogBorderBrush"] = dialog.BorderBrush;
+            dialog.Resources["ContentDialogTopOverlay"] = new SolidColorBrush(Colors.Transparent);
+            dialog.Resources["ContentDialogSeparatorBorderBrush"] = dialog.BorderBrush;
+            dialog.Resources["ContentDialogForeground"] = new SolidColorBrush(theme.Text);
+            ApplyControlPalette(dialog.Resources, theme);
+        }
         return dialog;
     }
+
+    // Popup 有自己的资源查找范围。只设置 RequestedTheme 不能替代控件模板中的主题画刷。
+    private static void ApplyControlPalette(ResourceDictionary resources, LauncherDialogTheme theme)
+    {
+        var text = new SolidColorBrush(theme.Text);
+        var accent = new SolidColorBrush(theme.ControlAccent);
+        var ink = new SolidColorBrush(theme.OnAccent);
+        var line = new SolidColorBrush(theme.Line);
+        resources["TextFillColorPrimaryBrush"] = text;
+        resources["TextFillColorSecondaryBrush"] = new SolidColorBrush(theme.Muted);
+        resources["TextControlBorderBrushFocused"] = accent;
+        resources["TextControlSelectionHighlightColor"] = accent;
+        resources["ComboBoxItemPillFillBrush"] = accent;
+        resources["ComboBoxDropDownBackground"] = new SolidColorBrush(theme.Surface);
+        resources["ComboBoxDropDownBorderBrush"] = line;
+        foreach (var (state, amount) in new[] { ("", 0d), ("PointerOver", 0.08), ("Pressed", 0.16) })
+        {
+            var soft = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.06 + amount));
+            // 加深浅色字下的底色、提亮深色字下的底色，避免悬停时损失对比度。
+            var emphasis = amount == 0 ? accent : new SolidColorBrush(LauncherPalette.Mix(theme.ControlAccent,
+                LauncherDialogTheme.Luminance(theme.OnAccent) > 0.5 ? Colors.Black : Colors.White, amount));
+            resources["ButtonBackground" + state] = soft;
+            resources["ButtonForeground" + state] = text;
+            resources["ButtonBorderBrush" + state] = amount == 0 ? line : accent;
+            resources["AccentButtonBackground" + state] = emphasis;
+            resources["AccentButtonForeground" + state] = ink;
+            resources["AccentButtonBorderBrush" + state] = emphasis;
+            resources["CheckBoxCheckBackgroundFillChecked" + state] = emphasis;
+            resources["CheckBoxCheckBackgroundStrokeChecked" + state] = emphasis;
+            resources["CheckBoxCheckGlyphForegroundChecked" + state] = ink;
+            resources["CheckBoxCheckBackgroundFillIndeterminate" + state] = emphasis;
+            resources["CheckBoxCheckBackgroundStrokeIndeterminate" + state] = emphasis;
+            resources["CheckBoxCheckGlyphForegroundIndeterminate" + state] = ink;
+            resources["ToggleSwitchFillOn" + state] = emphasis;
+            resources["ToggleSwitchStrokeOn" + state] = emphasis;
+            resources["ToggleSwitchKnobFillOn" + state] = ink;
+            resources["SliderThumbBackground" + state] = emphasis;
+            resources["SliderTrackValueFill" + state] = emphasis;
+            resources["ComboBoxItemBackgroundSelected" + state] = soft;
+            resources["ComboBoxItemForegroundSelected" + state] = text;
+            if (amount == 0) continue;
+            resources["CheckBoxCheckBackgroundFillUnchecked" + state] = soft;
+            resources["CheckBoxCheckBackgroundStrokeUnchecked" + state] = accent;
+            resources["ComboBoxItemBackground" + state] = soft;
+            resources["ComboBoxItemForeground" + state] = text;
+        }
+    }
+
+    // 在 Opening 时应用，避免每行列表都预建整套画刷；也允许延迟创建调色板等内容。
+    internal static void ApplyFlyoutPalette(Flyout flyout, LauncherDialogTheme theme)
+    {
+        if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
+        flyout.FlyoutPresenterStyle = PresenterStyle(typeof(FlyoutPresenter), theme);
+        if (flyout.Content is FrameworkElement content)
+        {
+            content.RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+            ApplyControlPalette(content.Resources, theme);
+        }
+    }
+
+    internal static void ApplyFlyoutPalette(MenuFlyout flyout, LauncherDialogTheme theme)
+    {
+        if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
+        flyout.MenuFlyoutPresenterStyle = PresenterStyle(typeof(MenuFlyoutPresenter), theme);
+        var text = new SolidColorBrush(theme.Text);
+        var hover = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.14));
+        var pressed = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, 0.22));
+        foreach (var item in flyout.Items.OfType<MenuFlyoutItem>())
+        {
+            item.RequestedTheme = theme.IsDark ? ElementTheme.Dark : ElementTheme.Light;
+            item.Foreground = text;
+            item.Resources["MenuFlyoutItemBackgroundPointerOver"] = hover;
+            item.Resources["MenuFlyoutItemBackgroundPressed"] = pressed;
+            item.Resources["MenuFlyoutItemForegroundPointerOver"] = text;
+            item.Resources["MenuFlyoutItemForegroundPressed"] = text;
+        }
+    }
+
+    private static Style PresenterStyle(Type type, LauncherDialogTheme theme) => new(type)
+    {
+        Setters =
+        {
+            new Setter { Property = Control.BackgroundProperty, Value = new SolidColorBrush(theme.Surface) },
+            new Setter { Property = Control.BorderBrushProperty, Value = new SolidColorBrush(theme.Line) },
+            new Setter { Property = Control.ForegroundProperty, Value = new SolidColorBrush(theme.Text) },
+            new Setter { Property = Control.CornerRadiusProperty, Value = new CornerRadius(theme.Rounded ? 8 : 0) },
+        },
+    };
 
     /// <summary>可滚动的正文（错误详情、更新日志都走这里）。</summary>
     internal static ScrollViewer Scroll(object content, double maxHeight = 340) => new()

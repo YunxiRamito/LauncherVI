@@ -8,6 +8,8 @@ internal sealed class LauncherPortOperation
 {
     private Lease? _current;
 
+    internal bool IsBusy => Volatile.Read(ref _current) != null;
+
     internal IDisposable? TryEnter()
     {
         var lease = new Lease(this);
