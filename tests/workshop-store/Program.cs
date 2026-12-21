@@ -70,6 +70,11 @@ try
         Check("Isolated mod inventory preview", () => InventoryChecks.Preview(testRoot, inventorySource));
         return failed == 0 ? 0 : 1;
     }
+    if (args.Length == 0 || args is ["--mod-sync"])
+    {
+        Check("Mod sync preview, protection, repair and cache", () => ModSyncChecks.Run(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--inventory"])
     {
         Check("Mod inventory ownership, recovery, repair and batch removal", () => InventoryChecks.Run(testRoot));

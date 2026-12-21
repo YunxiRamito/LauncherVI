@@ -83,6 +83,6 @@ public sealed partial class SettingsPane
         if (_modsRefreshedThisDispatch)
             return;
         _modsRefreshedThisDispatch = DispatcherQueue.TryEnqueue(() => _modsRefreshedThisDispatch = false);
-        ModsControl.Refresh();
+        ModsControl.OnOpened();
     }
 }

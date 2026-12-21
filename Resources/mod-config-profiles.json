@@ -514,5 +514,237 @@
         }
       ]
     }
+  },
+  {
+    "id": "community.controller-icons",
+    "version": "0.8.11",
+    "sha256": "47a006bd1cb0b38023bf76d3f5e9ac06b260daa4ed59f9e08f603f4580dd335a",
+    "anchor": "larp-button-icons.ini",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "style",
+          "type": "choice",
+          "label": {
+            "zh-CN": "按键提示样式",
+            "zh-Hant": "按鍵提示樣式",
+            "en": "Button prompt style",
+            "ja": "ボタン表示のスタイル"
+          },
+          "default": "Pack",
+          "choices": [
+            "Pack",
+            "Xbox",
+            "PlayStation",
+            "Keyboard"
+          ],
+          "binding": {
+            "file": "larp-button-icons.ini",
+            "format": "ini",
+            "key": "style"
+          }
+        },
+        {
+          "key": "previewPack",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "× ○ □ △　经典 PlayStation 图标包",
+            "zh-Hant": "× ○ □ △　經典 PlayStation 圖示包",
+            "en": "× ○ □ △　Classic PlayStation artwork",
+            "ja": "× ○ □ △　クラシックな PlayStation アイコン"
+          },
+          "visibleWhen": {
+            "key": "style",
+            "equals": "Pack"
+          }
+        },
+        {
+          "key": "previewXbox",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "A B X Y　游戏原始 Xbox 图标",
+            "zh-Hant": "A B X Y　遊戲原始 Xbox 圖示",
+            "en": "A B X Y　Original Xbox prompts",
+            "ja": "A B X Y　ゲーム標準の Xbox 表示"
+          },
+          "visibleWhen": {
+            "key": "style",
+            "equals": "Xbox"
+          }
+        },
+        {
+          "key": "previewPS",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "× ○ □ △　插件内置的 PlayStation 图标",
+            "zh-Hant": "× ○ □ △　外掛內建的 PlayStation 圖示",
+            "en": "× ○ □ △　Built-in PlayStation prompts",
+            "ja": "× ○ □ △　プラグイン内蔵の PlayStation 表示"
+          },
+          "visibleWhen": {
+            "key": "style",
+            "equals": "PlayStation"
+          }
+        },
+        {
+          "key": "previewKeys",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "↵ ⌫　键盘键帽示例。仅更改提示，按键绑定保持不变。",
+            "zh-Hant": "↵ ⌫　鍵盤鍵帽範例。僅變更提示，按鍵綁定保持不變。",
+            "en": "↵ ⌫　Sample keycaps. Your key bindings stay the same.",
+            "ja": "↵ ⌫　キーボード表示の例。キー割り当ては変わりません。"
+          },
+          "visibleWhen": {
+            "key": "style",
+            "equals": "Keyboard"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.no-honor",
+    "version": "1.1.0",
+    "sha256": "1acc221315b96fed3eee5e830a97912642e180faa8767e16477f96500d09d170",
+    "anchor": "no_honor.luau",
+    "scriptStorage": true,
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "enabled",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "将两位主角的犯罪评级锁定为「专业」",
+            "zh-Hant": "將兩位主角的犯罪評級鎖定為「專業」",
+            "en": "Keep both characters at Professional",
+            "ja": "主人公二人の犯罪評価を「プロ」に固定"
+          },
+          "default": true,
+          "binding": {
+            "file": ".data/no_honor.json",
+            "format": "json",
+            "key": "enabled"
+          }
+        },
+        {
+          "key": "progressNote",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "关闭后，评级从当前数值继续变化。历史进度不会回滚。",
+            "zh-Hant": "關閉後，評級從目前數值繼續變化。歷史進度不會回溯。",
+            "en": "Turning this off resumes normal changes from the current rating. Earlier progress is not restored.",
+            "ja": "オフにすると現在の評価から通常どおり変動します。以前の状態には戻りません。"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.palmshift",
+    "version": "0.1.1",
+    "sha256": "3780579751a9ff8dbc9d83dbaf6788484c653dac95839a9d0aaa34117e699239",
+    "anchor": "palmshift_rt.luau",
+    "scriptStorage": true,
+    "indexedChoice": "rt_language",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "rt_language",
+          "type": "choice",
+          "label": {
+            "zh-CN": "车市语言（此版本的 Auto 为英语）",
+            "zh-Hant": "車市語言（此版本的 Auto 為英語）",
+            "en": "Dealership language (Auto uses English in this version)",
+            "ja": "販売店の言語（このバージョンの Auto は英語）"
+          },
+          "default": "Auto",
+          "choices": [
+            "Auto",
+            "Italiano",
+            "English",
+            "Español",
+            "Français",
+            "Deutsch"
+          ],
+          "binding": {
+            "file": ".data/palmshift_rt.json",
+            "format": "json",
+            "key": "rt_language"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "community.vise",
+    "version": "0.9.1",
+    "sha256": "dbba4bbbb913e5f2a2257e052f94565f91f6a23738d4789ba67519f71c854fa1",
+    "anchor": "vise_core.dll",
+    "menu": {
+      "schema": 1,
+      "fields": [
+        {
+          "key": "log_level",
+          "type": "choice",
+          "label": {
+            "zh-CN": "日志级别（默认 info）",
+            "zh-Hant": "日誌層級（預設 info）",
+            "en": "Log level (default info)",
+            "ja": "ログレベル（初期値 info）"
+          },
+          "default": "info",
+          "choices": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "binding": {
+            "file": "vise.ini",
+            "format": "ini",
+            "key": "log_level",
+            "section": "vise"
+          }
+        },
+        {
+          "key": "enable_luau_watch",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "脚本文件改动时自动重新加载",
+            "zh-Hant": "指令碼檔案變更時自動重新載入",
+            "en": "Reload Luau scripts when files change",
+            "ja": "Luau スクリプトの変更時に自動で再読み込み"
+          },
+          "default": true,
+          "binding": {
+            "file": "vise.ini",
+            "format": "ini",
+            "key": "enable_luau_watch",
+            "section": "vise"
+          }
+        },
+        {
+          "key": "sharedNote",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "这些设置影响所有使用 VISE 的 Mod。排查问题时可选择 debug，完成后建议恢复 info。",
+            "zh-Hant": "這些設定會影響所有使用 VISE 的 Mod。排查問題時可選擇 debug，完成後建議還原 info。",
+            "en": "These settings affect all VISE mods. Use debug for troubleshooting and return to info when finished.",
+            "ja": "設定はすべての VISE Mod に適用されます。問題の調査時は debug を選択し、終了後に info に戻してください。"
+          }
+        }
+      ]
+    }
   }
 ]

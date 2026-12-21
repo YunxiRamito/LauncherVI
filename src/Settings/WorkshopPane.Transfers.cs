@@ -25,7 +25,7 @@ public sealed partial class WorkshopPane
         return visible;
     }
 
-    private Transfer StartTransfer()
+    internal Transfer StartTransfer()
     {
         _pendingTransferResult = null;
         var transfer = new Transfer(this, CancellationTokenSource.CreateLinkedTokenSource(_lifetime));

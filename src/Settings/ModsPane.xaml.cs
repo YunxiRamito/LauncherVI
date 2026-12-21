@@ -23,9 +23,6 @@ public sealed partial class ModsPane : UserControl
     private readonly List<Button> _dynamicButtons = [];
     private readonly List<Button> _localModButtons = [];
     private readonly List<ToggleSwitch> _localModToggles = [];
-    // 本地行「按启用态重算」的回调，键是去掉 .disabled 的完整路径：记录开关联动时按文件精确更新。
-    private readonly Dictionary<string, Action<bool>> _localModRows = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Action<bool>> _installedFileRows = new(StringComparer.OrdinalIgnoreCase);
     // 「全部禁用 / 全部启用」当前该做哪个动作：null = 当前文件夹没有可切换的 .dll。
     private bool? _localBatchEnable;
     private readonly List<Control> _dynamicToggles = [];
@@ -47,7 +44,7 @@ public sealed partial class ModsPane : UserControl
     public ModsPane()
     {
         InitializeComponent();
-        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        if (ModMotionEnabled)
             WorkshopModsHost.ChildrenTransitions = new TransitionCollection
             {
                 new EntranceThemeTransition { FromVerticalOffset = 6 },
@@ -74,13 +71,14 @@ public sealed partial class ModsPane : UserControl
     {
         _text = text;
         _language = text.Language;
-        ToolTipService.SetToolTip(TargetFolderLabel, T("modsSubtitle", ""));
+        ToolTipService.SetToolTip(ModSearch, T("modsSubtitle", ""));
         ImportLocalButtonText.Text = T("modsImportLocal", "导入本地 Mod");
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
-        TargetFolderLabel.Text = T("modsTargetFolder", "目标 mods 文件夹");
+        AutomationProperties.SetName(FolderComboBox, T("modsScope", "管理范围"));
         OpenFolderButtonText.Text = T("modsOpenFolder", "打开 mods 文件夹");
-        WorkshopSectionTitle.Text = T("modsWorkshopTitle", "已安装 Mod（按仓库分组）");
-        LocalFilesSectionTitle.Text = T("modsLocalFilesTitle", "当前 mods 文件夹内容");
+        ModSearch.PlaceholderText = T("modsSearch", "搜索名称或 ID，勾选后可同步到其他仓库");
+        CheckScope.Content = T("aiCheckUpdate", "检查更新");
+        RepairMissing.Content = T("modsBulkRepair", "修复");
         ExtrasSectionTitle.Text = T("modsExtrasTitle", "扩展组件");
         ExtrasHintText.Text = T("modsExtrasHint",
             "启动时勾过「记住我的选择」的仓库会列在这里。点「恢复询问」清掉记忆，下次启动重新弹窗。");
@@ -119,6 +117,8 @@ public sealed partial class ModsPane : UserControl
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
         foreach (var button in _localModButtons)
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
+        LauncherCornerStyle.Sweep(HeaderCard, _rounded);
+        LauncherCornerStyle.Sweep(IssueSummary, _rounded);
         LauncherCornerStyle.Sweep(WorkshopModsHost, _rounded);
     }
 
@@ -126,28 +126,54 @@ public sealed partial class ModsPane : UserControl
     {
         var stops = new List<Control>
         {
-            ImportLocalButton,
-            OpenWorkshopButton,
-            RefreshButton,
-            FolderComboBox,
-            OpenFolderButton,
-            LocalFilesBatchButton,
+            FolderComboBox, OpenFolderButton, ImportLocalButton, OpenWorkshopButton, RefreshButton,
+            ModSearch, CheckScope, FilterAll, FilterEnabled, FilterUpdates, FilterIssues, FilterDependencies, RepairMissing,
+            LocalFilesExpander, LocalFilesBatchButton,
         };
         stops.AddRange(_dynamicToggles.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible));
         stops.AddRange(_dynamicButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         stops.AddRange(_localModButtons.Where(b => b.IsEnabled && b.Visibility == Visibility.Visible));
         stops.AddRange(_localModToggles.Where(t => t.IsEnabled && t.Visibility == Visibility.Visible));
-        return stops.ToArray();
+        return stops.Where(IsAvailable).ToArray();
+
+        static bool IsAvailable(Control control)
+        {
+            if (!control.IsEnabled) return false;
+            for (DependencyObject? node = control; node != null; node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is UIElement { Visibility: Visibility.Collapsed }) return false;
+                if (node is Expander { IsExpanded: false } && node != control) return false;
+            }
+            return true;
+        }
     }
 
     internal void OnOpened()
     {
-        Refresh();
+        _filter = FilterAll;
+        _syncingCombo = true;
+        ModSearch.Text = "";
+        LocalFilesExpander.IsExpanded = false;
+        _syncingCombo = false;
+        RefreshView(resetScope: true);
     }
 
-    internal void Refresh()
+    internal void Refresh() => RefreshView(resetScope: false);
+
+    private void RefreshView(bool resetScope)
     {
-        RebuildFolderOptions();
+        RebuildFolderOptions(resetScope);
+        _inventory = LauncherWorkshopRegistry.Default().Load()
+            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+        _menusByInstall = ModMenu.ResolveRows(_inventory);
+        _health.Clear();
+        RenderScope();
+    }
+
+    private void RenderScope()
+    {
+        _showAllBuilds = SelectedFolder()?.Path == "";
+        OpenFolderButton.IsEnabled = !_showAllBuilds;
         RenderWorkshopMods();
         RenderRememberedExtras();
         RenderLocalFiles();
@@ -169,8 +195,9 @@ public sealed partial class ModsPane : UserControl
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        foreach (var (id, title, menu) in ModMenu.ExtraMenus(LauncherInstalledBuilds.Load()))
+        foreach (var (id, legacyTitle, menu) in ModMenu.ExtraMenus(LauncherInstalledBuilds.Load()))
         {
+            string title = WorkshopTitle(id, legacyTitle);
             var button = CreateActionButton($"{title} · {T("modsMenu", "菜单")}",
                 "ModsExtraMenu_" + id);
             button.Click += async (_, _) =>
@@ -183,18 +210,9 @@ public sealed partial class ModsPane : UserControl
             };
             ExtrasHost.Children.Add(button);
         }
-        if (remembered.Count == 0 && ExtrasHost.Children.Count == 0)
-        {
-            ExtrasHost.Children.Add(new TextBlock
-            {
-                Text = T("modsExtrasEmpty", "还没有记住的组件选择。"),
-                FontSize = 12,
-                Foreground = _mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            return;
-        }
-
+        ExtrasSectionTitle.Visibility = ExtrasCard.Visibility = remembered.Count == 0 && ExtrasHost.Children.Count == 0
+            ? Visibility.Collapsed : Visibility.Visible;
+        ExtrasHintText.Visibility = remembered.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         foreach (string repo in remembered)
         {
             var row = new Grid { ColumnSpacing = 10 };
@@ -235,7 +253,7 @@ public sealed partial class ModsPane : UserControl
         settings.SaveLaunchProfile(repo, kept);
         LauncherRuntime.Save();
         SoundRequested?.Invoke(this, "click");
-        RenderRememberedExtras();
+        RenderResults();
     }
 
     private string T(string key, string fallback)
@@ -246,9 +264,9 @@ public sealed partial class ModsPane : UserControl
         return string.IsNullOrWhiteSpace(val) || string.Equals(val, key, StringComparison.Ordinal) ? fallback : val;
     }
 
-    private void RebuildFolderOptions()
+    private void RebuildFolderOptions(bool resetScope)
     {
-        string? previousPath = SelectedFolder()?.Path;
+        string? previousPath = resetScope ? null : SelectedFolder()?.Path;
         _folders.Clear();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -263,7 +281,7 @@ public sealed partial class ModsPane : UserControl
         }
 
         // 2. Game directory mods/ folder if configured
-        string? gameDir = LauncherRuntime.Settings?.GameDir;
+        string? gameDir = LauncherRuntime.Settings.GameDir;
         if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
         {
             string gameModsDir = Path.Combine(gameDir, "mods");
@@ -276,11 +294,17 @@ public sealed partial class ModsPane : UserControl
         if (seen.Add(fallbackDir))
             _folders.Add(new ModFolderOption(T("modsFallbackFolder", "通用工坊 Mod 目录"), fallbackDir));
 
+        _folders.Add(new ModFolderOption(T("modsAllBuilds", "全部仓库"), ""));
+        var ui = LauncherRuntime.Settings.Ui;
         _syncingCombo = true;
         try
         {
             FolderComboBox.Items.Clear();
-            int selectIdx = 0;
+            int selectIdx = _folders.FindIndex(f => f.Build is { } build &&
+                build.Repo.Equals(ui.SelectedRepo, StringComparison.OrdinalIgnoreCase) &&
+                build.Version.Equals(ui.SelectedVersion, StringComparison.OrdinalIgnoreCase));
+            if (selectIdx < 0)
+                selectIdx = Math.Max(0, _folders.FindIndex(f => f.Build?.Repo.Equals(ui.SelectedRepo, StringComparison.OrdinalIgnoreCase) == true));
             for (int i = 0; i < _folders.Count; i++)
             {
                 FolderComboBox.Items.Add(_folders[i].Label);
@@ -313,16 +337,12 @@ public sealed partial class ModsPane : UserControl
 
     private void RenderWorkshopMods()
     {
+        _refreshModTitles = null;
         ClearDynamicControls();
-        _installedFileRows.Clear();
         WorkshopModsHost.Children.Clear();
-
-        var mods = LauncherWorkshopRegistry.Default()
-            .Load()
-            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        var files = LauncherLocalMods.DiscoverInstalled(_folders.Select(f => (f.Path, f.Build)), mods);
-        if (mods.Count == 0 && files.Count == 0)
+        var allMods = _inventory;
+        var mods = FilterInventory(allMods);
+        if (mods.Count == 0)
         {
             var emptyCard = new Border
             {
@@ -333,7 +353,7 @@ public sealed partial class ModsPane : UserControl
                 Padding = new Thickness(14, 12, 14, 12),
                 Child = new TextBlock
                 {
-                    Text = T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。"),
+                    Text = (_scope.Length > 0 || !string.IsNullOrWhiteSpace(ModSearch.Text)) ? T("modsNoMatches", "没有符合筛选条件的 Mod。") : T("modsWorkshopEmpty", "未发现已安装的 Mod。可导入本地 Mod 或前往创意工坊获取。"),
                     FontSize = 12,
                     Foreground = _mutedBrush,
                     TextWrapping = TextWrapping.Wrap,
@@ -344,230 +364,157 @@ public sealed partial class ModsPane : UserControl
             return;
         }
 
-        var rows = new List<(string Repo, string Name, Func<PackageSelection<WorkshopInstalledRecord>, Border> Card)>();
-        static string Group(string repo, string version, string id) =>
-            string.Join(" · ", new[] { repo, version, id }.Where(v => !string.IsNullOrWhiteSpace(v)));
-        var menus = mods.Where(m => m.SourceType == "workshop").GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => ModMenu.Resolve(g), StringComparer.OrdinalIgnoreCase);
-        foreach (var mod in mods)
-            rows.Add((Group(mod.TargetRepo, mod.TargetVersion, mod.TargetBuildId), mod.EffectiveDisplayName, batch => BuildModCard(batch, mod,
-                mod.SourceType == "workshop" ? menus.GetValueOrDefault(mod.Id) : null)));
-        foreach (var file in files)
-            rows.Add((Group(file.Repo, file.Version, file.BuildId), Path.GetFileName(file.Path), _ => BuildInstalledFileCard(file)));
-        var groups = rows.OrderBy(r => string.IsNullOrWhiteSpace(r.Repo) ? "~" : r.Repo, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
-            .GroupBy(r => string.IsNullOrWhiteSpace(r.Repo) ? T("modsUngroupedRepo", "通用 / 未关联仓库") : r.Repo,
-                StringComparer.OrdinalIgnoreCase);
+        var groups = mods.OrderBy(m => m.TargetRepo, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(m => m.TargetVersion).ThenBy(m => m.TargetBuildId)
+            .ThenBy(ModTitle, StringComparer.CurrentCultureIgnoreCase)
+            .GroupBy(m => (m.TargetRepo, m.TargetVersion, m.TargetBuildId));
 
         int groupId = 0;
         foreach (var group in groups)
         {
-            var groupHeader = new TextBlock
+            if (_showAllBuilds)
             {
-                Text = string.Format(CultureInfo.CurrentCulture, T("modsRepoGroupHeader", "{0} · {1} 个 Mod"), group.Key, group.Count()),
-                FontSize = 12,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                Foreground = _mutedBrush,
-                Margin = new Thickness(4, 4, 4, 0),
-            };
-            WorkshopModsHost.Children.Add(groupHeader);
-
-            var batch = new PackageSelection<WorkshopInstalledRecord>($"ModsGroup{groupId++}", T,
-                _dynamicToggles, () => SoundRequested?.Invoke(this, "toggle"));
-            var cards = group.Select(row => row.Card(batch)).ToList();
-            if (batch.Count > 0)
-            {
-                AddBatchTools(batch);
-                WorkshopModsHost.Children.Add(batch.Tools);
+                var (repo, version, id) = group.Key;
+                string label = string.Join(" · ", new[] { repo, version, id }.Where(v => !string.IsNullOrWhiteSpace(v)));
+                WorkshopModsHost.Children.Add(new TextBlock
+                {
+                    Text = string.Format(CultureInfo.CurrentCulture, T("modsRepoGroupHeader", "{0} · {1} 个 Mod"),
+                        label.Length > 0 ? label : T("modsUngroupedRepo", "通用 / 未关联仓库"), group.Count()),
+                    FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap, Foreground = _mutedBrush, Margin = new Thickness(4, 4, 4, 0),
+                });
             }
-            foreach (var card in cards) WorkshopModsHost.Children.Add(card);
+            string prefix = $"ModsGroup{groupId++}";
+            var split = group.ToLookup(m => IsSharedDependency(m, allMods));
+            void AddRows(Panel host, bool dependencies)
+            {
+                var batch = new PackageSelection<WorkshopInstalledRecord>(prefix + (dependencies ? "Deps" : ""), T,
+                    _dynamicToggles, () => SoundRequested?.Invoke(this, "toggle"), hideInactive: true, animate: ModMotionEnabled,
+                    selectionFormat: !dependencies && split.Contains(true)
+                        ? T("modsSelectRegular", "全选普通 Mod ({0}/{1})") : null);
+                host.Children.Add(batch.Tools);
+                foreach (var mod in split[dependencies])
+                    host.Children.Add(BuildModCard(batch, mod, _menusByInstall.GetValueOrDefault(mod),
+                        dependencies ? DependentCount(mod, allMods) : null));
+                AddBatchTools(batch);
+            }
+            if (split.Contains(false)) AddRows(WorkshopModsHost, false);
+            if (!split.Contains(true)) continue;
+            var items = new StackPanel { Spacing = 5 };
+            var expander = new Expander
+            {
+                Header = string.Format(CultureInfo.CurrentCulture, T("modsSharedPrerequisitesFormat", "公共前置组件（{0}）"), split[true].Count()),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = ShowDependencies || !split.Contains(false) || split[true].Any(m => HealthOf(m) != ModHealth.Ready),
+                Content = items,
+            };
+            AutomationProperties.SetAutomationId(expander, prefix + "Dependencies");
+            _dynamicToggles.Add(expander);
+            AddRows(items, true);
+            expander.Expanding += (_, _) => SoundRequested?.Invoke(this, "toggle");
+            expander.Collapsed += (_, _) => SoundRequested?.Invoke(this, "toggle");
+            LauncherCornerStyle.Sweep(expander, _rounded);
+            WorkshopModsHost.Children.Add(expander);
         }
     }
 
-    private Border BuildInstalledFileCard(LauncherLocalMods.InstalledFile file)
-    {
-        string path = NormalizeTogglePath(file.Path);
-        string name = Path.GetFileName(path);
-        var head = new Grid { ColumnSpacing = 10 };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var title = new TextBlock { Text = name, FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap };
-        var meta = new TextBlock { FontSize = 11.5, Foreground = _mutedBrush, TextWrapping = TextWrapping.Wrap };
-        var label = new StackPanel { Spacing = 3, Children = { title, meta } };
-        head.Children.Add(label);
-        string source = file.IsExtra ? T("modsSourceExtra", "仓库组件") : T("modsSourceFile", "本地文件");
-        void Render(bool enabled)
-        {
-            title.Foreground = enabled ? _textBrush : _mutedBrush;
-            meta.Text = string.Join(" · ", new[] { source, file.Version, file.BuildId,
-                enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用") }
-                .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
-            ToolTipService.SetToolTip(label, enabled ? path : path + LauncherLocalMods.DisabledSuffix);
-        }
-        Render(file.Enabled);
-        var toggle = CreateFileToggle(file.Path, $"ModsInstalledFile_{_installedFileRows.Count}_{LauncherPaths.SafeSegment(name)}",
-            Render, installed: true);
-        Grid.SetColumn(toggle, 1);
-        head.Children.Add(toggle);
-        var actions = BuildModActions($"File_{_installedFileRows.Count}_{LauncherPaths.SafeSegment(name)}", null, null, () =>
-        {
-            string current = toggle.IsOn ? path : path + LauncherLocalMods.DisabledSuffix;
-            return UninstallLocalModAsync(Path.GetDirectoryName(path)!, current, Path.GetFileName(current));
-        });
-        var card = new Border { Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 5, 10, 5),
-            Child = CompactRow(head, actions, null) };
-        LauncherCornerStyle.Sweep(card, _rounded);
-        return card;
-    }
+    private static int DependentCount(WorkshopInstalledRecord mod, IReadOnlyList<WorkshopInstalledRecord> allMods) =>
+        allMods.Count(child => child != mod &&
+            LauncherWorkshopStore.Requires(child).Contains(mod.Id, StringComparer.OrdinalIgnoreCase) &&
+            LauncherWorkshopStore.MatchesTargetBuild(mod,
+                new ModTargetBuild(child.TargetRepo, child.TargetVersion, child.TargetBuildId, child.InstalledPath)));
 
-    private Border BuildModCard(PackageSelection<WorkshopInstalledRecord> batch, WorkshopInstalledRecord mod, ModMenu? menu)
+    private static bool IsSharedDependency(WorkshopInstalledRecord mod, IReadOnlyList<WorkshopInstalledRecord> allMods) =>
+        mod.Id.Equals(LauncherWorkshopCatalogParser.ViseRuntimeId, StringComparison.OrdinalIgnoreCase) ||
+        mod.Id.Equals("community.vise-luau", StringComparison.OrdinalIgnoreCase) || DependentCount(mod, allMods) > 0;
+
+    private Border BuildModCard(PackageSelection<WorkshopInstalledRecord> batch, WorkshopInstalledRecord mod,
+        ModMenu? menu, int? dependentCount)
     {
         string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}_{mod.TargetBuildId}");
         bool isLocal = string.Equals(mod.SourceType, "local", StringComparison.OrdinalIgnoreCase);
-
-        var card = new Border
-        {
-            Background = _cardBrush,
-            BorderBrush = _lineBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 5, 10, 5),
-        };
-        var health = LauncherWorkshopStore.GetModHealth(mod);
-
-        var head = new Grid { ColumnSpacing = 10 };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var titleStack = new StackPanel { Spacing = 3 };
-        var nameRow = new Grid { ColumnSpacing = 6 };
-        nameRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        nameRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        var health = HealthOf(mod);
         var nameText = new TextBlock
         {
-            Text = mod.EffectiveDisplayName,
-            FontSize = 13.5,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = mod.Enabled ? _textBrush : _mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = mod.Enabled ? _textBrush : _mutedBrush, TextWrapping = TextWrapping.Wrap,
         };
-        Grid.SetColumn(nameText, 1);
-        nameRow.Children.Add(nameText);
-        nameRow.Children.Add(new Border
+        string Metadata()
         {
-            Background = _accentSoftBrush,
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 2, 6, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = isLocal ? T("modsSourceLocal", "本地导入") : T("modsSourceWorkshop", "创意工坊"),
-                FontSize = 10.5,
-                Foreground = _onAccentSoftBrush,
-            },
-        });
-        titleStack.Children.Add(nameRow);
-
-        var metaText = new TextBlock
+            var fields = new List<string> { isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}" };
+            if (health != ModHealth.Ready)
+                fields.Add(health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突"));
+            else if (!mod.Enabled)
+                fields.Add(T("modsStateDisabled", "已禁用"));
+            if (HasUpdate(mod))
+                fields.Add(T("modsFilterUpdates", "可更新"));
+            if (dependentCount is int count)
+                fields.Add(string.Format(CultureInfo.CurrentCulture, T("modsUsedByCountFormat", "{0} 个 Mod 依赖"), count));
+            if (mod.Files.Any(f => !f.Contains('/') && mod.ProxyFiles.Contains(f, StringComparer.OrdinalIgnoreCase)))
+                fields.Add(T("modsProxyTag", "代理模式"));
+            return string.Join(" · ", fields);
+        }
+        var meta = new TextBlock
         {
-            Text = health == ModHealth.Ready ? DescribeModMeta(mod, mod.Enabled, isLocal) : $"v{mod.Version} · " +
-                (health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突")),
-            FontSize = 11.5,
-            Foreground = _mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
+            FontSize = 11.5, TextWrapping = TextWrapping.Wrap,
         };
-        titleStack.Children.Add(metaText);
-        head.Children.Add(titleStack);
+        var head = new StackPanel { Spacing = 1, Children = { nameText, meta } };
+        string source = isLocal ? T("modsSourceLocal", "本地导入") : T("modsSourceWorkshop", "创意工坊");
+        string files = string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count);
+        ToolTipService.SetToolTip(head, $"{source} · {files}\n{mod.InstalledPath}");
 
         var toggle = new ToggleSwitch
         {
-            IsEnabled = health == ModHealth.Ready,
-            IsOn = mod.Enabled && health == ModHealth.Ready,
-            MinWidth = 0,
-            OnContent = string.Empty,
-            OffContent = string.Empty,
-            VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = health == ModHealth.Ready, IsOn = mod.Enabled && health == ModHealth.Ready,
+            MinWidth = 0, OnContent = string.Empty, OffContent = string.Empty, VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetAutomationId(toggle, $"ModToggle_{safeKey}");
-        AutomationProperties.SetName(toggle, $"{mod.EffectiveDisplayName} ({mod.TargetRepo})");
-        bool syncingToggle = false;
         toggle.Toggled += async (_, _) =>
         {
-            if (syncingToggle || !toggle.IsEnabled)
-                return;
+            if (!toggle.IsEnabled) return;
             bool desired = toggle.IsOn;
             toggle.IsEnabled = false;
-            bool changed;
-            try { changed = await ChangeTrackedModAsync(mod, desired); }
-            finally { toggle.IsEnabled = true; }
-            if (!changed)
+            try
             {
-                syncingToggle = true;
-                toggle.IsOn = !desired;
-                syncingToggle = false;
-                SoundRequested?.Invoke(this, "back");
-                return;
-            }
-            SoundRequested?.Invoke(this, "toggle");
-            // 原地更新卡片，别整页重建：重建会让 ToggleSwitch 变成「新建即最终态」，滑动动画直接消失。
-            nameText.Foreground = desired ? _textBrush : _mutedBrush;
-            metaText.Text = DescribeModMeta(mod, desired, isLocal);
-            // 不切「目标 mods 文件夹」：保持用户正在看的那层不动，只把当前列表里能对上的
-            // 关联文件原地更新。记录装在别的版本目录时，下方提示它的实际位置。
-            bool updated = false;
-            foreach (string rel in mod.Files)
-            {
-                string absolute = Path.Combine(mod.InstalledPath, rel.Replace('/', Path.DirectorySeparatorChar));
-                if (_localModRows.TryGetValue(absolute, out var applyState))
+                bool changed = false;
+                await RunModActionAsync("toggle", async () => changed = await ChangeTrackedModAsync(mod, desired));
+                if (!changed)
                 {
-                    applyState(desired);
-                    updated = true;
+                    toggle.IsOn = !desired;
+                    SoundRequested?.Invoke(this, "back");
+                    return;
                 }
+                SoundRequested?.Invoke(this, "toggle");
+                nameText.Foreground = desired ? _textBrush : _mutedBrush;
+                meta.Text = Metadata();
+                OnModToggled();
+                ModsChanged?.Invoke(this, EventArgs.Empty);
             }
-            if (!updated && TryDescribeRecordFolder(mod) is { Length: > 0 } recordFolder)
-            {
-                StatusText.Text = string.Format(CultureInfo.CurrentCulture,
-                    T("modsLocalLinkedElsewhere", "该 Mod 的文件在另一个 mods 文件夹：{0}"), recordFolder);
-            }
-            ModsChanged?.Invoke(this, EventArgs.Empty);
+            finally { toggle.IsEnabled = true; }
         };
         _dynamicToggles.Add(toggle);
-        Grid.SetColumn(toggle, 1);
-        head.Children.Add(toggle);
-        ToolTipService.SetToolTip(titleStack, mod.InstalledPath);
-
-        var actions = BuildModActions(safeKey,
-            menu is null || health != ModHealth.Ready ? null : () => ShowMenuAsync(menu, mod.EffectiveDisplayName),
-            mod.SourceType == "workshop" && CheckUpdateAsync is not null ? () => CheckUpdateAsync(mod) : null,
-            () => RemoveTrackedModAsync(mod));
-
-        if (health == ModHealth.Missing)
+        var actions = BuildModActions(safeKey, mod, health, menu, out var more);
+        var pick = batch.Add(mod, ModTitle(mod), "ModSelect_" + safeKey);
+        void RefreshTitle()
         {
-            var repair = CreateActionButton(T("modsBulkRepair", "修复"), "ModRepair_" + safeKey);
-            repair.Click += async (_, _) => await ApplySelectionAsync([mod], "repair");
-            actions.Children.Insert(0, repair);
+            string title = ModTitle(mod);
+            nameText.Text = title;
+            meta.Text = Metadata();
+            meta.Foreground = health != ModHealth.Ready || HasUpdate(mod) ? _accentBrush : _mutedBrush;
+            AutomationProperties.SetName(pick, title);
+            AutomationProperties.SetName(toggle, $"{title} ({mod.TargetRepo} {mod.TargetVersion})");
+            AutomationProperties.SetName(more, $"{title} · {T("more", "更多")}");
         }
-        card.Child = CompactRow(head, actions, batch.Add(mod, mod.EffectiveDisplayName, "ModSelect_" + safeKey));
+        RefreshTitle();
+        _refreshModTitles += RefreshTitle;
+        var card = new Border
+        {
+            Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 4, 9, 4),
+            Child = CompactRow(head, actions, pick, toggle),
+        };
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
-    }
-
-    /// <summary>卡片副标题：版本 / 文件数 / 启用状态 / 目标版本 / 代理标记。</summary>
-    private string DescribeModMeta(WorkshopInstalledRecord mod, bool enabled, bool isLocal)
-    {
-        var meta = new List<string>
-        {
-            isLocal ? T("modsVersionLocal", "本地文件") : $"v{mod.Version}",
-            string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count),
-            enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用"),
-        };
-        if (mod.Files.Any(f => !f.Contains('/') &&
-                               mod.ProxyFiles.Any(p => string.Equals(p, f, StringComparison.OrdinalIgnoreCase))))
-            meta.Add(T("modsProxyTag", "代理模式"));
-        return string.Join(" · ", meta);
     }
 
     private void RenderLocalFiles()
@@ -578,7 +525,7 @@ public sealed partial class ModsPane : UserControl
             FocusButtonRemoved?.Invoke(button);
         _localModButtons.Clear();
         _localModToggles.Clear();
-        _localModRows.Clear();
+        LocalFilesExpander.Visibility = Visibility.Collapsed;
         LocalFilesHost.Children.Clear();
         // 先藏起整组开关：没有可切换的 .dll 时它不该占位，等拿到条目再决定显示哪种动作。
         _localBatchEnable = null;
@@ -590,22 +537,10 @@ public sealed partial class ModsPane : UserControl
         ToolTipService.SetToolTip(FolderComboBox, folder.Path);
         try
         {
-            // 当前选中目录里的独立 Mod + 全部已安装记录登记的插件文件一起显示：
-            // 记录装在别的版本目录（例如 0.0.2）时也要能在这里看到并联动。
-            var entries = CollectAllLocalModEntries(folder.Path);
-            if (entries.Count == 0)
-            {
-                LocalFilesHost.Children.Add(new TextBlock
-                {
-                    Text = T("modsFolderEmpty",
-                        "当前没有可管理的 Mod（.dll / .dll.disabled / .asi / .zip）。.ini、日志和文件夹等已隐藏。"),
-                    FontSize = 12,
-                    Foreground = _mutedBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                });
-                return;
-            }
-
+            var entries = LocalEntries();
+            if (entries.Count == 0) return;
+            LocalFilesSectionTitle.Text = string.Format(T("modsLooseCount", "本地文件（{0}）"), entries.Count);
+            LocalFilesExpander.Visibility = Visibility.Visible;
             UpdateLocalBatchButton(entries.Select(entry => entry.Path).ToList());
 
             foreach (var entry in entries)
@@ -622,6 +557,7 @@ public sealed partial class ModsPane : UserControl
         }
         catch (Exception ex)
         {
+            LocalFilesExpander.Visibility = Visibility.Visible;
             LocalFilesHost.Children.Add(new TextBlock
             {
                 Text = ex.Message,
@@ -632,28 +568,6 @@ public sealed partial class ModsPane : UserControl
         }
     }
 
-    /// <summary>找出文件属于哪条已安装记录；不属于任何记录返回 null。</summary>
-    private static WorkshopInstalledRecord? FindOwnerRecord(string filePath)
-    {
-        string target = NormalizeTogglePath(filePath);
-        foreach (var record in LauncherWorkshopRegistry.Default().Load())
-        {
-            if (!string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrWhiteSpace(record.InstalledPath))
-                continue;
-            foreach (string relative in record.Files.Concat(record.DisabledFiles))
-            {
-                if (string.IsNullOrWhiteSpace(relative))
-                    continue;
-                string full = Path.Combine(record.InstalledPath, relative.Replace('/', Path.DirectorySeparatorChar));
-                if (string.Equals(NormalizeTogglePath(full), target, StringComparison.OrdinalIgnoreCase))
-                    return record;
-            }
-        }
-        return null;
-    }
-
-    /// <summary>比较用的规范化路径：全路径、去掉 .disabled。</summary>
     private static string NormalizeTogglePath(string path)
     {
         string full;
@@ -671,66 +585,10 @@ public sealed partial class ModsPane : UserControl
     }
 
 
-    /// <summary>
-    /// 汇总当前下拉目录 + 所有已安装 Mod 记录的实际插件文件。
-    /// 记录里的路径优先于当前目录：例如选中 v26.12.12 时，0.0.2 里的 WorldSmith 也会出现在列表里。
-    /// </summary>
-    private static List<(string Root, string Path)> CollectAllLocalModEntries(string selectedFolder)
-    {
-        var result = new List<(string Root, string Path)>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void Add(string root, string path)
-        {
-            if (!File.Exists(path) || !LauncherLocalMods.IsModFileName(Path.GetFileName(path)))
-                return;
-            try
-            {
-                string full = Path.GetFullPath(path);
-                if (seen.Add(full))
-                    result.Add((root, full));
-            }
-            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                // 坏路径忽略，别因为它把整个列表藏起来。
-            }
-        }
-
-        if (Directory.Exists(selectedFolder))
-        {
-            foreach (string entry in Directory.EnumerateFileSystemEntries(selectedFolder)
-                         .Where(path => !Directory.Exists(path) &&
-                                        LauncherLocalMods.IsModFileName(Path.GetFileName(path))))
-                Add(selectedFolder, entry);
-        }
-
-        foreach (var record in LauncherWorkshopRegistry.Default().Load()
-                     .Where(record => string.Equals(record.Kind, "mod", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (string.IsNullOrWhiteSpace(record.InstalledPath) || !Directory.Exists(record.InstalledPath))
-                continue;
-            string root = record.InstalledPath;
-            foreach (string relative in record.Files.Concat(record.DisabledFiles).Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                if (string.IsNullOrWhiteSpace(relative))
-                    continue;
-                string candidate = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
-                if (!LauncherPaths.TryResolveInside(root, candidate, out string full)
-                    || LauncherPaths.HasReparsePoint(root, full))
-                    continue;
-                // 行根目录取文件真正所在的文件夹（通常是 ...\universal\mods）：
-                // 批量开关按根目录扫描，用 InstalledPath 会扫不到 mods/ 里的文件。
-                string fileRoot = Path.GetDirectoryName(full) ?? root;
-                if (File.Exists(full))
-                    Add(fileRoot, full);
-                else if (!full.EndsWith(LauncherLocalMods.DisabledSuffix, StringComparison.OrdinalIgnoreCase)
-                         && File.Exists(full + LauncherLocalMods.DisabledSuffix))
-                    Add(fileRoot, full + LauncherLocalMods.DisabledSuffix);
-            }
-        }
-
-        return result.OrderBy(entry => entry.Path, StringComparer.OrdinalIgnoreCase).ToList();
-    }
+    private List<(string Root, string Path)> LocalEntries() =>
+        LauncherLocalMods.DiscoverInstalled(_folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == SelectedFolder()))
+            .Select(f => (f.Path, f.Build)), _inventory, includeArchives: true)
+            .Select(f => (Path.GetDirectoryName(f.Path)!, f.Path)).ToList();
 
     /// <summary>
     /// 整组开关的文案：还有启用的 .dll 就是「全部禁用」，只剩禁用项时变成「全部启用」，
@@ -739,9 +597,13 @@ public sealed partial class ModsPane : UserControl
     private void UpdateLocalBatchButton(IReadOnlyList<string> entries)
     {
         string? selected = SelectedFolder()?.Path;
-        var records = RecordsInFolder(selected);
-        int enabledDlls = records.Count(r => r.Enabled);
-        int disabledDlls = records.Count - enabledDlls;
+        if (string.IsNullOrEmpty(selected))
+        {
+            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
+            _localBatchEnable = null;
+            return;
+        }
+        int enabledDlls = 0, disabledDlls = 0;
         foreach (string entry in entries)
         {
             if (Directory.Exists(entry) || !LauncherWorkshopRegistry.SameNormalizedPath(Path.GetDirectoryName(entry), selected))
@@ -774,11 +636,6 @@ public sealed partial class ModsPane : UserControl
         AutomationProperties.SetName(LocalFilesBatchButton, label);
     }
 
-    private static List<WorkshopInstalledRecord> RecordsInFolder(string? folder) =>
-        LauncherWorkshopRegistry.Default().Load().Where(r => r.Kind == "mod" &&
-            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, folder) &&
-            LauncherWorkshopStore.IsRecordPresentOnDisk(r)).ToList();
-
     private async void LocalFilesBatchButton_Click(object sender, RoutedEventArgs e)
     {
         var folder = SelectedFolder();
@@ -788,36 +645,13 @@ public sealed partial class ModsPane : UserControl
         LocalFilesBatchButton.IsEnabled = false;
         try
         {
-            var records = RecordsInFolder(folder.Path).Where(r => r.Enabled != enable).ToList();
-            IReadOnlyList<WorkshopInstalledRecord>? approved = enable ? [] : await ConfirmImpactAsync(records, false);
-            if (approved is null) return;
-            var changed = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
-            if (!changed.Ok)
-            {
-                StatusText.Text = changed.Message;
-                SoundRequested?.Invoke(this, "back");
-                return;
-            }
             // The file operation excludes every ledger-owned file, including disabled files.
             var folderResult = await Task.Run(() =>
                 LauncherLocalMods.SetAllEnabled(folder.Path, enable, _language)).ConfigureAwait(true);
             bool ok = folderResult.Ok;
-            if (!ok)
-                StatusText.Text = folderResult.Message;
-            else if (records.Count == 0)
-            {
-                StatusText.Text = folderResult.Message;
-            }
-            else
-            {
-                StatusText.Text = string.Format(CultureInfo.CurrentCulture,
-                    T("modsLocalBatchRecordsSummary", "已{0} {1} 条 Mod 记录、{2} 个本地文件。"),
-                    enable ? T("modsLocalEnable", "启用") : T("modsLocalDisable", "禁用"),
-                    records.Count, folderResult.Changed);
-            }
+            StatusText.Text = folderResult.Message;
             SoundRequested?.Invoke(this, ok ? "toggle" : "back");
             ModsChanged?.Invoke(this, EventArgs.Empty);
-            RenderWorkshopMods();
             RenderLocalFiles();
         }
         finally
@@ -935,7 +769,7 @@ public sealed partial class ModsPane : UserControl
                 ToolTipService.SetToolTip(pathText, currentPath);
                 nameText.Foreground = enabled ? _textBrush : _mutedBrush;
                 disabledTag.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
-            }, installed: false));
+            }));
         }
 
         // 展开后先显示一个红字「垃圾桶 + 卸载」；第一次点它先抖一下，再换成带文案与
@@ -1108,17 +942,7 @@ public sealed partial class ModsPane : UserControl
         return row;
     }
 
-    /// <summary>记录真正所在的那层 mods 文件夹（只用于提示，不切目录）。</summary>
-    private static string TryDescribeRecordFolder(WorkshopInstalledRecord mod)
-    {
-        if (string.IsNullOrWhiteSpace(mod.InstalledPath))
-            return string.Empty;
-        string modsDir = Path.Combine(mod.InstalledPath, "mods");
-        return Directory.Exists(modsDir) ? modsDir : mod.InstalledPath;
-    }
-
-    // 两处开关共用单文件操作。只同步同一绝对路径，保留滑动动画和当前文件夹选择。
-    private ToggleSwitch CreateFileToggle(string entry, string id, Action<bool> render, bool installed)
+    private ToggleSwitch CreateFileToggle(string entry, string id, Action<bool> render)
     {
         string path = NormalizeTogglePath(entry);
         string root = Path.GetDirectoryName(path)!;
@@ -1136,9 +960,7 @@ public sealed partial class ModsPane : UserControl
             try { toggle.IsOn = enabled; render(enabled); }
             finally { syncing = false; }
         }
-        if (installed) _dynamicToggles.Add(toggle);
-        else _localModToggles.Add(toggle);
-        (installed ? _installedFileRows : _localModRows)[path] = Apply;
+        _localModToggles.Add(toggle);
         toggle.Toggled += async (_, _) =>
         {
             if (syncing || !toggle.IsEnabled) return;
@@ -1147,58 +969,20 @@ public sealed partial class ModsPane : UserControl
             toggle.IsEnabled = false;
             try
             {
-                if (FindOwnerRecord(path) is { } tracked)
-                {
-                    if (!await ChangeTrackedModAsync(tracked, desired)) { Apply(!desired); return; }
-                    SoundRequested?.Invoke(this, "toggle");
-                    ModsChanged?.Invoke(this, EventArgs.Empty);
-                    RenderWorkshopMods();
-                    RenderLocalFiles();
-                    return;
-                }
                 var result = await Task.Run(() => LauncherLocalMods.SetEnabled(root, current, desired, _language));
                 StatusText.Text = result.Message;
                 SoundRequested?.Invoke(this, result.Ok ? "toggle" : "back");
                 if (!result.Ok) { Apply(!desired); return; }
-                if (_localModRows.TryGetValue(path, out var local)) local(desired);
-                if (_installedFileRows.TryGetValue(path, out var upper)) upper(desired);
-                await RefreshLocalBatchButton();
+                Apply(desired);
+                UpdateLocalBatchButton(LocalEntries().Select(e => e.Path).ToArray());
             }
             finally { toggle.IsEnabled = true; }
         };
         return toggle;
     }
 
-    /// <summary>单项开关之后刷新整组按钮的文案（全部禁用 / 全部启用），不重建整个列表。</summary>
-    private async Task RefreshLocalBatchButton()
-    {
-        var folder = SelectedFolder();
-        if (folder is null)
-        {
-            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-        try
-        {
-            var entries = await Task.Run(() => CollectAllLocalModEntries(folder.Path)
-                .Select(entry => entry.Path)
-                .ToList()).ConfigureAwait(true);
-            UpdateLocalBatchButton(entries);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            LocalFilesBatchButton.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    /// <summary>删除本地条目后同步按仓库分组的清单。</summary>
     private async Task UninstallLocalModAsync(string modsRoot, string entry, string name, bool confirm = true)
     {
-        if (FindOwnerRecord(entry) is { } tracked)
-        {
-            await RemoveTrackedModAsync(tracked);
-            return;
-        }
         if (confirm && !await ConfirmLocalModUninstallAsync(entry, name).ConfigureAwait(true))
             return;
         var res = await Task.Run(() => LauncherLocalMods.Remove(modsRoot, entry, _language)).ConfigureAwait(true);
@@ -1209,7 +993,6 @@ public sealed partial class ModsPane : UserControl
             return;
         }
         SoundRequested?.Invoke(this, "selected");
-        RenderWorkshopMods();
         RenderLocalFiles();
     }
 
@@ -1515,14 +1298,15 @@ public sealed partial class ModsPane : UserControl
         if (_syncingCombo)
             return;
         SoundRequested?.Invoke(this, "select");
-        RenderLocalFiles();
+        StatusText.Text = "";
+        RenderScope();
     }
 
     private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
     {
         SoundRequested?.Invoke(this, "selected");
         var folder = SelectedFolder();
-        if (folder is null)
+        if (folder is null || folder.Path.Length == 0)
             return;
         try
         {

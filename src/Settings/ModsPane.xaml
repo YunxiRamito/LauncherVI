@@ -1,6 +1,7 @@
 <UserControl
     x:Class="LauncherVI.ModsPane"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:local="using:LauncherVI"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
         <!-- 颜色由 ApplyPalette / ApplyExtendedPalette 原地写入，以自适应深浅主题与主题色。 -->
@@ -176,13 +177,36 @@
                     CornerRadius="8"
                     Padding="10,8">
                 <StackPanel Spacing="6">
-                    <Grid ColumnSpacing="10">
+                    <Grid x:Name="ScopeBar" ColumnSpacing="6" SizeChanged="ScopeBar_SizeChanged">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="TargetFolderLabel" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource ModsTextBrush}" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid x:Name="ScopeChoice" ColumnSpacing="6" Grid.ColumnSpan="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="FolderComboBox"
+                                      HorizontalAlignment="Stretch"
+                                      SelectionChanged="FolderComboBox_SelectionChanged"
+                                      AutomationProperties.AutomationId="ModsFolderComboBox" />
+                            <Button x:Name="OpenFolderButton"
+                                    Grid.Column="1"
+                                    Style="{StaticResource ModsSecondaryButtonStyle}"
+                                    Click="OpenFolderButton_Click"
+                                    AutomationProperties.AutomationId="ModsOpenFolderButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="OpenFolderButtonText" Text="打开 mods 文件夹" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <local:LauncherRankBadgeWrapPanel x:Name="ScopeCommands" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,6,0,0">
                             <Button x:Name="ImportLocalButton"
                                     Style="{StaticResource ModsSecondaryButtonStyle}"
                                     Click="ImportLocalButton_Click"
@@ -205,76 +229,54 @@
                                     AutomationProperties.AutomationId="ModsRefreshButton">
                                 <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
                             </Button>
-                        </StackPanel>
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-
-                    <StackPanel Spacing="6">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="FolderComboBox"
-                                      HorizontalAlignment="Stretch"
-                                      SelectionChanged="FolderComboBox_SelectionChanged"
-                                      AutomationProperties.AutomationId="ModsFolderComboBox" />
-                            <Button x:Name="OpenFolderButton"
-                                    Grid.Column="1"
-                                    Style="{StaticResource ModsSecondaryButtonStyle}"
-                                    Click="OpenFolderButton_Click"
-                                    AutomationProperties.AutomationId="ModsOpenFolderButton">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE838;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="OpenFolderButtonText" Text="打开 mods 文件夹" FontSize="12" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
-                    </StackPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="ModSearch" TextChanged="SearchChanged" AutomationProperties.AutomationId="ModsSearch" />
+                        <Button x:Name="CheckScope" Grid.Column="1" Style="{StaticResource ModsSecondaryButtonStyle}"
+                                Click="CheckScope_Click" AutomationProperties.AutomationId="ModsCheckScope" />
+                    </Grid>
+                    <local:LauncherRankBadgeWrapPanel x:Name="Filters">
+                        <Button x:Name="FilterAll" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterAll" />
+                        <Button x:Name="FilterEnabled" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterEnabled" />
+                        <Button x:Name="FilterUpdates" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterUpdates" />
+                        <Button x:Name="FilterIssues" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterIssues" />
+                        <Button x:Name="FilterDependencies" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterDependencies" />
+                    </local:LauncherRankBadgeWrapPanel>
                 </StackPanel>
             </Border>
-
-            <TextBlock x:Name="WorkshopSectionTitle"
-                       Text="创意工坊已安装 Mod"
-                       FontSize="13"
-                       FontWeight="SemiBold"
-                       Foreground="{StaticResource ModsTextBrush}"
-                       Margin="4,4,4,0" />
+            <Border x:Name="ModTransferHost" Visibility="Collapsed" />
+            <local:LauncherRankBadgeWrapPanel x:Name="IssueSummary" Visibility="Collapsed">
+                <TextBlock x:Name="IssueLabel" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource ModsAccentBrush}" />
+                <Button x:Name="RepairMissing" Style="{StaticResource ModsSecondaryButtonStyle}" Click="RepairMissing_Click"
+                        AutomationProperties.AutomationId="ModsRepairMissing" />
+            </local:LauncherRankBadgeWrapPanel>
             <StackPanel x:Name="WorkshopModsHost"
                         Spacing="4"
                         AutomationProperties.AutomationId="ModsWorkshopList" />
 
-            <Grid Margin="4,6,4,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock x:Name="LocalFilesSectionTitle"
-                           Text="当前 mods 文件夹内容"
-                           FontSize="13"
-                           FontWeight="SemiBold"
-                           Foreground="{StaticResource ModsTextBrush}"
-                           VerticalAlignment="Center" />
-                <!-- 整组开关：文件夹里有启用的 .dll 就是「全部禁用」，只剩禁用项时变成「全部启用」。 -->
-                <Button x:Name="LocalFilesBatchButton"
-                        Grid.Column="1"
-                        Style="{StaticResource ModsSecondaryButtonStyle}"
-                        MinHeight="28"
-                        Padding="10,3,10,3"
-                        FontSize="12"
-                        Visibility="Collapsed"
-                        Click="LocalFilesBatchButton_Click"
-                        AutomationProperties.AutomationId="ModsLocalBatchButton" />
-            </Grid>
-            <Border x:Name="LocalFilesCard"
-                    Background="{StaticResource ModsCardBrush}"
-                    BorderBrush="{StaticResource ModsLineBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="14,12">
-                <StackPanel x:Name="LocalFilesHost"
-                            Spacing="6"
-                            AutomationProperties.AutomationId="ModsLocalFilesList" />
-            </Border>
+            <Expander x:Name="LocalFilesExpander" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                      AutomationProperties.AutomationId="ModsLocalExpander">
+                <Expander.Header>
+                    <TextBlock x:Name="LocalFilesSectionTitle" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource ModsTextBrush}" />
+                </Expander.Header>
+                <Border x:Name="LocalFilesCard" Background="{StaticResource ModsCardBrush}" CornerRadius="8" Padding="8">
+                    <StackPanel Spacing="6">
+                        <Button x:Name="LocalFilesBatchButton" Style="{StaticResource ModsSecondaryButtonStyle}"
+                                Visibility="Collapsed" Click="LocalFilesBatchButton_Click" AutomationProperties.AutomationId="ModsLocalBatchButton" />
+                        <StackPanel x:Name="LocalFilesHost" Spacing="6" AutomationProperties.AutomationId="ModsLocalFilesList" />
+                    </StackPanel>
+                </Border>
+            </Expander>
 
             <TextBlock x:Name="ExtrasSectionTitle"
                        Text="扩展组件"

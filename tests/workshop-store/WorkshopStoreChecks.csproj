@@ -39,6 +39,8 @@
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Dependencies.cs" Link="LauncherWorkshopStore.Dependencies.cs" />
     <Compile Include="WorkshopDependencyChecks.cs" />
     <Compile Include="InventoryChecks.cs" />
+    <Compile Include="ModSyncChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.Sync.cs" Link="LauncherWorkshopStore.Sync.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Inventory.cs" Link="LauncherWorkshopStore.Inventory.cs" />
     <Compile Include="WorkshopCacheChecks.cs" />
     <Compile Include="ModBindingChecks.cs" />

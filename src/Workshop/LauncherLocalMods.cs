@@ -21,7 +21,7 @@ internal static class LauncherLocalMods
         bool IsExtra, bool Enabled);
 
     internal static IReadOnlyList<InstalledFile> DiscoverInstalled(
-        IEnumerable<(string Root, InstalledBuild? Build)> folders, IEnumerable<WorkshopInstalledRecord> tracked)
+        IEnumerable<(string Root, InstalledBuild? Build)> folders, IEnumerable<WorkshopInstalledRecord> tracked, bool includeArchives = false)
     {
         static string Key(string path) => IsDisabledName(path) ? path[..^DisabledSuffix.Length] : path;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -55,7 +55,8 @@ internal static class LauncherLocalMods
                 // Only top-level loadable files. ZIPs remain available in the folder view.
                 foreach (var entry in Directory.EnumerateFiles(root).OrderBy(IsDisabledName))
                 {
-                    if (!IsToggleableName(entry) || !LauncherPaths.TryResolveFileInside(root, entry, out var full)
+                    if ((!IsToggleableName(entry) && !(includeArchives && IsArchiveFileName(Path.GetFileName(entry))))
+                        || !LauncherPaths.TryResolveFileInside(root, entry, out var full)
                         || !seen.Add(Key(full))) continue;
                     result.Add(new(full, build?.Repo ?? "", build?.Version ?? "", build?.BuildId ?? "",
                         extras.Contains(Key(full)), !IsDisabledName(full)));
