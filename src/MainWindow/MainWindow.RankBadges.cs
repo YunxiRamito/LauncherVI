@@ -1,4 +1,5 @@
 using System.Net.Http;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -71,7 +72,10 @@ public sealed partial class MainWindow
     }
     private bool RefreshNicknameRankBadges()
     {
-        var badges = LauncherRankBadgeData.Create(WornRankTagsOfAccount(), _text.Get, _account?.DanmakuStyle?.Id,
+        bool follow = _account is { Uid: > 0 } account &&
+            SponsorBadgePreference.Read(_pluginHost?.SettingsFor(PluginStartupPolicy.DanmakuId), account.Uid);
+        var badges = LauncherRankBadgeData.Create(WornRankTagsOfAccount(), _text.Get,
+            SponsorBadgePreference.Color(follow, _account?.DanmakuStyle?.Id),
             _highContrast, _reduceMotion, _text.Language);
         if (_nicknameRankBadges.SequenceEqual(badges)) return false;
 

@@ -778,9 +778,7 @@ internal static class DanmakuChip
                     bool followColor = spec.Key == "sponsor" && message.SponsorTagFollowColor;
                     // 「共创徽章跟随弹幕色」选上时，把这条弹幕自己的色 id 也交给宿主：
                     // 宿主那 13 套金属随色方案就在 LauncherRankBadgeStyles 里，不给颜色就只能是默认金。
-                    string? sponsorColorId = followColor
-                        ? (string.IsNullOrWhiteSpace(message.Color) ? "default" : message.Color)
-                        : null;
+                    string? sponsorColorId = SponsorBadgePreference.Color(followColor, message.Color);
                     if (BuildBadge(spec, style, palette, followColor, sponsorColorId) is not { } badge) continue;
                     badge.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     fixedWidth += badge.DesiredSize.Width;

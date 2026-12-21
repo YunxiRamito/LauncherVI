@@ -55,7 +55,8 @@ public sealed partial class WorkshopPane
         }
     }
 
-    internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null)
+    internal async Task ShowModUpdatesAsync(XamlRoot root, WorkshopInstalledRecord? selectedInstall = null,
+        IReadOnlyList<WorkshopInstalledRecord>? selection = null)
     {
         if (_showingModUpdates || _lifetime.IsCancellationRequested) return;
         var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
@@ -69,11 +70,12 @@ public sealed partial class WorkshopPane
         _showingModUpdates = true;
         try
         {
-            var updates = await RecountModUpdatesAsync(refresh: selectedInstall is not null,
+            var updates = await RecountModUpdatesAsync(refresh: selectedInstall is not null || selection is not null,
                 cancellation: _lifetime, interactive: true);
             if (_lifetime.IsCancellationRequested) return;
             if (selectedInstall is not null)
                 updates = updates.Where(u => u.Matches(selectedInstall)).ToArray();
+            if (selection is not null) updates = updates.Where(u => selection.Any(u.Matches)).ToArray();
             if (updates.Count == 0)
             {
                 await Notice(selectedInstall is null ? T("workshopModUpdateEmpty", "已没有可更新的模组。")
@@ -168,79 +170,57 @@ public sealed partial class WorkshopPane
                 return;
             }
             // Keep one operation lease for every selected build, but release it before the result is dismissed.
-            using var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-            var status = new TextBlock { Text = T("workshopDownloading", "正在下载并校验安装包…"), TextWrapping = TextWrapping.Wrap };
-            var bar = new ProgressBar { IsIndeterminate = true };
-            var body = new StackPanel { Spacing = 12, Children = { status, bar } };
-            var progress = LauncherDialog.Create(root, theme, title, body, closeButtonText: T("cancel", "取消"),
-                defaultButton: ContentDialogButton.None);
-            AutomationProperties.SetAutomationId(progress, "WorkshopModUpdateProgress");
-            bool running = true;
-            progress.Closing += (_, args) =>
-            {
-                if (!running || _lifetime.IsCancellationRequested) return;
-                args.Cancel = true;
-                if (action.IsCancellationRequested) return;
-                progress.CloseButtonText = T("savesFolderCanceling", "正在取消…");
-                action.Cancel();
-            };
-
-            async Task<(bool Ok, string Message)> ApplyOne(WorkshopModUpdate update, int index)
-            {
-                string key = ItemKey("mod", update.Item.Id);
-                if (_states.TryGetValue(key, out var row) && row.Busy)
-                    return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
-                ReloadLocalState();
-                status.Text = string.Format(T("portUpdateWorking", "正在更新 {0}/{1}：{2}"), index, selected.Length,
-                    $"{update.Item.LocalizedTitle(_language)} · {update.Build.Repo}");
-                bar.IsIndeterminate = true;
-                var state = new RowState { DialogProgress = bar };
-                try
-                {
-                    var picker = new ModRepoPickerResult(true, false, [update.Build], []);
-                    await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
-                        update: update, approvedDependencies: approved[update], batchToken: action.Token);
-                    return (!state.IsError, state.Message);
-                }
-                finally { state.DialogProgress = null; }
-            }
-
-            Task<ContentDialogResult>? closed = null;
+            using var cacheBatch = DownloadPackageCache.BeginBatch();
+            string summary;
             using (var operation = LauncherRuntime.PortOperation.TryEnter())
             {
-                if (operation is not null)
+                if (operation == null)
                 {
-                    closed = LauncherDialog.ShowSerializedAsync(progress, "workshop");
+                    await Notice(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+                    return;
+                }
+                using var transfer = StartTransfer();
+                async Task<(bool Ok, string Message)> ApplyOne(WorkshopModUpdate update, int index)
+                {
+                    string key = ItemKey("mod", update.Item.Id);
+                    if (_states.TryGetValue(key, out var row) && row.Busy)
+                        return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+                    ReloadLocalState();
+                    transfer.Stage($"{update.Item.LocalizedTitle(_language)} · {update.Build.Repo}", index, selected.Length);
+                    var state = new RowState { Activity = transfer };
                     try
                     {
-                        var results = await LauncherWorkshopStore.RunModUpdatesAsync(selected,
-                            T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"), ApplyOne, action.Token);
-                        if (_lifetime.IsCancellationRequested) return;
-                        int done = results.Count(r => r.Ok);
-                        string summary = string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
-                            done, results.Count - done, selected.Length - results.Count);
-                        if (action.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
-                        foreach (var (update, _, message) in results.Where(r => !r.Ok))
-                            summary += $"\n\n{update.Item.LocalizedTitle(_language)} · {update.Build.Repo} · {update.Build.BuildId}\n{message}";
-                        progress.Content = LauncherDialog.Scroll(new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap });
+                        var picker = new ModRepoPickerResult(true, false, [update.Build], []);
+                        await ApplyModSelectionAsync(update.Item, picker, state, catalog, root, theme,
+                            update: update, approvedDependencies: approved[update], batchToken: transfer.Token);
+                        return (!state.IsError, state.Message);
                     }
-                    finally
-                    {
-                        running = false;
-                        if (_lifetime.IsCancellationRequested) progress.Hide();
-                        else progress.CloseButtonText = T("close", "关闭");
-                        _ = RecountModUpdatesAsync();
-                    }
+                    finally { state.Activity = null; }
                 }
+
+                try
+                {
+                    var results = await LauncherWorkshopStore.RunModUpdatesAsync(selected,
+                        T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"), ApplyOne, transfer.Token);
+                    if (_lifetime.IsCancellationRequested) return;
+                    int done = results.Count(r => r.Ok);
+                    summary = string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
+                        done, results.Count - done, selected.Length - results.Count);
+                    if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
+                    foreach (var (update, _, message) in results.Where(r => !r.Ok))
+                        summary += $"\n\n{update.Item.LocalizedTitle(_language)} · {update.Build.Repo} · {update.Build.BuildId}\n{message}";
+                }
+                finally { _ = RecountModUpdatesAsync(); }
             }
-            if (closed is null) await Notice(T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
-            else await closed;
+            if (PresentTransferResult(summary)) await Notice(summary);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
         catch (Exception error)
         {
             LauncherLog.Write("workshop", $"Mod update failed: {error.Message}");
-            if (!_lifetime.IsCancellationRequested) await Notice(T("modsCheckFailed", "无法核对模组状态，请稍后重试。"));
+            if (_lifetime.IsCancellationRequested) return;
+            string message = T("modsCheckFailed", "无法核对模组状态，请稍后重试。");
+            if (PresentTransferResult(message)) await Notice(message);
         }
         finally { _showingModUpdates = false; }
     }

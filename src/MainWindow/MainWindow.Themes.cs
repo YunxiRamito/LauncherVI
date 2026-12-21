@@ -256,7 +256,7 @@ public sealed partial class MainWindow
         if (_launchLoadingScreenOpen || _inlineLaunchLoading || _closed)
             return;
 
-        if (installAction is not null || _activeThemePack is not { } theme || !_appearance.UseGameLoadingScreen ||
+        if (_activeThemePack is not { } theme || !_appearance.UseGameLoadingScreen ||
             _reduceMotion || _highContrast)
         {
             _inlineLaunchLoading = true;
@@ -266,7 +266,7 @@ public sealed partial class MainWindow
 
         _launchLoadingScreenOpen = true;
         ApplySettingsRail();
-        SetLaunchButtonState(starting: true);
+        SetLaunchButtonState(starting: true, installAction);
         if (!await ThemePlayback.ShowGameLaunchAsync(theme, _text.Get, _reduceMotion,
                 _appearance.LoadingStatusBarScalePercent))
         {
@@ -450,6 +450,7 @@ public sealed partial class MainWindow
         PlayThemeSound("back");
         if (_themePreviewCancellation is null && _launchInFlight)
             CancelPendingLaunch();
+        else if (_portUpdateRunning) _portUpdateAction?.Cancel();
         _ = ReturnFromLaunchLoadingAsync();
     }
 

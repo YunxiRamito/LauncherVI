@@ -69,6 +69,50 @@ if (args is ["--download-404"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--download-cache"])
+{
+    try
+    {
+        int transfers = 0;
+        var content = "verified-build"u8.ToArray();
+        using var client = new HttpClient(new FixtureHttpHandler((_, _) =>
+        {
+            transfers++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content) });
+        }));
+        var repository = new RepositoryDownloader(client, "http://127.0.0.1:1");
+        var package = new RepositoryBuildAsset
+        {
+            AssetId = "cache-demo", FileName = "port.exe", SizeBytes = content.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant()
+        };
+        var deploy = Path.Combine(removalRoot, "ports");
+        Task<RepositoryDownloadOutcome> Fetch(string version) => repository.DownloadAsync(package,
+            Path.Combine(deploy, version), null, null, default, deployRoot: deploy, reusePackage: true);
+        var firstInstall = await Fetch("v1");
+        var secondInstall = await Fetch("v2");
+        Check(!firstInstall.Reused && secondInstall.Reused && transfers == 1 &&
+            File.ReadAllBytes(secondInstall.File).SequenceEqual(content), "two builds, one transfer");
+        Check(!DownloadPackageCache.CanChoose(Path.Combine(deploy, "v1"), deploy),
+            "cache location inside a build must be rejected");
+        string external = Path.Combine(removalRoot, "other-drive");
+        Check(await DownloadPackageCache.MoveAsync(external), "move verified package");
+        Check(LauncherRepositoryRemoval.SafetyRefusal(external, removalDataDir, "").Length > 0 &&
+              LauncherRepositoryRemoval.SafetyRefusal(DownloadPackageCache.DefaultRoot, removalDataDir, "").Length > 0 &&
+              LauncherRepositoryRemoval.SafetyRefusal(LauncherPaths.ExtrasCacheDir, removalDataDir, "").Length > 0,
+            "protect external, original and legacy caches");
+        var oldPlan = new RepositoryRemovalPlan("test", [external], []);
+        Check(!LauncherRepositoryRemoval.Execute(oldPlan).Ok && !LauncherRepositoryRemoval.Execute(oldPlan, _ => { }).Ok &&
+            DownloadPackageCache.Contains(package.Sha256), "stale removal plans cannot take out a relocated cache");
+        File.WriteAllBytes(Path.Combine(DownloadPackageCache.Location, package.Sha256 + ".bin"), new byte[content.Length]);
+        Check(!(await Fetch("v3")).Reused && transfers == 2 && (await Fetch("v4")).Reused,
+            "changed package fetched once, then reused");
+        Console.WriteLine($"Download cache: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--contracts"])
 {
     try

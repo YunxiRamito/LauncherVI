@@ -977,6 +977,7 @@ public sealed partial class MainWindow
             // A vanished local installation during catalog refresh must never turn
             // a replacement download into an implicit game launch.
             installAction ??= RepositoryInstallAction(LauncherRuntime.InstalledFor(repo), requestedVersion);
+            using var cacheBatch = DownloadPackageCache.BeginBatch();
             var installed = await EnsureInstalledAsync(job, adapter, repo, requestedVersion, requiredExtras, token,
                 () => installAction ??= "launchDeployNow")
                 .ConfigureAwait(true);
@@ -1525,7 +1526,7 @@ public sealed partial class MainWindow
                 return null;
             }
             result = await LauncherRepositoryInstall
-                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download)
+                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download, deferMods: true)
                 .ConfigureAwait(true);
         }
         if (!result.Ok)
@@ -1561,7 +1562,7 @@ public sealed partial class MainWindow
         LauncherRuntime.Save();
 
         // 部署登记已完成。取消补装只结束本次启动，保留已安装的端口供下次修复。
-        if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token).ConfigureAwait(true))
+        if (!await EnsureExtrasAsync(job, port, repo, requiredExtras, token, local == null ? result.Build : null).ConfigureAwait(true))
         {
             job.Finish(LauncherJobState.Cancelled);
             return null;
@@ -1935,11 +1936,11 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> EnsureExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
-        RequiredExtraPolicy requiredExtras, CancellationToken token)
+        RequiredExtraPolicy requiredExtras, CancellationToken token, InstalledBuild? deployment = null)
     {
         if (VersionFor(repo, installed.Version) is not { } version)
             return true;
-        if (version.Extras.Count == 0 && !version.InvalidRequiredExtras)
+        if (deployment is null && version.Extras.Count == 0 && !version.InvalidRequiredExtras)
             return true;
         var context = BuildContractContext(installed, version);
         var required = version.Extras.Where(item => item.Required)
@@ -1978,8 +1979,8 @@ public sealed partial class MainWindow
 
         var resolved = LauncherVersionContract.ResolveSettings(version, context);
         var environment = LauncherVersionContract.BuildLaunchEnvironment(version, context, resolved);
-        if (version.Extras.Any(item => !item.Required)
-            && !await EnsureOptionalExtrasAsync(job, installed, repo, version, context, resolved, environment, token))
+        if ((deployment != null || version.Extras.Any(item => !item.Required))
+            && !await EnsureOptionalExtrasAsync(job, installed, repo, version, context, resolved, environment, token, deployment))
             return false;
 
         // Check after optional writes. Neither a remembered opt-out nor dismissing the optional
@@ -2090,7 +2091,7 @@ public sealed partial class MainWindow
 
     private async Task<bool> EnsureOptionalExtrasAsync(LauncherJob job, InstalledPort installed, string repo,
         RepositoryVersion version, VersionContractContext context, IReadOnlyDictionary<string, string> resolved,
-        IReadOnlyDictionary<string, string> contractEnvironment, CancellationToken token)
+        IReadOnlyDictionary<string, string> contractEnvironment, CancellationToken token, InstalledBuild? deployment)
     {
         if (_extrasTempSkipGeneration != _launchFlowGeneration)
         {
@@ -2161,6 +2162,11 @@ public sealed partial class MainWindow
             string extraTitle = Localized(extra.Titles, extra.Id);
             string extraBody = Localized(extra.Bodies, string.Empty);
             long extraBytes = RepositoryExtras.ExtraSizeBytes(extra);
+            if (extra.Source is { } source && DownloadPackageCache.Contains(source.Sha256, source.SizeBytes))
+            {
+                extraBody = _text.Get("modsFromCache") + " · " + extraBody;
+                extraBytes = 0;
+            }
             pending.Add(new PendingRepositoryExtra(extra, target, isSeedExtra, extraTitle, extraBody, extraBytes));
         }
 
@@ -2169,13 +2175,16 @@ public sealed partial class MainWindow
         if (detectedDone.Count > 0)
             MarkExtraStates(settings, repo, detectedDone);
 
+        var mods = deployment == null ? null :
+            await DeploymentMods.AddChoicesAsync(deployment, _text, pending, token);
         if (pending.Count == 0)
             return true;
 
         if (_closed)
             return false;
 
-        IReadOnlyList<PendingRepositoryExtra> toInstall = pending;
+        IReadOnlyList<PendingRepositoryExtra>? selectedMods = null;
+        IReadOnlyList<PendingRepositoryExtra> toInstall = [];
         bool rememberChoice = string.Equals(ProfileValue(settings, repo, RepositoryExtras.RememberKey), "1",
             StringComparison.OrdinalIgnoreCase);
         if (rememberChoice)
@@ -2188,7 +2197,7 @@ public sealed partial class MainWindow
             foreach (PendingRepositoryExtra item in pending)
             {
                 bool install = chosen.Contains(item.Extra.Id)
-                               || (!unchosen.Contains(item.Extra.Id) && !item.Extra.IsMod);
+                               || (!unchosen.Contains(item.Extra.Id) && (!item.Extra.IsMod || item.Migrate));
                 if (install)
                     remembered.Add(item);
                 else
@@ -2259,7 +2268,17 @@ public sealed partial class MainWindow
             }
         }
 
-        if (toInstall.Count == 0)
+        if (mods != null)
+        {
+            var selected = toInstall;
+            toInstall = selected.Where(p => p.ModId == null).ToList();
+            if (selected.Any(p => p.ModId != null))
+            {
+                // Install repository runtimes before adding workshop files (especially SDL).
+                selectedMods = selected;
+            }
+        }
+        if (toInstall.Count == 0 && selectedMods == null)
             return true;
 
         for (int index = 0; index < toInstall.Count; index++)
@@ -2296,7 +2315,7 @@ public sealed partial class MainWindow
                         return;
                     try
                     {
-                        SetGameLaunchLoadingStatus(batchPrefix + text, percent);
+                        SetGameLaunchLoadingStatus(batchPrefix + RepositoryExtras.LocalizeProgress(text, _text.Get), percent);
                     }
                     catch (Exception error) when (error is InvalidOperationException
                                                       or System.Runtime.InteropServices.COMException)
@@ -2334,6 +2353,24 @@ public sealed partial class MainWindow
                 : string.Format(CultureInfo.CurrentCulture, _text.Get("extraInstallFailedFormat"), extra.Id));
         }
 
+        if (mods != null && selectedMods != null)
+        {
+            try
+            {
+                var warnings = await mods.ApplyAsync(selectedMods, message =>
+                {
+                    StartStage(message);
+                    SetGameLaunchLoadingStatus(message, null);
+                    job.Log(message);
+                }, token);
+                if (warnings != null && !_closed)
+                {
+                    job.Log(warnings, "warn");
+                    using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
+                }
+            }
+            finally { StopStage(); }
+        }
         StopStage();
         return true;
     }

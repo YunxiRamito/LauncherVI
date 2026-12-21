@@ -74,8 +74,7 @@ public sealed partial class ModsPane : UserControl
     {
         _text = text;
         _language = text.Language;
-        HeadingText.Text = T("modsSection", "Mod");
-        SubtitleText.Text = T("modsSubtitle", "按仓库管理工坊、仓库组件和本地 Mod。");
+        ToolTipService.SetToolTip(TargetFolderLabel, T("modsSubtitle", ""));
         ImportLocalButtonText.Text = T("modsImportLocal", "导入本地 Mod");
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");
         TargetFolderLabel.Text = T("modsTargetFolder", "目标 mods 文件夹");
@@ -296,7 +295,7 @@ public sealed partial class ModsPane : UserControl
             _syncingCombo = false;
         }
 
-        FolderPathText.Text = SelectedFolder()?.Path ?? string.Empty;
+        ToolTipService.SetToolTip(FolderComboBox, SelectedFolder()?.Path);
     }
 
     private ModFolderOption? SelectedFolder() =>
@@ -345,19 +344,22 @@ public sealed partial class ModsPane : UserControl
             return;
         }
 
-        var rows = new List<(string Repo, string Name, Func<Border> Card)>();
+        var rows = new List<(string Repo, string Name, Func<PackageSelection<WorkshopInstalledRecord>, Border> Card)>();
+        static string Group(string repo, string version, string id) =>
+            string.Join(" · ", new[] { repo, version, id }.Where(v => !string.IsNullOrWhiteSpace(v)));
         var menus = mods.Where(m => m.SourceType == "workshop").GroupBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => ModMenu.Resolve(g), StringComparer.OrdinalIgnoreCase);
         foreach (var mod in mods)
-            rows.Add((mod.TargetRepo, mod.EffectiveDisplayName, () => BuildModCard(mod,
+            rows.Add((Group(mod.TargetRepo, mod.TargetVersion, mod.TargetBuildId), mod.EffectiveDisplayName, batch => BuildModCard(batch, mod,
                 mod.SourceType == "workshop" ? menus.GetValueOrDefault(mod.Id) : null)));
         foreach (var file in files)
-            rows.Add((file.Repo, Path.GetFileName(file.Path), () => BuildInstalledFileCard(file)));
+            rows.Add((Group(file.Repo, file.Version, file.BuildId), Path.GetFileName(file.Path), _ => BuildInstalledFileCard(file)));
         var groups = rows.OrderBy(r => string.IsNullOrWhiteSpace(r.Repo) ? "~" : r.Repo, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .GroupBy(r => string.IsNullOrWhiteSpace(r.Repo) ? T("modsUngroupedRepo", "通用 / 未关联仓库") : r.Repo,
                 StringComparer.OrdinalIgnoreCase);
 
+        int groupId = 0;
         foreach (var group in groups)
         {
             var groupHeader = new TextBlock
@@ -370,10 +372,15 @@ public sealed partial class ModsPane : UserControl
             };
             WorkshopModsHost.Children.Add(groupHeader);
 
-            foreach (var mod in group)
+            var batch = new PackageSelection<WorkshopInstalledRecord>($"ModsGroup{groupId++}", T,
+                _dynamicToggles, () => SoundRequested?.Invoke(this, "toggle"));
+            var cards = group.Select(row => row.Card(batch)).ToList();
+            if (batch.Count > 0)
             {
-                WorkshopModsHost.Children.Add(mod.Card());
+                AddBatchTools(batch);
+                WorkshopModsHost.Children.Add(batch.Tools);
             }
+            foreach (var card in cards) WorkshopModsHost.Children.Add(card);
         }
     }
 
@@ -409,15 +416,15 @@ public sealed partial class ModsPane : UserControl
             return UninstallLocalModAsync(Path.GetDirectoryName(path)!, current, Path.GetFileName(current));
         });
         var card = new Border { Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 11, 14, 11),
-            Child = new StackPanel { Spacing = 7, Children = { head, actions } } };
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 5, 10, 5),
+            Child = CompactRow(head, actions, null) };
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
     }
 
-    private Border BuildModCard(WorkshopInstalledRecord mod, ModMenu? menu)
+    private Border BuildModCard(PackageSelection<WorkshopInstalledRecord> batch, WorkshopInstalledRecord mod, ModMenu? menu)
     {
-        string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}");
+        string safeKey = LauncherPaths.SafeSegment($"{mod.Id}_{mod.TargetRepo}_{mod.TargetVersion}_{mod.TargetBuildId}");
         bool isLocal = string.Equals(mod.SourceType, "local", StringComparison.OrdinalIgnoreCase);
 
         var card = new Border
@@ -426,16 +433,18 @@ public sealed partial class ModsPane : UserControl
             BorderBrush = _lineBrush,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(14, 11, 14, 11),
+            Padding = new Thickness(10, 5, 10, 5),
         };
-        var stack = new StackPanel { Spacing = 7 };
+        var health = LauncherWorkshopStore.GetModHealth(mod);
 
         var head = new Grid { ColumnSpacing = 10 };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var titleStack = new StackPanel { Spacing = 3 };
-        var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var nameRow = new Grid { ColumnSpacing = 6 };
+        nameRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        nameRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         var nameText = new TextBlock
         {
             Text = mod.EffectiveDisplayName,
@@ -445,6 +454,7 @@ public sealed partial class ModsPane : UserControl
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        Grid.SetColumn(nameText, 1);
         nameRow.Children.Add(nameText);
         nameRow.Children.Add(new Border
         {
@@ -463,7 +473,8 @@ public sealed partial class ModsPane : UserControl
 
         var metaText = new TextBlock
         {
-            Text = DescribeModMeta(mod, mod.Enabled, isLocal),
+            Text = health == ModHealth.Ready ? DescribeModMeta(mod, mod.Enabled, isLocal) : $"v{mod.Version} · " +
+                (health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突")),
             FontSize = 11.5,
             Foreground = _mutedBrush,
             TextWrapping = TextWrapping.Wrap,
@@ -473,7 +484,8 @@ public sealed partial class ModsPane : UserControl
 
         var toggle = new ToggleSwitch
         {
-            IsOn = mod.Enabled,
+            IsEnabled = health == ModHealth.Ready,
+            IsOn = mod.Enabled && health == ModHealth.Ready,
             MinWidth = 0,
             OnContent = string.Empty,
             OffContent = string.Empty,
@@ -525,23 +537,20 @@ public sealed partial class ModsPane : UserControl
         _dynamicToggles.Add(toggle);
         Grid.SetColumn(toggle, 1);
         head.Children.Add(toggle);
-        stack.Children.Add(head);
+        ToolTipService.SetToolTip(titleStack, mod.InstalledPath);
 
         var actions = BuildModActions(safeKey,
-            menu is null ? null : () => ShowMenuAsync(menu, mod.EffectiveDisplayName),
+            menu is null || health != ModHealth.Ready ? null : () => ShowMenuAsync(menu, mod.EffectiveDisplayName),
             mod.SourceType == "workshop" && CheckUpdateAsync is not null ? () => CheckUpdateAsync(mod) : null,
             () => RemoveTrackedModAsync(mod));
 
-        stack.Children.Add(actions);
-        stack.Children.Add(new TextBlock
+        if (health == ModHealth.Missing)
         {
-            Text = mod.InstalledPath,
-            FontSize = 11,
-            Foreground = _mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
-        });
-
-        card.Child = stack;
+            var repair = CreateActionButton(T("modsBulkRepair", "修复"), "ModRepair_" + safeKey);
+            repair.Click += async (_, _) => await ApplySelectionAsync([mod], "repair");
+            actions.Children.Insert(0, repair);
+        }
+        card.Child = CompactRow(head, actions, batch.Add(mod, mod.EffectiveDisplayName, "ModSelect_" + safeKey));
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
     }
@@ -555,8 +564,6 @@ public sealed partial class ModsPane : UserControl
             string.Format(CultureInfo.CurrentCulture, T("modsFileCountFormat", "{0} 个文件"), mod.Files.Count),
             enabled ? T("modsStateEnabled", "已启用") : T("modsStateDisabled", "已禁用"),
         };
-        if (!string.IsNullOrWhiteSpace(mod.TargetVersion))
-            meta.Add(mod.TargetVersion);
         if (mod.Files.Any(f => !f.Contains('/') &&
                                mod.ProxyFiles.Any(p => string.Equals(p, f, StringComparison.OrdinalIgnoreCase))))
             meta.Add(T("modsProxyTag", "代理模式"));
@@ -580,7 +587,7 @@ public sealed partial class ModsPane : UserControl
         if (folder is null)
             return;
 
-        FolderPathText.Text = folder.Path;
+        ToolTipService.SetToolTip(FolderComboBox, folder.Path);
         try
         {
             // 当前选中目录里的独立 Mod + 全部已安装记录登记的插件文件一起显示：

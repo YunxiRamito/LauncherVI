@@ -11,6 +11,7 @@
     <EmbeddedResource Include="../../docs/examples/community.layout.vi-menu.json" LogicalName="WorkshopMenuLayoutExample" />
     <EmbeddedResource Include="../../docs/examples/community.appearance.vi-menu.json" LogicalName="community.appearance.vi-menu.json" />
     <EmbeddedResource Include="../../docs/examples/community.actions.vi-menu.json" LogicalName="community.actions.vi-menu.json" />
+    <Compile Include="../../src/Engine/DownloadPackageCache.cs" Link="DownloadPackageCache.cs" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />
     <Compile Include="../../src/Connection/HostedDownloads.cs" Link="HostedDownloads.cs" />
@@ -37,6 +38,8 @@
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.cs" Link="LauncherWorkshopStore.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.Dependencies.cs" Link="LauncherWorkshopStore.Dependencies.cs" />
     <Compile Include="WorkshopDependencyChecks.cs" />
+    <Compile Include="InventoryChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.Inventory.cs" Link="LauncherWorkshopStore.Inventory.cs" />
     <Compile Include="WorkshopCacheChecks.cs" />
     <Compile Include="ModBindingChecks.cs" />
     <Compile Include="LegacyExtraChecks.cs" />

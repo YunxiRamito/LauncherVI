@@ -235,6 +235,8 @@ public sealed partial class RepositoryManagePane
             }
 
             var registryOutcome = CommitRepositoryRemoval(repository, plan);
+            if (deleteFiles)
+                LauncherWorkshopStore.ForgetDeletedBuilds(plan.Repo, plan.TargetVersion, plan.PlannedInstallFolders);
             report(FormatRemovalDoneNotice(repository, targetVersion, plan, registryOutcome, deleteFiles));
             Reload();
             RepositoryStateChanged?.Invoke(this, EventArgs.Empty);

@@ -159,11 +159,25 @@
   {
     "id": "community.leonidasub",
     "version": "0.2.1",
+    "compatibleReleases": {
+      "0.2.2": "86c8692f72a99c504227a4b47ec9770b7d2ea082fd88deca80421ed441e53ac5"
+    },
     "sha256": "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787",
     "anchor": "LeonidaSub.asi",
     "menu": {
       "schema": 1,
       "fields": [
+        {
+          "key": "subtitle_shortcuts",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "默认按 \\ 打开设置，Page Up 切换字幕。关闭设置面板后按 End 预览。",
+            "zh-Hant": "預設按 \\ 開啟設定，Page Up 切換字幕。關閉設定面板後按 End 預覽。",
+            "en": "Defaults: \\ opens settings, Page Up toggles subtitles and End previews when settings are closed.",
+            "ja": "初期設定では \\ で設定を開き、Page Up で字幕を切り替えます。設定を閉じて End でプレビューします。"
+          }
+        },
         {
           "key": "enabled",
           "type": "toggle",
@@ -305,12 +319,26 @@
     "id": "community.vi-emotes",
     "title": "VI Emotes",
     "version": "1.2.1",
+    "compatibleReleases": {
+      "2.0.1": "7812e1754d6a95b3b2e4d2173a0cd0e122dea43dd109e8db102c2d680005c652"
+    },
     "sha256": "4141b67f0c73a31d62f3fa47cf11ab55e0179df65adbf4ccf131b47525671a68",
     "anchor": "vi_emotes.luau",
     "legacyExtra": true,
     "menu": {
       "schema": 1,
       "fields": [
+        {
+          "key": "wheel_hint",
+          "type": "label",
+          "style": "muted",
+          "label": {
+            "zh-CN": "徒步时长按轮盘键打开，松开播放动作。车内默认关闭。",
+            "zh-Hant": "步行時長按輪盤鍵開啟，放開播放動作。車內預設關閉。",
+            "en": "On foot, hold the wheel key and release to play an emote. Disabled in vehicles by default.",
+            "ja": "徒歩時にホイールキーを長押しし、離すと動作を再生します。乗車中は初期設定で無効です。"
+          }
+        },
         {
           "key": "wheel_key",
           "type": "choice",
@@ -327,6 +355,23 @@
             "format": "json",
             "section": "settings",
             "key": "wheel_key"
+          }
+        },
+        {
+          "key": "wheel_in_vehicle",
+          "type": "toggle",
+          "label": {
+            "zh-CN": "允许在车内打开轮盘",
+            "zh-Hant": "允許在車內開啟輪盤",
+            "en": "Allow the wheel in vehicles",
+            "ja": "乗車中もホイールを開く"
+          },
+          "default": false,
+          "binding": {
+            "file": ".data/vi_emotes.json",
+            "format": "json",
+            "section": "settings",
+            "key": "wheel_in_vehicle"
           }
         },
         {

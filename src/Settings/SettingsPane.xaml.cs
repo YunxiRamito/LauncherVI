@@ -180,6 +180,10 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
+        WorkshopControl.CanShowSummary = () => IsOpen &&
+            (WorkshopControl.Visibility == Visibility.Visible || ModsControl.Visibility == Visibility.Visible);
+        WorkshopControl.TransferChanged += activity => WorkshopTransferChanged?.Invoke(activity);
+        ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, selection: selected);
         ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, mod);
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
         ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
@@ -312,6 +316,7 @@ public sealed partial class SettingsPane : UserControl
 
     /// <summary>「仓库」页空状态里的「前往选择仓库」：外壳收起本面板并打开首页仓库面板。</summary>
     internal event EventHandler? RepositoryPickerRequested;
+    internal event Action<WorkshopPane.Transfer?>? WorkshopTransferChanged;
     public bool IsOpen => _isOpen;
 
     /// <summary>
@@ -697,7 +702,10 @@ public sealed partial class SettingsPane : UserControl
                 new LauncherPreferenceOption("none", _text("accountPreferenceNone")),
                 new LauncherPreferenceOption("custom", _text("accountPreferenceCustom")),
             };
-            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text, result.Preferences.Color,
+            bool follow = long.TryParse(_uid, out long uid) && Plugins.SponsorBadgePreference.Read(
+                _pluginHost?.SettingsFor(PluginStartupPolicy.DanmakuId), uid);
+            var titleOptions = LauncherRankBadgeData.Create(result.RankTags, _text,
+                Plugins.SponsorBadgePreference.Color(follow, result.Preferences.Color),
                 _highContrast, _reduceMotion, _launcherText?.Language);
             AccountTitleListView.ItemsSource = titleOptions;
             AccountColorComboBox.SelectedValue = result.Preferences.Color;
@@ -1837,9 +1845,10 @@ public sealed partial class SettingsPane : UserControl
         PrecompileControl.Visibility = precompile ? Visibility.Visible : Visibility.Collapsed;
         ModsControl.Visibility = mods ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPageScrollViewer.Visibility = updates ? Visibility.Visible : Visibility.Collapsed;
+        bool enteringWorkshop = workshop && WorkshopControl.Visibility != Visibility.Visible;
         WorkshopControl.Visibility = workshop ? Visibility.Visible : Visibility.Collapsed;
-        if (workshop)
-            WorkshopControl.OnOpened();
+        if (enteringWorkshop) WorkshopControl.SetKindFilter("mod");
+        else if (workshop) WorkshopControl.OnOpened();
         PluginsControl.Visibility = plugins ? Visibility.Visible : Visibility.Collapsed;
         if (plugins)
             PluginsControl.Refresh();

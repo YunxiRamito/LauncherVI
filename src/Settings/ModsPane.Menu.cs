@@ -15,9 +15,9 @@ public sealed partial class ModsPane
     internal Func<WorkshopInstalledRecord, Task>? CheckUpdateAsync { get; set; }
     private bool _modActionBusy;
 
-    private StackPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall)
+    private LauncherRankBadgeWrapPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall)
     {
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var actions = new LauncherRankBadgeWrapPanel();
         void Add(string label, string action, Func<Task> handler)
         {
             var button = CreateActionButton(label, $"Mod{action}_{key}");

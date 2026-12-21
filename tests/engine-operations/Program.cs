@@ -486,6 +486,11 @@ try
     }
     if (extrasOnly)
     {
+        var choices = new Dictionary<string, string> { [RepositoryExtras.UnchosenKey] = "mod:community.test,dlss" };
+        Check(RepositoryExtras.MigrationExclusions(choices) == null, "clearing remember restores default migrations");
+        choices[RepositoryExtras.RememberKey] = "1";
+        Check(RepositoryExtras.MigrationExclusions(choices)?.SetEquals(["community.test"]) == true,
+            "silent updates exclude only explicitly skipped mods");
         await TestExtrasAsync();
         Console.WriteLine($"PASS: {passed} extras checks");
         return;
@@ -937,6 +942,18 @@ async Task TestExtrasAsync()
         },
     };
 
+    Check(RepositoryExtras.LocalizeProgress("正在从缓存解包 test.zip", key => key + " {0}") ==
+        "extraProgressCachedExtract test.zip" && RepositoryExtras.LocalizeProgress("custom status", _ => "") == "custom status",
+        "cache stage uses localizable captions and preserves unknown status");
+    var cacheTarget = Path.Combine(extrasRoot, "offline");
+    Directory.CreateDirectory(LauncherPaths.ExtrasCacheDir);
+    string legacyPackage = Path.Combine(LauncherPaths.ExtrasCacheDir, zipSha + ".zip");
+    File.Copy(extrasArchivePath, legacyPackage);
+    var offline = await RepositoryExtras.EnsureAsync(extra, cacheTarget, "", cacheTarget,
+        new Dictionary<string, string>(), (_, _) => { }, (_, _) => { }, CancellationToken.None);
+    Check(offline.Ok && File.Exists(Path.Combine(cacheTarget, "shader-replace", "a.compute.dxil")) &&
+        File.Exists(legacyPackage), "legacy archive hit uses actual extractor without a network request");
+
     var logsA = new List<string>();
     var outcomeA = RepositoryExtras.ExtractArchive(extra, extra.Source, extrasArchivePath, verADir,
         (line, _) => logsA.Add(line), CancellationToken.None, "gamingwithhomie/larp", "20261208_1", zipSha);
@@ -1091,6 +1108,7 @@ async Task TestExtrasAsync()
             && Readiness(item, "") == RepositoryExtras.ExtraReadiness.PendingDownload,
             "hash mismatch preserves previous destination, removes temporary bytes and stays pending");
     }, response);
+    Check(DownloadPackageCache.Clean(all: true), "clear previous fixture with identical bytes before download");
     await ServeDownloadAsync(async url =>
     {
         var item = FilesExtra(url, sha);
@@ -1188,6 +1206,8 @@ async Task TestRequiredFilesAsync()
               && await Inspect(batch) == (false, false), "exact required files pass a post-write hash check");
     }, response);
     Check((await Install(runtime)).Ok, "verified required files need no download");
+    // The next two fixtures mutate an in-flight *network* transfer and deliberately require a cold cache.
+    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before transfer race");
     await ServeDownloadAsync(async url =>
     {
         var item = Item(Entry(), Entry(url, "second.dll"));
@@ -1200,6 +1220,7 @@ async Task TestRequiredFilesAsync()
         Check(!result.Ok && result.IntegrityFailure && File.Exists(Path.Combine(folder, "second.dll")),
             "post-write verification catches a previously valid sibling that changed during download");
     }, response);
+    Check(DownloadPackageCache.Clean(all: true), "clear isolated package copies before staged corruption");
     await ServeDownloadAsync(async url =>
     {
         var result = await RepositoryExtras.EnsureAsync(Item(Entry(url)), target, "", port,
@@ -1218,6 +1239,10 @@ async Task TestRequiredFilesAsync()
         Check(result.Ok && !result.IntegrityFailure && await Inspect(runtime) == (true, false),
             "a verified repair replaces damaged bytes and clears the integrity result");
     }, response);
+    File.WriteAllText(destination, "bad!");
+    var repaired = await Install(runtime);
+    Check(repaired.Ok && !repaired.IntegrityFailure && await Inspect(runtime) == (true, false),
+        "offline repair uses a verified copy without requesting the file again");
     if (OperatingSystem.IsWindows())
     {
         using var locked = File.Open(destination, FileMode.Open, FileAccess.Read, FileShare.None);

@@ -81,7 +81,77 @@ internal static class WorkshopCacheChecks
         Install("local-reuse", 3, 4);
 
         CheckFetchAsync(root, cache).GetAwaiter().GetResult();
+        CheckRetentionAsync(root, cache).GetAwaiter().GetResult();
         Require(!Directory.EnumerateFiles(cache, "*.part").Any(), "part file leaked");
+    }
+
+    private static async Task CheckRetentionAsync(string root, string cache)
+    {
+        var now = DateTime.UtcNow;
+        var source = Path.Combine(root, "import.zip");
+        var names = new List<string>();
+        for (byte index = 10; index < 40; index++)
+        {
+            byte[] bytes = Package(index);
+            await File.WriteAllBytesAsync(source, bytes);
+            string hash = Hash(bytes);
+            await WorkshopPackageCache.RememberAsync(source, hash, bytes.Length, default);
+            names.Add(Path.Combine(cache, hash + ".bin"));
+        }
+        Require(names.All(File.Exists), "30 newly stored packages must survive the former 20-item threshold");
+        File.SetLastWriteTimeUtc(names[0], now.AddDays(-30));
+        File.SetLastWriteTimeUtc(names[1], now.AddDays(-30).AddMinutes(1));
+        File.SetLastWriteTimeUtc(names[2], now.AddDays(-29));
+        string unused = Path.Combine(cache, "other.bin");
+        string partial = names[3] + ".part";
+        foreach (var file in new[] { unused, partial })
+        {
+            File.WriteAllText(file, "unowned");
+            File.SetLastWriteTimeUtc(file, now.AddDays(-60));
+        }
+        string legacy = Directory.CreateDirectory(LauncherPaths.ExtrasCacheDir).FullName;
+        byte[] archive = Package(60);
+        string zip = Path.Combine(legacy, Hash(archive) + ".zip");
+        File.WriteAllBytes(zip, archive);
+        File.SetLastWriteTimeUtc(zip, now.AddDays(-50));
+        string meta = Path.ChangeExtension(zip, ".json");
+        File.WriteAllText(meta, JsonSerializer.Serialize(new { lastUsedAt = now.AddDays(-5) }));
+        using (DownloadPackageCache.BeginBatch())
+        {
+            Require(!DownloadPackageCache.Clean(all: true) && !await DownloadPackageCache.MoveAsync(root),
+                "in-flight batch must block removal and relocation");
+            Require(File.Exists(names[0]), "batch must keep even upcoming expired files");
+        }
+
+        var count = DownloadPackageCache.Measure().Count;
+        Require(DownloadPackageCache.Contains(Path.GetFileNameWithoutExtension(names[0])), "display lookup");
+        Require(DownloadPackageCache.Clean(now: now) && !File.Exists(names[0]) && File.Exists(names[1]) &&
+            File.Exists(zip) && DownloadPackageCache.Measure().Count == count - 1,
+            "30 day boundary, passive browse and recent legacy metadata");
+        Task<string> Offline() => throw new InvalidOperationException("unexpected network");
+        string recovered = Path.Combine(root, "reused.zip");
+        await WorkshopPackageCache.FetchAsync(recovered, Hash(archive), archive.Length, Offline, default);
+        Require(File.ReadAllBytes(recovered).SequenceEqual(archive), "workshop must reuse legacy extras");
+        await WorkshopPackageCache.FetchAsync(Path.Combine(root, "renewed.zip"),
+            Path.GetFileNameWithoutExtension(names[2]), new FileInfo(names[2]).Length, Offline, default);
+        Require(DownloadPackageCache.Clean(now: now.AddDays(2)) && File.Exists(names[2]) && !File.Exists(names[1]),
+            "reuse renews retention, unrelated packages expire independently");
+
+        var parent = Path.Combine(root, "disk2");
+        string foreign = Path.Combine(Directory.CreateDirectory(Path.Combine(parent, "LauncherVI-Downloads")).FullName, "foreign.bin");
+        File.WriteAllText(foreign, "third-party");
+        Require(!await DownloadPackageCache.MoveAsync(parent) && File.Exists(foreign), "do not adopt unrelated folders");
+        File.Delete(foreign);
+        var before = DownloadPackageCache.Measure();
+        Require(await DownloadPackageCache.MoveAsync(parent) && LauncherPaths.IsInside(parent, DownloadPackageCache.Location) &&
+            DownloadPackageCache.Measure().Count == before.Count && !File.Exists(zip) && !File.Exists(meta),
+            "move verifies packages, preserves use dates and retires legacy sidecars");
+        await WorkshopPackageCache.FetchAsync(Path.Combine(root, "moved-reuse.zip"), Hash(archive), archive.Length, Offline, default);
+        Require(await DownloadPackageCache.MoveAsync(null) && DownloadPackageCache.Location == cache &&
+            DownloadPackageCache.Clean(all: true) && DownloadPackageCache.Measure().Count == 0 &&
+            File.Exists(recovered) && File.Exists(source) && File.Exists(unused) && File.Exists(partial),
+            "reset and clear affect package copies only");
+        File.Delete(partial);
     }
 
     private static async Task CheckFetchAsync(string root, string cache)

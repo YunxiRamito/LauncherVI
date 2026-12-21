@@ -116,6 +116,40 @@
                         </Grid>
                         <TextBlock x:Name="AutoPruneHint" Style="{StaticResource PaneHintStyle}" />
                     </StackPanel>
+                    <TextBlock x:Name="DownloadsTitle" Style="{StaticResource PaneLabelStyle}" Margin="0,6,0,0" />
+                    <TextBlock x:Name="DownloadsUsage" Style="{StaticResource PaneHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="DownloadsPath" IsReadOnly="True" XYFocusKeyboardNavigation="Disabled"
+                                 AutomationProperties.AutomationId="DownloadsCachePath" />
+                        <Button x:Name="DownloadsMove" Grid.Column="1" MinHeight="34" Padding="12,6"
+                                Click="DownloadsMove_Click" AutomationProperties.AutomationId="DownloadsCacheMove" />
+                    </Grid>
+                    <TextBlock x:Name="DownloadsHint" Style="{StaticResource PaneHintStyle}" />
+                    <Grid ColumnSpacing="8" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="DownloadsClear" MinHeight="34" Padding="12,6" AutomationProperties.AutomationId="DownloadsCacheClear">
+                            <Button.Flyout>
+                                <Flyout x:Name="DownloadsClearFlyout">
+                                    <StackPanel MaxWidth="260" Spacing="10">
+                                        <TextBlock x:Name="DownloadsClearNotice" TextWrapping="Wrap" />
+                                        <Button x:Name="DownloadsConfirm" Click="DownloadsConfirm_Click"
+                                                AutomationProperties.AutomationId="DownloadsCacheConfirm" />
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="DownloadsReset" Grid.Column="1" MinHeight="34" Padding="12,6"
+                                Click="DownloadsReset_Click" AutomationProperties.AutomationId="DownloadsCacheReset" />
+                    </Grid>
+                    <TextBlock x:Name="DownloadsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Polite" />
                     <TextBlock x:Name="DataDirLabel" Style="{StaticResource PaneHintStyle}" />
                     <TextBlock x:Name="DataDirHint" Style="{StaticResource PaneHintStyle}" TextWrapping="Wrap"
                                AutomationProperties.LiveSetting="Polite" />

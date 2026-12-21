@@ -13,7 +13,9 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003" />
     <ProjectReference Include="../../../LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" />
     <Compile Include="Program.cs" />
+    <Compile Include="BadgeTestSettings.cs" />
     <Compile Include="../../../src/Shared/LauncherRankStyles.cs" Link="LauncherRankStyles.cs" />
+    <Compile Include="../../../src/Theme/SponsorBadgePreference.cs" Link="SponsorBadgePreference.cs" />
     <Compile Include="../src/DanmakuDockLayout.cs" Link="DanmakuDockLayout.cs" />
     <Compile Include="../src/DanmakuColors.cs" Link="DanmakuColors.cs" />
     <Compile Include="../src/DanmakuTheme.cs" Link="DanmakuTheme.cs" />

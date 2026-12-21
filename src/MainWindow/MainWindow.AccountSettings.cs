@@ -19,6 +19,7 @@ public sealed partial class MainWindow
 
     private DateTimeOffset _accountPreferencesFetchedAt = DateTimeOffset.MinValue;
     private bool _accountPreferencesRefreshing;
+    private bool _accountPreferencesRefreshQueued;
 
     private async void AccountPreferencesLoadRequested(object? sender, EventArgs args)
     {
@@ -103,18 +104,25 @@ public sealed partial class MainWindow
     /// </summary>
     private async void RefreshAccountPreferences(bool force)
     {
-        if (_closed || LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline || _account is null || _accountPreferencesRefreshing || !LauncherAccountClient.CanEditPreferences)
+        if (_closed || LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline || _account is null || !LauncherAccountClient.CanEditPreferences)
             return;
+        if (_accountPreferencesRefreshing)
+        {
+            // A swatch or badge save may finish while the previous GET is still in flight.
+            _accountPreferencesRefreshQueued |= force;
+            return;
+        }
 
         int ttlSeconds = PreferencesPane.IsOpen ? AccountPreferencesOpenTtlSeconds : AccountPreferencesIdleTtlSeconds;
         if (!force && DateTimeOffset.UtcNow - _accountPreferencesFetchedAt < TimeSpan.FromSeconds(ttlSeconds))
             return;
 
+        long uid = _account.Uid;
         _accountPreferencesRefreshing = true;
         try
         {
             var result = await LauncherAccountClient.GetPreferencesAsync(CancellationToken.None);
-            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account is null) return;
+            if (_closed || LauncherOnlineStatus.AccountsDisabled || _account?.Uid != uid || _accountPreferencesRefreshQueued) return;
             _accountPreferencesFetchedAt = DateTimeOffset.UtcNow;
             // 玩家手上还有没保存的选择时，控件归他，别被一次外部刷新悄悄改回去。
             ApplyAccountPreferences(result, pushToPane: !PreferencesPane.AccountPreferencesDirty);
@@ -142,6 +150,11 @@ public sealed partial class MainWindow
         finally
         {
             _accountPreferencesRefreshing = false;
+            if (_accountPreferencesRefreshQueued)
+            {
+                _accountPreferencesRefreshQueued = false;
+                RefreshAccountPreferences(force: true);
+            }
         }
     }
 

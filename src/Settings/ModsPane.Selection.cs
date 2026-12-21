@@ -1,0 +1,198 @@
+using LauncherVI.Engine;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Animation;
+
+namespace LauncherVI;
+
+// The selection belongs to one rendered group, never to the package ID alone.
+internal sealed class PackageSelection<T>
+{
+    private readonly List<(T Item, CheckBox Check)> _rows = [];
+    private readonly CheckBox _all = new() { MinWidth = 0 };
+    private readonly List<Control> _stops;
+    private readonly Action _sound;
+    private readonly string _format;
+    private readonly List<Button> _actions = [];
+    internal string Id { get; }
+    internal LauncherRankBadgeWrapPanel Tools { get; } = new();
+    internal int Count => _rows.Count;
+    internal T[] Selected => _rows.Where(r => r.Check.IsChecked == true).Select(r => r.Item).ToArray();
+
+    internal PackageSelection(string id, Func<string, string, string> text, List<Control> stops, Action sound)
+    {
+        Id = id;
+        _stops = stops;
+        _sound = sound;
+        _format = text("extraBatchSelectAllFormat", "全选 ({0}/{1})");
+        AutomationProperties.SetAutomationId(_all, id + "SelectAll");
+        _all.Click += (_, _) =>
+        {
+            bool select = Selected.Length != Count;
+            foreach (var row in _rows) row.Check.IsChecked = select;
+            _sound();
+            Update();
+        };
+        Tools.Children.Add(_all);
+        stops.Add(_all);
+    }
+
+    internal CheckBox Add(T item, string title, string id)
+    {
+        var box = new CheckBox { MinWidth = 0, Width = 28, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(box, title);
+        AutomationProperties.SetAutomationId(box, id);
+        box.Click += (_, _) => { _sound(); Update(); };
+        _stops.Add(box);
+        _rows.Add((item, box));
+        Update();
+        return box;
+    }
+
+    internal void Action(Button button, Func<T[], Task> invoke)
+    {
+        button.IsEnabled = false;
+        button.Click += async (_, _) =>
+        {
+            var chosen = Selected;
+            if (chosen.Length == 0) return;
+            _sound();
+            await invoke(chosen);
+        };
+        Tools.Children.Add(button);
+        _actions.Add(button);
+    }
+
+    private void Update()
+    {
+        int n = _rows.Count(r => r.Check.IsChecked == true);
+        _all.IsChecked = n == 0 ? false : n == Count ? true : null;
+        _all.Content = string.Format(_format, n, Count);
+        foreach (var button in _actions) button.IsEnabled = n != 0;
+    }
+}
+
+public sealed partial class ModsPane
+{
+    internal Func<IReadOnlyList<WorkshopInstalledRecord>, Task>? CheckSelectedAsync { get; set; }
+
+    private static Grid CompactRow(Grid head, Panel actions, CheckBox? pick)
+    {
+        var row = new Grid { ColumnSpacing = 6 };
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        if (pick != null) row.Children.Add(pick);
+        head.VerticalAlignment = actions.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(head, 1);
+        row.Children.Add(head);
+        row.Children.Add(actions);
+        var toggle = head.Children.OfType<ToggleSwitch>().Single();
+        head.Children.Remove(toggle);
+        head.ColumnDefinitions.RemoveAt(1);
+        Grid.SetColumn(toggle, 3);
+        row.Children.Add(toggle);
+        void Layout(double width)
+        {
+            bool wide = width >= 500;
+            Grid.SetColumnSpan(head, wide ? 1 : 2);
+            Grid.SetColumn(actions, wide ? 2 : 1);
+            Grid.SetColumnSpan(actions, wide ? 1 : 3);
+            Grid.SetRow(actions, wide ? 0 : 1);
+            actions.MaxWidth = wide ? Math.Min(410, width * .54) : double.PositiveInfinity;
+        }
+        Layout(0);
+        row.SizeChanged += (_, args) => Layout(args.NewSize.Width);
+        return row;
+    }
+
+    private void AddBatchTools(PackageSelection<WorkshopInstalledRecord> batch)
+    {
+        void Add(string action, string key, string label) =>
+            batch.Action(CreateActionButton(T(key, label), batch.Id + action), selected => ApplySelectionAsync(selected, action));
+        Add("enable", "modsBulkEnable", "启用");
+        Add("disable", "modsBulkDisable", "禁用");
+        Add("update", "aiCheckUpdate", "检查更新");
+        Add("verify", "modsVerify", "校验文件");
+        Add("repair", "modsBulkRepair", "修复");
+        Add("remove", "workshopUninstall", "卸载");
+        LauncherCornerStyle.Sweep(batch.Tools, _rounded);
+    }
+
+    private async Task ApplySelectionAsync(WorkshopInstalledRecord[] selection, string action)
+    {
+        if (_modActionBusy || XamlRoot is not { } root) return;
+        _modActionBusy = true;
+        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        async Task Report(string body)
+        {
+            StatusText.Text = body;
+            await LauncherDialog.ShowSerializedAsync(LauncherDialog.Create(root, theme, T("modsSection", "Mod"),
+                LauncherDialog.Scroll(LauncherDialog.Text(body, theme)), closeButtonText: T("close", "关闭")), "mods");
+        }
+        try
+        {
+            if (action == "update")
+            {
+                if (CheckSelectedAsync is not null) await CheckSelectedAsync(selection);
+                return;
+            }
+            if (action is "verify" or "repair")
+            {
+                var results = await Task.Run(() =>
+                {
+                    var failures = new List<string>();
+                    int skipped = 0;
+                    foreach (var item in LauncherWorkshopStore.OrderForRepair(selection))
+                    {
+                        var health = LauncherWorkshopStore.GetModHealth(item, true);
+                        if (health == ModHealth.Ready) { if (action == "repair") skipped++; continue; }
+                        string reason = health == ModHealth.Missing ? T("modsFileMissing", "文件缺失") : T("modsFileChanged", "文件冲突");
+                        if (action == "repair" && health == ModHealth.Missing)
+                        {
+                            var repair = LauncherWorkshopStore.RepairMod(item, _language);
+                            if (repair.Ok) continue;
+                            reason = repair.Message;
+                        }
+                        failures.Add(item.EffectiveDisplayName + " · " + reason);
+                    }
+                    return (failures, skipped);
+                });
+                if (action == "repair") { Refresh(); ModsChanged?.Invoke(this, EventArgs.Empty); }
+                await Report(string.Format(T("modsBulkSummary", "已完成 {0} 项，跳过 {1} 项，失败 {2} 项。"),
+                    selection.Length - results.failures.Count - results.skipped, results.skipped, results.failures.Count)
+                    + (results.failures.Count == 0 ? "" : "\n" + string.Join("\n", results.failures)));
+                return;
+            }
+            bool? enable = action == "remove" ? null : action == "enable";
+            var records = selection.Where(r => enable is null || r.Enabled != enable).ToList();
+            if (records.Count == 0) return;
+            IReadOnlyList<WorkshopInstalledRecord>? approved = enable == true ? [] : await ConfirmImpactAsync(records, enable is null);
+            if (approved is null) return;
+            if (enable is null && approved.Count == 0)
+            {
+                var dialog = LauncherDialog.Create(root, theme, string.Format(T("modsBulkRemove", "卸载选中的 {0} 个 Mod？"), records.Count),
+                    LauncherDialog.Scroll(LauncherDialog.Text(string.Join("\n", records.Select(r =>
+                        $"{r.EffectiveDisplayName} · {r.TargetRepo} {r.TargetVersion}")), theme)),
+                    primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
+                    defaultButton: ContentDialogButton.Close);
+                if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary) return;
+            }
+            var result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
+            Refresh();
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+            StatusText.Text = result.Message;
+            if (!result.Ok) await Report(result.Message);
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("mods", $"Batch {action}: {error.Message}");
+            StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
+        }
+        finally { _modActionBusy = false; }
+    }
+}

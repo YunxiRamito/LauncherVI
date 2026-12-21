@@ -18,6 +18,9 @@ int failed = 0;
 void Check(string name, Action body)
 {
     if (args is ["--vise"] && !name.StartsWith("VISE ", StringComparison.Ordinal)) return;
+    if (args is ["--inventory"] && !new[] { "Mod inventory", "Repo-upgrade", "Running process lock",
+        "Per-repo enable", "winmm.dll", "Multi-repo install", "appdata-mods install" }
+        .Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal))) return;
     try
     {
         body();
@@ -57,6 +60,20 @@ static string Sha256Hex(byte[] data) =>
 
 try
 {
+    if (args is ["--inventory-records", var originalData, var recoveryOutput])
+    {
+        Check("Verified inventory candidates", () => InventoryChecks.Preview(testRoot, originalData, recoveryOutput));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args is ["--inventory-preview", var inventorySource])
+    {
+        Check("Isolated mod inventory preview", () => InventoryChecks.Preview(testRoot, inventorySource));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--inventory"])
+    {
+        Check("Mod inventory ownership, recovery, repair and batch removal", () => InventoryChecks.Run(testRoot));
+    }
     if (args.Length == 0 || args is ["--package-cache"])
     {
         Check("Workshop verified package cache", () => WorkshopCacheChecks.Run(testRoot));
@@ -2263,13 +2280,13 @@ try
         var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(build, reg, _ => null);
         Assert(migrated.MigratedCount == 1 && File.Exists(Path.Combine(newDir, "plugins", "demo.asi.disabled")) &&
             File.Exists(Path.Combine(newDir, "scripts", "main.luau.disabled")), "incorrect migration");
-        var record = reg.Load().Single();
+        var record = reg.Load().Single(r => r.InstalledPath == newDir);
         Assert(LauncherWorkshopStore.SetModEnabled(record, true, reg, _ => null).Ok, "enable after migration");
         string plugin = Path.Combine(newDir, "plugins", "demo.asi");
         File.WriteAllText(plugin, "replacement");
         Assert(!LauncherWorkshopStore.SetModEnabled(record, false, reg, _ => null).Ok,
             "toggle must not rename a replacement file");
-        Assert(LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(), reg, _ => null).Ok &&
+        Assert(LauncherWorkshopStore.UninstallModRecord(reg.Load().Single(r => r.InstalledPath == newDir), reg, _ => null).Ok &&
             File.ReadAllText(plugin) == "replacement", "uninstall removed an unowned replacement");
     });
 

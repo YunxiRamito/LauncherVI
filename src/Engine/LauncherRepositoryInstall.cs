@@ -147,7 +147,7 @@ internal static class LauncherRepositoryInstall
         string? versionName,
         string? accessToken,
         IProgress<(long Received, long Total)>? progress,
-        CancellationToken cancellation, RepositoryDownloadTrace? trace = null)
+        CancellationToken cancellation, RepositoryDownloadTrace? trace = null, bool deferMods = false)
     {
         if (repo.Length == 0 || catalog.Repositories.Count == 0)
             return new RepositoryInstallResult(RepositoryInstallFailure.NoRepository,
@@ -176,7 +176,7 @@ internal static class LauncherRepositoryInstall
         try
         {
             var outcome = await downloader.DownloadAsync(build.Asset, directory, accessToken, progress, cancellation,
-                    deployRoot: settings.EffectivePortsDir, trace: trace)
+                    deployRoot: settings.EffectivePortsDir, trace: trace, reusePackage: true)
                 .ConfigureAwait(false);
             var entry = new InstalledBuild
             {
@@ -199,15 +199,20 @@ internal static class LauncherRepositoryInstall
                 return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
                     $"无法保存启动契约或安装登记：{error.Message}") { Cause = error };
             }
-            try
+            if (!deferMods)
             {
-                var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(record);
-                if (migrated.MigratedCount > 0)
-                    LauncherLog.Write("repository", $"仓库 {repository.Repo} ({version.Name}) 已自动迁移 {migrated.MigratedCount} 个已安装 Mod。");
-            }
-            catch (Exception migrateError)
-            {
-                LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
+                try
+                {
+                    var profile = settings.LaunchProfileFor(repository.Repo);
+                    var excluded = RepositoryExtras.MigrationExclusions(profile);
+                    var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(record, excludedIds: excluded);
+                    if (migrated.MigratedCount > 0)
+                        LauncherLog.Write("repository", $"仓库 {repository.Repo} ({version.Name}) 已自动迁移 {migrated.MigratedCount} 个已安装 Mod。");
+                }
+                catch (Exception migrateError)
+                {
+                    LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
+                }
             }
             _ = LauncherTelemetryClient.ReportRepoDeployAsync(repository.Repo, CancellationToken.None);
             return new RepositoryInstallResult(RepositoryInstallFailure.None, reason, record);

@@ -116,7 +116,8 @@ internal sealed class DanmakuOverlay : IDisposable
     private string? _selectedColor;
     private List<string>? _selectedRankTags;
     private bool _hasSponsorTag;
-    private bool _sponsorTagFollowColor;
+    private readonly Func<long> _currentUid;
+    private readonly Action _refreshNicknameBadges;
     private bool _preferencesLoaded;
 
     /// <summary>账号弹幕偏好（颜色 + 身份标签）的唯一读写入口，和「设置 → 账号」共用一份数据。</summary>
@@ -282,11 +283,13 @@ internal sealed class DanmakuOverlay : IDisposable
     private readonly Dictionary<string, (string Nickname, string Text)> _historyQuotes = new(StringComparer.Ordinal);
 
     internal DanmakuOverlay(IOverlayContext context, DanmakuTheme theme, DanmakuCanvas board,
-        DanmakuActions actions, IRankBadgeService? rankBadges = null)
+        DanmakuActions actions, IRankBadgeService? rankBadges, Func<long> currentUid, Action refreshNicknameBadges)
     {
         _context = context;
         _theme = theme;
         _rankBadges = rankBadges;
+        _currentUid = currentUid;
+        _refreshNicknameBadges = refreshNicknameBadges;
         _board = board;
         _actions = actions;
         _cancel = _lifetime.Token;
@@ -4430,7 +4433,6 @@ internal sealed class DanmakuOverlay : IDisposable
             _selectedColor = null;
             _selectedRankTags = null;
             _hasSponsorTag = false;
-            _sponsorTagFollowColor = false;
             // 管理权限是账号属性：先整块收掉（UI + 后台连接 + 本地复核缓存），再重新问一次 status。
             ClearModerationState();
             SyncModerationStream();
@@ -4786,9 +4788,23 @@ internal sealed class DanmakuOverlay : IDisposable
         var swatchButtons = new List<(string Name, Button Button)>();
         var tagChecks = new List<(string Key, CheckBox Box)>();
         bool revertingChecks = false;
+        long uid = _currentUid();
+        bool follow = SponsorBadgePreference.Read(_context.Settings, uid);
+        CheckBox? sponsorBox = null;
+        string? previewColor = SponsorBadgePreference.Color(follow, _selectedColor);
+
+        object BadgeContent(string tag) =>
+            (object?)_rankBadges?.Create(tag, tag == "sponsor" ? previewColor : null, 12)
+            ?? DanmakuLocale.RankTagName(_context.Language, tag);
 
         void PaintSwatches(string? activeColor)
         {
+            string? color = SponsorBadgePreference.Color(follow, activeColor);
+            if (color != previewColor)
+            {
+                previewColor = color;
+                if (sponsorBox != null) sponsorBox.Content = BadgeContent("sponsor");
+            }
             Describe(activeColor);
             foreach (var pair in swatchButtons)
             {
@@ -4906,13 +4922,13 @@ internal sealed class DanmakuOverlay : IDisposable
                 if (!DanmakuMessage.IsRankTagId(tag)) continue;
                 var box = new CheckBox
                 {
-                    Content = (object?)_rankBadges?.Create(tag, _selectedColor, 12)
-                        ?? DanmakuLocale.RankTagName(_context.Language, tag),
+                    Content = BadgeContent(tag),
                     IsChecked = activeSet.Contains(tag),
                     FontSize = 12,
                     MinHeight = 24,
                 };
                 AutomationProperties.SetAutomationId(box, $"DanmakuBadge_{tag}");
+                if (tag == "sponsor") sponsorBox = box;
                 tagChecks.Add((tag, box));
                 tagRow.Children.Add(box);
             }
@@ -4961,13 +4977,22 @@ internal sealed class DanmakuOverlay : IDisposable
                 var followBox = new CheckBox
                 {
                     Content = Text("pluginsDanmakuSponsorFollow", "共创徽章跟随弹幕色"),
-                    IsChecked = _sponsorTagFollowColor,
+                    IsChecked = follow,
+                    IsEnabled = uid > 0,
                     FontSize = 12,
                     MinHeight = 24,
                 };
                 AutomationProperties.SetAutomationId(followBox, "DanmakuSponsorFollowCheck");
-                followBox.Checked += (_, _) => _sponsorTagFollowColor = true;
-                followBox.Unchecked += (_, _) => _sponsorTagFollowColor = false;
+                void SetFollow(bool enabled)
+                {
+                    if (_disposed || uid != _currentUid() || loadGen != _styleLoadGen || enabled == follow) return;
+                    follow = enabled;
+                    SponsorBadgePreference.Save(_context.Settings, uid, follow);
+                    PaintSwatches(_selectedColor);
+                    _refreshNicknameBadges();
+                }
+                followBox.Checked += (_, _) => SetFollow(true);
+                followBox.Unchecked += (_, _) => SetFollow(false);
                 host.Children.Add(followBox);
             }
         }
@@ -5039,8 +5064,9 @@ internal sealed class DanmakuOverlay : IDisposable
             : null;
         string? replyTo = _replyTarget?.Id;
         int groupTag = (int)Math.Clamp(_context.Settings.GetNumber(DanmakuSettings.KeyGroupTag, 0), 0, 8);
-        bool sendSponsorFollow = _sponsorTagFollowColor && _hasSponsorTag &&
-            (_selectedRankTags is null || _selectedRankTags.Contains("sponsor", StringComparer.Ordinal));
+        bool sendSponsorFollow = _actions.UseLauncherDanmakuChannel &&
+            SponsorBadgePreference.ShouldSend(SponsorBadgePreference.Read(_context.Settings, _currentUid()),
+                _hasSponsorTag, _selectedRankTags);
 
         _sending = true;
         RefreshSendAvailability();

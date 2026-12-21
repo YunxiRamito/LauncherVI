@@ -103,6 +103,23 @@ Assert(progressCs.Contains("CompositionTarget.Rendering += RenderLaunchProgress"
     "progress reports must share a frame clock and release it when idle");
 Assert(progressCs.Contains("LayoutUpdated += AvoidLaunchWidgetOverlap") && progressCs.Contains("LayoutUpdated -= AvoidLaunchWidgetOverlap") &&
     progressCs.Contains("_launchWidgetClips.Clear()"), "temporary widget clips and event subscription must be released");
+string workshopTransfers = File.ReadAllText(Path.Combine(repoRoot, "src", "Settings", "WorkshopPane.Transfers.cs"));
+string workshopBatch = File.ReadAllText(Path.Combine(repoRoot, "src", "Settings", "WorkshopPane.Batch.cs"));
+string workshopUpdates = File.ReadAllText(Path.Combine(repoRoot, "src", "Settings", "WorkshopPane.Updates.cs"));
+string workshop = File.ReadAllText(Path.Combine(repoRoot, "src", "Settings", "WorkshopPane.xaml.cs"));
+Assert(progressCs.Contains("PreferencesPane.WorkshopTransferChanged +=") &&
+    progressCs.Contains("LaunchProgressCard.Visibility != Visibility.Visible") &&
+    progressCs.Contains("available ? _workshopTransfer : null") &&
+    progressCs.Contains("LaunchProgressCard.RegisterPropertyChangedCallback"),
+    "Workshop progress must yield to the game or repository and resume on visibility changes");
+Assert(workshopTransfers.Contains("TransferHost.Child = _transferCard.Card") &&
+    workshopTransfers.Contains("generation == _generation") && workshopTransfers.Contains("owner._transfers.Remove(this)") &&
+    workshopTransfers.Contains("_current?.Cancel()") && workshopTransfers.Contains("_bar.Value = 0"),
+    "Workshop progress must ignore stale callbacks, support cancellation and reset after a transfer");
+Assert(workshop.Contains("state.Activity?.Update(state.Progress)") &&
+    workshopBatch.Contains("transfer.StartStep(") && workshopBatch.Contains("offset + index, count") &&
+    workshopUpdates.Contains("batchToken: transfer.Token") && !workshopUpdates.Contains("DialogProgress"),
+    "Single installs, multi-build batches and updates must share non-modal progress");
 Assert(themesCs.Contains("if (_launchLoadingScreenOpen)") && themesCs.Contains("BeginInlineLaunchProgress()") && themesCs.Contains("EndInlineLaunchProgress()"),
     "Themes.cs must keep theme loading screen separate and wire inline lifecycle");
 Assert(launchCs.Contains("preservePercentWhenNull: true") && launchCs.Contains("ResetInlineLaunchStageProgress()"),

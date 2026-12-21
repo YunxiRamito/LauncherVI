@@ -11,59 +11,37 @@ namespace LauncherVI;
 public sealed partial class WorkshopPane
 {
     private readonly SemaphoreSlim _previewSlots = new(3);
-    private readonly Dictionary<(Uri, string), WriteableBitmap> _previewCache = [];
+    private readonly Dictionary<(string, Uri?, string), WriteableBitmap> _previewCache = [];
 
-    private Action<bool> AttachPreview(StackPanel root, WorkshopItem item, Button toggle, bool expanded)
+    private void AttachPreview(StackPanel root, Grid layout, WorkshopItem item)
     {
         var frame = new Border
         {
-            Visibility = Visibility.Collapsed,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            CornerRadius = new CornerRadius(6),
+            Background = _lineBrush, CornerRadius = new CornerRadius(6),
+            Child = new FontIcon { Glyph = item.Kind == "theme" ? "\uE790" : "\uE74C", FontSize = 32, Foreground = _mutedBrush }
         };
         AutomationProperties.SetName(frame, item.LocalizedTitle(_language));
-        root.Children.Add(frame);
+        frame.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetRow(frame, 0);
+        layout.Children.Add(frame);
         Storyboard? motion = null;
         CancellationTokenSource? lifetime = null;
         bool started = false;
 
-        void Resize(bool animate, bool appear = false)
+        frame.SizeChanged += (_, args) =>
         {
-            if (frame.Background is null || root.ActualWidth <= 0) return;
-            double width = Math.Min(root.ActualWidth, expanded ? 768 : 256);
-            double from = appear ? width * .96 : frame.ActualWidth;
-            motion?.Stop();
-            frame.Visibility = toggle.Visibility = Visibility.Visible;
-            frame.Width = width;
-            frame.Height = width * 9 / 16;
-            if (!animate || !_animateDetails || from <= 0) return;
-            motion = new Storyboard();
-            Animate(nameof(Width), from, width);
-            Animate(nameof(Height), from * 9 / 16, frame.Height);
-            if (appear) Animate(nameof(Opacity), 0, 1);
-            motion.Begin();
+            if (args.NewSize.Width != args.PreviousSize.Width)
+                frame.Height = args.NewSize.Width * 9 / 16;
+        };
 
-            void Animate(string property, double begin, double end)
-            {
-                var step = new DoubleAnimation
-                {
-                    From = begin, To = end, EnableDependentAnimation = true,
-                    Duration = TimeSpan.FromMilliseconds(expanded || appear ? 190 : 140),
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                };
-                Storyboard.SetTarget(step, frame);
-                Storyboard.SetTargetProperty(step, property);
-                motion.Children.Add(step);
-            }
-        }
-
+        if (item.PreviewImage == null) return;
         async void LoadVisible()
         {
-            if (started || !root.IsLoaded || root.ActualWidth <= 0 || frame.Background is not null) return;
+            if (started || !root.IsLoaded || root.ActualWidth <= 0 || frame.Child is null) return;
             try
             {
-                double top = root.TransformToVisual(WorkshopScrollViewer).TransformPoint(default).Y;
-                if (top > WorkshopScrollViewer.ActualHeight + 200 || top + root.ActualHeight < -200) return;
+                double top = layout.TransformToVisual(WorkshopScrollViewer).TransformPoint(default).Y;
+                if (top > WorkshopScrollViewer.ActualHeight + 200 || top + layout.ActualHeight < -200) return;
                 started = true;
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
                 lifetime = attempt;
@@ -71,8 +49,20 @@ public sealed partial class WorkshopPane
                 {
                     var image = await PreviewBitmapAsync(item, attempt.Token);
                     if (image is null || attempt.IsCancellationRequested || !root.IsLoaded) return;
-                    frame.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.Uniform };
-                    Resize(true, appear: true);
+                    frame.Child = null;
+                    frame.Background = new ImageBrush { ImageSource = image, Stretch = Stretch.UniformToFill };
+                    frame.Opacity = 1;
+                    if (!_animateDetails) return;
+                    motion = new Storyboard();
+                    var fade = new DoubleAnimation
+                    {
+                        From = 0, To = 1, Duration = TimeSpan.FromMilliseconds(170),
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                    };
+                    Storyboard.SetTarget(fade, frame);
+                    Storyboard.SetTargetProperty(fade, nameof(Opacity));
+                    motion.Children.Add(fade);
+                    motion.Begin();
                 }
                 finally { if (lifetime == attempt) lifetime = null; }
             }
@@ -83,20 +73,18 @@ public sealed partial class WorkshopPane
             }
         }
         root.Loaded += (_, _) => LoadVisible();
-        root.EffectiveViewportChanged += (_, _) => LoadVisible();
+        layout.EffectiveViewportChanged += (_, _) => LoadVisible();
         root.SizeChanged += (_, args) =>
         {
             if (args.PreviousSize.Width == args.NewSize.Width) return;
-            Resize(false);
             LoadVisible();
         };
         root.Unloaded += (_, _) => { lifetime?.Cancel(); started = false; motion?.Stop(); };
-        return open => { expanded = open; Resize(true); };
     }
 
     private async Task<WriteableBitmap?> PreviewBitmapAsync(WorkshopItem item, CancellationToken token)
     {
-        var key = (item.PreviewImage!, item.Version);
+        var key = (item.Id, item.PreviewImage, item.Version);
         if (_previewCache.TryGetValue(key, out var cached)) return cached;
         if (LauncherOnlineStatus.ManualOffline) return null;
         await _previewSlots.WaitAsync(token);

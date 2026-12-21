@@ -771,7 +771,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             string directory = LauncherRuntime.Settings.RepoDirFor(repository.Repo, version.Name, build.Id);
             stage = "deploy-download";
             var outcome = await _downloader.DownloadAsync(build.Asset, directory, AccessToken(), progress,
-                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download).ConfigureAwait(true);
+                token, deployRoot: LauncherRuntime.Settings.EffectivePortsDir, trace: download, reusePackage: true).ConfigureAwait(true);
             if (!ReferenceEquals(_job, job))
                 return;
             token.ThrowIfCancellationRequested();

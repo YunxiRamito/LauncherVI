@@ -15,7 +15,9 @@ public sealed class LauncherRankBadgeWrapPanel : Panel
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        Flow(finalSize.Width, arrange: true);
+        // Auto-sized columns can round the measured row down to a device pixel.
+        // Keep the measured line break instead of clipping a new row at fractional DPI.
+        Flow(finalSize.Width + 0.99, arrange: true);
         return finalSize;
     }
 

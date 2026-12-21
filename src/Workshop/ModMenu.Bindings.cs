@@ -11,7 +11,8 @@ internal sealed partial record ModMenu
     internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue);
     private sealed record Target(string Root, string Build, Field[] Fields);
     private sealed record Profile(string Id, string Version, string Sha256, string Anchor, JsonElement Menu,
-        string? LocalAppData = null, bool LegacyExtra = false, string? Title = null);
+        string? LocalAppData = null, bool LegacyExtra = false, string? Title = null,
+        Dictionary<string, string>? CompatibleReleases = null);
     private static readonly Lazy<Profile[]> Profiles = new(() =>
     {
         using var stream = typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")
@@ -76,9 +77,12 @@ internal sealed partial record ModMenu
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {
         if (record.Kind != "mod" || record.SourceType != (extra ? "extra" : "workshop")) return null;
-        var profile = Profiles.Value.FirstOrDefault(p => (!extra || p.LegacyExtra) && p.Version == record.Version &&
+        var profile = Profiles.Value.FirstOrDefault(p => (!extra || p.LegacyExtra) &&
             p.Id.Equals(record.Id, StringComparison.OrdinalIgnoreCase) &&
-            p.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase));
+            (p.Version == record.Version && p.Sha256.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase) ||
+             !extra && !string.IsNullOrEmpty(record.Version) &&
+             p.CompatibleReleases?.TryGetValue(record.Version, out var digest) == true &&
+             digest.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase)));
         if (profile == null || !Path.IsPathFullyQualified(record.InstalledPath)) return null;
         var anchors = record.Files.Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Replace('\\', '/')).Where(f =>
                 !Path.IsPathRooted(f) && !f.Contains(':') && !f.Split('/').Any(part => part is "" or "." or "..") &&
