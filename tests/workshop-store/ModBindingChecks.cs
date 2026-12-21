@@ -62,6 +62,69 @@ internal static class ModBindingChecks
             File.ReadAllText(Jf(b)) == "MenuKey=F7\nPhoneOnly=1\n# external", "shared JF writes");
         a.Sha256 = new string('0', 64);
         Require(ModMenu.Resolve([a]) == null, "unapproved digest");
+        var rows = ModMenu.ResolveRows([a, b]);
+        Require(rows.Count == 1 && rows.ContainsKey(b), "a matching ID exposed a menu on an unsupported release");
+
+        var icons = Install("community.controller-icons", "icons", "larp-button-icons.ini");
+        var styles = new[] { "Pack", "Xbox", "PlayStation", "Keyboard" };
+        string stylePath = Path.Combine(icons.InstalledPath, icons.Files[0]);
+        Put(stylePath, "style=Pack\r\npack=ps-classic\r\n");
+        icons.FileHashes[icons.Files[0]] = LauncherWorkshopStore.ComputeFileSha256(stylePath);
+        menu = Resolve(icons);
+        Require(menu.Inputs.Single().Choices!.SequenceEqual(styles), "controller styles");
+        foreach (var style in styles)
+        {
+            Require(menu.Fields.Count(f => f.VisibleWhen?.EqualsValue.GetString() == style &&
+                f.Label.Count == 4) == 1, "controller preview " + style);
+            values = Values(menu);
+            values["style"] = JsonSerializer.SerializeToElement(style);
+            menu.Save(values);
+            Require(File.ReadAllText(stylePath) == $"style={style}\r\npack=ps-classic\r\n", "controller style write");
+        }
+        Require(ModMenu.ModifiedConfigs(icons).Contains(icons.Files[0]), "controller update protection");
+
+        var vise = Install("community.vise", "vise", "bin/vise/vise_core.dll");
+        var viseConfig = Path.Combine(vise.InstalledPath, "bin/vise/vise.ini");
+        Put(viseConfig, "[vise]\ntick_hz = 60\ngame_tick = frame\nlog_level = info\nenable_luau_watch = true\n");
+        menu = Resolve(vise);
+        values = Values(menu);
+        values["log_level"] = JsonSerializer.SerializeToElement("debug");
+        values["enable_luau_watch"] = JsonSerializer.SerializeToElement(false);
+        menu.Save(values);
+        Require(File.ReadAllText(viseConfig) ==
+            "[vise]\ntick_hz = 60\ngame_tick = frame\nlog_level = debug\nenable_luau_watch = false\n", "VISE settings");
+
+        var honor = Install("community.no-honor", "honor", "scripts/no_honor.luau");
+        var store = Path.Combine(honor.InstalledPath, "scripts/.data/no_honor.json");
+        menu = Resolve(honor);
+        values = Values(menu);
+        Require(!menu.MissingConfig && values["enabled"].GetBoolean() && !File.Exists(store), "script first run");
+        values["enabled"] = JsonSerializer.SerializeToElement(false);
+        menu.Save(values);
+        Require(File.ReadAllText(store) == """{"enabled":false}""", "script initialize");
+
+        var cars = Install("community.palmshift", "cars", "bin/scripts/palmshift_rt.luau");
+        var garage = Path.Combine(cars.InstalledPath, "bin/scripts/.data/palmshift_rt.json");
+        menu = Resolve(cars);
+        values = Values(menu);
+        const string journal = """{"owner":"99999999999999999","bank": [3.00,42], "rt_language":4.0}""";
+        Put(garage, journal);
+        try { menu.Save(values); throw new Exception("new script state overwritten"); }
+        catch (IOException) { }
+        Require(File.ReadAllText(garage) == journal, "script state race");
+        values = Values(menu);
+        Require(values["rt_language"].GetString() == "Español", "script language index read");
+        values["rt_language"] = JsonSerializer.SerializeToElement("Deutsch");
+        menu.Save(values);
+        Require(File.ReadAllText(garage) == journal.Replace("4.0}", "6}"), "script transaction data lost");
+
+        var draft = new ModConfigEdit(Path.Combine(honor.InstalledPath, "scripts"), ".data/draft.json",
+            "json", "", "enabled", "true", "boolean", CreateNew: true);
+        try { ModConfigFiles.Apply([draft], () => throw new IOException()); throw new Exception("commit failed"); }
+        catch (IOException) { }
+        Require(!File.Exists(Path.Combine(draft.Root, draft.File)), "first save rollback");
+        try { ModConfigFiles.Apply([draft with { File = "settings.json" }], () => { }); throw new Exception("arbitrary file created"); }
+        catch (InvalidDataException) { }
 
         var editor = Install("community.modmee-character-editor", "editor", "bin/vise/plugins/modmee.asi");
         var ini = Path.Combine(editor.InstalledPath, "bin/vise/plugins/modmee.ini");

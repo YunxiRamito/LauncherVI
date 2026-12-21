@@ -10,7 +10,7 @@ internal static class WorkshopDependencyDialog
     // A null result means cancel. Return the exact snapshot that the player approved.
     internal static async Task<IReadOnlyList<WorkshopInstalledRecord>?> ConfirmAsync(
         XamlRoot? root, LauncherDialogTheme theme, string language,
-        IReadOnlyList<WorkshopInstalledRecord> targets, bool uninstall)
+        IReadOnlyList<WorkshopInstalledRecord> targets, bool uninstall, Func<WorkshopInstalledRecord, string>? titleOf = null)
     {
         if (targets.Count == 0) return [];
         if (root is null) return null;
@@ -39,8 +39,8 @@ internal static class WorkshopDependencyDialog
         string explain = L("将先禁用以下 Mod，保留其文件和设置。", "將先停用以下 Mod，保留其檔案和設定。",
             "These Mods will be disabled first. Their files and settings will be kept.",
             "以下の Mod を先に無効にします。ファイルと設定は保持されます。");
-        static string List(IReadOnlyList<WorkshopInstalledRecord> records) => string.Join("\n",
-            records.Select(r => $"• {r.EffectiveDisplayName} · {r.TargetRepo} {r.TargetVersion}\n  {r.InstalledPath}"));
+        string List(IReadOnlyList<WorkshopInstalledRecord> records) => string.Join("\n",
+            records.Select(r => $"• {titleOf?.Invoke(r) ?? r.EffectiveDisplayName} · {r.TargetRepo} {r.TargetVersion}\n  {r.InstalledPath}"));
         string message = $"{List(targets)}\n\n{explain}\n{List(affected)}";
         var body = new ScrollViewer { Content = LauncherDialog.Text(message, theme), MaxHeight = 330,
             HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -64,7 +64,7 @@ public sealed partial class ModsPane
         IReadOnlyList<WorkshopInstalledRecord> targets, bool uninstall) =>
         WorkshopDependencyDialog.ConfirmAsync(XamlRoot,
             WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush),
-            _language, targets, uninstall);
+            _language, targets, uninstall, ModTitle);
 
     private async Task RemoveTrackedModAsync(WorkshopInstalledRecord mod)
     {
@@ -83,11 +83,8 @@ public sealed partial class ModsPane
         if (approved is null) return false;
         var result = LauncherWorkshopStore.SetModEnabled(mod, desired, language: _language, approvedDependents: approved);
         StatusText.Text = result.Message;
-        if (result.Ok && approved.Count != 0)
-        {
-            RenderWorkshopMods();
-            RenderLocalFiles();
-        }
+        // A cascade can change records outside the current filter. Reload the inventory and health cache.
+        if (result.Ok && approved.Count != 0) Refresh();
         return result.Ok;
     }
 }

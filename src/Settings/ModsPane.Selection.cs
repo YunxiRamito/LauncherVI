@@ -13,6 +13,8 @@ internal sealed class PackageSelection<T>
     private readonly CheckBox _all = new() { MinWidth = 0 };
     private readonly List<Control> _stops;
     private readonly Action _sound;
+    private readonly bool _hideInactive;
+    private bool _hasSelection;
     private readonly string _format;
     private readonly List<Button> _actions = [];
     internal string Id { get; }
@@ -20,12 +22,16 @@ internal sealed class PackageSelection<T>
     internal int Count => _rows.Count;
     internal T[] Selected => _rows.Where(r => r.Check.IsChecked == true).Select(r => r.Item).ToArray();
 
-    internal PackageSelection(string id, Func<string, string, string> text, List<Control> stops, Action sound)
+    internal PackageSelection(string id, Func<string, string, string> text, List<Control> stops, Action sound,
+        bool hideInactive = false, bool animate = false, string? selectionFormat = null)
     {
         Id = id;
         _stops = stops;
         _sound = sound;
-        _format = text("extraBatchSelectAllFormat", "全选 ({0}/{1})");
+        _hideInactive = hideInactive;
+        if (animate)
+            Tools.ChildrenTransitions = new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() };
+        _format = selectionFormat ?? text("extraBatchSelectAllFormat", "全选 ({0}/{1})");
         AutomationProperties.SetAutomationId(_all, id + "SelectAll");
         _all.Click += (_, _) =>
         {
@@ -60,7 +66,7 @@ internal sealed class PackageSelection<T>
             _sound();
             await invoke(chosen);
         };
-        Tools.Children.Add(button);
+        if (!_hideInactive) Tools.Children.Add(button);
         _actions.Add(button);
     }
 
@@ -69,7 +75,15 @@ internal sealed class PackageSelection<T>
         int n = _rows.Count(r => r.Check.IsChecked == true);
         _all.IsChecked = n == 0 ? false : n == Count ? true : null;
         _all.Content = string.Format(_format, n, Count);
-        foreach (var button in _actions) button.IsEnabled = n != 0;
+        if (_hasSelection == (n != 0)) return;
+        _hasSelection = n != 0;
+        foreach (var button in _actions)
+        {
+            button.IsEnabled = _hasSelection;
+            if (!_hideInactive) continue;
+            if (_hasSelection) Tools.Children.Add(button);
+            else Tools.Children.Remove(button);
+        }
     }
 }
 
@@ -77,7 +91,7 @@ public sealed partial class ModsPane
 {
     internal Func<IReadOnlyList<WorkshopInstalledRecord>, Task>? CheckSelectedAsync { get; set; }
 
-    private static Grid CompactRow(Grid head, Panel actions, CheckBox? pick)
+    private static Grid CompactRow(Panel head, Panel actions, CheckBox pick, ToggleSwitch toggle)
     {
         var row = new Grid { ColumnSpacing = 6 };
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -86,24 +100,20 @@ public sealed partial class ModsPane
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.RowDefinitions.Add(new() { Height = GridLength.Auto });
         row.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        if (pick != null) row.Children.Add(pick);
+        row.Children.Add(pick);
         head.VerticalAlignment = actions.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(head, 1);
         row.Children.Add(head);
         row.Children.Add(actions);
-        var toggle = head.Children.OfType<ToggleSwitch>().Single();
-        head.Children.Remove(toggle);
-        head.ColumnDefinitions.RemoveAt(1);
         Grid.SetColumn(toggle, 3);
         row.Children.Add(toggle);
         void Layout(double width)
         {
-            bool wide = width >= 500;
+            bool wide = width >= 370;
             Grid.SetColumnSpan(head, wide ? 1 : 2);
             Grid.SetColumn(actions, wide ? 2 : 1);
             Grid.SetColumnSpan(actions, wide ? 1 : 3);
             Grid.SetRow(actions, wide ? 0 : 1);
-            actions.MaxWidth = wide ? Math.Min(410, width * .54) : double.PositiveInfinity;
         }
         Layout(0);
         row.SizeChanged += (_, args) => Layout(args.NewSize.Width);
@@ -112,6 +122,7 @@ public sealed partial class ModsPane
 
     private void AddBatchTools(PackageSelection<WorkshopInstalledRecord> batch)
     {
+        batch.Action(CreateActionButton(T("modsSyncToBuilds", "同步到其他仓库"), batch.Id + "Sync"), SyncModsAsync);
         void Add(string action, string key, string label) =>
             batch.Action(CreateActionButton(T(key, label), batch.Id + action), selected => ApplySelectionAsync(selected, action));
         Add("enable", "modsBulkEnable", "启用");
@@ -143,6 +154,7 @@ public sealed partial class ModsPane
             }
             if (action is "verify" or "repair")
             {
+                var titles = selection.ToDictionary(item => item, ModTitle);
                 var results = await Task.Run(() =>
                 {
                     var failures = new List<string>();
@@ -158,7 +170,7 @@ public sealed partial class ModsPane
                             if (repair.Ok) continue;
                             reason = repair.Message;
                         }
-                        failures.Add(item.EffectiveDisplayName + " · " + reason);
+                        failures.Add(titles[item] + " · " + reason);
                     }
                     return (failures, skipped);
                 });
@@ -177,7 +189,7 @@ public sealed partial class ModsPane
             {
                 var dialog = LauncherDialog.Create(root, theme, string.Format(T("modsBulkRemove", "卸载选中的 {0} 个 Mod？"), records.Count),
                     LauncherDialog.Scroll(LauncherDialog.Text(string.Join("\n", records.Select(r =>
-                        $"{r.EffectiveDisplayName} · {r.TargetRepo} {r.TargetVersion}")), theme)),
+                        $"{ModTitle(r)} · {r.TargetRepo} {r.TargetVersion}")), theme)),
                     primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
                     defaultButton: ContentDialogButton.Close);
                 if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary) return;

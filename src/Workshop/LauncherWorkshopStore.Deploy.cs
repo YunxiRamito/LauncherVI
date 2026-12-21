@@ -173,10 +173,11 @@ internal static partial class LauncherWorkshopStore
         string language,
         LocalModMigration? migration = null,
         WorkshopModUpdate? update = null,
-        IReadOnlyList<string>? dependencies = null)
+        IReadOnlyList<string>? dependencies = null, ModSyncStep? sync = null)
     {
         lock (LauncherWorkshopRegistry.MutationGate)
         {
+            if (sync != null && !SyncCurrent(sync, registry.ReadInventory())) return new(false, SyncChanged(language));
             if (LegacyExtraPending(id, target)) return new(false, LegacyExtraNotice(language));
             if (!SupportsWorkshopBuild(id, target))
                 return new(false, Loc(language, "此 Mod 不支持所选仓库版本。", "此 Mod 不支援所選儲存庫版本。",
@@ -186,7 +187,7 @@ internal static partial class LauncherWorkshopStore
                 return DependencyMissing(language, missing);
             return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
                 installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
-                language, migration, update, required);
+                language, migration, update, required, sync);
         }
     }
 
@@ -194,7 +195,7 @@ internal static partial class LauncherWorkshopStore
         string packagePath, string packageFileName, string packageSha256, string id, string displayName, string version,
         string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
         ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
-        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies)
+        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies, ModSyncStep? sync)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -246,6 +247,7 @@ internal static partial class LauncherWorkshopStore
                 "Choose a VISE plugin or script ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
                 "VISE プラグインまたはスクリプトの ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
         var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        if (sync != null && previous != null) return new(false, SyncChanged(language));
         if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
             return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
                 "The installation changed. Check for updates again.", "インストール状況が変わりました。もう一度更新を確認してください。"));
@@ -310,7 +312,7 @@ internal static partial class LauncherWorkshopStore
             {
                 if (plannedFiles is not [{ IsProxy: true, TargetRel: Sdl, Sha256: TriggerDll }])
                     return TriggerConflict(language);
-                return InstallXboxTrigger(target, plannedFiles[0].StagedPath, displayName, registry, language);
+                return InstallXboxTrigger(target, plannedFiles[0].StagedPath, displayName, registry, language, sync?.Enabled ?? true);
             }
 
             // A matching proxy hash or marker must not grant a second Mod ownership of the SDL backup.
@@ -336,7 +338,18 @@ internal static partial class LauncherWorkshopStore
             // A title-bar update may replace only unmodified tracked files. Use the same
             // staging, collision checks and rollback as VISE, including disabled files.
             var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
-            bool protectFiles = vise || update is not null || keepConfigs.Count != 0;
+            bool protectFiles = vise || update is not null || sync != null || keepConfigs.Count != 0;
+            if (sync != null)
+            {
+                // Missing files still belong to their tracked package.
+                var incoming = new WorkshopInstalledRecord
+                {
+                    Kind = "mod", Id = id, InstalledPath = baseFull,
+                    FileHashes = plannedFiles.ToDictionary(f => f.TargetRel, f => f.Sha256, StringComparer.OrdinalIgnoreCase)
+                };
+                if (registry.ReadInventory().Any(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, baseFull) &&
+                    Overlaps(incoming, r))) return new(false, SyncChanged(language));
+            }
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (protectFiles && previous is not null)
             {
@@ -398,7 +411,7 @@ internal static partial class LauncherWorkshopStore
             }
 
             // Clean up previously tracked files for this exact target build (safe proxy check inside CleanupTrackedModFiles).
-            bool preserveDisabledState = previous is not null && !previous.Enabled;
+            bool preserveDisabledState = sync?.Enabled == false || previous?.Enabled == false;
             if (protectFiles)
             {
                 foreach (string path in owned)
@@ -508,7 +521,7 @@ internal static partial class LauncherWorkshopStore
         }
         finally
         {
-            if (!preview && (vise || update is not null) && !committed)
+            if (!preview && (vise || update is not null || sync != null) && !committed)
             {
                 bool restored = true;
                 foreach (string file in created)

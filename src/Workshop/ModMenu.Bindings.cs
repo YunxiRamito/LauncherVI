@@ -8,11 +8,12 @@ namespace LauncherVI;
 
 internal sealed partial record ModMenu
 {
-    internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue);
+    internal sealed record Binding(string File, string Format, string Section, string Key, string TrueValue, string FalseValue,
+        bool InitializeStorage = false, bool Indexed = false);
     private sealed record Target(string Root, string Build, Field[] Fields);
     private sealed record Profile(string Id, string Version, string Sha256, string Anchor, JsonElement Menu,
         string? LocalAppData = null, bool LegacyExtra = false, string? Title = null,
-        Dictionary<string, string>? CompatibleReleases = null);
+        Dictionary<string, string>? CompatibleReleases = null, bool ScriptStorage = false, string? IndexedChoice = null);
     private static readonly Lazy<Profile[]> Profiles = new(() =>
     {
         using var stream = typeof(ModMenu).Assembly.GetManifestResourceStream("LauncherVI.ModConfigProfiles")
@@ -70,9 +71,27 @@ internal sealed partial record ModMenu
                 m.Inputs.Where(f => f.Config != null).ToArray())).ToArray() };
     }
 
+    private static IEnumerable<ModMenu> VerifiedMenus(IEnumerable<WorkshopInstalledRecord> installations) =>
+        installations.OrderByDescending(r => r.InstalledAt, StringComparer.Ordinal)
+            .Select(r => FromPackage([r]) ?? FromProfile(r)).OfType<ModMenu>();
+
     internal static ModMenu? Resolve(IEnumerable<WorkshopInstalledRecord> installations) =>
-        Combine(installations.OrderByDescending(r => r.InstalledAt, StringComparer.Ordinal)
-            .Select(r => FromPackage([r]) ?? FromProfile(r)));
+        Combine(VerifiedMenus(installations));
+
+    // The settings are shared, but a different release with the same ID must qualify on its own.
+    internal static Dictionary<WorkshopInstalledRecord, ModMenu> ResolveRows(IEnumerable<WorkshopInstalledRecord> records)
+    {
+        var result = new Dictionary<WorkshopInstalledRecord, ModMenu>();
+        foreach (var group in records.Where(r => r.SourceType == "workshop").GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            var menus = VerifiedMenus(group).ToArray();
+            if (Combine(menus) is not { } shared) continue;
+            foreach (var menu in menus)
+                if (menu.Id == shared.Id && menu.BuiltIn == shared.BuiltIn)
+                    result[menu.Installation!] = shared;
+        }
+        return result;
+    }
 
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {
@@ -99,7 +118,24 @@ internal sealed partial record ModMenu
             if (local.Length == 0) return null;
             root = Path.Combine(local, profile.LocalAppData);
         }
-        return ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, BuiltIn = true };
+        var menu = ParseMenu(profile.Id, profile.Menu) with { Installation = record, ConfigRoot = root, BuiltIn = true };
+        // Flat VISE scripts persist preferences by filename. Only reviewed built-in profiles
+        // may initialize that exact store. The public package schema never accepts these flags.
+        if (profile.ScriptStorage && profile.Anchor.EndsWith(".luau", StringComparison.Ordinal))
+        {
+            string store = $".data/{Path.GetFileNameWithoutExtension(profile.Anchor)}.json";
+            for (int i = 0; i < menu.Fields.Length; i++)
+            {
+                var f = menu.Fields[i];
+                if (f.Config is not { Format: "json", Section: "" } c || c.File != store) continue;
+                menu.Fields[i] = f with { Config = c with
+                {
+                    InitializeStorage = true,
+                    Indexed = f.Type == "choice" && f.Key == profile.IndexedChoice,
+                }};
+            }
+        }
+        return menu;
     }
 
     // Keep settings accessible for old components that could not be safely adopted.
@@ -187,6 +223,7 @@ internal sealed partial record ModMenu
     private static string ValueType(Field field) => field.Type switch
     {
         "number" or "slider" => "number",
+        "choice" when field.Config?.Indexed == true => "number",
         "toggle" when field.Config is { Format: "json" or "toml", TrueValue: "1" } => "number",
         "toggle" when field.Config is { Format: "json" or "toml", TrueValue: "on" or "yes" } => "string",
         "toggle" => "boolean",
@@ -197,6 +234,13 @@ internal sealed partial record ModMenu
     {
         if (raw is null) return default;
         var binding = field.Config!;
+        if (binding.Indexed)
+        {
+            if (!decimal.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var index) ||
+                index < 1 || index > field.Choices!.Length || index != decimal.Truncate(index))
+                throw new InvalidDataException();
+            return JsonSerializer.SerializeToElement(field.Choices[(int)index - 1]);
+        }
         if (field.Type == "toggle")
         {
             if (raw.Equals(binding.TrueValue, StringComparison.OrdinalIgnoreCase)) return JsonSerializer.SerializeToElement(true);
@@ -216,6 +260,8 @@ internal sealed partial record ModMenu
 
     private static string Encode(Field field, JsonElement value) => field.Type switch
     {
+        "choice" when field.Config?.Indexed == true =>
+            (Array.IndexOf(field.Choices!, value.GetString()) + 1).ToString(CultureInfo.InvariantCulture),
         "toggle" => value.GetBoolean() ? field.Config!.TrueValue : field.Config!.FalseValue,
         "number" or "slider" => value.GetDouble().ToString("R", CultureInfo.InvariantCulture),
         _ => value.GetString()!,
@@ -238,7 +284,14 @@ internal sealed partial record ModMenu
             var c = field.Config!;
             if (!LauncherPaths.TryResolveFileInside(target.Root, c.File, out var path))
             {
-                MissingConfig = true;
+                if (c.InitializeStorage && LauncherPaths.TryResolveInside(target.Root, c.File, out path) &&
+                    !Path.Exists(path) && !LauncherPaths.HasReparsePoint(Path.GetPathRoot(path)!, Path.GetDirectoryName(path)!))
+                {
+                    if (seen.Add($"{path}/{c.Section}/{c.Key}"))
+                        snapshots.Add(new(field, new(target.Root, c.File, c.Format, c.Section, c.Key, "",
+                            ValueType(field), CreateNew: true), target.Build, default));
+                }
+                else MissingConfig = true;
                 continue;
             }
             if (!seen.Add($"{path}/{c.Section}/{c.Key}")) continue;
@@ -277,7 +330,7 @@ internal sealed partial record ModMenu
         foreach (var build in _snapshots.Select(s => s.Build).Distinct(StringComparer.OrdinalIgnoreCase))
             if (LauncherWorkshopStore.FindRunningProcessLockingRepo(build) != null) throw new IOException();
         foreach (var snapshot in _snapshots.DistinctBy(s => (s.Edit.Root, s.Edit.File)))
-            _ = ModConfigFiles.Read(snapshot.Edit);
+            if (!snapshot.Edit.CreateNew) _ = ModConfigFiles.Read(snapshot.Edit);
         ModConfigFiles.Apply(edits, commit);
         _snapshots.Clear();
     }

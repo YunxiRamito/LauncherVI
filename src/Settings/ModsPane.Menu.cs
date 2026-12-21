@@ -15,34 +15,73 @@ public sealed partial class ModsPane
     internal Func<WorkshopInstalledRecord, Task>? CheckUpdateAsync { get; set; }
     private bool _modActionBusy;
 
-    private LauncherRankBadgeWrapPanel BuildModActions(string key, Func<Task>? menu, Func<Task>? check, Func<Task> uninstall)
+    private async Task RunModActionAsync(string action, Func<Task> handler)
+    {
+        if (_modActionBusy) return;
+        _modActionBusy = true;
+        try
+        {
+            if (action != "toggle") SoundRequested?.Invoke(this, "selected");
+            await handler();
+        }
+        catch (Exception error)
+        {
+            LauncherLog.Write("workshop", $"Mod action {action} failed: {error.Message}");
+            StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
+        }
+        finally { _modActionBusy = false; }
+    }
+
+    private LauncherRankBadgeWrapPanel BuildModActions(string key, WorkshopInstalledRecord mod, ModHealth health,
+        ModMenu? menu, out Button more)
     {
         var actions = new LauncherRankBadgeWrapPanel();
-        void Add(string label, string action, Func<Task> handler)
+        if (health == ModHealth.Missing)
         {
-            var button = CreateActionButton(label, $"Mod{action}_{key}");
-            button.Click += async (_, _) =>
-            {
-                if (_modActionBusy) return;
-                _modActionBusy = true;
-                SoundRequested?.Invoke(this, "selected");
-                try { await handler(); }
-                catch (Exception error)
-                {
-                    LauncherLog.Write("workshop", $"Mod action {action} failed: {error.Message}");
-                    StatusText.Text = T("modsActionFailed", "无法完成操作，请检查模组文件后重试。");
-                }
-                finally { _modActionBusy = false; }
-            };
-            actions.Children.Add(button);
+            var repair = CreateActionButton(T("modsBulkRepair", "修复"), "ModRepair_" + key);
+            repair.Click += async (_, _) => await ApplySelectionAsync([mod], "repair");
+            actions.Children.Add(repair);
         }
-        if (menu is not null) Add(T("modsMenu", "菜单"), "Menu", menu);
-        Add(T("aiCheckUpdate", "检查更新"), "Check", check ?? (() =>
+        else if (health == ModHealth.Ready && menu is not null)
         {
-            StatusText.Text = T("modsNoUpdateSource", "此 Mod 没有独立更新源，请从原安装来源检查更新。");
-            return Task.CompletedTask;
-        }));
-        Add(T("workshopUninstall", "卸载"), "Uninstall", uninstall);
+            var open = CreateActionButton(T("modsMenu", "菜单"), "ModMenu_" + key);
+            open.Click += async (_, _) => await RunModActionAsync("Menu", () => ShowMenuAsync(menu, ModTitle(mod)));
+            actions.Children.Add(open);
+        }
+
+        var flyout = new MenuFlyout { AreOpenCloseAnimationsEnabled = ModMotionEnabled };
+        void Add(string label, string action, Func<Task> apply)
+        {
+            var item = new MenuFlyoutItem { Text = label, RequestedTheme = ActualTheme };
+            AutomationProperties.SetAutomationId(item, $"Mod{action}_{key}");
+            item.Click += async (_, _) => await apply();
+            flyout.Items.Add(item);
+        }
+        if (mod.SourceType == "workshop" && CheckUpdateAsync is { } check)
+            Add(T("aiCheckUpdate", "检查更新"), "Check", () => RunModActionAsync("Check", () => check(mod)));
+        Add(T("modsVerify", "校验文件"), "Verify", () => ApplySelectionAsync([mod], "verify"));
+        if (health != ModHealth.Missing)
+            Add(T("modsBulkRepair", "修复"), "Repair", () => ApplySelectionAsync([mod], "repair"));
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        Add(T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
+        flyout.Opened += (_, _) =>
+        {
+            if (XamlRoot is { } root)
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
+                    LauncherCornerStyle.Sweep(popup.Child, _rounded);
+        };
+        more = CreateActionButton(T("more", "更多"), "ModMore_" + key);
+        more.Content = new TextBlock
+        {
+            Text = "···", FontFamily = new FontFamily("Segoe UI"), FontSize = 18,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        more.Padding = new Thickness(0);
+        more.Width = 38;
+        ToolTipService.SetToolTip(more, T("more", "更多"));
+        more.Flyout = flyout;
+        actions.Children.Add(more);
         return actions;
     }
 
@@ -51,7 +90,7 @@ public sealed partial class ModsPane
         if (XamlRoot is not { } root) return false;
         var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
         var dialog = LauncherDialog.Create(root, theme, T("modsLocalConfirmUninstall", "确认卸载此 Mod 吗？"),
-            LauncherDialog.Text($"{mod.EffectiveDisplayName}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}", theme),
+            LauncherDialog.Text($"{ModTitle(mod)}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}", theme),
             primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
             defaultButton: ContentDialogButton.Close);
         return await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary;

@@ -10,9 +10,9 @@ using Microsoft.Win32.SafeHandles;
 namespace LauncherVI;
 
 internal sealed record ModConfigEdit(string Root, string File, string Format, string Section, string Key,
-    string Value, string ValueType, string? ExpectedSha256 = null);
+    string Value, string ValueType, string? ExpectedSha256 = null, bool CreateNew = false);
 
-// Bindings already passed the menu's allowlist and value mapping. Never invoke a mod or recreate its file.
+// Bindings already passed the menu's allowlist and value mapping. Only trusted script profiles can initialize a new JSON store.
 internal static class ModConfigFiles
 {
     private const int MaxBytes = 1024 * 1024;
@@ -40,8 +40,12 @@ internal static class ModConfigFiles
             foreach (var group in edits.GroupBy(Resolve, StringComparer.OrdinalIgnoreCase))
             {
                 string path = group.Key;
-                parents.Pin(path);
-                byte[] original = ReadBytes(path);
+                bool create = group.First().CreateNew;
+                if (group.Any(edit => edit.CreateNew != create)) throw new InvalidDataException();
+                parents.Pin(path, create);
+                // Never adopt or overwrite a file created since the dialog opened.
+                if (create && Path.Exists(path)) throw new IOException("Script storage already exists.");
+                byte[] original = create ? "{}"u8.ToArray() : ReadBytes(path);
                 if ((total += original.Length) > 32 * MaxBytes || plans.Count >= 256)
                     throw new InvalidDataException();
                 var (encoding, text) = Decode(original);
@@ -57,7 +61,7 @@ internal static class ModConfigFiles
                 }
                 byte[] replacement = [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
                 if (replacement.Length > MaxBytes) throw new InvalidDataException();
-                plans.Add(new(path, original, replacement));
+                plans.Add(new(path, original, replacement, create));
             }
 
             var replaced = new Stack<Plan>();
@@ -75,6 +79,12 @@ internal static class ModConfigFiles
                 }
                 foreach (var plan in plans.Where(p => p.Staged))
                 {
+                    if (plan.CreateNew)
+                    {
+                        File.Move(plan.Temp, plan.Path, overwrite: false);
+                        replaced.Push(plan);
+                        continue;
+                    }
                     CheckBytes(plan.Path, plan.Before);
                     File.Replace(plan.Temp, plan.Path, plan.Backup);
                     replaced.Push(plan);
@@ -102,7 +112,8 @@ internal static class ModConfigFiles
                     try
                     {
                         CheckBytes(plan.Path, plan.After);
-                        File.Replace(plan.Backup, plan.Path, null);
+                        if (plan.CreateNew) File.Delete(plan.Path);
+                        else File.Replace(plan.Backup, plan.Path, null);
                     }
                     catch (Exception rollback) { failures.Add(rollback); }
                 }
@@ -114,12 +125,13 @@ internal static class ModConfigFiles
             {
                 foreach (var plan in plans.Where(p => p.Staged)) Cleanup(plan.Temp);
             }
-            foreach (var plan in replaced) Cleanup(plan.Backup);
+            foreach (var plan in replaced.Where(p => !p.CreateNew)) Cleanup(plan.Backup);
         }
     }
 
-    private sealed class Plan(string path, byte[] before, byte[] after)
+    private sealed class Plan(string path, byte[] before, byte[] after, bool createNew)
     {
+        public bool CreateNew { get; } = createNew;
         public string Path { get; } = path;
         public byte[] Before { get; } = before;
         public byte[] After { get; } = after;
@@ -150,6 +162,8 @@ internal static class ModConfigFiles
 
     private static string Resolve(ModConfigEdit edit)
     {
+        if (edit.CreateNew && (edit.Format != "json" || edit.ExpectedSha256 != null || edit.Section.Length != 0 ||
+            !Regex.IsMatch(edit.File, @"\A\.data/[a-zA-Z0-9_-]{1,64}\.json\z"))) throw new InvalidDataException();
         if (edit.Format is not ("ini" or "json" or "toml" or "txt") ||
             edit.ValueType is not ("string" or "number" or "boolean") ||
             !Name(edit.Key) || edit.Section.Length > 519 ||
@@ -179,13 +193,18 @@ internal static class ModConfigFiles
     private sealed class DirectoryPins : IDisposable
     {
         private readonly Dictionary<string, SafeFileHandle> _handles = new(StringComparer.OrdinalIgnoreCase);
-        public void Pin(string file)
+        public void Pin(string file, bool createStore = false)
         {
             string current = Path.GetPathRoot(file)!;
-            foreach (string part in Path.GetDirectoryName(file)![current.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            string parent = Path.GetDirectoryName(file)!;
+            foreach (string part in parent[current.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
             {
                 current = Path.Combine(current, part);
-                if (!_handles.ContainsKey(current)) _handles.Add(current, Open(current, true));
+                if (_handles.ContainsKey(current)) continue;
+                // All ancestors are pinned before creating the final .data folder.
+                if (createStore && current == parent && part == ".data" && !Directory.Exists(current))
+                    Directory.CreateDirectory(current);
+                _handles.Add(current, Open(current, true));
             }
         }
         public void Dispose()

@@ -1,0 +1,143 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace LauncherVI;
+
+public sealed partial class ModsPane
+{
+    private readonly bool ModMotionEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    private readonly Dictionary<WorkshopInstalledRecord, ModHealth> _health = [];
+    private List<WorkshopInstalledRecord> _inventory = [];
+    private Dictionary<WorkshopInstalledRecord, ModMenu> _menusByInstall = [];
+    private Action? _refreshModTitles;
+    private WorkshopInstalledRecord[] _scope = [];
+    private WorkshopInstalledRecord[] _missing = [];
+    private IReadOnlyList<WorkshopModUpdate> _updates = [];
+    private IReadOnlyDictionary<string, WorkshopItem> _catalog = new Dictionary<string, WorkshopItem>();
+    private Button? _filter;
+    private bool _showAllBuilds;
+    private bool ShowDependencies => _filter == FilterDependencies;
+
+    private ModHealth HealthOf(WorkshopInstalledRecord mod) =>
+        _health.TryGetValue(mod, out var value) ? value : _health[mod] = LauncherWorkshopStore.GetModHealth(mod);
+
+    private string ModTitle(WorkshopInstalledRecord mod) =>
+        mod.SourceType == "workshop" ? WorkshopTitle(mod.Id, mod.EffectiveDisplayName) : mod.EffectiveDisplayName;
+
+    // Older ledgers contain only the title in the installation language. A live catalog always wins.
+    private string WorkshopTitle(string id, string fallback) =>
+        _catalog.TryGetValue(id, out var item) ? item.LocalizedTitle(_language) : T("modsTitle." + id, fallback);
+
+    private void ScopeBar_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        bool wide = args.NewSize.Width >= (_language == "en" || _language == "ja" ? 830 : 680);
+        Grid.SetColumnSpan(ScopeChoice, wide ? 1 : 2);
+        Grid.SetColumn(ScopeCommands, wide ? 1 : 0);
+        Grid.SetColumnSpan(ScopeCommands, wide ? 1 : 2);
+        Grid.SetRow(ScopeCommands, wide ? 0 : 1);
+        ScopeCommands.Margin = new Thickness(0, wide ? 0 : 6, 0, 0);
+    }
+
+    private bool HasUpdate(WorkshopInstalledRecord record) => _updates.Any(update => update.Matches(record));
+
+    internal void SetCatalog(IReadOnlyList<WorkshopItem> catalog, IReadOnlyList<WorkshopModUpdate> updates)
+    {
+        // Background checks must not discard a selection or close an expanded section.
+        _catalog = catalog.Where(item => item.Kind == "mod").DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        var previous = _updates;
+        _updates = updates;
+        if ((_filter == FilterUpdates && _scope.Any(m => previous.Any(u => u.Matches(m)) != HasUpdate(m))) ||
+            (_scope.Length == 0 && !string.IsNullOrWhiteSpace(ModSearch.Text)))
+            RenderResults();
+        else
+        {
+            _refreshModTitles?.Invoke();
+            UpdateCounts();
+        }
+    }
+
+    private bool InScope(WorkshopInstalledRecord mod)
+    {
+        if (_showAllBuilds) return true;
+        var folder = SelectedFolder();
+        if (folder?.Build is not { } build)
+            return folder != null && LauncherWorkshopRegistry.SameNormalizedPath(mod.InstalledPath, folder.Path);
+        return LauncherWorkshopStore.MatchesTargetBuild(mod,
+            new ModTargetBuild(build.Repo, build.Version, build.BuildId, build.Directory, build.FileName));
+    }
+
+    private List<WorkshopInstalledRecord> FilterInventory(List<WorkshopInstalledRecord> all)
+    {
+        _filter ??= FilterAll;
+        string query = ModSearch.Text.Trim();
+        _scope = all.Where(mod => InScope(mod) && (query.Length == 0 ||
+            ModTitle(mod).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            mod.EffectiveDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            mod.Id.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
+        UpdateCounts();
+        var filtered = _scope.Where(mod =>
+            _filter == FilterAll || (_filter == FilterEnabled && mod.Enabled && HealthOf(mod) == ModHealth.Ready) ||
+            (_filter == FilterUpdates && HasUpdate(mod)) || (_filter == FilterIssues && HealthOf(mod) != ModHealth.Ready) ||
+            (ShowDependencies && IsSharedDependency(mod, all))).ToList();
+        CheckScope.IsEnabled = filtered.Any(m => m.SourceType == "workshop");
+        CheckScope.Tag = filtered.Where(m => m.SourceType == "workshop").ToArray();
+        _missing = filtered.Where(m => HealthOf(m) == ModHealth.Missing).ToArray();
+        IssueSummary.Visibility = _missing.Length > 0 && !_showAllBuilds ? Visibility.Visible : Visibility.Collapsed;
+        IssueLabel.Text = string.Format(T("modsMissingCount", "{0} 个 Mod 缺少文件"), _missing.Length);
+        return filtered;
+    }
+
+    private void UpdateCounts()
+    {
+        void Set(Button button, string label, int count)
+        {
+            button.Content = $"{label}  {count}";
+            button.Style = (Style)Resources[button == _filter ? "ModsAccentButtonStyle" : "ModsSecondaryButtonStyle"];
+            AutomationProperties.SetName(button, $"{label} {count}");
+        }
+        Set(FilterAll, T("modsFilterAll", "全部"), _scope.Length);
+        Set(FilterEnabled, T("modsFilterEnabled", "已启用"), _scope.Count(m => m.Enabled && HealthOf(m) == ModHealth.Ready));
+        Set(FilterUpdates, T("modsFilterUpdates", "可更新"), _scope.Count(HasUpdate));
+        Set(FilterIssues, T("modsFilterIssues", "异常"), _scope.Count(m => HealthOf(m) != ModHealth.Ready));
+        Set(FilterDependencies, T("modsFilterDeps", "前置"), _scope.Count(m => IsSharedDependency(m, _inventory)));
+    }
+
+    private void OnModToggled()
+    {
+        _health.Clear();
+        if (_filter == FilterEnabled) RenderResults();
+        else UpdateCounts();
+    }
+
+    private void RenderResults()
+    {
+        RenderWorkshopMods();
+        RenderRememberedExtras();
+    }
+
+    private void Filter_Click(object sender, RoutedEventArgs args)
+    {
+        if (ReferenceEquals(sender, _filter)) return;
+        _filter = (Button)sender;
+        SoundRequested?.Invoke(this, "select");
+        RenderResults();
+    }
+
+    private void SearchChanged(object sender, TextChangedEventArgs args)
+    {
+        if (!_syncingCombo && _text != null) RenderResults();
+    }
+
+    private async void CheckScope_Click(object sender, RoutedEventArgs args)
+    {
+        if (CheckScope.Tag is WorkshopInstalledRecord[] { Length: > 0 } items)
+            await ApplySelectionAsync(items, "update");
+    }
+
+    private async void RepairMissing_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_showAllBuilds && _missing.Length > 0) await ApplySelectionAsync(_missing, "repair");
+    }
+}

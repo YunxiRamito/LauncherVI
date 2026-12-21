@@ -13,6 +13,7 @@ public sealed partial class WorkshopPane
     private bool _showingModUpdates;
 
     internal event Action<int>? ModUpdateCountChanged;
+    internal event Action<IReadOnlyList<WorkshopItem>, IReadOnlyList<WorkshopModUpdate>>? CatalogChecked;
 
     internal Task CheckModUpdatesAsync(CancellationToken cancellation) =>
         RecountModUpdatesAsync(refresh: true, cancellation);
@@ -40,6 +41,7 @@ public sealed partial class WorkshopPane
             if (generation != _modCheckGeneration || cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested)
                 return [];
             _modUpdateCatalog = catalog;
+            CatalogChecked?.Invoke(catalog, updates);
             ModUpdateCountChanged?.Invoke(updates.Select(u => u.Item.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
             return updates;
         }

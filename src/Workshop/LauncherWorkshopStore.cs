@@ -908,8 +908,12 @@ internal static partial class LauncherWorkshopStore
         Func<string, string?>? runningProcessChecker = null,
         string language = "zh-CN", WorkshopModUpdate? update = null,
         IReadOnlyList<WorkshopInstalledRecord>? approvedDependents = null,
-        IReadOnlyList<WorkshopItem>? dependencyCatalog = null)
+        IReadOnlyList<WorkshopItem>? dependencyCatalog = null, ModSyncStep? sync = null)
     {
+        if (sync is not null && (sync.Package != item || sync.Action != "install" || sync.Existing != null ||
+            installTargets.Count != 1 || installTargets[0] != sync.Target || removeRecords.Count != 0 || update != null))
+            throw new InvalidOperationException("Invalid mod sync selection.");
+
         if (update is not null && (item != update.Item || installTargets is not [var only] ||
             only != update.Build || removeRecords.Count > 0 || !HasModUpdate(update.Installed, item.Version)))
             throw new InvalidOperationException("Invalid workshop update selection.");
@@ -1020,7 +1024,8 @@ internal static partial class LauncherWorkshopStore
                             target: target,
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
-                            language: language, update: update, dependencies: ModDependencies(item, dependencyCatalog));
+                            language: language, update: update, dependencies: sync?.Dependencies ?? ModDependencies(item, dependencyCatalog),
+                            sync: sync);
                         if (res.Ok)
                             installedCount++;
                         else
