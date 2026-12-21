@@ -2214,9 +2214,11 @@ try
     Directory.CreateDirectory(Path.Combine(bin, "shader-replace"));
     Directory.CreateDirectory(Path.Combine(bin, "dlss"));
     Directory.CreateDirectory(Path.Combine(bin, "fsr"));
+    Directory.CreateDirectory(Path.Combine(bin, "streamline"));
     File.WriteAllText(Path.Combine(bin, "dlss", "nvngx_dlss.dll"), string.Empty);
     File.WriteAllText(Path.Combine(bin, "fsr", "amd_fidelityfx_loader_dx12.dll"), string.Empty);
     File.WriteAllText(Path.Combine(bin, "fsr", "amd_fidelityfx_upscaler_dx12.dll"), string.Empty);
+    File.WriteAllText(Path.Combine(bin, "streamline", "sl.interposer.dll"), string.Empty);
     var larp = new LaunchPlan { Exe = Path.Combine(bin, "larp.exe"), Workdir = bin };
     var recoveryNvidia = LauncherGpuInventory.Classify("NVIDIA GeForce RTX 3070 Laptop GPU") with { DedicatedMemoryMiB = 8192 };
     var recoveryAmd = LauncherGpuInventory.Classify("AMD Radeon RX 6650 XT") with { DedicatedMemoryMiB = 8192 };
@@ -2248,8 +2250,9 @@ try
     Check(prepared.Args.SequenceEqual(["run", titleExe, "--execute"])
         && !prepared.Env.ContainsKey("LARP_UPSCALER")
         && prepared.Env.GetValueOrDefault("LARP_DLSS_PATH") == Path.Combine(bin, "dlss")
-        && prepared.Env.GetValueOrDefault("LARP_FSR_PATH") == Path.Combine(bin, "fsr"),
-        "unconfigured RTX larp exposes bundled DLSS/FSR paths without locking upscaler or console mode");
+        && prepared.Env.GetValueOrDefault("LARP_FSR_PATH") == Path.Combine(bin, "fsr")
+        && prepared.Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == Path.Combine(bin, "streamline"),
+        "unconfigured RTX larp exposes bundled DLSS/FSR/Streamline paths without locking upscaler or console mode");
     Check(!LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.ContainsKey("LARP_UPSCALER")
         && LauncherLarpLaunch.Prepare(larp, recoveryAmd, titleExe, recoveryRoot).Env.GetValueOrDefault("LARP_FSR_PATH") == Path.Combine(bin, "fsr"),
         "the AMD path exposes bundled FSR path without locking LARP_UPSCALER");
@@ -2267,7 +2270,46 @@ try
     File.Delete(Path.Combine(bin, "dlss", "nvngx_dlss.dll"));
     Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot).Env.ContainsKey("LARP_DLSS_PATH"),
         "absent DLSS dll does not set LARP_DLSS_PATH");
-
+    File.Delete(Path.Combine(bin, "streamline", "sl.interposer.dll"));
+    Check(!LauncherLarpLaunch.Prepare(larp, recoveryNvidia, titleExe, recoveryRoot).Env.ContainsKey("LARP_STREAMLINE_DIR"),
+        "absent Streamline interposer does not set LARP_STREAMLINE_DIR");
+    string vodkaRuntimeDir = Path.Combine(recoveryRoot, "VodkaRuntime");
+    Directory.CreateDirectory(Path.Combine(vodkaRuntimeDir, "streamline"));
+    Directory.CreateDirectory(Path.Combine(vodkaRuntimeDir, "shader-replace"));
+    File.WriteAllText(Path.Combine(vodkaRuntimeDir, "streamline", "sl.interposer.dll"), string.Empty);
+    string vodkaExe = Path.Combine(vodkaRuntimeDir, "vodka.exe");
+    var vodkaLarp = new LaunchPlan { Exe = vodkaExe, Workdir = vodkaRuntimeDir, Args = ["run", titleExe] };
+    Check(LauncherLarpLaunch.IsVodkaPackage(vodkaExe)
+          && LauncherLarpLaunch.Prepare(vodkaLarp, recoveryNvidia, titleExe, recoveryRoot)
+              .Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == Path.Combine(vodkaRuntimeDir, "streamline"),
+        "VODKA launch receives Streamline path beside vodka.exe");
+    string? previousStreamlineDir = Environment.GetEnvironmentVariable("LARP_STREAMLINE_DIR");
+    try
+    {
+        Environment.SetEnvironmentVariable("LARP_STREAMLINE_DIR", @"D:\Old\Streamline");
+        Check(LauncherLarpLaunch.Prepare(vodkaLarp, recoveryNvidia, titleExe, recoveryRoot)
+                  .Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == Path.Combine(vodkaRuntimeDir, "streamline"),
+            "VODKA local Streamline path overrides a stale inherited environment value");
+        var vodkaPrecompile = LauncherLarpLaunch.PreparePrecompile(new PrecompilePlan
+        {
+            Exe = vodkaExe, Workdir = vodkaRuntimeDir, CacheDir = recoveryRoot, Args = ["preload", titleExe],
+        }, recoveryNvidia, titleExe, recoveryRoot, jobs: 2);
+        Check(vodkaPrecompile.Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == Path.Combine(vodkaRuntimeDir, "streamline"),
+            "VODKA precompile also receives its bundled Streamline directory");
+        const string explicitStreamlineDir = @"E:\Chosen\Streamline";
+        var explicitVodka = new LaunchPlan
+        {
+            Exe = vodkaExe, Workdir = vodkaRuntimeDir, Args = ["run", titleExe],
+            Env = new() { ["LARP_STREAMLINE_DIR"] = explicitStreamlineDir },
+        };
+        Check(LauncherLarpLaunch.Prepare(explicitVodka, recoveryNvidia, titleExe, recoveryRoot)
+                  .Env.GetValueOrDefault("LARP_STREAMLINE_DIR") == explicitStreamlineDir,
+            "VODKA preserves a launch-specific Streamline path");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("LARP_STREAMLINE_DIR", previousStreamlineDir);
+    }
     var output = new LauncherLarpLaunch.Output();
     output.Observe("[advisor] default shader heap can cause Device Removed (0x887A0005)");
     Check(output.Failures == LauncherLarpLaunch.Failure.None, "an advisory alone is not evidence of an actual crash");
@@ -4153,6 +4195,11 @@ Check(!LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: true, override
     "有配置档时不叠加契约预设（避免同一设置被推两次）");
 Check(!LauncherLaunchMerge.AppliesContractPresets(hasPortProfile: false, overrideGameSettings: false),
     "玩家关掉覆盖时不叠加契约预设");
+Check(LauncherLaunchMerge.ExtraIdForFramegenType("dlss") == "streamline"
+      && LauncherLaunchMerge.ExtraIdForFramegenType("fsr") == "fsr"
+      && LauncherLaunchMerge.ExtraIdForFramegenType("fsr4") == "fsr"
+      && LauncherLaunchMerge.ExtraIdForFramegenType("auto") is null,
+    "classic DLSS frame generation checks Streamline while FSR retains its runtime mapping");
 Check(LauncherLaunchMerge.ProtectedEnvKeysFor(supportsSet: true, ["FOO", "BAR"]) is null,
     "端口接受 --set 时不需要环境变量保护");
 var protectedKeys = LauncherLaunchMerge.ProtectedEnvKeysFor(supportsSet: false, ["foo", "BAR"]);

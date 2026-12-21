@@ -55,6 +55,13 @@ internal static class LauncherLaunchMerge
     internal static bool AppliesContractPresets(bool hasPortProfile, bool overrideGameSettings)
         => !hasPortProfile && overrideGameSettings;
 
+    /// <summary>Maps a frame-generation choice to the runtime extra that implements it.</summary>
+    internal static string? ExtraIdForFramegenType(string? fgType) =>
+        string.Equals(fgType, "fsr", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(fgType, "fsr4", StringComparison.OrdinalIgnoreCase)
+            ? "fsr"
+            : string.Equals(fgType, "dlss", StringComparison.OrdinalIgnoreCase) ? "streamline" : null;
+
     /// <summary>
     /// Env vars the port profile must not overwrite: the ones the contract preset path emitted for
     /// <c>--set</c> entries, which only exist when the port does not accept <c>--set</c> itself

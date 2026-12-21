@@ -61,6 +61,11 @@ internal static class LauncherLarpLaunch
         && Path.GetDirectoryName(exe) is { Length: > 0 } bin
         && Directory.Exists(Path.Combine(bin, "shader-replace"));
 
+    internal static bool IsVodkaPackage(string exe) =>
+        string.Equals(Path.GetFileName(exe), "vodka.exe", StringComparison.OrdinalIgnoreCase)
+        && Path.GetDirectoryName(exe) is { Length: > 0 } bin
+        && Directory.Exists(Path.Combine(bin, "shader-replace"));
+
     internal static GpuAdapter? SelectGpu(IReadOnlyList<GpuAdapter> adapters)
     {
         // Exclude small integrated adapters in hybrid laptops. If multiple discrete
@@ -81,7 +86,8 @@ internal static class LauncherLarpLaunch
 
     internal static LaunchPlan Prepare(LaunchPlan plan, GpuAdapter? gpu, string gameExe, string dataDir)
     {
-        if (!IsPackage(plan.Exe))
+        bool vodkaPackage = IsVodkaPackage(plan.Exe);
+        if (!IsPackage(plan.Exe) && !vodkaPackage)
             return plan;
 
         var args = new List<string>(plan.Args);
@@ -102,16 +108,21 @@ internal static class LauncherLarpLaunch
 
         // 只提供 DLSS / FSR 组件目录路径让 larp 自动发现并开放游戏内菜单选项，
         // 不强制注入 LARP_UPSCALER 或 --console series-s，避免游戏内超分和 S/X 档位被环境变量/命令行锁死。
-        ApplyRuntimeMediaEnv(env, bin);
+        ApplyRuntimeMediaEnv(env, bin, preferBundledStreamline: vodkaPackage);
 
         return CopyPlan(plan, args, env, notes);
     }
 
-    private static void ApplyRuntimeMediaEnv(Dictionary<string, string> env, string bin)
+    private static void ApplyRuntimeMediaEnv(Dictionary<string, string> env, string bin,
+        bool preferBundledStreamline = false)
     {
         AddBundledRuntime(env, bin, "dlss", "nvngx_dlss.dll", "LARP_DLSS_PATH");
         AddBundledRuntime(env, bin, "fsr", "amd_fidelityfx_loader_dx12.dll", "LARP_FSR_PATH",
             "amd_fidelityfx_upscaler_dx12.dll");
+        // VODKA reads inherited LARP_STREAMLINE_DIR before looking beside vodka.exe.
+        // Prefer this package's installed runtime when no launch-specific value was chosen.
+        AddBundledRuntime(env, bin, "streamline", "sl.interposer.dll", "LARP_STREAMLINE_DIR",
+            preferBundled: preferBundledStreamline);
 
         if (env.TryGetValue("LARP_UPSCALER_SCALE", out string? scale))
         {
@@ -136,7 +147,8 @@ internal static class LauncherLarpLaunch
     internal static PrecompilePlan PreparePrecompile(PrecompilePlan plan, GpuAdapter? gpu, string gameExe,
         string dataDir, int jobs)
     {
-        if (!IsPackage(plan.Exe))
+        bool vodkaPackage = IsVodkaPackage(plan.Exe);
+        if (!IsPackage(plan.Exe) && !vodkaPackage)
             return plan;
 
         var args = new List<string>(plan.Args);
@@ -158,7 +170,7 @@ internal static class LauncherLarpLaunch
             env["LARP_CACHE_DIR"] = plan.CacheDir;
         }
         if (Path.GetDirectoryName(plan.Exe) is { Length: > 0 } bin)
-            ApplyRuntimeMediaEnv(env, bin);
+            ApplyRuntimeMediaEnv(env, bin, preferBundledStreamline: vodkaPackage);
         env["LARP_PRELOAD"] = "1";
         if (jobs > 0 && !env.ContainsKey("LARP_PRELOAD_THREADS"))
             env["LARP_PRELOAD_THREADS"] = jobs.ToString(CultureInfo.InvariantCulture);
@@ -338,10 +350,19 @@ internal static class LauncherLarpLaunch
     }
 
     private static bool AddBundledRuntime(Dictionary<string, string> env, string bin, string subdir, string file,
-        string variable, string? companionFile = null)
+        string variable, string? companionFile = null, bool preferBundled = false)
     {
-        string? selected = env.GetValueOrDefault(variable) ?? Environment.GetEnvironmentVariable(variable);
-        string folder = selected ?? Path.Combine(bin, subdir);
+        string? selected = env.GetValueOrDefault(variable);
+        string bundled = Path.Combine(bin, subdir);
+        bool bundledPresent = File.Exists(Path.Combine(bundled, file))
+            && (companionFile is null || File.Exists(Path.Combine(bundled, companionFile)));
+        if (selected is null && preferBundled && bundledPresent)
+        {
+            env[variable] = bundled;
+            return true;
+        }
+        selected ??= Environment.GetEnvironmentVariable(variable);
+        string folder = selected ?? bundled;
         if (folder.Length == 0 || !File.Exists(Path.Combine(folder, file))
             || (companionFile is not null && !File.Exists(Path.Combine(folder, companionFile))))
             return false;
