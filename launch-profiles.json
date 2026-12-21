@@ -63091,6 +63091,1259 @@
           ]
         }
       ]
+    },
+    {
+      "id": "vodka-09",
+      "extends": "vodka-08",
+      "title": {
+        "zh-CN": "VODKA 0.9 专属配置",
+        "zh-Hant": "VODKA 0.9 專屬設定",
+        "en": "VODKA 0.9 Launch Profile",
+        "ja": "VODKA 0.9 専用設定"
+      },
+      "badge": {
+        "zh-CN": "VODKA 0.9 系列",
+        "zh-Hant": "VODKA 0.9 系列",
+        "en": "VODKA 0.9 series",
+        "ja": "VODKA 0.9 系列"
+      },
+      "description": {
+        "zh-CN": "设置显示比例、神经渲染、性能浮层和飞行操控。",
+        "zh-Hant": "設定顯示比例、神經算繪、效能浮層和飛行操控。",
+        "en": "Configure aspect ratio, neural rendering, the performance overlay and flight controls.",
+        "ja": "アスペクト比、ニューラルレンダリング、パフォーマンス表示、飛行操作を設定します。"
+      },
+      "overrideOptions": {
+        "resolution": {
+          "description": {
+            "zh-CN": "固定分辨率会自动适配画面和界面。",
+            "zh-Hant": "固定解析度會自動調整畫面和介面。",
+            "en": "Fixed resolutions automatically adjust the picture and HUD.",
+            "ja": "固定解像度では画面と HUD が自動調整されます。"
+          },
+          "choices": [
+            {
+              "value": "default",
+              "label": {
+                "zh-CN": "自动",
+                "zh-Hant": "自動",
+                "en": "Auto",
+                "ja": "自動"
+              }
+            },
+            {
+              "value": "5120x2160",
+              "label": {
+                "zh-CN": "5120x2160",
+                "zh-Hant": "5120x2160",
+                "en": "5120x2160",
+                "ja": "5120x2160"
+              }
+            },
+            {
+              "value": "5120x1440",
+              "label": {
+                "zh-CN": "5120x1440",
+                "zh-Hant": "5120x1440",
+                "en": "5120x1440",
+                "ja": "5120x1440"
+              }
+            },
+            {
+              "value": "3840x2400",
+              "label": {
+                "zh-CN": "3840x2400",
+                "zh-Hant": "3840x2400",
+                "en": "3840x2400",
+                "ja": "3840x2400"
+              }
+            },
+            {
+              "value": "3840x2160",
+              "label": {
+                "zh-CN": "3840x2160",
+                "zh-Hant": "3840x2160",
+                "en": "3840x2160",
+                "ja": "3840x2160"
+              }
+            },
+            {
+              "value": "3840x1600",
+              "label": {
+                "zh-CN": "3840x1600",
+                "zh-Hant": "3840x1600",
+                "en": "3840x1600",
+                "ja": "3840x1600"
+              }
+            },
+            {
+              "value": "3840x1080",
+              "label": {
+                "zh-CN": "3840x1080",
+                "zh-Hant": "3840x1080",
+                "en": "3840x1080",
+                "ja": "3840x1080"
+              }
+            },
+            {
+              "value": "3440x1440",
+              "label": {
+                "zh-CN": "3440x1440",
+                "zh-Hant": "3440x1440",
+                "en": "3440x1440",
+                "ja": "3440x1440"
+              }
+            },
+            {
+              "value": "2880x1920",
+              "label": {
+                "zh-CN": "2880x1920",
+                "zh-Hant": "2880x1920",
+                "en": "2880x1920",
+                "ja": "2880x1920"
+              }
+            },
+            {
+              "value": "2880x1800",
+              "label": {
+                "zh-CN": "2880x1800",
+                "zh-Hant": "2880x1800",
+                "en": "2880x1800",
+                "ja": "2880x1800"
+              }
+            },
+            {
+              "value": "2560x1600",
+              "label": {
+                "zh-CN": "2560x1600",
+                "zh-Hant": "2560x1600",
+                "en": "2560x1600",
+                "ja": "2560x1600"
+              }
+            },
+            {
+              "value": "2560x1440",
+              "label": {
+                "zh-CN": "2560x1440",
+                "zh-Hant": "2560x1440",
+                "en": "2560x1440",
+                "ja": "2560x1440"
+              }
+            },
+            {
+              "value": "2560x1080",
+              "label": {
+                "zh-CN": "2560x1080",
+                "zh-Hant": "2560x1080",
+                "en": "2560x1080",
+                "ja": "2560x1080"
+              }
+            },
+            {
+              "value": "2160x1440",
+              "label": {
+                "zh-CN": "2160x1440",
+                "zh-Hant": "2160x1440",
+                "en": "2160x1440",
+                "ja": "2160x1440"
+              }
+            },
+            {
+              "value": "1920x1200",
+              "label": {
+                "zh-CN": "1920x1200",
+                "zh-Hant": "1920x1200",
+                "en": "1920x1200",
+                "ja": "1920x1200"
+              }
+            },
+            {
+              "value": "1920x1080",
+              "label": {
+                "zh-CN": "1920x1080",
+                "zh-Hant": "1920x1080",
+                "en": "1920x1080",
+                "ja": "1920x1080"
+              }
+            },
+            {
+              "value": "1680x1050",
+              "label": {
+                "zh-CN": "1680x1050",
+                "zh-Hant": "1680x1050",
+                "en": "1680x1050",
+                "ja": "1680x1050"
+              }
+            },
+            {
+              "value": "1664x936",
+              "label": {
+                "zh-CN": "1664x936",
+                "zh-Hant": "1664x936",
+                "en": "1664x936",
+                "ja": "1664x936"
+              }
+            },
+            {
+              "value": "1600x1200",
+              "label": {
+                "zh-CN": "1600x1200",
+                "zh-Hant": "1600x1200",
+                "en": "1600x1200",
+                "ja": "1600x1200"
+              }
+            },
+            {
+              "value": "1600x900",
+              "label": {
+                "zh-CN": "1600x900",
+                "zh-Hant": "1600x900",
+                "en": "1600x900",
+                "ja": "1600x900"
+              }
+            },
+            {
+              "value": "1440x1080",
+              "label": {
+                "zh-CN": "1440x1080",
+                "zh-Hant": "1440x1080",
+                "en": "1440x1080",
+                "ja": "1440x1080"
+              }
+            },
+            {
+              "value": "1440x900",
+              "label": {
+                "zh-CN": "1440x900",
+                "zh-Hant": "1440x900",
+                "en": "1440x900",
+                "ja": "1440x900"
+              }
+            },
+            {
+              "value": "1280x960",
+              "label": {
+                "zh-CN": "1280x960",
+                "zh-Hant": "1280x960",
+                "en": "1280x960",
+                "ja": "1280x960"
+              }
+            },
+            {
+              "value": "1280x800",
+              "label": {
+                "zh-CN": "1280x800",
+                "zh-Hant": "1280x800",
+                "en": "1280x800",
+                "ja": "1280x800"
+              }
+            },
+            {
+              "value": "1280x720",
+              "label": {
+                "zh-CN": "1280x720",
+                "zh-Hant": "1280x720",
+                "en": "1280x720",
+                "ja": "1280x720"
+              }
+            }
+          ],
+          "companionEnv": {
+            "LARP_ULTRAWIDE": "0"
+          }
+        },
+        "ultrawide": {
+          "label": {
+            "zh-CN": "读取超宽屏配置",
+            "zh-Hant": "讀取超寬螢幕設定",
+            "en": "Use ultrawide settings",
+            "ja": "ウルトラワイド設定を使用"
+          },
+          "description": {
+            "zh-CN": "分辨率设为自动时，使用显示器原生分辨率并从 uw-options.ini 读取视野和界面设置。",
+            "zh-Hant": "解析度設為自動時，使用螢幕原生解析度並從 uw-options.ini 讀取視野和介面設定。",
+            "en": "With Auto resolution, use the native display size and read field of view and HUD settings from uw-options.ini.",
+            "ja": "解像度が自動の場合、画面のネイティブ解像度を使い、uw-options.ini から視野角と HUD の設定を読み込みます。"
+          },
+          "dependsOn": {
+            "key": "resolution",
+            "equals": "default"
+          }
+        },
+        "rain_fix": {
+          "default": "true",
+          "emitWhen": "always",
+          "description": {
+            "zh-CN": "默认开启，修复部分画质设置下雨丝消失的问题。可在游戏内用 F10 临时覆盖。",
+            "zh-Hant": "預設開啟，修正部分畫質設定下雨絲消失的問題。可在遊戲內用 F10 暫時覆寫。",
+            "en": "Restores missing rain streaks by default. Use F10 to override this in game.",
+            "ja": "一部の画質設定で雨が消える問題を修正します。既定ではオンです。ゲーム内で F10 を押すと変更できます。"
+          }
+        },
+        "dstorageCacheGb": {
+          "placeholder": {
+            "zh-CN": "16",
+            "zh-Hant": "16",
+            "en": "16",
+            "ja": "16"
+          }
+        },
+        "neural_rendering": {
+          "advanced": false
+        },
+        "neural_rendering_scale": {
+          "advanced": false,
+          "dependsOn": {
+            "key": "neural_rendering",
+            "equals": "on"
+          },
+          "defaultAlias": "100%",
+          "choices": [
+            {
+              "value": "default",
+              "label": {
+                "zh-CN": "100%",
+                "zh-Hant": "100%",
+                "en": "100%",
+                "ja": "100%"
+              }
+            },
+            {
+              "value": "75%",
+              "label": {
+                "zh-CN": "75%",
+                "zh-Hant": "75%",
+                "en": "75%",
+                "ja": "75%"
+              }
+            },
+            {
+              "value": "50%",
+              "label": {
+                "zh-CN": "50%",
+                "zh-Hant": "50%",
+                "en": "50%",
+                "ja": "50%"
+              }
+            },
+            {
+              "value": "25%",
+              "label": {
+                "zh-CN": "25%",
+                "zh-Hant": "25%",
+                "en": "25%",
+                "ja": "25%"
+              }
+            }
+          ]
+        },
+        "streamBudget": {
+          "min": 512,
+          "label": {
+            "zh-CN": "资源流送预算",
+            "zh-Hant": "資源串流預算",
+            "en": "Streaming budget",
+            "ja": "ストリーミング予算"
+          },
+          "description": {
+            "zh-CN": "最小 512 MiB。8 GiB 请填 8192，留空使用默认值。",
+            "zh-Hant": "最小 512 MiB。8 GiB 請填 8192，留空使用預設值。",
+            "en": "Minimum 512 MiB. Enter 8192 for 8 GiB or leave blank for the default.",
+            "ja": "最小 512 MiB。8 GiB なら 8192 と入力します。空欄で既定値に戻ります。"
+          }
+        },
+        "cardBudget": {
+          "min": 512,
+          "label": {
+            "zh-CN": "显存上限",
+            "zh-Hant": "顯示記憶體上限",
+            "en": "VRAM limit",
+            "ja": "VRAM 上限"
+          },
+          "description": {
+            "zh-CN": "最小 512 MiB。8 GiB 请填 8192，留空使用默认值。",
+            "zh-Hant": "最小 512 MiB。8 GiB 請填 8192，留空使用預設值。",
+            "en": "Minimum 512 MiB. Enter 8192 for 8 GiB or leave blank for the default.",
+            "ja": "最小 512 MiB。8 GiB なら 8192 と入力します。空欄で既定値に戻ります。"
+          }
+        }
+      },
+      "addOptions": [
+        {
+          "sectionId": "display-launch",
+          "after": "ultrawide",
+          "option": {
+            "key": "noLetterbox",
+            "label": {
+              "zh-CN": "移除上下黑边",
+              "zh-Hant": "移除上下黑邊",
+              "en": "Remove letterboxing",
+              "ja": "上下の黒帯を非表示"
+            },
+            "description": {
+              "zh-CN": "隐藏过场动画和待机镜头中的上下黑边。",
+              "zh-Hant": "隱藏過場動畫和待機鏡頭中的上下黑邊。",
+              "en": "Hide the black bars in cutscenes and idle camera views.",
+              "ja": "カットシーンや待機中のカメラで上下の黒帯を消します。"
+            },
+            "kind": "toggle",
+            "target": "env",
+            "targetKey": "LARP_NO_LETTERBOX",
+            "atLaunch": true,
+            "default": "false",
+            "emitWhen": "truthy"
+          }
+        },
+        {
+          "sectionId": "display-launch",
+          "after": "frame_rate",
+          "option": {
+            "key": "frame_pacing",
+            "label": {
+              "zh-CN": "平滑帧间隔",
+              "zh-Hant": "平滑影格間隔",
+              "en": "Frame pacing",
+              "ja": "フレームペーシング"
+            },
+            "description": {
+              "zh-CN": "让画面更新更均匀，可能略微增加输入延迟。",
+              "zh-Hant": "讓畫面更新更均勻，可能略微增加輸入延遲。",
+              "en": "Even out frame times at the cost of a small increase in input latency.",
+              "ja": "フレーム間隔を均一にします。入力遅延が少し増える場合があります。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "on",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "开启",
+                  "zh-Hant": "開啟",
+                  "en": "On",
+                  "ja": "オン"
+                }
+              },
+              {
+                "value": "off",
+                "label": {
+                  "zh-CN": "关闭",
+                  "zh-Hant": "關閉",
+                  "en": "Off",
+                  "ja": "オフ"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "sectionId": "visual-effects",
+          "after": "depth_of_field",
+          "option": {
+            "key": "color_filter",
+            "label": {
+              "zh-CN": "减弱黄色滤镜",
+              "zh-Hant": "減弱黃色濾鏡",
+              "en": "Reduce yellow tint",
+              "ja": "黄ばみの軽減"
+            },
+            "description": {
+              "zh-CN": "数值越高，画面中的偏黄色调越淡。",
+              "zh-Hant": "數值越高，畫面中的偏黃色調越淡。",
+              "en": "Higher values remove more of the yellow tint.",
+              "ja": "値が高いほど画面の黄色みを抑えます。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "0%",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "0%",
+                  "zh-Hant": "0%",
+                  "en": "0%",
+                  "ja": "0%"
+                }
+              },
+              {
+                "value": "25%",
+                "label": {
+                  "zh-CN": "25%",
+                  "zh-Hant": "25%",
+                  "en": "25%",
+                  "ja": "25%"
+                }
+              },
+              {
+                "value": "50%",
+                "label": {
+                  "zh-CN": "50%",
+                  "zh-Hant": "50%",
+                  "en": "50%",
+                  "ja": "50%"
+                }
+              },
+              {
+                "value": "75%",
+                "label": {
+                  "zh-CN": "75%",
+                  "zh-Hant": "75%",
+                  "en": "75%",
+                  "ja": "75%"
+                }
+              },
+              {
+                "value": "100%",
+                "label": {
+                  "zh-CN": "100%",
+                  "zh-Hant": "100%",
+                  "en": "100%",
+                  "ja": "100%"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "sectionId": "game-overlay",
+          "after": "panel_scale",
+          "option": {
+            "key": "panel_key",
+            "label": {
+              "zh-CN": "性能浮层快捷键",
+              "zh-Hant": "效能浮層快捷鍵",
+              "en": "Performance overlay hotkey",
+              "ja": "パフォーマンス表示キー"
+            },
+            "description": {
+              "zh-CN": "显示或隐藏性能浮层。F10 留给游戏内设置菜单。",
+              "zh-Hant": "顯示或隱藏效能浮層。F10 保留給遊戲內設定選單。",
+              "en": "Toggle the performance overlay. F10 opens the in-game settings menu.",
+              "ja": "パフォーマンス表示を切り替えます。F10 はゲーム内設定専用です。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "f9",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "F9",
+                  "zh-Hant": "F9",
+                  "en": "F9",
+                  "ja": "F9"
+                }
+              },
+              {
+                "value": "f1",
+                "label": {
+                  "zh-CN": "F1",
+                  "zh-Hant": "F1",
+                  "en": "F1",
+                  "ja": "F1"
+                }
+              },
+              {
+                "value": "f2",
+                "label": {
+                  "zh-CN": "F2",
+                  "zh-Hant": "F2",
+                  "en": "F2",
+                  "ja": "F2"
+                }
+              },
+              {
+                "value": "f3",
+                "label": {
+                  "zh-CN": "F3",
+                  "zh-Hant": "F3",
+                  "en": "F3",
+                  "ja": "F3"
+                }
+              },
+              {
+                "value": "f4",
+                "label": {
+                  "zh-CN": "F4",
+                  "zh-Hant": "F4",
+                  "en": "F4",
+                  "ja": "F4"
+                }
+              },
+              {
+                "value": "f5",
+                "label": {
+                  "zh-CN": "F5",
+                  "zh-Hant": "F5",
+                  "en": "F5",
+                  "ja": "F5"
+                }
+              },
+              {
+                "value": "f6",
+                "label": {
+                  "zh-CN": "F6",
+                  "zh-Hant": "F6",
+                  "en": "F6",
+                  "ja": "F6"
+                }
+              },
+              {
+                "value": "f7",
+                "label": {
+                  "zh-CN": "F7",
+                  "zh-Hant": "F7",
+                  "en": "F7",
+                  "ja": "F7"
+                }
+              },
+              {
+                "value": "f8",
+                "label": {
+                  "zh-CN": "F8",
+                  "zh-Hant": "F8",
+                  "en": "F8",
+                  "ja": "F8"
+                }
+              },
+              {
+                "value": "f11",
+                "label": {
+                  "zh-CN": "F11",
+                  "zh-Hant": "F11",
+                  "en": "F11",
+                  "ja": "F11"
+                }
+              },
+              {
+                "value": "f12",
+                "label": {
+                  "zh-CN": "F12",
+                  "zh-Hant": "F12",
+                  "en": "F12",
+                  "ja": "F12"
+                }
+              },
+              {
+                "value": "insert",
+                "label": {
+                  "zh-CN": "Insert",
+                  "zh-Hant": "Insert",
+                  "en": "Insert",
+                  "ja": "Insert"
+                }
+              },
+              {
+                "value": "home",
+                "label": {
+                  "zh-CN": "Home",
+                  "zh-Hant": "Home",
+                  "en": "Home",
+                  "ja": "Home"
+                }
+              },
+              {
+                "value": "end",
+                "label": {
+                  "zh-CN": "End",
+                  "zh-Hant": "End",
+                  "en": "End",
+                  "ja": "End"
+                }
+              },
+              {
+                "value": "pageup",
+                "label": {
+                  "zh-CN": "Page Up",
+                  "zh-Hant": "Page Up",
+                  "en": "Page Up",
+                  "ja": "Page Up"
+                }
+              },
+              {
+                "value": "pagedown",
+                "label": {
+                  "zh-CN": "Page Down",
+                  "zh-Hant": "Page Down",
+                  "en": "Page Down",
+                  "ja": "Page Down"
+                }
+              },
+              {
+                "value": "pause",
+                "label": {
+                  "zh-CN": "Pause",
+                  "zh-Hant": "Pause",
+                  "en": "Pause",
+                  "ja": "Pause"
+                }
+              },
+              {
+                "value": "scrolllock",
+                "label": {
+                  "zh-CN": "Scroll Lock",
+                  "zh-Hant": "Scroll Lock",
+                  "en": "Scroll Lock",
+                  "ja": "Scroll Lock"
+                }
+              },
+              {
+                "value": "printscreen",
+                "label": {
+                  "zh-CN": "Print Screen",
+                  "zh-Hant": "Print Screen",
+                  "en": "Print Screen",
+                  "ja": "Print Screen"
+                }
+              },
+              {
+                "value": "off",
+                "label": {
+                  "zh-CN": "关闭",
+                  "zh-Hant": "關閉",
+                  "en": "Off",
+                  "ja": "オフ"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_scale",
+          "option": {
+            "key": "neural_rendering_passes",
+            "label": {
+              "zh-CN": "神经渲染次数",
+              "zh-Hant": "神經算繪次數",
+              "en": "Neural rendering passes",
+              "ja": "ニューラルレンダリングの回数"
+            },
+            "description": {
+              "zh-CN": "多次渲染会增加显存占用。8 GB 显卡或可用显存不足时，游戏只执行 1 次。",
+              "zh-Hant": "多次算繪會增加顯示記憶體用量。8 GB 顯示卡或可用記憶體不足時，遊戲只執行 1 次。",
+              "en": "Extra passes use more VRAM. The game limits 8 GB cards and low-memory conditions to one pass.",
+              "ja": "回数を増やすと VRAM 消費が増えます。8 GB の GPU や空き容量が少ない場合は 1 回に制限されます。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "1x",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "1x",
+                  "zh-Hant": "1x",
+                  "en": "1x",
+                  "ja": "1x"
+                }
+              },
+              {
+                "value": "2x",
+                "label": {
+                  "zh-CN": "2x",
+                  "zh-Hant": "2x",
+                  "en": "2x",
+                  "ja": "2x"
+                }
+              },
+              {
+                "value": "3x",
+                "label": {
+                  "zh-CN": "3x",
+                  "zh-Hant": "3x",
+                  "en": "3x",
+                  "ja": "3x"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_passes",
+          "option": {
+            "key": "neural_rendering_style",
+            "label": {
+              "zh-CN": "神经渲染风格",
+              "zh-Hant": "神經算繪風格",
+              "en": "Neural rendering style",
+              "ja": "描画スタイル"
+            },
+            "description": {
+              "zh-CN": "自然保留原本的曝光和色彩，标准和电影会加强对比。",
+              "zh-Hant": "自然保留原本的曝光和色彩，標準和電影會加強對比。",
+              "en": "Natural preserves exposure and color. Standard and Cinematic increase contrast.",
+              "ja": "ナチュラルは露出と色を保ち、標準とシネマはコントラストを高めます。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "natural",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "自然",
+                  "zh-Hant": "自然",
+                  "en": "Natural",
+                  "ja": "ナチュラル"
+                }
+              },
+              {
+                "value": "standard",
+                "label": {
+                  "zh-CN": "标准",
+                  "zh-Hant": "標準",
+                  "en": "Standard",
+                  "ja": "標準"
+                }
+              },
+              {
+                "value": "cinematic",
+                "label": {
+                  "zh-CN": "电影",
+                  "zh-Hant": "電影",
+                  "en": "Cinematic",
+                  "ja": "シネマ"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_style",
+          "option": {
+            "key": "neural_rendering_strength",
+            "label": {
+              "zh-CN": "混合强度",
+              "zh-Hant": "混合強度",
+              "en": "Blend strength",
+              "ja": "合成の強さ"
+            },
+            "description": {
+              "zh-CN": "调整神经渲染结果与原始画面的混合比例。",
+              "zh-Hant": "調整神經算繪結果與原始畫面的混合比例。",
+              "en": "Blend the neural result with the original image.",
+              "ja": "元の映像に合成するニューラル描画の割合を調整します。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "100%",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "100%",
+                  "zh-Hant": "100%",
+                  "en": "100%",
+                  "ja": "100%"
+                }
+              },
+              {
+                "value": "80%",
+                "label": {
+                  "zh-CN": "80%",
+                  "zh-Hant": "80%",
+                  "en": "80%",
+                  "ja": "80%"
+                }
+              },
+              {
+                "value": "60%",
+                "label": {
+                  "zh-CN": "60%",
+                  "zh-Hant": "60%",
+                  "en": "60%",
+                  "ja": "60%"
+                }
+              },
+              {
+                "value": "40%",
+                "label": {
+                  "zh-CN": "40%",
+                  "zh-Hant": "40%",
+                  "en": "40%",
+                  "ja": "40%"
+                }
+              },
+              {
+                "value": "20%",
+                "label": {
+                  "zh-CN": "20%",
+                  "zh-Hant": "20%",
+                  "en": "20%",
+                  "ja": "20%"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_strength",
+          "option": {
+            "key": "neural_rendering_detail",
+            "label": {
+              "zh-CN": "表面细节",
+              "zh-Hant": "表面細節",
+              "en": "Surface detail",
+              "ja": "表面のディテール"
+            },
+            "description": {
+              "zh-CN": "调整物体表面的细微对比，分辨率保持不变。",
+              "zh-Hant": "調整物體表面的細微對比，解析度保持不變。",
+              "en": "Adjust fine surface contrast without changing resolution.",
+              "ja": "解像度を変えずに表面の微細なコントラストを調整します。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "100%",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "100%",
+                  "zh-Hant": "100%",
+                  "en": "100%",
+                  "ja": "100%"
+                }
+              },
+              {
+                "value": "75%",
+                "label": {
+                  "zh-CN": "75%",
+                  "zh-Hant": "75%",
+                  "en": "75%",
+                  "ja": "75%"
+                }
+              },
+              {
+                "value": "50%",
+                "label": {
+                  "zh-CN": "50%",
+                  "zh-Hant": "50%",
+                  "en": "50%",
+                  "ja": "50%"
+                }
+              },
+              {
+                "value": "25%",
+                "label": {
+                  "zh-CN": "25%",
+                  "zh-Hant": "25%",
+                  "en": "25%",
+                  "ja": "25%"
+                }
+              },
+              {
+                "value": "0%",
+                "label": {
+                  "zh-CN": "0%",
+                  "zh-Hant": "0%",
+                  "en": "0%",
+                  "ja": "0%"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_detail",
+          "option": {
+            "key": "neural_rendering_local_tone",
+            "label": {
+              "zh-CN": "局部色调",
+              "zh-Hant": "局部色調",
+              "en": "Local tone",
+              "ja": "ローカルトーン"
+            },
+            "description": {
+              "zh-CN": "调整局部对比度和色调映射强度。",
+              "zh-Hant": "調整局部對比度和色調映射強度。",
+              "en": "Adjust local contrast and tone mapping.",
+              "ja": "局所的なコントラストとトーンマッピングを調整します。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "0%",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "0%",
+                  "zh-Hant": "0%",
+                  "en": "0%",
+                  "ja": "0%"
+                }
+              },
+              {
+                "value": "25%",
+                "label": {
+                  "zh-CN": "25%",
+                  "zh-Hant": "25%",
+                  "en": "25%",
+                  "ja": "25%"
+                }
+              },
+              {
+                "value": "50%",
+                "label": {
+                  "zh-CN": "50%",
+                  "zh-Hant": "50%",
+                  "en": "50%",
+                  "ja": "50%"
+                }
+              },
+              {
+                "value": "75%",
+                "label": {
+                  "zh-CN": "75%",
+                  "zh-Hant": "75%",
+                  "en": "75%",
+                  "ja": "75%"
+                }
+              },
+              {
+                "value": "100%",
+                "label": {
+                  "zh-CN": "100%",
+                  "zh-Hant": "100%",
+                  "en": "100%",
+                  "ja": "100%"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_local_tone",
+          "option": {
+            "key": "neural_rendering_skin_detail",
+            "label": {
+              "zh-CN": "皮肤细节",
+              "zh-Hant": "皮膚細節",
+              "en": "Skin detail",
+              "ja": "肌のディテール"
+            },
+            "description": {
+              "zh-CN": "单独调整角色皮肤的细节强度。",
+              "zh-Hant": "單獨調整角色皮膚的細節強度。",
+              "en": "Adjust character skin detail independently of the environment.",
+              "ja": "背景とは別にキャラクターの肌の質感を調整します。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "auto",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "自动",
+                  "zh-Hant": "自動",
+                  "en": "Auto",
+                  "ja": "自動"
+                }
+              },
+              {
+                "value": "0%",
+                "label": {
+                  "zh-CN": "0%",
+                  "zh-Hant": "0%",
+                  "en": "0%",
+                  "ja": "0%"
+                }
+              },
+              {
+                "value": "25%",
+                "label": {
+                  "zh-CN": "25%",
+                  "zh-Hant": "25%",
+                  "en": "25%",
+                  "ja": "25%"
+                }
+              },
+              {
+                "value": "50%",
+                "label": {
+                  "zh-CN": "50%",
+                  "zh-Hant": "50%",
+                  "en": "50%",
+                  "ja": "50%"
+                }
+              },
+              {
+                "value": "75%",
+                "label": {
+                  "zh-CN": "75%",
+                  "zh-Hant": "75%",
+                  "en": "75%",
+                  "ja": "75%"
+                }
+              },
+              {
+                "value": "100%",
+                "label": {
+                  "zh-CN": "100%",
+                  "zh-Hant": "100%",
+                  "en": "100%",
+                  "ja": "100%"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_skin_detail",
+          "option": {
+            "key": "neural_rendering_auto_mask",
+            "label": {
+              "zh-CN": "自动遮罩",
+              "zh-Hant": "自動遮罩",
+              "en": "Automatic masking",
+              "ja": "自動マスク"
+            },
+            "description": {
+              "zh-CN": "自动为角色和前景物体生成遮罩。",
+              "zh-Hant": "自動為角色和前景物體產生遮罩。",
+              "en": "Automatically mask characters and foreground objects.",
+              "ja": "キャラクターと前景の物体を自動でマスクします。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "on",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "开启",
+                  "zh-Hant": "開啟",
+                  "en": "On",
+                  "ja": "オン"
+                }
+              },
+              {
+                "value": "off",
+                "label": {
+                  "zh-CN": "关闭",
+                  "zh-Hant": "關閉",
+                  "en": "Off",
+                  "ja": "オフ"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        },
+        {
+          "sectionId": "super-resolution",
+          "after": "neural_rendering_auto_mask",
+          "option": {
+            "key": "neural_rendering_preset",
+            "label": {
+              "zh-CN": "神经渲染预设",
+              "zh-Hant": "神經算繪預設",
+              "en": "Neural rendering preset",
+              "ja": "ニューラルレンダリングのプリセット"
+            },
+            "description": {
+              "zh-CN": "预设 B 比预设 A 负载更低、速度更快。",
+              "zh-Hant": "預設 B 比預設 A 負載更低、速度更快。",
+              "en": "Preset B is faster and uses fewer resources than A.",
+              "ja": "プリセット B は A より軽く、高速です。"
+            },
+            "kind": "select",
+            "target": "ini",
+            "section": "picture",
+            "default": "default",
+            "defaultAlias": "auto",
+            "choices": [
+              {
+                "value": "default",
+                "label": {
+                  "zh-CN": "自动",
+                  "zh-Hant": "自動",
+                  "en": "Auto",
+                  "ja": "自動"
+                }
+              },
+              {
+                "value": "A",
+                "label": {
+                  "zh-CN": "A",
+                  "zh-Hant": "A",
+                  "en": "A",
+                  "ja": "A"
+                }
+              },
+              {
+                "value": "B",
+                "label": {
+                  "zh-CN": "B",
+                  "zh-Hant": "B",
+                  "en": "B",
+                  "ja": "B"
+                }
+              }
+            ],
+            "dependsOn": {
+              "key": "neural_rendering",
+              "equals": "on"
+            }
+          }
+        }
+      ]
     }
   ]
 }

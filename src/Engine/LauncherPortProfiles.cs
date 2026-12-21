@@ -39,6 +39,7 @@ internal sealed class PortProfileOption
     internal IReadOnlyDictionary<string, string> Descriptions { get; init; } = new Dictionary<string, string>();
     internal IReadOnlyDictionary<string, string> Placeholders { get; init; } = new Dictionary<string, string>();
     internal string DefaultValue { get; init; } = string.Empty;
+    internal string DefaultAlias { get; init; } = string.Empty;
     internal IReadOnlyList<PortProfileChoice> Choices { get; init; } = [];
     internal double? Min { get; init; }
     internal double? Max { get; init; }
@@ -472,7 +473,7 @@ internal static class LauncherPortProfiles
                 }
 
                 online.Complete(false);
-                IReadOnlyList<PortLaunchProfile> parsed = ParseCatalog(body);
+                IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(body);
                 if (parsed.Count == 0)
                 {
                     const string invalidReason = "云端专项配置档为空或格式无效";
@@ -545,12 +546,20 @@ internal static class LauncherPortProfiles
     internal static PortLaunchProfile? ResolveForRepo(string? repo, IReadOnlyList<PortLaunchProfile> catalog,
         RepositoryVersion? version = null, RepositoryRecord? record = null, string? portDir = null)
     {
+        // Published 0.9 builds still reference the 0.8 profile, including in offline snapshots.
+        bool use09 = string.Equals(repo?.Trim(), "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
+            && version is not null && (Is09(version.Name) || Is09(version.Label));
+        static bool Is09(string value) => value.TrimStart('v', 'V').StartsWith("0.9.", StringComparison.Ordinal);
+        PortLaunchProfile? variant = use09 ? FindById("vodka-09", catalog) : null;
         string? overrideJson = version?.LaunchProfileJson ?? record?.LaunchProfileJson ?? ReadDiskOverrideJson(portDir);
         if (!string.IsNullOrWhiteSpace(overrideJson))
         {
-            if (TryResolveOverride(overrideJson, catalog, out PortLaunchProfile? overridden))
+            if (TryResolveOverride(overrideJson, catalog, variant, out PortLaunchProfile? overridden))
                 return overridden;
         }
+
+        if (variant is not null)
+            return variant;
 
         string trimmedRepo = (repo ?? string.Empty).Trim();
         if (trimmedRepo.Length == 0 || string.Equals(trimmedRepo, "local", StringComparison.OrdinalIgnoreCase))
@@ -625,6 +634,12 @@ internal static class LauncherPortProfiles
         if (raw is null)
             return option.DefaultValue;
         string trimmed = raw.Trim();
+        // F10 may save the explicit engine default instead of omitting the INI entry.
+        if (option.DefaultAlias.Length > 0 && trimmed.Equals(option.DefaultAlias, StringComparison.OrdinalIgnoreCase))
+            return option.DefaultValue;
+        if (profile.Id == "vodka-09" && option.Key is "streamBudget" or "cardBudget"
+            && (!int.TryParse(trimmed, out int mb) || (option.Min is { } min && mb < min)))
+            return option.DefaultValue;
         if (trimmed.Length == 0 && !option.Nullable)
             return option.DefaultValue;
         return trimmed;
@@ -710,7 +725,7 @@ internal static class LauncherPortProfiles
         foreach (PortProfileOption option in profile.AllOptions())
         {
             if (!string.Equals(option.Target, "env", StringComparison.OrdinalIgnoreCase)
-                || option.SpecialRule.Length > 0)
+                || option.SpecialRule.Length > 0 || (profile.Id == "vodka-09" && option.Key == "rain_fix"))
                 continue;
             if (!EvaluateCondition(option.DependsOn, ValueOf))
                 continue;
@@ -1181,11 +1196,38 @@ internal static class LauncherPortProfiles
             return [];
 
         var result = new List<PortLaunchProfile>();
-        foreach (JsonNode? node in array)
+        foreach (JsonObject node in array.OfType<JsonObject>())
         {
-            PortLaunchProfile? parsed = ParseProfile(node as JsonObject);
+            // Catalog variants extend a preceding profile using the same rules as version overrides.
+            string parent = Text(node["extends"]);
+            PortLaunchProfile? parsed = parent.Length == 0 ? ParseProfile(node)
+                : Text(node["id"]).Length > 0 && FindById(parent, result) is { } basis
+                    ? MergeOverride(basis, node) : null;
             if (parsed is not null)
                 result.Add(parsed);
+        }
+        return result;
+    }
+
+    internal static IReadOnlyList<PortLaunchProfile> ParseCloudCatalog(string json)
+    {
+        var profiles = ParseCatalog(json);
+        // The pre-0.9 cloud catalog can arrive after startup or from disk. Retain
+        // its 0.8 edits when building the variant. Explicit cloud profiles win.
+        if (FindById("vodka-08", profiles) is not { } basis
+            || (FindById("vodka-09", profiles) is not null && FindById("victory-bogdy", profiles) is not null))
+            return profiles;
+
+        string embedded = ReadEmbeddedCatalogJson();
+        if (embedded.Length == 0 || JsonNode.Parse(embedded)?["profiles"] is not JsonArray bundled)
+            return profiles;
+        var result = profiles.ToList();
+        foreach (JsonObject node in bundled.OfType<JsonObject>())
+        {
+            string id = Text(node["id"]);
+            if (FindById(id, profiles) is not null) continue;
+            if (id == "vodka-09") result.Add(MergeOverride(basis, node));
+            if (id == "victory-bogdy" && ParseProfile(node) is { } bogdy) result.Add(bogdy);
         }
         return result;
     }
@@ -1283,7 +1325,7 @@ internal static class LauncherPortProfiles
             }
 
             string json = File.ReadAllText(dataPath, Encoding.UTF8);
-            IReadOnlyList<PortLaunchProfile> parsed = ParseCatalog(json);
+            IReadOnlyList<PortLaunchProfile> parsed = ParseCloudCatalog(json);
             if (parsed.Count == 0)
                 return false;
 
@@ -1380,8 +1422,12 @@ internal static class LauncherPortProfiles
     }
 
     private static bool TryResolveOverride(string rawJson, IReadOnlyList<PortLaunchProfile> catalog,
-        out PortLaunchProfile? profile)
+        PortLaunchProfile? variant, out PortLaunchProfile? profile)
     {
+        PortLaunchProfile? Lookup(string id) =>
+            variant is not null && id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
+                ? variant : FindById(id, catalog);
+
         profile = null;
         JsonNode? node;
         try
@@ -1411,7 +1457,7 @@ internal static class LauncherPortProfiles
                     profile = null;
                     return true;
                 }
-                profile = FindById(trimmed, catalog);
+                profile = Lookup(trimmed);
                 return profile is not null;
             }
             return false;
@@ -1423,7 +1469,7 @@ internal static class LauncherPortProfiles
         string extendsId = Text(obj["extends"]);
         if (extendsId.Length > 0)
         {
-            PortLaunchProfile? baseProfile = FindById(extendsId, catalog);
+            PortLaunchProfile? baseProfile = Lookup(extendsId);
             if (baseProfile is null)
                 return false;
             profile = MergeOverride(baseProfile, obj);
@@ -1448,7 +1494,7 @@ internal static class LauncherPortProfiles
             }
         }
 
-        var addRules = new List<(string PageId, string SectionId, bool Prepend, PortProfileOption Option)>();
+        var addRules = new List<(string PageId, string SectionId, string After, bool Prepend, PortProfileOption Option)>();
         if (patch["addOptions"] is JsonArray addNodes)
         {
             foreach (JsonObject entry in addNodes.OfType<JsonObject>())
@@ -1459,7 +1505,7 @@ internal static class LauncherPortProfiles
                 string pageId = Text(entry["pageId"]);
                 string sectionId = Text(entry["sectionId"]);
                 bool prepend = string.Equals(Text(entry["position"]), "start", StringComparison.OrdinalIgnoreCase);
-                addRules.Add((pageId, sectionId, prepend, parsed));
+                addRules.Add((pageId, sectionId, Text(entry["after"]), prepend, parsed));
             }
         }
 
@@ -1496,6 +1542,9 @@ internal static class LauncherPortProfiles
                         string.Equals(o.Key, rule.Option.Key, StringComparison.OrdinalIgnoreCase));
                     if (existingIdx >= 0)
                         options[existingIdx] = rule.Option;
+                    else if (rule.After.Length > 0 && options.FindIndex(o =>
+                        string.Equals(o.Key, rule.After, StringComparison.OrdinalIgnoreCase)) is int anchor && anchor >= 0)
+                        options.Insert(anchor + 1, rule.Option);
                     else if (rule.Prepend)
                         options.Insert(0, rule.Option);
                     else
@@ -1553,7 +1602,9 @@ internal static class LauncherPortProfiles
             Descriptions = patch["description"] is not null ? LocaleMap(patch["description"]) : baseProfile.Descriptions,
             Badges = patch["badge"] is not null ? LocaleMap(patch["badge"]) : baseProfile.Badges,
             Storage = storage,
-            KeybindSchema = patch["keybindSchema"] is JsonObject kb ? ParseKeybindSchema(kb) : baseProfile.KeybindSchema,
+            KeybindSchema = patch["keybindSchema"] is JsonObject kb ? ParseKeybindSchema(kb)
+                : Text(patch["id"]) == "vodka-09" && baseProfile.Id == "vodka-08"
+                    ? Vodka09Bindings.Extend(baseProfile.KeybindSchema) : baseProfile.KeybindSchema,
             Pages = pages,
             SidecarRule = patch["sidecarRule"] is JsonObject sr ? ParseSidecarRule(sr) : baseProfile.SidecarRule,
         };
@@ -1567,6 +1618,7 @@ internal static class LauncherPortProfiles
         Descriptions = ov["description"] is not null ? LocaleMap(ov["description"]) : baseOpt.Descriptions,
         Placeholders = ov["placeholder"] is not null ? LocaleMap(ov["placeholder"]) : baseOpt.Placeholders,
         DefaultValue = ov["default"] is not null ? ScalarText(ov["default"]) : baseOpt.DefaultValue,
+        DefaultAlias = ov["defaultAlias"] is not null ? ScalarText(ov["defaultAlias"]) : baseOpt.DefaultAlias,
         Choices = ov["choices"] is JsonArray ? ParseChoices(ov["choices"]) : baseOpt.Choices,
         Min = OptionalNumber(ov["min"]) ?? baseOpt.Min,
         Max = OptionalNumber(ov["max"]) ?? baseOpt.Max,
@@ -2116,6 +2168,7 @@ internal static class LauncherPortProfiles
             Descriptions = LocaleMap(obj["description"]),
             Placeholders = LocaleMap(obj["placeholder"]),
             DefaultValue = ScalarText(obj["default"]),
+            DefaultAlias = ScalarText(obj["defaultAlias"]),
             Choices = ParseChoices(obj["choices"]),
             Min = OptionalNumber(obj["min"]),
             Max = OptionalNumber(obj["max"]),

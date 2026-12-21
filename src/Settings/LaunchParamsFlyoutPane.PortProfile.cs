@@ -523,6 +523,8 @@ public sealed partial class LaunchParamsFlyoutPane
                             return true;
                         return o.Key.Contains(query, StringComparison.OrdinalIgnoreCase)
                             || o.Label(locale).Contains(query, StringComparison.OrdinalIgnoreCase)
+                            || (VodkaAspectEditor.Supports(profile, o)
+                                && VodkaAspectEditor.Label(locale).Contains(query, StringComparison.OrdinalIgnoreCase))
                             || o.Description(locale).Contains(query, StringComparison.OrdinalIgnoreCase);
                     })
                     .ToList();
@@ -900,6 +902,16 @@ public sealed partial class LaunchParamsFlyoutPane
                     selectedIndex = i;
             }
             combo.SelectedIndex = selectedIndex;
+            if (VodkaAspectEditor.Supports(profile, option))
+            {
+                AutomationProperties.SetAutomationId(combo, "PortOption_resolution");
+                ComboBox aspect = VodkaAspectEditor.Attach(combo, _activeFlyoutRepo, locale);
+                aspect.Style = comboStyle;
+                aspect.GotFocus += FocusStop_GotFocus;
+                stack.Children.Insert(0, new TextBlock { Text = VodkaAspectEditor.Label(locale), Style = labelStyle });
+                stack.Children.Insert(1, aspect);
+                _flyoutFocusStops.Add(aspect);
+            }
             stack.Children.Add(combo);
             if (desc.Length > 0)
                 stack.Children.Add(new TextBlock { Text = desc, Style = hintStyle });

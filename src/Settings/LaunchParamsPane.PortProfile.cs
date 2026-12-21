@@ -935,6 +935,7 @@ public sealed partial class LaunchParamsPane
                     option.TargetKey,
                     option.Label(locale),
                     option.Description(locale),
+                    VodkaAspectEditor.Supports(profile, option) ? VodkaAspectEditor.Label(locale) : string.Empty,
                     sectionTitle,
                     choiceHaystack).ToLowerInvariant();
                 searchableEntries.Add(new SearchableOptionEntry
@@ -1196,6 +1197,21 @@ public sealed partial class LaunchParamsPane
             }
 
             SelectComboTag(combo, currentValue, option.DefaultValue);
+            if (VodkaAspectEditor.Supports(profile, option))
+            {
+                ComboBox aspect = VodkaAspectEditor.Attach(combo, _activeRepo, locale);
+                rowStack.Children.Insert(0, new TextBlock
+                {
+                    Text = VodkaAspectEditor.Label(locale),
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (Brush)Resources["PaneTextBrush"],
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                rowStack.Children.Insert(1, aspect);
+                _profileComboBoxes.Add(aspect);
+                _subPageFocusStops.Add(aspect);
+            }
 
             var choiceHint = new TextBlock
             {

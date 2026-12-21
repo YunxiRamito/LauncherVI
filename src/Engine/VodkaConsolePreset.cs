@@ -2,16 +2,16 @@ using System.IO;
 
 namespace LauncherVI.Engine;
 
-// VODKA 0.8.0 / 0.8.1, launcher/src/graphics-presets.ts. PS5 Pro is a UI
+// VODKA 0.8.x / 0.9.0-rc.4, launcher/src/graphics-presets.ts. PS5 Pro is a UI
 // preset, never a CLI token. Keep the shared cloud profile and persisted
 // console value usable by older launchers and by the other VODKA builds.
-internal static class VodkaConsolePreset
+internal sealed class VodkaConsolePreset
 {
     internal const string Pro = "ps5-pro";
 
     internal static bool Supports(string repo, PortLaunchProfile profile, PortProfileOption option) =>
         string.Equals(repo, "skuza-oss/vodka", StringComparison.OrdinalIgnoreCase)
-        && profile.Id == "vodka-08" && profile.Storage.SettingsIni is not null
+        && profile.Id is "vodka-08" or "vodka-09" && profile.Storage.SettingsIni is not null
         && option is { Key: "console", Target: "cli", CliFlag: "--console", Kind: "select" }
         && option.Choices.Any(c => c.Value == "series-x") && option.Choices.Any(c => c.Value == "series-s");
 
@@ -91,7 +91,13 @@ internal static class VodkaConsolePreset
         && Details.Count(pair => ini.Get("untested", pair.Key) == pair.Value) > Details.Length / 2
             ? Pro : console;
 
-    private static bool Edit(PortIniDocument ini, string current, string selected, bool nvidia)
+    // 0.9 remembers the values replaced by Pro for one return to Xbox within
+    // this session. Both menus share the session, but not across data paths.
+    private sealed record Snapshot(string Path, Dictionary<string, string> Values);
+    private Snapshot? _beforePro;
+
+    private static bool Edit(PortIniDocument ini, string current, string selected, bool nvidia,
+        Snapshot? capture, Snapshot? restore)
     {
         bool enable = selected == Pro;
         if (!enable && DisplayValue(current, ini) != Pro)
@@ -100,9 +106,15 @@ internal static class VodkaConsolePreset
         bool changed = false;
         void Override(string section, string key, string value, string fallback = "default")
         {
+            string prior = ini.Get(section, key) ?? "default";
+            if (enable && capture is not null && prior is not ("" or "default"))
+                capture.Values[key] = prior;
             // Leave custom changes made after applying the preset untouched.
-            if (enable || ini.Get(section, key) == value)
-                changed |= ini.SetOrElide(section, key, enable ? value : fallback);
+            if (!enable && prior != value)
+                return;
+            if (!enable && restore is not null && restore.Values.TryGetValue(key, out string? saved))
+                fallback = saved;
+            changed |= ini.SetOrElide(section, key, enable ? value : fallback);
         }
 
         foreach (var (key, value) in Details)
@@ -113,7 +125,7 @@ internal static class VodkaConsolePreset
         return changed;
     }
 
-    internal static bool TrySave(string path, string current, string selected, bool nvidia,
+    internal bool TrySave(PortLaunchProfile profile, string path, string current, string selected, bool nvidia,
         Func<string, bool> saveConsole, ref PortIniDocument? settings, out string error)
     {
         error = string.Empty;
@@ -125,7 +137,12 @@ internal static class VodkaConsolePreset
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { text = null; }
 
             var candidate = PortIniDocument.Parse(text ?? "");
-            bool changed = Edit(candidate, current, selected, nvidia);
+            bool remember = profile.Id == "vodka-09";
+            bool samePath = string.Equals(_beforePro?.Path, path, StringComparison.OrdinalIgnoreCase);
+            var capture = remember && selected == Pro && DisplayValue(current, candidate) != Pro
+                ? new Snapshot(path, new()) : null;
+            var restore = remember && samePath && selected != Pro ? _beforePro : null;
+            bool changed = Edit(candidate, current, selected, nvidia, capture, restore);
             if (changed && !candidate.TrySaveAtomic(path, out error))
                 return false;
 
@@ -142,6 +159,9 @@ internal static class VodkaConsolePreset
                 settings = PortIniDocument.Load(path);
                 return false;
             }
+            // Consume only after both writes succeeded, so a failed exit can be retried.
+            if (capture is not null || (samePath && (!remember || selected != Pro)))
+                _beforePro = capture;
             settings = candidate;
             return true;
         }

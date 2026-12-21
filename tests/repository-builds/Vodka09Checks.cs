@@ -1,0 +1,75 @@
+using LauncherVI.Engine;
+
+internal static class Vodka09Checks
+{
+    internal static void Run(string root, Action<bool, string> check)
+    {
+        const string repo = "skuza-oss/vodka";
+        var v09 = new RepositoryVersion { Name = "0.9.0-rc.4", Label = "v0.9.0-rc.4", LaunchProfileJson = "\"vodka-08\"" };
+        var v08 = new RepositoryVersion { Name = "0.8.1.1", Label = "v0.8.1.1", LaunchProfileJson = "\"vodka-08\"" };
+        var profile = LauncherPortProfiles.ResolveForRepo(repo, v09)!;
+        var old = LauncherPortProfiles.ResolveForRepo(repo, v08)!;
+        check(profile.Id == "vodka-09" && old.Id == "vodka-08"
+            && LauncherPortProfiles.ResolveForRepo("other/random", new RepositoryVersion
+            { Name = "0.9.0-rc.4" }) is null,
+            "select the 0.9 menu for the original repository only");
+        check(LauncherPortProfiles.ResolveForRepo(repo, new RepositoryVersion
+        { Name = "0.9.0", LaunchProfileJson = "false" }) is null,
+            "an explicit no-profile version contract is preserved");
+        check(LauncherPortProfiles.ResolveForRepo(repo, new RepositoryVersion
+        { Name = "0.9.0", LaunchProfileJson = "\"vodka\"" }) is { Id: "vodka" },
+            "an explicit different profile remains respected");
+
+        var options = profile.AllOptions().ToDictionary(o => o.Key, StringComparer.OrdinalIgnoreCase);
+        string[] sizes = "5120x2160 5120x1440 3840x2400 3840x2160 3840x1600 3840x1080 3440x1440 2880x1920 2880x1800 2560x1600 2560x1440 2560x1080 2160x1440 1920x1200 1920x1080 1680x1050 1664x936 1600x1200 1600x900 1440x1080 1440x900 1280x960 1280x800 1280x720".Split(' ');
+        check(sizes.All(s => options["resolution"].Choices.Any(c => c.Value == s))
+            && options["resolution"].Choices.Count == 25, "resolution includes Auto and all 24 upstream sizes");
+        check(new[] { "16:9", "16:10", "21:9", "32:9", "3:2", "4:3" }
+            .All(r => VodkaAspectRatio.Groups.Contains(r))
+            && VodkaAspectRatio.Group("5120x2160") == "21:9"
+            && VodkaAspectRatio.Group("3840x2400") == "16:10",
+            "ratio groups match upstream for ultrawide and tall modes");
+
+        string[] locales = ["zh-CN", "zh-Hant", "en", "ja"];
+        string[] addedIni = ["frame_pacing", "color_filter", "panel_key", "neural_rendering_passes",
+            "neural_rendering_style", "neural_rendering_strength", "neural_rendering_detail",
+            "neural_rendering_local_tone", "neural_rendering_skin_detail", "neural_rendering_auto_mask",
+            "neural_rendering_preset"];
+        check(addedIni.All(k => options.ContainsKey(k) && options[k].Target == "ini"
+                && options[k].Section == "picture" && locales.All(l => options[k].Labels.ContainsKey(l))
+                && options[k].Choices.Count >= 2)
+            && options["neural_rendering_scale"].DependsOn?.Key == "neural_rendering",
+            "new picture controls have four locales and preserve the neural-rendering dependency");
+        check(options["noLetterbox"].TargetKey == "LARP_NO_LETTERBOX"
+            && options["noLetterbox"].DefaultValue == "false"
+            && options["ultrawide"].DependsOn?.Key == "resolution"
+            && options["rain_fix"].DefaultValue == "true"
+            && options["streamBudget"].Min == 512 && options["cardBudget"].Min == 512,
+            "0.9 launch controls use upstream defaults and minimum memory budgets");
+        check(old.FindOption("frame_pacing") is null && old.FindOption("noLetterbox") is null,
+            "0.9-only options do not alter the 0.8 menu");
+
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["resolution"] = "3440x1440", ["ultrawide"] = "true", ["noLetterbox"] = "true",
+            ["rain_fix"] = "true", ["streamBudget"] = "256", ["cardBudget"] = "8192",
+        };
+        var plan = LauncherPortProfiles.ApplyToLaunchPlan(profile, new LaunchPlan
+        { Args = ["run", "vodka.exe"], Env = { ["LARP_GAME_DIR"] = root } }, values,
+            root, root, root, applySidecars: false);
+        check(plan.Env["LARP_RESOLUTION"] == "3440x1440" && plan.Env["LARP_ULTRAWIDE"] == "0"
+            && plan.Env["LARP_NO_LETTERBOX"] == "1" && plan.Env["LARP_RAIN_FIX"] == "1",
+            "fixed resolution, letterbox and Rain Fix emit the expected launch environment");
+        check(!plan.Args.Contains("--stream-budget") && plan.Args.Contains("--card-budget")
+            && plan.Args[plan.Args.IndexOf("--card-budget") + 1] == "8192",
+            "memory limits below 512 MiB are ignored and valid budgets pass through");
+
+        string staleCloud = """{"profiles":[{"id":"vodka-08","matchRepos":["skuza-oss/vodka"],"pages":[]}]}""";
+        var refreshed = LauncherPortProfiles.ParseCloudCatalog(staleCloud);
+        check(LauncherPortProfiles.FindById("vodka-09", refreshed) is { Id: "vodka-09" }
+            && LauncherPortProfiles.FindById("victory-bogdy", refreshed) is not null,
+            "an older cloud catalog retains the new 0.9 and Bogdy profiles");
+
+        Vodka09BindingChecks.Run(profile, check);
+    }
+}

@@ -25,6 +25,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPipelineWarmup.cs" Link="LauncherPipelineWarmup.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortIniStore.cs" Link="LauncherPortIniStore.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherControlsIni.cs" Link="LauncherControlsIni.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/Vodka09Bindings.cs" Link="Vodka09Bindings.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortProfiles.cs" Link="LauncherPortProfiles.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherGpuInventory.cs" Link="LauncherGpuInventory.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherLarpLaunch.cs" Link="LauncherLarpLaunch.cs" />

@@ -25,10 +25,11 @@ internal static class VodkaConsoleChecks
         File.WriteAllText(path, original);
         PortIniDocument? ini = null;
         string console = "series-s";
-        bool Select(string value, bool nvidia = true) => VodkaConsolePreset.TrySave(path, console, value,
+        var session = new VodkaConsolePreset();
+        bool Select(string value, bool nvidia = true) => session.TrySave(profile, path, console, value,
             nvidia, key => { console = key; return true; }, ref ini, out _);
 
-        check(!VodkaConsolePreset.TrySave(path, console, "ps5-pro", true, _ => false, ref ini, out _)
+        check(!session.TrySave(profile, path, console, "ps5-pro", true, _ => false, ref ini, out _)
             && File.ReadAllText(path) == original, "failed console save restores INI");
         check(Select("series-x") && Select("series-s") && File.ReadAllText(path) == original,
             "switching between Xbox consoles leaves custom graphics alone");
@@ -58,5 +59,48 @@ internal static class VodkaConsoleChecks
             && ini.Get("picture", "reflex") is null && Select("series-s", false)
             && console == "series-s" && ini.GetSection("untested").Count == 0,
             "non-NVIDIA hardware and reset to Series S");
+
+        var next = LauncherPortProfiles.FindById("vodka-09")!;
+        var console09 = next.FindOption("console")!;
+        check(VodkaConsolePreset.Supports(repo, next, console09)
+            && VodkaConsolePreset.Choices(console09).Count(c => c.Value == "ps5-pro") == 1
+            && !VodkaConsolePreset.Supports("fork/vodka", next, console09),
+            "0.9 exposes a single Pro choice only on the original repository");
+        string path09 = LauncherPortIniStore.ResolveSettingsIniPath(next, root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path09)!);
+        const string before = "[picture]\nray_reconstruction = on\nreflex = off\n"
+            + "[untested]\nbvh_quality = high\ntexture_streaming_quality = high\n";
+        bool Select09(string id) => session.TrySave(next, path09, console, id, true,
+            key => { console = key; return true; }, ref ini, out _);
+        foreach (string xbox in new[] { "series-x", "series-s" })
+        {
+            File.WriteAllText(path09, before);
+            check(Select09("ps5-pro") && console == "series-x" && ini!.GetSection("untested").Count == 47
+                && ini.Get("untested", "texture_streaming_quality") == "medium",
+                "0.9 applies Pro before returning to " + xbox);
+            ini!.Set("untested", "water_quality", "low");
+            ini.SaveAtomic(path09);
+            string pro = File.ReadAllText(path09);
+            check(!session.TrySave(next, path09, console, "series-s", true, _ => false, ref ini, out _)
+                && File.ReadAllText(path09) == pro, "failed exit retains the Pro snapshot");
+            check(Select09(xbox) && console == xbox && ini!.Get("picture", "ray_reconstruction") == "on"
+                && ini.Get("picture", "reflex") == "off" && ini.Get("untested", "bvh_quality") == "high"
+                && ini.Get("untested", "texture_streaming_quality") == "high"
+                && ini.Get("untested", "water_quality") == "low" && ini.Get("untested", "map_msaa") is null,
+                "0.9 restores previous overrides and preserves in-game changes on " + xbox);
+            File.WriteAllText(path09, pro);
+            console = "series-x";
+            check(Select09(xbox) && ini!.Get("untested", "bvh_quality") is null,
+                "0.9 restores the snapshot only once");
+        }
+
+        File.WriteAllText(path09, before);
+        check(Select09("ps5-pro"), "0.9 enters Pro for path isolation check");
+        string other = Path.Combine(root, "other.ini");
+        File.Copy(path09, other);
+        check(session.TrySave(next, other, console, "series-x", true, _ => true, ref ini, out _)
+            && ini!.Get("untested", "bvh_quality") is null, "0.9 snapshot never crosses data directories");
+        check(session.TrySave(profile, path09, console, "series-x", true, _ => true, ref ini, out _)
+            && ini!.Get("untested", "bvh_quality") is null, "0.8 never restores a 0.9 snapshot");
     }
 }

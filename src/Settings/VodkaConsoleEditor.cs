@@ -5,6 +5,8 @@ namespace LauncherVI;
 // Both menus use the same two-file edit and restore the previous selection on failure.
 internal static class VodkaConsoleEditor
 {
+    private static readonly VodkaConsolePreset Session = new();
+
     internal static bool TrySave(string repo, PortLaunchProfile profile, PortProfileOption option,
         string selected, string? installDir, ref PortIniDocument? ini, out string error)
     {
@@ -19,7 +21,7 @@ internal static class VodkaConsoleEditor
         }
 
         string path = LauncherPortIniStore.ResolveSettingsIniPath(profile, installDir: installDir);
-        return VodkaConsolePreset.TrySave(path, previous ?? option.DefaultValue, selected,
+        return Session.TrySave(profile, path, previous ?? option.DefaultValue, selected,
             LauncherGpuVendors.Detect() == LauncherRepositoryBrands.Nvidia, SaveConsole, ref ini, out error);
     }
 }

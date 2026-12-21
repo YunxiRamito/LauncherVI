@@ -100,6 +100,17 @@ if (args is ["--graphics-advice"])
     finally { Directory.Delete(removalRoot, recursive: true); }
 }
 
+if (args is ["--vodka-09"])
+{
+    try
+    {
+        Vodka09Checks.Run(removalDataDir, Check);
+        Console.WriteLine($"VODKA 0.9: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--vodka-console"])
 {
     try
@@ -3172,7 +3183,7 @@ try
 
     // 4. 真实内嵌 launch-profiles.json.gz：7 份自动匹配配置档和 1 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 8, $"embedded launch-profiles.json loads all 8 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 9, $"embedded launch-profiles.json loads all 9 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
@@ -3197,19 +3208,39 @@ try
     {
         foreach (string lang in new[] { "zh-CN", "zh-Hant", "en", "ja" })
         {
-            if (!p.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+            if (!p.Titles.ContainsKey(lang))
+            {
+                allFourLangsPresent = false;
+                Console.WriteLine($"MISSING PROFILE LANGUAGE {p.Id}.title {lang}");
+            }
             foreach (PortProfilePage pg in p.Pages)
             {
-                if (!pg.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+                if (!pg.Titles.ContainsKey(lang))
+                {
+                    allFourLangsPresent = false;
+                    Console.WriteLine($"MISSING PAGE LANGUAGE {p.Id}/{pg.Id}.title {lang}");
+                }
                 foreach (PortProfileSection sec in pg.Sections)
                 {
-                    if (!sec.Titles.ContainsKey(lang)) allFourLangsPresent = false;
+                    if (!sec.Titles.ContainsKey(lang))
+                    {
+                        allFourLangsPresent = false;
+                        Console.WriteLine($"MISSING SECTION LANGUAGE {p.Id}/{pg.Id}/{sec.Id}.title {lang}");
+                    }
                     foreach (PortProfileOption opt in sec.Options)
                     {
-                        if (!opt.Labels.ContainsKey(lang)) allFourLangsPresent = false;
+                        if (!opt.Labels.ContainsKey(lang))
+                        {
+                            allFourLangsPresent = false;
+                            Console.WriteLine($"MISSING OPTION LANGUAGE {p.Id}/{pg.Id}/{sec.Id}/{opt.Key}.label {lang}");
+                        }
                         foreach (PortProfileChoice ch in opt.Choices)
                         {
-                            if (!ch.Labels.ContainsKey(lang)) allFourLangsPresent = false;
+                            if (!ch.Labels.ContainsKey(lang))
+                            {
+                                allFourLangsPresent = false;
+                                Console.WriteLine($"MISSING CHOICE LANGUAGE {p.Id}/{pg.Id}/{sec.Id}/{opt.Key}/{ch.Value}.label {lang}");
+                            }
                         }
                     }
                 }
@@ -3644,8 +3675,8 @@ try
     try
     {
         LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-        Check(LauncherPortProfiles.BuiltInProfiles.Count == 8,
-            "initial state loads 8 embedded profiles when cloud cache absent");
+        Check(LauncherPortProfiles.BuiltInProfiles.Count == 9,
+            "initial state loads 9 embedded profiles when cloud cache absent");
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
@@ -3754,7 +3785,7 @@ try
             string metaPath = Path.Combine(cloudCacheDir, "launch-profiles-cache.meta.json");
             File.WriteAllText(metaPath, """{"etag":"\"old\"","contentHash":"abc","bundledHash":"OUTDATED_BUNDLED_HASH"}""", new UTF8Encoding(false));
             LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-            Check(LauncherPortProfiles.BuiltInProfiles.Count == 8
+            Check(LauncherPortProfiles.BuiltInProfiles.Count == 9
                   && LauncherPortProfiles.ResolveForRepo("cloud/demo-port") is null
                   && LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" },
                 "stale cloud cache from older bundledHash never shadows newer embedded launch-profiles.json");
