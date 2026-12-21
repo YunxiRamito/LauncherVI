@@ -959,7 +959,10 @@ public sealed partial class LaunchParamsPane
         bool modified = LauncherPortProfiles.IsModified(profile, option, stored, _settingsIni, _controlsIni);
 
         string label = option.Label(locale);
-        string description = option.Description(locale);
+        bool vodkaConsole = VodkaConsolePreset.Supports(_activeRepo, profile, option);
+        if (vodkaConsole)
+            currentValue = VodkaConsolePreset.DisplayValue(currentValue, _settingsIni);
+        string description = vodkaConsole ? VodkaConsolePreset.Hint(locale) : option.Description(locale);
 
         var modifiedDot = new Ellipse
         {
@@ -1177,7 +1180,8 @@ public sealed partial class LaunchParamsPane
             AutomationProperties.SetName(combo, label);
 
             string defaultSuffix = TextOr("portProfileDefaultSuffix", "（默认）");
-            foreach (PortProfileChoice choice in option.Choices)
+            var choices = vodkaConsole ? VodkaConsolePreset.Choices(option) : option.Choices;
+            foreach (PortProfileChoice choice in choices)
             {
                 string choiceLabel = choice.Label(locale);
                 bool isDefault = string.Equals(choice.Value, option.DefaultValue, StringComparison.OrdinalIgnoreCase);
@@ -1651,7 +1655,19 @@ public sealed partial class LaunchParamsPane
         string saveError = string.Empty;
 
         string? installDir = CurrentProfileInstallDir();
-        if (target == "ini")
+        if (VodkaConsolePreset.Supports(_activeRepo, profile, option))
+        {
+            saveOk = VodkaConsoleEditor.TrySave(_activeRepo, profile, option, newValue, installDir,
+                ref _settingsIni, out saveError);
+            string console = LauncherRuntime.Settings.GetPortProfileValue(_activeRepo, option.Key) ?? option.DefaultValue;
+            _profileLoading = true;
+            try { binding.SyncControl(VodkaConsolePreset.DisplayValue(console, _settingsIni)); }
+            finally { _profileLoading = false; }
+            SetProfileSyncStatus(saveOk
+                ? TextOr("portProfileSavedSettings", "已自动保存启动配置")
+                : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
+        }
+        else if (target == "ini")
         {
             _settingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
             bool elideDefault = profile.Storage.SettingsIni?.ElideDefault ?? true;

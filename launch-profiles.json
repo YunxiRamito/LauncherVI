@@ -61697,6 +61697,1400 @@
           ]
         }
       ]
+    },
+    {
+      "id": "victory-bogdy",
+      "matchRepos": [
+        "ByBogdy/victory-bogdy"
+      ],
+      "matchPatterns": [],
+      "title": {
+        "zh-CN": "VIctory Bogdy 专属配置",
+        "zh-Hant": "VIctory Bogdy 專屬設定",
+        "en": "VIctory Bogdy settings",
+        "ja": "VIctory Bogdy 専用設定"
+      },
+      "badge": {
+        "zh-CN": "VIctory Bogdy",
+        "zh-Hant": "VIctory Bogdy",
+        "en": "VIctory Bogdy",
+        "ja": "VIctory Bogdy"
+      },
+      "description": {
+        "zh-CN": "画面设置与游戏内 F10 菜单共用。请退出游戏后再在此修改。",
+        "zh-Hant": "畫面設定與遊戲內 F10 選單共用。請結束遊戲後再在此修改。",
+        "en": "These graphics settings are shared with the in-game F10 menu. Close the game before editing them here.",
+        "ja": "画面設定はゲーム内の F10 メニューと共通です。ここで変更する前にゲームを終了してください。"
+      },
+      "storage": {
+        "dataLayout": "data-subdir",
+        "titleId": "7952987A",
+        "settingsIni": {
+          "relativePath": "{titleId}\\settings.ini",
+          "defaultKeyword": "default",
+          "elideDefault": true,
+          "delimiter": " = ",
+          "sections": [
+            "picture",
+            "textures"
+          ]
+        }
+      },
+      "pages": [
+        {
+          "id": "display",
+          "title": {
+            "zh-CN": "显示与帧率",
+            "zh-Hant": "顯示與幀率",
+            "en": "Display and FPS",
+            "ja": "画面とフレームレート"
+          },
+          "description": {
+            "zh-CN": "调整输出画面与刷新节奏。",
+            "zh-Hant": "調整輸出畫面與更新頻率。",
+            "en": "Adjust the display and frame timing.",
+            "ja": "出力画面とフレームの表示間隔を調整します。"
+          },
+          "iconGlyph": "",
+          "firstLaunch": true,
+          "sections": [
+            {
+              "id": "screen",
+              "title": {
+                "zh-CN": "屏幕输出",
+                "zh-Hant": "螢幕輸出",
+                "en": "Screen output",
+                "ja": "画面出力"
+              },
+              "description": {
+                "zh-CN": "选择适合显示器的分辨率、窗口模式和色彩范围。",
+                "zh-Hant": "選擇適合螢幕的解析度、視窗模式和色彩範圍。",
+                "en": "Choose a resolution, window mode and color range for your monitor.",
+                "ja": "モニターに合わせて解像度、表示モード、色の範囲を選びます。"
+              },
+              "options": [
+                {
+                  "key": "resolution",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "输出分辨率",
+                    "zh-Hant": "輸出解析度",
+                    "en": "Output resolution",
+                    "ja": "出力解像度"
+                  },
+                  "description": {
+                    "zh-CN": "降低分辨率可减轻显卡负担。更改后首次启动可能需要重新准备着色器。",
+                    "zh-Hant": "降低解析度可減輕顯示卡負擔。變更後首次啟動可能需要重新準備著色器。",
+                    "en": "Lower resolutions reduce GPU load. The next launch may require shader preparation.",
+                    "ja": "解像度を下げると GPU 負荷が軽くなります。変更後の初回起動時にシェーダーの準備が必要になる場合があります。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "5120x1440",
+                      "label": {
+                        "zh-CN": "5120×1440",
+                        "zh-Hant": "5120×1440",
+                        "en": "5120×1440",
+                        "ja": "5120×1440"
+                      }
+                    },
+                    {
+                      "value": "3840x2400",
+                      "label": {
+                        "zh-CN": "3840×2400",
+                        "zh-Hant": "3840×2400",
+                        "en": "3840×2400",
+                        "ja": "3840×2400"
+                      }
+                    },
+                    {
+                      "value": "3840x2160",
+                      "label": {
+                        "zh-CN": "3840×2160",
+                        "zh-Hant": "3840×2160",
+                        "en": "3840×2160",
+                        "ja": "3840×2160"
+                      }
+                    },
+                    {
+                      "value": "3840x1600",
+                      "label": {
+                        "zh-CN": "3840×1600",
+                        "zh-Hant": "3840×1600",
+                        "en": "3840×1600",
+                        "ja": "3840×1600"
+                      }
+                    },
+                    {
+                      "value": "3440x1440",
+                      "label": {
+                        "zh-CN": "3440×1440",
+                        "zh-Hant": "3440×1440",
+                        "en": "3440×1440",
+                        "ja": "3440×1440"
+                      }
+                    },
+                    {
+                      "value": "2560x1600",
+                      "label": {
+                        "zh-CN": "2560×1600",
+                        "zh-Hant": "2560×1600",
+                        "en": "2560×1600",
+                        "ja": "2560×1600"
+                      }
+                    },
+                    {
+                      "value": "2560x1440",
+                      "label": {
+                        "zh-CN": "2560×1440",
+                        "zh-Hant": "2560×1440",
+                        "en": "2560×1440",
+                        "ja": "2560×1440"
+                      }
+                    },
+                    {
+                      "value": "2560x1080",
+                      "label": {
+                        "zh-CN": "2560×1080",
+                        "zh-Hant": "2560×1080",
+                        "en": "2560×1080",
+                        "ja": "2560×1080"
+                      }
+                    },
+                    {
+                      "value": "1920x1200",
+                      "label": {
+                        "zh-CN": "1920×1200",
+                        "zh-Hant": "1920×1200",
+                        "en": "1920×1200",
+                        "ja": "1920×1200"
+                      }
+                    },
+                    {
+                      "value": "1920x1080",
+                      "label": {
+                        "zh-CN": "1920×1080",
+                        "zh-Hant": "1920×1080",
+                        "en": "1920×1080",
+                        "ja": "1920×1080"
+                      }
+                    },
+                    {
+                      "value": "1680x1050",
+                      "label": {
+                        "zh-CN": "1680×1050",
+                        "zh-Hant": "1680×1050",
+                        "en": "1680×1050",
+                        "ja": "1680×1050"
+                      }
+                    },
+                    {
+                      "value": "1664x936",
+                      "label": {
+                        "zh-CN": "1664×936",
+                        "zh-Hant": "1664×936",
+                        "en": "1664×936",
+                        "ja": "1664×936"
+                      }
+                    },
+                    {
+                      "value": "1280x800",
+                      "label": {
+                        "zh-CN": "1280×800",
+                        "zh-Hant": "1280×800",
+                        "en": "1280×800",
+                        "ja": "1280×800"
+                      }
+                    },
+                    {
+                      "value": "1280x720",
+                      "label": {
+                        "zh-CN": "1280×720",
+                        "zh-Hant": "1280×720",
+                        "en": "1280×720",
+                        "ja": "1280×720"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "resolution"
+                },
+                {
+                  "key": "display_mode",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "窗口模式",
+                    "zh-Hant": "視窗模式",
+                    "en": "Window mode",
+                    "ja": "表示モード"
+                  },
+                  "description": {
+                    "zh-CN": "选择无边框显示或普通窗口。",
+                    "zh-Hant": "選擇無邊框顯示或一般視窗。",
+                    "en": "Choose borderless or windowed display.",
+                    "ja": "ボーダーレスと通常のウィンドウを切り替えます。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "borderless",
+                      "label": {
+                        "zh-CN": "无边框",
+                        "zh-Hant": "無邊框",
+                        "en": "Borderless",
+                        "ja": "ボーダーレス"
+                      }
+                    },
+                    {
+                      "value": "windowed",
+                      "label": {
+                        "zh-CN": "窗口",
+                        "zh-Hant": "視窗",
+                        "en": "Windowed",
+                        "ja": "ウィンドウ"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "display_mode"
+                },
+                {
+                  "key": "ultrawide",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "超宽屏适配",
+                    "zh-Hant": "超寬螢幕適配",
+                    "en": "Ultrawide support",
+                    "ja": "ウルトラワイド対応"
+                  },
+                  "description": {
+                    "zh-CN": "自动模式按显示器宽高比调整画面。",
+                    "zh-Hant": "自動模式依螢幕長寬比調整畫面。",
+                    "en": "Automatic mode adapts to your display’s aspect ratio.",
+                    "ja": "自動ではモニターの縦横比に合わせて表示します。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "auto",
+                      "label": {
+                        "zh-CN": "自动",
+                        "zh-Hant": "自動",
+                        "en": "Automatic",
+                        "ja": "自動"
+                      }
+                    },
+                    {
+                      "value": "on",
+                      "label": {
+                        "zh-CN": "开启",
+                        "zh-Hant": "開啟",
+                        "en": "On",
+                        "ja": "オン"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "ultrawide"
+                },
+                {
+                  "key": "hdr",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "HDR 输出",
+                    "zh-Hant": "HDR 輸出",
+                    "en": "HDR output",
+                    "ja": "HDR 出力"
+                  },
+                  "description": {
+                    "zh-CN": "显示器和系统均支持 HDR 时可开启。",
+                    "zh-Hant": "螢幕與系統皆支援 HDR 時可開啟。",
+                    "en": "Enable HDR if both your display and system support it.",
+                    "ja": "モニターとシステムが HDR に対応している場合に有効にします。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "auto",
+                      "label": {
+                        "zh-CN": "自动",
+                        "zh-Hant": "自動",
+                        "en": "Automatic",
+                        "ja": "自動"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "on",
+                      "label": {
+                        "zh-CN": "开启",
+                        "zh-Hant": "開啟",
+                        "en": "On",
+                        "ja": "オン"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "hdr"
+                }
+              ]
+            },
+            {
+              "id": "timing",
+              "title": {
+                "zh-CN": "帧率与同步",
+                "zh-Hant": "幀率與同步",
+                "en": "Frame timing",
+                "ja": "フレーム同期"
+              },
+              "description": {
+                "zh-CN": "帧生成前的渲染目标和显示同步方式。",
+                "zh-Hant": "幀生成前的算繪目標和顯示同步方式。",
+                "en": "Set the rendering target before frame generation and control synchronization.",
+                "ja": "フレーム生成前の描画目標と同期方法を設定します。"
+              },
+              "options": [
+                {
+                  "key": "frame_rate",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "目标帧率",
+                    "zh-Hant": "目標幀率",
+                    "en": "Target frame rate",
+                    "ja": "目標フレームレート"
+                  },
+                  "description": {
+                    "zh-CN": "实际帧率取决于硬件和场景。",
+                    "zh-Hant": "實際幀率取決於硬體和場景。",
+                    "en": "Actual frame rate depends on hardware and scene complexity.",
+                    "ja": "実際のフレームレートはハードウェアや場面によって変わります。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "20",
+                      "label": {
+                        "zh-CN": "20 FPS",
+                        "zh-Hant": "20 FPS",
+                        "en": "20 FPS",
+                        "ja": "20 FPS"
+                      }
+                    },
+                    {
+                      "value": "30",
+                      "label": {
+                        "zh-CN": "30 FPS",
+                        "zh-Hant": "30 FPS",
+                        "en": "30 FPS",
+                        "ja": "30 FPS"
+                      }
+                    },
+                    {
+                      "value": "40",
+                      "label": {
+                        "zh-CN": "40 FPS",
+                        "zh-Hant": "40 FPS",
+                        "en": "40 FPS",
+                        "ja": "40 FPS"
+                      }
+                    },
+                    {
+                      "value": "60",
+                      "label": {
+                        "zh-CN": "60 FPS",
+                        "zh-Hant": "60 FPS",
+                        "en": "60 FPS",
+                        "ja": "60 FPS"
+                      }
+                    },
+                    {
+                      "value": "120",
+                      "label": {
+                        "zh-CN": "120 FPS",
+                        "zh-Hant": "120 FPS",
+                        "en": "120 FPS",
+                        "ja": "120 FPS"
+                      }
+                    },
+                    {
+                      "value": "unlimited",
+                      "label": {
+                        "zh-CN": "不限帧率",
+                        "zh-Hant": "不限幀率",
+                        "en": "Unlimited",
+                        "ja": "無制限"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "frame_rate"
+                },
+                {
+                  "key": "vsync",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "垂直同步",
+                    "zh-Hant": "垂直同步",
+                    "en": "Vertical sync",
+                    "ja": "垂直同期"
+                  },
+                  "description": {
+                    "zh-CN": "与显示器刷新同步以减少画面撕裂。",
+                    "zh-Hant": "與螢幕更新同步以減少畫面撕裂。",
+                    "en": "Synchronize with the display refresh to reduce tearing.",
+                    "ja": "モニターの更新に同期して画面のちらつきやずれを抑えます。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "on",
+                      "label": {
+                        "zh-CN": "开启",
+                        "zh-Hant": "開啟",
+                        "en": "On",
+                        "ja": "オン"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "vsync"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "upscaling",
+          "title": {
+            "zh-CN": "超分与帧生成",
+            "zh-Hant": "超解析度與幀生成",
+            "en": "Upscaling and frame generation",
+            "ja": "超解像とフレーム生成"
+          },
+          "description": {
+            "zh-CN": "分别选择图像重建和补帧方式。",
+            "zh-Hant": "分別選擇影像重建與補幀方式。",
+            "en": "Configure reconstruction and generated frames separately.",
+            "ja": "超解像とフレーム補間を個別に設定します。"
+          },
+          "iconGlyph": "",
+          "firstLaunch": true,
+          "sections": [
+            {
+              "id": "scaling",
+              "title": {
+                "zh-CN": "超分辨率",
+                "zh-Hant": "超解析度",
+                "en": "Upscaling",
+                "ja": "超解像"
+              },
+              "description": {
+                "zh-CN": "平衡画面清晰度与渲染负担。",
+                "zh-Hant": "平衡畫面清晰度與算繪負擔。",
+                "en": "Balance image clarity against rendering cost.",
+                "ja": "鮮明さと描画負荷のバランスを調整します。"
+              },
+              "options": [
+                {
+                  "key": "upscaler",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "超分算法",
+                    "zh-Hant": "超解析度演算法",
+                    "en": "Upscaler",
+                    "ja": "超解像方式"
+                  },
+                  "description": {
+                    "zh-CN": "在 Radeon 上可选择 FSR 或 XeSS。",
+                    "zh-Hant": "在 Radeon 上可選擇 FSR 或 XeSS。",
+                    "en": "Choose FSR or XeSS on Radeon GPUs.",
+                    "ja": "Radeon では FSR または XeSS を選べます。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "fsr",
+                      "label": {
+                        "zh-CN": "AMD FSR",
+                        "zh-Hant": "AMD FSR",
+                        "en": "AMD FSR",
+                        "ja": "AMD FSR"
+                      }
+                    },
+                    {
+                      "value": "xess",
+                      "label": {
+                        "zh-CN": "Intel XeSS",
+                        "zh-Hant": "Intel XeSS",
+                        "en": "Intel XeSS",
+                        "ja": "Intel XeSS"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "upscaler"
+                },
+                {
+                  "key": "upscaler_mode",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "超分档位",
+                    "zh-Hant": "超解析度等級",
+                    "en": "Upscaling quality",
+                    "ja": "超解像の品質"
+                  },
+                  "description": {
+                    "zh-CN": "性能档会降低内部渲染分辨率。",
+                    "zh-Hant": "效能模式會降低內部算繪解析度。",
+                    "en": "Performance modes reduce the internal rendering resolution.",
+                    "ja": "パフォーマンス優先では内部解像度が下がります。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "native",
+                      "label": {
+                        "zh-CN": "原生",
+                        "zh-Hant": "原生",
+                        "en": "Native",
+                        "ja": "ネイティブ"
+                      }
+                    },
+                    {
+                      "value": "ultra quality",
+                      "label": {
+                        "zh-CN": "极高画质",
+                        "zh-Hant": "極高畫質",
+                        "en": "Ultra quality",
+                        "ja": "最高画質"
+                      }
+                    },
+                    {
+                      "value": "quality",
+                      "label": {
+                        "zh-CN": "画质",
+                        "zh-Hant": "畫質",
+                        "en": "Quality",
+                        "ja": "画質優先"
+                      }
+                    },
+                    {
+                      "value": "balanced",
+                      "label": {
+                        "zh-CN": "均衡",
+                        "zh-Hant": "平衡",
+                        "en": "Balanced",
+                        "ja": "バランス"
+                      }
+                    },
+                    {
+                      "value": "performance",
+                      "label": {
+                        "zh-CN": "性能",
+                        "zh-Hant": "效能",
+                        "en": "Performance",
+                        "ja": "パフォーマンス"
+                      }
+                    },
+                    {
+                      "value": "ultra performance",
+                      "label": {
+                        "zh-CN": "极致性能",
+                        "zh-Hant": "極致效能",
+                        "en": "Ultra performance",
+                        "ja": "最高パフォーマンス"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "upscaler_mode"
+                },
+                {
+                  "key": "upscaler_sharpening",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "锐化强度",
+                    "zh-Hant": "銳化強度",
+                    "en": "Sharpening",
+                    "ja": "シャープネス"
+                  },
+                  "description": {
+                    "zh-CN": "数值越高，边缘越明显。效果取决于所选算法。",
+                    "zh-Hant": "數值越高，邊緣越明顯。效果取決於所選演算法。",
+                    "en": "Higher values emphasize edges. Results depend on the upscaler.",
+                    "ja": "値を上げると輪郭が強調されます。効果は超解像方式によって異なります。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "0.1",
+                      "label": {
+                        "zh-CN": "0.1",
+                        "zh-Hant": "0.1",
+                        "en": "0.1",
+                        "ja": "0.1"
+                      }
+                    },
+                    {
+                      "value": "0.2",
+                      "label": {
+                        "zh-CN": "0.2",
+                        "zh-Hant": "0.2",
+                        "en": "0.2",
+                        "ja": "0.2"
+                      }
+                    },
+                    {
+                      "value": "0.3",
+                      "label": {
+                        "zh-CN": "0.3",
+                        "zh-Hant": "0.3",
+                        "en": "0.3",
+                        "ja": "0.3"
+                      }
+                    },
+                    {
+                      "value": "0.4",
+                      "label": {
+                        "zh-CN": "0.4",
+                        "zh-Hant": "0.4",
+                        "en": "0.4",
+                        "ja": "0.4"
+                      }
+                    },
+                    {
+                      "value": "0.5",
+                      "label": {
+                        "zh-CN": "0.5",
+                        "zh-Hant": "0.5",
+                        "en": "0.5",
+                        "ja": "0.5"
+                      }
+                    },
+                    {
+                      "value": "0.6",
+                      "label": {
+                        "zh-CN": "0.6",
+                        "zh-Hant": "0.6",
+                        "en": "0.6",
+                        "ja": "0.6"
+                      }
+                    },
+                    {
+                      "value": "0.7",
+                      "label": {
+                        "zh-CN": "0.7",
+                        "zh-Hant": "0.7",
+                        "en": "0.7",
+                        "ja": "0.7"
+                      }
+                    },
+                    {
+                      "value": "0.8",
+                      "label": {
+                        "zh-CN": "0.8",
+                        "zh-Hant": "0.8",
+                        "en": "0.8",
+                        "ja": "0.8"
+                      }
+                    },
+                    {
+                      "value": "0.9",
+                      "label": {
+                        "zh-CN": "0.9",
+                        "zh-Hant": "0.9",
+                        "en": "0.9",
+                        "ja": "0.9"
+                      }
+                    },
+                    {
+                      "value": "1",
+                      "label": {
+                        "zh-CN": "1",
+                        "zh-Hant": "1",
+                        "en": "1",
+                        "ja": "1"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "upscaler_sharpening"
+                },
+                {
+                  "key": "fsr_version",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "FSR 版本",
+                    "zh-Hant": "FSR 版本",
+                    "en": "FSR version",
+                    "ja": "FSR バージョン"
+                  },
+                  "description": {
+                    "zh-CN": "仅在显卡和驱动支持时选择 FSR 4。",
+                    "zh-Hant": "僅在顯示卡與驅動程式支援時選擇 FSR 4。",
+                    "en": "Choose FSR 4 only with a supported GPU and driver.",
+                    "ja": "GPU とドライバーが対応している場合のみ FSR 4 を選択してください。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "3.1",
+                      "label": {
+                        "zh-CN": "3.1",
+                        "zh-Hant": "3.1",
+                        "en": "3.1",
+                        "ja": "3.1"
+                      }
+                    },
+                    {
+                      "value": "4",
+                      "label": {
+                        "zh-CN": "4",
+                        "zh-Hant": "4",
+                        "en": "4",
+                        "ja": "4"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "fsr_version"
+                }
+              ]
+            },
+            {
+              "id": "generation",
+              "title": {
+                "zh-CN": "帧生成",
+                "zh-Hant": "幀生成",
+                "en": "Frame generation",
+                "ja": "フレーム生成"
+              },
+              "description": {
+                "zh-CN": "先启用 FSR 或 XeSS 超分，再开启帧生成。",
+                "zh-Hant": "先啟用 FSR 或 XeSS 超解析度，再開啟幀生成。",
+                "en": "Enable FSR or XeSS upscaling before turning on frame generation.",
+                "ja": "フレーム生成を使うには、先に FSR または XeSS の超解像を有効にしてください。"
+              },
+              "options": [
+                {
+                  "key": "frame_generation",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "帧生成倍率",
+                    "zh-Hant": "幀生成倍率",
+                    "en": "Frame multiplier",
+                    "ja": "生成倍率"
+                  },
+                  "description": {
+                    "zh-CN": "2× 在相邻渲染帧之间插入一帧。",
+                    "zh-Hant": "2× 在相鄰算繪幀之間插入一幀。",
+                    "en": "2× inserts one frame between rendered frames.",
+                    "ja": "2× では描画したフレーム間に 1 枚挿入します。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "2x",
+                      "label": {
+                        "zh-CN": "2×",
+                        "zh-Hant": "2×",
+                        "en": "2×",
+                        "ja": "2×"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "frame_generation"
+                },
+                {
+                  "key": "frame_generator",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "帧生成方式",
+                    "zh-Hant": "幀生成方式",
+                    "en": "Frame generator",
+                    "ja": "フレーム生成方式"
+                  },
+                  "description": {
+                    "zh-CN": "启用帧生成后使用的算法，可与超分算法不同。",
+                    "zh-Hant": "啟用幀生成後使用的演算法，可與超解析度演算法不同。",
+                    "en": "Select the frame generator independently of the upscaler.",
+                    "ja": "超解像とは別にフレーム生成の方式を指定できます。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "fsr",
+                      "label": {
+                        "zh-CN": "AMD FSR",
+                        "zh-Hant": "AMD FSR",
+                        "en": "AMD FSR",
+                        "ja": "AMD FSR"
+                      }
+                    },
+                    {
+                      "value": "xess",
+                      "label": {
+                        "zh-CN": "Intel XeSS",
+                        "zh-Hant": "Intel XeSS",
+                        "en": "Intel XeSS",
+                        "ja": "Intel XeSS"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "frame_generator"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "performance",
+          "title": {
+            "zh-CN": "性能与纹理",
+            "zh-Hant": "效能與材質",
+            "en": "Performance and textures",
+            "ja": "パフォーマンスとテクスチャ"
+          },
+          "description": {
+            "zh-CN": "根据显存和性能调整画面细节。",
+            "zh-Hant": "依顯示記憶體與效能調整畫面細節。",
+            "en": "Adjust detail to suit available VRAM and performance.",
+            "ja": "ビデオメモリ容量と処理性能に応じて画質を調整します。"
+          },
+          "iconGlyph": "",
+          "firstLaunch": false,
+          "sections": [
+            {
+              "id": "details",
+              "title": {
+                "zh-CN": "场景细节",
+                "zh-Hant": "場景細節",
+                "en": "Scene detail",
+                "ja": "描画の詳細"
+              },
+              "description": {
+                "zh-CN": "画面卡顿时可逐项降低负担。",
+                "zh-Hant": "畫面卡頓時可逐項降低負擔。",
+                "en": "If the game stutters, lower one setting at a time.",
+                "ja": "動作が重いときは設定を一つずつ下げてください。"
+              },
+              "options": [
+                {
+                  "key": "fps_mode",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "性能模式",
+                    "zh-Hant": "效能模式",
+                    "en": "Performance mode",
+                    "ja": "パフォーマンスモード"
+                  },
+                  "description": {
+                    "zh-CN": "减少行人、车辆以及阴影和反射细节。最大档会进一步降低密度。",
+                    "zh-Hant": "減少行人、車輛以及陰影和反射細節。最高檔會進一步降低密度。",
+                    "en": "Reduce pedestrian and vehicle density and simplify shadows and reflections. Maximum lowers density further.",
+                    "ja": "歩行者や車両を減らし、影と反射を簡略化します。最大ではさらに密度を下げます。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "off",
+                      "label": {
+                        "zh-CN": "关闭",
+                        "zh-Hant": "關閉",
+                        "en": "Off",
+                        "ja": "オフ"
+                      }
+                    },
+                    {
+                      "value": "on",
+                      "label": {
+                        "zh-CN": "开启",
+                        "zh-Hant": "開啟",
+                        "en": "On",
+                        "ja": "オン"
+                      }
+                    },
+                    {
+                      "value": "max",
+                      "label": {
+                        "zh-CN": "最大",
+                        "zh-Hant": "最大",
+                        "en": "Maximum",
+                        "ja": "最大"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "fps_mode"
+                },
+                {
+                  "key": "texture_detail",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "纹理精度",
+                    "zh-Hant": "材質精細度",
+                    "en": "Texture detail",
+                    "ja": "テクスチャ精細度"
+                  },
+                  "description": {
+                    "zh-CN": "降低纹理精度可节省显存。",
+                    "zh-Hant": "降低材質精細度可節省顯示記憶體。",
+                    "en": "Reduce texture detail to save VRAM.",
+                    "ja": "精細度を下げるとビデオメモリの使用量が減ります。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "full",
+                      "label": {
+                        "zh-CN": "原始精度",
+                        "zh-Hant": "原始精度",
+                        "en": "Full",
+                        "ja": "最高精細度"
+                      }
+                    },
+                    {
+                      "value": "1 level down",
+                      "label": {
+                        "zh-CN": "降低一级",
+                        "zh-Hant": "降低一級",
+                        "en": "One level lower",
+                        "ja": "1 段階下げる"
+                      }
+                    },
+                    {
+                      "value": "2 levels down",
+                      "label": {
+                        "zh-CN": "降低两级",
+                        "zh-Hant": "降低兩級",
+                        "en": "Two levels lower",
+                        "ja": "2 段階下げる"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "picture",
+                  "targetKey": "texture_detail"
+                },
+                {
+                  "key": "anisotropy",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "各向异性过滤",
+                    "zh-Hant": "非等向性過濾",
+                    "en": "Anisotropic filtering",
+                    "ja": "異方性フィルタリング"
+                  },
+                  "description": {
+                    "zh-CN": "提高倾斜表面的纹理清晰度。",
+                    "zh-Hant": "提升傾斜表面的材質清晰度。",
+                    "en": "Keep textures sharp when viewed at an angle.",
+                    "ja": "斜めから見た面のテクスチャを鮮明にします。"
+                  },
+                  "default": "default",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "default",
+                      "label": {
+                        "zh-CN": "使用默认值",
+                        "zh-Hant": "使用預設值",
+                        "en": "Use default",
+                        "ja": "既定値を使う"
+                      }
+                    },
+                    {
+                      "value": "2x",
+                      "label": {
+                        "zh-CN": "2×",
+                        "zh-Hant": "2×",
+                        "en": "2×",
+                        "ja": "2×"
+                      }
+                    },
+                    {
+                      "value": "4x",
+                      "label": {
+                        "zh-CN": "4×",
+                        "zh-Hant": "4×",
+                        "en": "4×",
+                        "ja": "4×"
+                      }
+                    },
+                    {
+                      "value": "8x",
+                      "label": {
+                        "zh-CN": "8×",
+                        "zh-Hant": "8×",
+                        "en": "8×",
+                        "ja": "8×"
+                      }
+                    },
+                    {
+                      "value": "16x",
+                      "label": {
+                        "zh-CN": "16×",
+                        "zh-Hant": "16×",
+                        "en": "16×",
+                        "ja": "16×"
+                      }
+                    }
+                  ],
+                  "target": "ini",
+                  "section": "textures",
+                  "targetKey": "anisotropy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "startup",
+          "title": {
+            "zh-CN": "启动选项",
+            "zh-Hant": "啟動選項",
+            "en": "Startup",
+            "ja": "起動設定"
+          },
+          "description": {
+            "zh-CN": "更改将在下次启动时生效。",
+            "zh-Hant": "變更會在下次啟動時生效。",
+            "en": "Changes take effect on the next launch.",
+            "ja": "変更は次回起動時に反映されます。"
+          },
+          "iconGlyph": "",
+          "firstLaunch": true,
+          "sections": [
+            {
+              "id": "runtime",
+              "title": {
+                "zh-CN": "主机与兼容性",
+                "zh-Hant": "主機與相容性",
+                "en": "Console and compatibility",
+                "ja": "本体と互換性"
+              },
+              "description": {
+                "zh-CN": "没有兼容性问题时，建议保留默认值。",
+                "zh-Hant": "沒有相容性問題時，建議保留預設值。",
+                "en": "Keep the defaults unless you encounter compatibility issues.",
+                "ja": "互換性に問題がなければ既定値のまま使用してください。"
+              },
+              "options": [
+                {
+                  "key": "console",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "主机预设",
+                    "zh-Hant": "主機預設",
+                    "en": "Console preset",
+                    "ja": "本体プリセット"
+                  },
+                  "description": {
+                    "zh-CN": "Series S 使用较低的内存档位，Series X 使用更高的档位。",
+                    "zh-Hant": "Series S 使用較低的記憶體等級，Series X 使用較高的等級。",
+                    "en": "Series S uses a lower memory budget than Series X.",
+                    "ja": "Series S は Series X より少ないメモリを使用します。"
+                  },
+                  "default": "series-x",
+                  "atLaunch": true,
+                  "firstLaunch": true,
+                  "choices": [
+                    {
+                      "value": "series-x",
+                      "label": {
+                        "zh-CN": "Xbox Series X",
+                        "zh-Hant": "Xbox Series X",
+                        "en": "Xbox Series X",
+                        "ja": "Xbox Series X"
+                      }
+                    },
+                    {
+                      "value": "series-s",
+                      "label": {
+                        "zh-CN": "Xbox Series S",
+                        "zh-Hant": "Xbox Series S",
+                        "en": "Xbox Series S",
+                        "ja": "Xbox Series S"
+                      }
+                    }
+                  ],
+                  "target": "cli",
+                  "cliFlag": "--console",
+                  "cliSeparateValue": true,
+                  "emitWhen": "nonDefault"
+                },
+                {
+                  "key": "unimplemented",
+                  "kind": "select",
+                  "label": {
+                    "zh-CN": "未实现的函数",
+                    "zh-Hant": "未實作的函式",
+                    "en": "Unimplemented functions",
+                    "ja": "未実装の関数"
+                  },
+                  "description": {
+                    "zh-CN": "遇到未实现的函数时默认中断。返回零可能让游戏继续运行，也可能导致异常。",
+                    "zh-Hant": "遇到未實作的函式時預設中斷。回傳零可能讓遊戲繼續執行，也可能造成異常。",
+                    "en": "Stop by default on unimplemented calls. Returning zero may allow play to continue but can cause errors.",
+                    "ja": "未実装の関数を呼ぶと既定では停止します。ゼロを返すと続行できる場合がありますが、誤動作の原因にもなります。"
+                  },
+                  "default": "trap",
+                  "atLaunch": true,
+                  "firstLaunch": false,
+                  "choices": [
+                    {
+                      "value": "trap",
+                      "label": {
+                        "zh-CN": "中断并报错",
+                        "zh-Hant": "中斷並報錯",
+                        "en": "Stop with an error",
+                        "ja": "エラーで停止"
+                      }
+                    },
+                    {
+                      "value": "zero",
+                      "label": {
+                        "zh-CN": "返回零",
+                        "zh-Hant": "回傳零",
+                        "en": "Return zero",
+                        "ja": "ゼロを返す"
+                      }
+                    }
+                  ],
+                  "target": "cli",
+                  "cliFlag": "--unimplemented",
+                  "cliSeparateValue": true,
+                  "emitWhen": "nonDefault"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }

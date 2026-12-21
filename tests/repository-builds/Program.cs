@@ -32,6 +32,48 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--bogdy"])
+{
+    try
+    {
+        var bogdy = LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy")!;
+        Check(bogdy.Id == "victory-bogdy" && LauncherPortProfiles.ResolveForRepo("other/victory-bogdy") is null,
+            "Bogdy matches only the published repository");
+        string path = LauncherPortIniStore.ResolveSettingsIniPath(bogdy, removalDataDir);
+        Check(path == Path.Combine(removalDataDir, "data", "7952987A", "settings.ini"),
+            "Bogdy shares F10 settings under BOGDY_DATA_DIR");
+        Check(bogdy.FindOption("frame_generation")!.Choices.Select(c => c.Value).SequenceEqual(["default", "off", "2x"]),
+            "Bogdy offers only Radeon frame generation modes");
+        Check(bogdy.FindOption("anisotropy") is { Target: "ini", Section: "textures" },
+            "anisotropy is a texture setting");
+        var doc = PortIniDocument.Parse("[picture]\ncustom = keep\n");
+        foreach (var o in bogdy.AllOptions().Where(o => o.Target == "ini"))
+        {
+            Check(o.DefaultValue == "default" && o.Choices.Any(c => c.Value == o.DefaultValue),
+                o.Key + " supports engine defaults");
+            doc.SetOrElide(o.Section, o.TargetKey, o.Choices.Last().Value);
+        }
+        Check(LauncherPortIniStore.SaveSettings(bogdy, doc, out var problem, removalDataDir), "save Bogdy " + problem);
+        doc = LauncherPortIniStore.LoadSettings(bogdy, removalDataDir);
+        Check(doc.Get("picture", "frame_rate") == "unlimited" && doc.Get("textures", "anisotropy") == "16x"
+              && doc.Get("picture", "custom") == "keep", "F10 settings round-trip without replacing unrelated keys");
+        doc.SetOrElide("picture", "frame_rate", "default");
+        Check(doc.Get("picture", "frame_rate") is null, "restore engine default");
+        var plan = new LaunchPlan { Args = ["run", "game.exe", "--execute"], Env = { ["BOGDY_DATA_DIR"] = "keep" } };
+        var overrides = new Dictionary<string, string>();
+        var baseline = LauncherPortProfiles.ApplyToLaunchPlan(bogdy, plan, overrides, removalRoot, removalDataDir, removalRoot);
+        Check(baseline.Args.SequenceEqual(plan.Args) && baseline.Env.SequenceEqual(plan.Env), "defaults leave the launch plan intact");
+        overrides["console"] = "series-s";
+        overrides["unimplemented"] = "zero";
+        var changed = LauncherPortProfiles.ApplyToLaunchPlan(bogdy, plan, overrides, removalRoot, removalDataDir, removalRoot);
+        Check(changed.Args.SequenceEqual(["run", "game.exe", "--execute", "--console", "series-s", "--unimplemented", "zero"])
+              && changed.Env.SequenceEqual(plan.Env), "both legacy options emit once and preserve paths");
+        Console.WriteLine($"Bogdy: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--graphics-advice"])
 {
     try
@@ -53,6 +95,17 @@ if (args is ["--graphics-advice"])
         Check(PortGraphicsAdvice.Parse("""{"estimate":{"recommendation":{"avgFps":32,"targetFps":30,"resolution":"invalid","upscaler":"invalid"}}}"""u8.ToArray(), vodka) == null,
             "No supported options means no Apply");
         Console.WriteLine($"Graphics advice: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
+if (args is ["--vodka-console"])
+{
+    try
+    {
+        VodkaConsoleChecks.Run(removalDataDir, Check);
+        Console.WriteLine($"VODKA console presets: {passed} passed, {failures} failed");
         return failures == 0 ? 0 : 1;
     }
     finally { Directory.Delete(removalRoot, recursive: true); }
@@ -3117,17 +3170,18 @@ try
           && PortIniDocument.Load(sidecarPath).Get("Settings", "Multiplier") == "4",
         "launch mode writes sidecar RTX40MFG-UI.ini atomically and syncs dark theme");
 
-    // 4. 真实内嵌 launch-profiles.json.gz：6 份自动匹配配置档和 1 份版本专用配置档。
+    // 4. 真实内嵌 launch-profiles.json.gz：7 份自动匹配配置档和 1 份版本专用配置档。
     var builtIn = LauncherPortProfiles.BuiltInProfiles;
-    Check(builtIn.Count == 7, $"embedded launch-profiles.json loads all 7 audited profiles (got {builtIn.Count})");
+    Check(builtIn.Count == 8, $"embedded launch-profiles.json loads all 8 audited profiles (got {builtIn.Count})");
     Check(LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" }
           && LauncherPortProfiles.ResolveForRepo("Decbuan/Larp-D") is { Id: "larp-d" }
           && LauncherPortProfiles.ResolveForRepo("ReTerryDavis/ReVIctory") is { Id: "revictory" }
           && LauncherPortProfiles.ResolveForRepo("ProjectLeonida/mandy") is { Id: "mandy" }
           && LauncherPortProfiles.ResolveForRepo("Zelbrad/VIda") is { Id: "vida" }
           && LauncherPortProfiles.ResolveForRepo("gamingwithhomie/larp") is { Id: "larp-upstream" }
-          && LauncherPortProfiles.ResolveForRepo("larpcity/larp") is { Id: "larp-upstream" },
-        "all 6 dedicated profiles match their exact repos");
+          && LauncherPortProfiles.ResolveForRepo("larpcity/larp") is { Id: "larp-upstream" }
+          && LauncherPortProfiles.ResolveForRepo("ByBogdy/victory-bogdy") is { Id: "victory-bogdy" },
+        "all 7 dedicated profiles match their exact repos");
 
     string[] untouchedRepos =
     [
@@ -3590,8 +3644,8 @@ try
     try
     {
         LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-        Check(LauncherPortProfiles.BuiltInProfiles.Count == 7,
-            "initial state loads 7 embedded profiles when cloud cache absent");
+        Check(LauncherPortProfiles.BuiltInProfiles.Count == 8,
+            "initial state loads 8 embedded profiles when cloud cache absent");
 
         int cloudUpdatedEvents = 0;
         EventHandler onCloudUpdated = (_, _) => cloudUpdatedEvents++;
@@ -3700,7 +3754,7 @@ try
             string metaPath = Path.Combine(cloudCacheDir, "launch-profiles-cache.meta.json");
             File.WriteAllText(metaPath, """{"etag":"\"old\"","contentHash":"abc","bundledHash":"OUTDATED_BUNDLED_HASH"}""", new UTF8Encoding(false));
             LauncherPortProfiles.ResetCatalogStateForTesting(cloudCacheDir);
-            Check(LauncherPortProfiles.BuiltInProfiles.Count == 7
+            Check(LauncherPortProfiles.BuiltInProfiles.Count == 8
                   && LauncherPortProfiles.ResolveForRepo("cloud/demo-port") is null
                   && LauncherPortProfiles.ResolveForRepo("skuza-oss/vodka") is { Id: "vodka" },
                 "stale cloud cache from older bundledHash never shadows newer embedded launch-profiles.json");
