@@ -1,14 +1,38 @@
 <UserControl x:Class="LauncherVI.GameDirectoryPane"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:LauncherVI"
     IsTabStop="False">
     <UserControl.Resources>
         <SolidColorBrush x:Key="PaneCardBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneSurfaceBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneTextBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneMutedBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentBrush" Color="Transparent" />
         <SolidColorBrush x:Key="PaneAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneOnAccentSoftBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneControlHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneControlPressedBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneBorderHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneControlHoverForegroundBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentHoverBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="PaneAccentPressedBrush" Color="Transparent" />
+
+        <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="PaneControlHoverBrush" />
+        <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="PaneControlPressedBrush" />
+        <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="PaneBorderHoverBrush" />
+        <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="PaneControlHoverForegroundBrush" />
+        <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="PaneTextBrush" />
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource PaneSurfaceBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PaneTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PaneLineBrush}" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="12,5" />
+        </Style>
         <Style x:Key="PaneCardStyle" TargetType="Border">
             <Setter Property="Padding" Value="14,12" />
             <Setter Property="BorderThickness" Value="1" />
@@ -34,136 +58,179 @@
         <StackPanel x:Name="PaneBody" Spacing="10" Margin="2,2,2,8">
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
-            <Border x:Name="DetectCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="9">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="DetectTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="DetectHint" Style="{StaticResource PaneHintStyle}" />
-                    </StackPanel>
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="GameDirBox" AutomationProperties.AutomationId="GameDirectoryPathBox"
-                                 PlaceholderText="C:\Games\GTA VI" XYFocusKeyboardNavigation="Disabled"
-                                 LostFocus="GameDirBox_LostFocus" KeyDown="GameDirBox_KeyDown" />
-                        <Button x:Name="BrowseButton" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="Browse_Click" AutomationProperties.AutomationId="GameDirectoryBrowseButton" />
-                        <Button x:Name="RevealButton" Grid.Column="2" MinHeight="34" Padding="12,6"
-                                Click="Reveal_Click" AutomationProperties.AutomationId="GameDirectoryRevealButton" />
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <TextBlock x:Name="GameSectionTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" VerticalAlignment="Center" />
+                <Button x:Name="StorageAnalysisButton" Grid.Column="1" Click="StorageAnalysis_Click" AutomationProperties.AutomationId="StorageAnalysisButton"
+                    Background="{StaticResource PaneAccentSoftBrush}" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+            </Grid>
+            <Border Style="{StaticResource PaneCardStyle}">
+                <StackPanel Spacing="12">
+                    <Grid x:Name="GameRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE7FC;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <local:LauncherRankBadgeWrapPanel>
+                                <TextBlock x:Name="DetectTitle" Style="{StaticResource PaneLabelStyle}" />
+                                <Border x:Name="GameCheckBadge" Background="{StaticResource PaneAccentSoftBrush}" CornerRadius="4" Padding="6,1" Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <FontIcon Glyph="&#xE73E;" FontSize="10" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+                                        <TextBlock x:Name="GameCheckText" FontSize="11" Foreground="{StaticResource PaneOnAccentSoftBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </local:LauncherRankBadgeWrapPanel>
+                            <TextBlock x:Name="GameSummary" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <local:LauncherRankBadgeWrapPanel x:Name="GameActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="RevealButton" Click="Reveal_Click" AutomationProperties.AutomationId="GameDirectoryRevealButton" />
+                            <Button x:Name="GameManage" Click="Manage_Click" AutomationProperties.AutomationId="GameManage" />
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ScanButton" MinHeight="34" Padding="12,6" Click="Scan_Click"
-                                AutomationProperties.AutomationId="GameDirectoryScanButton" />
-                    </StackPanel>
                     <ProgressBar x:Name="ScanProgress" IsIndeterminate="True" Visibility="Collapsed" Height="2" />
-                    <TextBlock x:Name="ScanStatus" Style="{StaticResource PaneHintStyle}" AutomationProperties.LiveSetting="Polite" />
-                    <StackPanel x:Name="DetectedList" Spacing="4" Visibility="Collapsed" />
+                    <TextBlock x:Name="ScanStatus" Style="{StaticResource PaneHintStyle}" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+                    <StackPanel x:Name="GameDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <TextBlock x:Name="DetectHint" Style="{StaticResource PaneHintStyle}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="GameDirBox" AutomationProperties.AutomationId="GameDirectoryPathBox" XYFocusKeyboardNavigation="Disabled" PlaceholderText="C:\Games\GTA VI" LostFocus="GameDirBox_LostFocus" KeyDown="GameDirBox_KeyDown" />
+                            <Button x:Name="BrowseButton" Click="Browse_Click" AutomationProperties.AutomationId="GameDirectoryBrowseButton" Grid.Column="1" />
+                        </Grid>
+                        <Button x:Name="ScanButton" Click="Scan_Click" AutomationProperties.AutomationId="GameDirectoryScanButton" />
+                        <StackPanel x:Name="DetectedList" Spacing="4" Visibility="Collapsed" />
+                    </StackPanel>
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" />
+                    <Grid x:Name="RepoRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <local:LauncherRankBadgeWrapPanel>
+                                <TextBlock x:Name="CurrentRepoLabel" Style="{StaticResource PaneLabelStyle}" />
+                                <TextBlock x:Name="CurrentVersion" TextTrimming="CharacterEllipsis" MaxLines="1" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
+                            </local:LauncherRankBadgeWrapPanel>
+                            <TextBlock x:Name="RepoSummary" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <local:LauncherRankBadgeWrapPanel x:Name="RepoActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="OpenVersionButton" Click="OpenVersion_Click" AutomationProperties.AutomationId="OpenVersionButton" />
+                            <Button x:Name="RepoManage" Click="Manage_Click" AutomationProperties.AutomationId="RepoManage" />
+                        </local:LauncherRankBadgeWrapPanel>
+                    </Grid>
+                    <StackPanel x:Name="RepoDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <TextBlock x:Name="RepoDirLabel" Style="{StaticResource PaneHintStyle}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="PortsDirBox" AutomationProperties.AutomationId="GameDirectoryPortsBox" XYFocusKeyboardNavigation="Disabled" LostFocus="PortsDirBox_LostFocus" />
+                            <Button x:Name="PortsBrowseButton" Click="PortsBrowse_Click" AutomationProperties.AutomationId="GameDirectoryPortsBrowseButton" Grid.Column="1" />
+                        </Grid>
+                        <Button x:Name="PortsOpenButton" Click="PortsOpen_Click" AutomationProperties.AutomationId="GameDirectoryPortsOpenButton" />
+                        <StackPanel x:Name="InstalledList" Spacing="4" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
-
-            <Border x:Name="StorageCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="9">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="StorageTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" />
-                    </StackPanel>
-                    <TextBlock x:Name="RepoDirLabel" Style="{StaticResource PaneHintStyle}" />
-                    <TextBlock x:Name="RepoDirHint" Style="{StaticResource PaneHintStyle}" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="PortsDirBox" AutomationProperties.AutomationId="GameDirectoryPortsBox"
-                                 XYFocusKeyboardNavigation="Disabled" LostFocus="PortsDirBox_LostFocus" />
-                        <Button x:Name="PortsBrowseButton" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="PortsBrowse_Click" AutomationProperties.AutomationId="GameDirectoryPortsBrowseButton" />
-                        <Button x:Name="PortsOpenButton" Grid.Column="2" MinHeight="34" Padding="12,6"
-                                Click="PortsOpen_Click" AutomationProperties.AutomationId="GameDirectoryPortsOpenButton" />
+            <TextBlock x:Name="CacheSectionTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" Margin="0,6,0,0" />
+            <Border Style="{StaticResource PaneCardStyle}">
+                <StackPanel Spacing="12">
+                    <Grid x:Name="ShaderRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE950;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="ShaderTitle" Style="{StaticResource PaneLabelStyle}" />
+                            <TextBlock x:Name="ShaderSummary" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock x:Name="CacheSizeValue" Style="{StaticResource PaneLabelStyle}" Grid.Column="2" VerticalAlignment="Center" />
+                        <local:LauncherRankBadgeWrapPanel x:Name="ShaderActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="ClearCacheButton" Click="ClearCache_Click" AutomationProperties.AutomationId="GameDirectoryClearCacheButton" />
+                            <Button x:Name="ShaderManage" Click="Manage_Click" AutomationProperties.AutomationId="ShaderManage" />
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-                    <TextBlock x:Name="ShaderDirLabel" Style="{StaticResource PaneHintStyle}" />
-                    <TextBlock x:Name="ShaderDirHint" Style="{StaticResource PaneHintStyle}" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="ShaderDirBox" AutomationProperties.AutomationId="GameDirectoryShaderBox"
-                                 XYFocusKeyboardNavigation="Disabled" LostFocus="ShaderDirBox_LostFocus" />
-                        <Button x:Name="ShaderBrowseButton" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="ShaderBrowse_Click" AutomationProperties.AutomationId="GameDirectoryShaderBrowseButton" />
-                        <Button x:Name="ShaderOpenButton" Grid.Column="2" MinHeight="34" Padding="12,6"
-                                Click="ShaderOpen_Click" AutomationProperties.AutomationId="GameDirectoryShaderOpenButton" />
-                    </Grid>
-
-                    <ToggleSwitch x:Name="VersionIsolationToggle" Toggled="VersionIsolation_Toggled"
-                                  AutomationProperties.AutomationId="GameDirectoryVersionIsolationToggle" />
-                    <TextBlock x:Name="CacheSizeValue" Style="{StaticResource PaneHintStyle}" FontFamily="Consolas" />
-                    <StackPanel Spacing="4">
-                        <Button HorizontalAlignment="Left" x:Name="ClearCacheButton" MinHeight="34" Padding="12,6" Click="ClearCache_Click"
-                                AutomationProperties.AutomationId="GameDirectoryClearCacheButton" />
-                        <TextBlock x:Name="CacheStatus" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center"
-                                   AutomationProperties.LiveSetting="Polite" />
-                    </StackPanel>
-                    <StackPanel Spacing="6">
-                        <ToggleSwitch x:Name="AutoPruneShadersToggle" Toggled="AutoPruneShaders_Toggled"
-                                      AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
+                    <TextBlock x:Name="CacheStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel x:Name="ShaderDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <TextBlock x:Name="ShaderDirLabel" Style="{StaticResource PaneHintStyle}" />
                         <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="AutoPruneLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
-                            <NumberBox x:Name="AutoPruneLimitBox" Grid.Column="1" Minimum="1" Maximum="200" SmallChange="1"
-                                       LargeChange="5" Value="10" SpinButtonPlacementMode="Compact" MinWidth="116"
-                                       ValueChanged="AutoPruneLimit_ValueChanged"
-                                       AutomationProperties.AutomationId="GameDirectoryAutoPruneLimitBox" />
-                            <TextBlock x:Name="AutoPruneLimitUnit" Grid.Column="2" Style="{StaticResource PaneHintStyle}"
-                                       VerticalAlignment="Center" Text="GB" />
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="ShaderDirBox" AutomationProperties.AutomationId="GameDirectoryShaderBox" XYFocusKeyboardNavigation="Disabled" LostFocus="ShaderDirBox_LostFocus" />
+                            <Button x:Name="ShaderBrowseButton" Click="ShaderBrowse_Click" AutomationProperties.AutomationId="GameDirectoryShaderBrowseButton" Grid.Column="1" />
                         </Grid>
+                        <Button x:Name="ShaderOpenButton" Click="ShaderOpen_Click" AutomationProperties.AutomationId="GameDirectoryShaderOpenButton" />
+                        <TextBlock x:Name="ActiveShaderPath" Style="{StaticResource PaneHintStyle}" />
+                        <ComboBox x:Name="CacheScope" SelectionChanged="CacheScope_SelectionChanged" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GameDirectoryCacheScope">
+                            <ComboBoxItem x:Name="SharedScope" />
+                            <ComboBoxItem x:Name="VersionScope" />
+                        </ComboBox>
+                        <ToggleSwitch x:Name="AutoPruneShadersToggle" Toggled="AutoPruneShaders_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
+                        <local:LauncherRankBadgeWrapPanel>
+                            <TextBlock x:Name="AutoPruneLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />
+                            <NumberBox x:Name="AutoPruneLimitBox" Minimum="1" Maximum="200" SmallChange="1" LargeChange="5" Value="10" SpinButtonPlacementMode="Compact" MinWidth="116"
+                                ValueChanged="AutoPruneLimit_ValueChanged" AutomationProperties.AutomationId="GameDirectoryAutoPruneLimitBox" />
+                            <TextBlock Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" Text="GB" />
+                        </local:LauncherRankBadgeWrapPanel>
                         <TextBlock x:Name="AutoPruneHint" Style="{StaticResource PaneHintStyle}" />
                     </StackPanel>
-                    <TextBlock x:Name="DownloadsTitle" Style="{StaticResource PaneLabelStyle}" Margin="0,6,0,0" />
-                    <TextBlock x:Name="DownloadsUsage" Style="{StaticResource PaneHintStyle}" AutomationProperties.LiveSetting="Polite" />
-                    <Grid ColumnSpacing="8">
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" />
+                    <Grid x:Name="DownloadRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBox x:Name="DownloadsPath" IsReadOnly="True" XYFocusKeyboardNavigation="Disabled"
-                                 AutomationProperties.AutomationId="DownloadsCachePath" />
-                        <Button x:Name="DownloadsMove" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="DownloadsMove_Click" AutomationProperties.AutomationId="DownloadsCacheMove" />
+                        <FontIcon Glyph="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="DownloadsTitle" Style="{StaticResource PaneLabelStyle}" />
+                            <TextBlock x:Name="DownloadsUsage" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock x:Name="DownloadBytes" Style="{StaticResource PaneLabelStyle}" Grid.Column="2" VerticalAlignment="Center" />
+                        <local:LauncherRankBadgeWrapPanel x:Name="DownloadActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="DownloadsClear" Click="DownloadsConfirm_Click" AutomationProperties.AutomationId="DownloadsCacheClear" />
+                            <Button x:Name="DownloadManage" Click="Manage_Click" AutomationProperties.AutomationId="DownloadManage" />
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-                    <TextBlock x:Name="DownloadsHint" Style="{StaticResource PaneHintStyle}" />
-                    <Grid ColumnSpacing="8" HorizontalAlignment="Left">
+                    <TextBlock x:Name="DownloadsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel x:Name="DownloadDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <TextBox x:Name="DownloadsPath" AutomationProperties.AutomationId="DownloadsCachePath" XYFocusKeyboardNavigation="Disabled" IsReadOnly="True" />
+                        <TextBlock x:Name="DownloadsExpiry" Style="{StaticResource PaneHintStyle}" />
+                        <TextBlock x:Name="DownloadsHint" Style="{StaticResource PaneHintStyle}" />
+                        <local:LauncherRankBadgeWrapPanel>
+                            <Button x:Name="DownloadsMove" Click="DownloadsMove_Click" AutomationProperties.AutomationId="DownloadsCacheMove" />
+                            <Button x:Name="DownloadsReset" Click="DownloadsReset_Click" AutomationProperties.AutomationId="DownloadsCacheReset" />
+                        </local:LauncherRankBadgeWrapPanel>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <TextBlock x:Name="DataSectionTitle" Style="{StaticResource PaneLabelStyle}" AutomationProperties.HeadingLevel="Level2" Margin="0,6,0,0" />
+            <Border Style="{StaticResource PaneCardStyle}">
+                <StackPanel Spacing="12">
+                    <Grid x:Name="DataRow" ColumnSpacing="12" SizeChanged="SummaryRow_SizeChanged">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="20" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="DownloadsClear" MinHeight="34" Padding="12,6" AutomationProperties.AutomationId="DownloadsCacheClear">
-                            <Button.Flyout>
-                                <Flyout x:Name="DownloadsClearFlyout">
-                                    <StackPanel MaxWidth="260" Spacing="10">
-                                        <TextBlock x:Name="DownloadsClearNotice" TextWrapping="Wrap" />
-                                        <Button x:Name="DownloadsConfirm" Click="DownloadsConfirm_Click"
-                                                AutomationProperties.AutomationId="DownloadsCacheConfirm" />
-                                    </StackPanel>
-                                </Flyout>
-                            </Button.Flyout>
-                        </Button>
-                        <Button x:Name="DownloadsReset" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="DownloadsReset_Click" AutomationProperties.AutomationId="DownloadsCacheReset" />
+                        <FontIcon Glyph="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17" Foreground="{StaticResource PaneAccentBrush}" />
+                        <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="DataTitle" Style="{StaticResource PaneLabelStyle}" />
+                            <TextBlock x:Name="DataSummary" Style="{StaticResource PaneHintStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <local:LauncherRankBadgeWrapPanel x:Name="DataActions" Grid.Column="3" VerticalAlignment="Center">
+                            <Button x:Name="OpenDataButton" Click="OpenData_Click" AutomationProperties.AutomationId="GameDirectoryOpenDataButton" />
+                            <Button x:Name="DataManage" Click="Manage_Click" AutomationProperties.AutomationId="DataManage" />
+                        </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-                    <TextBlock x:Name="DownloadsStatus" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed"
-                               AutomationProperties.LiveSetting="Polite" />
-                    <TextBlock x:Name="DataDirLabel" Style="{StaticResource PaneHintStyle}" />
-                    <TextBlock x:Name="DataDirHint" Style="{StaticResource PaneHintStyle}" TextWrapping="Wrap"
-                               AutomationProperties.LiveSetting="Polite" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <TextBox x:Name="DataDirBox" AutomationProperties.AutomationId="GameDirectoryDataDirBox"
-                                 XYFocusKeyboardNavigation="Disabled" />
-                        <Button x:Name="DataDirBrowseButton" Grid.Column="1" MinHeight="34" Padding="12,6"
-                                Click="DataDirBrowse_Click" AutomationProperties.AutomationId="GameDirectoryDataDirBrowseButton" />
-                        <Button x:Name="OpenDataButton" Grid.Column="2" MinHeight="34" Padding="12,6" Click="OpenData_Click"
-                                AutomationProperties.AutomationId="GameDirectoryOpenDataButton" />
-                    </Grid>
-                    <Button x:Name="DataDirApplyButton" MinHeight="34" Padding="12,6" Click="DataDirApply_Click"
-                            AutomationProperties.AutomationId="GameDirectoryDataDirApplyButton" />
+                    <StackPanel x:Name="DataDetails" Spacing="8" Margin="32,0,0,0" Visibility="Collapsed">
+                        <TextBlock x:Name="DataDirLabel" Style="{StaticResource PaneHintStyle}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="DataDirBox" AutomationProperties.AutomationId="GameDirectoryDataDirBox" XYFocusKeyboardNavigation="Disabled" />
+                            <Button x:Name="DataDirBrowseButton" Click="DataDirBrowse_Click" AutomationProperties.AutomationId="GameDirectoryDataDirBrowseButton" Grid.Column="1" />
+                        </Grid>
+                        <TextBlock x:Name="DataDirHint" Style="{StaticResource PaneHintStyle}" AutomationProperties.LiveSetting="Polite" />
+                        <Button x:Name="DataDirApplyButton" Click="DataDirApply_Click" AutomationProperties.AutomationId="GameDirectoryDataDirApplyButton" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
         </StackPanel>

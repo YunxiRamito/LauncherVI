@@ -1,13 +1,11 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using LauncherVI.Engine;
-using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.UI;
 
 namespace LauncherVI;
 
@@ -142,10 +140,7 @@ internal static class WorkshopModDialogs
         var mutedBrush = new SolidColorBrush(theme.Muted);
         var titleBrush = new SolidColorBrush(theme.Title);
         var accentBrush = new SolidColorBrush(theme.Accent);
-        var onAccentBrush = new SolidColorBrush(theme.OnAccent);
-        var itemBackground = new SolidColorBrush(theme.IsDark
-            ? Color.FromArgb(18, 255, 255, 255)
-            : Color.FromArgb(10, 0, 0, 0));
+        var itemBackground = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.Text, theme.IsDark ? 0.07 : 0.04));
         var itemBorder = new SolidColorBrush(theme.Line);
         var corner = new CornerRadius(theme.Rounded ? 6 : 0);
 
@@ -213,7 +208,6 @@ internal static class WorkshopModDialogs
         bool isManagingExisting = existingRecords.Count > 0;
 
         var rootPanel = new StackPanel { Spacing = 10, MinWidth = 400 };
-        ApplyCheckBoxThemeResources(rootPanel.Resources, accentBrush, onAccentBrush);
 
         if (!string.IsNullOrWhiteSpace(introText))
         {
@@ -647,30 +641,6 @@ internal static class WorkshopModDialogs
         return false;
     }
 
-    internal static LauncherDialogTheme BuildDialogTheme(
-        Brush cardBrush,
-        Brush lineBrush,
-        Brush textBrush,
-        Brush mutedBrush,
-        Brush accentBrush)
-    {
-        Color surface = LauncherDialogTheme.ColorOf(cardBrush, Color.FromArgb(255, 28, 30, 38));
-        if (surface.A < 220)
-        {
-            Color textColor = LauncherDialogTheme.ColorOf(textBrush, Colors.White);
-            bool dark = LauncherDialogTheme.Luminance(textColor) > 0.5;
-            surface = dark ? Color.FromArgb(255, 28, 30, 38) : Color.FromArgb(255, 248, 249, 252);
-        }
-        return LauncherDialogTheme.FromBrushes(
-            new SolidColorBrush(surface),
-            lineBrush,
-            textBrush,
-            textBrush,
-            mutedBrush,
-            accentBrush,
-            LauncherDialogTheme.RoundedFromResources());
-    }
-
     private static async Task<ContentDialogResult> ShowDialogSafeAsync(ContentDialog dialog)
     {
         try
@@ -685,18 +655,5 @@ internal static class WorkshopModDialogs
         {
             return ContentDialogResult.None;
         }
-    }
-
-    private static void ApplyCheckBoxThemeResources(ResourceDictionary resources, SolidColorBrush accent, SolidColorBrush onAccent)
-    {
-        resources["CheckBoxCheckBackgroundFillChecked"] = accent;
-        resources["CheckBoxCheckBackgroundFillCheckedPointerOver"] = accent;
-        resources["CheckBoxCheckBackgroundFillCheckedPressed"] = accent;
-        resources["CheckBoxCheckBackgroundStrokeChecked"] = accent;
-        resources["CheckBoxCheckBackgroundStrokeCheckedPointerOver"] = accent;
-        resources["CheckBoxCheckBackgroundStrokeCheckedPressed"] = accent;
-        resources["CheckBoxCheckGlyphForegroundChecked"] = onAccent;
-        resources["CheckBoxCheckGlyphForegroundCheckedPointerOver"] = onAccent;
-        resources["CheckBoxCheckGlyphForegroundCheckedPressed"] = onAccent;
     }
 }

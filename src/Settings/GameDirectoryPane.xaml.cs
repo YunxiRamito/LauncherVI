@@ -21,7 +21,6 @@ public sealed partial class GameDirectoryPane : UserControl
 {
     private Storyboard? _entranceStoryboard;
 
-    private LauncherText? _text;
     private Func<string, string> _loc = key => key;
     private bool _loading = true;
     internal Func<Task<string>>? ClearShadersAsync { get; set; }
@@ -31,6 +30,7 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         _cacheClearing = busy;
         ClearCacheButton.IsEnabled = !busy;
+        StorageAnalysisButton.IsEnabled = !busy && !_managingDownloads && !_analyzing;
         if (!busy && Visibility == Visibility.Visible)
             UpdateCacheSize();
     }
@@ -42,9 +42,25 @@ public sealed partial class GameDirectoryPane : UserControl
     // 正在落盘游戏目录：这期间不跑「复检已保存目录」，否则一次操作会连着写两套提示。
     private bool _applyingGameDir;
 
+    // 隐式 Button 样式没有可供 Sweep 恢复的设计圆角。创建时登记一次，
+    // 包括尚未展开或尚未启用的按钮，切换窗口风格时统一由 Sweep 更新。
+    private static void RegisterButtonCorners(Button button) =>
+        LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, new CornerRadius(6));
+
     public GameDirectoryPane()
     {
         InitializeComponent();
+        foreach (var button in new[] { StorageAnalysisButton, RevealButton, GameManage, BrowseButton, ScanButton,
+                     OpenVersionButton, RepoManage, PortsBrowseButton, PortsOpenButton, ClearCacheButton, ShaderManage,
+                     ShaderBrowseButton, ShaderOpenButton, DownloadsClear, DownloadManage, DownloadsMove, DownloadsReset,
+                     OpenDataButton, DataManage, DataDirBrowseButton, DataDirApplyButton })
+            RegisterButtonCorners(button);
+        CacheScope.DropDownOpened += (_, _) =>
+        {
+            if (XamlRoot is { } root)
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
+                    LauncherCornerStyle.Sweep(popup.Child);
+        };
         // 仅在实际可见时刷新，避免设置面板隐藏时在启动首帧就遍历数十万着色器缓存文件。
         Loaded += (_, _) =>
         {
@@ -54,6 +70,7 @@ public sealed partial class GameDirectoryPane : UserControl
         Unloaded += (_, _) =>
         {
             _cacheSizeGeneration++;
+            _downloadsGeneration++;
             _gameDirGeneration++;
         };
     }
@@ -68,24 +85,29 @@ public sealed partial class GameDirectoryPane : UserControl
 
     internal void ApplyLocalization(LauncherText text)
     {
-        _text = text;
         _loc = text.Get;
         DetectTitle.Text = _loc("gameDirDetectTitle");
         DetectHint.Text = _loc("gameDirDetectHint");
         BrowseButton.Content = _loc("gameDirBrowse");
-        ScanButton.Content = _loc("gameDirScan");
-        RevealButton.Content = _loc("gameDirOpen");
-        StorageTitle.Text = _loc("gameDirStorageTitle");
-        RepoDirHint.Text = _loc("gameDirDefaultHint");
-        ShaderDirHint.Text = _loc("gameDirDefaultHint");
+        ScanButton.Content = _loc(_scanCancellation is null ? "gameDirScan" : "gameDirScanCancel");
+        GameSectionTitle.Text = _loc("gameDirGroupGame");
+        CacheSectionTitle.Text = _loc("gameDirGroupCache");
+        DataSectionTitle.Text = _loc("gameDirGroupData");
+        StorageAnalysisButton.Content = _loc("gameDirAnalysis");
+        RevealButton.Content = _loc("gameDirOpenGame");
+        GameCheckText.Text = _loc("gameDirFound");
+        CurrentRepoLabel.Text = _loc("gameDirCurrent");
+        OpenVersionButton.Content = _loc("gameDirOpenVersion");
+        ShaderTitle.Text = _loc("gameDirShaderTitle");
+        DataTitle.Text = _loc("gameDirDataTitle");
         PortsBrowseButton.Content = _loc("gameDirBrowse");
         PortsOpenButton.Content = _loc("gameDirOpen");
         RepoDirLabel.Text = _loc("gameDirRepoLabel");
         ShaderDirLabel.Text = _loc("gameDirShaderLabel");
-        VersionIsolationToggle.Header = _loc("gameDirVersionIsolation");
-        VersionIsolationToggle.OnContent = _loc("gameDirVersionIsolationOn");
-        VersionIsolationToggle.OffContent = _loc("gameDirVersionIsolationOff");
-        ClearCacheButton.Content = _loc("precompileClearCache");
+        CacheScope.Header = _loc("gameDirVersionIsolation");
+        VersionScope.Content = _loc("gameDirVersionIsolationOn");
+        SharedScope.Content = _loc("gameDirVersionIsolationOff");
+        ClearCacheButton.Content = DownloadsClear.Content = _loc("gameDirClean");
         AutoPruneShadersToggle.Header = _loc("gameDirAutoPruneShaders");
         AutoPruneShadersToggle.OnContent = _loc("gameDirAutoPruneOn");
         AutoPruneShadersToggle.OffContent = _loc("gameDirAutoPruneOff");
@@ -94,20 +116,19 @@ public sealed partial class GameDirectoryPane : UserControl
         DownloadsHint.Text = _loc("gameDirDownloadsHint");
         DownloadsMove.Content = _loc("gameDirDownloadsMove");
         DownloadsReset.Content = _loc("gameDirDownloadsReset");
-        DownloadsClear.Content = DownloadsConfirm.Content = _loc("gameDirDownloadsClear");
-        DownloadsClearNotice.Text = _loc("gameDirDownloadsConfirm");
+        AutomationProperties.SetName(DownloadsClear, $"{DownloadsTitle.Text} · {DownloadsClear.Content}");
+        AutomationProperties.SetName(ClearCacheButton, $"{ShaderTitle.Text} · {ClearCacheButton.Content}");
         AutomationProperties.SetName(DownloadsPath, DownloadsTitle.Text);
         DataDirLabel.Text = _loc("gameDirDataLabel");
         DataDirHint.Text = _loc("gameDirDataHint");
         ShaderBrowseButton.Content = _loc("gameDirBrowse");
         ShaderOpenButton.Content = _loc("gameDirOpen");
         DataDirBrowseButton.Content = _loc("gameDirBrowse");
-        OpenDataButton.Content = _loc("gameDirOpen");
+        OpenDataButton.Content = _loc("gameDirOpenData");
         DataDirApplyButton.Content = _loc("gameDirDataApply");
         PortsDirBox.PlaceholderText = _loc("gameDirRepoPlaceholder");
         ShaderDirBox.PlaceholderText = _loc("gameDirShaderPlaceholder");
         AutomationProperties.SetName(GameDirBox, DetectTitle.Text);
-        AutomationProperties.SetName(PortsDirBox, StorageTitle.Text);
         AutomationProperties.SetName(DataDirBox, DataDirLabel.Text);
         AutomationProperties.SetName(DataDirBrowseButton, $"{DataDirLabel.Text} · {DataDirBrowseButton.Content}");
         AutomationProperties.SetName(DataDirApplyButton, DataDirApplyButton.Content?.ToString() ?? string.Empty);
@@ -118,29 +139,126 @@ public sealed partial class GameDirectoryPane : UserControl
         AutomationProperties.SetName(ShaderDirBox, ShaderDirLabel.Text);
         AutomationProperties.SetName(ShaderBrowseButton, $"{ShaderDirLabel.Text} · {ShaderBrowseButton.Content}");
         AutomationProperties.SetName(ShaderOpenButton, $"{ShaderDirLabel.Text} · {ShaderOpenButton.Content}");
-        AutomationProperties.SetName(VersionIsolationToggle, VersionIsolationToggle.Header?.ToString() ?? string.Empty);
+        AutomationProperties.SetName(CacheScope, CacheScope.Header?.ToString() ?? string.Empty);
         AutomationProperties.SetName(AutoPruneShadersToggle, AutoPruneShadersToggle.Header?.ToString() ?? string.Empty);
         AutomationProperties.SetName(AutoPruneLimitBox, $"{AutoPruneLimitLabel.Text} (GB)");
+        UpdateManageButtons();
         // Refresh 里会按新语言把已保存目录的检查结果重算一次（页面可见时）。
         Refresh();
     }
 
     internal void ApplyPalette(Brush surface, Brush line, Brush text, Brush muted, Brush accent, Brush accentSoft)
     {
-        ((SolidColorBrush)Resources["PaneCardBrush"]).Color = ((SolidColorBrush)surface).Color;
-        ((SolidColorBrush)Resources["PaneLineBrush"]).Color = ((SolidColorBrush)line).Color;
-        ((SolidColorBrush)Resources["PaneTextBrush"]).Color = ((SolidColorBrush)text).Color;
-        ((SolidColorBrush)Resources["PaneMutedBrush"]).Color = ((SolidColorBrush)muted).Color;
-        ((SolidColorBrush)Resources["PaneAccentBrush"]).Color = ((SolidColorBrush)accent).Color;
-        ((SolidColorBrush)Resources["PaneAccentSoftBrush"]).Color = ((SolidColorBrush)accentSoft).Color;
+        PaneAdaptivePalette.ApplyBase(Resources, "Pane", surface, line, text, muted, accent, accentSoft);
+        LauncherCornerStyle.Sweep(PaneBody);
+    }
+
+    internal void ApplyExtendedPalette(Brush surface, Brush onAccentSoft, bool highContrast) =>
+        PaneAdaptivePalette.ApplyExtended(Resources, "Pane", surface, onAccentSoft, highContrast);
+
+    private bool _reduceMotion;
+    private readonly HashSet<StackPanel> _animatingDetails = [];
+
+    private (Button Button, StackPanel Panel, string Label, string Action)[] Sections() =>
+    [
+        (GameManage, GameDetails, DetectTitle.Text, "gameDirChange"),
+        (RepoManage, RepoDetails, CurrentRepoLabel.Text, "gameDirManage"),
+        (ShaderManage, ShaderDetails, ShaderTitle.Text, "gameDirManage"),
+        (DownloadManage, DownloadDetails, DownloadsTitle.Text, "gameDirManage"),
+        (DataManage, DataDetails, DataTitle.Text, "gameDirMove")
+    ];
+
+    private void UpdateManageButtons()
+    {
+        foreach (var (button, panel, label, action) in Sections())
+        {
+            bool open = panel.Visibility == Visibility.Visible;
+            button.Content = _loc(open ? "gameDirCollapse" : action);
+            button.Background = (Brush)Resources[open ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
+            button.Foreground = (Brush)Resources[open ? "PaneOnAccentSoftBrush" : "PaneTextBrush"];
+            AutomationProperties.SetName(button, $"{label} · {button.Content}");
+        }
+    }
+
+    private void Manage_Click(object sender, RoutedEventArgs args)
+    {
+        var panel = Sections().First(section => ReferenceEquals(section.Button, sender)).Panel;
+        if (!_animatingDetails.Add(panel)) return;
+        bool show = panel.Visibility == Visibility.Collapsed;
+        if (show)
+        {
+            panel.Visibility = Visibility.Visible;
+            LauncherCornerStyle.Sweep(panel);
+            UpdateManageButtons();
+        }
+
+        void Complete()
+        {
+            if (!show) panel.Visibility = Visibility.Collapsed;
+            panel.Opacity = 1;
+            _animatingDetails.Remove(panel);
+            UpdateManageButtons();
+        }
+
+        if (_reduceMotion)
+        {
+            Complete();
+            return;
+        }
+        var fade = new DoubleAnimation
+        {
+            From = show ? 0 : 1,
+            To = show ? 1 : 0,
+            Duration = TimeSpan.FromMilliseconds(show ? 160 : 110),
+            EasingFunction = new CubicEase { EasingMode = show ? EasingMode.EaseOut : EasingMode.EaseIn },
+        };
+        var storyboard = new Storyboard();
+        Storyboard.SetTarget(fade, panel);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        storyboard.Children.Add(fade);
+        storyboard.Completed += (_, _) =>
+        {
+            storyboard.Stop();
+            Complete();
+        };
+        storyboard.Begin();
+    }
+
+    private void SummaryRow_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        var row = (Grid)sender;
+        var actions = row.Children.OfType<LauncherRankBadgeWrapPanel>().Single();
+        bool narrow = args.NewSize.Width < 610;
+        if (Grid.GetRow(actions) == (narrow ? 1 : 0)) return;
+        Grid.SetRow(actions, narrow ? 1 : 0);
+        Grid.SetColumn(actions, narrow ? 1 : 3);
+        Grid.SetColumnSpan(actions, narrow ? 3 : 1);
+        actions.Margin = new Thickness(0, narrow ? 8 : 0, 0, 0);
     }
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [GameDirBox, BrowseButton, RevealButton, ScanButton, PortsDirBox, PortsBrowseButton,
-            PortsOpenButton, ShaderDirBox, ShaderBrowseButton, ShaderOpenButton, VersionIsolationToggle, ClearCacheButton,
-            AutoPruneShadersToggle, AutoPruneLimitBox, DownloadsPath, DownloadsMove, DownloadsClear, DownloadsReset,
-            DataDirBox, DataDirBrowseButton, OpenDataButton, DataDirApplyButton];
+        List<Control> stops = [StorageAnalysisButton, RevealButton, GameManage];
+        if (GameDetails.Visibility == Visibility.Visible)
+        {
+            stops.AddRange([GameDirBox, BrowseButton, ScanButton]);
+            stops.AddRange(DetectedList.Children.OfType<Button>());
+        }
+        stops.AddRange([OpenVersionButton, RepoManage]);
+        if (RepoDetails.Visibility == Visibility.Visible)
+        {
+            stops.AddRange([PortsDirBox, PortsBrowseButton, PortsOpenButton]);
+            stops.AddRange(InstalledList.Children.OfType<Grid>().SelectMany(row => row.Children.OfType<Button>()));
+        }
+        stops.AddRange([ClearCacheButton, ShaderManage]);
+        if (ShaderDetails.Visibility == Visibility.Visible)
+            stops.AddRange([ShaderDirBox, ShaderBrowseButton, ShaderOpenButton, CacheScope, AutoPruneShadersToggle, AutoPruneLimitBox]);
+        stops.AddRange([DownloadsClear, DownloadManage]);
+        if (DownloadDetails.Visibility == Visibility.Visible)
+            stops.AddRange([DownloadsPath, DownloadsMove, DownloadsReset]);
+        stops.AddRange([OpenDataButton, DataManage]);
+        if (DataDetails.Visibility == Visibility.Visible)
+            stops.AddRange([DataDirBox, DataDirBrowseButton, DataDirApplyButton]);
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -149,9 +267,14 @@ public sealed partial class GameDirectoryPane : UserControl
         var settings = LauncherRuntime.Settings;
         _loading = true;
         GameDirBox.Text = settings.GameDir;
+        if (_scanCancellation is null)
+        {
+            DetectedList.Children.Clear();
+            DetectedList.Visibility = Visibility.Collapsed;
+        }
         PortsDirBox.Text = settings.DeployRoot;
         ShaderDirBox.Text = settings.ShaderRoot;
-        VersionIsolationToggle.IsOn = settings.Precompile.CacheMode == "perPort";
+        CacheScope.SelectedIndex = settings.Precompile.CacheMode == "perPort" ? 1 : 0;
         AutoPruneShadersToggle.IsOn = settings.Precompile.AutoPruneCache;
         int limitGb = Math.Clamp(settings.Precompile.AutoPruneMaxGb <= 0 ? 10 : settings.Precompile.AutoPruneMaxGb, 1, 200);
         AutoPruneLimitBox.Value = limitGb;
@@ -165,7 +288,7 @@ public sealed partial class GameDirectoryPane : UserControl
         // 每次真正显示目录页（打开设置 / 导航回来 / 换语言）都把已保存的目录复检一遍：
         // 目录被移动、主程序被删、归档被解到别的层，都该在这里看到，而不是等点了启动才发现。
         // 落盘流程自己会写检查结果，用 _applyingGameDir 防止一次操作出两套文案。
-        if (!_applyingGameDir && IsLoaded && Visibility == Visibility.Visible)
+        if (!_applyingGameDir && _scanCancellation is null && IsLoaded && Visibility == Visibility.Visible)
             _ = CheckSavedGameDirAsync();
     }
 
@@ -178,6 +301,11 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         bool chosen = LauncherRuntime.HasGameDirectory;
         string unset = _loc("gameDirStatusUnset");
+        GameSummary.Text = chosen ? LauncherRuntime.Settings.GameDir : unset;
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        DataSummary.Text = CompactPath(LauncherPaths.DataDir, local, "%LOCALAPPDATA%");
+        ToolTipService.SetToolTip(GameSummary, GameSummary.Text);
+        ToolTipService.SetToolTip(DataSummary, LauncherPaths.DataDir);
         RevealButton.IsEnabled = chosen && Directory.Exists(GameDirBox.Text);
         PortsDirBox.IsEnabled = chosen;
         PortsBrowseButton.IsEnabled = chosen;
@@ -198,7 +326,8 @@ public sealed partial class GameDirectoryPane : UserControl
     {
         string dir = LauncherPrecompile.ResolveCacheDir(LauncherRuntime.Settings);
         int generation = ++_cacheSizeGeneration;
-        CacheSizeValue.Text = $"{dir} · …";
+        ActiveShaderPath.Text = dir;
+        CacheSizeValue.Text = "…";
         ClearCacheButton.IsEnabled = !_cacheClearing;
         if (!IsLoaded || Visibility != Visibility.Visible)
             return;
@@ -216,24 +345,25 @@ public sealed partial class GameDirectoryPane : UserControl
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             if (generation == _cacheSizeGeneration)
-                CacheSizeValue.Text = dir;
+                CacheSizeValue.Text = "—";
             return;
         }
 
         if (generation != _cacheSizeGeneration)
             return;
-        CacheSizeValue.Text = $"{dir} · {LauncherPaths.FormatBytes(bytes)}";
+        CacheSizeValue.Text = LauncherPaths.FormatBytes(bytes);
     }
 
-    private void VersionIsolation_Toggled(object sender, RoutedEventArgs args)
+    private void CacheScope_SelectionChanged(object sender, SelectionChangedEventArgs args)
     {
-        if (_loading)
+        if (_loading || CacheScope.SelectedIndex < 0)
             return;
         var settings = LauncherRuntime.Settings;
-        string mode = VersionIsolationToggle.IsOn ? "perPort" : "shared";
+        string mode = CacheScope.SelectedIndex == 1 ? "perPort" : "shared";
         if (mode == settings.Precompile.CacheMode)
             return;
         settings.Precompile.CacheMode = mode;
+        UpdateAutoPruneUi((int)AutoPruneLimitBox.Value);
         settings.ResetCacheProgress();
         LauncherRuntime.Save();
         UpdateCacheSize();
@@ -241,10 +371,12 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async void ClearCache_Click(object sender, RoutedEventArgs args)
     {
-        if (_cacheClearing || ClearShadersAsync is null)
+        if (_cacheClearing || _analyzing || ClearShadersAsync is null)
             return;
+        CacheStatus.Visibility = Visibility.Visible;
         CacheStatus.Text = _loc("precompileClearing");
         CacheStatus.Text = await ClearShadersAsync();
+        CacheStatus.Visibility = string.IsNullOrEmpty(CacheStatus.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private bool _managingDownloads;
@@ -261,32 +393,40 @@ public sealed partial class GameDirectoryPane : UserControl
         if (!IsLoaded || Visibility != Visibility.Visible || _managingDownloads) return;
         int generation = ++_downloadsGeneration;
         DownloadsStatus.Visibility = Visibility.Collapsed;
-        DownloadsUsage.Text = "…";
+        DownloadsUsage.Text = DownloadBytes.Text = "…";
+        DownloadsExpiry.Visibility = Visibility.Collapsed;
+        DownloadsClear.IsEnabled = DownloadsReset.IsEnabled = false;
         try
         {
             var data = await Task.Run(() => (DownloadPackageCache.Location, Usage: DownloadPackageCache.Measure()));
             if (generation != _downloadsGeneration) return;
             DownloadsPath.Text = data.Location;
             ToolTipService.SetToolTip(DownloadsPath, data.Location);
-            DownloadsUsage.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsUsage"),
-                data.Usage.Count, LauncherPaths.FormatBytes(data.Usage.Bytes));
+            DownloadBytes.Text = LauncherPaths.FormatBytes(data.Usage.Bytes);
+            DownloadsUsage.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirPackagesSummary"), data.Usage.Count);
             if (data.Usage.EarliestExpiry is DateTime expiry)
-                DownloadsUsage.Text += " · " + string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsExpiry"),
+            {
+                DownloadsExpiry.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirDownloadsExpiry"),
                     expiry.ToLocalTime().ToString("d", CultureInfo.CurrentCulture));
+                DownloadsExpiry.Visibility = Visibility.Visible;
+            }
             DownloadsClear.IsEnabled = data.Usage.Count > 0;
             DownloadsReset.IsEnabled = !data.Location.Equals(DownloadPackageCache.DefaultRoot,
                 StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            if (generation == _downloadsGeneration) DownloadsUsage.Text = _loc("gameDirDownloadsFailure");
+            if (generation != _downloadsGeneration) return;
+            DownloadsUsage.Text = _loc("gameDirDownloadsFailure");
+            DownloadBytes.Text = "—";
         }
     }
 
     private async Task ManageDownloadsAsync(Func<Task<bool>> operation)
     {
-        if (_managingDownloads) return;
+        if (_managingDownloads || _analyzing) return;
         _managingDownloads = true;
+        StorageAnalysisButton.IsEnabled = false;
         _downloadsGeneration++;
         DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = false;
         DownloadsMessage("gameDirDownloadsWorking");
@@ -295,6 +435,7 @@ public sealed partial class GameDirectoryPane : UserControl
         finally
         {
             _managingDownloads = false;
+            StorageAnalysisButton.IsEnabled = !_cacheClearing && !_analyzing;
             DownloadsMove.IsEnabled = DownloadsReset.IsEnabled = DownloadsClear.IsEnabled = true;
         }
         await RefreshDownloadsAsync();
@@ -318,12 +459,26 @@ public sealed partial class GameDirectoryPane : UserControl
 
     private async void DownloadsConfirm_Click(object sender, RoutedEventArgs args)
     {
-        DownloadsClearFlyout.Hide();
+        if (_managingDownloads || _analyzing || XamlRoot is not { } root) return;
+        string path = DownloadPackageCache.Location;
+        var theme = StorageDialogTheme();
+        var dialog = LauncherDialog.Create(root, theme, _loc("gameDirDownloadsClear"),
+            LauncherDialog.Scroll(LauncherDialog.Text($"{_loc("gameDirDownloadsConfirm")}\n\n{path}", theme)),
+            primaryButtonText: _loc("gameDirDownloadsClear"), closeButtonText: _loc("cancel"),
+            defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "DownloadsCacheClearDialog");
+        if (await LauncherDialog.ShowSerializedAsync(dialog, "storage") != ContentDialogResult.Primary ||
+            !path.Equals(DownloadPackageCache.Location, StringComparison.OrdinalIgnoreCase)) return;
         await ManageDownloadsAsync(() => Task.FromResult(DownloadPackageCache.Clean(all: true)));
     }
 
     private void UpdateAutoPruneUi(int limitGb)
     {
+        string scope = _loc(CacheScope.SelectedIndex == 1 ? "gameDirVersionIsolationOn" : "gameDirVersionIsolationOff");
+        string policy = AutoPruneShadersToggle.IsOn
+            ? string.Format(CultureInfo.CurrentCulture, _loc("gameDirPruneSummary"), limitGb)
+            : _loc("gameDirPruneDisabled");
+        ShaderSummary.Text = $"{scope} · {policy}";
         AutoPruneLimitBox.IsEnabled = AutoPruneShadersToggle.IsOn;
         AutoPruneHint.Text = string.Format(CultureInfo.CurrentCulture, _loc("gameDirAutoPruneHint"), limitGb);
     }
@@ -369,22 +524,54 @@ public sealed partial class GameDirectoryPane : UserControl
         UpdateAutoPruneUi(clamped);
     }
 
+    // Keep the complete path for shell actions and tooltips. Only abbreviate a real child path.
+    private static string CompactPath(string path, string parent, string label)
+    {
+        if (parent.Length == 0) return path;
+        string prefix = Path.TrimEndingDirectorySeparator(parent);
+        if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? label + Path.DirectorySeparatorChar + path[prefix.Length..] : path;
+    }
+
+    private string? _versionPath;
+
+    private void OpenVersion_Click(object sender, RoutedEventArgs args) => OpenDirectory(_versionPath);
+
     private void UpdateDetected()
     {
-        DetectedList.Children.Clear();
+        InstalledList.Children.Clear();
         var settings = LauncherRuntime.Settings;
+        string repo = settings.Ui.SelectedRepo;
+        string version = settings.Ui.SelectedVersion;
+        settings.Installed.TryGetValue(repo, out var active);
+        if (version.Length == 0) version = active?.Version ?? "";
+        string? directory = active != null && active.Version.Equals(version, StringComparison.OrdinalIgnoreCase)
+            && Directory.Exists(active.PortDir) ? active.PortDir : null;
+        if (directory == null && repo.Length != 0 && version.Length != 0)
+            directory = LauncherInstalledBuilds.Load().FirstOrDefault(entry =>
+                entry.Repo.Equals(repo, StringComparison.OrdinalIgnoreCase) &&
+                entry.Version.Equals(version, StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(entry.Directory))?.Directory;
+        _versionPath = directory;
+        CurrentVersion.Text = repo.Length == 0 || version.Length == 0 ? repo : $"{repo} · {version}";
+        RepoSummary.Text = directory == null ? _loc("gameDirNoBuild")
+            : CompactPath(directory, settings.GameDir, DetectTitle.Text);
+        ToolTipService.SetToolTip(RepoSummary, directory ?? RepoSummary.Text);
+        OpenVersionButton.IsEnabled = directory != null;
         var others = settings.Installed.Values
-            .Where(entry => entry.PortDir.Length > 0 && Directory.Exists(entry.PortDir))
+            .Where(entry => entry.PortDir.Length > 0 && !entry.PortDir.Equals(directory, StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(entry.PortDir))
             .OrderBy(entry => entry.Repo, StringComparer.OrdinalIgnoreCase)
             .Take(12)
             .ToList();
         if (others.Count == 0)
         {
-            DetectedList.Visibility = Visibility.Collapsed;
+            InstalledList.Visibility = Visibility.Collapsed;
             return;
         }
 
-        DetectedList.Visibility = Visibility.Visible;
+        InstalledList.Visibility = Visibility.Visible;
         foreach (var entry in others)
         {
             var row = new Grid { ColumnSpacing = 8 };
@@ -404,13 +591,17 @@ public sealed partial class GameDirectoryPane : UserControl
                 MinHeight = 30,
                 Padding = new Thickness(10, 4, 10, 4),
             };
+            RegisterButtonCorners(reveal);
             string dir = entry.PortDir;
+            AutomationProperties.SetAutomationId(reveal, $"GameDirectoryInstalled{InstalledList.Children.Count}");
+            AutomationProperties.SetName(reveal, $"{label.Text} · {reveal.Content}");
             reveal.Click += (_, _) => LauncherPaths.RevealInExplorer(dir);
             Grid.SetColumn(reveal, 1);
             row.Children.Add(label);
             row.Children.Add(reveal);
-            DetectedList.Children.Add(row);
+            InstalledList.Children.Add(row);
         }
+        LauncherCornerStyle.Sweep(InstalledList);
     }
 
     private async void Browse_Click(object sender, RoutedEventArgs args)
@@ -616,11 +807,13 @@ public sealed partial class GameDirectoryPane : UserControl
     /// <summary>在「找到了主程序」这句后面补一条结构提醒；结构没问题时原样返回。</summary>
     private string ComposeDirectoryStatus(string text, GameDirectoryProbe probe)
     {
+        string prefix = text == string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckReady"),
+            Path.GetFileName(probe.Executable)) ? string.Empty : text + "\n";
         if (probe.ArchiveDirectory.Length > 0)
-            return text + "\n" + string.Format(CultureInfo.CurrentCulture,
+            return prefix + string.Format(CultureInfo.CurrentCulture,
                 _loc("gameDirCheckArchivesElsewhere"), probe.ArchiveDirectory);
         if (probe.MissingArchives.Count > 0)
-            return text + "\n" + string.Format(CultureInfo.CurrentCulture,
+            return prefix + string.Format(CultureInfo.CurrentCulture,
                 _loc("gameDirCheckArchivesMissing"), probe.MissingArchives.Count, probe.MissingArchives[0]);
         return text;
     }
@@ -628,11 +821,17 @@ public sealed partial class GameDirectoryPane : UserControl
     /// <summary>ScanStatus 的统一出口：文案 + 语气色（检查通过走成功色，检查没过走警示色）。</summary>
     private void SetScanStatus(string text, StatusTone tone = StatusTone.None)
     {
+        bool ready = tone == StatusTone.Success && text.Equals(
+            string.Format(CultureInfo.CurrentCulture, _loc("gameDirCheckReady"), LauncherGameAssets.ScarlettExecutable),
+            StringComparison.OrdinalIgnoreCase);
+        GameCheckBadge.Visibility = tone == StatusTone.Success ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(GameCheckBadge, text);
+        ScanStatus.Visibility = text.Length == 0 || ready ? Visibility.Collapsed : Visibility.Visible;
         ScanStatus.Text = text;
         ScanStatus.Foreground = tone switch
         {
             StatusTone.Success => StatusBrush("SystemFillColorSuccessBrush"),
-            StatusTone.Warning => StatusBrush("SystemFillColorCautionBrush"),
+            StatusTone.Warning => (Brush)Resources["PaneAccentBrush"],
             _ => StatusBrush(string.Empty),
         };
     }
@@ -672,7 +871,6 @@ public sealed partial class GameDirectoryPane : UserControl
         }
         LauncherRuntime.Settings.DeployRoot = cleaned;
         LauncherRuntime.Save();
-        SetScanStatus(string.Empty);
         UpdateStorageAvailability();
         UpdateDetected();
     }
@@ -715,7 +913,6 @@ public sealed partial class GameDirectoryPane : UserControl
             settings.ResetCacheProgress();
         settings.ShaderRoot = cleaned;
         LauncherRuntime.Save();
-        SetScanStatus(string.Empty);
         UpdateStorageAvailability();
         UpdateCacheSize();
     }
@@ -791,6 +988,7 @@ public sealed partial class GameDirectoryPane : UserControl
             return;
         }
 
+        _gameDirGeneration++;
         _scanCancellation = new CancellationTokenSource();
         ScanButton.Content = _loc("gameDirScanCancel");
         ScanProgress.Visibility = Visibility.Visible;
@@ -827,6 +1025,8 @@ public sealed partial class GameDirectoryPane : UserControl
                     MinHeight = 32,
                     Padding = new Thickness(10, 4, 10, 4),
                 };
+                RegisterButtonCorners(button);
+                AutomationProperties.SetAutomationId(button, $"GameDirectoryScanResult{DetectedList.Children.Count}");
                 button.Click += (_, _) =>
                 {
                     GameDirBox.Text = dir;
@@ -834,6 +1034,7 @@ public sealed partial class GameDirectoryPane : UserControl
                 };
                 DetectedList.Children.Add(button);
             }
+            LauncherCornerStyle.Sweep(DetectedList);
         }
         catch (OperationCanceledException)
         {
@@ -854,6 +1055,7 @@ public sealed partial class GameDirectoryPane : UserControl
 
     internal void AnimateEntrance(bool reduceMotion)
     {
+        _reduceMotion = reduceMotion;
         _entranceStoryboard?.Stop();
         _entranceStoryboard = null;
         if (reduceMotion)

@@ -138,7 +138,7 @@ public sealed partial class ModsPane
     {
         if (_modActionBusy || XamlRoot is not { } root) return;
         _modActionBusy = true;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         async Task Report(string body)
         {
             StatusText.Text = body;

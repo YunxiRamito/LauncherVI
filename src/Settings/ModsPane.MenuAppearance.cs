@@ -85,7 +85,6 @@ public sealed partial class ModsPane
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        ApplyMenuPalette(search.Resources);
         LauncherCornerStyle.Apply(search, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
         LauncherCornerStyle.Apply(clear, Control.CornerRadiusProperty, new CornerRadius(6), _rounded);
         AutomationProperties.SetAutomationId(search, id + "_Search");
@@ -169,7 +168,6 @@ public sealed partial class ModsPane
             new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Foreground = _textBrush },
             grid,
         } };
-        ApplyMenuPalette(section.Resources);
         AutomationProperties.SetAutomationId(section, id);
         AutomationProperties.SetName(section, $"{label} · {title}");
         if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)

@@ -52,7 +52,7 @@ public sealed partial class ModsPane
         var flyout = new MenuFlyout { AreOpenCloseAnimationsEnabled = ModMotionEnabled };
         void Add(string label, string action, Func<Task> apply)
         {
-            var item = new MenuFlyoutItem { Text = label, RequestedTheme = ActualTheme };
+            var item = new MenuFlyoutItem { Text = label };
             AutomationProperties.SetAutomationId(item, $"Mod{action}_{key}");
             item.Click += async (_, _) => await apply();
             flyout.Items.Add(item);
@@ -64,6 +64,7 @@ public sealed partial class ModsPane
             Add(T("modsBulkRepair", "修复"), "Repair", () => ApplySelectionAsync([mod], "repair"));
         flyout.Items.Add(new MenuFlyoutSeparator());
         Add(T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
+        flyout.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
         flyout.Opened += (_, _) =>
         {
             if (XamlRoot is { } root)
@@ -88,40 +89,12 @@ public sealed partial class ModsPane
     private async Task<bool> ConfirmRemovalAsync(WorkshopInstalledRecord mod)
     {
         if (XamlRoot is not { } root) return false;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         var dialog = LauncherDialog.Create(root, theme, T("modsLocalConfirmUninstall", "确认卸载此 Mod 吗？"),
             LauncherDialog.Text($"{ModTitle(mod)}\n{mod.TargetRepo} · {mod.TargetVersion}\n{mod.InstalledPath}", theme),
             primaryButtonText: T("workshopUninstall", "卸载"), closeButtonText: T("cancel", "取消"),
             defaultButton: ContentDialogButton.Close);
         return await LauncherDialog.ShowSerializedAsync(dialog, "mods") == ContentDialogResult.Primary;
-    }
-
-    // ContentDialog and Flyout are separate popup roots, outside SettingsPane's accent resources.
-    private void ApplyMenuPalette(ResourceDictionary resources)
-    {
-        if (_menuHighContrast) return;
-        resources["TextFillColorPrimaryBrush"] = _textBrush;
-        resources["TextFillColorSecondaryBrush"] = _mutedBrush;
-        resources["TextControlBorderBrushFocused"] = _accentBrush;
-        resources["TextControlSelectionHighlightColor"] = _accentBrush;
-        resources["ComboBoxItemPillFillBrush"] = _accentBrush;
-        resources["ComboBoxItemBackgroundSelected"] = _accentSoftBrush;
-        resources["ComboBoxItemForegroundSelected"] = _onAccentSoftBrush;
-        var onAccent = new SolidColorBrush(LauncherDialogTheme.ContrastOn(((SolidColorBrush)_accentBrush).Color));
-        foreach (var state in new[] { "", "PointerOver", "Pressed" })
-        {
-            var brush = state switch
-            {
-                "PointerOver" => Resources["ModsAccentHoverBrush"],
-                "Pressed" => Resources["ModsAccentPressedBrush"],
-                _ => _accentBrush,
-            };
-            resources["ToggleSwitchFillOn" + state] = brush;
-            resources["ToggleSwitchStrokeOn" + state] = brush;
-            resources["ToggleSwitchKnobFillOn" + state] = onAccent;
-            resources["SliderThumbBackground" + state] = brush;
-            resources["SliderTrackValueFill" + state] = brush;
-        }
     }
 
     private static Grid MenuGrid(ModMenu.Field[] fields, bool animate, Func<ModMenu.Field, FrameworkElement> build)
@@ -195,7 +168,7 @@ public sealed partial class ModsPane
     private async Task ShowMenuAsync(ModMenu menu, string title)
     {
         if (XamlRoot is not { } root) return;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         Dictionary<string, JsonElement> values;
         try { values = menu.Read(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException)
@@ -555,7 +528,6 @@ public sealed partial class ModsPane
             closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "ModSettingsDialog");
         dialog.IsPrimaryButtonEnabled = !menu.MissingConfig;
-        ApplyMenuPalette(dialog.Resources);
         dialog.Resources["ContentDialogMaxWidth"] = 600d;
         // The intrinsic width of a short label can otherwise keep a two-column page
         // below the breakpoint even when the launcher window is maximized.

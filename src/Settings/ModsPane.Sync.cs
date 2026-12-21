@@ -31,7 +31,7 @@ public sealed partial class ModsPane
     {
         if (selected.Count == 0 || _modActionBusy || XamlRoot is not { } root || StartTransfer == null) return;
         _modActionBusy = true;
-        var theme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var theme = DialogTheme;
         string title = T("modsSyncToBuilds", "同步到其他仓库");
         string cancel = T("cancel", "取消");
         async Task Report(string message)
@@ -62,6 +62,7 @@ public sealed partial class ModsPane
                 body.Children.Add(LauncherDialog.Text(T("modsSyncHint", "选择目标仓库。将补齐缺失的前置，保留目标已有配置。"), theme));
                 var picker = LauncherDialog.Create(root, theme, title, LauncherDialog.Scroll(body),
                     primaryButtonText: T("modsSyncPreview", "预览同步"), closeButtonText: cancel, defaultButton: ContentDialogButton.Close);
+                AutomationProperties.SetAutomationId(picker, "ModsSyncPickerDialog");
                 picker.IsPrimaryButtonEnabled = checkedTargets.Count != 0;
                 int i = 0;
                 foreach (var target in targets)
@@ -113,6 +114,7 @@ public sealed partial class ModsPane
                 var confirm = LauncherDialog.Create(root, theme, T("modsSyncPreview", "预览同步"), LauncherDialog.Scroll(lines),
                     primaryButtonText: jobs == 0 ? null : string.Format(T("modsSyncApply", "同步 {0} 项"), jobs),
                     secondaryButtonText: T("modsSyncBack", "重选目标"), closeButtonText: cancel, defaultButton: ContentDialogButton.Close);
+                AutomationProperties.SetAutomationId(confirm, "ModsSyncPreviewDialog");
                 var answer = await LauncherDialog.ShowSerializedAsync(confirm, "mods");
                 if (answer == ContentDialogResult.Secondary) continue;
                 if (jobs == 0 || answer != ContentDialogResult.Primary) return;

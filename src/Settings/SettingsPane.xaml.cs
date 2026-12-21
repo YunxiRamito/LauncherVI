@@ -141,6 +141,8 @@ public sealed partial class SettingsPane : UserControl
         RepositoryManageControl.PortInUse = RepositorySettingsControl.PortInUse = inUse;
     }
 
+    internal void BindStorageGuard(Func<bool> busy) => GameDirectoryControl.StorageInUse = busy;
+
     internal void BindShaderCleanup(Func<Task<string>> cleanup)
     {
         GameDirectoryControl.ClearShadersAsync = PrecompileControl.ClearShadersAsync = cleanup;
@@ -163,6 +165,7 @@ public sealed partial class SettingsPane : UserControl
         });
         // 「仓库」页的卸载 / 切换版本与「前往选择仓库」都从这里转给外壳：
         // 首页按钮的状态由外壳按真实登记重算，设置页不自己去改按钮。
+        GameDirectoryControl.UninstallStorageVersion = RepositoryManageControl.RemoveAnalyzedVersionAsync;
         RepositoryManageControl.RepositoryStateChanged += (_, _) => RepositoryStateChanged?.Invoke(this, EventArgs.Empty);
         RepositoryManageControl.RepositoryPickerRequested += (_, _) => RepositoryPickerRequested?.Invoke(this, EventArgs.Empty);
         // 「仓库」页自己那层两级列表（仓库 ⇄ 版本）也要出声：退回报表 = 返回（back），
@@ -511,9 +514,15 @@ public sealed partial class SettingsPane : UserControl
         ApplyPortUpdatePalette((Brush)Resources["SurfaceBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentSoftBrush"], (Brush)Resources["OnAccentSoftBrush"]);
+        var dialogTheme = LauncherDialogTheme.FromPalette(palette, settings.WindowStyle == AppearanceWindowStyle.Windows11);
+        GameDirectoryControl.StorageTheme = () => dialogTheme;
+        ModsControl.DialogTheme = dialogTheme;
+        WorkshopControl.DialogTheme = dialogTheme;
         GameDirectoryControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
+        GameDirectoryControl.ApplyExtendedPalette((Brush)Resources["SurfaceBrush"],
+            (Brush)Resources["OnAccentSoftBrush"], highContrast);
         LaunchParamsControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);

@@ -45,6 +45,7 @@ public sealed partial class WorkshopPane : UserControl
     private bool _loadedOnce;
     private string? _highlightedKey;
     private bool _scrollToHighlighted;
+    internal LauncherDialogTheme DialogTheme { get; set; }
     private bool _rounded = true;
     private string? _catalogNotice;
 
@@ -908,6 +909,7 @@ public sealed partial class WorkshopPane : UserControl
             more.Padding = new Thickness(0);
             more.Width = 38;
             var flyout = new Flyout { Content = actions };
+            flyout.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
             foreach (var button in actions.Children.OfType<Button>())
             {
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -988,7 +990,7 @@ public sealed partial class WorkshopPane : UserControl
             deployedBuilds = deployedBuilds.Where(build => modSummary.ActiveRecords.Any(
                 record => LauncherWorkshopStore.MatchesTargetBuild(record, build))).ToArray();
         }
-        var dialogTheme = WorkshopModDialogs.BuildDialogTheme(_cardBrush, _lineBrush, _textBrush, _mutedBrush, _accentBrush);
+        var dialogTheme = DialogTheme;
 
         string title = modSummary.InstalledRepoCount > 0
             ? string.Format(CultureInfo.CurrentCulture, T("workshopModManageDialogTitle", "管理「{0}」安装"), item.LocalizedTitle(_language))

@@ -18,7 +18,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void ScheduleAutoPruneShaders(string trigger)
     {
-        if (_closed || _clearingShaders || ShaderCacheInUse())
+        if (_closed || _clearingShaders || LauncherRuntime.PortOperation.IsBusy || ShaderCacheInUse())
             return;
         var settings = LauncherRuntime.Settings;
         if (!settings.Precompile.AutoPruneCache)
@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                if (_closed || _clearingShaders || ShaderCacheInUse())
+                if (_closed || _clearingShaders || LauncherRuntime.PortOperation.IsBusy || ShaderCacheInUse())
                     return;
                 // 清理途中每十几个文件复查一次运行状态：玩家可能在这期间点了启动。
                 var result = LauncherPrecompile.PruneOldShadersIfOverLimit(settings,

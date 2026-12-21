@@ -111,6 +111,7 @@ jobs:
           dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
           dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
           dotnet run --project tests/precompile-progress/PrecompileProgressChecks.csproj -c Debug
+          dotnet run --project tests/storage/StorageChecks.csproj -c Debug
           dotnet run --project tests/plugin-manifest/PluginManifestChecks.csproj -c Debug
           dotnet run --project tests/themepack-store/ThemePackStoreChecks.csproj -c Debug
           dotnet run --project tests/connection-smoke/ConnectionSmokeChecks.csproj -c Debug
