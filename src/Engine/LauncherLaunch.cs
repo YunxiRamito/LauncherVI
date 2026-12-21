@@ -249,7 +249,7 @@ internal static class LauncherLaunch
             RequireBeforeLaunch = plan.RequireBeforeLaunch,
         };
 
-        if (LauncherLarpLaunch.IsPackage(plan.Exe))
+        if (LauncherLarpLaunch.IsPackage(plan.Exe) || LauncherLarpLaunch.IsVodkaPackage(plan.Exe))
         {
             var gpus = detectedGpus ?? LauncherGpuInventory.Detect();
             var larpGpu = LauncherLarpLaunch.SelectGpu(gpus);
@@ -1138,10 +1138,7 @@ internal static class LauncherLaunch
 
     /// <summary>帧生成方式对应的可选组件 id；未匹配时返回 null。</summary>
     internal static string? ExtraIdForFramegenType(string? fgType) =>
-        string.Equals(fgType, "fsr", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(fgType, "fsr4", StringComparison.OrdinalIgnoreCase)
-            ? "fsr"
-            : string.Equals(fgType, "dlss", StringComparison.OrdinalIgnoreCase) ? "dlss" : null;
+        LauncherLaunchMerge.ExtraIdForFramegenType(fgType);
 
     /// <summary>合并显卡兼容性提示与可选组件就绪状态提示，供主浮层与设置页共用。</summary>
     internal static string CombineAdvisoryWithExtraReadiness(string? advisoryKey, string extraId,
