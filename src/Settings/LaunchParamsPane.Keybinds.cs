@@ -372,7 +372,8 @@ public sealed partial class LaunchParamsPane
             Content = primaryText,
         };
         AutomationProperties.SetAutomationId(primaryChip, $"KeybindChip_{action.Key}");
-        AutomationProperties.SetName(primaryChip, schema.DualSlot
+        bool dualSlot = schema.DualSlot && (profile.Id != "vodka-09" || !Vodka09Bindings.SingleKey(action.Key));
+        AutomationProperties.SetName(primaryChip, dualSlot
             ? $"{actionLabel} · {TextOr("keybindsPrimarySlot", "主键")}"
             : actionLabel);
         controlsStack.Children.Add(primaryChip);
@@ -380,7 +381,7 @@ public sealed partial class LaunchParamsPane
 
         Button? secondaryChip = null;
         TextBlock? secondaryText = null;
-        if (schema.DualSlot)
+        if (dualSlot)
         {
             secondaryText = new TextBlock
             {
@@ -745,7 +746,10 @@ public sealed partial class LaunchParamsPane
         if (_controlsIni is null)
             return null;
         string section = action.Section.Length > 0 ? action.Section : _controlsIni.KeysSection;
-        return _controlsIni.BackingIni.Get(section, action.Key);
+        string? value = _controlsIni.BackingIni.Get(section, action.Key);
+        if (value is null && _activeProfile?.Id == "vodka-09" && Vodka09Bindings.MissingPitchIsUnbound(_controlsIni, action.Key))
+            return "none";
+        return value;
     }
 
     private bool IsKeybindActionModified(PortKeybindAction action, bool dualSlot)
@@ -764,26 +768,25 @@ public sealed partial class LaunchParamsPane
         _controlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
         string section = row.Action.Section.Length > 0 ? row.Action.Section : _controlsIni.KeysSection;
         string normP = LauncherControlsIni.NormalizeToken(primary);
-        string normS = schema.DualSlot ? LauncherControlsIni.NormalizeToken(secondary) : string.Empty;
+        string normS = row.SecondaryChip is not null ? LauncherControlsIni.NormalizeToken(secondary) : string.Empty;
 
         string defP = LauncherControlsIni.NormalizeToken(row.Action.DefaultBinding);
         string defS = schema.DualSlot ? LauncherControlsIni.NormalizeToken(row.Action.DefaultSecondary) : string.Empty;
         bool matchesDefault = string.Equals(normP, defP, StringComparison.OrdinalIgnoreCase)
             && (!schema.DualSlot || string.Equals(normS, defS, StringComparison.OrdinalIgnoreCase));
 
-        if (matchesDefault)
+        string combined = normS.Length > 0 ? (normP.Length > 0 ? $"{normP}, {normS}" : normS) : normP;
+        bool pitch = profile.Id == "vodka-09" && Vodka09Bindings.WritePitch(_controlsIni, row.Action, combined);
+        if (!pitch && matchesDefault)
         {
             _controlsIni.BackingIni.Remove(section, row.Action.Key);
         }
-        else if (normP.Length == 0 && normS.Length == 0)
+        else if (!pitch && combined.Length == 0)
         {
             _controlsIni.ClearBinding(row.Action.Key, section);
         }
-        else
+        else if (!pitch)
         {
-            string combined = schema.DualSlot && normS.Length > 0
-                ? (normP.Length > 0 ? $"{normP}, {normS}" : normS)
-                : normP;
             _controlsIni.SetBinding(row.Action.Key, combined, section);
         }
 
@@ -803,7 +806,8 @@ public sealed partial class LaunchParamsPane
         string? installDir = CurrentProfileInstallDir();
         _controlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
         string section = row.Action.Section.Length > 0 ? row.Action.Section : _controlsIni.KeysSection;
-        _controlsIni.BackingIni.Remove(section, row.Action.Key);
+        if (profile.Id != "vodka-09" || !Vodka09Bindings.WritePitch(_controlsIni, row.Action, row.Action.DefaultBinding))
+            _controlsIni.BackingIni.Remove(section, row.Action.Key);
 
         if (LauncherControlsIni.Save(profile, _controlsIni, out string error, installDir: installDir))
         {

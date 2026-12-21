@@ -523,6 +523,8 @@ public sealed partial class LaunchParamsFlyoutPane
                             return true;
                         return o.Key.Contains(query, StringComparison.OrdinalIgnoreCase)
                             || o.Label(locale).Contains(query, StringComparison.OrdinalIgnoreCase)
+                            || (VodkaAspectEditor.Supports(profile, o)
+                                && VodkaAspectEditor.Label(locale).Contains(query, StringComparison.OrdinalIgnoreCase))
                             || o.Description(locale).Contains(query, StringComparison.OrdinalIgnoreCase);
                     })
                     .ToList();
@@ -618,7 +620,10 @@ public sealed partial class LaunchParamsFlyoutPane
         Brush mutedBrush = (Brush)Resources["FpMutedBrush"];
 
         string label = option.Label(locale);
-        string desc = option.Description(locale);
+        bool vodkaConsole = VodkaConsolePreset.Supports(_activeFlyoutRepo, profile, option);
+        if (vodkaConsole)
+            currentValue = VodkaConsolePreset.DisplayValue(currentValue, _flyoutSettingsIni);
+        string desc = vodkaConsole ? VodkaConsolePreset.Hint(locale) : option.Description(locale);
         string kind = option.Kind.ToLowerInvariant();
         bool modified = IsFlyoutOptionModified(option, currentValue);
 
@@ -888,14 +893,25 @@ public sealed partial class LaunchParamsFlyoutPane
             AutomationProperties.SetName(combo, label);
             combo.GotFocus += FocusStop_GotFocus;
             int selectedIndex = 0;
-            for (int i = 0; i < option.Choices.Count; i++)
+            var choices = vodkaConsole ? VodkaConsolePreset.Choices(option) : option.Choices;
+            for (int i = 0; i < choices.Count; i++)
             {
-                PortProfileChoice choice = option.Choices[i];
+                PortProfileChoice choice = choices[i];
                 combo.Items.Add(new ComboBoxItem { Content = choice.Label(locale), Tag = choice.Value });
                 if (string.Equals(choice.Value, currentValue, StringComparison.OrdinalIgnoreCase))
                     selectedIndex = i;
             }
             combo.SelectedIndex = selectedIndex;
+            if (VodkaAspectEditor.Supports(profile, option))
+            {
+                AutomationProperties.SetAutomationId(combo, "PortOption_resolution");
+                ComboBox aspect = VodkaAspectEditor.Attach(combo, _activeFlyoutRepo, locale);
+                aspect.Style = comboStyle;
+                aspect.GotFocus += FocusStop_GotFocus;
+                stack.Children.Insert(0, new TextBlock { Text = VodkaAspectEditor.Label(locale), Style = labelStyle });
+                stack.Children.Insert(1, aspect);
+                _flyoutFocusStops.Add(aspect);
+            }
             stack.Children.Add(combo);
             if (desc.Length > 0)
                 stack.Children.Add(new TextBlock { Text = desc, Style = hintStyle });
@@ -994,14 +1010,24 @@ public sealed partial class LaunchParamsFlyoutPane
         PortProfileOption option = entry.Option;
         string target = option.Target.ToLowerInvariant();
         var settings = LauncherRuntime.Settings;
-        string Effective() => LauncherPortProfiles.ResolveEffectiveValue(profile, option,
-            settings.PortProfileValuesFor(_activeFlyoutRepo), _flyoutSettingsIni, _flyoutControlsIni);
+        bool vodkaConsole = VodkaConsolePreset.Supports(_activeFlyoutRepo, profile, option);
+        string Effective()
+        {
+            string value = LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                settings.PortProfileValuesFor(_activeFlyoutRepo), _flyoutSettingsIni, _flyoutControlsIni);
+            return vodkaConsole ? VodkaConsolePreset.DisplayValue(value, _flyoutSettingsIni) : value;
+        }
         if (string.Equals(newValue, Effective(), StringComparison.Ordinal))
             return;
 
         string error;
         bool saved;
-        if (target is "ini" or "controls-ini")
+        if (vodkaConsole)
+        {
+            saved = VodkaConsoleEditor.TrySave(_activeFlyoutRepo, profile, option, newValue,
+                _activeFlyoutInstallDir, ref _flyoutSettingsIni, out error);
+        }
+        else if (target is "ini" or "controls-ini")
         {
             saved = FlyoutIniEdit.TrySave(profile, option, newValue, _activeFlyoutInstallDir,
                 ref _flyoutSettingsIni, ref _flyoutControlsIni, out error);

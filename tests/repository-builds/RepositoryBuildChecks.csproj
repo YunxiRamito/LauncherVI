@@ -14,6 +14,11 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="VodkaConsoleChecks.cs" />
+    <Compile Include="Vodka09Checks.cs" />
+    <Compile Include="Vodka09BindingChecks.cs" />
+    <Compile Include="../../src/Engine/VodkaAspectRatio.cs" Link="VodkaAspectRatio.cs" />
+    <Compile Include="../../src/Engine/VodkaConsolePreset.cs" Link="VodkaConsolePreset.cs" />
     <Compile Include="DownloadRetryChecks.cs" />
     <Compile Include="AdaptiveDownloadChecks.cs" />
     <Compile Include="../../src/Ai/AiErrorContext.cs" Link="AiErrorContext.cs" />
