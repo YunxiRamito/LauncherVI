@@ -188,6 +188,8 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.CanShowSync = () => IsOpen && ModsControl.Visibility == Visibility.Visible;
         ModsControl.StartTransfer = WorkshopControl.StartTransfer;
         WorkshopControl.CatalogChecked += ModsControl.SetCatalog;
+        WorkshopControl.ModUpdateProgressChanged += ModsControl.ShowUpdateProgress;
+        ModsControl.RefreshUpdatesAsync = WorkshopControl.RefreshUpdatesAsync;
         WorkshopControl.TransferChanged += ModsControl.ShowTransfer;
         WorkshopControl.TransferChanged += activity => WorkshopTransferChanged?.Invoke(activity);
         ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, selection: selected);

@@ -32,21 +32,38 @@ public sealed partial class ModsPane
         finally { _modActionBusy = false; }
     }
 
-    private LauncherRankBadgeWrapPanel BuildModActions(string key, WorkshopInstalledRecord mod, ModHealth health,
-        ModMenu? menu, out Button more)
+    private StackPanel BuildModActions(string key, WorkshopInstalledRecord mod, ModHealth health,
+        ModMenu? menu, out Button update, out Button more)
     {
-        var actions = new LauncherRankBadgeWrapPanel();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Right };
+        if (ModMotionEnabled)
+            actions.ChildrenTransitions = new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() };
+        const double height = 32;
+        double width = _language switch { "en" => 84, "ja" => 70, _ => 56 };
+        Button RowButton(string label, string id, bool accent = false)
+        {
+            var button = CreateActionButton(label, id + key, padding: new Thickness(4, 0, 4, 0), accent: accent);
+            button.Height = height;
+            button.Width = width;
+            actions.Children.Add(button);
+            return button;
+        }
+
+        update = RowButton(T("workshopUpdate", "更新"), "ModUpdate_", accent: true);
+        update.Click += async (_, _) =>
+        {
+            if (HasUpdate(mod) && CheckUpdateAsync is { } apply)
+                await RunModActionAsync("Update", () => apply(mod));
+        };
         if (health == ModHealth.Missing)
         {
-            var repair = CreateActionButton(T("modsBulkRepair", "修复"), "ModRepair_" + key);
+            var repair = RowButton(T("modsBulkRepair", "修复"), "ModRepair_");
             repair.Click += async (_, _) => await ApplySelectionAsync([mod], "repair");
-            actions.Children.Add(repair);
         }
         else if (health == ModHealth.Ready && menu is not null)
         {
-            var open = CreateActionButton(T("modsMenu", "菜单"), "ModMenu_" + key);
+            var open = RowButton(T("modsMenu", "菜单"), "ModMenu_");
             open.Click += async (_, _) => await RunModActionAsync("Menu", () => ShowMenuAsync(menu, ModTitle(mod)));
-            actions.Children.Add(open);
         }
 
         var flyout = new MenuFlyout { AreOpenCloseAnimationsEnabled = ModMotionEnabled };
@@ -71,18 +88,15 @@ public sealed partial class ModsPane
                 foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
                     LauncherCornerStyle.Sweep(popup.Child, _rounded);
         };
-        more = CreateActionButton(T("more", "更多"), "ModMore_" + key);
-        more.Content = new TextBlock
+        more = CreateActionButton(T("more", "更多"), "ModMore_" + key, padding: new Thickness(0));
+        more.Content = new Viewbox
         {
-            Text = "···", FontFamily = new FontFamily("Segoe UI"), FontSize = 18,
-            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Width = 16, Height = 16, Child = new SymbolIcon(Symbol.More),
         };
-        more.Padding = new Thickness(0);
-        more.Width = 38;
+        more.Width = more.Height = height;
+        actions.Children.Add(more);
         ToolTipService.SetToolTip(more, T("more", "更多"));
         more.Flyout = flyout;
-        actions.Children.Add(more);
         return actions;
     }
 

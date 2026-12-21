@@ -57,6 +57,7 @@ public sealed partial class WorkshopPane
         internal string CancelLabel => action.IsCancellationRequested
             ? owner.T("savesFolderCanceling", "正在取消…") : owner.T("cancel", "取消");
         internal double Ratio { get; private set; }
+        internal WorkshopModUpdate? ActiveUpdate { get; set; }
         internal int Index { get; private set; } = 1;
         internal int Count { get; private set; } = 1;
 
@@ -75,6 +76,8 @@ public sealed partial class WorkshopPane
         {
             if (_ended || action.IsCancellationRequested) return;
             Ratio = double.IsFinite(ratio) ? Math.Clamp(ratio, 0, 1) : 0;
+            if (ActiveUpdate is { } update)
+                owner.ReportUpdate(update, ModUpdatePhase.Active, Ratio);
             if (owner._transfers.LastOrDefault() == this) owner.PublishTransfer();
         }
 

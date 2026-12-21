@@ -217,7 +217,7 @@
                                 </StackPanel>
                             </Button>
                             <Button x:Name="OpenWorkshopButton"
-                                    Style="{StaticResource ModsAccentButtonStyle}"
+                                    Style="{StaticResource ModsSecondaryButtonStyle}"
                                     Click="OpenWorkshopButton_Click"
                                     AutomationProperties.AutomationId="ModsOpenWorkshopButton">
                                 <TextBlock x:Name="OpenWorkshopButtonText" Text="前往创意工坊" FontSize="12" />
@@ -231,27 +231,54 @@
                             </Button>
                         </local:LauncherRankBadgeWrapPanel>
                     </Grid>
-                    <Grid ColumnSpacing="8">
+                    <Grid x:Name="UpdateBar" ColumnSpacing="8" SizeChanged="UpdateBar_SizeChanged">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBox x:Name="ModSearch" TextChanged="SearchChanged" AutomationProperties.AutomationId="ModsSearch" />
-                        <Button x:Name="CheckScope" Grid.Column="1" Style="{StaticResource ModsSecondaryButtonStyle}"
-                                Click="CheckScope_Click" AutomationProperties.AutomationId="ModsCheckScope" />
+                        <Grid x:Name="UpdateCommands" Grid.Column="1" ColumnSpacing="6" HorizontalAlignment="Right">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="CheckScope" Style="{StaticResource ModsSecondaryButtonStyle}"
+                                    HorizontalAlignment="Stretch" MinWidth="92" Height="32" Click="CheckScope_Click"
+                                    AutomationProperties.AutomationId="ModsCheckScope" />
+                            <Button x:Name="UpdateScope" Grid.Column="1" Style="{ThemeResource AccentButtonStyle}"
+                                    FontSize="12" FontWeight="SemiBold" Height="32" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                    Click="UpdateScope_Click" AutomationProperties.AutomationId="ModsUpdateScope" />
+                        </Grid>
                     </Grid>
-                    <local:LauncherRankBadgeWrapPanel x:Name="Filters">
-                        <Button x:Name="FilterAll" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
-                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterAll" />
-                        <Button x:Name="FilterEnabled" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
-                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterEnabled" />
-                        <Button x:Name="FilterUpdates" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
-                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterUpdates" />
-                        <Button x:Name="FilterIssues" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
-                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterIssues" />
-                        <Button x:Name="FilterDependencies" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
-                                Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterDependencies" />
-                    </local:LauncherRankBadgeWrapPanel>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <local:LauncherRankBadgeWrapPanel x:Name="Filters">
+                            <Button x:Name="FilterAll" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                    Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterAll" />
+                            <Button x:Name="FilterEnabled" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                    Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterEnabled" />
+                            <Button x:Name="FilterUpdates" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                    Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterUpdates" />
+                            <Button x:Name="FilterIssues" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                    Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterIssues" />
+                            <Button x:Name="FilterDependencies" Style="{StaticResource ModsSecondaryButtonStyle}" Padding="10,3"
+                                    Click="Filter_Click" AutomationProperties.AutomationId="ModsFilterDependencies" />
+                        </local:LauncherRankBadgeWrapPanel>
+                        <TextBlock x:Name="UpdateSummary" Grid.Column="1" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource ModsMutedBrush}"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ModsUpdateSummary" />
+                    </Grid>
                 </StackPanel>
             </Border>
             <Border x:Name="ModTransferHost" Visibility="Collapsed" />
