@@ -60,6 +60,15 @@ Check((await session.TickAsync(card, target, default)).Playlists == card.Playlis
     "heartbeat does not re-fetch account or playlists");
 Check(card.CanLogin && card.CanPlay(now) && !card.CanPlay(now.AddMinutes(1)), "capabilities and heartbeat");
 Check(View(card, local).Children[2].MenuItems.Any(x => x.Command == "switch"), "other account enabled");
+foreach (bool elsewhere in new[] { false, true })
+{
+    var missing = View(card, new ModBridgeSnapshot { ModId = Widget.ModId, InstalledAnywhere = elsewhere });
+    Check(missing.Children[1].Children.Single().Text == (elsewhere ? "当前版本未安装 Mod" : "未安装 Mod"),
+        "distinguish missing on this build from missing everywhere");
+    Check(missing.Children.Count == 3 && missing.Children[2] is
+        { Command: "install", AutomationId: "BetterRadio.install", Text: "去创意工坊安装 Mod" },
+        "show only the Workshop action even if a previous account is cached");
+}
 Check(!View(card, local).Children[2].MenuItems.Any(x => x.Command == "remove" && x.Argument!.EndsWith("/00001")), "never remove active account");
 Check(await session.SelectAsync(card, "default", "", now, default) == "next" && mock.PlayCount == 0, "resume preference cannot play");
 Check(await session.SelectAsync(card, "play", "00002", now, default) == "queued" && mock.PlayCount == 1, "queued is not playing");

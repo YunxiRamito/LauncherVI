@@ -17,6 +17,45 @@ internal sealed record OrphanCompanionCandidate(
 /// </summary>
 internal static partial class LauncherWorkshopStore
 {
+    internal sealed record CompanionHint(string ModId, string PluginId, string Message, string? TargetId);
+
+    // Hints never add installation or removal dependencies. Only a verified catalog entry is actionable.
+    internal static IEnumerable<CompanionHint> MissingCompanionHints(
+        IEnumerable<WorkshopInstalledRecord> records, IReadOnlyList<WorkshopItem> catalog,
+        IEnumerable<string> installedPluginIds, string language, Func<string, string, string> text)
+    {
+        const string radioId = "better-radio", quickId = "com.betterradio.quick";
+        var mods = records.Where(m => m.Kind == "mod" && m.SourceType == "workshop").ToArray();
+        if (mods.Length == 0) yield break;
+        var installed = installedPluginIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var map = CaptureModCompanionMap(mods, catalog)
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+        // The original Better Radio listing predates companion declarations.
+        if (mods.Any(m => m.Id.Equals(radioId, StringComparison.OrdinalIgnoreCase)))
+            map.TryAdd(radioId, [quickId]);
+
+        var missing = map.Values.SelectMany(ids => ids).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(id => !installed.Contains(id))
+            .Select(id => new WorkshopCompanionPlugin(id, false, new Dictionary<string, string>())).ToArray();
+        var resolved = LauncherWorkshopCatalogParser.ResolveCompanionDeclarations(missing, null, catalog, [])
+            .ToDictionary(item => item.Declaration.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var (modId, ids) in map)
+        foreach (var id in ids)
+        {
+            if (id.Equals(modId, StringComparison.OrdinalIgnoreCase) || !resolved.TryGetValue(id, out var item) ||
+                item.UnavailableReason is "bundled" or "builtin") continue;
+            bool radio = modId.Equals(radioId, StringComparison.OrdinalIgnoreCase) &&
+                id.Equals(quickId, StringComparison.OrdinalIgnoreCase);
+            string title = item.PluginItem?.LocalizedTitle(language) ?? (radio ? "Better Radio" : id);
+            string message = string.Format(text("modsCompanionMissing", "未安装配套插件「{0}」"), title);
+            if (!item.CanInstallOrUpdate)
+                message = radio && item.UnavailableReason == "missing"
+                    ? string.Format(text("modsCompanionPending", "未安装配套插件「{0}」，Mod 可独立使用。"), title)
+                    : message + " · " + text("workshopCompanionUnavailable", "不可用");
+            yield return new(modId, id, message, item.CanInstallOrUpdate ? item.PluginItem?.Id : null);
+        }
+    }
+
     private static readonly Regex s_pluginVersion = new(
         @"^v?([0-9]+(?:\.[0-9]+){0,3})(?:[-.]?(alpha|beta|rc)[.-]?([0-9]*))?(?:\+[a-z0-9.-]+)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);

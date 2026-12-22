@@ -43,7 +43,10 @@ public sealed partial class WorkshopPane : UserControl
     private string _searchQuery = string.Empty;
     private bool _installedOnly;
     private bool _loading;
+    private Task _catalogRefresh = Task.CompletedTask;
+    private bool _extensionsUnavailable;
     private bool _loadedOnce;
+    private int _focusGeneration;
     private string? _highlightedKey;
     private bool _scrollToHighlighted;
     internal LauncherDialogTheme DialogTheme { get; set; }
@@ -275,16 +278,9 @@ public sealed partial class WorkshopPane : UserControl
 
     internal async Task FocusItemAsync(string kind, string id)
     {
-        _kindFilter = string.IsNullOrWhiteSpace(kind) ? "all" : kind.ToLowerInvariant();
-        _installedOnly = false;
-        InstalledOnlyCheckBox.IsChecked = false;
-        _searchQuery = string.Empty;
-        SearchBox.Text = string.Empty;
-        _highlightedKey = ItemKey(kind, id);
-        _scrollToHighlighted = true;
-        UpdateKindFilterVisuals();
-
-        if (!_loadedOnce && !_loading)
+        SetItemFocus(kind, id);
+        if (_loading || !_loadedOnce || (kind == "plugin" && (_extensionsUnavailable ||
+            !_items.Any(i => i.Kind == kind && i.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))))
         {
             await RefreshCatalogAsync().ConfigureAwait(true);
         }
@@ -293,6 +289,75 @@ public sealed partial class WorkshopPane : UserControl
             ReloadLocalState();
             RenderList();
         }
+    }
+
+    private void SetItemFocus(string kind, string id)
+    {
+        _focusGeneration++;
+        _kindFilter = string.IsNullOrWhiteSpace(kind) ? "all" : kind.ToLowerInvariant();
+        _installedOnly = false;
+        InstalledOnlyCheckBox.IsChecked = false;
+        _searchQuery = string.Empty;
+        SearchBox.Text = string.Empty;
+        _highlightedKey = ItemKey(kind, id);
+        _scrollToHighlighted = true;
+        UpdateKindFilterVisuals();
+    }
+
+    // Only the explicit companion action opens a picker. Protocol links still just focus a card.
+    internal async Task OpenModPickerAsync(string modId, Func<bool> isCurrentPage)
+    {
+        SetItemFocus("mod", modId);
+        int generation = _focusGeneration;
+        bool Current() => generation == _focusGeneration && isCurrentPage() &&
+            !_lifetime.IsCancellationRequested && _kindFilter == "mod" && !_installedOnly &&
+            _searchQuery.Length == 0 && _highlightedKey == ItemKey("mod", modId);
+        WorkshopItem? FindTarget() => _items.FirstOrDefault(i => i.Kind == "mod" &&
+            i.Id.Equals(modId, StringComparison.OrdinalIgnoreCase));
+
+        // OnOpened may already be loading the catalog. Retry a cached miss (including a
+        // successful theme fetch paired with an unavailable extensions catalog) just once.
+        if (_loading || !_loadedOnce || _extensionsUnavailable || FindTarget() is null)
+            await RefreshCatalogAsync().ConfigureAwait(true);
+        else
+        {
+            ReloadLocalState();
+            RenderList();
+        }
+
+        if (!Current()) return;
+        if (_extensionsUnavailable)
+        {
+            StatusText.Text = T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。");
+            return;
+        }
+        if (FindTarget() is not { } item)
+        {
+            StatusText.Text = $"{T("workshopEmpty", "没有匹配的工坊条目。")} ({modId})";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(item.PackageUrl))
+        {
+            StatusText.Text = T("workshopRepoExtra", "随仓库可选组件部署");
+            return;
+        }
+        if (!LauncherVersionRequirement.Allows(item.MinLauncherVersion))
+        {
+            StatusText.Text = LauncherVersionRequirement.Label(item.MinLauncherVersion, _language);
+            return;
+        }
+        if (!IsLoaded || XamlRoot is null)
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnLoaded(object sender, RoutedEventArgs e) => ready.TrySetResult();
+            Loaded += OnLoaded;
+            try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(5), _lifetime); }
+            catch (TimeoutException) { return; }
+            finally { Loaded -= OnLoaded; }
+        }
+        bool CanShowPicker() => Current() && IsLoaded && !_loading && ReferenceEquals(item, FindTarget());
+        if (CanShowPicker())
+            await ManageModAsync(item, stillCurrent: CanShowPicker);
     }
 
     private string T(string key, string fallback)
@@ -327,17 +392,23 @@ public sealed partial class WorkshopPane : UserControl
         }
     }
 
-    internal async Task RefreshCatalogAsync()
+    internal Task RefreshCatalogAsync()
     {
-        if (_loading)
-            return;
+        if (_loading) return _catalogRefresh;
+        return _catalogRefresh = RefreshCatalogCoreAsync();
+    }
+
+    private async Task RefreshCatalogCoreAsync()
+    {
         _loading = true;
+        _extensionsUnavailable = true;
         RefreshButton.IsEnabled = false;
         StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         try
         {
             var snapshot = await LauncherWorkshopClient.FetchCatalogAsync(_lifetime).ConfigureAwait(true);
             _items = snapshot.Items;
+            _extensionsUnavailable = snapshot.ExtensionsError is not null;
             if (snapshot.ExtensionsError is null)
             {
                 LauncherWorkshopRegistry.Default().UpgradeDependencies(snapshot.Items);
@@ -1166,7 +1237,8 @@ public sealed partial class WorkshopPane : UserControl
         return btn;
     }
 
-    private async Task ManageModAsync(WorkshopItem item, WorkshopModConflict? manageOnly = null)
+    private async Task ManageModAsync(WorkshopItem item, WorkshopModConflict? manageOnly = null,
+        Func<bool>? stillCurrent = null)
     {
         if (manageOnly is null) SoundRequested?.Invoke(this, "selected");
         string key = ItemKey(item.Kind, item.Id);
@@ -1234,7 +1306,7 @@ public sealed partial class WorkshopPane : UserControl
                 }).ConfigureAwait(true);
             }
             finally { state.Busy = false; }
-            if (XamlRoot is null || _lifetime.IsCancellationRequested) return;
+            if (XamlRoot is null || _lifetime.IsCancellationRequested || stillCurrent?.Invoke() == false) return;
         }
 
         var companions = compatible && manageOnly is null
@@ -1266,6 +1338,7 @@ public sealed partial class WorkshopPane : UserControl
             catalog: catalog, targetItem: compatible ? item : null, installed: records,
             companions: companions).ConfigureAwait(true);
 
+        if (stillCurrent?.Invoke() == false) return;
         if (picker.ManageConflict is { CanManage: true } selected)
         {
             var owner = catalog.FirstOrDefault(i => i.Kind == "mod" &&
@@ -1650,6 +1723,17 @@ public sealed partial class WorkshopPane : UserControl
             shouldPromptOrphanCompanions = update is null && batchResult.UninstalledCount > 0 && picker.RemoveRecords.Count > 0;
 
             ReloadLocalState();
+            if (batchResult.InstalledCount > 0)
+            {
+                var installedIds = _installedRecords.Where(r => r.Kind == "plugin" && Directory.Exists(r.InstalledPath))
+                    .Select(r => r.Id).Concat(LoadedPluginVersions().Keys).Concat(BuiltInPluginIds());
+                var hints = LauncherWorkshopStore.MissingCompanionHints(
+                    _installedRecords.Where(r => item.Id.Equals(r.Id, StringComparison.OrdinalIgnoreCase)),
+                    catalog, installedIds, _language, T);
+                foreach (var hint in hints)
+                    if (!companionsToInstall.Any(p => p.Id.Equals(hint.PluginId, StringComparison.OrdinalIgnoreCase)))
+                        state.Message += "\n" + hint.Message;
+            }
             ModsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (OperationCanceledException)

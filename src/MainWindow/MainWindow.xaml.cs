@@ -586,12 +586,15 @@ public sealed partial class MainWindow : Window
         if (LauncherSingleInstance.NotificationProbe)
         {
 #if DEBUG
-            if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "companion")
+            var companionProbe = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE");
+            if (companionProbe is "companion" or "companion-mod")
             {
                 _greetingTimer.Stop();
                 _accountTimer.Stop();
                 RefreshRepositoryList();
                 InitializeHomeCanvas();
+                if (companionProbe == "companion-mod")
+                    _ = RunModsProbeAsync();
                 return;
             }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "graphics")

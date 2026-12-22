@@ -310,7 +310,19 @@ public sealed partial class MainWindow : IPluginHostBridge
         {
             if (_closed)
                 return;
-            OpenWorkshopProtocolTarget("mod", targetId);
+            OpenSettingsCategory(() => _ = OpenPickerAsync(), initialCategory: "workshopSection");
+        }
+        async Task OpenPickerAsync()
+        {
+            try
+            {
+                await PreferencesPane.OpenWorkshopModPickerAsync(targetId);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"打开 Mod 安装选择失败 ({targetId})：{error.Message}");
+            }
         }
         if (DispatcherQueue.HasThreadAccess)
             Navigate();

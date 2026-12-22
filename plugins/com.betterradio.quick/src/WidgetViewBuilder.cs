@@ -18,7 +18,7 @@ internal static class WidgetViewBuilder
                 new() { Kind = Text, Text = "Better Radio", Weight = "semibold" }
             }
         };
-        if (card.Hotkey != null)
+        if (mod is { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true } && card.Hotkey != null)
             head.Children.Add(new() { Kind = Badge, Text = card.Hotkey.Label, Variant = UiBadgeVariants.Hotkey,
                 Command = card.Has("set_hotkey") ? "key" : "", Argument = Arg(), Tooltip = T("key") });
         head.Children.Add(new() { Kind = Button, Glyph = "\uE72C", Command = "refresh", Tooltip = T("refresh") });
@@ -29,7 +29,14 @@ internal static class WidgetViewBuilder
         string status = card.Status?.Label(now) ?? (card.Session == null ? "waiting" : "unknown");
         string? action = null;
         if (mod is null || mod.HealthStatus == "conflict") status = mod == null ? "unknown" : "conflict";
-        else if (!mod.InstalledInSelectedRepo) (status, action) = ("absent", "install");
+        else if (!mod.InstalledInSelectedRepo)
+        {
+            row.Children.Add(new() { Kind = Text, Text = T(mod.InstalledAnywhere ? "elsewhere" : "absent"),
+                FontSize = 12, Tone = "muted" });
+            root.Children.Add(new() { Kind = Button, Text = T("install"), Command = "install",
+                Variant = UiButtonVariants.Accent, AutomationId = "BetterRadio.install" });
+            return root;
+        }
         else if (!mod.EnabledInSelectedRepo) (status, action) = ("disabled", "manage");
         else if (mod.HealthStatus == "missing")
         {

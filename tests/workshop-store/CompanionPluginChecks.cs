@@ -177,6 +177,29 @@ internal static class CompanionPluginChecks
         var pBuiltIn = MakePlugin("com.comp.builtin", "1.0.0", packageMode: "builtin");
         var pLoadedHost = MakePlugin("com.comp.hostonly", "2.0.0");
 
+        // A hint may point at an installable Workshop package, never an arbitrary or stale URL.
+        var radioRecord = new WorkshopInstalledRecord { Kind = "mod", Id = "better-radio", Version = "2.0.3" };
+        var legacyRadio = MakePlugin("better-radio", "2.0.3", kind: "mod");
+        var quick = MakePlugin("com.betterradio.quick", "2.1.0");
+        LauncherWorkshopStore.CompanionHint[] Hints(WorkshopItem[] catalog, params string[] installed) =>
+            LauncherWorkshopStore.MissingCompanionHints([radioRecord], catalog, installed, "zh-CN", (_, fallback) => fallback).ToArray();
+        Require(Hints([]).Single() is { TargetId: null } offline && !offline.Message.Contains("尚未上架"),
+            "offline catalog is not evidence of an unpublished plugin");
+        Require(Hints([legacyRadio]).Single() is { TargetId: null } pending && pending.Message.Contains("可独立使用"),
+            "standalone legacy radio gets a non-blocking notice");
+        Require(Hints([legacyRadio, quick]).Single().TargetId == quick.Id, "link to compatible companion");
+        Require(Hints([legacyRadio, quick], "COM.BETTERRADIO.QUICK").Length == 0, "skip already installed companion");
+        Require(Hints([legacyRadio, quick with { MinLauncherVersion = "99.0.0" }]).Single().TargetId == null,
+            "incompatible plugin gets no link");
+        Require(Hints([legacyRadio, quick with { PackageUrl = "https://evil.example/plugin.zip" }]).Single().TargetId == null,
+            "untrusted plugin gets no link");
+        radioRecord.SourceType = "local";
+        Require(Hints([legacyRadio, quick]).Length == 0, "do not infer dependencies for local files");
+        radioRecord.SourceType = "workshop";
+        radioRecord.CompanionPlugins = [pFresh.Id, pFresh.Id, radioRecord.Id];
+        Require(Hints([legacyRadio, quick, pFresh]).Single().TargetId == pFresh.Id,
+            "explicit declarations override the fallback, ignoring self-references and duplicates");
+
         var resolveCatalog = new[] { pFresh, pOutdated, pCurrent, pNewerLocal, pTooNew, pUntrustedUrl, pWrongKind, pBundled, pBuiltIn, pLoadedHost };
         var resolveRecords = new List<WorkshopInstalledRecord>
         {
