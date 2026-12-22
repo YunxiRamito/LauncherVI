@@ -31,8 +31,8 @@ public static class UpdateHelperLauncher
             UpdateInstallTransaction.EnsureNoReparsePoints(runtimeRoot);
             UpdateReclamation.Retry(install);
             UpdateHelperStaging.EnsureSameVolume(stagingRoot, transactionRoot);
-            if (Directory.Exists(stagingRoot)) UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(1));
-            if (Directory.Exists(transactionRoot)) UpdateHelperStaging.CleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(1));
+            if (Directory.Exists(stagingRoot)) UpdateHelperStaging.TryCleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(1));
+            if (Directory.Exists(transactionRoot)) UpdateHelperStaging.TryCleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(1));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or System.Security.SecurityException)
         {
@@ -80,8 +80,8 @@ public static class UpdateHelperLauncher
         UpdateInstallTransaction.EnsureNoReparsePoints(stagingRoot);
         UpdateInstallTransaction.EnsureNoReparsePoints(transactionRoot);
         UpdateHelperStaging.EnsureSameVolume(stagingRoot, transactionRoot);
-        UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
-        UpdateHelperStaging.CleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(10));
+        UpdateHelperStaging.TryCleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+        UpdateHelperStaging.TryCleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(10));
         UpdateHelperStaging.EnsureAvailableSpace(runtimeRoot,
             checked(packageInfo.Length + UpdateHelperStaging.FreeSpaceReserveBytes));
 
@@ -149,7 +149,7 @@ public static class UpdateHelperLauncher
         Directory.CreateDirectory(stagingRoot);
         UpdateInstallTransaction.EnsureNoReparsePoints(runtimeRoot);
         UpdateInstallTransaction.EnsureNoReparsePoints(stagingRoot);
-        UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+        UpdateHelperStaging.TryCleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
 
         UpdateHelperStaging? staged = null;
         try

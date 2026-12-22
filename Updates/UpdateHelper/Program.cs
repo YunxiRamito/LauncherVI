@@ -80,7 +80,7 @@ try
         UpdateInstallTransaction.EnsureNoReparsePoints(rollbackStagingExe);
         UpdateInstallTransaction.EnsureNoReparsePoints(staging);
         stagingLock = UpdateHelperStaging.OpenActiveLock(staging);
-        UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+        UpdateHelperStaging.TryCleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
 
         // 串行化并发回滚请求（避免多个 UpdateHelper 实例同时恢复同一安装目录互相锁死 DLL/XBF）。
         string rollbackLockPath = Path.Combine(rollbackParentDir, UpdateInstallTransaction.LockFileName);
@@ -195,8 +195,8 @@ try
     helperLogPath = Path.Combine(runtimeRootFromRequest, "update-helper.log");
     Log($"=== UpdateHelper started (parentPid={parentPid}) ===");
     transactionLock = UpdateHelperStaging.OpenActiveLock(transaction);
-    UpdateHelperStaging.CleanupStale(Path.Combine(runtimeRootFromRequest, "staging"), "helper-", TimeSpan.FromMinutes(10));
-    UpdateHelperStaging.CleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(10));
+    UpdateHelperStaging.TryCleanupStale(Path.Combine(runtimeRootFromRequest, "staging"), "helper-", TimeSpan.FromMinutes(10));
+    UpdateHelperStaging.TryCleanupStale(transactionRoot, "tx-", TimeSpan.FromMinutes(10));
 
     byte[] protectedBytes = await File.ReadAllBytesAsync(requestFile);
     UpdateHelperRequest handoff = UpdateHelperProtocol.Unprotect(protectedBytes);
