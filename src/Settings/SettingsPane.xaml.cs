@@ -23,6 +23,7 @@ public sealed partial class SettingsPane : UserControl
         _pluginHost = host;
         PluginsControl.AttachHost(host);
         WorkshopControl.AttachPluginHost(host);
+        ModsControl.CompanionWorkshop = WorkshopControl;
         RebuildPluginWidgetsList();
     }
 

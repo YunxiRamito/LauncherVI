@@ -51,4 +51,24 @@ internal sealed class DefaultHostBridge : IPluginHostBridge
     public Microsoft.UI.Xaml.FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize) => null;
 
     public MachineLoad ReadMachineLoad() => new(-1, -1, -1);
+
+    public ModBridgeSnapshot GetModStatus(string modId) => new() { ModId = modId ?? string.Empty };
+
+    public void OpenWorkshopMod(string modId) =>
+        LauncherVI.Engine.LauncherLog.Write("plugins", $"[工坊跳转] 窗口未就绪，未打开 Mod {modId}");
+
+    public void OpenInstalledMods(string? modId = null) =>
+        LauncherVI.Engine.LauncherLog.Write("plugins", $"[Mod 管理跳转] 窗口未就绪（{modId ?? "all"}）");
+
+    public Task<ModBridgeActionResult> RequestRepairModAsync(string modId, CancellationToken cancellation = default) =>
+        Task.FromResult(new ModBridgeActionResult(false, "Window is not ready."));
+
+    public Task<bool> ConfirmPluginDialogAsync(string title, string message, string confirmText, string cancelText,
+        bool destructive = false) => Task.FromResult(false);
+
+    public Task<string?> PickPluginHotkeyAsync(string title, string currentKey, string? defaultKey = "F3",
+        string? hint = null) => Task.FromResult<string?>(null);
+
+    public Task<IPluginQrDialog?> ShowPluginQrDialogAsync(string title, string subtitle,
+        string? initialStatus = null, CancellationToken cancellation = default) => Task.FromResult<IPluginQrDialog?>(null);
 }

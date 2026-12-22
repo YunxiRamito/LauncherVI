@@ -284,6 +284,7 @@ internal static partial class LauncherWorkshopStore
         migratedRec.FileHashes = copyPlan.ToDictionary(p => p.CanonicalRel, p => p.Sha256, StringComparer.OrdinalIgnoreCase);
         migratedRec.Files = [.. migratedRec.FileHashes.Keys];
         migratedRec.DisabledFiles = copyPlan.Where(p => p.IsDisabled).Select(p => p.ActualRel).ToList();
+        migratedRec.InstallId = Guid.NewGuid().ToString("N");
         migratedRec.InstalledAt = DateTimeOffset.UtcNow.ToString("O");
         if (owners.Any(o => Overlaps(migratedRec, o)))
             return (false, $"跳过 {sourceRec.Id}：文件已有其他归属。", null);
@@ -329,9 +330,11 @@ internal static partial class LauncherWorkshopStore
         DisabledFiles = [.. src.DisabledFiles],
         InstallLayout = src.InstallLayout,
         Dependencies = src.Dependencies is null ? null : [.. src.Dependencies],
+        CompanionPlugins = src.CompanionPlugins is null ? null : [.. src.CompanionPlugins],
         ProxyFiles = [.. src.ProxyFiles],
         ProxyMarker = src.ProxyMarker,
         ConfigPath = src.ConfigPath,
+        InstallId = src.InstallId,
         InstalledAt = src.InstalledAt,
     };
 }

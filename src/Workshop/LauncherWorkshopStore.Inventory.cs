@@ -145,6 +145,7 @@ internal static partial class LauncherWorkshopStore
                 copy.InstalledPath = build.Directory;
                 copy.TargetVersion = build.Version;
                 copy.TargetBuildId = build.BuildId;
+                copy.InstallId = Guid.NewGuid().ToString("N");
                 copy.InstalledAt = build.InstalledAt;
                 try
                 {

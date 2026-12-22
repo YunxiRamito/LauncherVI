@@ -60,6 +60,8 @@ internal static class WorkshopDependencyDialog
 
 public sealed partial class ModsPane
 {
+    internal WorkshopPane? CompanionWorkshop { get; set; }
+
     private Task<IReadOnlyList<WorkshopInstalledRecord>?> ConfirmImpactAsync(
         IReadOnlyList<WorkshopInstalledRecord> targets, bool uninstall) =>
         WorkshopDependencyDialog.ConfirmAsync(XamlRoot,
@@ -70,11 +72,21 @@ public sealed partial class ModsPane
     {
         var approved = await ConfirmImpactAsync([mod], true);
         if (approved is null || (approved.Count == 0 && !await ConfirmRemovalAsync(mod))) return;
+        var removedCompanionMap = LauncherWorkshopStore.CaptureModCompanionMap([mod], _catalog.Values.ToArray());
         var result = LauncherWorkshopStore.UninstallModRecord(mod, language: _language, approvedDependents: approved);
         StatusText.Text = result.Message;
         if (!result.Ok) return;
         ModsChanged?.Invoke(this, EventArgs.Empty);
         Refresh();
+        if (XamlRoot is not { } root || CompanionWorkshop is not { } workshop) return;
+        await workshop.PromptAndRemoveOrphanCompanionsAsync(
+            root,
+            DialogTheme,
+            _language,
+            T,
+            [mod.Id],
+            removedCompanionMap,
+            s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
     }
 
     private async Task<bool> ChangeTrackedModAsync(WorkshopInstalledRecord mod, bool desired)

@@ -209,11 +209,16 @@ public sealed partial class ModsPane
                     defaultButton: ContentDialogButton.Close);
                 if (await LauncherDialog.ShowSerializedAsync(dialog, "mods") != ContentDialogResult.Primary) return;
             }
+            var companions = enable is null
+                ? LauncherWorkshopStore.CaptureModCompanionMap(records, _catalog.Values.ToArray()) : null;
             var result = await Task.Run(() => LauncherWorkshopStore.ChangeMods(records, enable, approved, language: _language));
             Refresh();
             ModsChanged?.Invoke(this, EventArgs.Empty);
             StatusText.Text = result.Message;
             if (!result.Ok) await Report(result.Message);
+            if (companions is not null && CompanionWorkshop is { } workshop)
+                await workshop.PromptAndRemoveOrphanCompanionsAsync(root, theme, _language, T,
+                    records.Select(r => r.Id).ToArray(), companions, s => SoundRequested?.Invoke(this, s));
         }
         catch (Exception error)
         {

@@ -31,6 +31,25 @@ public interface ICommandProvider
     IEnumerable<PluginCommand> GetCommands();
 }
 
+/// <summary>
+/// Parameterized command handler (contract v10).
+///
+/// Plugins that need commands with an argument (e.g. <c>switch-account</c> + uid,
+/// <c>delete-account</c> + uid, <c>select-playlist</c> + id) implement this alongside or
+/// instead of <see cref="ICommandProvider"/>. The host dispatches to
+/// <see cref="TryExecuteCommand"/> first and falls back to <see cref="ICommandProvider"/>
+/// when it returns <c>false</c>.
+/// </summary>
+public interface ICommandProviderV10
+{
+    /// <summary>
+    /// Executes a command invoked from a UI node. The plugin host's public ExecuteCommand
+    /// API only invokes legacy commands explicitly published by ICommandProvider.
+    /// Return <c>true</c> if handled; <c>false</c> to fall back to <see cref="ICommandProvider"/>.
+    /// </summary>
+    bool TryExecuteCommand(string commandId, string? argument);
+}
+
 /// <summary>A widget the launcher can place on the canvas.</summary>
 public sealed class WidgetDescriptor
 {
@@ -47,6 +66,17 @@ public sealed class WidgetDescriptor
     public double PreferredWidth { get; set; } = 260;
 
     public double PreferredHeight { get; set; } = 96;
+
+    /// <summary>
+    /// Optional (v10): when <c>true</c>, the built-in widgets surface omits its default
+    /// icon + title header row so the widget's own top <see cref="UiNodeKindName.Row"/>
+    /// (for example title + clickable hotkey badge) owns the top edge cleanly.
+    /// </summary>
+    public bool HideHeader { get; set; }
+
+    /// <summary>Restrict the widget's body and action delegates to the launcher's built-in surface.
+    /// Use for widgets with private account data or sensitive actions (v10).</summary>
+    public bool BuiltInSurfaceOnly { get; set; }
 
     /// <summary>
     /// Builds the widget body. Called on the UI thread whenever the host refreshes, so it

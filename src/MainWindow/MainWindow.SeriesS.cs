@@ -59,11 +59,16 @@ public sealed partial class MainWindow
         {
             // 重试同样是"一次启动"：插件要重新拿到 Contribute / Launching / Started，
             // 否则一个启动周期里会出现两次 Exited、零次 Started。
-            BeginPluginLaunch(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
+            await BeginPluginLaunchAsync(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
+            if (_closed || _lifetime.IsCancellationRequested || _forceStoppedByUser)
+            {
+                EndPluginSessionIfOpen();
+                return;
+            }
             var process = LauncherExe.StartDetached(retry.Exe, retry.Args, retry.Workdir, retry.Env,
                 LauncherRuntime.Settings.Ui.LogMode);
-            MarkPluginSessionStarted(process);
             _gameProcess = process;
+            MarkPluginSessionStarted(process);
             UpdateForceStopButton();
             var settings = LauncherRuntime.Settings;
             settings.Stats.Launches++;
@@ -76,12 +81,12 @@ public sealed partial class MainWindow
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)
         {
+            EndPluginSessionIfOpen();
             if (!_closed && !_lifetime.IsCancellationRequested && !_forceStoppedByUser)
                 ReportLaunchFailure("launch-process", error: error, repo: repo, operation: "SeriesS",
                     elapsedSeconds: (DateTime.UtcNow - _launchFlowStartedAt)?.TotalSeconds);
             ShowLauncherNotice("game.retry", _text.Get("launchFailedTitle"), error.Message);
             SetLaunchHint(null);
         }
-        await Task.CompletedTask;
     }
 }

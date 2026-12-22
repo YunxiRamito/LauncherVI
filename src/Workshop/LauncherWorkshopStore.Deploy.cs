@@ -173,7 +173,8 @@ internal static partial class LauncherWorkshopStore
         string language,
         LocalModMigration? migration = null,
         WorkshopModUpdate? update = null,
-        IReadOnlyList<string>? dependencies = null, ModSyncStep? sync = null)
+        IReadOnlyList<string>? dependencies = null, ModSyncStep? sync = null,
+        WorkshopInstalledRecord? repair = null, IReadOnlyList<WorkshopCompanionPlugin>? companions = null)
     {
         lock (LauncherWorkshopRegistry.MutationGate)
         {
@@ -187,7 +188,7 @@ internal static partial class LauncherWorkshopStore
                 return DependencyMissing(language, missing);
             return DeployChecked(packagePath, packageFileName, packageSha256, id, displayName, version, sourceType,
                 installLayout, proxyFiles, proxyMarker, configPath, target, registry, runningProcessChecker,
-                language, migration, update, required, sync);
+                language, migration, update, required, sync, repair, companions);
         }
     }
 
@@ -195,7 +196,8 @@ internal static partial class LauncherWorkshopStore
         string packagePath, string packageFileName, string packageSha256, string id, string displayName, string version,
         string sourceType, string installLayout, IReadOnlyList<string> proxyFiles, string proxyMarker, string configPath,
         ModTargetBuild target, LauncherWorkshopRegistry registry, Func<string, string?>? runningProcessChecker,
-        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies, ModSyncStep? sync)
+        string language, LocalModMigration? migration, WorkshopModUpdate? update, IReadOnlyList<string> dependencies, ModSyncStep? sync,
+        WorkshopInstalledRecord? repair, IReadOnlyList<WorkshopCompanionPlugin>? companions)
     {
         string layout = LauncherWorkshopCatalogParser.NormalizeInstallLayout(installLayout);
         bool isAppDataMods = string.Equals(layout, LauncherWorkshopCatalogParser.LayoutAppDataMods, StringComparison.OrdinalIgnoreCase);
@@ -246,7 +248,16 @@ internal static partial class LauncherWorkshopStore
                 "請選擇 VISE 外掛或指令碼 ZIP，並確認根目錄、bin/ 和 bin/vise/ 中只有一處包含 vise_core.dll。",
                 "Choose a VISE plugin or script ZIP and keep exactly one vise_core.dll in the build root, bin/ or bin/vise/.",
                 "VISE プラグインまたはスクリプトの ZIP を選択し、ルート、bin/、bin/vise/ のいずれか一か所にだけ vise_core.dll を置いてください。"));
-        var previous = registry.FindForTarget("mod", id, target.Repo, baseFull);
+        List<WorkshopInstalledRecord> records;
+        try { records = registry.ReadInventory(); }
+        catch (Exception error) when (InventoryError(error)) { return RepairChanged(language); }
+        var matches = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(r, "mod", id, target.Repo, baseFull)).ToArray();
+        if (matches.Length > 1) return RepairChanged(language);
+        var previous = matches.SingleOrDefault();
+        if (repair != null && (previous == null || !SameInstall(repair, previous) ||
+            ModInstallId(previous) != ModInstallId(repair) || previous.SourceType != "workshop" ||
+            previous.InstallLayout != layout || previous.Version != version || RepairTarget(previous) != target))
+            return RepairChanged(language);
         if (sync != null && previous != null) return new(false, SyncChanged(language));
         if (update is not null && (!update.Matches(previous) || !IsRecordPresentOnDisk(previous!)))
             return new(false, Loc(language, "安装状态已改变，请重新检查更新。", "安裝狀態已變更，請重新檢查更新。",
@@ -260,7 +271,10 @@ internal static partial class LauncherWorkshopStore
         if (!preview) Directory.CreateDirectory(tempStage);
         var backups = new List<(string Original, string Backup)>();
         var created = new List<string>();
+        var createdDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool committed = false;
+        bool restored = true;
+        string failure;
 
         try
         {
@@ -335,10 +349,19 @@ internal static partial class LauncherWorkshopStore
                 if (preview || !check.Ok) return check;
             }
 
-            // A title-bar update may replace only unmodified tracked files. Use the same
-            // staging, collision checks and rollback as VISE, including disabled files.
+            // Probe before hashing. A locked file must stop the entire operation before its siblings move.
+            if (migration is null)
+            {
+                var paths = plannedFiles.Select(p => p.TargetRel);
+                var lockCandidates = paths.SelectMany(rel => CandidateFiles(baseFull, rel));
+                if (previous != null)
+                    lockCandidates = lockCandidates.Concat(previous.Files.SelectMany(rel => CandidateFiles(previous.InstalledPath, rel)));
+                if (FindLockedFile(lockCandidates) is { } locked)
+                    return new(false, FormatFileLocked(language, target.Repo, locked), baseFull, ProcessLocked: true);
+            }
+
             var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
-            bool protectFiles = vise || update is not null || sync != null || keepConfigs.Count != 0;
+            bool protectFiles = vise || update is not null || sync != null || repair != null || keepConfigs.Count != 0;
             if (sync != null)
             {
                 // Missing files still belong to their tracked package.
@@ -351,9 +374,21 @@ internal static partial class LauncherWorkshopStore
                     Overlaps(incoming, r))) return new(false, SyncChanged(language));
             }
             var owned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (protectFiles && previous is not null)
+            var plannedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pf in plannedFiles)
             {
-                if (previous.InstallLayout != layout)
+                if (!LocalModMigration.SafeRelative(pf.TargetRel) ||
+                    pf.TargetRel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) ||
+                    !LauncherPaths.TryResolveInside(baseFull, pf.TargetRel, out var path) ||
+                    !plannedPaths.Add(path) || LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path)!) ||
+                    new FileInfo(path).LinkTarget != null ||
+                    (IsToggleablePlugin(pf.TargetRel) && new FileInfo(path + DisabledSuffix).LinkTarget != null))
+                    throw new InvalidDataException($"Invalid Mod destination: {pf.TargetRel}");
+            }
+
+            if (previous != null)
+            {
+                if (protectFiles && previous.InstallLayout != layout)
                     throw new InvalidDataException("Mod layout conflict.");
                 foreach (string rel in previous.Files)
                 {
@@ -365,8 +400,23 @@ internal static partial class LauncherWorkshopStore
                         LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(path) ?? baseFull) ||
                         new FileInfo(path).LinkTarget is not null)
                         throw new InvalidDataException("Invalid Mod ledger path.");
-                    if (!keepConfigs.Contains(rel) && File.Exists(path) && ViseFileMatches(previous, rel, path))
+                    if (keepConfigs.Contains(rel) || !File.Exists(path)) continue;
+                    bool verified = ViseFileMatches(previous, rel, path);
+                    if (repair != null && !verified && (IsPersonalSetting(previous, rel) ||
+                        Path.GetExtension(rel).ToLowerInvariant() is ".ini" or ".toml" or ".cfg" or ".json" or ".xml" or ".yaml" or ".yml"))
+                    {
+                        keepConfigs.Add(rel);
+                        continue;
+                    }
+                    // A repair may replace damaged bytes only in the recorded slot, never the opposite slot.
+                    if (verified || (repair != null && previous.FileHashes.ContainsKey(rel)) ||
+                        (!protectFiles && !previous.FileHashes.ContainsKey(rel)))
+                    {
+                        if (IsProxyRelativePath(rel, previous.ProxyFiles) &&
+                            !IsOwnedProxyFile(path, previous.ProxyMarker, previous.FileHashes.GetValueOrDefault(rel)))
+                            continue;
                         owned.Add(path);
+                    }
                 }
             }
 
@@ -375,17 +425,62 @@ internal static partial class LauncherWorkshopStore
                 vise && sourceType == "workshop" && id.Equals(EmotesId, StringComparison.OrdinalIgnoreCase)
                     ? visePrefix + "plugins/vi-emotes-pose.ini" : null;
             if (settings != null && LauncherPaths.TryResolveFileInside(baseFull, settings, out string ini) && !owned.Contains(ini))
+            {
                 plannedFiles.RemoveAll(f => f.TargetRel.Equals(settings, StringComparison.OrdinalIgnoreCase));
+                plannedPaths.Remove(ini);
+            }
 
-            // Preflight: validate paths & proxy conflict BEFORE modifying anything on disk!
+            if (repair != null && plannedFiles.Any(p =>
+                !repair.Files.Contains(p.TargetRel, StringComparer.OrdinalIgnoreCase) ||
+                (repair.FileHashes.TryGetValue(p.TargetRel, out var oldHash) &&
+                 !oldHash.Equals(p.Sha256, StringComparison.OrdinalIgnoreCase))))
+                return RepairChanged(language);
+
+            // Reconcile by actual destination, including legacy ledgers rooted at <build>/mods.
+            // All edits stay in this private snapshot until the single atomic registry write.
+            foreach (var other in records.ToArray())
+            {
+                if (other == previous || other.Kind != "mod" ||
+                    !LauncherWorkshopRegistry.MatchesBuildPath(other.InstalledPath, baseFull))
+                    continue;
+
+                int originalCount = other.Files.Count;
+                foreach (string rel in other.Files.ToArray())
+                {
+                    if (!LauncherPaths.TryResolveInside(other.InstalledPath, rel, out var path)) continue;
+                    if (!plannedPaths.Contains(path))
+                    {
+                        owned.Remove(path);
+                        owned.Remove(path + DisabledSuffix);
+                        continue;
+                    }
+                    if (repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
+                        other.SourceType == sourceType || IsProxyRelativePath(rel, other.ProxyFiles))
+                        return RepairChanged(language);
+
+                    string actual = other.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
+                        ? path + DisabledSuffix : path;
+                    if (File.Exists(actual))
+                    {
+                        if (!ViseFileMatches(other, rel, actual)) return RepairChanged(language);
+                        owned.Add(actual);
+                    }
+                    if (IsToggleablePlugin(rel) && Occupied(actual == path ? path + DisabledSuffix : path))
+                        return RepairChanged(language);
+
+                    other.Files.Remove(rel);
+                    other.DisabledFiles.RemoveAll(f => f.Equals(rel + DisabledSuffix, StringComparison.OrdinalIgnoreCase));
+                    other.FileHashes.Remove(rel);
+                    other.PlayerConfigs?.RemoveAll(f => f.Equals(rel, StringComparison.OrdinalIgnoreCase));
+                }
+                if (originalCount > 0 && other.Files.Count == 0) records.Remove(other);
+            }
+
+            // Check for preserved files and third-party proxies before the first move.
             foreach (var pf in plannedFiles)
             {
                 if (keepConfigs.Contains(pf.TargetRel)) continue;
-                if (!LauncherPaths.TryResolveInside(baseFull, pf.TargetRel.Replace('/', Path.DirectorySeparatorChar), out string resolvedDest))
-                    return new WorkshopOperationResult(false, $"Mod 目标路径校验失败：{pf.TargetRel}");
-                if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(resolvedDest) ?? baseFull))
-                    return new WorkshopOperationResult(false, $"目标目录包含不安全的符号链接：{pf.TargetRel}");
-
+                string resolvedDest = Path.GetFullPath(Path.Combine(baseFull, pf.TargetRel));
                 if (protectFiles)
                 {
                     bool Conflict(string path) => Directory.Exists(path) || new FileInfo(path).LinkTarget is not null ||
@@ -410,10 +505,19 @@ internal static partial class LauncherWorkshopStore
                 }
             }
 
-            // Clean up previously tracked files for this exact target build (safe proxy check inside CleanupTrackedModFiles).
             bool preserveDisabledState = sync?.Enabled == false || previous?.Enabled == false;
-            if (protectFiles)
+            if (migration is null)
             {
+                if (!protectFiles)
+                {
+                    foreach (var pf in plannedFiles)
+                    {
+                        if (keepConfigs.Contains(pf.TargetRel)) continue;
+                        string actual = preserveDisabledState && IsToggleablePlugin(pf.TargetRel)
+                            ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
+                        if (LauncherPaths.TryResolveFileInside(baseFull, actual, out var path)) owned.Add(path);
+                    }
+                }
                 foreach (string path in owned)
                 {
                     if (!LauncherPaths.TryResolveFileInside(baseFull, path, out _))
@@ -423,10 +527,8 @@ internal static partial class LauncherWorkshopStore
                     backups.Add((path, backup));
                 }
             }
-            else if (previous is not null)
-                CleanupTrackedModFiles(previous);
 
-            // Commit staged files atomically per file.
+            // Never overwrite a file created after preflight. Track partial writes for rollback.
             var trackedRelFiles = new List<string>(plannedFiles.Count);
             var disabledRelFiles = new List<string>();
             var fileHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -444,16 +546,22 @@ internal static partial class LauncherWorkshopStore
                 string actualRel = writeDisabled ? pf.TargetRel + DisabledSuffix : pf.TargetRel;
                 string destFull = Path.Combine(baseFull, actualRel.Replace('/', Path.DirectorySeparatorChar));
                 string? destParent = Path.GetDirectoryName(destFull);
-                if (protectFiles && LauncherPaths.HasReparsePoint(baseFull, destParent ?? baseFull))
+                if (LauncherPaths.HasReparsePoint(baseFull, destParent ?? baseFull))
                     throw new InvalidDataException("Mod destination changed during installation.");
                 if (migration is null && !string.IsNullOrEmpty(destParent))
+                {
+                    for (var dir = destParent; dir != null && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
+                        createdDirs.Add(dir);
                     Directory.CreateDirectory(destParent);
+                }
                 if (migration is not null)
                     migration.CreateFile(pf.StagedPath, destFull, pf.Sha256);
                 else
                 {
-                    File.Copy(pf.StagedPath, destFull, overwrite: !protectFiles);
-                    if (protectFiles) created.Add(destFull);
+                    using var input = File.OpenRead(pf.StagedPath);
+                    using var output = new FileStream(destFull, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    created.Add(destFull);
+                    input.CopyTo(output);
                 }
 
                 trackedRelFiles.Add(pf.TargetRel);
@@ -487,17 +595,32 @@ internal static partial class LauncherWorkshopStore
                 DisabledFiles = disabledRelFiles,
                 InstallLayout = layout,
                 Dependencies = [.. dependencies],
+                InstallId = Guid.TryParse(previous?.InstallId, out var installId) && installId != Guid.Empty
+                    ? installId.ToString("N") : Guid.NewGuid().ToString("N"),
+                CompanionPlugins = companions == null ? previous?.CompanionPlugins :
+                    companions.Count == 0 ? null : companions.Select(c => c.Id).ToList(),
                 ProxyFiles = deployedProxyNames.Count > 0 ? deployedProxyNames : [.. proxyFiles],
                 ProxyMarker = proxyMarker,
                 ConfigPath = LauncherWorkshopCatalogParser.NormalizeSafeConfigPathToken(configPath),
                 InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
             };
 
-            if (previous is not null)
-                registry.ReplaceRecord(previous, modRecord);
-            else
-                registry.Upsert(modRecord);
+            if (repair != null && GetModHealth(modRecord, verifyHashes: true) != ModHealth.Ready)
+                throw new InvalidDataException(Loc(language,
+                    "修复后文件校验失败。", "修復後檔案驗證失敗。",
+                    "Repaired files did not pass verification.", "修復後のファイルの検証に失敗しました。"));
+            if (previous != null) records.Remove(previous);
+            records.Add(modRecord);
+            registry.Save(records);
             committed = true;
+            if (!preview && migration is null)
+            {
+                foreach (var (origPath, _) in backups)
+                {
+                    if (!File.Exists(origPath))
+                        PruneEmptyParents(Path.GetDirectoryName(origPath), baseFull);
+                }
+            }
             if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0)
                 ModMenu.ApplyPreferences(modRecord);
 
@@ -513,17 +636,16 @@ internal static partial class LauncherWorkshopStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             if (!preview) LauncherLog.Write("workshop", $"Deploy mod {id} to {target.Repo} failed: {error.Message}");
-            return new WorkshopOperationResult(false, Loc(language,
+            failure = Loc(language,
                 $"部署到 {target.Repo} 失败：{error.Message}",
                 $"部署到 {target.Repo} 失敗：{error.Message}",
                 $"Deploy to {target.Repo} failed: {error.Message}",
-                $"{target.Repo} への配置に失敗しました：{error.Message}"), baseFull);
+                $"{target.Repo} への配置に失敗しました：{error.Message}");
         }
         finally
         {
-            if (!preview && (vise || update is not null || sync != null) && !committed)
+            if (!preview && migration is null && !committed)
             {
-                bool restored = true;
                 foreach (string file in created)
                 {
                     try
@@ -533,13 +655,28 @@ internal static partial class LauncherWorkshopStore
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
+                foreach (string dir in createdDirs.OrderByDescending(d => d.Length))
+                {
+                    try
+                    {
+                        if (!LauncherPaths.HasReparsePoint(baseFull, dir) && Directory.Exists(dir))
+                            Directory.Delete(dir, recursive: false);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
+                }
                 foreach (var (original, backup) in backups)
                 {
                     try
                     {
                         if (LauncherPaths.HasReparsePoint(baseFull, Path.GetDirectoryName(original) ?? baseFull))
                             restored = false;
-                        else File.Move(backup, original);
+                        else
+                        {
+                            string? parent = Path.GetDirectoryName(original);
+                            if (!string.IsNullOrEmpty(parent))
+                                Directory.CreateDirectory(parent);
+                            File.Move(backup, original, overwrite: false);
+                        }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { restored = false; }
                 }
@@ -550,7 +687,14 @@ internal static partial class LauncherWorkshopStore
             }
             else if (!preview) LauncherPaths.DeleteTree(tempStage);
         }
+        return new(false, restored ? failure : IncompleteRollback(language, tempStage), baseFull);
     }
+
+    private static string IncompleteRollback(string language, string folder) => Loc(language,
+        $"未能完整恢复原文件。请先不要启动游戏，保留备份目录并核对文件：{folder}",
+        $"未能完整還原原始檔案。請先不要啟動遊戲，保留備份目錄並核對檔案：{folder}",
+        $"Some original files could not be restored. Before launching, keep the backup and check the files in {folder}",
+        $"元のファイルをすべて復元できませんでした。ゲームを起動する前にバックアップを保管し、ファイルを確認してください。{folder}");
 
     private static void BuildZipDeployPlan(
         string zipPath,
@@ -906,63 +1050,130 @@ internal static partial class LauncherWorkshopStore
         return tracked;
     }
 
-    private static void CleanupTrackedModFiles(WorkshopInstalledRecord record)
+    private static IEnumerable<(string FullPath, string DisplayRel)> CandidateFiles(string root, string rel)
     {
-        if (string.IsNullOrWhiteSpace(record.InstalledPath) || !Directory.Exists(record.InstalledPath))
-            return;
+        if (LauncherPaths.TryResolveFileInside(root, rel, out string path)) yield return (path, rel);
+        if (IsToggleablePlugin(rel) && LauncherPaths.TryResolveFileInside(root, rel + DisabledSuffix, out string disabled))
+            yield return (disabled, rel + DisabledSuffix);
+    }
 
-        string rootFull = Path.GetFullPath(record.InstalledPath);
-        var toRemove = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string rel in record.Files)
+    /// <summary>
+    /// Probes actual OS file locks on every existing regular file in <paramref name="candidates"/>
+    /// without modifying content or timestamps. Returns the first locked display path, or <c>null</c> if clear.
+    /// </summary>
+    internal static string? FindLockedFile(IEnumerable<(string FullPath, string DisplayPath)> candidates)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (fullPath, displayPath) in candidates)
         {
-            if (string.IsNullOrWhiteSpace(rel))
+            if (string.IsNullOrWhiteSpace(fullPath) || !seen.Add(fullPath))
                 continue;
-            string norm = rel.Replace('\\', '/');
-            toRemove.Add(norm);
-            if (IsToggleablePlugin(norm))
-                toRemove.Add(norm + DisabledSuffix);
-        }
-        foreach (string rel in record.DisabledFiles)
-        {
-            if (!string.IsNullOrWhiteSpace(rel))
-                toRemove.Add(rel.Replace('\\', '/'));
-        }
-
-        var keepConfigs = ModMenu.ModifiedConfigs(record);
-        foreach (string rel in toRemove)
-        {
-            if (keepConfigs.Contains(rel)) continue;
-            string candidate = Path.Combine(rootFull, rel.Replace('/', Path.DirectorySeparatorChar));
-            if (!LauncherPaths.TryResolveInside(rootFull, candidate, out string resolved))
+            if (!File.Exists(fullPath))
                 continue;
-            if (!File.Exists(resolved) || LauncherPaths.HasReparsePoint(rootFull, resolved))
-                continue;
-
-            string canonicalRel = rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase)
-                ? rel[..^DisabledSuffix.Length]
-                : rel;
-
-            // A replaced file or a manually added opposite-state entry is never ours to remove.
-            if (((ProtectedViseRecord(record) || record.FileHashes.ContainsKey(canonicalRel)) &&
-                 !ViseFileMatches(record, canonicalRel, resolved)) ||
-                rel.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase) !=
-                record.DisabledFiles.Contains(canonicalRel + DisabledSuffix, StringComparer.OrdinalIgnoreCase))
-                continue;
-
-            // Never delete a third-party proxy DLL (e.g. if user replaced winmm.dll with MFG Unlocker).
-            if (IsProxyRelativePath(canonicalRel, record.ProxyFiles))
+            try
             {
-                record.FileHashes.TryGetValue(canonicalRel, out string? trackedSha);
-                if (!IsOwnedProxyFile(resolved, record.ProxyMarker, trackedSha))
-                {
-                    LauncherLog.Write("workshop", $"Skipped deleting third-party proxy file during cleanup: {resolved}");
+                var info = new FileInfo(fullPath);
+                if (info.LinkTarget is not null)
                     continue;
-                }
+                using var probe = new FileStream(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             }
-
-            File.Delete(resolved);
-            PruneEmptyParents(Path.GetDirectoryName(resolved), rootFull);
+            catch (IOException)
+            {
+                return string.IsNullOrWhiteSpace(displayPath) ? Path.GetFileName(fullPath) : displayPath;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                try
+                {
+                    var attrs = File.GetAttributes(fullPath);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                    {
+                        using var readProbe = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.None);
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return string.IsNullOrWhiteSpace(displayPath) ? Path.GetFileName(fullPath) : displayPath;
+                }
+                return string.IsNullOrWhiteSpace(displayPath) ? Path.GetFileName(fullPath) : displayPath;
+            }
         }
+        return null;
+    }
+
+    internal static string FormatFileLocked(string language, string repo, string lockedFile) => Loc(language,
+        $"检测到文件「{lockedFile}」正被占用（{repo}），请先关闭游戏及相关后台进程后重试。已保留现有文件，未做任何修改。",
+        $"偵測到檔案「{lockedFile}」正被佔用（{repo}），請先關閉遊戲及相關背景程序後重試。已保留現有檔案，未做任何修改。",
+        $"File \"{lockedFile}\" is in use ({repo}). Close the game and related background processes, then retry. No files were changed.",
+        $"ファイル「{lockedFile}」が使用中です（{repo}）。ゲームや関連プロセスを終了してから再試行してください。ファイルは変更していません。");
+
+    private static WorkshopOperationResult? RemoveOwnedFiles(
+        WorkshopInstalledRecord record, LauncherWorkshopRegistry registry, string language)
+    {
+        var records = registry.ReadInventory();
+        var current = records.Where(r => LauncherWorkshopRegistry.MatchesModTarget(
+            r, "mod", record.Id, record.TargetRepo, record.InstalledPath)).ToArray();
+        if (current is not [var target] || !SameInstall(target, record) || ModInstallId(target) != ModInstallId(record))
+            return RepairChanged(language);
+        records.Remove(target);
+
+        // Ownership is by physical path, including old ledgers whose root is the mods folder.
+        var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var other in records.Where(r => r.Kind == "mod" &&
+            LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, target.InstalledPath)))
+            foreach (string rel in other.Files)
+                if (LauncherPaths.TryResolveInside(other.InstalledPath, rel, out string path))
+                    retained.Add(path);
+
+        var candidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in target.Files)
+        {
+            string rel = raw.Replace('\\', '/');
+            if (!LocalModMigration.SafeRelative(rel) ||
+                !LauncherPaths.TryResolveInside(target.InstalledPath, rel, out var slot) || retained.Contains(slot))
+                continue;
+            string actual = target.DisabledFiles.Contains(rel + DisabledSuffix, StringComparer.OrdinalIgnoreCase)
+                ? rel + DisabledSuffix : rel;
+            if (LauncherPaths.TryResolveFileInside(target.InstalledPath, actual, out string path))
+                candidates[path] = rel;
+        }
+        if (FindLockedFile(candidates.Select(p => (p.Key, p.Value))) is { } locked)
+            return new(false, FormatFileLocked(language, target.TargetRepo, locked), target.InstalledPath, target, ProcessLocked: true);
+
+        var keepConfigs = ModMenu.ModifiedConfigs(target);
+        string stage = Path.Combine(LauncherPaths.CacheDir, "workshop-staging", $"remove-{Guid.NewGuid():N}");
+        var moved = new List<(string From, string To)>();
+        Directory.CreateDirectory(stage);
+        try
+        {
+            foreach (var (path, rel) in candidates)
+            {
+                if (keepConfigs.Contains(rel)) continue;
+                target.FileHashes.TryGetValue(rel, out var hash);
+                if ((ProtectedViseRecord(target) || hash != null) && !ViseFileMatches(target, rel, path)) continue;
+                if (IsProxyRelativePath(rel, target.ProxyFiles) && !IsOwnedProxyFile(path, target.ProxyMarker, hash)) continue;
+                string backup = Path.Combine(stage, $"prior-{moved.Count}");
+                File.Move(path, backup);
+                moved.Add((path, backup));
+            }
+            registry.Save(records);
+        }
+        catch
+        {
+            RollbackMoves(moved);
+            if (moved.Any(pair => File.Exists(pair.To)))
+            {
+                LauncherLog.Write("workshop", $"Uninstall rollback incomplete, retained backup at {stage}");
+                return new(false, IncompleteRollback(language, stage), target.InstalledPath, target);
+            }
+            else
+                LauncherPaths.DeleteTree(stage);
+            throw;
+        }
+        LauncherPaths.DeleteTree(stage);
+        foreach (var (path, _) in moved) PruneEmptyParents(Path.GetDirectoryName(path), target.InstalledPath);
+        return null;
     }
 
     private static void PruneEmptyParents(string? dir, string stopAtRoot)
@@ -972,9 +1183,9 @@ internal static partial class LauncherWorkshopStore
             string full = Path.GetFullPath(dir);
             if (string.Equals(full.TrimEnd(Path.DirectorySeparatorChar), stopAtRoot.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
                 break;
-            if (!Directory.Exists(full) || Directory.EnumerateFileSystemEntries(full).Any())
-                break;
-            try { Directory.Delete(full); } catch { break; }
+            if (!LauncherPaths.IsInside(stopAtRoot, full) || LauncherPaths.HasReparsePoint(stopAtRoot, full)) break;
+            try { Directory.Delete(full, recursive: false); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { break; }
             dir = Path.GetDirectoryName(full);
         }
     }

@@ -1,0 +1,14 @@
+{
+  "id": "com.betterradio.quick",
+  "name": "Better Radio",
+  "version": "2.1.0",
+  "author": "Better Radio / Launcher VI",
+  "description": "在主页查看 Better Radio 的安装和电台状态。发现工坊文件缺失时，可确认后修复。账号和播放功能等待配套助手完成联调。",
+  "contractVersion": 10,
+  "minimumContractVersion": 10,
+  "defaultEnabled": true,
+  "overlay": false,
+  "entryAssembly": "BetterRadio.Quick.dll",
+  "entryType": "BetterRadio.Quick.Widget",
+  "capabilities": ["window.notify"]
+}

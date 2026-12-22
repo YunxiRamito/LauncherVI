@@ -1,5 +1,4 @@
 using System.IO;
-using System.Reflection;
 using System.Runtime.Loader;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
@@ -20,6 +19,7 @@ internal sealed class LauncherPluginHost
     private readonly List<LoadedPlugin> _plugins = [];
     private readonly Dictionary<string, IPluginSettings> _settings = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _disabled = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _replacing = new(StringComparer.OrdinalIgnoreCase);
     private readonly PluginCapabilityPolicyStore _capabilityPolicy;
     private readonly PluginCapabilitySessionRegistry _capabilitySessions = new();
     // 禁用列表不存在时按首次扫描处理，内置弹幕除外。
@@ -58,12 +58,22 @@ internal sealed class LauncherPluginHost
     /// <summary>The shared language / repository bus for this window.</summary>
     internal PluginEventBus Events => _services.Events;
 
+    /// <summary>Notifies companion plugins subscribed to <see cref="IModBridgeService.Changed"/>.</summary>
+    internal void NotifyModBridgeChanged() => _services.ModBridgeBus.RaiseChanged();
+
+    /// <summary>
+    /// Host-registered Workshop Mod repair / same-version redeploy handler invoked by
+    /// <see cref="IModBridgeService.RequestRepairModAsync"/> ONLY after explicit user confirmation.
+    /// </summary>
+    internal Func<ModBridgeSnapshot, CancellationToken, Task<(bool Ok, string Message)>>? ModRepairHandler { get; set; }
+
     /// <summary>The in-process plugin message bus; one instance per window.</summary>
     internal PluginBus Bus { get; } = new();
 
     internal LauncherPluginHost(LauncherPluginServices services)
     {
         _services = services;
+        _services.Events.RepositoryChanged += (_, _) => _services.ModBridgeBus.RaiseChanged();
         // One instance for the whole session: a plugin may keep the reference it got in
         // Initialize, so replacing the object later would silently stop its Changed event.
         _account = new PluginAccountService();
@@ -114,11 +124,42 @@ internal sealed class LauncherPluginHost
     internal event EventHandler<string>? WidgetRefreshRequested;
 
     /// <summary>Executes a declared command on the specified plugin, logging any failure.</summary>
-    internal void ExecuteCommand(string pluginId, string commandId)
+    internal void ExecuteCommand(string pluginId, string commandId) =>
+        DispatchCommand(pluginId, commandId, null, fromWidget: false);
+
+    /// <summary>
+    /// Executes a parameterized command (contract v10) on the specified plugin:
+    /// tries <see cref="ICommandProviderV10.TryExecuteCommand"/> first, then falls back to
+    /// <see cref="ICommandProvider"/>.
+    /// </summary>
+    internal void ExecuteCommand(string pluginId, string commandId, string? argument) =>
+        DispatchCommand(pluginId, commandId, argument, fromWidget: true);
+
+    private void DispatchCommand(string pluginId, string commandId, string? argument, bool fromWidget)
     {
+        if (string.IsNullOrWhiteSpace(pluginId) || string.IsNullOrWhiteSpace(commandId))
+            return;
+
         var plugin = _plugins.FirstOrDefault(p =>
-            string.Equals(p.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
-        var command = plugin?.Commands.FirstOrDefault(c =>
+            p.Enabled && string.Equals(p.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        if (plugin is null)
+            return;
+
+        if (fromWidget && plugin.CommandProviderV10 is { } providerV10)
+        {
+            try
+            {
+                if (providerV10.TryExecuteCommand(commandId, argument))
+                    return;
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("plugins", $"{pluginId} 参数化命令 {commandId} 执行失败：{error.Message}");
+                return;
+            }
+        }
+
+        var command = plugin.Commands.FirstOrDefault(c =>
             string.Equals(c.Id, commandId, StringComparison.OrdinalIgnoreCase));
         if (command?.Execute is null)
             return;
@@ -417,48 +458,39 @@ internal sealed class LauncherPluginHost
 
         try
         {
-            // Drop the live plugin first: unloading frees the assembly so the files can be
-            // deleted right away instead of waiting for the next start.
             string folder = plugin.Folder;
-            _capabilitySessions.Deactivate(plugin);
-            plugin.ReleaseReferences();
-            plugin.Enabled = false;
+            string marker = Path.Combine(Path.GetDirectoryName(folder)!, $".removed-{Guid.NewGuid():N}");
+            bool wasEnabled = PreparePluginReplace(pluginId);
+            try
+            {
+                // Rename the entire directory before deleting anything. A locked file must not
+                // leave a half-deleted plugin or cause us to forget its Workshop record.
+                if (Directory.Exists(folder))
+                    Directory.Move(folder, marker);
+            }
+            catch
+            {
+                CompletePluginReplace(pluginId, wasEnabled);
+                throw;
+            }
 
-            _plugins.Remove(plugin);
+            _replacing.Remove(pluginId);
             _disabled.Remove(pluginId);
             SaveDisabledList();
             _settings.Remove(pluginId);
-
-            // Let the GC finish the unload before touching the files on disk.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-
-            try
+            WidgetRefreshRequested?.Invoke(this, pluginId);
+            if (Directory.Exists(marker))
             {
-                Directory.Delete(folder, recursive: true);
-                return (true, "已移除");
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                // Still locked (a plugin may hold a file handle). Park the folder outside
-                // the scan path and say so plainly.
-                string? parent = Path.GetDirectoryName(folder);
-                if (parent is not null)
+                try
                 {
-                    string marker = Path.Combine(parent,
-                        $".removed-{Path.GetFileName(folder)}-{DateTime.Now:yyyyMMddHHmmss}");
-                    try
-                    {
-                        Directory.Move(folder, marker);
-                        return (true, "已移除（文件将在下次启动时清理）");
-                    }
-                    catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
-                    {
-                        return (true, $"已停用；文件被占用，重启启动器后会再尝试删除（{moveError.Message}）");
-                    }
+                    Directory.Delete(marker, recursive: true);
                 }
-                return (true, $"已停用；文件删除失败（{error.Message}）");
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    return (true, "已移除（文件将在下次启动时清理）");
+                }
             }
+            return (true, "已移除");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -762,6 +794,8 @@ internal sealed class LauncherPluginHost
             LauncherLog.Write("plugins", $"{name}：已退役插件 {manifest.Id}，已拦截不加载");
             return;
         }
+        if (_replacing.Contains(manifest.Id))
+            return; // An activation-triggered rescan must not reload the outgoing files.
         if (_plugins.Any(p => string.Equals(p.Manifest.Id, manifest.Id, StringComparison.OrdinalIgnoreCase)))
         {
             LauncherLog.Write("plugins", $"{name}：插件 id {manifest.Id} 重复，已跳过");
@@ -802,17 +836,18 @@ internal sealed class LauncherPluginHost
             return;
         }
 
-        string assemblyPath = Path.GetFullPath(Path.Combine(folder, manifest.EntryAssembly));
         // 清单里的 entryAssembly 是插件自己写的，不能让它把加载路径指到插件目录外面：
         // "..\..\..\Windows\System32\x.dll" 这种一样是合法相对路径。
-        if (!LauncherPaths.TryResolveInside(Path.GetFullPath(folder), assemblyPath, out _))
+        if (!LauncherPaths.TryResolveInside(folder, manifest.EntryAssembly, out string assemblyPath))
         {
             loaded.Error = $"入口程序集越出插件目录：{manifest.EntryAssembly}";
             _plugins.Add(loaded);
             LauncherLog.Write("plugins", $"{name}：{loaded.Error}");
             return;
         }
-        if (!File.Exists(assemblyPath))
+        bool hotReplace = !isBuiltIn && manifest.ContractVersion >= 10;
+        bool IsPluginFile(string path) => LauncherPaths.TryResolveFileInside(folder, path, out _);
+        if (!File.Exists(assemblyPath) || (hotReplace && !IsPluginFile(assemblyPath)))
         {
             loaded.Error = $"入口程序集不存在：{manifest.EntryAssembly}";
             _plugins.Add(loaded);
@@ -828,8 +863,9 @@ internal sealed class LauncherPluginHost
 
         try
         {
-            var context = new PluginLoadContext(assemblyPath);
-            var assembly = context.LoadFromAssemblyPath(assemblyPath);
+            var context = new PluginLoadContext(assemblyPath, hotReplace ? IsPluginFile : null);
+            loaded.Context = context;
+            var assembly = context.LoadManaged(assemblyPath);
             string typeName = manifest.EntryType.Length > 0
                 ? manifest.EntryType
                 : assembly.GetTypes().FirstOrDefault(t => typeof(ILauncherPlugin).IsAssignableFrom(t))?.FullName
@@ -851,7 +887,6 @@ internal sealed class LauncherPluginHost
                     "插件应当只引用 LauncherVI.PluginApi，且不要自带它的副本。");
             }
 
-            loaded.Context = context;
             loaded.Instance = instance;
             loaded.Enabled = true;
             if (loaded.IsBuiltIn && loaded.IsDanmakuWidget)
@@ -865,6 +900,8 @@ internal sealed class LauncherPluginHost
             }
             if (instance is ICommandProvider commandProvider)
                 loaded.Commands.AddRange(commandProvider.GetCommands());
+            if (instance is ICommandProviderV10 commandProviderV10)
+                loaded.CommandProviderV10 = commandProviderV10;
             if (instance is ISurfaceProvider surfaceProvider)
                 loaded.SurfaceProvider = surfaceProvider;
             if (instance is IOverlaySurfaceProvider overlayProvider)
@@ -1003,6 +1040,83 @@ internal sealed class LauncherPluginHost
         LoadOne(folder, isBuiltIn: isBuiltIn);
         return _plugins.Any(candidate => candidate.Enabled &&
             string.Equals(candidate.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Safe hot-replace phase 1: unloads an existing non-built-in plugin's
+    /// <see cref="AssemblyLoadContext"/> and releases DLL file locks without modifying
+    /// <see cref="_disabled"/> or clearing saved plugin settings.
+    /// Returns <c>true</c> if the plugin was previously loaded and enabled.
+    /// </summary>
+    internal bool PreparePluginReplace(string pluginId)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId))
+            return false;
+
+        var plugin = FindPlugin(pluginId);
+        if (plugin is null)
+            return false;
+        if (plugin.IsBuiltIn)
+        {
+            LauncherLog.Write("plugins", $"{pluginId}：内置插件不允许热替换");
+            return false;
+        }
+
+        bool wasEnabled = plugin.Enabled;
+        _replacing.Add(pluginId);
+        _capabilitySessions.Deactivate(plugin);
+        plugin.ReleaseReferences();
+        plugin.Enabled = false;
+        _plugins.Remove(plugin);
+
+        // Drop in-memory brush overrides for this plugin without erasing persisted settings;
+        // CompletePluginReplace will restore them if the replaced plugin re-enables.
+        lock (_overridesGate)
+        {
+            string[] owned = _brushOverrides
+                .Where(pair => string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Key)
+                .ToArray();
+            foreach (string key in owned)
+                _brushOverrides.Remove(key);
+        }
+
+        if (plugin.Manifest.ContractVersion < 10)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        LauncherLog.Write("plugins", $"{pluginId}：已卸载准备热替换（原启用状态={(wasEnabled ? "启用" : "停用")}）");
+        return wasEnabled;
+    }
+
+    /// <summary>
+    /// Safe hot-replace phase 2: re-scans/reloads the plugin folder after files are written,
+    /// respects <paramref name="restoreEnabled"/> (enabling when true, preserving disabled state
+    /// otherwise), and raises a widget refresh so updated cards appear immediately.
+    /// </summary>
+    internal void CompletePluginReplace(string pluginId, bool restoreEnabled)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId))
+            return;
+
+        _replacing.Remove(pluginId);
+        ScanForNew();
+        var loaded = FindPlugin(pluginId);
+        if (loaded is not null)
+        {
+            if (restoreEnabled && !loaded.Enabled && loaded.Error.Length == 0)
+            {
+                SetEnabled(pluginId, true);
+            }
+            else if (!restoreEnabled && loaded.Enabled && _disabled.Contains(pluginId))
+            {
+                SetEnabled(pluginId, false);
+            }
+        }
+
+        WidgetRefreshRequested?.Invoke(this, pluginId);
     }
 
     private LoadedPlugin? FindPlugin(string pluginId) =>
@@ -1604,6 +1718,7 @@ internal sealed class LauncherPluginHost
                 LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameLaunching 失败 —— {error.Message}");
             }
         }
+        NotifyModBridgeChanged();
     }
 
     internal void NotifyStarted(LaunchSessionInfo session)
@@ -1619,6 +1734,7 @@ internal sealed class LauncherPluginHost
                 LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameStarted 失败 —— {error.Message}");
             }
         }
+        NotifyModBridgeChanged();
     }
 
     internal void NotifyExited(GameExitInfo exit)
@@ -1634,6 +1750,7 @@ internal sealed class LauncherPluginHost
                 LauncherLog.Write("plugins", $"{plugin.Manifest.Id}：OnGameExited 失败 —— {error.Message}");
             }
         }
+        NotifyModBridgeChanged();
     }
 
     /// <summary>Runs a plugin callback so a faulty plugin cannot break the caller.</summary>
@@ -1712,6 +1829,9 @@ internal sealed class LoadedPlugin
     /// <summary>Set when the plugin wants launch start / exit callbacks.</summary>
     internal ILaunchObserver? LaunchObserver { get; set; }
 
+    /// <summary>Set when the plugin handles v10 parameterized commands.</summary>
+    internal ICommandProviderV10? CommandProviderV10 { get; set; }
+
     /// <summary>This plugin's theme service, kept so a theme change can reach its handler.</summary>
     internal PluginThemeService? Theme { get; set; }
 
@@ -1737,6 +1857,7 @@ internal sealed class LoadedPlugin
         OverlayProvider = null;
         ModProvider = null;
         LaunchObserver = null;
+        CommandProviderV10 = null;
         Theme = null;
         CodeWidgets.Clear();
         DeclarativeWidgets.Clear();
@@ -1751,69 +1872,4 @@ internal sealed class LoadedPlugin
     internal List<WidgetDescriptor> CodeWidgets { get; } = [];
     internal List<DeclarativeWidget> DeclarativeWidgets { get; } = [];
     internal List<PluginCommand> Commands { get; } = [];
-}
-
-/// <summary>
-/// Isolates a plugin's dependencies. The contract assembly and the framework come from
-/// the launcher so interface identity matches; everything else resolves from the
-/// plugin's own folder first.
-/// </summary>
-internal sealed class PluginLoadContext : AssemblyLoadContext
-{
-    private readonly AssemblyDependencyResolver _resolver;
-
-    internal PluginLoadContext(string pluginAssemblyPath)
-        : base($"plugin:{Path.GetFileNameWithoutExtension(pluginAssemblyPath)}", isCollectible: true)
-    {
-        _resolver = new AssemblyDependencyResolver(pluginAssemblyPath);
-    }
-
-    protected override Assembly? Load(AssemblyName assemblyName)
-    {
-        // Share the contract, and share every WinUI / Windows SDK assembly with the host.
-        //
-        // WinUI cannot be loaded twice into one process, and a plugin that brought its own
-        // copy would produce a second set of FrameworkElement types — every cast across the
-        // boundary would fail. Returning null defers to the default context, which already
-        // has the host's copies loaded.
-        if (MustShareWithHost(assemblyName.Name))
-            return null;
-
-        string? path = _resolver.ResolveAssemblyToPath(assemblyName);
-        return path is null ? null : LoadFromAssemblyPath(path);
-    }
-
-    private static readonly string[] SharedPrefixes =
-    [
-        "Microsoft.WinUI",
-        "Microsoft.UI.",
-        "Microsoft.WindowsAppSDK",
-        "Microsoft.Windows.SDK.NET",
-        "Microsoft.Windows.SDK.BuildTools",
-        "Microsoft.Web.WebView2",
-        "WinRT.Runtime",
-        "Microsoft.InteractiveExperiences",
-        "WinRT.Interop",
-    ];
-
-    private static bool MustShareWithHost(string? name)
-    {
-        if (string.IsNullOrEmpty(name))
-            return false;
-        if (string.Equals(name, typeof(ILauncherPlugin).Assembly.GetName().Name,
-                StringComparison.OrdinalIgnoreCase))
-            return true;
-        foreach (string prefix in SharedPrefixes)
-        {
-            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
-
-    protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
-    {
-        string? path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
-        return path is null ? IntPtr.Zero : LoadUnmanagedDllFromPath(path);
-    }
 }

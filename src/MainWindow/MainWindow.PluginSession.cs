@@ -25,7 +25,7 @@ public sealed partial class MainWindow
     /// Returns the session so the caller can hand it to <see cref="MarkPluginSessionStarted"/>.
     /// A plugin that throws only loses its own contribution: the launch continues.
     /// </summary>
-    private LaunchSessionInfo BeginPluginLaunch(LaunchPlan plan, string repositoryId,
+    private async Task<LaunchSessionInfo> BeginPluginLaunchAsync(LaunchPlan plan, string repositoryId,
         string repositoryVersion, Action<string>? log = null)
     {
         // 上一次启动若没走到自然结束（脚本秒退、强停后立刻重来），先给它补一个结束：
@@ -55,6 +55,14 @@ public sealed partial class MainWindow
             session.Arguments = plan.Args.ToArray();
             session.Environment = new Dictionary<string, string>(plan.Env, StringComparer.Ordinal);
             _pluginHost.NotifyLaunching(session);
+            var observers = _pluginHost.Plugins.Where(p => p.Enabled)
+                .Select(p => p.LaunchObserver).OfType<ILaunchHandoffObserver>().ToArray();
+            if (observers.Length > 0 && !await PluginLaunchHandoff.ReleaseAsync(observers))
+            {
+                log?.Invoke("插件未确认释放离线资源，游戏将继续启动。");
+                if (!_closed)
+                    ShowLauncherNotice("plugins.handoff", _text.Get("pluginHandoffTitle"), _text.Get("pluginHandoffPending"));
+            }
         }
         catch (Exception error)
         {

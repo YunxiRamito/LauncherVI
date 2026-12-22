@@ -23,7 +23,11 @@ namespace LauncherVI;
 /// </summary>
 internal class PluginHttpAccess : IHttpAccess
 {
-    public HttpClient CreateClient()
+    public HttpClient CreateClient() => CreateClient(useCookies: true);
+
+    internal static HttpClient CreateImageClient() => CreateClient(useCookies: false);
+
+    private static HttpClient CreateClient(bool useCookies)
     {
         // A new handler per client: proxy settings are read at creation, so a player who
         // changes 连接 settings gets the new route on the plugin's next reconnect instead
@@ -31,8 +35,9 @@ internal class PluginHttpAccess : IHttpAccess
         var handler = LauncherConnectionHttp.CreateHandler(
             LauncherConnectionRuntime.Settings, LauncherNetworkScope.PublicWebsite);
 
-        handler.UseCookies = true;
-        handler.CookieContainer = new CookieContainer();
+        handler.UseCookies = useCookies;
+        if (useCookies)
+            handler.CookieContainer = new CookieContainer();
         handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate |
             DecompressionMethods.Brotli;
 

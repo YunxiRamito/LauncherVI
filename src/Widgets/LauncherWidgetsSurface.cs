@@ -58,6 +58,10 @@ internal sealed class LauncherWidgetsSurface : Grid
 
     private readonly Func<bool> _motionEnabled;
     private readonly Action<string> _playSound;
+    private readonly Action<FlyoutBase>? _prepareFlyout;
+    private readonly Func<bool> _isDark;
+    private readonly Func<bool> _isHighContrast;
+    private readonly Func<System.Net.Http.HttpClient>? _createHttpClient;
     private int _zCounter = 10;
 
     public LauncherWidgetsSurface(
@@ -70,10 +74,18 @@ internal sealed class LauncherWidgetsSurface : Grid
         Func<string, IPluginSettings>? getPluginSettings = null,
         Func<ILauncherInfo>? getLauncherInfo = null,
         Func<string, string>? getLauncherText = null, Func<bool>? motionEnabled = null,
-        Action<string>? playSound = null)
+        Action<string>? playSound = null,
+        Action<FlyoutBase>? prepareFlyout = null,
+        Func<bool>? isDark = null,
+        Func<bool>? isHighContrast = null,
+        Func<System.Net.Http.HttpClient>? createHttpClient = null)
     {
         _playSound = playSound ?? (_ => { });
         _motionEnabled = motionEnabled ?? (() => true);
+        _prepareFlyout = prepareFlyout;
+        _isDark = isDark ?? (() => true);
+        _isHighContrast = isHighContrast ?? (() => new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast);
+        _createHttpClient = createHttpClient;
         _getSnapshot = getSnapshot;
         _getSelectedRepo = getSelectedRepo;
         _selectedRepo = (getSelectedRepo() ?? string.Empty).Trim();
@@ -253,6 +265,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         var resetItem = new MenuFlyoutItem { Text = PortWatchStrings.Pick(_language, "resetLayout") };
         resetItem.Click += (_, _) => ResetLayout();
         menu.Items.Add(resetItem);
+        menu.Opening += (_, _) => _prepareFlyout?.Invoke(menu);
         card.ContextFlyout = menu;
     }
 
@@ -652,9 +665,12 @@ internal sealed class LauncherWidgetsSurface : Grid
     {
         var c = entry.Contribution;
         entry.Body.Children.Clear();
-        entry.Body.Children.Add(MakeHeader(
-            string.IsNullOrWhiteSpace(c.Glyph) ? "\uE8A5" : c.Glyph,
-            string.IsNullOrWhiteSpace(c.Title) ? c.WidgetId : c.Title));
+        if (!c.HideHeader)
+        {
+            entry.Body.Children.Add(MakeHeader(
+                string.IsNullOrWhiteSpace(c.Glyph) ? "\uE8A5" : c.Glyph,
+                string.IsNullOrWhiteSpace(c.Title) ? c.WidgetId : c.Title));
+        }
 
         UiNode? node = null;
         if (c.Render is not null)
@@ -689,7 +705,23 @@ internal sealed class LauncherWidgetsSurface : Grid
 
         if (node is not null)
         {
-            var renderer = new UiNodeRenderer(ResolveUiToneBrush, c.ExecuteCommand);
+            var options = new UiNodeRenderOptions
+            {
+                PluginDirectory = c.PluginDirectory,
+                AttachFade = _motionEnabled() ? LauncherButtonMotion.AttachFade : null,
+                Command = c.ExecuteCommandWithArgument is { } parameterized
+                    ? parameterized
+                    : (c.ExecuteCommand is { } legacy ? (cmd, _) => legacy(cmd) : null),
+                Rounded = LauncherCornerStyle.Rounded,
+                HighContrast = _isHighContrast(),
+                IsDark = _isDark(),
+                PlaySound = _playSound,
+                PrepareFlyout = _prepareFlyout,
+                SweepCorners = el => LauncherCornerStyle.Sweep(el),
+                CreateHttpClient = _createHttpClient,
+                Language = _language,
+            };
+            var renderer = new UiNodeRenderer(ResolveUiToneBrush, options);
             try
             {
                 if (renderer.Render(node) is { } rendered)
@@ -700,6 +732,8 @@ internal sealed class LauncherWidgetsSurface : Grid
                 LauncherLog.Write("widgets", $"声明式节点渲染失败 ({entry.Key})：{ex.Message}");
             }
         }
+
+        LauncherCornerStyle.Sweep(entry.Card);
     }
 
     private void ApplyResponsiveLayout()
@@ -750,7 +784,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         foreach (var entry in _pluginCards.Values)
         {
             double prefW = entry.Contribution.PreferredWidth > 0 ? entry.Contribution.PreferredWidth : 260;
-            double pluginW = Math.Clamp(prefW, 220, Math.Min(360, usableW));
+            double pluginW = Math.Clamp(prefW, 220, Math.Min(380, usableW));
             double prefH = entry.Contribution.PreferredHeight > 0 ? entry.Contribution.PreferredHeight : 110;
             if (double.IsNaN(entry.Card.Width) || Math.Abs(entry.Card.Width - pluginW) > 0.01)
                 entry.Card.Width = pluginW;

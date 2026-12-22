@@ -52,10 +52,40 @@ internal static class Program
         CapabilitySessionAndWriteChecks();
         TonesMapToPaletteKeys();
         DeclarativePluginIsLoadable();
+        ContractV10Checks();
+        HandoffChecks().GetAwaiter().GetResult();
+        AvatarSourceChecks().GetAwaiter().GetResult();
+        ModCacheAndMatrixChecks();
+        HotReplaceChecks();
 
         Console.WriteLine();
         Console.WriteLine(_fail == 0 ? $"ALL PASS  ({_pass})" : $"FAILED: {_fail} / {_pass + _fail}");
         return _fail == 0 ? 0 : 1;
+    }
+
+    private sealed class Observer(Func<CancellationToken, Task<bool>> release) : ILaunchHandoffObserver
+    {
+        public Task<bool> PrepareForGameLaunchAsync(CancellationToken cancellation) => release(cancellation);
+        public void OnGameLaunching(LaunchSessionInfo session) { }
+        public void OnGameStarted(LaunchSessionInfo session) { }
+        public void OnGameExited(GameExitInfo session) { }
+    }
+
+    private static async Task HandoffChecks()
+    {
+        var ready = new Observer(_ => Task.FromResult(true));
+        Check("交接成功", await PluginLaunchHandoff.ReleaseAsync([ready]));
+        Check("任一插件失败就不报告交接成功", !await PluginLaunchHandoff.ReleaseAsync(
+            [ready, new Observer(_ => Task.FromResult(false))]));
+        Check("交接异常隔离", !await PluginLaunchHandoff.ReleaseAsync(
+            [new Observer(_ => throw new InvalidOperationException())]));
+        var blocked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            Check("忽略取消的插件不会阻塞启动", !await PluginLaunchHandoff.ReleaseAsync(
+                [new Observer(_ => blocked.Task)], 50).WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { blocked.TrySetResult(true); }
     }
 
     private static void GoodManifestLoads()
@@ -397,13 +427,18 @@ internal static class Program
         Check("未知能力被识别出来", unknown.Count == 1 && unknown[0] == "made.up",
             string.Join(",", unknown));
         Check("网络能力前缀被认作已知", PluginCapabilities.IsKnown("net:https://example.com"));
-        Check("契约版本为 9", PluginContract.Version == 9, PluginContract.Version.ToString());
+        Check("契约版本为 10", PluginContract.Version == 10, PluginContract.Version.ToString());
 
         // 版本历史是单一真相：只 bump Version 不写 History 的改动必须在这里失败。
         Check("契约版本历史非空", PluginContract.History.Length > 0);
         Check("契约版本历史递增",
             PluginContract.History.Zip(PluginContract.History.Skip(1))
                 .All(pair => pair.First.Version < pair.Second.Version));
+        Check("v10 记录参数化命令与扩展服务",
+            PluginContract.History.Any(entry => entry.Version == 10
+                && entry.Added.Contains("ICommandProviderV10")
+                && entry.Added.Contains("IModBridgeService")
+                && entry.Added.Contains("IPluginDialogService")));
         Check("v9 注册通知服务", PluginContract.History.Any(entry => entry.Version == 9 && entry.Added.Contains("IPluginNotifications")));
         Check("v8 引入了核心接口",
             PluginContract.History.Any(entry => entry.Version == 8 && entry.Added.Contains("IPluginHostV8")),
@@ -924,9 +959,318 @@ internal static class Program
         manifest.DefaultEnabled = true;
     }
 
+    private static void ContractV10Checks()
+    {
+        Check("UiNodeKindName 覆盖 12 种节点", UiNodeKindName.All.Length == 12, UiNodeKindName.All.Length.ToString());
+        foreach (string kind in new[] { "row", "avatar", "badge", "menu-button", "select" })
+            Check($"UiNodeKindName 包含 {kind}", UiNodeKindName.All.Contains(kind));
+
+        Check("UiBadgeVariants 覆盖 8 种变体", UiBadgeVariants.All.Length == 8, UiBadgeVariants.All.Length.ToString());
+        foreach (string variant in new[] { "vip-cvip", "vip-svip", "vip-package", "vip-expired", "accent", "muted", "subtle", "hotkey" })
+            Check($"UiBadgeVariants 包含 {variant}", UiBadgeVariants.All.Contains(variant));
+        Check("UiButtonVariants 包含 accent 与 subtle",
+            UiButtonVariants.All.Contains(UiButtonVariants.Accent) && UiButtonVariants.All.Contains(UiButtonVariants.Subtle));
+
+        const string nodeJson = """
+        {
+          "kind": "stack",
+          "orientation": "vertical",
+          "spacing": 8,
+          "children": [
+            {
+              "kind": "row",
+              "children": [
+                { "kind": "avatar", "width": 36, "height": 36, "imageSource": "https://p1.music.126.net/test.jpg", "fallbackText": "BR" },
+                { "kind": "badge", "text": "VIP·陆", "variant": "vip-cvip", "imageSource": "https://p5.music.126.net/obj/test.png", "command": "pick-hotkey", "argument": "F3", "tooltip": "点击修改快捷键", "automationId": "BetterRadio.Hotkey" }
+              ]
+            },
+            {
+              "kind": "menu-button",
+              "automationId": "BetterRadio.AccountMenu",
+              "menuItems": [
+                { "text": "账号列表", "isGroupHeader": true },
+                {
+                  "text": "Alice",
+                  "detail": "2027-03-15 到期",
+                  "badgeText": "VIP·陆",
+                  "badgeVariant": "vip-cvip",
+                  "badgeImageSource": "https://p5.music.126.net/obj/vip6.png",
+                  "imageSource": "https://p1.music.126.net/a.jpg",
+                  "fallbackText": "A",
+                  "command": "switch-account",
+                  "argument": "10001",
+                  "secondaryCommand": "delete-account",
+                  "secondaryArgument": "10001",
+                  "secondaryGlyph": "\uE74D",
+                  "secondaryTooltip": "删除账号",
+                  "isChecked": true
+                },
+                { "isDivider": true },
+                { "text": "添加账号", "glyph": "\uE710", "command": "add-account" }
+              ]
+            },
+            {
+              "kind": "select",
+              "glyph": "\uE8D6",
+              "text": "我喜欢的音乐",
+              "detail": "128 首",
+              "menuItems": [
+                { "text": "快捷", "isGroupHeader": true },
+                { "text": "我喜欢的音乐", "command": "select-playlist", "argument": "liked", "isChecked": true }
+              ]
+            },
+            { "kind": "button", "text": "扫码登录", "glyph": "\uED14", "variant": "accent", "command": "login", "argument": "qr", "disabled": false, "tooltip": "扫码" }
+          ]
+        }
+        """;
+
+        var opts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        UiNode? parsed = JsonSerializer.Deserialize<UiNode>(nodeJson, opts);
+        Check("v10 UiNode 树可反序列化", parsed is not null && parsed.Children.Count == 4);
+        if (parsed is { Children.Count: 4 })
+        {
+            var row = parsed.Children[0];
+            Check("row 子节点含 avatar 与 badge", row.Kind == UiNodeKindName.Row && row.Children.Count == 2);
+            Check("avatar 尺寸与回退文案正确", row.Children[0].Width == 36 && row.Children[0].FallbackText == "BR");
+            Check("badge 参数化命令与变体正确",
+                row.Children[1].Variant == UiBadgeVariants.VipCvip
+                && row.Children[1].Argument == "F3"
+                && row.Children[1].AutomationId == "BetterRadio.Hotkey");
+
+            var menu = parsed.Children[1];
+            Check("menu-button 菜单项解析完整", menu.MenuItems.Count == 4
+                && menu.MenuItems[0].IsGroupHeader
+                && menu.MenuItems[1].SecondaryCommand == "delete-account"
+                && menu.MenuItems[1].SecondaryArgument == "10001"
+                && menu.MenuItems[1].BadgeImageSource.Contains("music.126.net", StringComparison.Ordinal)
+                && menu.MenuItems[1].IsChecked
+                && menu.MenuItems[2].IsDivider);
+
+            var select = parsed.Children[2];
+            Check("select 节点解析完整", select.Kind == UiNodeKindName.Select && select.Detail == "128 首" && select.MenuItems.Count == 2);
+
+            var btn = parsed.Children[3];
+            Check("button v10 字段解析完整", btn.Variant == UiButtonVariants.Accent && btn.Argument == "qr" && btn.Glyph == "\uED14");
+        }
+
+        var snap = new ModBridgeSnapshot
+        {
+            ModId = "community.better-radio",
+            SelectedRepository = "vodka",
+            InstalledInSelectedRepo = true,
+            EnabledInSelectedRepo = true,
+            InstalledAnywhere = true,
+            InstalledVersion = "2.0.0",
+            SelectedBuildDirectory = @"G:\Games\GTAVI",
+            IsGameRunning = false,
+            ActiveBuildCount = 1,
+            HealthStatus = "ready",
+            InstalledFilesCount = 4,
+        };
+        Check("ModBridgeSnapshot 字段完整",
+            snap.ModId == "community.better-radio"
+            && snap.InstalledInSelectedRepo
+            && snap.ActiveBuildCount == 1
+            && snap.HealthStatus == "ready"
+            && snap.InstalledFilesCount == 4);
+        Check("ModBridgeSnapshot 默认健康态为 not-installed", new ModBridgeSnapshot().HealthStatus == "not-installed");
+        var repairResult = new ModBridgeActionResult(true, "repaired");
+        Check("ModBridgeActionResult 字段正确", repairResult.Ok && repairResult.Message == "repaired");
+
+        // Pure-C# ISO/IEC 18004 QR encoder checks
+        Check("QR 编码拒绝空字符串", PluginQrEncoder.TryEncode("") is null);
+        Check("QR 编码拒绝超长负载", PluginQrEncoder.TryEncode(new string('A', 500)) is null);
+        Check("QR 格式信息 BCH(15,5) M+mask0 等于 0x5412", PluginQrEncoder.ComputeFormatBitsForM(0) == 0x5412);
+
+        var v1 = PluginQrEncoder.TryEncode("hello");
+        Check("短负载生成 V1 (21x21)", v1 is { Version: 1, Size: 21 });
+
+        var netease = PluginQrEncoder.TryEncode("https://music.163.com/login?codekey=550e8400-e29b-41d4-a716-446655440000");
+        Check("网易云扫码链接生成有效 QR 矩阵", netease is { Version: >= 4 and <= 6, Size: >= 33 });
+        if (netease is { } nm)
+            VerifyQrStructure("网易云 URL", nm);
+
+        var v8 = PluginQrEncoder.TryEncode("https://music.163.com/login?codekey=" + new string('x', 110));
+        Check("长负载自动升档至 V7+（含版本信息块）", v8 is { Version: >= 7 });
+        if (v8 is { } longMatrix)
+            VerifyQrStructure("V7+ 长负载", longMatrix);
+    }
+
+    private static void HotReplaceChecks()
+    {
+        var temp = Directory.CreateTempSubdirectory("plugin-load-");
+        try
+        {
+            string source = typeof(Program).Assembly.Location;
+            string path = Path.Combine(temp.FullName, Path.GetFileName(source));
+            File.Copy(source, path);
+            var context = new PluginLoadContext(path, candidate => candidate == path);
+            var oldAssembly = context.LoadManaged(path);
+            bool refused = false;
+            try { context.LoadManaged(source); }
+            catch (FileLoadException) { refused = true; }
+            Check("热替换拒绝插件目录外的程序集", refused);
+            context.Unload();
+            File.Copy(source, path, overwrite: true);
+            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Check("旧组件尚持有引用时也能独占替换托管 DLL", oldAssembly.Location.Length == 0 && exclusive.Length > 0);
+            GC.KeepAlive(oldAssembly);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void ModCacheAndMatrixChecks()
+    {
+        var cache = new PluginModStatusCache();
+        int loads = 0;
+        ModBridgeSnapshot Load(string id) => new() { ModId = id, GamePid = ++loads };
+        cache.Read("mod", Load, 1000);
+        Check("Mod 状态 1.5 秒内按 ID 复用", cache.Read("MOD", Load, 2499).GamePid == 1);
+        Check("Mod 状态按 ID 隔离", cache.Read("other", Load, 2499).GamePid == 2);
+        Check("Mod 状态到期重读", cache.Read("mod", Load, 2500).GamePid == 3);
+        cache.Clear();
+        Check("Mod 状态变化立即失效", cache.Read("mod", Load, 2501).GamePid == 4);
+        cache.Read("slow", id => { cache.Clear(); return Load(id); }, 2600);
+        Check("读取期间失效的 Mod 状态不会重新缓存", cache.Read("slow", Load, 2601).GamePid == 6);
+
+        static string[] Rows(int size)
+        {
+            var rows = Enumerable.Repeat(new string('0', size), size).ToArray();
+            rows[4] = "00001" + new string('0', size - 5);
+            return rows;
+        }
+        var rows = Rows(29);
+        var qr = PluginQrEncoder.ParseRows(rows);
+        Check("QR 方阵原样保留白边与模块坐标", qr is { Size: 29 } q && q.Modules[4, 4] && !q.Modules[8, 8]);
+        Check("QR 方阵接受版本 40", PluginQrEncoder.ParseRows(Rows(185)) is { Version: 40 });
+        Check("QR 方阵拒绝越界和非标准尺寸", new[] { 25, 30, 189 }.All(n => PluginQrEncoder.ParseRows(Rows(n)) is null));
+        rows[0] = rows[4];
+        Check("QR 方阵拒绝污染白边", PluginQrEncoder.ParseRows(rows) is null);
+        rows[0] = rows[1];
+        rows[5] = rows[4].Replace('1', 'a');
+        Check("QR 方阵拒绝非二进制字符", PluginQrEncoder.ParseRows(rows) is null);
+        rows[5] = rows[1][1..];
+        Check("QR 方阵拒绝不等长行", PluginQrEncoder.ParseRows(rows) is null);
+        Check("QR 方阵拒绝空白图片", PluginQrEncoder.ParseRows(Enumerable.Repeat(new string('0', 29), 29).ToArray()) is null);
+    }
+
+    private sealed class AvatarHandler(params string[] locations) : HttpMessageHandler
+    {
+        internal List<Uri> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!);
+            var result = new HttpResponseMessage { Content = new ByteArrayContent([1]) };
+            if (Requests.Count <= locations.Length)
+            {
+                result.StatusCode = System.Net.HttpStatusCode.Redirect;
+                result.Headers.Location = new Uri(locations[Requests.Count - 1], UriKind.RelativeOrAbsolute);
+            }
+            return Task.FromResult(result);
+        }
+    }
+
+    private static async Task AvatarSourceChecks()
+    {
+        const string src = "https://p1.music.126.net/";
+        var blocked = new AvatarHandler("/valid", "https://music.126.net.invalid/a");
+        Check("头像请求逐跳拦截白名单外的主机",
+            await UiAvatarSource.FetchAsync(src + "blocked", "", () => new HttpClient(blocked)) is null &&
+            blocked.Requests.Count == 2 && blocked.Requests[1].AbsolutePath == "/valid");
+        var downgraded = new AvatarHandler("http://music.126.net/a");
+        Check("头像拒绝 HTTPS 降级", await UiAvatarSource.FetchAsync(src + "downgraded", "", () => new HttpClient(downgraded)) is null &&
+            downgraded.Requests.Count == 1);
+        var accepted = new AvatarHandler("//p2.music.126.net/icon.png");
+        Check("头像接受白名单 CDN 的相对跳转", await UiAvatarSource.FetchAsync(src + "blocked", "", () => new HttpClient(accepted)) is [1] &&
+            accepted.Requests.Count == 2 && accepted.Requests[1].Host == "p2.music.126.net");
+        var loop = new AvatarHandler(Enumerable.Repeat("/loop", 8).ToArray());
+        Check("头像最多跟随四次跳转", await UiAvatarSource.FetchAsync(src + "loop", "", () => new HttpClient(loop)) is null &&
+            loop.Requests.Count == 5);
+        Check("头像拒绝非默认端口与 URL 身份信息", !UiAvatarSource.IsAllowedAvatarUrl("https://music.126.net:81/a", out _) &&
+            !UiAvatarSource.IsAllowedAvatarUrl("https://user@music.126.net/a", out _));
+
+        var temp = Directory.CreateTempSubdirectory("avatars-");
+        try
+        {
+            var plugin = temp.CreateSubdirectory("plug").FullName;
+            var local = temp.CreateSubdirectory("local").FullName;
+            var other = temp.CreateSubdirectory("plug-other").FullName;
+            foreach (var dir in new[] { plugin, local, other })
+                File.WriteAllBytes(Path.Combine(dir, "image.png"), [42]);
+            byte[]? Read(string dir) => UiAvatarSource.ReadLocal(Path.Combine(dir, "image.png"), plugin, local);
+            Check("头像允许本插件及本地应用目录", Read(plugin) is [42] && Read(local) is [42]);
+            Check("头像拒绝同名前缀和路径穿越", Read(other) is null && Read(Path.Combine(plugin, "..", "plug-other")) is null);
+            Check("头像缓存无法越过插件目录边界", UiAvatarSource.ReadLocal(Path.Combine(plugin, "image.png"), other, local) is null);
+            Check("头像拒绝 UNC 和 NTFS 数据流", UiAvatarSource.ReadLocal(@"\\example.invalid\avatar.png", plugin, local) is null &&
+                UiAvatarSource.ReadLocal(Path.Combine(plugin, "image.png:stream.png"), plugin, local) is null);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void VerifyQrStructure(string label, PluginQrEncoder.QrMatrix qr)
+    {
+        int s = qr.Size;
+        bool[,] m = qr.Modules;
+
+        // Top-left, top-right, bottom-left 7x7 finder outer rings & 3x3 centers must be dark; 5x5 inner ring light.
+        bool CheckFinder(int r0, int c0)
+        {
+            for (int r = 0; r < 7; r++)
+            {
+                for (int c = 0; c < 7; c++)
+                {
+                    int dist = Math.Max(Math.Abs(r - 3), Math.Abs(c - 3));
+                    bool expected = dist != 2;
+                    if (m[r0 + r, c0 + c] != expected)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        Check($"QR({label}) 三个定位符完整",
+            CheckFinder(0, 0) && CheckFinder(0, s - 7) && CheckFinder(s - 7, 0));
+
+        bool timingOk = true;
+        for (int i = 8; i < s - 8; i++)
+        {
+            bool expected = (i & 1) == 0;
+            if (m[6, i] != expected || m[i, 6] != expected)
+            {
+                timingOk = false;
+                break;
+            }
+        }
+        Check($"QR({label}) 时序图案正确", timingOk);
+        Check($"QR({label}) 固定暗模块 (size-8, 8) 为真", m[s - 8, 8]);
+
+        // Both format copies must carry identical 15 bits.
+        int copy1 = 0;
+        for (int i = 0; i <= 5; i++) copy1 = (copy1 << 1) | (m[8, i] ? 1 : 0);
+        copy1 = (copy1 << 1) | (m[8, 7] ? 1 : 0);
+        copy1 = (copy1 << 1) | (m[8, 8] ? 1 : 0);
+        copy1 = (copy1 << 1) | (m[7, 8] ? 1 : 0);
+        for (int i = 5; i >= 0; i--) copy1 = (copy1 << 1) | (m[i, 8] ? 1 : 0);
+
+        int copy2 = 0;
+        for (int i = 0; i < 7; i++) copy2 = (copy2 << 1) | (m[s - 1 - i, 8] ? 1 : 0);
+        for (int i = 0; i < 8; i++) copy2 = (copy2 << 1) | (m[8, s - 8 + i] ? 1 : 0);
+
+        Check($"QR({label}) 两份格式信息一致", copy1 == copy2, $"0x{copy1:X4} vs 0x{copy2:X4}");
+    }
+
     /// <summary>从 bin 目录往上找 LauncherVI.csproj：测试的当前目录取决于怎么跑。</summary>
     private static string? FindRepositoryRoot()
     {
+        if (File.Exists(Path.Combine(Environment.CurrentDirectory, "LauncherVI.csproj")))
+            return Environment.CurrentDirectory;
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         for (int depth = 0; depth < 8 && directory is not null; depth++)
         {

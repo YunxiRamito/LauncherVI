@@ -14,7 +14,31 @@ internal sealed record ModRepoPickerResult(
     bool GoToRepoPicker,
     IReadOnlyList<ModTargetBuild> InstallTargets,
     IReadOnlyList<WorkshopInstalledRecord> RemoveRecords,
-    WorkshopModConflict? ManageConflict = null);
+    WorkshopModConflict? ManageConflict = null,
+    IReadOnlyList<WorkshopItem>? SelectedCompanionPlugins = null);
+
+internal sealed class CompanionSelectionSection
+{
+    internal required StackPanel Root { get; init; }
+    internal required IReadOnlyList<(ResolvedWorkshopCompanion Companion, Border Card, CheckBox Box)> Rows { get; init; }
+
+    internal IReadOnlyList<WorkshopItem> GetSelectedPlugins(IReadOnlySet<string>? activePluginIds = null)
+    {
+        var result = new List<WorkshopItem>();
+        foreach (var (companion, card, box) in Rows)
+        {
+            if (card.Visibility != Visibility.Visible)
+                continue;
+            if (!companion.CanInstallOrUpdate || companion.PluginItem is null)
+                continue;
+            if (activePluginIds is not null && !activePluginIds.Contains(companion.Declaration.Id))
+                continue;
+            if (companion.Declaration.Required || box.IsChecked == true)
+                result.Add(companion.PluginItem);
+        }
+        return result;
+    }
+}
 
 /// <summary>
 /// Shared WinUI 3 <see cref="ContentDialog"/> flows for Workshop &amp; local Mod multi-repo
@@ -128,7 +152,8 @@ internal static class WorkshopModDialogs
         IReadOnlyDictionary<ModTargetBuild, WorkshopModConflict>? conflicts = null,
         IReadOnlyList<WorkshopItem>? catalog = null,
         WorkshopItem? targetItem = null,
-        IReadOnlyList<WorkshopInstalledRecord>? installed = null)
+        IReadOnlyList<WorkshopInstalledRecord>? installed = null,
+        IReadOnlyList<ResolvedWorkshopCompanion>? companions = null)
     {
         Requirement[] required = targetItem is null ? [] : Requirements(targetItem, catalog ?? [], language);
         bool showCount = required.Length > 1 && required.All(r => r.Item is null or { Kind: "mod" });
@@ -449,7 +474,19 @@ internal static class WorkshopModDialogs
             listContainer.Children.Add(expander);
         }
 
-        var scroll = LauncherDialog.Scroll(listContainer, maxHeight: 320);
+        var visibleCompanions = (companions ?? [])
+            .Where(c => c.State != WorkshopCompanionState.Unavailable || c.Declaration.Required)
+            .ToList();
+        CompanionSelectionSection? companionSection = visibleCompanions.Count > 0
+            ? BuildCompanionSection(visibleCompanions, theme, language, loc, sound, "ModCompanionPlugin")
+            : null;
+        if (companionSection is not null)
+        {
+            companionSection.Root.Margin = new Thickness(0, 6, 0, 0);
+            listContainer.Children.Add(companionSection.Root);
+        }
+
+        var scroll = LauncherDialog.Scroll(listContainer, maxHeight: companionSection is not null ? 380 : 320);
         scroll.Padding = new Thickness(0, 0, 12, 0);
         rootPanel.Children.Add(scroll);
 
@@ -506,6 +543,8 @@ internal static class WorkshopModDialogs
         void UpdatePrimaryButton()
         {
             var (toInstall, toRemove) = ComputePlan();
+            if (companionSection is not null)
+                companionSection.Root.Visibility = toInstall.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             dialog.IsPrimaryButtonEnabled = toInstall.Count > 0 || toRemove.Count > 0;
             if (toInstall.Count > 0 && toRemove.Count > 0)
             {
@@ -550,8 +589,431 @@ internal static class WorkshopModDialogs
         }
 
         var (installTargets, removeRecords) = ComputePlan();
+        IReadOnlyList<WorkshopItem> selectedCompanions = installTargets.Count > 0 && companionSection is not null
+            ? companionSection.GetSelectedPlugins()
+            : [];
         sound?.Invoke("selected");
-        return new ModRepoPickerResult(true, false, installTargets, removeRecords);
+        return new ModRepoPickerResult(true, false, installTargets, removeRecords,
+            SelectedCompanionPlugins: selectedCompanions);
+    }
+
+    internal static CompanionSelectionSection BuildCompanionSection(
+        IReadOnlyList<ResolvedWorkshopCompanion> companions,
+        LauncherDialogTheme theme,
+        string language,
+        Func<string, string, string> loc,
+        Action<string>? sound = null,
+        string automationIdPrefix = "ModCompanionPlugin")
+    {
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        var titleBrush = new SolidColorBrush(theme.Title);
+        var mutedBrush = new SolidColorBrush(theme.Muted);
+        var accentBrush = new SolidColorBrush(theme.Accent);
+        var controlAccentBrush = new SolidColorBrush(theme.ControlAccent);
+        var onAccentBrush = new SolidColorBrush(theme.OnAccent);
+        var itemBackground = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.Text, theme.IsDark ? 0.07 : 0.04));
+        var itemBorder = new SolidColorBrush(theme.Line);
+        var softBadgeBackground = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.ControlAccent, theme.IsDark ? 0.22 : 0.14));
+        var neutralBadgeBackground = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.Text, theme.IsDark ? 0.12 : 0.07));
+        var cardCorner = new CornerRadius(theme.Rounded ? 6 : 0);
+        var badgeCorner = new CornerRadius(theme.Rounded ? 4 : 0);
+
+        var section = new StackPanel { Spacing = 6 };
+        AutomationProperties.SetAutomationId(section, "WorkshopCompanionSection");
+
+        var headingRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var icon = new FontIcon
+        {
+            Glyph = "\uEA86",
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var headingText = new TextBlock
+        {
+            Text = loc("workshopCompanionHeading", "配套启动器插件"),
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        if (!highContrast)
+        {
+            icon.Foreground = accentBrush;
+            headingText.Foreground = titleBrush;
+        }
+        headingRow.Children.Add(icon);
+        headingRow.Children.Add(headingText);
+        section.Children.Add(headingRow);
+
+        Border MakePill(string text, bool emphasizeAccent, bool subtleAccent)
+        {
+            var pillText = new TextBlock
+            {
+                Text = text,
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var pill = new Border
+            {
+                CornerRadius = badgeCorner,
+                Padding = new Thickness(6, 1, 6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = pillText,
+            };
+            if (!highContrast)
+            {
+                if (emphasizeAccent)
+                {
+                    pill.Background = controlAccentBrush;
+                    pillText.Foreground = onAccentBrush;
+                }
+                else if (subtleAccent)
+                {
+                    pill.Background = softBadgeBackground;
+                    pillText.Foreground = accentBrush;
+                }
+                else
+                {
+                    pill.Background = neutralBadgeBackground;
+                    pillText.Foreground = mutedBrush;
+                }
+            }
+            else
+            {
+                pill.BorderThickness = new Thickness(1);
+            }
+            return pill;
+        }
+
+        var rows = new List<(ResolvedWorkshopCompanion Companion, Border Card, CheckBox Box)>(companions.Count);
+        foreach (var comp in companions)
+        {
+            var decl = comp.Declaration;
+            var plugin = comp.PluginItem;
+            string pluginTitle = plugin?.LocalizedTitle(language) ?? decl.Id;
+
+            var headerGrid = new Grid { ColumnSpacing = 6 };
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var nameBlock = new TextBlock
+            {
+                Text = pluginTitle,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (!highContrast)
+                nameBlock.Foreground = titleBrush;
+            Grid.SetColumn(nameBlock, 0);
+            headerGrid.Children.Add(nameBlock);
+
+            var badges = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (comp.State == WorkshopCompanionState.Installed)
+            {
+                badges.Children.Add(MakePill(loc("workshopCompanionInstalled", "已安装"), emphasizeAccent: false, subtleAccent: true));
+            }
+            else if (comp.State == WorkshopCompanionState.UpdateAvailable)
+            {
+                if (decl.Required)
+                    badges.Children.Add(MakePill(loc("workshopCompanionRequired", "必需"), emphasizeAccent: true, subtleAccent: false));
+                badges.Children.Add(MakePill(loc("workshopCompanionUpdate", "可更新"), emphasizeAccent: false, subtleAccent: true));
+            }
+            else if (comp.State == WorkshopCompanionState.Unavailable)
+            {
+                if (decl.Required)
+                    badges.Children.Add(MakePill(loc("workshopCompanionRequired", "必需"), emphasizeAccent: false, subtleAccent: false));
+                badges.Children.Add(MakePill(loc("workshopCompanionUnavailable", "不可用"), emphasizeAccent: false, subtleAccent: false));
+            }
+            else
+            {
+                badges.Children.Add(decl.Required
+                    ? MakePill(loc("workshopCompanionRequired", "必需"), emphasizeAccent: true, subtleAccent: false)
+                    : MakePill(loc("workshopCompanionRecommended", "推荐"), emphasizeAccent: false, subtleAccent: true));
+            }
+            Grid.SetColumn(badges, 1);
+            headerGrid.Children.Add(badges);
+
+            var textStack = new StackPanel { Spacing = 2 };
+            textStack.Children.Add(headerGrid);
+
+            var metaParts = new List<string>();
+            if (comp.State == WorkshopCompanionState.UpdateAvailable && plugin is not null)
+            {
+                string oldVer = (comp.InstalledVersion ?? string.Empty).TrimStart('v', 'V');
+                string newVer = plugin.Version.TrimStart('v', 'V');
+                metaParts.Add(string.Format(CultureInfo.CurrentCulture,
+                    loc("workshopCompanionUpdateHint", "已装 v{0} → v{1}"), oldVer, newVer));
+            }
+            else if (plugin is not null && !string.IsNullOrWhiteSpace(plugin.Version))
+            {
+                metaParts.Add("v" + plugin.Version.TrimStart('v', 'V'));
+            }
+            string reason = decl.LocalizedReason(language);
+            if (!string.IsNullOrWhiteSpace(reason))
+                metaParts.Add(reason);
+
+            if (metaParts.Count > 0)
+            {
+                var metaBlock = new TextBlock
+                {
+                    Text = string.Join(" · ", metaParts),
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                if (!highContrast)
+                    metaBlock.Foreground = comp.State == WorkshopCompanionState.UpdateAvailable ? accentBrush : mutedBrush;
+                textStack.Children.Add(metaBlock);
+            }
+
+            if (comp.State == WorkshopCompanionState.Unavailable)
+            {
+                string unavailableDetail = comp.UnavailableReason == "launcher-version" && plugin is not null
+                    ? LauncherVersionRequirement.Label(plugin.MinLauncherVersion, language)
+                    : loc("workshopCompanionUnavailableDesc", "该配套插件暂不可用，将仅安装 Mod 本体。");
+                var unavailableBlock = new TextBlock
+                {
+                    Text = unavailableDetail,
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                if (!highContrast)
+                    unavailableBlock.Foreground = mutedBrush;
+                textStack.Children.Add(unavailableBlock);
+            }
+            else if (plugin is { Capabilities.Count: > 0 })
+            {
+                var capBlock = new TextBlock
+                {
+                    Text = loc("workshopCompanionCapabilitiesPrefix", "声明能力：") + string.Join(" · ", plugin.Capabilities),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                if (!highContrast)
+                    capBlock.Foreground = mutedBrush;
+                textStack.Children.Add(capBlock);
+            }
+
+            bool isEnabled = comp.IsSelectable;
+            var box = new CheckBox
+            {
+                Content = textStack,
+                IsChecked = comp.IsCheckedByDefault,
+                IsEnabled = isEnabled,
+                MinWidth = 0,
+                MinHeight = 0,
+                Padding = new Thickness(8, 2, 0, 2),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAutomationId(box, $"{automationIdPrefix}_{LauncherPaths.SafeSegment(decl.Id)}");
+            string accessibleState = comp.State switch
+            {
+                WorkshopCompanionState.Installed => loc("workshopCompanionInstalled", "已安装"),
+                WorkshopCompanionState.UpdateAvailable => loc("workshopCompanionUpdate", "可更新"),
+                WorkshopCompanionState.Unavailable => loc("workshopCompanionUnavailable", "不可用"),
+                _ => decl.Required ? loc("workshopCompanionRequired", "必需") : loc("workshopCompanionRecommended", "推荐"),
+            };
+            AutomationProperties.SetName(box, $"{pluginTitle} · {accessibleState}");
+            if (isEnabled)
+            {
+                box.Checked += (_, _) => sound?.Invoke("toggle");
+                box.Unchecked += (_, _) => sound?.Invoke("toggle");
+            }
+
+            var card = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = cardCorner,
+                Padding = new Thickness(10, 7, 10, 7),
+                Child = box,
+            };
+            if (!highContrast)
+            {
+                card.Background = itemBackground;
+                card.BorderBrush = (comp.State == WorkshopCompanionState.Installed || decl.Required)
+                    ? accentBrush
+                    : itemBorder;
+            }
+
+            rows.Add((comp, card, box));
+            section.Children.Add(card);
+        }
+
+        LauncherCornerStyle.Sweep(section, theme.Rounded);
+        return new CompanionSelectionSection { Root = section, Rows = rows };
+    }
+
+    internal static async Task<IReadOnlyList<OrphanCompanionCandidate>> ShowCompanionUninstallDialogAsync(
+        XamlRoot root,
+        LauncherDialogTheme theme,
+        IReadOnlyList<OrphanCompanionCandidate> candidates,
+        string language,
+        Func<string, string, string> loc,
+        Action<string>? sound = null)
+    {
+        if (candidates.Count == 0)
+            return [];
+
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        var titleBrush = new SolidColorBrush(theme.Title);
+        var mutedBrush = new SolidColorBrush(theme.Muted);
+        var itemBackground = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.Text, theme.IsDark ? 0.07 : 0.04));
+        var itemBorder = new SolidColorBrush(theme.Line);
+        var corner = new CornerRadius(theme.Rounded ? 6 : 0);
+
+        var body = new StackPanel { Spacing = 10, MinWidth = 360 };
+        var choices = new List<(OrphanCompanionCandidate Candidate, CheckBox Box)>();
+
+        if (candidates.Count == 1)
+        {
+            var single = candidates[0];
+            var prompt = new TextBlock
+            {
+                Text = string.Format(CultureInfo.CurrentCulture,
+                    loc("workshopCompanionUninstallSingle", "是否同时移除不再使用的配套插件「{0}」？"),
+                    single.DisplayName),
+                FontSize = 13.5,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 20,
+            };
+            if (!highContrast)
+                prompt.Foreground = titleBrush;
+            body.Children.Add(prompt);
+        }
+        else
+        {
+            var prompt = new TextBlock
+            {
+                Text = loc("workshopCompanionUninstallMultiple", "以下配套插件已不再被任何已安装的 Mod 使用，是否同时移除？"),
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
+                LineHeight = 19,
+            };
+            if (!highContrast)
+                prompt.Foreground = titleBrush;
+            body.Children.Add(prompt);
+
+            var listPanel = new StackPanel { Spacing = 6 };
+            foreach (var cand in candidates)
+            {
+                var itemStack = new StackPanel { Spacing = 2 };
+                var nameText = new TextBlock
+                {
+                    Text = cand.DisplayName,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                if (!highContrast)
+                    nameText.Foreground = titleBrush;
+                itemStack.Children.Add(nameText);
+
+                if (!string.IsNullOrWhiteSpace(cand.PluginRecord.Version))
+                {
+                    var verText = new TextBlock
+                    {
+                        Text = $"v{cand.PluginRecord.Version.TrimStart('v', 'V')} · {cand.PluginId}",
+                        FontSize = 11.5,
+                        TextWrapping = TextWrapping.Wrap,
+                    };
+                    if (!highContrast)
+                        verText.Foreground = mutedBrush;
+                    itemStack.Children.Add(verText);
+                }
+
+                var box = new CheckBox
+                {
+                    Content = itemStack,
+                    IsChecked = true,
+                    MinWidth = 0,
+                    MinHeight = 0,
+                    Padding = new Thickness(8, 2, 0, 2),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                };
+                AutomationProperties.SetAutomationId(box, "WorkshopCompanionUninstallItem_" + LauncherPaths.SafeSegment(cand.PluginId));
+                AutomationProperties.SetName(box, cand.DisplayName);
+                choices.Add((cand, box));
+
+                var card = new Border
+                {
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = corner,
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Child = box,
+                };
+                if (!highContrast)
+                {
+                    card.Background = itemBackground;
+                    card.BorderBrush = itemBorder;
+                }
+                listPanel.Children.Add(card);
+            }
+            body.Children.Add(LauncherDialog.Scroll(listPanel, maxHeight: 240));
+        }
+
+        var keepHint = new TextBlock
+        {
+            Text = loc("workshopCompanionUninstallKeepHint",
+                "如果保留插件，您已保存的插件设置和账号数据将完好留存；之后随时可在「插件」页手动卸载。"),
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 18,
+        };
+        if (!highContrast)
+            keepHint.Foreground = mutedBrush;
+        body.Children.Add(keepHint);
+
+        LauncherCornerStyle.Sweep(body, theme.Rounded);
+
+        // Default button MUST be Keep plugin (Close) so players never accidentally lose saved settings/accounts.
+        var dialog = LauncherDialog.Create(
+            root,
+            theme,
+            loc("workshopCompanionUninstallTitle", "移除未使用的配套插件？"),
+            body,
+            primaryButtonText: loc("workshopCompanionUninstallRemove", "移除插件"),
+            closeButtonText: loc("workshopCompanionUninstallKeep", "保留插件"),
+            defaultButton: ContentDialogButton.Close);
+        AutomationProperties.SetAutomationId(dialog, "WorkshopCompanionUninstallDialog");
+
+        if (choices.Count > 0)
+        {
+            void UpdateState() => dialog.IsPrimaryButtonEnabled = choices.Any(c => c.Box.IsChecked == true);
+            foreach (var (_, box) in choices)
+            {
+                box.Checked += (_, _) => { sound?.Invoke("toggle"); UpdateState(); };
+                box.Unchecked += (_, _) => { sound?.Invoke("toggle"); UpdateState(); };
+            }
+            UpdateState();
+        }
+
+        var res = await ShowDialogSafeAsync(dialog).ConfigureAwait(true);
+        if (res != ContentDialogResult.Primary)
+        {
+            sound?.Invoke("back");
+            return [];
+        }
+
+        sound?.Invoke("selected");
+        if (candidates.Count == 1)
+            return [candidates[0]];
+        return choices.Where(c => c.Box.IsChecked == true).Select(c => c.Candidate).ToList();
     }
 
     internal static async Task<bool> ShowDependencyConfirmDialogAsync(

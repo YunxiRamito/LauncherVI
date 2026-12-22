@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Threading;
 using LauncherVI.Engine;
+using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -104,6 +105,39 @@ public sealed partial class WorkshopPane : UserControl
     internal void AttachPluginHost(LauncherPluginHost host)
     {
         _pluginHost = host;
+        host.ModRepairHandler = HandlePluginModRepairAsync;
+    }
+
+    private async Task<(bool Ok, string Message)> HandlePluginModRepairAsync(ModBridgeSnapshot expected, CancellationToken cancellation)
+    {
+        using var op = LauncherRuntime.PortOperation.TryEnter();
+        if (op is null)
+            return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+
+        IReadOnlyList<WorkshopItem> catalog = _items.Count > 0 ? _items : (_modUpdateCatalog ?? []);
+        if (!catalog.Any(i => i.Kind == "mod" && i.Id.Equals(expected.ModId, StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(cancellation).ConfigureAwait(true)).Items;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                LauncherLog.Write("workshop", $"Plugin repair catalog fetch skipped: {error.Message}");
+            }
+        }
+
+        string language = _language;
+        var res = await Task.Run(() => LauncherWorkshopStore.RepairModByIdAsync(
+            expected, cancellation, catalogOverride: catalog, language: language), cancellation);
+
+        if (res.Ok)
+        {
+            ReloadLocalState();
+            if (_loadedOnce) RenderList();
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        return res;
     }
 
     private static string ThemeInstallRecordPath =>
@@ -446,6 +480,169 @@ public sealed partial class WorkshopPane : UserControl
         return set;
     }
 
+    private Dictionary<string, string> LoadedPluginVersions()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (_pluginHost is not null)
+        {
+            foreach (var p in _pluginHost.Plugins)
+            {
+                if (!p.IsBuiltIn && !string.IsNullOrWhiteSpace(p.Manifest.Id))
+                    map[p.Manifest.Id] = p.Manifest.Version;
+            }
+        }
+        return map;
+    }
+
+    private TResult InvokeOnUiSync<TResult>(Func<TResult> action)
+    {
+        var dq = DispatcherQueue;
+        if (dq is null || dq.HasThreadAccess)
+            return action();
+
+        var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dq.TryEnqueue(() =>
+            {
+                try { tcs.TrySetResult(action()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }))
+        {
+            throw new OperationCanceledException();
+        }
+        return tcs.Task.GetAwaiter().GetResult();
+    }
+
+    private void InvokeOnUiSync(Action action)
+    {
+        var dq = DispatcherQueue;
+        if (dq is null || dq.HasThreadAccess)
+        {
+            action();
+            return;
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dq.TryEnqueue(() =>
+            {
+                try { action(); tcs.TrySetResult(true); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }))
+        {
+            throw new OperationCanceledException();
+        }
+        tcs.Task.GetAwaiter().GetResult();
+    }
+
+    private async Task<WorkshopOperationResult> InstallOrUpdatePluginWithHostAsync(
+        WorkshopItem pluginItem,
+        IProgress<double>? progress,
+        CancellationToken cancellation)
+    {
+        if (!string.Equals(pluginItem.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ||
+            LauncherWorkshopStore.IsBundledWidgetId(pluginItem.Id) ||
+            BuiltInPluginIds().Contains(pluginItem.Id))
+        {
+            return new WorkshopOperationResult(false, T("workshopCompanionUnavailableDesc", "该配套插件暂不可用，将仅安装 Mod 本体。"));
+        }
+
+        var host = _pluginHost;
+        bool alreadyLoaded = host?.Plugins.Any(p =>
+            string.Equals(p.Manifest.Id, pluginItem.Id, StringComparison.OrdinalIgnoreCase)) == true;
+
+        Func<string, bool>? prepare = host is not null && alreadyLoaded
+            ? id => InvokeOnUiSync(() => host.PreparePluginReplace(id))
+            : null;
+        Action<string, bool>? complete = host is not null && alreadyLoaded
+            ? (id, restoreEnabled) => InvokeOnUiSync(() => host.CompletePluginReplace(id, restoreEnabled))
+            : null;
+
+        var result = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+            pluginItem,
+            requestedRepo: null,
+            progress,
+            cancellation,
+            language: _language,
+            preparePluginReplace: prepare,
+            completePluginReplace: complete).ConfigureAwait(true);
+
+        if (result.Ok)
+        {
+            _ = LauncherWorkshopClient.ReportDownloadAsync(pluginItem.Id, "plugin", CancellationToken.None);
+            if (host is not null)
+            {
+                if (!alreadyLoaded)
+                    host.ScanForNew();
+                PluginsChanged?.Invoke(this, EventArgs.Empty);
+            }
+            ReloadLocalState();
+        }
+
+        return result;
+    }
+
+    internal async Task PromptAndRemoveOrphanCompanionsAsync(
+        XamlRoot root,
+        LauncherDialogTheme theme,
+        string language,
+        Func<string, string, string> loc,
+        IReadOnlyList<string> removedModIds,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> removedModCompanions,
+        Action<string>? sound = null)
+    {
+        if (_pluginHost is not { } host || removedModIds.Count == 0 || _lifetime.IsCancellationRequested)
+            return;
+
+        var records = LauncherWorkshopRegistry.Default().Load();
+        var catalog = _items.Count > 0 ? _items : (_modUpdateCatalog ?? []);
+        var candidates = LauncherWorkshopStore.FindOrphanCompanionsAfterModRemoval(
+            removedModIds,
+            records,
+            catalog,
+            removedModCompanions,
+            BuiltInPluginIds(),
+            language);
+        if (candidates.Count == 0)
+            return;
+
+        var toRemove = await WorkshopModDialogs.ShowCompanionUninstallDialogAsync(
+            root, theme, candidates, language, loc, sound).ConfigureAwait(true);
+        if (toRemove.Count == 0 || _lifetime.IsCancellationRequested)
+            return;
+
+        // The dialog may have been open while another build or plugin version was installed.
+        var registry = LauncherWorkshopRegistry.Default();
+        var stillUnused = LauncherWorkshopStore.FindOrphanCompanionsAfterModRemoval(
+            removedModIds, registry.Load(), catalog, removedModCompanions, BuiltInPluginIds(), language);
+        var removedNames = new List<string>(toRemove.Count);
+        foreach (var cand in toRemove)
+        {
+            if (!stillUnused.Any(c => c.PluginId.Equals(cand.PluginId, StringComparison.OrdinalIgnoreCase) &&
+                c.PluginRecord.InstalledAt == cand.PluginRecord.InstalledAt &&
+                c.PluginRecord.Sha256 == cand.PluginRecord.Sha256))
+                continue;
+
+            if (host.Plugins.Any(p => p.Manifest.Id.Equals(cand.PluginId, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!host.Remove(cand.PluginId).Ok) continue;
+                registry.Remove("plugin", cand.PluginId);
+            }
+            else if (!LauncherWorkshopStore.UninstallExtension("plugin", cand.PluginId, language: language).Ok)
+                continue;
+            removedNames.Add(cand.DisplayName);
+        }
+
+        if (removedNames.Count > 0)
+        {
+            PluginsChanged?.Invoke(this, EventArgs.Empty);
+            ReloadLocalState();
+            if (_loadedOnce)
+                RenderList();
+            StatusText.Text = string.Format(CultureInfo.CurrentCulture,
+                loc("workshopCompanionRemovedStatus", "已同时移除配套插件：{0}"),
+                string.Join(" / ", removedNames));
+        }
+    }
+
     private void ClearDynamicButtons()
     {
         foreach (var btn in _dynamicButtons)
@@ -671,6 +868,16 @@ public sealed partial class WorkshopPane : UserControl
                 : T("workshopDependenciesPrefix", "前置依赖：");
             if (required.Length > 0)
                 details.Add(prefix + string.Join(" / ", required.Select(r => r.Name)));
+        }
+        if (isMod && item.CompanionPlugins.Count > 0)
+        {
+            var companionNames = item.CompanionPlugins
+                .Select(c => _items.FirstOrDefault(p =>
+                    string.Equals(p.Kind, "plugin", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p.Id, c.Id, StringComparison.OrdinalIgnoreCase))?.LocalizedTitle(_language) ?? c.Id)
+                .ToList();
+            if (companionNames.Count > 0)
+                details.Add(T("workshopCompanionPrefix", "配套插件：") + string.Join(" / ", companionNames));
         }
         if (modSummary is { InstalledRepoCount: > 0 })
         {
@@ -1030,6 +1237,11 @@ public sealed partial class WorkshopPane : UserControl
             if (XamlRoot is null || _lifetime.IsCancellationRequested) return;
         }
 
+        var companions = compatible && manageOnly is null
+            ? LauncherWorkshopCatalogParser.ResolveCompanionPlugins(
+                item, catalog, records, BuiltInPluginIds(), LoadedPluginVersions())
+            : [];
+
         var picker = await WorkshopModDialogs.ShowRepoPickerDialogAsync(
             XamlRoot,
             dialogTheme,
@@ -1051,7 +1263,8 @@ public sealed partial class WorkshopPane : UserControl
                 compatible && item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins
                     ? _items.FirstOrDefault(LauncherWorkshopStore.IsViseRuntimePackage) : null,
             conflicts: conflicts,
-            catalog: catalog, targetItem: compatible ? item : null, installed: records).ConfigureAwait(true);
+            catalog: catalog, targetItem: compatible ? item : null, installed: records,
+            companions: companions).ConfigureAwait(true);
 
         if (picker.ManageConflict is { CanManage: true } selected)
         {
@@ -1183,6 +1396,10 @@ public sealed partial class WorkshopPane : UserControl
         state.Activity = ownTransfer ?? state.Activity;
         state.Activity?.Stage(item.LocalizedTitle(_language));
         var cancellation = batchToken ?? ownTransfer?.Token ?? _lifetime;
+        IReadOnlyDictionary<string, IReadOnlyList<string>> removedModCompanionMap = picker.RemoveRecords.Count > 0
+            ? LauncherWorkshopStore.CaptureModCompanionMap(picker.RemoveRecords, catalog)
+            : new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        bool shouldPromptOrphanCompanions = false;
         try
         {
             if (update is not null)
@@ -1250,12 +1467,10 @@ public sealed partial class WorkshopPane : UserControl
                         T("workshopDepInstalling", "正在安装前置依赖「{0}」…"), dep.LocalizedTitle(_language));
                     RenderList();
 
-                    var pluginDepRes = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+                    var pluginDepRes = await InstallOrUpdatePluginWithHostAsync(
                         dep,
-                        requestedRepo: null,
                         extProgress,
-                        cancellation,
-                        language: _language).ConfigureAwait(true);
+                        cancellation).ConfigureAwait(true);
 
                     if (!pluginDepRes.Ok)
                     {
@@ -1266,14 +1481,6 @@ public sealed partial class WorkshopPane : UserControl
                             pluginDepRes.Message);
                         return;
                     }
-
-                    _ = LauncherWorkshopClient.ReportDownloadAsync(dep.Id, "plugin", CancellationToken.None);
-                    if (_pluginHost is not null)
-                    {
-                        _pluginHost.ScanForNew();
-                        PluginsChanged?.Invoke(this, EventArgs.Empty);
-                    }
-                    ReloadLocalState();
                     continue;
                 }
 
@@ -1380,6 +1587,68 @@ public sealed partial class WorkshopPane : UserControl
             if (batchResult.InstalledCount > 0)
                 _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, item.Kind, CancellationToken.None);
 
+            // Install/update selected companion plugins (from RepoPicker or Mod Update dialog).
+            List<WorkshopItem> companionsToInstall = [];
+            if (batchResult.InstalledCount > 0)
+            {
+                if (update is not null)
+                {
+                    foreach (var compDecl in item.CompanionPlugins)
+                    {
+                        if (_pendingUpdateCompanions.Remove(compDecl.Id, out var compPlugin))
+                            companionsToInstall.Add(compPlugin);
+                    }
+                }
+                else if (picker.SelectedCompanionPlugins is { Count: > 0 })
+                {
+                    companionsToInstall.AddRange(picker.SelectedCompanionPlugins);
+                }
+            }
+
+            if (companionsToInstall.Count > 0)
+            {
+                var readyNames = new List<string>();
+                var failedLines = new List<string>();
+                foreach (var comp in companionsToInstall)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!string.Equals(comp.Kind, "plugin", StringComparison.OrdinalIgnoreCase) ||
+                        LauncherWorkshopStore.IsBundledWidgetId(comp.Id) ||
+                        !LauncherVersionRequirement.Allows(comp.MinLauncherVersion) ||
+                        !comp.TryPackage(out _))
+                    {
+                        continue;
+                    }
+                    string compTitle = comp.LocalizedTitle(_language);
+                    state.Progress = 0;
+                    state.Activity?.Stage(compTitle);
+                    state.Message = string.Format(CultureInfo.CurrentCulture,
+                        T("workshopCompanionInstalling", "正在安装配套插件「{0}」…"), compTitle);
+                    RenderList();
+
+                    var compRes = await InstallOrUpdatePluginWithHostAsync(comp, extProgress, cancellation)
+                        .ConfigureAwait(true);
+                    if (compRes.Ok)
+                    {
+                        readyNames.Add(compTitle);
+                    }
+                    else
+                    {
+                        state.IsError = true;
+                        failedLines.Add(string.Format(CultureInfo.CurrentCulture,
+                            T("workshopCompanionFailed", "配套插件「{0}」安装失败：{1}"), compTitle, compRes.Message));
+                    }
+                }
+
+                if (readyNames.Count > 0)
+                    message = $"{message}\n{string.Format(CultureInfo.CurrentCulture, T("workshopCompanionInstalledSummary", "配套插件已就绪：{0}"), string.Join(" / ", readyNames))}";
+                if (failedLines.Count > 0)
+                    message = $"{message}\n{string.Join("\n", failedLines)}";
+                state.Message = message;
+            }
+
+            shouldPromptOrphanCompanions = update is null && batchResult.UninstalledCount > 0 && picker.RemoveRecords.Count > 0;
+
             ReloadLocalState();
             ModsChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -1401,6 +1670,18 @@ public sealed partial class WorkshopPane : UserControl
             state.Activity = null;
             if (update is null) _ = RecountModUpdatesAsync();
             RenderList();
+        }
+
+        if (shouldPromptOrphanCompanions && !_lifetime.IsCancellationRequested)
+        {
+            await PromptAndRemoveOrphanCompanionsAsync(
+                root,
+                dialogTheme,
+                _language,
+                T,
+                [item.Id],
+                removedModCompanionMap,
+                s => SoundRequested?.Invoke(this, s)).ConfigureAwait(true);
         }
     }
 
@@ -1537,24 +1818,29 @@ public sealed partial class WorkshopPane : UserControl
             }
 
             var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
-            var result = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
-                item,
-                requestedRepo: null,
-                extProgress,
-                transfer.Token,
-                language: _language).ConfigureAwait(true);
-
-            state.IsError = !result.Ok;
-            state.Message = result.Message;
-            if (result.Ok)
+            WorkshopOperationResult result;
+            if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
             {
-                _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, item.Kind, CancellationToken.None);
-                if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && _pluginHost is not null)
+                result = await InstallOrUpdatePluginWithHostAsync(item, extProgress, transfer.Token).ConfigureAwait(true);
+                state.IsError = !result.Ok;
+                state.Message = result.Message;
+            }
+            else
+            {
+                result = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+                    item,
+                    requestedRepo: null,
+                    extProgress,
+                    transfer.Token,
+                    language: _language).ConfigureAwait(true);
+
+                state.IsError = !result.Ok;
+                state.Message = result.Message;
+                if (result.Ok)
                 {
-                    _pluginHost.ScanForNew();
-                    PluginsChanged?.Invoke(this, EventArgs.Empty);
+                    _ = LauncherWorkshopClient.ReportDownloadAsync(item.Id, item.Kind, CancellationToken.None);
+                    ReloadLocalState();
                 }
-                ReloadLocalState();
             }
         }
         catch (OperationCanceledException)
@@ -1654,7 +1940,7 @@ public sealed partial class WorkshopPane : UserControl
                 if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && _pluginHost is not null)
                 {
                     var (ok, msg) = _pluginHost.Remove(item.Id);
-                    LauncherWorkshopRegistry.Default().Remove("plugin", item.Id);
+                    if (ok) LauncherWorkshopRegistry.Default().Remove("plugin", item.Id);
                     state.IsError = !ok;
                     state.Message = msg;
                     PluginsChanged?.Invoke(this, EventArgs.Empty);

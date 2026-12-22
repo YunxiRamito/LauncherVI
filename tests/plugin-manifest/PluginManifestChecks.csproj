@@ -15,6 +15,7 @@
     <Compile Include="../../LauncherVI.PluginApi/UiNode.cs" Link="UiNode.cs" />
     <!-- Mod 描述与能力常量同样不含 WinUI 类型：清单现在引用它们，下面的检查会一起跑。 -->
     <Compile Include="../../LauncherVI.PluginApi/Mods.cs" Link="Mods.cs" />
+    <Compile Include="../../src/MainWindow/PluginLaunchHandoff.cs" Link="PluginLaunchHandoff.cs" />
     <Compile Include="../../LauncherVI.PluginApi/Capabilities.cs" Link="Capabilities.cs" />
     <Compile Include="../../src/Plugins/PluginCapabilityPolicy.cs" Link="PluginCapabilityPolicy.cs" />
     <Compile Include="../../src/Plugins/PluginStartupPolicy.cs" Link="PluginStartupPolicy.cs" />
@@ -24,5 +25,12 @@
     <Compile Include="../../LauncherVI.PluginApi/ThemeBrushKeys.cs" Link="ThemeBrushKeys.cs" />
     <Compile Include="../../LauncherVI.PluginApi/UiNodeTones.cs" Link="UiNodeTones.cs" />
     <Compile Include="../../LauncherVI.PluginApi/PluginSettings.cs" Link="PluginSettings.cs" />
+    <!-- 契约 v10 无 WinUI 依赖的数据模型与纯 C# QR 编码器。 -->
+    <Compile Include="../../LauncherVI.PluginApi/ModBridge.cs" Link="ModBridge.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/PluginDialogs.cs" Link="PluginDialogs.cs" />
+    <Compile Include="../../src/Plugins/PluginQrEncoder.cs" Link="PluginQrEncoder.cs" />
+    <Compile Include="../../src/Plugins/PluginModStatusCache.cs" Link="PluginModStatusCache.cs" />
+    <Compile Include="../../src/Plugins/PluginLoadContext.cs" Link="PluginLoadContext.cs" />
+    <Compile Include="../../LauncherVI.PluginApi/UiAvatarSource.cs" Link="UiAvatarSource.cs" />
   </ItemGroup>
 </Project>

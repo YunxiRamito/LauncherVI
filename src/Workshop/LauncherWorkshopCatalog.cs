@@ -37,6 +37,7 @@ internal sealed record WorkshopItem(
 {
     internal IReadOnlyList<string> EffectiveProxyFiles => ProxyFiles ?? [];
     internal string PackageHosting { get; init; } = "";
+    internal IReadOnlyList<WorkshopCompanionPlugin> CompanionPlugins { get; init; } = [];
 
     internal bool TryPackage(out Uri? uri) =>
         LauncherWorkshopCatalogParser.TryPackage(PackageUrl, PackageHosting, SizeBytes, PackageSha256, out uri);
@@ -111,6 +112,38 @@ internal sealed record WorkshopItem(
     }
 }
 
+internal sealed record WorkshopCompanionPlugin(
+    string Id,
+    bool Required,
+    IReadOnlyDictionary<string, string> Reasons)
+{
+    internal string LocalizedReason(string language) =>
+        WorkshopItem.PickLocalized(Reasons, language, string.Empty);
+}
+
+internal enum WorkshopCompanionState
+{
+    NotInstalled,
+    UpdateAvailable,
+    Installed,
+    Unavailable,
+}
+
+internal sealed record ResolvedWorkshopCompanion(
+    WorkshopCompanionPlugin Declaration,
+    WorkshopItem? PluginItem,
+    WorkshopCompanionState State,
+    string? InstalledVersion = null,
+    string? UnavailableReason = null)
+{
+    internal bool IsSelectable => CanInstallOrUpdate && !Declaration.Required;
+    internal bool IsCheckedByDefault => State == WorkshopCompanionState.Installed || CanInstallOrUpdate;
+
+    internal bool CanInstallOrUpdate =>
+        PluginItem is not null &&
+        State is WorkshopCompanionState.NotInstalled or WorkshopCompanionState.UpdateAvailable;
+}
+
 internal sealed record WorkshopDependencyPlan(
     IReadOnlyList<WorkshopItem> OrderedInstallList,
     IReadOnlyList<WorkshopItem> MissingDependencies,
@@ -147,6 +180,10 @@ internal static class LauncherWorkshopCatalogParser
 
     private const int MaxProxyFiles = 8;
     private const int MaxProxyMarkerLength = 128;
+    private const int MaxCompanionPlugins = 8;
+    private const int MaxCompanionReasonLength = 200;
+    private static readonly IReadOnlyDictionary<string, string> s_emptyLocalizedMap =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> s_allowedHosts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -466,6 +503,165 @@ internal static class LauncherWorkshopCatalogParser
         return new WorkshopDependencyPlan(ordered, missing, unresolved, cycleDetected, cycleIds);
     }
 
+    internal static bool IsValidExtensionId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        string id = raw.Trim();
+        if (id.Length is < 2 or > 80)
+            return false;
+        if (!char.IsAsciiLetterOrDigit(id[0]) || id.EndsWith('.') || id.Contains("..", StringComparison.Ordinal))
+            return false;
+        foreach (char c in id)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves a Mod's declared <c>companionPlugins</c> strictly against audited <c>kind == "plugin"</c>
+    /// entries in the Workshop catalog (checked via <see cref="WorkshopItem.TryPackage"/>,
+    /// <see cref="LauncherVersionRequirement.Allows"/>, and <see cref="LauncherWorkshopStore.IsBundledWidgetId"/>).
+    /// </summary>
+    internal static IReadOnlyList<ResolvedWorkshopCompanion> ResolveCompanionPlugins(
+        WorkshopItem mod,
+        IReadOnlyList<WorkshopItem> catalog,
+        IReadOnlyList<WorkshopInstalledRecord> installedRecords,
+        IReadOnlySet<string>? builtInPluginIds = null,
+        IReadOnlyDictionary<string, string>? loadedPluginVersions = null,
+        Version? currentLauncherVersion = null)
+    {
+        if (!string.Equals(mod.Kind, "mod", StringComparison.OrdinalIgnoreCase) || mod.CompanionPlugins.Count == 0)
+            return [];
+
+        return ResolveCompanionDeclarations(
+            mod.CompanionPlugins,
+            mod.Id,
+            catalog,
+            installedRecords,
+            builtInPluginIds,
+            loadedPluginVersions,
+            currentLauncherVersion);
+    }
+
+    internal static IReadOnlyList<ResolvedWorkshopCompanion> ResolveCompanionDeclarations(
+        IReadOnlyList<WorkshopCompanionPlugin> declarations,
+        string? excludeSelfId,
+        IReadOnlyList<WorkshopItem> catalog,
+        IReadOnlyList<WorkshopInstalledRecord> installedRecords,
+        IReadOnlySet<string>? builtInPluginIds = null,
+        IReadOnlyDictionary<string, string>? loadedPluginVersions = null,
+        Version? currentLauncherVersion = null)
+    {
+        if (declarations.Count == 0)
+            return [];
+
+        var pluginsById = new Dictionary<string, WorkshopItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in catalog)
+        {
+            if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(item.Id) &&
+                !pluginsById.ContainsKey(item.Id))
+            {
+                pluginsById[item.Id] = item;
+            }
+        }
+
+        var installedPlugins = new Dictionary<string, WorkshopInstalledRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rec in installedRecords)
+        {
+            if (string.Equals(rec.Kind, "plugin", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(rec.Id) &&
+                !string.IsNullOrWhiteSpace(rec.InstalledPath) &&
+                Directory.Exists(rec.InstalledPath) &&
+                !installedPlugins.ContainsKey(rec.Id))
+            {
+                installedPlugins[rec.Id] = rec;
+            }
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolved = new List<ResolvedWorkshopCompanion>(declarations.Count);
+        foreach (var decl in declarations)
+        {
+            if (!IsValidExtensionId(decl.Id))
+                continue;
+            if (!string.IsNullOrWhiteSpace(excludeSelfId) &&
+                string.Equals(decl.Id, excludeSelfId, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!seen.Add(decl.Id))
+                continue;
+
+            if (LauncherWorkshopStore.IsBundledWidgetId(decl.Id))
+            {
+                resolved.Add(new ResolvedWorkshopCompanion(decl, null, WorkshopCompanionState.Unavailable, UnavailableReason: "bundled"));
+                continue;
+            }
+
+            if (!pluginsById.TryGetValue(decl.Id, out var pluginItem))
+            {
+                resolved.Add(new ResolvedWorkshopCompanion(decl, null, WorkshopCompanionState.Unavailable, UnavailableReason: "missing"));
+                continue;
+            }
+
+            if (LauncherWorkshopStore.IsBundledWidgetId(pluginItem.Id) ||
+                string.Equals(pluginItem.PackageMode, "builtin", StringComparison.OrdinalIgnoreCase) ||
+                (builtInPluginIds is not null && builtInPluginIds.Contains(pluginItem.Id)))
+            {
+                resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Unavailable, UnavailableReason: "builtin"));
+                continue;
+            }
+
+            bool hasRecord = installedPlugins.TryGetValue(pluginItem.Id, out var existingRecord);
+            string? loadedVersion = null;
+            bool isLoaded = loadedPluginVersions is not null && loadedPluginVersions.TryGetValue(pluginItem.Id, out loadedVersion);
+            bool isInstalled = hasRecord || isLoaded;
+            string? installedVersion = hasRecord ? existingRecord!.Version : loadedVersion;
+
+            bool launcherAllowed = LauncherVersionRequirement.Allows(pluginItem.MinLauncherVersion, currentLauncherVersion);
+            bool hasTrustedPackage = pluginItem.TryPackage(out _);
+
+            if (isInstalled)
+            {
+                bool hasUpdate = LauncherWorkshopStore.HasPluginUpdate(installedVersion, pluginItem.Version);
+                if (!hasUpdate)
+                {
+                    resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Installed, installedVersion));
+                    continue;
+                }
+                if (!launcherAllowed)
+                {
+                    resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Unavailable, installedVersion, "launcher-version"));
+                    continue;
+                }
+                if (!hasTrustedPackage)
+                {
+                    resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Unavailable, installedVersion, "package"));
+                    continue;
+                }
+                resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.UpdateAvailable, installedVersion));
+                continue;
+            }
+
+            if (!launcherAllowed)
+            {
+                resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Unavailable, UnavailableReason: "launcher-version"));
+                continue;
+            }
+            if (!hasTrustedPackage)
+            {
+                resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.Unavailable, UnavailableReason: "package"));
+                continue;
+            }
+
+            resolved.Add(new ResolvedWorkshopCompanion(decl, pluginItem, WorkshopCompanionState.NotInstalled));
+        }
+
+        return resolved;
+    }
+
     internal static (IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt) ParseExtensionsJson(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -544,6 +740,7 @@ internal static class LauncherWorkshopCatalogParser
                 string configPath = NormalizeSafeConfigPathToken(ReadString(item, "configPath"));
                 var (backupNotice, backupNoticeTexts) = ReadBackupNotice(item, "backupNotice");
                 var dependencies = ReadDependencies(item, "dependencies", id);
+                var companionPlugins = ReadCompanionPlugins(item, "companionPlugins", id, kind);
                 var changelogs = ReadLocalizedMap(item, "changelog");
                 string defaultChangelog = WorkshopItem.PickLocalized(changelogs, "zh-CN", string.Empty);
 
@@ -585,6 +782,7 @@ internal static class LauncherWorkshopCatalogParser
                         mods.ValueKind == JsonValueKind.Array && mods.GetArrayLength() == 0 &&
                         (!item.TryGetProperty("package", out var package) || package.ValueKind == JsonValueKind.Null),
                     PackageHosting = hosting,
+                    CompanionPlugins = companionPlugins,
                 });
             }
         }
@@ -745,6 +943,129 @@ internal static class LauncherWorkshopCatalogParser
                 list.Add(dep);
         }
         return list;
+    }
+
+    private static IReadOnlyList<WorkshopCompanionPlugin> ReadCompanionPlugins(
+        JsonElement obj,
+        string prop,
+        string selfId,
+        string kind)
+    {
+        if (!string.Equals(kind, "mod", StringComparison.OrdinalIgnoreCase))
+            return [];
+        if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<WorkshopCompanionPlugin>();
+        foreach (var entry in el.EnumerateArray())
+        {
+            if (list.Count >= MaxCompanionPlugins)
+                break;
+
+            if (entry.ValueKind == JsonValueKind.String)
+            {
+                string id = (entry.GetString() ?? string.Empty).Trim();
+                if (!IsValidExtensionId(id) || string.Equals(id, selfId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (seen.Add(id))
+                    list.Add(new WorkshopCompanionPlugin(id, Required: false, Reasons: s_emptyLocalizedMap));
+                continue;
+            }
+
+            if (entry.ValueKind != JsonValueKind.Object)
+                continue;
+
+            bool hasDisallowedKey = false;
+            foreach (var p in entry.EnumerateObject())
+            {
+                if (p.Name is not ("id" or "mode" or "reason"))
+                {
+                    hasDisallowedKey = true;
+                    break;
+                }
+            }
+            if (hasDisallowedKey)
+                continue;
+
+            string compId = ReadString(entry, "id").Trim();
+            if (!IsValidExtensionId(compId) || string.Equals(compId, selfId, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            bool required = false;
+            if (entry.TryGetProperty("mode", out var modeEl) && modeEl.ValueKind != JsonValueKind.Null)
+            {
+                if (modeEl.ValueKind != JsonValueKind.String)
+                    continue;
+                string mode = (modeEl.GetString() ?? string.Empty).Trim();
+                if (string.Equals(mode, "required", StringComparison.OrdinalIgnoreCase))
+                    required = true;
+                else if (string.Equals(mode, "recommended", StringComparison.OrdinalIgnoreCase))
+                    required = false;
+                else
+                    continue;
+            }
+
+            IReadOnlyDictionary<string, string> reasons = s_emptyLocalizedMap;
+            if (entry.TryGetProperty("reason", out var reasonEl) && reasonEl.ValueKind != JsonValueKind.Null)
+            {
+                if (reasonEl.ValueKind is not (JsonValueKind.String or JsonValueKind.Object))
+                    continue;
+                reasons = ReadSanitizedSingleLineLocalizedMap(reasonEl, MaxCompanionReasonLength);
+            }
+
+            if (seen.Add(compId))
+                list.Add(new WorkshopCompanionPlugin(compId, required, reasons));
+        }
+
+        return list;
+    }
+
+    private static IReadOnlyDictionary<string, string> ReadSanitizedSingleLineLocalizedMap(JsonElement el, int maxLength)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        static string CleanLine(string? raw, int limit)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return string.Empty;
+            string trimmed = raw.Trim();
+            var sb = new System.Text.StringBuilder(Math.Min(trimmed.Length, limit));
+            foreach (char c in trimmed)
+            {
+                if (c is '\r' or '\n' or '\t')
+                {
+                    sb.Append(' ');
+                    continue;
+                }
+                if (char.IsControl(c) || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069'))
+                    continue;
+                sb.Append(c);
+                if (sb.Length >= limit)
+                    break;
+            }
+            return sb.ToString().Trim();
+        }
+
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            string val = CleanLine(el.GetString(), maxLength);
+            if (val.Length > 0)
+                map["zh-CN"] = val;
+            return map;
+        }
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in el.EnumerateObject())
+            {
+                if (p.Value.ValueKind != JsonValueKind.String)
+                    continue;
+                string val = CleanLine(p.Value.GetString(), maxLength);
+                if (val.Length > 0)
+                    map[p.Name] = val;
+            }
+        }
+        return map;
     }
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement obj, string prop)

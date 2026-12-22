@@ -44,6 +44,30 @@ internal interface IPluginHostBridge
     FrameworkElement? CreateRankBadge(string rankId, string? colorId, double fontSize);
 
     MachineLoad ReadMachineLoad();
+
+    /// <summary>Inspects Workshop Mod status relative to the currently selected repository (v10).</summary>
+    ModBridgeSnapshot GetModStatus(string modId);
+
+    /// <summary>Opens Settings → Workshop focused on <paramref name="modId"/> (v10).</summary>
+    void OpenWorkshopMod(string modId);
+
+    /// <summary>Opens Settings → Installed Mods (v10).</summary>
+    void OpenInstalledMods(string? modId = null);
+
+    /// <summary>Prompts user confirmation then runs the registered Mod repair/redeploy handler (v10).</summary>
+    Task<ModBridgeActionResult> RequestRepairModAsync(string modId, CancellationToken cancellation = default);
+
+    /// <summary>Native themed confirmation dialog (v10).</summary>
+    Task<bool> ConfirmPluginDialogAsync(string title, string message, string confirmText, string cancelText,
+        bool destructive = false);
+
+    /// <summary>Native themed key-capture dialog (v10).</summary>
+    Task<string?> PickPluginHotkeyAsync(string title, string currentKey, string? defaultKey = "F3",
+        string? hint = null);
+
+    /// <summary>Native themed live QR code dialog (v10).</summary>
+    Task<IPluginQrDialog?> ShowPluginQrDialogAsync(string title, string subtitle,
+        string? initialStatus = null, CancellationToken cancellation = default);
 }
 
 /// <summary>What kind of path the plugin asked for.</summary>

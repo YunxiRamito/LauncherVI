@@ -55,12 +55,18 @@ public sealed partial class ModsPane
             if (HasUpdate(mod) && CheckUpdateAsync is { } apply)
                 await RunModActionAsync("Update", () => apply(mod));
         };
-        if (health == ModHealth.Missing)
+        if (health != ModHealth.Ready)
         {
             var repair = RowButton(T("modsBulkRepair", "修复"), "ModRepair_");
-            repair.Click += async (_, _) => await ApplySelectionAsync([mod], "repair");
+            repair.Click += async (_, _) =>
+            {
+                if (mod.SourceType == "workshop")
+                    await RunModActionAsync("Redeploy", () => RedeployModAsync(mod));
+                else
+                    await ApplySelectionAsync([mod], "repair");
+            };
         }
-        else if (health == ModHealth.Ready && menu is not null)
+        else if (menu is not null)
         {
             var open = RowButton(T("modsMenu", "菜单"), "ModMenu_");
             open.Click += async (_, _) => await RunModActionAsync("Menu", () => ShowMenuAsync(menu, ModTitle(mod)));
@@ -77,8 +83,7 @@ public sealed partial class ModsPane
         if (mod.SourceType == "workshop" && CheckUpdateAsync is { } check)
             Add(T("aiCheckUpdate", "检查更新"), "Check", () => RunModActionAsync("Check", () => check(mod)));
         Add(T("modsVerify", "校验文件"), "Verify", () => ApplySelectionAsync([mod], "verify"));
-        if (health != ModHealth.Missing)
-            Add(T("modsBulkRepair", "修复"), "Repair", () => ApplySelectionAsync([mod], "repair"));
+        Add(T("modsRedeployRepair", "重新部署 / 一键修复"), "Redeploy", () => RunModActionAsync("Redeploy", () => RedeployModAsync(mod)));
         flyout.Items.Add(new MenuFlyoutSeparator());
         Add(T("workshopUninstall", "卸载"), "Uninstall", () => RunModActionAsync("Uninstall", () => RemoveTrackedModAsync(mod)));
         flyout.Opening += (_, _) => LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
@@ -98,6 +103,57 @@ public sealed partial class ModsPane
         ToolTipService.SetToolTip(more, T("more", "更多"));
         more.Flyout = flyout;
         return actions;
+    }
+
+    private async Task RedeployModAsync(WorkshopInstalledRecord mod)
+    {
+        using var op = LauncherRuntime.PortOperation.TryEnter();
+        if (op is null)
+        {
+            StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+            return;
+        }
+
+        string title = ModTitle(mod);
+        StatusText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+            T("modsRedeploying", "正在重新校验并部署「{0}」…"), title);
+
+        IReadOnlyList<WorkshopItem> catalog = _catalog.Values.ToList();
+        if (catalog.Count == 0 && string.Equals(mod.SourceType, "workshop", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(CancellationToken.None).ConfigureAwait(true)).Items;
+            }
+            catch (Exception error)
+            {
+                LauncherLog.Write("mods", $"Redeploy catalog fetch skipped: {error.Message}");
+            }
+        }
+
+        string language = _language;
+        var result = await Task.Run(() => LauncherWorkshopStore.RepairModRecordAsync(
+            mod, catalog, language: language));
+
+        StatusText.Text = result.Message;
+        if (result.Ok)
+        {
+            ModsChanged?.Invoke(this, EventArgs.Empty);
+            Refresh();
+        }
+        else if (XamlRoot is { } root)
+        {
+            SoundRequested?.Invoke(this, "back");
+            var notice = LauncherDialog.Create(
+                root,
+                DialogTheme,
+                T("modsRedeployRepair", "重新部署 / 一键修复"),
+                LauncherDialog.Scroll(LauncherDialog.Text(result.Message, DialogTheme)),
+                closeButtonText: T("close", "关闭"),
+                defaultButton: ContentDialogButton.Close);
+            AutomationProperties.SetAutomationId(notice, "ModsRedeployNoticeDialog");
+            await LauncherDialog.ShowSerializedAsync(notice, "mods").ConfigureAwait(true);
+        }
     }
 
     private async Task<bool> ConfirmRemovalAsync(WorkshopInstalledRecord mod)

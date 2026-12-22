@@ -10,11 +10,14 @@ namespace LauncherVI;
 
 public sealed partial class WorkshopPane
 {
+    private readonly Dictionary<string, WorkshopItem> _pendingUpdateCompanions = new(StringComparer.OrdinalIgnoreCase);
+
     private async Task<WorkshopModUpdate[]> ConfirmModUpdatesAsync(XamlRoot root, LauncherDialogTheme theme,
         string title, IReadOnlyList<WorkshopModUpdate> updates, IReadOnlyList<WorkshopItem> catalog,
         Dictionary<WorkshopModUpdate, IReadOnlyList<WorkshopItem>> approved)
     {
         ReloadLocalState();
+        _pendingUpdateCompanions.Clear();
         bool single = updates.Count == 1;
         var choices = new List<(CheckBox Box, WorkshopModUpdate Update)>();
         var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13 };
@@ -39,10 +42,28 @@ public sealed partial class WorkshopPane
         dialog.Resources["ContentDialogMaxWidth"] = 580d;
         AutomationProperties.SetAutomationId(dialog, "WorkshopModUpdateDialog");
 
+        CompanionSelectionSection? companionSection = null;
         WorkshopModUpdate[] Selected() => choices.Where(c => c.Box.IsChecked == true).Select(c => c.Update).ToArray();
         void RefreshSelection()
         {
             var selected = Selected();
+            if (companionSection is not null)
+            {
+                var activeCompanionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var upd in selected)
+                {
+                    foreach (var comp in upd.Item.CompanionPlugins)
+                        activeCompanionIds.Add(comp.Id);
+                }
+                bool anyVisible = false;
+                foreach (var (comp, card, _) in companionSection.Rows)
+                {
+                    bool visible = activeCompanionIds.Contains(comp.Declaration.Id);
+                    card.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                    if (visible) anyVisible = true;
+                }
+                companionSection.Root.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
+            }
             int mods = WorkshopModUpdate.ModCount(selected);
             summary.Text = string.Format(T("workshopModUpdatePrompt", "已选 {0} 个模组，涉及 {1} 份安装。未勾选的安装将保持原样。"),
                 mods, selected.Length);
@@ -126,12 +147,39 @@ public sealed partial class WorkshopPane
                 rows.Children.Add(card);
             }
         }
+        var updatedMods = updates.Select(u => u.Item)
+            .DistinctBy(i => i.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var updateCompanions = LauncherWorkshopStore.CollectBatchCompanions(
+            updatedMods, catalog, _installedRecords, BuiltInPluginIds(), LoadedPluginVersions())
+            .Where(c => c.State != WorkshopCompanionState.Unavailable || c.Declaration.Required)
+            .ToList();
+        if (updateCompanions.Count > 0)
+        {
+            companionSection = WorkshopModDialogs.BuildCompanionSection(
+                updateCompanions, theme, _language, T,
+                s => SoundRequested?.Invoke(this, s), "UpdateCompanionPlugin");
+            companionSection.Root.Margin = new Thickness(0, 8, 0, 0);
+            rows.Children.Add(companionSection.Root);
+        }
         RefreshSelection();
         LauncherCornerStyle.Sweep(panel, theme.Rounded);
         dialog.Opened += (_, _) => (single ? choices[0].Box : all).Focus(FocusState.Programmatic);
         if (await LauncherDialog.ShowSerializedAsync(dialog, "workshop") != ContentDialogResult.Primary ||
             _lifetime.IsCancellationRequested) return [];
-        return Selected();
+        var chosenUpdates = Selected();
+        if (companionSection is not null && chosenUpdates.Length > 0)
+        {
+            var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var upd in chosenUpdates)
+            {
+                foreach (var comp in upd.Item.CompanionPlugins)
+                    activeIds.Add(comp.Id);
+            }
+            foreach (var plugin in companionSection.GetSelectedPlugins(activeIds))
+                _pendingUpdateCompanions[plugin.Id] = plugin;
+        }
+        return chosenUpdates;
     }
 
     private static Grid UpdateVersionRow(string name, string from, string to, bool highContrast, Brush muted, Brush accent)

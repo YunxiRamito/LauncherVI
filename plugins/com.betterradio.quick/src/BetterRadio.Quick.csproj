@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>BetterRadio.Quick</AssemblyName>
+    <RootNamespace>BetterRadio.Quick</RootNamespace>
+    <Version>2.1.0</Version>
+    <AssemblyVersion>2.1.0.0</AssemblyVersion>
+    <FileVersion>2.1.0.0</FileVersion>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <OutputPath Condition="'$(ArtifactsPath)' == ''">../</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <SelfContained>false</SelfContained>
+    <EnableDefaultPriItems>false</EnableDefaultPriItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../LauncherVI.PluginApi/LauncherVI.PluginApi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!--
+    Guarantee zero host-provided contract/WinUI/Windows SDK artifacts ever land in the plugin folder.
+  -->
+  <Target Name="StripHostProvidedAssets" AfterTargets="Build">
+    <ItemGroup>
+      <_HostProvided Include="$(OutputPath)LauncherVI.PluginApi.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.WinUI.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.UI.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.WindowsAppRuntime.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.WindowsAppSDK.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.Windows.SDK.NET.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.Web.WebView2.*" />
+      <_HostProvided Include="$(OutputPath)Microsoft.InteractiveExperiences.*" />
+      <_HostProvided Include="$(OutputPath)WinRT.*" />
+      <_HostProvided Include="$(OutputPath)runtimes/**/*" />
+      <_HostProvided Include="$(OutputPath)$(AssemblyName).pri" />
+      <_HostProvided Include="$(OutputPath)$(AssemblyName).pdb;$(OutputPath)$(AssemblyName).runtimeconfig.json" />
+    </ItemGroup>
+    <Delete Files="@(_HostProvided)" />
+    <RemoveDir Directories="$(OutputPath)runtimes" />
+  </Target>
+</Project>

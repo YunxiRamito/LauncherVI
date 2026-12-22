@@ -73,6 +73,9 @@
           Exclude="plugins/com.launcher.danmaku/**;plugins/**/src/**;plugins/**/tests/**;plugins/**/bin/**;plugins/**/obj/**;plugins/**/runtimes/**;plugins/**/win-x64/**;plugins/**/*.pri;plugins/**/*.pdb;plugins/**/Microsoft.Web.WebView2.*;plugins/**/Microsoft.Windows.SDK.NET.dll;plugins/**/WinRT.Runtime.dll"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Keep the build project in place. Ship only the native widget's runtime files, never a second plugin. -->
+    <!-- Better Radio is a separately installed Workshop companion, never a bundled plugin. -->
+    <None Remove="plugins/com.betterradio.quick/**" />
+    <Content Remove="plugins/com.betterradio.quick/**" />
     <Content Remove="plugins/com.launcher.danmaku/**" />
     <None Remove="plugins/com.launcher.danmaku/**" />
     <None Include="plugins/com.launcher.danmaku/plugin.json;plugins/com.launcher.danmaku/LauncherV.Danmaku.dll;plugins/com.launcher.danmaku/LauncherV.Danmaku.deps.json"
