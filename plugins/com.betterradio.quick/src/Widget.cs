@@ -17,9 +17,11 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
     private CancellationTokenSource? _page;
     private Task<bool> _released = Task.FromResult(true);
     private bool _launching;
+    private volatile bool _gameStarted;
+    private string? _root;
+    private string? _mode;
     private int _repairing;
 
-    // The 0.2 draft has no authenticated helper build yet. Only tests supply a connection.
     public Widget() { }
     internal Widget(Func<string, IBetterRadioClient?> connect) => _connect = connect;
 
@@ -31,7 +33,6 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         if (_mods != null) _mods.Changed += Changed;
         host.Events.RepositoryChanged += Changed;
         host.Events.LanguageChanged += LanguageChanged;
-        host.Window.ActiveChanged += VisibilityChanged;
         host.Window.MinimizedChanged += VisibilityChanged;
         Reset();
     }
@@ -42,9 +43,9 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         if (_mods != null) _mods.Changed -= Changed;
         host.Events.RepositoryChanged -= Changed;
         host.Events.LanguageChanged -= LanguageChanged;
-        host.Window.ActiveChanged -= VisibilityChanged;
         host.Window.MinimizedChanged -= VisibilityChanged;
         _host = null;
+        _root = null;
         Reset();
         _mods = null;
         _dialogs = null;
@@ -61,10 +62,27 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
     {
         lock (_gate) return _released.WaitAsync(cancellation);
     }
-    public void OnGameStarted(LaunchSessionInfo session) { _launching = false; Reset(); }
-    public void OnGameExited(GameExitInfo session) { _launching = false; Reset(); }
+    public void OnGameStarted(LaunchSessionInfo session) { _gameStarted = true; _launching = false; Reset(); }
+    public void OnGameExited(GameExitInfo session) { _gameStarted = false; _launching = false; Reset(); }
 
-    private void Reset()
+    // The host loads the DLL from a stream and registers its folder after Initialize.
+    // Only start the helper once the native card is actually rendered.
+    private UiNode Render(string language)
+    {
+        if (_root == null && _host is { } host)
+        {
+            string data = host.Storage.Directory;
+            if (Path.IsPathFullyQualified(data) && Path.GetFileName(data) == "data" &&
+                Path.GetDirectoryName(data) is { } root)
+            {
+                _root = root;
+                Reset(refresh: false);
+            }
+        }
+        return WidgetViewBuilder.Build(_card, Local, language, DateTimeOffset.UtcNow, _repairing != 0);
+    }
+
+    private void Reset(bool refresh = true)
     {
         lock (_gate)
         {
@@ -72,14 +90,17 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
             _page = null;
             _card = new();
             old?.Cancel();
-            if (old != null) _released = ReleaseAsync(_released, old);
-            if (!_launching && _connect != null && _host?.Window is { IsActive: true, IsMinimized: false })
+            Task<bool> previous = _released;
+            if (old != null) _released = Task.Run(() => ReleaseAsync(previous, old));
+            if (!_launching && (_root != null || _connect != null) && _host?.Window.IsMinimized == false)
             {
-                _page = new();
-                _ = MonitorAsync(_released, _page.Token);
+                var page = _page = new();
+                var ct = page.Token;
+                var released = _released;
+                _ = Task.Run(() => MonitorAsync(released, ct));
             }
         }
-        _host?.RequestRefresh();
+        if (refresh) _host?.RequestRefresh();
     }
 
     private async Task<bool> ReleaseAsync(Task<bool> previous, CancellationTokenSource old)
@@ -88,39 +109,124 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         await _operation.WaitAsync().ConfigureAwait(false);
         try
         {
-            _session?.Client.Dispose();
-            return ok;
+            return _session == null ? ok : await DisconnectAsync().ConfigureAwait(false);
         }
         catch (IOException) { return false; }
         finally { _session = null; old.Dispose(); _operation.Release(); }
+    }
+
+    private async Task<bool> DisconnectAsync()
+    {
+        var client = _session?.Client;
+        _session = null;
+        _mode = null;
+        if (client is IBridgeLifetime lifetime) return await lifetime.ReleaseAsync().ConfigureAwait(false);
+        client?.Dispose();
+        return true;
+    }
+
+    internal static string ModeFor(ModBridgeSnapshot local, bool started, bool otherGame)
+    {
+        if (local.IsGameRunning && local.GamePid is > 0) return "attached";
+        if (started || local.IsGameRunning || local.Busy || otherGame || Target.From(local) == null)
+            return "observe";
+        return "offline";
+    }
+
+    private static bool MayHaveExternalGame()
+    {
+        try
+        {
+            foreach (var name in new[] { "vodka", "larp", "larpcity", "larp-more-better" })
+            {
+                var games = System.Diagnostics.Process.GetProcessesByName(name);
+                foreach (var game in games) game.Dispose();
+                if (games.Length > 0) return true;
+            }
+            return false;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     private async Task MonitorAsync(Task<bool> released, CancellationToken ct)
     {
         try
         {
-            if (!await released.ConfigureAwait(false)) return;
+            if (!await released.WaitAsync(ct).ConfigureAwait(false))
+            {
+                Publish(new() { Notice = "handoff" }, ct);
+                if (_gameStarted) return;
+                await Task.Delay(2000, ct).ConfigureAwait(false);
+            }
+            bool observed = false;
             int backoff = 5;
             while (!ct.IsCancellationRequested)
             {
                 int delay = 5;
-                if (await _operation.WaitAsync(0, ct).ConfigureAwait(false))
+                if ((_host?.Window.IsActive == true || _card.Session == null)
+                    && await _operation.WaitAsync(0, ct).ConfigureAwait(false))
                 {
                     try
                     {
+                        ct.ThrowIfCancellationRequested();
                         ModBridgeSnapshot? local = Local;
-                        string mode = local is { IsGameRunning: true, GamePid: > 0 } ? "attached" : "observe";
-                        if (_session == null && _connect!(mode) is { } client)
-                            _session = new(client, mode);
+                        var target = Target.From(local);
+                        string? mode = local == null || target == null ? null : !observed ? "observe" :
+                            ModeFor(local, _gameStarted, MayHaveExternalGame());
+                        if (_session != null && (_mode != mode || _session.Client.Session == null ||
+                            _card.Status is { } current && current.Target != target))
+                        {
+                            if (!await DisconnectAsync().ConfigureAwait(false))
+                            {
+                                Publish(new() { Notice = "handoff" }, ct);
+                                return;
+                            }
+                            ct.ThrowIfCancellationRequested();
+                        }
+                        if (mode == null)
+                        {
+                            observed = false;
+                            if (_card.Session != null || _card.Notice.Length > 0) Publish(new(), ct);
+                        }
+                        else if (_session == null)
+                        {
+                            string failure = "helperUnavailable";
+                            var client = _connect != null ? _connect(mode) :
+                                BridgeProcess.Connect(_root ?? "", mode, out failure);
+                            if (client == null)
+                            {
+                                Publish(new() { Notice = failure }, ct);
+                                if (failure is "helperInvalid" or "helperMissing") return;
+                                delay = backoff;
+                                backoff = Math.Min(30, backoff * 2);
+                            }
+                            else
+                            {
+                                _session = new(client, mode);
+                                _mode = mode;
+                            }
+                        }
                         if (_session is { } radio)
                         {
-                            Card next = await radio.TickAsync(_card, Target.From(local), ct).ConfigureAwait(false);
+                            Card next = await radio.TickAsync(_card, target, ct).ConfigureAwait(false);
                             ct.ThrowIfCancellationRequested();
                             if (radio.Client.Session == null)
                             {
-                                radio.Client.Dispose();
-                                _session = null;
+                                if (!await DisconnectAsync().ConfigureAwait(false))
+                                {
+                                    Publish(new() { Notice = "handoff" }, ct);
+                                    return;
+                                }
+                                observed = false;
                                 next = new() { Notice = next.Notice };
+                            }
+                            else if (!observed && next.Status?.Target == target)
+                            {
+                                observed = true;
+                                delay = 0;
                             }
                             if (next.Session == null || radio.RetryAfterMs > 0)
                             {
@@ -128,7 +234,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                                 backoff = Math.Min(30, backoff * 2);
                             }
                             else backoff = 5;
-                            Publish(next, ct);
+                            if (delay != 0) Publish(next, ct);
                         }
                     }
                     finally { _operation.Release(); }
@@ -156,7 +262,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         {
             Id = "radio", Title = "Better Radio", Glyph = "\uE8D6", PreferredWidth = 360, PreferredHeight = 224,
             HideHeader = true, BuiltInSurfaceOnly = true,
-            Render = context => WidgetViewBuilder.Build(_card, Local, context.Language, DateTimeOffset.UtcNow, _repairing != 0)
+            Render = context => Render(context.Language)
         };
     }
 
@@ -175,8 +281,9 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                 return true;
         }
         var card = _card;
-        if (argument?.StartsWith(card.Key + "/", StringComparison.Ordinal) != true || _page == null ||
-            _session == null || card.Session == null || _dialogs == null || !_operation.Wait(0)) return false;
+        if (argument?.StartsWith(card.Key + "/", StringComparison.Ordinal) != true ||
+            card.Session == null || _dialogs == null || !_operation.Wait(0)) return false;
+        if (_page == null || _session == null) { _operation.Release(); return false; }
         _ = ActAsync(card, _session, _dialogs, commandId, argument[(card.Key.Length + 1)..], _page.Token);
         return true;
     }
@@ -210,7 +317,21 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                     label = await radio.SetKeyAsync(key, Hotkeys.Parse(picked), ct);
                     break;
                 case "login" when page.CanLogin:
-                    label = await LoginAsync(page, radio, dialogs, ct);
+                    var local = Local;
+                    if (local == null || Target.From(local) != page.Status?.Target ||
+                        ModeFor(local, _gameStarted, await Task.Run(MayHaveExternalGame, ct)) != page.Mode)
+                    {
+                        Reset();
+                        return;
+                    }
+                    var fresh = await radio.ReadAsync(Target.From(local), ct);
+                    if (!fresh.CanLogin || fresh.Session != page.Session || fresh.Revision != page.Revision ||
+                        fresh.Current?.AccountId != page.Current?.AccountId)
+                    {
+                        Publish(fresh, ct);
+                        return;
+                    }
+                    label = await LoginAsync(fresh, radio, dialogs, ct);
                     break;
                 case "switch" or "remove" or "logout":
                     if (command == "logout" ? page.Current?.AccountId != id :
@@ -232,12 +353,13 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                 default: return;
             }
             ct.ThrowIfCancellationRequested();
-            Publish(new() { Notice = label }, ct);
             if (radio.Client.Session != null)
             {
                 var refreshed = await radio.ReadAsync(Target.From(Local), ct);
+                if (command == "login" && label == "" && refreshed.AccountState != "ready") label = "unconfirmed";
                 Publish(refreshed with { Notice = label.Length > 0 ? label : refreshed.Notice }, ct);
             }
+            else Reset();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is not OutOfMemoryException) { Publish(new() { Notice = "unconfirmed" }, ct); }
@@ -252,14 +374,26 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         var qr = await dialogs.ShowQrDialogAsync(T("login"), T("scan"), T("starting"), ct);
         if (qr == null) return "";
         string loginId = "";
-        bool terminal = false;
+        bool terminal = false, cancelSent = false;
         try
         {
-            var start = await client.SendAsync("login_qr",
-                new { intent = page.Current == null ? "login" : "add", accountRevision = page.Revision }, ct);
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(ct, qr.Cancelled);
+            if (opening.IsCancellationRequested) return "cancelled";
+            Reply start;
+            try
+            {
+                start = await client.SendAsync("login_qr",
+                    new { intent = page.Current == null ? "login" : "add", accountRevision = page.Revision }, opening.Token);
+            }
+            catch (OperationCanceledException) when (qr.Cancelled.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                return "cancelled";
+            }
             if (!start.Ok) return radio.ErrorLabel(start);
             loginId = start.Result.Text("loginId");
-            if (!Radio.ValidId(loginId) || !qr.SetQrRows(start.Result.GetProperty("qrRows").Deserialize<string[]>()!)) return "failed";
+            if (!Radio.ValidId(loginId)) return "failed";
+            if (!qr.SetQrRows(start.Result.GetProperty("qrRows").Deserialize<string[]>()!) &&
+                !qr.Cancelled.IsCancellationRequested) return "failed";
             int delay = start.Result.GetProperty("pollAfterMs").GetInt32();
             string action = "status";
             qr.SetStatus(T("scan"));
@@ -274,6 +408,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                 else if (action == "status") await wait(delay, ct);
                 ct.ThrowIfCancellationRequested();
                 bool cancelling = qr?.Cancelled.IsCancellationRequested == true;
+                cancelSent = cancelling;
                 var poll = cancelling ? await client.SendAsync("cancel_login", new { loginId }, ct)
                     : await client.SendAsync("poll_login", new { loginId, action }, ct);
                 if (!poll.Ok) return radio.ErrorLabel(poll);
@@ -301,7 +436,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         finally
         {
             if (qr != null) await qr.DisposeAsync();
-            if (!terminal && Radio.ValidId(loginId) && client.Session != null)
+            if (!terminal && !cancelSent && !ct.IsCancellationRequested && Radio.ValidId(loginId) && client.Session != null)
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                 try { await client.SendAsync("cancel_login", new { loginId }, deadline.Token); }

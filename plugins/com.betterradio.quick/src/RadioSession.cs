@@ -20,11 +20,12 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         var next = await Query<Status>("get_status", new { target }, ct);
         if (next?.Target != target) return new() { Notice = "unknown" };
         if (mode != "observe" && next.ProfileState == "available" &&
-            (current.Status?.ProfileState != "available" || next.AccountRevision != current.Status?.AccountRevision))
+            (current.Status?.ProfileState != "available" || next.AccountRevision != current.Status?.AccountRevision ||
+             current.Has("get_account") && current.Revision.Length == 0))
             return await ReadAsync(target, ct, next);
 
         if (mode == "observe" || next.ProfileState != "available")
-            return new() { Session = current.Session, Status = next };
+            return new() { Mode = mode, Session = current.Session, Status = next };
         string notice = current.Notice;
         if (LastRequest is { } play)
         {
@@ -42,7 +43,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
             Reply hello = await client.SendAsync("hello", new { client = "LauncherVI", clientVersion = "2.1.0", contract = "0.2" }, ct);
             if (!hello.Ok) return new() { Notice = ErrorLabel(hello) };
         }
-        Card card = new() { Session = client.Session };
+        Card card = new() { Mode = mode, Session = client.Session };
         if (target != null && card.Has("get_status"))
         {
             var status = observed ?? await Query<Status>("get_status", new { target }, ct);
@@ -67,7 +68,10 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         if (!Radio.ValidId(revision) || (card.Status is { } s && s.AccountRevision != revision))
             return card with { Notice = "changed" };
 
-        Account? account = state == "ready" ? result.Result.GetProperty("account").Deserialize<Account>(Radio.Json) : null;
+        if (!result.Result.TryGetProperty("account", out var accountData) ||
+            accountData.ValueKind != (state == "ready" ? JsonValueKind.Object : JsonValueKind.Null))
+            return card with { Notice = "unknown" };
+        Account? account = state == "ready" ? accountData.Deserialize<Account>(Radio.Json) : null;
         if (state == "ready" && !Valid(account) || state is not ("ready" or "signed_out" or "expired"))
             return card with { Notice = "unknown" };
         card = card with { AccountState = state, Revision = revision, Current = account };
@@ -146,7 +150,8 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         return client.Session is null ? new() : card;
     }
 
-    private static bool Valid(Account? account) => account is { Nickname.Length: > 0 } && Radio.ValidId(account.AccountId);
+    private static bool Valid(Account? account) => account != null &&
+        !string.IsNullOrWhiteSpace(account.Nickname) && Radio.ValidId(account.AccountId);
     private sealed record AccountList(string AccountRevision, string? ActiveAccountId, Account[] Accounts);
     private sealed record Page(string AccountRevision, string AccountId, Playlist[] Items, string? NextCursor);
     private sealed record Saved(string AccountRevision, string AccountId, Preference Preference, string PreferenceRevision);
@@ -169,6 +174,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
             "HOTKEY_CONFLICT" => "keyConflict",
             "SETTINGS_CHANGED" or "ACCOUNT_CHANGED" or "RUN_CHANGED" => "changed",
             "BUSY" => "busy",
+            "STORAGE_ERROR" => "profileUnavailable",
             "TIMEOUT" or "DISCONNECTED" or "NETWORK_ERROR" or "INTERNAL_ERROR" => "unconfirmed",
             _ => "failed"
         };

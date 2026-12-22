@@ -21,12 +21,17 @@ internal static class WidgetViewBuilder
         if (mod is { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true } && card.Hotkey != null)
             head.Children.Add(new() { Kind = Badge, Text = card.Hotkey.Label, Variant = UiBadgeVariants.Hotkey,
                 Command = card.Has("set_hotkey") ? "key" : "", Argument = Arg(), Tooltip = T("key") });
-        head.Children.Add(new() { Kind = Button, Glyph = "\uE72C", Command = "refresh", Tooltip = T("refresh") });
+        if (mod is { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true, HealthStatus: "ready" })
+            head.Children.Add(new() { Kind = Button, Text = T("manageMod"), Command = "manage",
+                AutomationId = "BetterRadio.manage" });
+        head.Children.Add(new() { Kind = Button, Glyph = "\uE72C", Command = "refresh", Tooltip = T("refresh"),
+            AutomationId = "BetterRadio.refresh" });
 
         var root = new UiNode { Kind = Stack, Spacing = 6, Children = { head } };
         var row = new UiNode { Kind = Row, Spacing = 6, AutomationId = "BetterRadio.Status" };
         root.Children.Add(row);
-        string status = card.Status?.Label(now) ?? (card.Session == null ? "waiting" : "unknown");
+        bool sameTarget = card.Status != null && card.Status.Target == Target.From(mod);
+        string status = sameTarget ? card.Status!.Label(now) : "unknown";
         string? action = null;
         if (mod is null || mod.HealthStatus == "conflict") status = mod == null ? "unknown" : "conflict";
         else if (!mod.InstalledInSelectedRepo)
@@ -43,6 +48,8 @@ internal static class WidgetViewBuilder
             status = mod.Busy || repairing ? "busy" : !mod.CanRepair ? "unavailable" : "missing";
             if (status == "missing") action = "repair";
         }
+        else if (status is "unknown" or "stopped")
+            status = card.Session == null && card.Notice.Length == 0 ? "waiting" : "installed";
         row.Children.Add(new() { Kind = Text, Text = T("status") + " · " + T(status), FontSize = 12,
             Tone = status is "error" or "conflict" or "missing" ? "danger" : "muted" });
         if (action != null)
@@ -51,9 +58,22 @@ internal static class WidgetViewBuilder
         else if (!string.IsNullOrEmpty(mod?.InstalledVersion))
             row.Children.Add(new() { Kind = Badge, Text = "v" + mod.InstalledVersion.TrimStart('v', 'V') });
 
-        if (card.Notice.Length != 0)
-            root.Children.Add(new() { Kind = Text, Text = T(card.Notice), FontSize = 12 });
-        if (card.Session == null || card.Revision.Length == 0) return root;
+        if (mod is not { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true, HealthStatus: "ready" }) return root;
+        string notice = card.Notice;
+        if (notice.Length == 0 && card.Session != null)
+        {
+            if (card.Mode == "observe") notice = "observing";
+            else if (card.Mode == "attached" && !card.Has("get_account")) notice = "gameOnly";
+            else if (card.Status?.ProfileState is "busy" or "handing_off") notice = "accountBusy";
+            else if (card.Mode == "offline" && card.Status?.ProfileState == "unknown") notice = "profileUnavailable";
+            else if (!sameTarget || card.Revision.Length == 0) notice = "accountUnknown";
+        }
+        if (notice.Length != 0)
+            root.Children.Add(new() { Kind = Text, Text = T(notice), FontSize = 12,
+                Tone = notice is "helperInvalid" or "helperUnavailable" ? "danger" : "muted" });
+        if (!sameTarget || card.Session == null || card.Revision.Length == 0 ||
+            card.Status?.ProfileState != "available" || card.Status.AccountRevision != card.Revision ||
+            card.Mode == "observe" || (card.Mode == "offline" && mod.IsGameRunning)) return root;
 
         var account = card.Current;
         var menu = new UiNode { Kind = MenuButton, AutomationId = "BetterRadio.Account" };
@@ -74,7 +94,6 @@ internal static class WidgetViewBuilder
                         Text = vip.Type.ToUpperInvariant(), ImageSource = Radio.Image(vip.BadgeUrl),
                         Tooltip = expiry is null ? "" : T("expires") + " " + expiry.Value.ToLocalTime().ToString("yyyy-MM-dd") });
             }
-            trigger.Children.Add(new() { Kind = Icon, Glyph = "\uE70D" });
             menu.Children.Add(trigger);
             if (card.Has("logout"))
                 menu.MenuItems.Add(new() { Text = T("logout"), Command = "logout", Argument = Arg(account.AccountId) });
@@ -94,10 +113,17 @@ internal static class WidgetViewBuilder
             menu.MenuItems.Add(new() { Text = T(account == null ? "login" : "add"), Glyph = "\uED14",
                 Command = "login", Argument = Arg() });
         if (account == null && card.CanLogin && menu.MenuItems.Count == 1)
-            root.Children.Add(new() { Kind = Button, Text = T("login"), Command = "login", Argument = Arg(), Glyph = "\uED14" });
+            root.Children.Add(new() { Kind = Button, Text = T("loginMusic"), Command = "login", Argument = Arg(),
+                Glyph = "\uED14", AutomationId = "BetterRadio.login", Variant = UiButtonVariants.Accent });
+        else if (menu.MenuItems.Count == 0)
+        {
+            var summary = account == null ? new UiNode { Kind = Text, Text = menu.Text, FontSize = 12 } : menu.Children[0];
+            summary.AutomationId = "BetterRadio.Account";
+            root.Children.Add(summary);
+        }
         else
         {
-            if (menu.MenuItems.Count == 0) menu.MenuItems.Add(new() { Text = T("refresh"), Command = "refresh" });
+            if (account != null) menu.Children[0].Children.Add(new() { Kind = Icon, Glyph = "\uE70D" });
             root.Children.Add(menu);
         }
         if (account == null) return root;

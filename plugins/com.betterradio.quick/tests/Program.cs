@@ -17,6 +17,15 @@ var manifest = JsonSerializer.Deserialize<PluginManifest>(File.ReadAllBytes(Path
 Check(manifest is { Id: "com.betterradio.quick", ContractVersion: 10 } && manifest.IsLoadable(out _), "valid v10 manifest");
 Check(manifest!.Capabilities.SequenceEqual(["window.notify"]), "no file, network or account privileges");
 var widget = new Widget();
+CardChecks.Run(Check);
+var idle = new ModBridgeSnapshot { InstalledInSelectedRepo = true, EnabledInSelectedRepo = true,
+    InstallId = "id", SelectedRepository = "skuza-oss/vodka", SelectedVersion = "1", BuildId = "test", HealthStatus = "ready" };
+Check(Widget.ModeFor(idle, false, false) == "offline", "verified idle permits first login");
+Check(Widget.ModeFor(idle, false, true) == "observe", "external process blocks offline mode");
+Check(Widget.ModeFor(idle, true, false) == "observe", "game callback outranks a cached idle snapshot");
+Check(Widget.ModeFor(new() { IsGameRunning = true }, false, false) == "observe", "ambiguous game is read-only");
+Check(BridgeProcess.Connect("relative", "offline") == null, "relative bridge root rejected");
+Check(BridgeProcess.Connect(AppContext.BaseDirectory, "offline --other") == null, "no argument injection");
 Check(widget.GetWidgets().Single().BuiltInSurfaceOnly && widget is ILaunchHandoffObserver, "private surface and launch handoff");
 Check(!widget.TryExecuteCommand("login", null), "no public login");
 Check(await widget.PrepareForGameLaunchAsync(default), "nothing to release without helper");
@@ -33,6 +42,7 @@ var local = new ModBridgeSnapshot
     IsGameRunning = true, GamePid = 3048
 };
 var target = Target.From(local)!;
+Check(Widget.ModeFor(local, true, false) == "attached", "PID-confirmed game may attach");
 var now = DateTimeOffset.Parse("2027-01-01T00:00:00Z");
 UiNode View(Card card, ModBridgeSnapshot? mod) => WidgetViewBuilder.Build(card, mod, "zh-CN", now);
 Check(View(new(), local).Children[1].Children[0].Text.Contains("等待接口"), "no fake online state");
@@ -192,6 +202,28 @@ if (args.Length == 1)
     Check(scenes.Count == 5 && methods.Count == 17 && ids.Count == 56, "full draft coverage");
     Console.WriteLine("Author fixtures passed: 5 sessions, 56 exchanges, 17 methods.");
 }
+if (args is ["--bridge", var root])
+{
+    foreach (string mode in new[] { "observe", "attached", "offline" })
+    {
+        using var connection = BridgeProcess.Connect(root, mode, out var failure)
+            ?? throw new InvalidOperationException(failure);
+        var radio = new RadioSession(connection, mode);
+        var snapshot = await radio.ReadAsync(target with { GamePid = null }, default);
+        Check(snapshot.Status != null && snapshot.Mode == mode && snapshot.Session?.Has("get_status") == true, "real status");
+        Check(BridgeProcess.Connect(root, mode) == null, "no concurrent helper");
+        if (mode == "offline")
+        {
+            Check(snapshot.Status!.ProfileState == "available" && snapshot.Revision.Length > 0, "readable profile");
+            Check(snapshot.CanLogin == (snapshot.AccountState == "signed_out"), "first sign-in only");
+        }
+        else Check(!snapshot.CanLogin && !snapshot.Has("get_account"), "read-only handshake");
+        var lifetime = (IBridgeLifetime)connection;
+        Check(await lifetime.ReleaseAsync().WaitAsync(TimeSpan.FromSeconds(3)), "clean EOF handoff");
+        Check(await lifetime.ReleaseAsync(), "idempotent shutdown");
+        Console.WriteLine($"Helper {mode} handshake and shutdown passed.");
+    }
+}
 Console.WriteLine($"Better Radio checks passed: {checks}.");
 
 sealed class ScriptedStream(Func<JsonNode, JsonNode> respond) : MemoryStream
@@ -267,7 +299,8 @@ sealed class DialogMock(bool cancel) : IPluginDialogService, IPluginQrDialog
 {
     public bool Rendered;
     public int Retries;
-    public CancellationToken Cancelled => new(cancel);
+    // The authored race starts after login_qr has returned a QR, not before the dialog opens.
+    public CancellationToken Cancelled => new(cancel && Rendered);
     public Task<bool> ConfirmAsync(string title, string message, string confirmText, string cancelText, bool destructive = false)
     {
         Retries++;

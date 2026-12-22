@@ -306,11 +306,11 @@ internal static class PluginDialogHost
                 });
             }
 
-            var progress = new ProgressRing
+            var progress = new ProgressBar
             {
-                IsActive = true,
-                Width = 34,
-                Height = 34,
+                IsIndeterminate = true,
+                Width = 132,
+                Height = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -324,12 +324,6 @@ internal static class PluginDialogHost
                 Visibility = Visibility.Collapsed,
             };
             AutomationProperties.SetAutomationId(qrImage, "PluginDialog.Qr.Image");
-            if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
-            {
-                LauncherButtonMotion.AttachFade(qrImage);
-                LauncherButtonMotion.AttachFade(progress);
-            }
-
             var qrStage = new Grid();
             qrStage.Children.Add(progress);
             qrStage.Children.Add(qrImage);
@@ -505,7 +499,7 @@ internal static class PluginDialogHost
         private readonly DispatcherQueue _dispatcher;
         private readonly ContentDialog _dialog;
         private readonly Image _image;
-        private readonly ProgressRing _progress;
+        private readonly ProgressBar _progress;
         private readonly TextBlock _status;
         private readonly LauncherDialogTheme _theme;
         private readonly CancellationTokenSource _cts;
@@ -517,7 +511,7 @@ internal static class PluginDialogHost
             DispatcherQueue dispatcher,
             ContentDialog dialog,
             Image image,
-            ProgressRing progress,
+            ProgressBar progress,
             TextBlock status,
             LauncherDialogTheme theme,
             CancellationToken externalCancellation)
@@ -566,6 +560,11 @@ internal static class PluginDialogHost
         {
             if (Volatile.Read(ref _closedFlag) != 0)
                 sender.Hide();
+            else if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+            {
+                LauncherButtonMotion.AttachFade(_image);
+                LauncherButtonMotion.AttachFade(_progress);
+            }
         }
 
         private void OnDialogClosed(ContentDialog sender, ContentDialogClosedEventArgs args) => SignalClosed();
@@ -605,7 +604,7 @@ internal static class PluginDialogHost
                     _image.Width = _image.Height = 202;
                     _image.Source = bitmap;
                     _image.Visibility = Visibility.Visible;
-                    _progress.IsActive = false;
+                    _progress.IsIndeterminate = false;
                     _progress.Visibility = Visibility.Collapsed;
                 }
                 catch (Exception error)
@@ -684,7 +683,7 @@ internal static class PluginDialogHost
                     _image.Width = _image.Height = pixels / dpi;
                     _image.Source = wb;
                     _image.Visibility = Visibility.Visible;
-                    _progress.IsActive = false;
+                    _progress.IsIndeterminate = false;
                     _progress.Visibility = Visibility.Collapsed;
                 }
                 catch (Exception error)

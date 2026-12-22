@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../../../LauncherVI.PluginApi/LauncherVI.PluginApi.csproj" />
     <Compile Include="Program.cs" />
+    <Compile Include="CardChecks.cs" />
     <Compile Include="../src/*.cs" />
     <None Include="../plugin.json" Link="plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -73,6 +73,7 @@ internal sealed record Vip(string Type, string? BadgeUrl, string? ExpiresAt, boo
 internal sealed record Card
 {
     public string Key { get; } = Guid.NewGuid().ToString("N");
+    public string Mode { get; init; } = "observe";
     public Capabilities? Session { get; init; }
     public Status? Status { get; init; }
     public string AccountState { get; init; } = "unknown";
@@ -88,6 +89,8 @@ internal sealed record Card
     public bool Has(string method) => Session?.Has(method) == true;
     public bool CanPlay(DateTimeOffset now) => Has("play_playlist") && Status?.Label(now) == "ready" &&
         Status is { Target.GamePid: > 0, ProfileState: "available" } && Status.AccountRevision == Revision && Current != null;
-    public bool CanLogin => Radio.ValidId(Revision) && AccountState is "signed_out" or "expired" or "ready"
-        && Session?.CanLogin(Current == null ? "login" : "add") == true;
+    public bool CanLogin => Mode is "offline" or "attached" && Radio.ValidId(Revision) &&
+        Status is { ProfileState: "available" } && Status.AccountRevision == Revision &&
+        ((AccountState == "signed_out" && Current == null && Session?.CanLogin("login") == true) ||
+         (AccountState == "ready" && Current != null && Session?.CanLogin("add") == true));
 }
