@@ -270,6 +270,9 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         {
             Id = "radio", Title = "Better Radio", Glyph = "\uE8D6", PreferredWidth = 360, PreferredHeight = 224,
             HideHeader = true, BuiltInSurfaceOnly = true,
+#if BETTER_RADIO_SKINS
+            CreateView = static () => new RadioView(),
+#endif
             Render = context => Render(context.Language)
         };
     }
