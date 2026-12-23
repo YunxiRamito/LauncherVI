@@ -70,6 +70,12 @@ try
         Check("Isolated mod inventory preview", () => InventoryChecks.Preview(testRoot, inventorySource));
         return failed == 0 ? 0 : 1;
     }
+    if (args.Length == 0 || args is ["--companions"])
+    {
+        Check("Companion plugin parsing, resolution, deduplication, uninstall protection and safe replace",
+            () => CompanionPluginChecks.Run(testRoot));
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
+    }
     if (args.Length == 0 || args is ["--mod-sync"])
     {
         Check("Mod sync preview, protection, repair and cache", () => ModSyncChecks.Run(testRoot));
@@ -2065,7 +2071,7 @@ try
         }
         Assert(!Import(2147483648) && !File.Exists(Path.Combine(root, "scripts/size.luau")), "expanded limit exceeded");
         Assert(Import(2147483647), "exact expanded limit should pass");
-        byte[] small = CreateZipBytes(("plugin.json", "{}"u8.ToArray()));
+        byte[] small = CreateZipBytes(("plugin.json", """{"id":"community.size"}"""u8.ToArray()));
         var plugin = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
             {"items":[{"id":"community.size","kind":"plugin","package":{"url":"workshop/plugins/size.zip"}}]}
             """).Items.Single() with { PackageSha256 = Sha256Hex(small) };

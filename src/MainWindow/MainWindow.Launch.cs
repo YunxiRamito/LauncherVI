@@ -1197,8 +1197,8 @@ public sealed partial class MainWindow
 
             // 插件 Mod 与会话记账统一走 MainWindow.PluginSession：
             // ApplyMods → NotifyLaunching 在这里，NotifyStarted 在进程起来之后，NotifyExited 在退出监视里。
-            LaunchSessionInfo launchSession = BeginPluginLaunch(plan, repo, installed.Version, note => job.Log(note));
-            _ = launchSession;
+            await BeginPluginLaunchAsync(plan, repo, installed.Version, note => job.Log(note));
+            token.ThrowIfCancellationRequested();
 
             job.Log($"启动：{plan.Exe}");
             job.Log($"参数：{LauncherLaunch.DescribeArgv(plan.Args)}");
@@ -2688,7 +2688,7 @@ public sealed partial class MainWindow
             var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
             if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
                 && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
-                && TryRestartLarp(recovery, repo, larpGpu))
+                && await TryRestartLarpAsync(recovery, repo, larpGpu))
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
                     code,

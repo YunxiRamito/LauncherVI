@@ -172,8 +172,10 @@ public sealed partial class ModsPane : UserControl
     private void RefreshView(bool resetScope)
     {
         RebuildFolderOptions(resetScope);
-        _inventory = LauncherWorkshopRegistry.Default().Load()
-            .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+        var records = LauncherWorkshopRegistry.Default().Load();
+        _inventory = records.Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+        ReadInstalledPlugins(records);
+        ResolveCompanionHints();
         _menusByInstall = ModMenu.ResolveRows(_inventory);
         _health.Clear();
         RenderScope();
@@ -510,6 +512,7 @@ public sealed partial class ModsPane : UserControl
         _dynamicToggles.Add(toggle);
         var actions = BuildModActions(safeKey, mod, health, menu, out var updateButton, out var more);
         var refreshProgress = BindUpdateProgress(mod, safeKey, head, updateButton);
+        var refreshCompanions = BindCompanionHints(mod, safeKey, head);
         var pick = batch.Add(mod, ModTitle(mod), "ModSelect_" + safeKey);
         void RefreshTitle()
         {
@@ -519,6 +522,7 @@ public sealed partial class ModsPane : UserControl
             AutomationProperties.SetName(pick, title);
             AutomationProperties.SetName(toggle, $"{title} ({mod.TargetRepo} {mod.TargetVersion})");
             AutomationProperties.SetName(more, $"{title} · {T("more", "更多")}");
+            refreshCompanions();
             refreshProgress();
         }
         RefreshTitle();

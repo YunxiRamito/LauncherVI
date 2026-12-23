@@ -1,0 +1,14 @@
+{
+  "id": "com.betterradio.quick",
+  "name": "Better Radio",
+  "version": "2.1.0",
+  "author": "Better Radio / Launcher VI",
+  "description": "在主页查看 Better Radio 的安装状态并修复缺失文件。配合测试版助手，可在游戏启动前扫码登录网易云音乐、查看头像和修改音乐面板快捷键。",
+  "contractVersion": 10,
+  "minimumContractVersion": 10,
+  "defaultEnabled": true,
+  "overlay": false,
+  "entryAssembly": "BetterRadio.Quick.dll",
+  "entryType": "BetterRadio.Quick.Widget",
+  "capabilities": ["window.notify"]
+}

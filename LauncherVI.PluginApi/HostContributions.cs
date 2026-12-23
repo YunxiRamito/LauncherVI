@@ -15,6 +15,9 @@ public sealed class HostWidgetContribution
     /// <summary>Plugin that owns the widget (<c>launcher.builtin</c> for host widgets).</summary>
     public string PluginId { get; set; } = string.Empty;
 
+    /// <summary>Absolute installation directory supplied by the host for local widget images (v10).</summary>
+    public string PluginDirectory { get; set; } = string.Empty;
+
     public string WidgetId { get; set; } = string.Empty;
 
     public string Title { get; set; } = string.Empty;
@@ -25,6 +28,9 @@ public sealed class HostWidgetContribution
 
     public double PreferredHeight { get; set; } = 96;
 
+    /// <summary>When <c>true</c> (v10), the surface skips the default icon + title header.</summary>
+    public bool HideHeader { get; set; }
+
     /// <summary>Declarative body, when the contributing plugin provided one.</summary>
     public UiNode? Body { get; set; }
 
@@ -33,6 +39,12 @@ public sealed class HostWidgetContribution
 
     /// <summary>Invokes a declared command on the contributing plugin when a button node is clicked.</summary>
     public Action<string>? ExecuteCommand { get; set; }
+
+    /// <summary>
+    /// Invokes a parameterized command (v10) on the contributing plugin.
+    /// Callers fall back to <see cref="ExecuteCommand"/> when this is null.
+    /// </summary>
+    public Action<string, string?>? ExecuteCommandWithArgument { get; set; }
 }
 
 /// <summary>

@@ -586,6 +586,17 @@ public sealed partial class MainWindow : Window
         if (LauncherSingleInstance.NotificationProbe)
         {
 #if DEBUG
+            var companionProbe = Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE");
+            if (companionProbe is "companion" or "companion-mod")
+            {
+                _greetingTimer.Stop();
+                _accountTimer.Stop();
+                RefreshRepositoryList();
+                InitializeHomeCanvas();
+                if (companionProbe == "companion-mod")
+                    _ = RunModsProbeAsync();
+                return;
+            }
             if (Environment.GetEnvironmentVariable("LAUNCHER_VI_STATUS_PROBE") == "graphics")
             {
                 _greetingTimer.Stop();
@@ -1221,6 +1232,7 @@ public sealed partial class MainWindow : Window
         ui.SelectedRepo = repo;
         ui.SelectedVersion = version;
         LauncherRuntime.Save();
+        _pluginHost?.NotifyModBridgeChanged();
         _pluginHost?.Events.RaiseRepositoryChanged(repo, repo);
     }
 
