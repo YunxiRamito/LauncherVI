@@ -100,6 +100,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         InitializeConversationSessions(ConversationSessionsButton);
         InitializeComposerStatus();
         _orchestrator.FileApproval = RequestFileApprovalAsync;
+        ChatScrollViewer.ViewChanged += (_, _) =>
+        {
+            if (!_isResettingConversation)
+                _transcriptFollow.ViewChanged(ChatScrollViewer.VerticalOffset, ChatScrollViewer.ScrollableHeight);
+        };
         SizeChanged += (_, _) => UpdateAdaptiveWidth();
         UpdateAdaptiveWidth();
         _activityTimer = DispatcherQueue.CreateTimer();
@@ -116,6 +121,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             CancelActiveTurn();
             _quotaRequest?.Cancel();
             ++_conversationGeneration;
+            _transcriptFollow = new();
             ++_quotaGeneration;
             UnsubscribeSettingsChanged();
             EndDrawerIntro();
@@ -823,6 +829,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
         if (_isResettingConversation) return;
         _isResettingConversation = true;
+        _transcriptFollow = new();
         _scrollOnOpen = false;
         ConversationReset?.Invoke(this, EventArgs.Empty);
         int resetGeneration = ++_conversationGeneration;
@@ -1086,6 +1093,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         MessagesPanel.Visibility = Visibility.Visible;
 
+        _transcriptFollow = new();
         string transcriptText = turnAttachments.Length == 0 ? text : text + Environment.NewLine + string.Join(Environment.NewLine, turnAttachments.Select(file => "[" + file.FileName + "]"));
         if (resume is null || _orchestrator.History.LastOrDefault()?.Role != "tool") AppendUserBubble(transcriptText);
         var (assistantBubbleText, toolStack, actionStack) = AppendAssistantBubblePlaceholder();
@@ -1112,8 +1120,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         var streamedBuffer = new AiStreamPreview();
         var dispatcher = DispatcherQueue;
         var previewTimer = dispatcher.CreateTimer();
-        previewTimer.Interval = TimeSpan.FromMilliseconds(40);
-        previewTimer.IsRepeating = false;
+        var memes = AiOfficialMemeCatalog.Empty;
 
         int turnGeneration = _conversationGeneration;
         long revision = ++_turnRevision;
@@ -1127,8 +1134,11 @@ public sealed partial class AiChatDrawerPane : UserControl
         bool ActiveTurn() => !turnEnded && CurrentTurn();
         void RenderPreview(DispatcherQueueTimer sender, object args)
         {
-            if (!ActiveTurn()) return;
-            assistantBubbleText.Text = AiReplyPresentation.Streaming(streamedBuffer.Snapshot());
+            if (!ActiveTurn() || sender != previewTimer) return;
+            string preview = AiReplyPresentation.Streaming(streamedBuffer.Snapshot());
+            if (preview.Contains('[')) preview = memes.ParseAssistantReply(turnMode, preview).Text;
+            if (string.IsNullOrWhiteSpace(preview)) return;
+            assistantBubbleText.Text = preview;
             if (_activityActive)
             {
                 timeline.Finish(ActivityText("aiActivityDone"));
@@ -1137,7 +1147,66 @@ public sealed partial class AiChatDrawerPane : UserControl
             }
             ScrollToBottom();
         }
-        previewTimer.Tick += RenderPreview;
+        void BindPreviewTimer()
+        {
+            previewTimer.Interval = TimeSpan.FromMilliseconds(40);
+            previewTimer.IsRepeating = false;
+            previewTimer.Tick += RenderPreview;
+        }
+        BindPreviewTimer();
+
+        void ReportTool(AiToolExecutionUpdate update)
+        {
+            void Render()
+            {
+                if (!ActiveTurn()) return;
+                timeline.Tool(update);
+                if (update.IsCompleted) timeline.Think();
+                ScrollToBottom();
+            }
+            // A cached tool and the next response may complete in the same UI turn.
+            if (dispatcher.HasThreadAccess) Render();
+            else dispatcher.TryEnqueue(Render);
+        }
+
+        async Task CommitPreambleAsync(string roundText, CancellationToken token)
+        {
+            var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!dispatcher.TryEnqueue(() =>
+            {
+                try
+                {
+                    if (!ActiveTurn() || token.IsCancellationRequested)
+                    {
+                        committed.TrySetCanceled(token);
+                        return;
+                    }
+                    // A timer tick or scheduled start may still be queued for this round.
+                    // Give the next round a distinct buffer and timer before allowing tools to run.
+                    previewTimer.Stop();
+                    previewTimer.Tick -= RenderPreview;
+                    streamedBuffer = new AiStreamPreview();
+                    previewTimer = dispatcher.CreateTimer();
+                    BindPreviewTimer();
+                    assistantBubbleText.Text = string.Empty;
+                    string note = AiReplyPresentation.StripActions(memes.ParseAssistantReply(turnMode, roundText).Text, out _).Trim();
+                    if (note.Length != 0)
+                    {
+                        if (timeline.HasSteps)
+                        {
+                            timeline.Finish(ActivityText("aiActivityDone"));
+                            timeline = new TurnTimeline(this, toolStack, text);
+                        }
+                        timeline.InsertNote(toolStack, note);
+                        timeline.Think();
+                        ScrollToBottom();
+                    }
+                    committed.TrySetResult();
+                }
+                catch (Exception ex) { committed.TrySetException(ex); }
+            })) throw new OperationCanceledException(token);
+            await committed.Task.WaitAsync(token).ConfigureAwait(false);
+        }
 
         try
         {
@@ -1169,16 +1238,15 @@ public sealed partial class AiChatDrawerPane : UserControl
                 }),
                 OnTextDelta = chunk =>
                 {
-                    if (ct.IsCancellationRequested || !streamedBuffer.Append(chunk)) return;
-                    dispatcher.TryEnqueue(() => { if (ActiveTurn()) previewTimer.Start(); });
+                    var buffer = streamedBuffer;
+                    if (ct.IsCancellationRequested || !buffer.Append(chunk)) return;
+                    dispatcher.TryEnqueue(() =>
+                    {
+                        if (ActiveTurn() && buffer == streamedBuffer) previewTimer.Start();
+                    });
                 },
-                OnToolUpdate = update => dispatcher.TryEnqueue(() =>
-                {
-                    if (!ActiveTurn()) return;
-                    timeline.Tool(update);
-                    if (update.IsCompleted) timeline.Think();
-                    ScrollToBottom();
-                }),
+                OnToolPreambleAsync = CommitPreambleAsync,
+                OnToolUpdate = ReportTool,
                 OnQuotaUpdated = quota => dispatcher.TryEnqueue(() =>
                 {
                     if (!CurrentTurn()) return;
@@ -1208,7 +1276,6 @@ public sealed partial class AiChatDrawerPane : UserControl
                 })
             };
 
-            var memes = AiOfficialMemeCatalog.Empty;
             if (resume is not null)
                 await _orchestrator.ResumeConclusionAsync(operation!, callbacks, ct).ConfigureAwait(true);
             else if (localSettings || localShaders)
@@ -1229,12 +1296,11 @@ public sealed partial class AiChatDrawerPane : UserControl
             // Only assistant text from this turn belongs in the reply, never tool payloads.
             turnEnded = true;
             int turnStart = _orchestrator.LastTurnStart;
-            string finalText = string.Concat(_orchestrator.History.Skip(turnStart)
-                .Where(message => message.Role == "assistant").Select(message => message.Content));
-            if (finalText.Length == 0) finalText = streamedBuffer.Snapshot();
-            if (finalText.Length != 0 || imports.HasResults)
+            string finalText = AiReplyPresentation.FinalAnswer(_orchestrator.History, turnStart);
+            assistantBubbleText.Text = string.Empty;
+            var reply = memes.ParseAssistantReply(turnMode, finalText);
+            if (!string.IsNullOrWhiteSpace(finalText) || imports.HasResults)
             {
-                var reply = memes.ParseAssistantReply(turnMode, finalText);
                 RenderAnswer(assistantBubbleText, CleanAssistantTextAndRenderActions(reply.Text, actionStack, text, imports));
                 await RenderOfficialMemesAsync(reply.Memes, actionStack, turnGeneration, ct);
             }
@@ -1254,18 +1320,18 @@ public sealed partial class AiChatDrawerPane : UserControl
                 saved.Click += async (_, _) => await ShowMemoryDialogAsync();
                 actionStack.Children.Add(saved);
             }
-            if (string.IsNullOrWhiteSpace(assistantBubbleText.Text) && actionStack.Children.Count == 0)
-                assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。" );
-            LastReplySucceeded = !string.IsNullOrWhiteSpace(finalText) || actionStack.Children.Count > 0;
-            endStatus = string.IsNullOrWhiteSpace(_orchestrator.History.LastOrDefault()?.Content) ? "empty" : "completed";
+            LastReplySucceeded = !string.IsNullOrWhiteSpace(finalText) &&
+                (!string.IsNullOrWhiteSpace(assistantBubbleText.Text) || actionStack.Children.Count > 0);
+            if (!LastReplySucceeded) assistantBubbleText.Text = T("aiEmptyReply", "模型未返回文本。");
+            endStatus = LastReplySucceeded ? "completed" : "empty";
             if (endStatus == "completed" && operation is not null)
             {
-                string advice = AiReplyPresentation.StripActions(finalText, out _);
+                string advice = AiReplyPresentation.StripActions(reply.Text, out _);
                 operation = operation with { Answer = AiTurnRecovery.Clean(advice, 700), Updated = DateTimeOffset.UtcNow };
             }
             ShowActivityTerminal("done");
-            LiveAnnouncementText.Text = T("aiResponseAvailable", "AI 回复已就绪。");
-            if ((!_isOpen || _isClosing) && CurrentTurn())
+            LiveAnnouncementText.Text = LastReplySucceeded ? T("aiResponseAvailable", "AI 回复已就绪。") : assistantBubbleText.Text;
+            if (LastReplySucceeded && (!_isOpen || _isClosing) && CurrentTurn())
                 NotifyBackgroundReply(turnSettings, turnStart, memes);
         }
         catch (OperationCanceledException)
@@ -1323,7 +1389,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 _ => apiEx.Message
             };
             ShowErrorInfoBar(apiEx.ErrorCode, message, apiEx.QuotaStatus);
-            if (string.IsNullOrWhiteSpace(assistantBubbleText.Text))
+            if (apiEx.ErrorCode is "invalid_tool_call" or "stream_incomplete" || string.IsNullOrWhiteSpace(assistantBubbleText.Text))
                 assistantBubbleText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                     T("aiFailure", "请求未完成：{0}"), message);
             LiveAnnouncementText.Text = T("aiRequestError", "AI 请求未完成");
@@ -1848,19 +1914,21 @@ public sealed partial class AiChatDrawerPane : UserControl
         }
     }
 
-    private bool _scrollQueued;
+    private AiTranscriptFollow _transcriptFollow = new();
 
     private void ScrollToBottom()
     {
+        var follow = _transcriptFollow;
+        if (!follow.Following || follow.ScrollQueued) return;
         if (!_isOpen || _isClosing)
         {
             _scrollOnOpen = true;
             return;
         }
-        if (_scrollQueued) return;
-        _scrollQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        follow.ScrollQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            _scrollQueued = false;
+            follow.ScrollQueued = false;
+            if (follow != _transcriptFollow || !follow.Following || !IsLoaded || !_isOpen || _isClosing) return;
             ChatScrollViewer.ChangeView(null, ChatScrollViewer.ScrollableHeight, null, disableAnimation: true);
         });
     }

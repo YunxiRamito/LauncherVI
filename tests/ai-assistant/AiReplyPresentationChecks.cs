@@ -95,6 +95,19 @@ internal static class AiReplyPresentationChecks
         check(AiComposerSubmission.CanDiagnose(true, false, true, false, true, true),
             "Explicit diagnosis can leave a saved chat without consuming the draft");
         var preview = new AiStreamPreview();
+        check(!preview.Append(""), "An empty delta never schedules a preview");
+        var follow = new AiTranscriptFollow();
+        follow.ViewChanged(240, 240);
+        follow.ViewChanged(240, 480);
+        check(follow.Following, "Growing text alone keeps automatic following active");
+        follow.ViewChanged(170, 480);
+        follow.ViewChanged(170, 880);
+        follow.ViewChanged(260, 880);
+        check(!follow.Following, "Reading earlier text suspends following even after more text arrives");
+        follow.ViewChanged(875, 880);
+        check(follow.Following, "Returning to the bottom resumes following");
+        follow.ViewChanged(600, 880);
+        check(!follow.Following && new AiTranscriptFollow().Following, "Sending or switching starts a fresh scroll state");
         int renders = 0;
         Parallel.For(0, 512, _ => { if (preview.Append("a")) Interlocked.Increment(ref renders); });
         check(renders == 1 && preview.Snapshot() == new string('a', 512),

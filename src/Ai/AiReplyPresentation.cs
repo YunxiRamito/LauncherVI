@@ -87,6 +87,12 @@ internal static class AiReplyPresentation
         return !buffer.TryAppend(text) || !buffer.TryFinish();
     }
 
+    // Only the last non-tool reply can supply actions, a notification or a retest suggestion.
+    internal static string FinalAnswer(IReadOnlyList<AiChatMessage> history, int turnStart) =>
+        turnStart >= 0 && turnStart < history.Count - 1 && history[turnStart].Role == "user" &&
+        history[^1] is { Role: "assistant", ToolCalls: null, ToolCallId: null, ToolName: null } final
+            ? final.Content : "";
+
     // Keep markers inside code examples literal, even when a real button follows the example.
     internal static int MetadataOffset(string text)
     {

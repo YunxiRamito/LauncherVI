@@ -62,6 +62,8 @@ internal sealed record AiTurnCallbacks
     public Action? OnContextTrimmed { get; init; }
     public Action<long?, double?>? OnUsage { get; init; }
     public Action<string>? OnTextDelta { get; init; }
+    // Transfer a validated round's visible text to the transcript before dispatch.
+    public Func<string, CancellationToken, Task>? OnToolPreambleAsync { get; init; }
     public Action<AiToolExecutionUpdate>? OnToolUpdate { get; init; }
     public Action<AiQuotaStatus>? OnQuotaUpdated { get; init; }
     public Action<AiModerationEvent>? OnModeration { get; init; }
@@ -486,6 +488,8 @@ internal sealed class AiChatOrchestrator
         string systemPrompt = BuildByokSystemPrompt(settings, turnState) + "\n\n" + AiHarnessReplyContract.ActionInstructions;
         string decryptedKey = settings.Mode == AiServiceMode.Custom ? settings.GetDecryptedApiKey() : string.Empty;
         JsonObject? launcherContext = official ? BuildOfficialLauncherContext(noTools ? null : memes, turnState) : null;
+        if (launcherContext is not null && callbacks.OnToolPreambleAsync is not null && !noTools)
+            launcherContext["progressNotes"] = true;
         var operation = official ? callbacks.Operation : null;
         if (operation is not null) launcherContext!["jingjingTurn"] = operation.Metadata();
         string? diagnosticEvidence = null;
@@ -522,7 +526,11 @@ internal sealed class AiChatOrchestrator
             performance.Describe(roundTools, settings.AllowLauncherTools);
             imports.Describe(roundTools);
             var advertised = roundTools?.Select(t => t!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-            if (finalOnly && launcherContext is not null) launcherContext["finalAnswerOnly"] = true;
+            if (finalOnly && launcherContext is not null)
+            {
+                launcherContext.Remove("progressNotes");
+                launcherContext["finalAnswerOnly"] = true;
+            }
             var assistantText = new AiReplyPresentation.ReplyBuffer(callbacks.OnTextDelta);
             var pendingToolCalls = new List<AiToolCall>();
             AiApiException? streamError = null;
@@ -615,8 +623,16 @@ internal sealed class AiChatOrchestrator
             }
             else
             {
+                string prompt = systemPrompt;
+                if (finalOnly)
+                    prompt += "\nFinish now using the existing results. State what remains unresolved. Do not call tools.";
+                else if (callbacks.OnToolPreambleAsync is not null && roundTools is { Count: > 0 })
+                    prompt += (toolRounds == 0
+                        ? "\nFor a lengthy or multi-step task, briefly say what you will check before the first tool call."
+                        : "\nOnly add a progress note before another tool call if you have a new finding, a change in direction, or a meaningful delay.") +
+                        " Use one natural sentence in the user's language in the same response as the native tool call. No raw tool syntax, internal reasoning, buttons or claims of success. Answer simple questions directly.";
                 await AiProtocolClient.StreamCustomChatAsync(
-                    settings, decryptedKey, finalOnly ? systemPrompt + "\nFinish now using the existing results. State what remains unresolved. Do not call tools." : systemPrompt,
+                    settings, decryptedKey, prompt,
                     requestHistory, roundTools, HandleEvent, ct, attachments, reasoningEffort).ConfigureAwait(false);
             }
 
@@ -648,11 +664,15 @@ internal sealed class AiChatOrchestrator
                 pendingToolCalls.Clear();
             }
 
+            string roundText = assistantText.ToString();
+            if (pendingToolCalls.Count > 0 && roundText.Length > 0 && callbacks.OnToolPreambleAsync is { } beforeTools)
+                await beforeTools(roundText, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             if (turnSession != SessionId) throw new OperationCanceledException(ct);
             history.Add(new AiChatMessage
             {
                 Role = "assistant",
-                Content = assistantText.ToString(),
+                Content = roundText,
                 ToolCalls = pendingToolCalls.Count > 0 ? pendingToolCalls : null,
                 ReasoningContent = reasoningContent
             });

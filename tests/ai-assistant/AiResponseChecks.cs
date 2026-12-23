@@ -32,6 +32,7 @@ internal static class AiResponseChecks
               AiErrorGuidance.ForOfficialStreamCode("unrecognized") == null,
             "Official stream error codes map to actionable localized guidance");
         await CheckOfficialStreamAsync(check);
+        await CheckProgressNotesAsync(check);
         async Task Reject(HttpContent content, bool stream, string name)
         {
             using (content)
@@ -177,6 +178,139 @@ internal static class AiResponseChecks
 
     }
 
+    private static async Task CheckProgressNotesAsync(Action<bool, string> check)
+    {
+        var chat = new AiChatOrchestrator();
+        var events = new List<string>();
+        var preview = new AiStreamPreview();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int requests = 0;
+        var callbacks = new AiTurnCallbacks
+        {
+            OnTextDelta = chunk => preview.Append(chunk),
+            OnToolPreambleAsync = async (text, token) =>
+            {
+                if (events.Count == 0)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                }
+                check(text == preview.Snapshot(), "A tool round hands over exactly its own streamed text");
+                preview = new AiStreamPreview();
+                events.Add(AiReplyPresentation.StripActions(text, out _));
+            },
+            OnToolUpdate = update => events.Add((update.IsCompleted ? "done-" : "start-") + update.ToolName)
+        };
+        var run = chat.SendUserMessageCoreAsync("diagnose", LauncherAiSettings.Defaults, callbacks,
+            (_, _, emit, _) =>
+            {
+                switch (++requests)
+                {
+                    case 1:
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "first"));
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "[[launcher-actions]][][[/launcher-actions]]"));
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("1", "a", "{}"), new("2", "b", "{}")]));
+                        break;
+                    case 2:
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("3", "c", "{}")]));
+                        break;
+                    case 3:
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "second"));
+                        emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("4", "d", "{}")]));
+                        break;
+                    default:
+                        emit(new(AiStreamEventKind.Delta, DeltaText: "answer"));
+                        break;
+                }
+                emit(new(AiStreamEventKind.Done, FinishReason: requests < 4 ? "tool_calls" : "stop"));
+                return Task.CompletedTask;
+            }, (name, _, _) =>
+            {
+                events.Add(name);
+                return Task.FromResult((true, "{}", "ok"));
+            }, default);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        check(!run.IsCompleted && events.Count == 0 && chat.History.Count == 0 && requests == 1,
+            "No dispatch or publication while the UI is accepting the first note");
+        release.SetResult();
+        check(await run == 3 && requests == 4 && events.SequenceEqual([
+            "first", "start-a", "a", "done-a", "start-b", "b", "done-b", "start-c", "c", "done-c",
+            "second", "start-d", "d", "done-d"]),
+            "Fast multi-tool rounds need one note per spoken round, no invented note or extra model call");
+        check(preview.Snapshot() == "answer" && AiReplyPresentation.FinalAnswer(chat.History, chat.LastTurnStart) == "answer",
+            "Only the final answer supplies reply text, with no earlier actions or preambles");
+        var previous = chat.History.ToArray();
+        int executed = 0;
+        using var cancel = new CancellationTokenSource();
+        bool cancelled = false;
+        try
+        {
+            await chat.SendUserMessageCoreAsync("diagnose again", LauncherAiSettings.Defaults, new()
+            {
+                OnToolPreambleAsync = (_, _) => { cancel.Cancel(); return Task.CompletedTask; }
+            }, (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.Delta, DeltaText: "pending"));
+                emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("5", "late", "{}")]));
+                emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                return Task.CompletedTask;
+            }, (_, _, _) => { executed++; return Task.FromResult((true, "{}", "ok")); }, cancel.Token);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { cancelled = true; }
+        check(cancelled && executed == 0 && chat.History.SequenceEqual(previous),
+            "Cancellation at the UI handoff prevents tool execution and publication");
+
+        preview = new AiStreamPreview();
+        int emptyRequests = 0;
+        await chat.SendUserMessageCoreAsync("diagnose again", LauncherAiSettings.Defaults, callbacks,
+            (_, _, emit, _) =>
+            {
+                if (++emptyRequests == 1)
+                {
+                    emit(new(AiStreamEventKind.Delta, DeltaText: "progress"));
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("6", "e", "{}")]));
+                }
+                emit(new(AiStreamEventKind.Done, FinishReason: emptyRequests == 1 ? "tool_calls" : "stop"));
+                return Task.CompletedTask;
+            }, (_, _, _) => Task.FromResult((true, "{}", "ok")), default);
+        check(emptyRequests == 2 && AiReplyPresentation.FinalAnswer(chat.History, chat.LastTurnStart) == "" &&
+            AiReplyPresentation.FinalAnswer(chat.History.SkipLast(1).ToArray(), chat.LastTurnStart) == "" &&
+            AiReplyPresentation.FinalAnswer(chat.History.SkipLast(2).ToArray(), chat.LastTurnStart) == "",
+            "Empty, interrupted and pending-tool endings cannot reuse a note as the answer");
+
+        try
+        {
+            AiProtocolClient.StreamHandler = (_, _, emit, _) =>
+            {
+                emit(new(AiStreamEventKind.Delta, DeltaText: "direct"));
+                return Task.CompletedTask;
+            };
+            var settings = LauncherAiSettings.Defaults with { AllowWebsiteMcp = false };
+            var direct = new AiChatOrchestrator();
+            await direct.SendUserMessageAsync("inspect my launcher", settings, callbacks, default);
+            check(AiProtocolClient.SentContext?["progressNotes"]?.GetValue<bool>() == true &&
+                AiReplyPresentation.FinalAnswer(direct.History, direct.LastTurnStart) == "direct",
+                "A capable client advertises notes while a direct response stays unchanged");
+            await direct.SendUserMessageAsync("inspect my launcher", settings, new(), default);
+            check(AiProtocolClient.SentContext?["progressNotes"] == null, "Legacy consumers do not advertise notes");
+            await direct.SendUserMessageAsync("你好", settings, callbacks, default);
+            check(AiProtocolClient.SentContext?["progressNotes"] == null, "No progress instruction on a greeting");
+            var custom = new AiChatOrchestrator();
+            var customSettings = settings with { Mode = AiServiceMode.Custom, AllowLauncherTools = true };
+            await custom.SendUserMessageAsync("inspect my launcher", customSettings, callbacks, default);
+            check(AiProtocolClient.SentPrompt?.Contains("before the first tool call") == true,
+                "A capable custom client requests a short note in the same native tool response");
+            await custom.SendUserMessageAsync("inspect my launcher", customSettings, new(), default);
+            check(AiProtocolClient.SentPrompt?.Contains("before the first tool call") == false,
+                "A custom caller without a note callback keeps the original prompt");
+            direct.AppendLocalTurn("settings", "local summary", true);
+            check(AiReplyPresentation.FinalAnswer(direct.History, direct.LastTurnStart) == "local summary",
+                "Local overviews are still final replies");
+        }
+        finally { AiProtocolClient.StreamHandler = null; }
+    }
+
     private static async Task CheckOfficialStreamAsync(Action<bool, string> check)
     {
         Uri[] origins = [new("https://first.invalid"), new("https://second.invalid")];
@@ -281,7 +415,8 @@ internal static class AiResponseChecks
             try
             {
                 await chat.SendUserMessageCoreAsync("diagnose", LauncherAiSettings.Defaults,
-                    new() { OnTextDelta = delta => visible.Append(delta) }, (_, _, emit, _) =>
+                    new() { OnTextDelta = delta => visible.Append(delta),
+                        OnToolPreambleAsync = (_, _) => throw new InvalidOperationException("Leaked invalid note") }, (_, _, emit, _) =>
                 {
                     emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}")]));
                     foreach (char ch in "开始检查。" + leak)
@@ -317,7 +452,10 @@ internal static class AiResponseChecks
             bool rejected = false;
             try
             {
-                await chat.SendUserMessageCoreAsync("do not retain", LauncherAiSettings.Defaults, new(), (_, _, emit, _) =>
+                await chat.SendUserMessageCoreAsync("do not retain", LauncherAiSettings.Defaults, new()
+                {
+                    OnToolPreambleAsync = (_, _) => throw new InvalidOperationException("Published invalid batch")
+                }, (_, _, emit, _) =>
                 {
                     if (invoked > 0)
                     {
