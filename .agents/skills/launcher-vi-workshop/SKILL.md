@@ -1,11 +1,11 @@
 ---
 name: launcher-vi-workshop
-description: Author, test, and package Launcher VI extensions — plugins (LauncherVI.PluginApi v8 with frozen v6/v7 compat), game Mods (ZIP & IModProvider), and .vitheme theme packs — plus ramirinkovi:// deep links and LauncherVI-devtools single-copy debugging.
+description: Author, test, and package Launcher VI extensions — plugins (LauncherVI.PluginApi v10 with IPluginHostV8 compatibility), game Mods (ZIP & IModProvider), and .vitheme theme packs — plus ramirinkovi:// deep links and LauncherVI-devtools single-copy debugging.
 ---
 
 # Launcher VI 创意工坊扩展开发指南（插件 / Mod / 主题包）
 
-本技能随 `LauncherVI.exe` 一并安装在启动器目录的 `.agents/skills/` 下，涵盖 **启动器插件（`LauncherVI.PluginApi` v8）**、**游戏 Mod（ZIP 与 `IModProvider`）**、**`.vitheme` 主题包**、**`ramirinkovi://` 深度链接** 以及 **本地单副本调试规范**。
+本技能随 `LauncherVI.exe` 一并安装在启动器目录的 `.agents/skills/` 下，涵盖 **启动器插件（`LauncherVI.PluginApi` v10）**、**游戏 Mod（ZIP 与 `IModProvider`）**、**`.vitheme` 主题包**、**`ramirinkovi://` 深度链接** 以及 **本地单副本调试规范**。
 
 官网在线文档与投稿入口：`https://vi.ramirinko.top/workshop/docs/` 与 `https://vi.ramirinko.top/workshop/`。
 
@@ -41,10 +41,10 @@ description: Author, test, and package Launcher VI extensions — plugins (Launc
 
 ---
 
-## 2. 启动器插件开发（`LauncherVI.PluginApi` v8）
+## 2. 启动器插件开发（`LauncherVI.PluginApi` v10）
 
 ### 2.1 契约版本与前后兼容规则（`PluginContract`）
-- 当前宿主契约版本：`PluginContract.Version = 8`（仅引用 `LauncherVI.PluginApi.dll`，**禁止**直接引用 `LauncherVI.exe` / `LauncherVI.dll`）。
+- 当前宿主契约版本：`PluginContract.Version = 10`（仅引用 `LauncherVI.PluginApi.dll`，**禁止**直接引用 `LauncherVI.exe` / `LauncherVI.dll`）。
 - **核心推荐接口 `IPluginHostV8`**（仅 6 个稳定成员，供长期演化）：
   - `Manifest`（已校验的 `PluginManifest`）
   - `Log`（`IPluginLog`，归类写入启动器日志）
@@ -52,10 +52,10 @@ description: Author, test, and package Launcher VI extensions — plugins (Launc
   - `Services`（`IPluginServices` 强类型服务容器：`TryGet<T>()` / `Get<T>()` / `Has<T>()`）
   - `HasCapability(string capability)`
   - `RequestRefresh()`（通知宿主合并重绘组件，支持高频调用）
-- **向后兼容承诺**：旧的 `IPluginHost`（v6/v7 形态）在 v8 中**冻结保留、不删除任何成员**（v9 前不删），老插件零改动即可继续加载；新插件可在 `ILauncherPlugin.Initialize(IPluginHost host)` 中直接调用 `host.Services.Get<IPluginHostV8>()` 或统一通过 `host.Services.TryGet<T>()` 获取服务。
+- `IPluginHost` 保留旧接口。使用 `host.Services` 查询宿主能力，服务不可用时需提供降级路径。v9 增加 `IPluginNotifications`。v10 增加 `ICommandProviderV10` 参数化命令、`UiNode` 扩展、`IModBridgeService` 和 `IPluginDialogService`。
 - **清单版本号必填**：
-  - `contractVersion`：编译所针对的契约版本（新插件填 `8`；省略或 `0` 虽兼容加载但会记告警，且无法防护未来不兼容）。
-  - `minimumContractVersion`：插件依赖的最低契约版本（例如用到 `Services` 填 `7`，用到 `IPluginHostV8` 填 `8`），避免在旧启动器上加载后才抛出 `MissingMethodException`。
+  - `contractVersion` 填编译所用的契约版本。用本版 `LauncherVI.PluginApi.dll` 编译时填 `10`。旧宿主会拒绝高于自身契约版本的声明。
+  - `minimumContractVersion` 填实际需要的最低版本。例如仅依赖 `IPluginHostV8` 可填 `8`，必须使用 v10 新接口则填 `10`。它不能高于 `contractVersion`，也不会让旧宿主绕过版本检查。
 
 ### 2.2 `plugin.json` 清单规范
 
@@ -68,7 +68,7 @@ description: Author, test, and package Launcher VI extensions — plugins (Launc
   "description": "One-line summary safe to display as-is.",
   "entryAssembly": "MyPlugin.dll",
   "entryType": "MyPlugin.PluginEntry",
-  "contractVersion": 8,
+  "contractVersion": 10,
   "minimumContractVersion": 8,
   "defaultEnabled": true,
   "overlay": false,

@@ -331,6 +331,11 @@ internal sealed class UpdateSettings
         _ => ModeSilent,
     };
 
+    // Older configurations can disable automatic checks before a mode was saved.
+    internal string EffectiveMode() =>
+        !AutoCheck && string.Equals(Mode, ModeSilent, StringComparison.OrdinalIgnoreCase)
+            ? ModeManual : NormalizeMode(Mode);
+
     public bool AutoCheck { get; set; } = true;
     public int IntervalMinutes { get; set; } = 60;
     public bool AutoApply { get; set; }

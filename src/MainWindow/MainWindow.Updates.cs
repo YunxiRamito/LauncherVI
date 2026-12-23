@@ -89,13 +89,7 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
-    private string EffectiveUpdateMode()
-    {
-        var updates = LauncherRuntime.Settings.Updates;
-        if (!updates.AutoCheck && string.Equals(updates.Mode, UpdateSettings.ModeSilent, StringComparison.OrdinalIgnoreCase))
-            return UpdateSettings.ModeManual;
-        return UpdateSettings.NormalizeMode(updates.Mode);
-    }
+    private string EffectiveUpdateMode() => LauncherRuntime.Settings.Updates.EffectiveMode();
 
     private async Task<bool> LoadStagedUpdateOnStartupAsync(bool applyAutomatically)
     {
