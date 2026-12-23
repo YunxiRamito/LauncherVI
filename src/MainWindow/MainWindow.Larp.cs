@@ -165,7 +165,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<bool> TryRestartLarpAsync(LaunchPlan recovery, string repo, GpuAdapter? gpu)
+    private async Task<bool> TryRestartLarpAsync(LaunchPlan recovery, string repo, GpuAdapter? gpu, string? runPortDir)
     {
         var output = new LauncherLarpLaunch.Output();
         try
@@ -187,7 +187,7 @@ public sealed partial class MainWindow
             MarkPluginSessionStarted(process);
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("launchLarpRecovery"));
-            _ = WatchGameExitAsync(process, recovery, repo, output, gpu, larpRetried: true);
+            _ = WatchGameExitAsync(process, recovery, repo, output, gpu, larpRetried: true, runPortDir: runPortDir);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

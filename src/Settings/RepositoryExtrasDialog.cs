@@ -21,7 +21,8 @@ internal sealed record PendingRepositoryExtra(
     long SizeBytes,
     string? ModId = null,
     bool Migrate = false,
-    string[]? Requires = null);
+    string[]? Requires = null,
+    bool DefaultMigration = false);
 
 internal enum RepositoryExtrasDialogAction
 {
@@ -154,6 +155,14 @@ internal static class RepositoryExtrasDialog
                 panel.Children.Add(header);
             }
 
+            if (sectionItems.Any(item => item.Migrate))
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = text.Get("modsTransferNote"), TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12, Foreground = mutedBrush, Margin = new Thickness(2, 0, 2, 4),
+                });
+            }
             var itemsPanel = new StackPanel { Spacing = 6 };
             foreach (PendingRepositoryExtra item in sectionItems)
             {
@@ -203,7 +212,7 @@ internal static class RepositoryExtrasDialog
                 var box = new CheckBox
                 {
                     Content = itemContent,
-                    IsChecked = defaultChecked || item.Migrate,
+                    IsChecked = defaultChecked || item.DefaultMigration,
                     MinWidth = 0,
                     MinHeight = 0,
                     Padding = hasDescription ? new Thickness(8, 5, 0, 2) : new Thickness(8, 0, 0, 0),
@@ -213,6 +222,7 @@ internal static class RepositoryExtrasDialog
                 };
                 AutomationProperties.SetAutomationId(box, "ExtraItem_" + item.Extra.Id);
                 AutomationProperties.SetName(box, item.Title);
+                if (item.Migrate) AutomationProperties.SetHelpText(box, item.Description);
 
                 itemsPanel.Children.Add(new Border
                 {

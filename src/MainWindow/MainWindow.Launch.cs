@@ -1264,6 +1264,8 @@ public sealed partial class MainWindow
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));
                 return;
             }
+            if (!exitedBeforeWindow && !_forceStoppedByUser)
+                LauncherSettingsStore.RecordLaunchedDirectory(repo, installed.PortDir);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
             SetLaunchHint(_text.Get("launchRunning"));
             _watchedGameProcess = _gameProcess;
@@ -2197,7 +2199,7 @@ public sealed partial class MainWindow
             foreach (PendingRepositoryExtra item in pending)
             {
                 bool install = chosen.Contains(item.Extra.Id)
-                               || (!unchosen.Contains(item.Extra.Id) && (!item.Extra.IsMod || item.Migrate));
+                               || (!unchosen.Contains(item.Extra.Id) && (!item.Extra.IsMod || item.DefaultMigration));
                 if (install)
                     remembered.Add(item);
                 else
@@ -2369,7 +2371,11 @@ public sealed partial class MainWindow
                     using (EnterPreLaunchDialogScope()) await ShowErrorDialogAsync(_text.Get("settingsWorkshop"), warnings);
                 }
             }
-            finally { StopStage(); }
+            finally
+            {
+                StopStage();
+                ReportModTransfers(job, repo, mods.Transfers);
+            }
         }
         StopStage();
         return true;
@@ -2652,6 +2658,10 @@ public sealed partial class MainWindow
             var diagnosis = LauncherLaunch.DescribeExitCode(code);
             if (code == 0)
             {
+                // Recovery launches skip the normal window wait. Preserve the original build
+                // even when the launcher's current selection changed while the process ran.
+                if (runPortDir != null && !exitedBeforeWindow)
+                    LauncherSettingsStore.RecordLaunchedDirectory(repo, runPortDir);
                 SetLaunchHint(null);
                 RestoreFromGameMinimize();
                 return;
@@ -2688,7 +2698,7 @@ public sealed partial class MainWindow
             var larpFailures = larpOutput?.Failures ?? LauncherLarpLaunch.Failure.None;
             if (larpOutput is not null && _gameProcess is null && !_lifetime.IsCancellationRequested
                 && LauncherLarpLaunch.RecoveryPlan(plan, larpGpu, code, larpFailures, larpRetried) is { } recovery
-                && await TryRestartLarpAsync(recovery, repo, larpGpu))
+                && await TryRestartLarpAsync(recovery, repo, larpGpu, runPortDir))
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(
                     code,
@@ -2708,7 +2718,7 @@ public sealed partial class MainWindow
                     false,
                     BuildTelemetryCrashSummary(code, larpFailures, larpOutput?.LastPipelineHash, null, null, null, benchmarkFpsObserver?.DetectedErrorSummary)));
                 outcomeReported = true;
-                await RetryWithSeriesSAsync(plan, adapter, repo);
+                await RetryWithSeriesSAsync(plan, adapter, repo, runPortDir);
                 return;
             }
 

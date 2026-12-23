@@ -103,7 +103,7 @@ internal static class ModBindingChecks
         menu.Save(values);
         Require(File.ReadAllText(store) == """{"enabled":false}""", "script initialize");
 
-        // Both configs were created after installation. Only the DLL and script belong to the packages.
+        // The six player configs were created after installation and are absent from the package manifests.
         honor.InstallLayout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
         honor.Dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId];
         Put(Path.Combine(honor.InstalledPath, "scripts/.data/unrelated.json"), "{}");
@@ -146,6 +146,8 @@ internal static class ModBindingChecks
             }
             var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgrade, ledger, _ => null);
             Require(migrated.MigratedCount == 4, "config migration failed " + string.Join(", ", migrated.Warnings));
+            Require(migrated.Configs.Copied == (existing ? 4 : 6) && migrated.Configs.Preserved == (existing ? 2 : 0) &&
+                migrated.Configs.Missing == 0 && migrated.Configs.Failed == 0, "unexpected config counts " + migrated.Configs);
             string Read(string file) => File.ReadAllText(Path.Combine(upgrade.Directory, file));
             Require(Read("mods/native-input/native-bindings.ini") == "Jump=Space" &&
                 Read("mods/native-input/bindings.ini") == "Sensitivity=2", "JF bindings or mouse settings lost");
@@ -160,6 +162,66 @@ internal static class ModBindingChecks
             var copies = ledger.Load().Where(r => r.TargetBuildId == upgrade.BuildId).ToArray();
             Require(copies.Length == 4 && copies.All(r => r.Files.Count == 1 && r.FileHashes.Count == 1 &&
                 LauncherWorkshopStore.GetModHealth(r, true) == ModHealth.Ready), "player settings became package files");
+        }
+
+        {
+            InstalledBuild Build(string id, int day, string repo = "sample/preference")
+            {
+                var entry = new InstalledBuild { Repo = repo, Version = id, BuildId = id, FileName = "game.exe",
+                    Directory = Path.Combine(root, id), InstalledAt = $"2026-12-{day:D2}T00:00:00Z" };
+                Put(Path.Combine(entry.Directory, entry.FileName), "game");
+                return entry;
+            }
+            var used = Build("used", 1);
+            var newer = Build("newer", 2);
+            var upgrade = Build("upgrade", 3);
+            InstalledBuild[] builds = [upgrade, used, Build("foreign", 4, "sample/foreign"), newer];
+            Require(LauncherWorkshopStore.PreferredModDirectory(upgrade, used.Directory, builds) == used.Directory,
+                "last launched build should beat newer installs");
+            Require(LauncherWorkshopStore.PreferredModDirectory(upgrade, null, builds) == newer.Directory,
+                "fallback should select the newest other build in this repository");
+
+            var ledger = new LauncherWorkshopRegistry(Path.Combine(root, "choices.json"));
+            foreach (var entry in new[] { newer, used })
+            {
+                var source = Install(b.Id, entry.BuildId, "mods/native_input.dll");
+                source.TargetRepo = entry.Repo;
+                source.TargetVersion = entry.Version;
+                source.TargetBuildId = entry.BuildId;
+                source.InstalledAt = entry.InstalledAt;
+                source.FileHashes[source.Files[0]] = LauncherWorkshopStore.ComputeFileSha256(
+                    Path.Combine(entry.Directory, source.Files[0]));
+                Put(Jf(source), entry == used ? "MenuKey=F7" : "MenuKey=F9");
+                ledger.Upsert(source);
+            }
+            var chosen = ledger.Load().Single(r => r.TargetBuildId == used.BuildId);
+            var records = ledger.Load();
+            Require(LauncherWorkshopStore.DefaultModSources(upgrade, used.Directory, records, null, null)
+                .Single().Value.TargetBuildId == used.BuildId, "silent update ignored the last launch");
+            Require(LauncherWorkshopStore.DefaultModSources(upgrade, used.Directory, records,
+                new HashSet<string> { chosen.Id }, null).Count == 0, "silent update ignored opt-out");
+            Require(LauncherWorkshopStore.DefaultModSources(upgrade, null, records, null, null).Count == 0,
+                "silent update combined unrelated old versions");
+            Require(ModMenu.AvailableConfigs(chosen).SequenceEqual(["mods/native-input/native-input.ini"]),
+                "preview listed missing configuration files");
+            var sources = new Dictionary<string, WorkshopInstalledRecord> { [chosen.Id] = chosen };
+            ModMigrationSummary Migrate(InstalledBuild destination) => LauncherWorkshopStore.MigrateModsOnRepoUpgrade(
+                destination, ledger, _ => null, selectedIds: new HashSet<string> { chosen.Id }, sources: sources);
+            var preferredCopy = Migrate(upgrade);
+            Require(preferredCopy.MigratedCount == 1 && preferredCopy.Configs is { Copied: 1, Missing: 2, Failed: 0 } &&
+                File.ReadAllText(Path.Combine(upgrade.Directory, "mods/native-input/native-input.ini")) == "MenuKey=F7",
+                "migration ignored confirmed source");
+            var conflict = Build("blocked-config", 6);
+            Directory.CreateDirectory(Path.Combine(conflict.Directory, "mods/native-input/native-input.ini"));
+            var partial = Migrate(conflict);
+            Require(partial.MigratedCount == 1 && partial.Configs is { Copied: 0, Missing: 2, Failed: 1 } &&
+                partial.Warnings.Count == 1 && File.Exists(Jf(chosen)), "config conflict hid failure or lost source");
+            File.Delete(Path.Combine(used.Directory, chosen.Files[0]));
+            var retry = Build("retry", 5);
+            var skipped = Migrate(retry);
+            Require(skipped.MigratedCount == 0 && skipped.SkippedCount == 1 &&
+                !File.Exists(Path.Combine(retry.Directory, chosen.Files[0])) &&
+                !ledger.Load().Any(r => r.TargetBuildId == retry.BuildId), "invalid source silently replaced");
         }
 
         var cars = Install("community.palmshift", "cars", "bin/scripts/palmshift_rt.luau");

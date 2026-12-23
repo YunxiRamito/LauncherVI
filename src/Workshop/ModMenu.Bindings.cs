@@ -169,8 +169,15 @@ internal sealed partial record ModMenu
             yield return (root, file);
     }
 
+    internal static IEnumerable<string> AvailableConfigs(WorkshopInstalledRecord source)
+    {
+        foreach (var (root, file) in RuntimeConfigs(source))
+            if (LauncherPaths.TryResolveFileInside(source.InstalledPath, Path.Combine(root, file), out var path))
+                yield return Path.GetRelativePath(source.InstalledPath, path).Replace('\\', '/');
+    }
+
     // Resolve both anchors independently because an upgrade can move the VISE directory.
-    internal static IEnumerable<(string Source, string Destination)> GeneratedConfigs(
+    internal static IEnumerable<(string? Source, string Destination)> GeneratedConfigs(
         WorkshopInstalledRecord source, WorkshopInstalledRecord target)
     {
         if (!source.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase)) yield break;
@@ -178,11 +185,11 @@ internal sealed partial record ModMenu
         foreach (var (from, file) in RuntimeConfigs(source))
         {
             if (!destinations.TryGetValue(file, out var to) ||
-                !LauncherPaths.TryResolveFileInside(source.InstalledPath, Path.Combine(from, file), out var src) ||
+                !LauncherPaths.TryResolveInside(source.InstalledPath, Path.Combine(from, file), out var src) ||
                 !LauncherPaths.TryResolveInside(target.InstalledPath, Path.Combine(to, file), out var dst)) continue;
             var relative = Path.GetRelativePath(source.InstalledPath, src).Replace('\\', '/');
             if (!source.Files.Contains(relative, StringComparer.OrdinalIgnoreCase))
-                yield return (src, dst);
+                yield return (LauncherPaths.TryResolveFileInside(source.InstalledPath, src, out _) ? src : null, dst);
         }
     }
 

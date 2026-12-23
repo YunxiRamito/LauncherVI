@@ -251,7 +251,8 @@ public sealed partial class MainWindow
                 try
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, job.Token);
-                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token, download, deferMods: !silent).ConfigureAwait(true);
+                    outcome = await LauncherUpdates.ApplyAsync(job, repo, targetVersion, linked.Token, download, deferMods: !silent,
+                        reportMigration: summary => ReportModTransfers(job, repo, [summary])).ConfigureAwait(true);
                     if (!silent && outcome.Ok && outcome.Port is { } port)
                     {
                         var build = LauncherInstalledBuilds.Load().FirstOrDefault(b =>
@@ -311,6 +312,23 @@ public sealed partial class MainWindow
             ShowLauncherNotice("ports.failure", _text.Get("portUpdateList"), skippedReason);
         else if (!silent)
             ShowLauncherNotice("ports.done", _text.Get("portUpdateDone"), result.FormatSummary(_text.Get));
+    }
+
+    private void ReportModTransfers(LauncherJob job, string repo, IReadOnlyList<ModMigrationSummary> transfers)
+    {
+        int migrated = transfers.Sum(t => t.MigratedCount);
+        int skipped = transfers.Sum(t => t.SkippedCount);
+        bool warnings = transfers.Any(t => t.Warnings.Count != 0);
+        if (migrated + skipped == 0 && !warnings) return;
+        var message = string.Format(_text.Get("modsTransferCounts"), migrated, skipped) + "\n" +
+            string.Format(_text.Get("modsTransferSettings"), transfers.Sum(t => t.Configs.Copied),
+                transfers.Sum(t => t.Configs.Preserved), transfers.Sum(t => t.Configs.Missing),
+                transfers.Sum(t => t.Configs.Failed));
+        if (warnings) message += "\n" + _text.Get("modsTransferError");
+        foreach (var warning in transfers.SelectMany(t => t.Warnings)) job.Log(warning, "warn");
+        job.Log(message, warnings ? "warn" : "info");
+        if (!_closed)
+            ShowLauncherNotice("ports.mods-" + repo.Replace('.', '-'), _text.Get("modsTransferDone") + " · " + repo, message);
     }
 
     private void PortAutoCheckChanged(bool enabled)

@@ -154,7 +154,15 @@ internal sealed record ModMigrationSummary(
     int SkippedCount,
     IReadOnlyList<string> MigratedModNames,
     IReadOnlyList<string> Warnings,
-    bool AccessDenied = false);
+    bool AccessDenied = false)
+{
+    internal ModConfigTransfer Configs { get; init; } = new();
+}
+
+internal sealed class ModConfigTransfer
+{
+    internal int Copied, Preserved, Missing, Failed;
+}
 
 /// <summary>
 /// Persists exact installed Workshop plugin &amp; mod records in <c>workshop-installed.json</c> (v2 schema,

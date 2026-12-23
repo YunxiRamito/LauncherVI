@@ -419,6 +419,10 @@ internal sealed class LaunchStats
     public int Launches { get; set; }
     public string LastLaunchAt { get; set; } = string.Empty;
     public string LastPrecompileAt { get; set; } = string.Empty;
+
+    // A hint for choosing among registered installations, never a file-copy authority.
+    public Dictionary<string, string> LastLaunchedDirectories { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    internal string? LastLaunchedDirectory(string repo) => LastLaunchedDirectories.GetValueOrDefault(repo);
 }
 
 internal sealed class TelemetrySettings
@@ -1251,6 +1255,12 @@ internal sealed class LauncherSettings
         Installed ??= new Dictionary<string, InstalledPort>(StringComparer.OrdinalIgnoreCase);
         SeenVersions ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         Stats ??= new LaunchStats();
+        var lastLaunched = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (repo, directory) in Stats.LastLaunchedDirectories ?? [])
+            if (!string.IsNullOrWhiteSpace(repo) && !string.IsNullOrWhiteSpace(directory) &&
+                Path.IsPathFullyQualified(directory))
+                lastLaunched[repo] = directory;
+        Stats.LastLaunchedDirectories = lastLaunched;
 
         Notifications ??= new();
         Notifications.Switches ??= new();
@@ -1416,6 +1426,20 @@ internal static class LauncherSettingsStore
                 Register();
             else
                 LauncherPaths.ReplaceDirectory(stagedDirectory, entry.PortDir, Register);
+        }
+    }
+
+    internal static void RecordLaunchedDirectory(string repo, string directory)
+    {
+        if (string.IsNullOrWhiteSpace(repo) || !Path.IsPathFullyQualified(directory)) return;
+        lock (Gate)
+        {
+            var settings = Current;
+            if (string.Equals(settings.Stats.LastLaunchedDirectory(repo), directory, StringComparison.OrdinalIgnoreCase))
+                return;
+            settings.Stats.LastLaunchedDirectories = new(settings.Stats.LastLaunchedDirectories,
+                StringComparer.OrdinalIgnoreCase) { [repo] = directory };
+            Save(settings);
         }
     }
 

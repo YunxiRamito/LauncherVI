@@ -3,6 +3,8 @@ namespace LauncherVI.Engine;
 // Keep the real installer and storage paths under test without loading the UI, migrating mods or sending telemetry.
 internal sealed class LauncherSettings
 {
+    internal LauncherSettings Stats => this;
+    internal string? LastLaunchedDirectory(string repo) => null;
     internal IReadOnlyDictionary<string, string> LaunchProfileFor(string repo) => new Dictionary<string, string>();
     internal string EffectivePortsDir => Path.Combine(LauncherPaths.DataDir, "ports");
     internal string RepoDirFor(string repo, string version, string build) =>
@@ -11,12 +13,18 @@ internal sealed class LauncherSettings
 
 internal static class RepositoryExtras
 {
+    internal const string ChosenKey = "chosen";
+    internal static HashSet<string> ParseIdList(string? value) => [];
     internal static HashSet<string>? MigrationExclusions(IReadOnlyDictionary<string, string> profile) => null;
 }
 
+internal sealed record ModMigrationSummary(int MigratedCount, int SkippedCount,
+    IReadOnlyList<string> MigratedModNames, IReadOnlyList<string> Warnings);
+
 internal static class LauncherWorkshopStore
 {
-    internal static (int MigratedCount, int SkippedCount) MigrateModsOnRepoUpgrade(InstalledBuild build, IReadOnlySet<string>? excludedIds) => (0, 0);
+    internal static ModMigrationSummary MigrateDefaultMods(InstalledBuild build, string? lastUsed,
+        IReadOnlySet<string>? excludedIds, IReadOnlySet<string>? chosen) => new(0, 0, [], []);
 }
 
 internal static class LauncherTelemetryClient

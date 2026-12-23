@@ -40,7 +40,7 @@ public sealed partial class MainWindow
         return settings.Launch.AutoRetrySeriesS && repo.Length > 0;
     }
 
-    private async Task RetryWithSeriesSAsync(LaunchPlan plan, LauncherAdapter adapter, string repo)
+    private async Task RetryWithSeriesSAsync(LaunchPlan plan, LauncherAdapter adapter, string repo, string? runPortDir)
     {
         _seriesSRetryAttempted = true;
         var args = LauncherLaunch.WithSeriesS(plan.Args, adapter);
@@ -76,7 +76,7 @@ public sealed partial class MainWindow
             LauncherRuntime.Save();
             SetLaunchHint(_text.Get("launchSeriesSRetry"));
             _watchedGameProcess = process;
-            _ = WatchGameExitAsync(process, retry, repo);
+            _ = WatchGameExitAsync(process, retry, repo, runPortDir: runPortDir);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)

@@ -404,7 +404,8 @@ internal static class LauncherUpdates
 
     /// <summary>只安装本批检查时选定的版本。目标缺失时不得退回自动选版。</summary>
     internal static async Task<DeployOutcome> ApplyAsync(LauncherJob job, string repo, string? targetVersion,
-        CancellationToken cancellation, RepositoryDownloadTrace? trace = null, bool deferMods = false)
+        CancellationToken cancellation, RepositoryDownloadTrace? trace = null, bool deferMods = false,
+        Action<ModMigrationSummary>? reportMigration = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(targetVersion))
@@ -448,6 +449,7 @@ internal static class LauncherUpdates
         }
 
         job.Log($"已从本站仓库目录更新到 {build.Version}");
+        if (install.Migration is { } migration) reportMigration?.Invoke(migration);
         return new DeployOutcome { Port = installedPort };
     }
 }

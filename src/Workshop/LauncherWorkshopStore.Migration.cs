@@ -11,6 +11,40 @@ namespace LauncherVI;
 /// <summary>升级时把已登记的 Mod 迁到同一仓库的新构建（纯搬迁自 LauncherWorkshopStore.cs）。</summary>
 internal static partial class LauncherWorkshopStore
 {
+    // An empty profile is intentional too. Never assemble a default from unrelated old builds.
+    internal static string? PreferredModDirectory(InstalledBuild target, string? lastUsed,
+        IReadOnlyList<InstalledBuild> builds)
+    {
+        return builds.Where(b => b.Repo.Equals(target.Repo, StringComparison.OrdinalIgnoreCase) &&
+                !LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, target.Directory) &&
+                LauncherPaths.TryResolveFileInside(b.Directory, b.FileName, out _))
+            .OrderByDescending(b => LauncherWorkshopRegistry.SameNormalizedPath(b.Directory, lastUsed))
+            .ThenByDescending(b => DateTimeOffset.TryParse(b.InstalledAt, out var when) ? when : DateTimeOffset.MinValue)
+            .Select(b => b.Directory).FirstOrDefault();
+    }
+
+    internal static ModMigrationSummary MigrateDefaultMods(InstalledBuild target, string? lastUsed,
+        IReadOnlySet<string>? excludedIds, IReadOnlySet<string>? chosen)
+    {
+        var preferred = PreferredModDirectory(target, lastUsed, LauncherInstalledBuilds.Load());
+        var registry = LauncherWorkshopRegistry.Default();
+        var sources = DefaultModSources(target, preferred, registry.ReadInventory(), excludedIds, chosen);
+        return MigrateModsOnRepoUpgrade(target, registry, sources: sources);
+    }
+
+    internal static Dictionary<string, WorkshopInstalledRecord> DefaultModSources(InstalledBuild target,
+        string? preferred, IEnumerable<WorkshopInstalledRecord> records, IReadOnlySet<string>? excludedIds,
+        IReadOnlySet<string>? chosen) =>
+        records.Where(r => r.Kind == "mod" &&
+                r.TargetRepo.Equals(target.Repo, StringComparison.OrdinalIgnoreCase) &&
+                !LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, target.Directory) &&
+                excludedIds?.Contains(r.Id) != true &&
+                (LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, preferred) || chosen?.Contains("mod:" + r.Id) == true))
+            .OrderByDescending(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, preferred))
+            .ThenByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
+            .DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Automatically migrates tracked Workshop &amp; local Mods from older builds of the SAME repository
     /// when a new version/build is deployed, preserving enabled/disabled state and proxy DLL conflict protection.
@@ -20,14 +54,16 @@ internal static partial class LauncherWorkshopStore
         InstalledBuild newBuild,
         LauncherWorkshopRegistry? registry = null,
         Func<string, string?>? runningProcessChecker = null,
-        IReadOnlySet<string>? selectedIds = null, IReadOnlySet<string>? excludedIds = null)
+        IReadOnlySet<string>? selectedIds = null, IReadOnlySet<string>? excludedIds = null,
+        IReadOnlyDictionary<string, WorkshopInstalledRecord>? sources = null)
     {
         lock (LauncherWorkshopRegistry.MutationGate)
-            return MigrateUnderLock(newBuild, registry, runningProcessChecker, selectedIds, excludedIds);
+            return MigrateUnderLock(newBuild, registry, runningProcessChecker, selectedIds, excludedIds, sources);
     }
 
     private static ModMigrationSummary MigrateUnderLock(InstalledBuild newBuild, LauncherWorkshopRegistry? registry,
-        Func<string, string?>? runningProcessChecker, IReadOnlySet<string>? selectedIds, IReadOnlySet<string>? excludedIds)
+        Func<string, string?>? runningProcessChecker, IReadOnlySet<string>? selectedIds, IReadOnlySet<string>? excludedIds,
+        IReadOnlyDictionary<string, WorkshopInstalledRecord>? sources)
     {
         if (string.IsNullOrWhiteSpace(newBuild.Repo) ||
             string.IsNullOrWhiteSpace(newBuild.Directory) ||
@@ -40,13 +76,15 @@ internal static partial class LauncherWorkshopStore
         var inventory = reg.ReadInventory();
         var repoMods = inventory.Where(r => r.Kind == "mod" &&
             r.TargetRepo.Equals(newBuild.Repo, StringComparison.OrdinalIgnoreCase) &&
-            (selectedIds == null || selectedIds.Contains(r.Id)) && excludedIds?.Contains(r.Id) != true).ToList();
-        if (repoMods.Count == 0)
+            (selectedIds == null || selectedIds.Contains(r.Id)) && excludedIds?.Contains(r.Id) != true &&
+            (sources == null || sources.ContainsKey(r.Id))).ToList();
+        if (repoMods.Count == 0 && sources is not { Count: > 0 })
             return new ModMigrationSummary(0, 0, [], []);
 
         string newDirFull = LauncherWorkshopRegistry.NormalizePath(newBuild.Directory);
         var owners = inventory.Where(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull)).ToList();
         var migratedNames = new List<string>();
+        var configs = new ModConfigTransfer();
         var warnings = new List<string>();
         int migrated = 0;
         int skipped = 0;
@@ -58,20 +96,31 @@ internal static partial class LauncherWorkshopStore
             string warn = $"跳过迁移 {newBuild.Repo} 的 Mod：检测到进程 {lockedProc} 正在运行。";
             LauncherLog.Write("workshop", warn);
             warnings.Add(warn);
-            return new ModMigrationSummary(0, repoMods.Count, migratedNames, warnings);
+            return new ModMigrationSummary(0, repoMods.DistinctBy(r => r.Id, StringComparer.OrdinalIgnoreCase).Count(), migratedNames, warnings);
         }
 
         // A missing installation is repairable. Preserve the target's version, layout and toggle
         // state. Never let an unrelated build change those choices when a directory is recreated.
         var pending = new List<WorkshopInstalledRecord>();
         var repairs = new Dictionary<WorkshopInstalledRecord, WorkshopInstalledRecord>();
+        if (sources != null)
+            foreach (var id in selectedIds ?? sources.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase))
+                if (!repoMods.Any(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                {
+                    skipped++;
+                    warnings.Add($"跳过 {id}：所选来源已移除。");
+                }
         foreach (var group in repoMods.GroupBy(r => r.Id, StringComparer.OrdinalIgnoreCase))
         {
             var existing = group.FirstOrDefault(r => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, newDirFull));
             if (existing != null)
             {
                 var health = GetModHealth(existing);
-                if (health == ModHealth.Ready) continue;
+                if (health == ModHealth.Ready)
+                {
+                    if (sources != null) skipped++;
+                    continue;
+                }
                 if (health == ModHealth.Conflict || IsXboxTrigger(existing.Id))
                 {
                     skipped++;
@@ -80,6 +129,9 @@ internal static partial class LauncherWorkshopStore
                 }
             }
             var source = group.Where(r => r != existing &&
+                (sources == null || (sources.TryGetValue(r.Id, out var approved) && SameInstall(approved, r) &&
+                    ModInstallId(approved) == ModInstallId(r) && approved.SourceType == r.SourceType &&
+                    approved.InstallLayout == r.InstallLayout)) &&
                 (existing == null || (existing.Version == r.Version && existing.Sha256 == r.Sha256 &&
                     existing.SourceType == r.SourceType && existing.InstallLayout == r.InstallLayout)))
                 .OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase)
@@ -162,6 +214,12 @@ internal static partial class LauncherWorkshopStore
 
             try
             {
+                // Package-owned settings travel with the regular copy plan. Count them only
+                // after it commits, distinguishing files already present during repair.
+                var tracked = ModMenu.AvailableConfigs(sourceRec)
+                    .Where(f => sourceRec.Files.Contains(f, StringComparer.OrdinalIgnoreCase)).ToArray();
+                int kept = prior == null ? 0 : tracked.Count(f =>
+                    LauncherPaths.TryResolveFileInside(prior.InstalledPath, f, out _));
                 var (ok, warnMsg, newRecord) = prior != null
                     ? RestoreMissingFiles(sourceRec, prior, newBuild)
                     : MigrateSingleModRecord(sourceRec, newBuild, newDirFull, reg, owners);
@@ -169,7 +227,9 @@ internal static partial class LauncherWorkshopStore
                 {
                     migrated++;
                     migratedNames.Add(newRecord.EffectiveDisplayName);
-                    foreach (var error in CopyGeneratedConfigs(sourceRec, newRecord, owners))
+                    configs.Copied += tracked.Length - kept;
+                    configs.Preserved += kept;
+                    foreach (var error in CopyGeneratedConfigs(sourceRec, newRecord, owners, configs))
                     {
                         accessDenied |= error is UnauthorizedAccessException;
                         warnings.Add($"已迁移 {newRecord.Id}，但未能复制个人配置：{error.Message}");
@@ -197,32 +257,43 @@ internal static partial class LauncherWorkshopStore
             }
         }
 
-        return new ModMigrationSummary(migrated, skipped, migratedNames, warnings, accessDenied);
+        return new ModMigrationSummary(migrated, skipped, migratedNames, warnings, accessDenied) { Configs = configs };
     }
 
     // Run only after registration. Player files never become uninstallable package files.
     private static List<Exception> CopyGeneratedConfigs(WorkshopInstalledRecord source,
-        WorkshopInstalledRecord target, IReadOnlyList<WorkshopInstalledRecord> owners)
+        WorkshopInstalledRecord target, IReadOnlyList<WorkshopInstalledRecord> owners, ModConfigTransfer? counts = null)
     {
+        counts ??= new();
         var errors = new List<Exception>();
         try
         {
             foreach (var (src, dst) in ModMenu.GeneratedConfigs(source, target))
             {
+                if (src == null) { counts.Missing++; continue; }
                 try
                 {
                     string parent = Path.GetDirectoryName(dst)!;
-                    if (LauncherPaths.HasReparsePoint(target.InstalledPath, parent) || Occupied(dst) ||
-                        Occupied(dst + DisabledSuffix) || owners.Any(owner => owner.Files.Any(file =>
+                    if (LauncherPaths.HasReparsePoint(target.InstalledPath, parent))
+                        throw new IOException("配置目标目录无效。");
+                    if (LauncherPaths.TryResolveFileInside(target.InstalledPath, dst, out _))
+                    {
+                        counts.Preserved++;
+                        continue;
+                    }
+                    if (Occupied(dst) || Occupied(dst + DisabledSuffix) || owners.Any(owner => owner.Files.Any(file =>
                             LauncherPaths.TryResolveInside(owner.InstalledPath, file, out var owned) &&
-                            owned.Equals(dst, StringComparison.OrdinalIgnoreCase)))) continue;
+                            owned.Equals(dst, StringComparison.OrdinalIgnoreCase))))
+                        throw new IOException("配置目标位置存在冲突。");
                     Directory.CreateDirectory(parent);
                     File.Copy(src, dst, overwrite: false);
+                    counts.Copied++;
                 }
                 catch (Exception error) when (InventoryError(error)) { errors.Add(error); }
             }
         }
         catch (Exception error) when (InventoryError(error)) { errors.Add(error); }
+        counts.Failed += errors.Count;
         foreach (var error in errors)
             LauncherLog.Write("workshop", $"未能复制 {target.Id} 的个人配置：{error.Message}");
         return errors;
