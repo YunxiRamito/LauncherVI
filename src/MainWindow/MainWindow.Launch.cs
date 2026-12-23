@@ -233,7 +233,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>等游戏窗口出现（最久 120 秒）；进程先退出就直接返回，交给退出监控处理。</summary>
-    private static Task<bool> ExitedBeforeWindowAsync(Process process, CancellationToken token) =>
+    private static Task<StartupWindowObservation> ObserveStartupWindowAsync(Process process, CancellationToken token) =>
         Task.Run(async () =>
         {
             var deadline = DateTime.UtcNow.AddSeconds(120);
@@ -243,22 +243,22 @@ public sealed partial class MainWindow
                 {
                     token.ThrowIfCancellationRequested();
                     if (process.HasExited)
-                        return true;
+                        return StartupWindowObservation.ExitedBeforeWindow;
                     process.Refresh();
                     if (process.MainWindowHandle != IntPtr.Zero)
-                        return false;
+                        return StartupWindowObservation.Seen;
                     await Task.Delay(250, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    return false;
+                    return StartupWindowObservation.Unknown;
                 }
                 catch (InvalidOperationException)
                 {
-                    return false;
+                    return StartupWindowObservation.Unknown;
                 }
             }
-            return false;
+            return StartupWindowObservation.Unknown;
         });
 
     /// <summary>
@@ -1257,8 +1257,10 @@ public sealed partial class MainWindow
             job.Finish();
 
             // 等游戏自己的窗口出来再收起动画；进程提前退出或超时就照常收尾。
-            bool exitedBeforeWindow = await ExitedBeforeWindowAsync(_gameProcess, token).ConfigureAwait(true);
+            var windowObservation = await ObserveStartupWindowAsync(_gameProcess, token).ConfigureAwait(true);
             token.ThrowIfCancellationRequested();
+            bool exitedBeforeWindow = windowObservation == StartupWindowObservation.ExitedBeforeWindow;
+            if (CanSampleRun()) benchmarkFpsObserver.StartupWindow = windowObservation;
             if (_gameProcess is null)
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(null, _forceStoppedByUser, string.Empty));

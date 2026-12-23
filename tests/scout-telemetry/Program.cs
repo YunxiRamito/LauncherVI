@@ -28,6 +28,60 @@ sample.ObserveText("10 draws/frame (0 being made)");
 Check(sample.EnteredWorld == true && sample.TimeToGameplaySec >= 0, "entered world remains latched");
 Check(sample.FirstFrameSeconds(null) >= 0 && sample.TryFinalize() == null, "first signal does not unlock FPS");
 
+Check(ScoutCapture.StartupEvidence(null, StartupWindowObservation.Unknown, false) == null,
+    "timeout, cancellation or unavailable window is unknown");
+Check(ScoutCapture.StartupEvidence(null, StartupWindowObservation.ExitedBeforeWindow, false) == "before-window"
+    && ScoutCapture.StartupEvidence(null, StartupWindowObservation.Seen, false) == "window-seen",
+    "observed window and early exit are distinct");
+Check(ScoutCapture.StartupEvidence(null, StartupWindowObservation.ExitedBeforeWindow, true) == "first-frame",
+    "a frame signal takes precedence over a missed window");
+Check(ScoutCapture.StartupEvidence(true, StartupWindowObservation.Seen, true) == null
+    && ScoutCapture.StartupEvidence(false, StartupWindowObservation.Seen, false) == null,
+    "startup evidence never overrides known world state");
+
+var inactive = new ActivityGateState();
+inactive.Update(1, ForegroundOwnership.Unknown, false);
+Check(ScoutCapture.CaptureDetail("gate-inactive", inactive.SawForeground, FrameEvidence.None, sample.Evidence)
+    == "foreground-unseen", "no proven game foreground");
+inactive.Update(2, ForegroundOwnership.OwnedChild, false);
+inactive.Update(3, ForegroundOwnership.Unknown, false);
+Check(!inactive.IsArmed && !inactive.IsForeground && inactive.SawForeground &&
+    ScoutCapture.CaptureDetail("gate-inactive", inactive.SawForeground, FrameEvidence.Filtered, sample.Evidence)
+    == "gate-not-armed", "foreground observation survives focus loss without arming");
+
+var signals = new FallbackFpsCollector();
+Check(signals.GpuBusyMissingReason == "no-signal" && signals.VramPressureMissingReason == "no-signal"
+    && signals.ComputeAverageGpuBusyPct() == null && signals.DetectedVramStreamPressure == null,
+    "unsupported measurements remain absent");
+Check(ScoutCapture.CaptureDetail("no-frames", true, FrameEvidence.None, signals.Evidence) == "no-frame-signal",
+    "neither source observed a frame");
+signals.AttachActivityGate(() => false);
+signals.ObserveText("the card about 110% busy");
+signals.ObserveText("streamed memory: -1 refusals");
+Check(signals.GpuBusyMissingReason == "invalid-signal" && signals.VramPressureMissingReason == "invalid-signal",
+    "malformed measurements carry a reason, never zero");
+signals.ObserveText("FPS: 30, the card about 80% busy");
+Check(signals.ComputeAverageGpuBusyPct() == null && signals.GpuBusyMissingReason == "filtered"
+    && ScoutCapture.CaptureDetail("no-frames", true, FrameEvidence.None, signals.Evidence) == "frames-filtered",
+    "valid menu frames and GPU load are filtered");
+signals.AttachActivityGate(() => true);
+signals.ObserveText("the card about 60.5 %   busy, 30 FPS");
+signals.ObserveText("streamed memory: 1 refusal");
+Check(signals.ComputeAverageGpuBusyPct() == 60.5 && signals.GpuBusyMissingReason == null
+    && signals.DetectedVramStreamPressure == true && signals.VramPressureMissingReason == null,
+    "spaced GPU load and singular refusal replace missing signals");
+Check(ScoutCapture.CaptureDetail("no-frames", true, FrameEvidence.Filtered, signals.Evidence) == "insufficient-frames"
+    && ScoutCapture.CaptureDetail("no-frames", true, FrameEvidence.Insufficient, FrameEvidence.None) == "insufficient-frames",
+    "some accepted frames from either source, below sampling threshold");
+Check(ScoutCapture.CaptureDetail("no-frames", true, FrameEvidence.Complete, FrameEvidence.None) == null
+    && ScoutCapture.CaptureDetail("short-sample", false, FrameEvidence.Filtered, FrameEvidence.None) == null,
+    "no speculative cause for complete invalid or short samples");
+var measuredZero = new FallbackFpsCollector();
+measuredZero.ObserveText("the card about 0% busy, streamed memory: 0 refusals");
+Check(measuredZero.ComputeAverageGpuBusyPct() == 0 && measuredZero.DetectedVramStreamPressure == false
+    && measuredZero.GpuBusyMissingReason == null && measuredZero.VramPressureMissingReason == null,
+    "measured zero and pressure false have no missing reason");
+
 var segments = new ScoutSampleWindow();
 segments.Record(120_000, 999);
 Check(segments.Read().DurationSec == 0, "suspended clock");
@@ -116,7 +170,7 @@ for (int i = 0; i < 3; i++)
     larpFallback.ObserveText(larpLine);
 }
 var larpStats = larpFallback.TryFinalize();
-Check(larpStats is not null && Math.Abs(larpStats.Value.AvgFps - 60.2) < 0.1,
+Check(larpFallback.Evidence == FrameEvidence.Complete && larpStats is not null && Math.Abs(larpStats.Value.AvgFps - 60.2) < 0.1,
     "larp interval line feeds the fallback sampler");
 
 Check(ScoutCapture.Fps(400) == 400 && ScoutCapture.Fps(401) == null && ScoutCapture.Fps(double.NaN) == null, "fps bounds");
@@ -298,6 +352,24 @@ Check(!body.GetProperty("vramStreamPressure").GetBoolean() && !body.TryGetProper
     !body.TryGetProperty("enteredWorld", out _) && !body.TryGetProperty("captureFailureReason", out _), "unknown omitted, false preserved");
 Check(await LauncherTelemetryClient.ReportBenchmarkAsync(run) &&
     CaptureHandler.Last.GetProperty("runId").GetGuid() == run.RunId, "retry keeps runId");
+Check(!body.TryGetProperty("startupEvidence", out _) && !body.TryGetProperty("captureDetail", out _)
+    && !body.TryGetProperty("gpuBusyMissingReason", out _) && !body.TryGetProperty("vramPressureMissingReason", out _),
+    "optional evidence is absent in legacy payloads");
+var missingRun = new BenchmarkTelemetryPayload
+{
+    RunId = Guid.NewGuid(), LauncherVersion = "1.2.3", Repo = "example/test", MachineHash = new string('b', 64),
+    CaptureStatus = "failed", CaptureFailureReason = "no-frames", StartupEvidence = "window-seen",
+    CaptureDetail = "no-frame-signal", GpuBusyMissingReason = "filtered", VramPressureMissingReason = "invalid-signal"
+};
+Check(await LauncherTelemetryClient.ReportBenchmarkAsync(missingRun), "missing telemetry accepted");
+var missingBody = CaptureHandler.Last;
+Check(missingBody.GetProperty("startupEvidence").GetString() == "window-seen"
+    && missingBody.GetProperty("captureDetail").GetString() == "no-frame-signal"
+    && missingBody.GetProperty("gpuBusyMissingReason").GetString() == "filtered"
+    && missingBody.GetProperty("vramPressureMissingReason").GetString() == "invalid-signal"
+    && !missingBody.TryGetProperty("gpuBusyPct", out _) && !missingBody.TryGetProperty("vramStreamPressure", out _)
+    && !missingBody.TryGetProperty("enteredWorld", out _) && !missingBody.TryGetProperty("avgFps", out _),
+    "schema 2 transmits only optional labels for missing evidence");
 Check(await LauncherTelemetryClient.ReportHardwareAsync(new() { ConsentVersion = 2 }) &&
     !CaptureHandler.Authorized && CaptureHandler.Last.GetProperty("consentVersion").GetInt32() == 2,
     "anonymous hardware accepted without badge grant");

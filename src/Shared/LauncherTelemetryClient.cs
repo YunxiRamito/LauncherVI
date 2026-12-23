@@ -36,6 +36,10 @@ internal sealed class BenchmarkTelemetryPayload
     public required string LauncherVersion { get; init; }
     public required string CaptureStatus { get; init; }
     public string? CaptureFailureReason { get; init; }
+    public string? StartupEvidence { get; init; }
+    public string? CaptureDetail { get; init; }
+    public string? GpuBusyMissingReason { get; init; }
+    public string? VramPressureMissingReason { get; init; }
     public bool? ActivityGateTriggered { get; init; }
     public bool? EnteredWorld { get; init; }
     public int? TimeToFirstFrameSec { get; init; }

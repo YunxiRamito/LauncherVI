@@ -86,6 +86,7 @@ internal static partial class LauncherBenchmarkCollector
             DateTimeOffset startedAt = runStartedAt ?? DateTimeOffset.UtcNow;
             string resolution = string.Empty;
             string displayMode = string.Empty;
+            bool sawWindow = false;
             long peakWorkingSetBytes = 0;
             long peakVramBytes = 0;
             var inferred = InferGraphicsSettings(launchArgs, launchEnv, activeParams);
@@ -143,6 +144,7 @@ internal static partial class LauncherBenchmarkCollector
                     IntPtr hwnd = tracked.MainWindowHandle;
                     if (hwnd != IntPtr.Zero)
                     {
+                        sawWindow = true;
                         if (TryReadWindowMetrics(hwnd, out string res, out string mode))
                         {
                             resolution = res;
@@ -389,7 +391,11 @@ internal static partial class LauncherBenchmarkCollector
             bool fpsCapped = DetectFpsCapped(rawAvgFps, rawLow1Fps, fpsCap, vsyncOn);
             int? activeGameplaySec = ScoutCapture.Seconds(activityGate?.ActiveGameplaySeconds);
 
-            var capture = ScoutCapture.Classify(activityGate?.IsActive, activeGameplaySec ?? durationSec,
+            bool? gateTriggered = activityGate?.IsActive;
+            bool? enteredWorld = fpsFallback.EnteredWorld;
+            int? firstFrame = fpsFallback.FirstFrameSeconds(frameSampler?.FirstFrameTick);
+            var window = sawWindow ? StartupWindowObservation.Seen : fpsFallback.StartupWindow;
+            var capture = ScoutCapture.Classify(gateTriggered, activeGameplaySec ?? durationSec,
                 rawAvgFps, presentedAvgFps, segments.DurationSec, durationSec, exitCode, forceStopped);
             var payload = new BenchmarkTelemetryPayload
             {
@@ -397,9 +403,14 @@ internal static partial class LauncherBenchmarkCollector
                 LauncherVersion = LauncherBuildInfo.DisplayVersion,
                 CaptureStatus = capture.Status,
                 CaptureFailureReason = capture.Reason,
-                ActivityGateTriggered = activityGate?.IsActive,
-                EnteredWorld = fpsFallback.EnteredWorld,
-                TimeToFirstFrameSec = ScoutCapture.Seconds(fpsFallback.FirstFrameSeconds(frameSampler?.FirstFrameTick)),
+                StartupEvidence = ScoutCapture.StartupEvidence(enteredWorld, window, firstFrame.HasValue),
+                CaptureDetail = ScoutCapture.CaptureDetail(capture.Reason, activityGate?.SawForeground,
+                    frameSampler?.Evidence ?? FrameEvidence.None, fpsFallback.Evidence),
+                GpuBusyMissingReason = gpuBusyPct.HasValue ? null : fpsFallback.GpuBusyMissingReason,
+                VramPressureMissingReason = vramStreamPressure.HasValue ? null : fpsFallback.VramPressureMissingReason,
+                ActivityGateTriggered = gateTriggered,
+                EnteredWorld = enteredWorld,
+                TimeToFirstFrameSec = ScoutCapture.Seconds(firstFrame),
                 TimeToGameplaySec = ScoutCapture.Seconds(fpsFallback.TimeToGameplaySec),
                 SamplingDurationSec = ScoutCapture.Seconds(segments.DurationSec),
                 EarlyAvgFps = ScoutCapture.Fps(segments.EarlyAvgFps),
