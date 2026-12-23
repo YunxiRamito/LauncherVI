@@ -1,7 +1,9 @@
+using System.IO;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace LauncherVI;
@@ -21,6 +23,8 @@ public sealed partial class MainWindow
     private FrameworkElement? _pluginSurfaceElement;
     private PortWatchClient? _portWatchClient;
     private LauncherWidgetsSurface? _widgetsSurface;
+    private FileSystemWatcher? _workshopRegistryWatcher;
+    private int _modBridgeNotifyQueued;
     private bool _homeCanvasInitialized;
 
     // Stage geometry handed to the surface so it can lay itself out.
@@ -107,7 +111,8 @@ public sealed partial class MainWindow
             refreshInterval: () => TimeSpan.FromMinutes(Math.Clamp(LauncherWidgetSettingsStore.Load().RefreshMinutes, 2, 60)),
             onUpdated: () => _widgetsSurface?.RefreshPortWatch());
         Ai.AiV2Actions.Attach(_portWatchClient);
-        _portWatchClient.Start();
+        if (!LauncherSingleInstance.NotificationProbe)
+            _portWatchClient.Start();
 
         PreferencesPane.WidgetsSettingsChanged += (_, _) =>
         {
@@ -134,7 +139,16 @@ public sealed partial class MainWindow
             ApplyPluginSurface();
             ApplySurfaceShell();
             ApplyPluginOverlays();
+            QueueModBridgeChanged();
         };
+        PreferencesPane.RepositoryStateChanged += (_, _) => QueueModBridgeChanged();
+        PreferencesPane.WorkshopTransferChanged += activity =>
+        {
+            if (activity is null)
+                QueueModBridgeChanged();
+        };
+        PreferencesPane.Dismissed += (_, _) => QueueModBridgeChanged();
+        StartWorkshopRegistryWatcher();
 
         InitializePluginOverlays();
         ApplyPluginSurface();
@@ -229,7 +243,7 @@ public sealed partial class MainWindow
                 LauncherPaths.DataDir,
                 CanvasStageWidth,
                 CanvasStageHeight,
-                CollectWidgetContributions,
+                () => CollectWidgetContributions(builtIn: false),
                 CollectMovables)
             {
                 // The surface can lock the shell while it is being edited.
@@ -320,7 +334,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Widgets other plugins contribute, handed to the surface plugin.</summary>
-    private IReadOnlyList<HostWidgetContribution> CollectWidgetContributions()
+    private IReadOnlyList<HostWidgetContribution> CollectWidgetContributions(bool builtIn)
     {
         var result = new List<HostWidgetContribution>();
         if (_pluginHost is null)
@@ -328,19 +342,28 @@ public sealed partial class MainWindow
 
         foreach (var (plugin, descriptor) in _pluginHost.AllWidgets())
         {
+            if (!builtIn && descriptor.BuiltInSurfaceOnly)
+                continue;
             string capturedPluginId = plugin.Manifest.Id;
             string localizedTitle = PluginSettingText.Pick(descriptor.Titles, descriptor.Title, _text.Language);
             result.Add(new HostWidgetContribution
             {
                 PluginId = capturedPluginId,
+                PluginDirectory = plugin.Folder,
                 WidgetId = descriptor.Id,
                 Title = localizedTitle.Length > 0 ? localizedTitle : descriptor.Id,
                 Glyph = descriptor.Glyph,
                 PreferredWidth = descriptor.PreferredWidth,
                 PreferredHeight = descriptor.PreferredHeight,
+                HideHeader = descriptor.HideHeader,
                 Body = descriptor.Body,
                 Render = descriptor.Render,
-                ExecuteCommand = cmd => _pluginHost?.ExecuteCommand(capturedPluginId, cmd),
+                ExecuteCommand = cmd => { if (plugin.Enabled) _pluginHost?.ExecuteCommand(capturedPluginId, cmd); },
+                ExecuteCommandWithArgument = (cmd, arg) =>
+                {
+                    if (plugin.Enabled)
+                        _pluginHost?.ExecuteCommand(capturedPluginId, cmd, arg);
+                },
             });
         }
         return result;
@@ -363,17 +386,96 @@ public sealed partial class MainWindow
             getSelectedRepo: () => SelectedRepository ?? string.Empty,
             initialLanguage: _text.Language,
             brush: key => (Brush)ResolvePaletteBrush(key),
-            getPluginWidgets: CollectWidgetContributions,
+            getPluginWidgets: () => CollectWidgetContributions(builtIn: true),
             fpsSources: fpsSources,
             getPluginSettings: pluginId => _pluginHost!.SettingsFor(pluginId),
             getLauncherInfo: () => services.Snapshot(),
             getLauncherText: _text.Get,
             motionEnabled: () => !_reduceMotion && _appearance.MotionEffects == AppearanceMotionEffects.Full,
-            playSound: id => PlayThemeSound(id));
+            playSound: id => PlayThemeSound(id),
+            prepareFlyout: PreparePluginFlyout,
+            isDark: () => _palette.IsDark,
+            isHighContrast: () => _highContrast,
+            createHttpClient: PluginHttpAccess.CreateImageClient);
+    }
+
+    private void PreparePluginFlyout(FlyoutBase flyout)
+    {
+        if (_closed)
+            return;
+
+        var theme = LauncherDialogTheme.FromPalette(_palette,
+            _appearance.WindowStyle == AppearanceWindowStyle.Windows11);
+        switch (flyout)
+        {
+            case Flyout contentFlyout:
+                LauncherDialog.ApplyFlyoutPalette(contentFlyout, theme);
+                if (contentFlyout.Content is DependencyObject contentRoot)
+                    SyncCornerRadii(contentRoot);
+                break;
+            case MenuFlyout menuFlyout:
+                LauncherDialog.ApplyFlyoutPalette(menuFlyout, theme);
+                break;
+        }
+        SyncOpenPopupCornerRadii(theme.Rounded);
+    }
+
+    private void StartWorkshopRegistryWatcher()
+    {
+        try
+        {
+            string dataDir = LauncherPaths.DataDir;
+            if (string.IsNullOrWhiteSpace(dataDir) || !Directory.Exists(dataDir))
+                return;
+
+            var watcher = new FileSystemWatcher(dataDir, "workshop-installed.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                IncludeSubdirectories = false,
+                EnableRaisingEvents = true,
+            };
+            watcher.Changed += (_, _) => QueueModBridgeChanged();
+            watcher.Created += (_, _) => QueueModBridgeChanged();
+            watcher.Deleted += (_, _) => QueueModBridgeChanged();
+            watcher.Renamed += (_, _) => QueueModBridgeChanged();
+            _workshopRegistryWatcher = watcher;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Direct settings/launch/repo events still notify subscribers.
+        }
+    }
+
+    private void QueueModBridgeChanged()
+    {
+        if (_closed || _pluginHost is null)
+            return;
+        if (Interlocked.Exchange(ref _modBridgeNotifyQueued, 1) != 0)
+            return;
+        if (!DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    await Task.Delay(80).ConfigureAwait(true);
+                }
+                catch { }
+                Volatile.Write(ref _modBridgeNotifyQueued, 0);
+                if (!_closed)
+                    _pluginHost?.NotifyModBridgeChanged();
+            }))
+        {
+            Volatile.Write(ref _modBridgeNotifyQueued, 0);
+        }
     }
 
     private void DisposeHomeCanvas()
     {
+        try
+        {
+            _workshopRegistryWatcher?.Dispose();
+        }
+        catch { }
+        _workshopRegistryWatcher = null;
         _portWatchClient?.Dispose();
         _portWatchClient = null;
     }

@@ -105,10 +105,15 @@ bin/Debug/net8.0-windows10.0.22621.0/win-x64/plugins/
 | kind | 字段 | 说明 |
 | --- | --- | --- |
 | `stack` | `orientation`(`vertical`/`horizontal`)、`spacing`、`children` | 容器 |
-| `text` | `text`、`fontSize`、`weight`(`normal`/`semibold`/`bold`)、`tone` | 文本 |
-| `icon` | `glyph`、`fontSize`、`tone` | Segoe Fluent 图标 |
+| `row` | `spacing`、`children` | 水平对齐行（首子项为 `avatar`/`icon` 时首列 Auto、次列 `1*`、其余 Auto；否则首列 `1*`、其余 Auto，v10） |
+| `text` | `text`、`fontSize`、`weight`(`normal`/`semibold`/`bold`)、`tone`、`tooltip` | 文本 |
+| `icon` | `glyph`、`fontSize`、`tone`、`tooltip` | Segoe Fluent 图标 |
+| `avatar` | `width`、`height`(默认 36)、`imageSource`、`fallbackText`、`tooltip` | 圆形头像，支持安全本地图片或白名单 HTTPS（`*.music.126.net` / `dl.ramirinko.top` / `vi.ramirinko.top`）异步加载与首字回退（v10） |
+| `badge` | `text`、`variant`、`glyph`、`imageSource`、`height`、`command`、`argument`、`disabled`、`tooltip`、`automationId` | 紧凑徽章/胶囊，支持 `vip-cvip` / `vip-svip` / `vip-package` / `vip-expired` / `accent` / `muted` / `subtle` / `hotkey`（高对比度与 Win10 直角自动适配，v10） |
 | `progress` | `value`(0–100) | 进度条 |
-| `button` | `text`、`command` | 按钮，`command` 对应插件声明的命令 id |
+| `button` | `text`、`glyph`、`variant`(`subtle`/`accent`)、`command`、`argument`、`disabled`、`tooltip`、`automationId` | 按钮，支持参数化命令（v10） |
+| `menu-button` | `children`（或 `glyph`/`text`/`detail`）、`menuItems`、`disabled`、`tooltip`、`automationId` | 可点击卡片/按钮触发富列表浮层（支持迷你头像、VIP 徽章、勾选、分组标题、分隔线、右侧次操作按钮，v10） |
+| `select` | `glyph`、`text`、`detail`、`menuItems`、`disabled`、`tooltip`、`automationId` | 紧凑下拉选择器（超过 8 个可选项时自动附带多语搜索框，v10） |
 | `divider` | — | 分隔线 |
 | `spacer` | `value`(像素高度) | 空白 |
 
@@ -733,8 +738,22 @@ public sealed class MyPlugin : ILauncherPlugin, ISurfaceProvider
 
 ## 10. 契约版本
 
-`PluginContract.Version` 当前为 **6**。清单里写的 `contractVersion` 若高于启动器实现的版本，
+`PluginContract.Version` 当前为 **10**。清单里写的 `contractVersion` 若高于启动器实现的版本，
 插件会被拒绝加载并在日志里说明原因 —— 避免半加载导致的怪异行为。
+
+v10 保留 `IPluginHost` 旧成员，新服务通过 `host.Services.TryGet<T>()` 获取。插件应在服务不可用时隐藏对应操作。
+
+- **小组件**可通过 `WidgetDescriptor.HideHeader` 隐藏默认标题。涉及账号信息的卡片应设置 `BuiltInSurfaceOnly = true`，宿主仅把这类卡片及其操作交给内置画布。
+- **卡片操作**优先调用 `ICommandProviderV10.TryExecuteCommand(commandId, argument)`。返回 `false` 时回退到 `ICommandProvider`。插件调用宿主的 `ExecuteCommand` 只能运行自身公开的普通命令。需要用户确认的操作应先展示确认框。
+- **头像与徽章**允许插件自身目录或 `%LOCALAPPDATA%` 下的绝对图片路径，拒绝网络共享、目录联接和符号链接。远程图片仅允许表格中的 HTTPS 主机，重定向最多四次，每次先校验再请求。自定义画布提供的 `CreateHttpClient` 必须关闭自动重定向，并将宿主给出的 `PluginDirectory` 传入渲染选项。
+- **Mod 状态**可通过 `IModBridgeService.GetModStatus` 查询当前仓库、构建、安装记录、文件健康度和游戏进程。快照最多缓存 1.5 秒，收到 `Changed` 后可立即重查。仅在 `CanRepair` 为真时显示修复操作，调用 `RequestRepairModAsync` 后由宿主确认并复核安装目标。
+- **原生弹窗**由 `IPluginDialogService` 提供。`ConfirmAsync` 用于确认，`PickHotkeyAsync` 用于按键捕获，`ShowQrDialogAsync` 返回可异步释放的扫码窗口。已有二维码可调用 `SetQrImage`，或用 `SetQrRows` 直接显示含四格白边的 0/1 方阵（边长 29 至 185，步长 4）。仅有原始文本时用 `SetQrText`。窗口关闭后应通过 `Cancelled` 停止轮询。
+- **启动前交接**可通过 `ILaunchHandoffObserver.PrepareForGameLaunchAsync` 释放离线资源。所有观察者共用三秒，交接失败时游戏仍会启动。插件应遵守取消信号，避免继续占用游戏所需资源。
+- **运行中更新**会先调用 `Shutdown`。请取消后台任务、退订事件，并释放文件和原生库。非内置 v10 插件的托管程序集从流加载，`Assembly.Location` 为空，依赖程序集须放在插件目录中。内置插件和旧契约插件仍按原路径加载。
+
+v9 新增 `IPluginNotifications` 分项通知注册、显示与用户偏好开关，兼容旧版 `ShowNotice`。
+
+v8 新增 `IPluginHostV8` 核心接口并冻结 `IPluginHost`；v7 新增 `IPluginHost.Services` 类型化服务分发。
 
 v6 在 v5 基础上加了一组"插件替玩家做事"的能力：`host.ShowNotice`（通知窗）、
 `host.CopyToClipboard`（剪贴板）、`host.Files`（原生文件/文件夹/另存为对话框）、

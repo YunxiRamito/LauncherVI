@@ -91,6 +91,10 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("dependencies")]
     public List<string>? Dependencies { get; set; }
 
+    [JsonPropertyName("companionPlugins")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? CompanionPlugins { get; set; }
+
     [JsonPropertyName("proxyFiles")]
     public List<string> ProxyFiles { get; set; } = [];
 
@@ -99,6 +103,10 @@ internal sealed class WorkshopInstalledRecord
 
     [JsonPropertyName("configPath")]
     public string ConfigPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("installId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InstallId { get; set; }
 
     [JsonPropertyName("installedAt")]
     public string InstalledAt { get; set; } = string.Empty;
@@ -482,6 +490,17 @@ internal static partial class LauncherWorkshopStore
     // 端口主进程名只有一份：LauncherPortRegistry。
     private static readonly HashSet<string> s_knownPortProcessNames =
         new(LauncherPortRegistry.KnownProcessNames, StringComparer.OrdinalIgnoreCase);
+
+    // Legacy ledgers have no installation UUID. Derive a stable opaque key without rewriting them.
+    internal static string ModInstallId(WorkshopInstalledRecord record)
+    {
+        if (Guid.TryParse(record.InstallId, out var uuid) && uuid != Guid.Empty)
+            return uuid.ToString("N");
+        string identity = JsonSerializer.Serialize(new[] { record.Id, record.SourceType, record.TargetRepo,
+            record.TargetVersion, record.TargetBuildId, LauncherWorkshopRegistry.NormalizePath(record.InstalledPath).ToUpperInvariant(),
+            record.Version, record.Sha256, record.InstalledAt });
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+    }
 
     internal static IReadOnlyList<ModTargetBuild> LoadDeployedBuilds()
     {
@@ -1025,9 +1044,11 @@ internal static partial class LauncherWorkshopStore
                             registry: reg,
                             runningProcessChecker: runningProcessChecker,
                             language: language, update: update, dependencies: sync?.Dependencies ?? ModDependencies(item, dependencyCatalog),
-                            sync: sync);
+                            sync: sync, companions: item.CompanionPlugins);
                         if (res.Ok)
+                        {
                             installedCount++;
+                        }
                         else
                             failedCount++;
                         details.Add(new ModRepoOperationDetail(
@@ -1224,7 +1245,7 @@ internal static partial class LauncherWorkshopStore
         return new ModBatchOperationResult(failedCount == 0 && installedCount > 0, summary, installedCount, 0, failedCount, details);
     }
 
-    private static bool IsBundledWidgetId(string id) =>
+    internal static bool IsBundledWidgetId(string id) =>
         LauncherPaths.SafeSegment(id).Equals("com.launcher.danmaku", StringComparison.OrdinalIgnoreCase);
 
     private static WorkshopOperationResult BundledWidgetNotice(string language) => new(false, Loc(language,
@@ -1233,10 +1254,10 @@ internal static partial class LauncherWorkshopStore
         "Manage the built-in danmaku widget in Settings.",
         "内蔵の弾幕ウィジェットは設定から管理してください。"));
 
-    private static bool ContainsBundledWidget(string extracted)
+    private static string? ReadPluginId(string extracted)
     {
         string path = Path.Combine(extracted, "plugin.json");
-        if (!File.Exists(path)) return false;
+        if (!File.Exists(path)) return null;
         try
         {
             using var input = File.OpenRead(path);
@@ -1244,11 +1265,12 @@ internal static partial class LauncherWorkshopStore
             {
                 AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip,
             });
-            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.EnumerateObject().Any(p =>
-                p.Name.Equals("id", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String &&
-                IsBundledWidgetId(p.Value.GetString()!));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            var ids = doc.RootElement.EnumerateObject().Where(p => p.Name.Equals("id", StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Value).Take(2).ToArray();
+            return ids is [{ ValueKind: JsonValueKind.String } value] ? value.GetString() : null;
         }
-        catch (JsonException) { return false; } // Invalid manifests cannot be loaded by the host.
+        catch (JsonException) { return null; }
     }
 
     internal static async Task<WorkshopOperationResult> InstallOrUpdateExtensionAsync(
@@ -1261,7 +1283,9 @@ internal static partial class LauncherWorkshopStore
         Func<string?, string>? modDestinationResolver = null,
         HttpClient? httpClientOverride = null,
         Func<string, string?>? runningProcessChecker = null,
-        string language = "zh-CN")
+        string language = "zh-CN",
+        Func<string, bool>? preparePluginReplace = null,
+        Action<string, bool>? completePluginReplace = null)
     {
         if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && IsBundledWidgetId(item.Id))
             return BundledWidgetNotice(language);
@@ -1300,33 +1324,41 @@ internal static partial class LauncherWorkshopStore
 
                 string extractTemp = Path.Combine(stagingDir, $"extract-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(extractTemp);
-                List<string> trackedFiles;
+                WorkshopInstalledRecord record;
+                bool preparedReplace = false;
+                bool restoreEnabled = false;
                 try
                 {
-                    trackedFiles = ExtractZipSafely(tempFile, extractTemp);
-                    if (ContainsBundledWidget(extractTemp)) return BundledWidgetNotice(language);
-                    LauncherPaths.ReplaceDirectory(extractTemp, resolvedTarget);
+                    var trackedFiles = ExtractZipSafely(tempFile, extractTemp);
+                    string? manifestId = ReadPluginId(extractTemp);
+                    if (manifestId != null && IsBundledWidgetId(manifestId)) return BundledWidgetNotice(language);
+                    if (!string.Equals(manifestId, item.Id, StringComparison.OrdinalIgnoreCase))
+                        return new(false, Loc(language, "插件清单与工坊条目不匹配。", "外掛清單與工坊項目不符。",
+                            "The plugin manifest does not match the Workshop item.", "プラグインの情報がワークショップの項目と一致しません。"));
+                    cancellation.ThrowIfCancellationRequested();
+                    if (preparePluginReplace is not null)
+                    {
+                        restoreEnabled = preparePluginReplace(item.Id);
+                        preparedReplace = true;
+                    }
+                    record = new WorkshopInstalledRecord
+                    {
+                        Id = item.Id, Kind = "plugin", SourceType = "workshop",
+                        DisplayName = title, Version = item.Version, Sha256 = actualHash,
+                        InstalledPath = resolvedTarget, Files = trackedFiles,
+                        Enabled = !preparedReplace || restoreEnabled,
+                        InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
+                    };
+                    LauncherPaths.ReplaceDirectory(extractTemp, resolvedTarget, () => reg.Upsert(record));
                 }
                 finally
                 {
-                    LauncherPaths.DeleteTree(extractTemp);
+                    try
+                    {
+                        if (preparedReplace) completePluginReplace?.Invoke(item.Id, restoreEnabled);
+                    }
+                    finally { LauncherPaths.DeleteTree(extractTemp); }
                 }
-
-                var record = new WorkshopInstalledRecord
-                {
-                    Id = item.Id,
-                    Kind = "plugin",
-                    SourceType = "workshop",
-                    DisplayName = title,
-                    Version = item.Version,
-                    Sha256 = actualHash,
-                    TargetRepo = string.Empty,
-                    InstalledPath = resolvedTarget,
-                    Files = trackedFiles,
-                    Enabled = true,
-                    InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
-                };
-                reg.Upsert(record);
                 progress?.Report(1.0);
                 LauncherLog.Write("workshop", $"Installed plugin {item.Id} ({item.Version}) -> {resolvedTarget}");
                 return new WorkshopOperationResult(true, Loc(language,
@@ -1374,9 +1406,11 @@ internal static partial class LauncherWorkshopStore
                 target: targetBuild,
                 registry: reg,
                 runningProcessChecker: runningProcessChecker,
-                language: language);
+                language: language, companions: item.CompanionPlugins);
             if (res.Ok)
+            {
                 progress?.Report(1.0);
+            }
             return res;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
@@ -1582,8 +1616,7 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsXboxTrigger(record.Id))
                 return ChangeXboxTrigger(record, null, reg, language);
-            CleanupTrackedModFiles(record);
-            reg.RemoveRecord(record);
+            if (RemoveOwnedFiles(record, reg, language) is { } blocked) return blocked;
             LauncherLog.Write("workshop", $"Uninstalled mod {record.Id} from {record.TargetRepo} ({record.InstalledPath})");
             return new WorkshopOperationResult(true, Loc(language,
                 $"已从 {record.TargetRepo} 卸载「{record.EffectiveDisplayName}」。",
@@ -1591,7 +1624,7 @@ internal static partial class LauncherWorkshopStore
                 $"Uninstalled \"{record.EffectiveDisplayName}\" from {record.TargetRepo}.",
                 $"{record.TargetRepo} から「{record.EffectiveDisplayName}」をアンインストールしました。"), record.InstalledPath, record);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (InventoryError(error))
         {
             string msg = Loc(language,
                 $"卸载失败（文件可能被占用，请先关闭游戏）：{error.Message}",

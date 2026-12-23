@@ -72,6 +72,8 @@ public sealed partial class ModsPane
         // Background checks must not discard a selection or close an expanded section.
         _catalog = catalog.Where(item => item.Kind == "mod").DistinctBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
+        _pluginCatalog = catalog.Where(item => item.Kind == "plugin").ToArray();
+        ResolveCompanionHints();
         var previous = _updates;
         _updates = updates;
         if ((_filter == FilterUpdates && _scope.Any(m => previous.Any(u => u.Matches(m)) != HasUpdate(m))) ||

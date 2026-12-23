@@ -41,6 +41,16 @@ public interface ILaunchObserver
     void OnGameExited(GameExitInfo session);
 }
 
+/// <summary>
+/// Optional v10 handoff after OnGameLaunching and before process creation. Called on a worker
+/// thread. All observers share three seconds. Return true only after releasing offline resources.
+/// Failure disables the integration for this launch but never prevents the game from starting.
+/// </summary>
+public interface ILaunchHandoffObserver : ILaunchObserver
+{
+    Task<bool> PrepareForGameLaunchAsync(CancellationToken cancellation);
+}
+
 /// <summary>One mod a plugin can load. Purely descriptive.</summary>
 public sealed class ModDefinition
 {

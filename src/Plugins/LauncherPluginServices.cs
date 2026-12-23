@@ -45,6 +45,9 @@ internal sealed class LauncherPluginServices
     /// <summary>Shared language / repository bus for every plugin in this window.</summary>
     internal PluginEventBus Events { get; } = new();
 
+    /// <summary>Shared ModBridge change notifier for companion plugins (contract v10).</summary>
+    internal PluginModBridgeBus ModBridgeBus { get; } = new();
+
     internal MachineLoad ReadLoad() => _load?.Invoke() ?? new MachineLoad(-1, -1, -1);
 
     internal LauncherInfoSnapshot Snapshot()
@@ -424,10 +427,20 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
 
     private IFilePickerService? _files;
     private IPluginBus? _bus;
+    private IModBridgeService? _modBridge;
+    private IPluginDialogService? _dialogs;
 
     public IFilePickerService Files => _files ??= new PluginFilePickerService(Bridge);
 
     public IPluginBus Bus => _bus ??= new PluginBusHandle(_owner.Bus, Manifest.Id);
+
+    /// <summary>Contract v10 Workshop Mod bridge, resolved through <see cref="Services"/>.</summary>
+    internal IModBridgeService ModBridge =>
+        _modBridge ??= new PluginModBridgeService(() => _services.Bridge, _services.ModBridgeBus);
+
+    /// <summary>Contract v10 native dialog service, resolved through <see cref="Services"/>.</summary>
+    internal IPluginDialogService Dialogs =>
+        _dialogs ??= new PluginDialogService(() => _services.Bridge);
 
     private IPluginServices? _serviceContainer;
 
@@ -462,27 +475,7 @@ internal sealed class PluginHostFacade : IPluginHost, IPluginHostV8
         }
     }
 
-    public void ExecuteCommand(string commandId)
-    {
-        var plugin = _owner.Plugins.FirstOrDefault(p =>
-            string.Equals(p.Manifest.Id, Manifest.Id, StringComparison.OrdinalIgnoreCase));
-        var command = plugin?.Commands.FirstOrDefault(c =>
-            string.Equals(c.Id, commandId, StringComparison.OrdinalIgnoreCase));
-        if (command?.Execute is null)
-        {
-            Log.Warn($"没有找到命令 {commandId}");
-            return;
-        }
-
-        try
-        {
-            command.Execute();
-        }
-        catch (Exception error)
-        {
-            Log.Error($"命令 {commandId} 执行失败", error);
-        }
-    }
+    public void ExecuteCommand(string commandId) => _owner.ExecuteCommand(Manifest.Id, commandId);
 
     internal IPluginSettings SettingsFor() =>
         _settings.TryGetValue(Manifest.Id, out var existing)

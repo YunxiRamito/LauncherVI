@@ -23,6 +23,8 @@ public sealed partial class SettingsPane : UserControl
         _pluginHost = host;
         PluginsControl.AttachHost(host);
         WorkshopControl.AttachPluginHost(host);
+        ModsControl.CompanionWorkshop = WorkshopControl;
+        ModsControl.PluginHost = host;
         RebuildPluginWidgetsList();
     }
 
@@ -178,6 +180,8 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
+        PluginsControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
+        WorkshopControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
         WorkshopControl.ThemePackInstalled += (_, _) => ThemePackStoreInstalled?.Invoke(this, EventArgs.Empty);
         WorkshopControl.ThemeSetActiveRequested += ThemeStoreSetActiveRequested;
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
@@ -195,6 +199,7 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, selection: selected);
         ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, mod);
         ModsControl.OpenWorkshopRequested += (_, _) => OpenWorkshopCategoryFiltered("mod");
+        ModsControl.OpenCompanionAsync = id => FocusWorkshopItemAsync("plugin", id);
         ModsControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         ModsControl.ModsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();
         AiIntegrationControl.AccountLoginRequested += (_, _) => SelectAccountCategory();

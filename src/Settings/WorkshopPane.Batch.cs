@@ -122,7 +122,21 @@ public sealed partial class WorkshopPane
             if (targets.Length == 0) list.Children.Add(LauncherDialog.Text(T("workshopModNoReposBody", "—"), theme));
             var summary = new TextBlock { TextWrapping = TextWrapping.Wrap };
             list.Children.Add(summary);
-            var confirm = LauncherDialog.Create(root, theme, T("modsChooseTarget", ""), LauncherDialog.Scroll(list),
+            var batchCompanions = LauncherWorkshopStore.CollectBatchCompanions(
+                selected, catalog, _installedRecords, BuiltInPluginIds(), LoadedPluginVersions())
+                .Where(c => c.State != WorkshopCompanionState.Unavailable || c.Declaration.Required)
+                .ToList();
+            CompanionSelectionSection? companionSection = batchCompanions.Count > 0
+                ? WorkshopModDialogs.BuildCompanionSection(batchCompanions, theme, _language, T,
+                    s => SoundRequested?.Invoke(this, s), "BatchCompanionPlugin")
+                : null;
+            if (companionSection is not null)
+            {
+                companionSection.Root.Margin = new Thickness(0, 6, 0, 0);
+                list.Children.Add(companionSection.Root);
+            }
+            LauncherCornerStyle.Sweep(list, theme.Rounded);
+            var confirm = LauncherDialog.Create(root, theme, T("modsChooseTarget", ""), LauncherDialog.Scroll(list, maxHeight: companionSection is not null ? 380 : 340),
                 primaryButtonText: T("workshopInstall", "安装"), closeButtonText: T("cancel", "取消"),
                 defaultButton: ContentDialogButton.Close);
             AutomationProperties.SetAutomationId(confirm, "WorkshopBatchDialog");
@@ -130,6 +144,26 @@ public sealed partial class WorkshopPane
             {
                 var builds = choices.Where(c => c.Box.IsChecked == true).Select(c => c.Build).ToArray();
                 confirm.IsPrimaryButtonEnabled = builds.Length > 0;
+                if (companionSection is not null)
+                {
+                    var supportedCompanionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var item in selected)
+                    {
+                        if (builds.Any(b => WorkshopBatch.Supports(item, b)))
+                        {
+                            foreach (var comp in item.CompanionPlugins)
+                                supportedCompanionIds.Add(comp.Id);
+                        }
+                    }
+                    bool anyVisible = false;
+                    foreach (var (comp, card, _) in companionSection.Rows)
+                    {
+                        bool visible = builds.Length > 0 && supportedCompanionIds.Contains(comp.Declaration.Id);
+                        card.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                        if (visible) anyVisible = true;
+                    }
+                    companionSection.Root.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
+                }
                 var lines = new List<string>();
                 foreach (var item in selected)
                 {
@@ -150,6 +184,7 @@ public sealed partial class WorkshopPane
             foreach (var choice in choices) choice.Box.Click += (_, _) => Update();
             Update();
             if (await LauncherDialog.ShowSerializedAsync(confirm, "workshop") != ContentDialogResult.Primary) return;
+            var selectedCompanions = companionSection?.GetSelectedPlugins() ?? [];
             var messages = new List<string>();
             using (var operation = LauncherRuntime.PortOperation.TryEnter())
             {
@@ -157,7 +192,7 @@ public sealed partial class WorkshopPane
                 using var cache = DownloadPackageCache.BeginBatch();
                 var work = choices.Where(c => c.Box.IsChecked == true)
                     .Select(c => (c.Build, Items: selected.Where(i => WorkshopBatch.Supports(i, c.Build)).ToArray())).ToArray();
-                int count = work.Sum(entry => entry.Items.Length);
+                int count = work.Sum(entry => entry.Items.Length) + selectedCompanions.Count;
                 int offset = 0;
                 using (var transfer = StartTransfer())
                 {
@@ -171,6 +206,45 @@ public sealed partial class WorkshopPane
                                 compatible, build, catalog, text, note => StatusText.Text = note, transfer.Token,
                                 (caption, index) => transfer.StartStep($"{caption} · {build.Version}", offset + index, count)));
                             offset += compatible.Length;
+                        }
+
+                        if (selectedCompanions.Count > 0)
+                        {
+                            var latestRecords = LauncherWorkshopRegistry.Default().Load();
+                            var installedModIds = latestRecords
+                                .Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase) &&
+                                            LauncherWorkshopStore.IsRecordPresentOnDisk(r) &&
+                                            work.Any(entry => LauncherWorkshopStore.MatchesTargetBuild(r, entry.Build) &&
+                                                entry.Items.Any(item => item.Id.Equals(r.Id, StringComparison.OrdinalIgnoreCase) &&
+                                                    item.Version == r.Version)))
+                                .Select(r => r.Id)
+                                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                            var companionLines = new List<string>();
+                            foreach (var companion in selectedCompanions)
+                            {
+                                transfer.Token.ThrowIfCancellationRequested();
+                                bool anyRequestingModInstalled = selected.Any(m =>
+                                    installedModIds.Contains(m.Id) &&
+                                    m.CompanionPlugins.Any(c => string.Equals(c.Id, companion.Id, StringComparison.OrdinalIgnoreCase)));
+                                if (!anyRequestingModInstalled)
+                                {
+                                    offset++;
+                                    continue;
+                                }
+                                string compTitle = companion.LocalizedTitle(_language);
+                                string stepLabel = string.Format(T("workshopCompanionInstalling", "正在安装配套插件「{0}」…"), compTitle);
+                                StatusText.Text = stepLabel;
+                                offset++;
+                                var stepProgress = transfer.StartStep(stepLabel, offset, count);
+                                var compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, transfer.Token)
+                                    .ConfigureAwait(true);
+                                companionLines.Add(compRes.Ok
+                                    ? string.Format(T("workshopCompanionInstalledSummary", "配套插件已就绪：{0}"), compTitle)
+                                    : string.Format(T("workshopCompanionFailed", "配套插件「{0}」安装失败：{1}"), compTitle, compRes.Message));
+                            }
+                            if (companionLines.Count > 0)
+                                messages.Add(T("workshopCompanionHeading", "配套启动器插件") + "\n" + string.Join("\n", companionLines));
                         }
                     }
                     finally

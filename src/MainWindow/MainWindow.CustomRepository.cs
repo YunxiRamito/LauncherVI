@@ -420,7 +420,8 @@ public sealed partial class MainWindow
                 // 把子进程的 stdout/stderr 收下来，两秒内退出就把它当成原因直接念出来。
                 EnsureScriptPackageGameDir(localPlan);
                 await CleanMemoryBeforeGameAsync(token);
-                BeginPluginLaunch(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                token.ThrowIfCancellationRequested();
                 var tail = new Queue<string>();
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
@@ -456,7 +457,8 @@ public sealed partial class MainWindow
             {
                 await PrepareLarpShaderHeapAsync(localPlan, gpu, token);
                 await CleanMemoryBeforeGameAsync(token);
-                BeginPluginLaunch(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                await BeginPluginLaunchAsync(localPlan, CustomRepositoryId, string.Empty, note => LauncherLog.Write("plugins", note));
+                token.ThrowIfCancellationRequested();
                 process = LauncherExe.StartTracked(localPlan.Exe, localPlan.Args, localPlan.Workdir, localPlan.Env,
                     line =>
                     {
@@ -467,6 +469,7 @@ public sealed partial class MainWindow
             if (process is null)
                 throw new InvalidOperationException(_text.Get("launchFailedTitle"));
             _gameProcess = _watchedGameProcess = process;
+            MarkPluginSessionStarted(process);
             _forceStoppedByUser = false;
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("customRepositoryRunning"));
@@ -483,6 +486,8 @@ public sealed partial class MainWindow
         }
         finally
         {
+            if (_gameProcess is null)
+                EndPluginSessionIfOpen();
             _launchInFlight = false;
             _launchFlowStartedAt = null;
             _launchCancellation?.Dispose();
