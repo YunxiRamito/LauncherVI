@@ -187,6 +187,11 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
+        RepositorySettingsControl.ShareSaveRequested += (root, directory) =>
+        {
+            OpenWorkshopCategoryFiltered("save");
+            WorkshopControl.ShareLocalSave(root, directory);
+        };
         WorkshopControl.CanShowSummary = () => IsOpen &&
             (WorkshopControl.Visibility == Visibility.Visible || ModsControl.Visibility == Visibility.Visible);
         ModsControl.CanShowSync = () => IsOpen && ModsControl.Visibility == Visibility.Visible;
@@ -242,6 +247,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(WorkshopControl.McpServiceButton);
+        foreach (var control in WorkshopControl.SaveButtons) _focusFrost.Attach(control);
         ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
@@ -650,6 +656,7 @@ public sealed partial class SettingsPane : UserControl
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
         // Only the active account supplies a UID. The browser handles its own session.
         WorkshopControl.SetMcpAccess(_uid is not null);
+        WorkshopControl.SetSaveAccount(_uid);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
         _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);
         _canEditAccountPreferences = canEditPreferences && _nickname is not null;

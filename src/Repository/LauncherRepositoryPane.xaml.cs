@@ -81,7 +81,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             Control[][] groups =
             [
                 [SavesRefreshButton, SaveRevealActionButton],
-                [SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton],
+                [SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton],
                 [SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesImportFolderButton],
             ];
             foreach (var group in groups)
@@ -246,6 +246,9 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesRefreshText.Text = Get("savesRefreshAction");
         SaveRevealActionText.Text = Loc("savesOpenFolderAction", "打开目录");
         SavesExportText.Text = Get("savesExportAction");
+        SaveShareActionText.Text = Get("workshopSaveShareShort");
+        AutomationProperties.SetName(SaveShareActionButton, Get("workshopSaveShare"));
+        ToolTipService.SetToolTip(SaveShareActionButton, Get("workshopSaveShare"));
         SaveDeleteActionText.Text = Get("savesDeleteAction");
         SavesBackupHeading.Text = Loc("savesBackupGroupHeading", "备份与迁移");
         SavesBackupDescription.Text = Get("savesBackupGroupDescription");
@@ -334,7 +337,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         foreach (var button in new[]
                  {
                      SavesRefreshButton, SaveRevealActionButton, SavesNoticeCloseButton,
-                     SaveSetActiveActionButton, SavesExportButton, SaveDeleteActionButton,
+                     SaveSetActiveActionButton, SavesExportButton, SaveShareActionButton, SaveDeleteActionButton,
                      SavesBackupButton, SavesRestoreButton, SavesImportButton, SavesBrowseButton,
                      SavesRepairButton, SavesImportFolderButton,
                  })
@@ -422,6 +425,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         stops.AddRange(_saveRowStops);
         stops.Add(SaveSetActiveActionButton);
         stops.Add(SavesExportButton);
+        stops.Add(SaveShareActionButton);
         stops.Add(SaveDeleteActionButton);
         stops.Add(SavesBackupButton);
         stops.Add(SavesRestoreButton);
@@ -1206,7 +1210,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesHeaderActions.HorizontalAlignment = narrowHeader ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         Grid.SetColumnSpan(SavesHeaderTextPanel, narrowHeader ? 2 : 1);
 
-        bool narrowSelection = width < 470;
+        bool narrowSelection = width < 650;
         SavesSelectionGrid.RowSpacing = narrowSelection ? 10 : 0;
         Grid.SetRow(SavesSelectionActions, narrowSelection ? 1 : 0);
         Grid.SetColumn(SavesSelectionActions, narrowSelection ? 0 : 1);
@@ -1214,10 +1218,12 @@ public sealed partial class LauncherRepositoryPane : UserControl
         SavesSelectionActions.HorizontalAlignment = narrowSelection ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         Grid.SetColumnSpan(SavesSelectionSummaryPanel, narrowSelection ? 2 : 1);
 
-        bool narrowSelectionButtons = width < 430;
+        bool narrowSelectionButtons = width < 520;
         SavesSelectionActions.RowSpacing = narrowSelectionButtons ? 8 : 0;
+        Grid.SetRow(SaveShareActionButton, narrowSelectionButtons ? 1 : 0);
+        Grid.SetColumn(SaveShareActionButton, narrowSelectionButtons ? 0 : 2);
         Grid.SetRow(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 0);
-        Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 0 : 2);
+        Grid.SetColumn(SaveDeleteActionButton, narrowSelectionButtons ? 1 : 3);
 
         bool narrowBackup = width < 640;
         SavesBackupActionsGrid.RowSpacing = narrowBackup ? 8 : 0;
