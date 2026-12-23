@@ -16,20 +16,41 @@ internal sealed class LauncherTitleUpdates
     private readonly MenuFlyout _menu = new();
     private readonly Button _more;
     private readonly TextBlock _moreLabel;
+    private readonly Border _launcherProgressTrack;
+    private readonly ScaleTransform _launcherProgressScale = new() { ScaleX = 0 };
+    private readonly Border _launcherProgressFill;
     private double _width;
     private double _fullWidth;
 
     internal Button[] Buttons { get; }
     internal event Action<TitleUpdateKind>? Requested;
 
-    internal LauncherTitleUpdates(StackPanel host, Style style, bool reduceMotion)
+    internal LauncherTitleUpdates(StackPanel host, Style style, Brush progressBrush, bool reduceMotion)
     {
         if (!reduceMotion)
             host.ChildrenTransitions = new TransitionCollection { new RepositionThemeTransition() };
         _menu.AreOpenCloseAnimationsEnabled = !reduceMotion;
+        _launcherProgressFill = new Border
+        {
+            Height = 2,
+            Background = progressBrush,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            RenderTransformOrigin = new(0, 0.5),
+            RenderTransform = _launcherProgressScale,
+        };
+        _launcherProgressTrack = new Border
+        {
+            Height = 2,
+            Margin = new Thickness(0, 1, 0, -2),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+            Child = _launcherProgressFill,
+        };
+        AutomationProperties.SetAccessibilityView(_launcherProgressTrack, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         _entries =
         [
-            Add(TitleUpdateKind.Launcher, "LauncherUpdateChip", "\uE895"),
+            Add(TitleUpdateKind.Launcher, "LauncherUpdateChip", "\uE895", _launcherProgressTrack),
             Add(TitleUpdateKind.Repositories, "UpdateChip", "\uE8B7"),
             Add(TitleUpdateKind.Mods, "ModUpdateChip", "\uE7FC"),
         ];
@@ -37,9 +58,9 @@ internal sealed class LauncherTitleUpdates
         _more.Flyout = _menu;
         Buttons = [.. _entries.Select(e => e.Button), _more];
 
-        Entry Add(TitleUpdateKind kind, string id, string glyph)
+        Entry Add(TitleUpdateKind kind, string id, string glyph, UIElement? bottomBar = null)
         {
-            var (button, label) = Create(id, glyph);
+            var (button, label) = Create(id, glyph, bottomBar);
             var item = new MenuFlyoutItem { Icon = Icon(glyph, 14) };
             AutomationProperties.SetAutomationId(item, id + "MenuItem");
             _menu.Items.Add(item);
@@ -48,15 +69,19 @@ internal sealed class LauncherTitleUpdates
             return new(kind, button, label, item);
         }
 
-        (Button, TextBlock) Create(string id, string glyph)
+        (Button, TextBlock) Create(string id, string glyph, UIElement? bottomBar = null)
         {
             var label = new TextBlock { FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.Medium,
                 VerticalAlignment = VerticalAlignment.Center };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5,
+                Children = { Icon(glyph, 10), label } };
+            UIElement content = bottomBar is null
+                ? row
+                : new Grid { Children = { row, bottomBar } };
             var button = new Button
             {
                 Style = style, Visibility = Visibility.Collapsed,
-                Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5,
-                    Children = { Icon(glyph, 10), label } },
+                Content = content,
             };
             AutomationProperties.SetAutomationId(button, id);
             host.Children.Add(button);
@@ -70,13 +95,22 @@ internal sealed class LauncherTitleUpdates
         };
     }
 
-    internal void Refresh(LauncherText text, string? version, int repos, int mods)
+    internal void Refresh(LauncherText text, string? version, int repos, int mods,
+        double? launcherProgress = null, bool launcherReady = false)
     {
+        bool downloading = version != null && launcherProgress.HasValue && !launcherReady;
+        _launcherProgressTrack.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+        _launcherProgressScale.ScaleX = downloading ? Math.Clamp(launcherProgress!.Value / 100d, 0, 1) : 0;
+
         _fullWidth = 0;
         foreach (var entry in _entries)
         {
             string? label = entry.Kind switch
             {
+                TitleUpdateKind.Launcher when version != null && downloading =>
+                    string.Format(text.Get("launcherUpdateChipDownloading"), (int)Math.Clamp(launcherProgress!.Value, 0, 100)),
+                TitleUpdateKind.Launcher when version != null && launcherReady =>
+                    text.Get("launcherUpdateChipReady"),
                 TitleUpdateKind.Launcher when version != null => text.Get("launcherUpdateChip"),
                 TitleUpdateKind.Repositories when repos > 0 => string.Format(text.Get("portUpdateChip"), repos),
                 TitleUpdateKind.Mods when mods > 0 => string.Format(text.Get("modUpdateChip"), mods),
@@ -87,6 +121,10 @@ internal sealed class LauncherTitleUpdates
             if (label is null) continue;
             string tip = entry.Kind switch
             {
+                TitleUpdateKind.Launcher when downloading =>
+                    string.Format(text.Get("launcherUpdateChipDownloadingTip"), version, (int)Math.Clamp(launcherProgress!.Value, 0, 100)),
+                TitleUpdateKind.Launcher when launcherReady =>
+                    string.Format(text.Get("launcherUpdateChipReadyTip"), version),
                 TitleUpdateKind.Launcher => $"{label} · {version}",
                 TitleUpdateKind.Repositories => text.Get("portUpdateChipTooltip"),
                 _ => text.Get("workshopModUpdateTitle"),

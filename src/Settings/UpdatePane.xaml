@@ -329,6 +329,28 @@
 
                     <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
 
+                    <!-- 更新方式：默认静默下载并在退出时自动应用（启动时兜底） -->
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="UpdateModeLabel" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource PaneTextBrush}" />
+                            <TextBlock x:Name="UpdateModeHint" Style="{StaticResource PaneHintStyle}" />
+                        </StackPanel>
+                        <ComboBox x:Name="UpdateModeComboBox" Grid.Column="1" MinWidth="220"
+                                  VerticalAlignment="Center" SelectionChanged="UpdateModeComboBox_SelectionChanged"
+                                  AutomationProperties.AutomationId="UpdateModeComboBox">
+                            <ComboBoxItem x:Name="UpdateModeSilentItem" Tag="silent" />
+                            <ComboBoxItem x:Name="UpdateModePromptItem" Tag="prompt" />
+                            <ComboBoxItem x:Name="UpdateModeManualItem" Tag="manual" />
+                        </ComboBox>
+                    </Grid>
+
+                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+
                     <!-- 更新源列表：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
                     <StackPanel Spacing="7">
                         <Grid x:Name="SourceHeaderGrid" ColumnSpacing="10" RowSpacing="4">

@@ -40,7 +40,7 @@ public static class UpdateHelperLauncher
         }
     }
     public static async Task<Process> LaunchAsync(UpdateRelease release, string verifiedPackagePath, string installedVersion,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool relaunchAfterUpdate = true)
     {
         if (!UpdateTrustConfiguration.Compiled.IsConfigured) throw new InvalidOperationException("The release has no approved embedded update trust profile.");
         // Compare 对非法输入会抛 ArgumentException（"v0.2.3"、"0.2.3" 都不合法），
@@ -103,7 +103,8 @@ public static class UpdateHelperLauncher
                 var request = new UpdateHelperRequest(1, install, installedVersion, release.FeedUri.AbsoluteUri,
                     Convert.ToBase64String(release.ExportSignedManifest()), release.PackageFile,
                     parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    parent.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    parent.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    relaunchAfterUpdate);
                 string requestPath = Path.Combine(transaction, "request.dpapi");
                 byte[] protectedRequest = UpdateHelperProtocol.Protect(request);
                 await using (var output = new FileStream(requestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))

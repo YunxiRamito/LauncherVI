@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace LauncherVI.Updates;
 
 internal sealed record UpdateHelperRequest(int Schema, string InstallDirectory, string InstalledVersion, string FeedUri,
-    string ManifestBase64, string PackageFile, string ParentPid, string ParentStartUtcTicks);
+    string ManifestBase64, string PackageFile, string ParentPid, string ParentStartUtcTicks, bool Relaunch = true);
 
 internal static class UpdateHelperProtocol
 {
@@ -23,10 +23,16 @@ internal static class UpdateHelperProtocol
         byte[] clear = Transform(protectedBytes, protect: false);
         using JsonDocument document = JsonDocument.Parse(clear, new JsonDocumentOptions { MaxDepth = 4 });
         JsonElement root = document.RootElement;
-        string[] expected = ["Schema", "InstallDirectory", "InstalledVersion", "FeedUri", "ManifestBase64", "PackageFile", "ParentPid", "ParentStartUtcTicks"];
-        HashSet<string> names = new(expected, StringComparer.Ordinal);
-        foreach (JsonProperty property in root.EnumerateObject()) if (!names.Remove(property.Name)) throw new InvalidDataException("Unknown or duplicate updater handoff field.");
-        if (names.Count != 0) throw new InvalidDataException("Updater handoff is incomplete.");
+        string[] required = ["Schema", "InstallDirectory", "InstalledVersion", "FeedUri", "ManifestBase64", "PackageFile", "ParentPid", "ParentStartUtcTicks"];
+        HashSet<string> missing = new(required, StringComparer.Ordinal);
+        HashSet<string> allowed = new(required, StringComparer.Ordinal) { "Relaunch" };
+        foreach (JsonProperty property in root.EnumerateObject())
+        {
+            if (!allowed.Remove(property.Name))
+                throw new InvalidDataException("Unknown or duplicate updater handoff field.");
+            missing.Remove(property.Name);
+        }
+        if (missing.Count != 0) throw new InvalidDataException("Updater handoff is incomplete.");
         UpdateHelperRequest result = JsonSerializer.Deserialize<UpdateHelperRequest>(clear) ?? throw new InvalidDataException("Updater handoff is invalid.");
         if (result.Schema != 1 || !UpdateVersion.IsValid(result.InstalledVersion)
             // Previously signed feeds can use prerelease labels. The helper still
