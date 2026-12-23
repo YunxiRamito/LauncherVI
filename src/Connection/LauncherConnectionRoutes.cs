@@ -213,6 +213,21 @@ internal static class LauncherSiteRoutes
             .ToArray();
     }
 
+    internal static IReadOnlyList<Uri> OrderedWorkshopOrigins(Uri primary, bool anonymousCatalog = false)
+    {
+        if (!IsOfficialSiteHost(primary.Host))
+            return [primary];
+
+        // Manual hostname routes can have an IP in their tail. Only the anonymous catalog
+        // may use it, and only when the current route decision explicitly selected it.
+        var snapshot = LauncherConnectionRuntime.SiteRouting;
+        bool allowIp = anonymousCatalog && snapshot.Decision.EffectiveSource == LauncherSiteSource.IpDirect;
+        return OrderRoutes(snapshot)
+            .Where(route => allowIp || route.Source != LauncherSiteSource.IpDirect)
+            .Select(route => route.SiteOrigin)
+            .ToArray();
+    }
+
     internal static IReadOnlyList<Uri> OrderedAuthOrigins(Uri? configuredPrimary = null, Uri? active = null)
     {
         var snapshot = LauncherConnectionRuntime.SiteRouting;
@@ -362,7 +377,15 @@ internal static class LauncherSiteRoutes
             if (error.StatusCode is not null)
                 return new(LauncherProbeState.Unavailable, ReceivedResponse: true);
             if (error.HttpRequestError == HttpRequestError.SecureConnectionError)
-                return new(LauncherProbeState.Unavailable);
+            {
+                // SslStream can wrap a transport reset in IOException. Never unwrap through
+                // authentication failures, cancellations or other inconclusive TLS errors.
+                Exception? cause = error.InnerException;
+                while (cause is IOException)
+                    cause = cause.InnerException;
+                return new(cause is SocketException { SocketErrorCode: SocketError.ConnectionReset }
+                    ? LauncherProbeState.Unreachable : LauncherProbeState.Unavailable);
+            }
             if (error.InnerException is TimeoutException)
                 return new(LauncherProbeState.TimedOut);
             if (error.InnerException is SocketException socket)

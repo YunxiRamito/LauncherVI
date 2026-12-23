@@ -95,6 +95,8 @@ internal static class SaveFolderChecks
         check((await LauncherSaves.ImportSaveFoldersAsync(settings, fresh, [a])).Ok &&
             LauncherSaves.ListSlotsReadOnly(fresh).Count == 1,
             "confirmed first import creates a launcher-owned title root");
+        // The same process later tests switching to a port whose saves directory is still missing.
+        Directory.Move(fresh, Path.Combine(scratch, "first-import"));
         Task<SaveOperationResult> Import(params SaveFolderSelection[] selected) =>
             LauncherSaves.ImportSaveFoldersAsync(settings, target, selected);
         check(!(await Import(a, duplicate)).Ok && !(await Import(a with { Root = other })).Ok &&

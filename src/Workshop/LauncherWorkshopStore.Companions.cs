@@ -460,9 +460,8 @@ internal static partial class LauncherWorkshopStore
                     fileName = rawName;
 
                 stagedPackage = Path.Combine(stagingDir, $"repair-{Guid.NewGuid():N}-{fileName}");
-                var (dlOk, dlErr, actualSha) = await DownloadAndVerifyAsync(
-                    uri!, stagedPackage, catalogItem.PackageSha256, LeonidaProgramProgress(catalogItem, progress),
-                    cancellation, httpClientOverride, language, catalogItem.SizeBytes, catalogItem.PackageHosting).ConfigureAwait(false);
+                var (dlOk, dlErr, actualSha) = await DownloadItemAsync(
+                    catalogItem, uri!, stagedPackage, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
                 if (!dlOk)
                     return new WorkshopOperationResult(false, dlErr, current.InstalledPath, current);
 

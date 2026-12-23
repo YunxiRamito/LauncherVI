@@ -39,6 +39,7 @@ public sealed partial class LauncherRepositoryPane
         public TextBlock? ActiveBadgeLabel { get; init; }
     }
 
+    internal event Action<string, string>? ShareSaveRequested;
     private bool _savesBusy;
     private bool _hasSaveRoots;
     private bool _hasAnySaveSlots;
@@ -67,6 +68,11 @@ public sealed partial class LauncherRepositoryPane
         SaveRevealActionButton.Click += SaveRevealActionButton_Click;
         SaveSetActiveActionButton.Click += SaveSetActiveActionButton_Click;
         SaveDeleteActionButton.Click += SaveDeleteActionButton_Click;
+        SaveShareActionButton.Click += (_, _) =>
+        {
+            if (!_savesBusy && _selectedSaveDir.Length > 0)
+                ShareSaveRequested?.Invoke(_selectedSaveRoot, _selectedSaveDir);
+        };
     }
 
     private string ResolveRevealDir()
@@ -223,6 +229,7 @@ public sealed partial class LauncherRepositoryPane
         ToolTipService.SetToolTip(SavesExportButton, exportTooltip);
 
         SaveDeleteActionButton.IsEnabled = has;
+        SaveShareActionButton.IsEnabled = has;
         SaveRevealActionButton.IsEnabled = ResolveRevealDir().Length > 0;
 
         AutomationProperties.SetName(SaveRevealActionButton, SaveRevealActionText.Text);

@@ -9,6 +9,7 @@ public enum UpdateUiActivity
     StartingHelper,
     UpToDate,
     Available,
+    ReadyToInstall,
     Failed
 }
 
@@ -32,7 +33,11 @@ public sealed record UpdateUiSnapshot(
     // 是否在每次检查更新前自动并发测速选源（默认开启）。
     bool AutoProbeSource = true,
     // 关闭自动测速时固定优先使用的更新源标签。
-    string? PreferredSource = null)
+    string? PreferredSource = null,
+    // 更新方式：silent（静默下载并伴随启动器更新）/ prompt（仅提示手动安装）/ manual（仅手动检查）。
+    string? UpdateMode = null,
+    // 后台静默下载进行中时为 true，供标题栏芯片展示细进度条。
+    bool BackgroundDownload = false)
 {
     public double? ProgressPercent => Progress is { } value && double.IsFinite(value)
         ? Math.Clamp(value, 0, 100)
@@ -47,6 +52,7 @@ public sealed record UpdateUiSnapshot(
         UpdateUiActivity.StartingHelper => "updateStartingHelper",
         UpdateUiActivity.UpToDate => "updateLatest",
         UpdateUiActivity.Available => "updateAvailable",
+        UpdateUiActivity.ReadyToInstall => "updateReadyToInstall",
         UpdateUiActivity.Failed => "updateFailed",
         _ => "updateFailed"
     };

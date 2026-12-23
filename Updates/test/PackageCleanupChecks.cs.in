@@ -81,6 +81,46 @@ internal static class PackageCleanupChecks
         finally { File.Delete(link); }
         Console.WriteLine("PASS: package cleanup refuses symbolic links");
         RunStaleSlotCleanupChecks(root);
+        RunBackgroundUpdateChecks(root);
+    }
+
+    private static void RunBackgroundUpdateChecks(string root)
+    {
+        static void Check(bool ok, string message) { if (!ok) throw new InvalidOperationException(message); }
+
+        // 1. UpdateUiSnapshot maps ReadyToInstall to its localized status key.
+        var readySnapshot = new UpdateUiSnapshot(UpdateUiActivity.ReadyToInstall, "1.0.5.0", CanInstall: true, SourceConfigured: true);
+        Check(readySnapshot.StatusKey == "updateReadyToInstall", "ReadyToInstall StatusKey mismatch");
+
+        // 2. UpdateHelperProtocol preserves backward compatibility (Relaunch defaults to true) and round-trips Relaunch=false.
+        var silentRequest = new UpdateHelperRequest(1, root, "1.0.4.1", "https://dl.ramirinko.top/launcher/manifest.json",
+            "AAAA", "LauncherVI-1.0.5.0.zip", "1234", "638000000000000000", Relaunch: false);
+        var roundTripped = UpdateHelperProtocol.Unprotect(UpdateHelperProtocol.Protect(silentRequest));
+        Check(!roundTripped.Relaunch, "UpdateHelperProtocol did not preserve Relaunch=false");
+
+        var legacyRequest = new UpdateHelperRequest(1, root, "1.0.4.1", "https://dl.ramirinko.top/launcher/manifest.json",
+            "AAAA", "LauncherVI-1.0.5.0.zip", "1234", "638000000000000000");
+        var legacyDecoded = UpdateHelperProtocol.Unprotect(UpdateHelperProtocol.Protect(legacyRequest));
+        Check(legacyDecoded.Relaunch, "UpdateHelperProtocol default Relaunch must be true");
+
+        // 3. StagedUpdateStore cleans up malformed metadata and missing package records safely.
+        string staging = Path.Combine(root, "staged-update-check", "staging");
+        Directory.CreateDirectory(staging);
+        string metaPath = StagedUpdateStore.GetMetadataPath(staging);
+        File.WriteAllText(metaPath, "{invalid-json");
+        bool loadedBad = StagedUpdateStore.TryLoadValid(staging, "1.0.4.1", out _, out _, out string? badReason);
+        Check(!loadedBad && badReason is not null, "Malformed staged metadata should be rejected");
+        Check(!File.Exists(metaPath), "Malformed staged metadata should be cleared");
+
+        string fakePkg = Path.Combine(staging, $"{Guid.NewGuid():N}-LauncherVI-1.0.5.0.zip");
+        var missingPkgRecord = new StagedUpdateRecord(1, "1.0.5.0", "https://dl.ramirinko.top/launcher/manifest.json",
+            "AAAA", "LauncherVI-1.0.5.0.zip", fakePkg, new string('a', 64), 100, "net=1;winui=1;sdk=1", DateTimeOffset.UtcNow.ToString("O"));
+        File.WriteAllText(metaPath, System.Text.Json.JsonSerializer.Serialize(missingPkgRecord));
+        bool loadedMissing = StagedUpdateStore.TryLoadValid(staging, "1.0.4.1", out _, out _, out string? missingReason);
+        Check(!loadedMissing && missingReason == "missing-package", $"Expected missing-package, got {missingReason}");
+        Check(!File.Exists(metaPath), "Missing package staged metadata should be cleared");
+
+        Console.WriteLine("PASS: background update snapshot, helper Relaunch protocol, and staged metadata cleanup");
     }
 
     private static void RunStaleSlotCleanupChecks(string root)

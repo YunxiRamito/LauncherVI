@@ -36,10 +36,12 @@ public sealed partial class UpdatePane : UserControl
     private bool _rounded = true;
     private int _mirrorColumns = 4;
     private bool _syncingAutoProbe;
+    private bool _syncingUpdateMode;
 
     internal event EventHandler? CheckRequested;
     internal event EventHandler? InstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? SourcePreferenceChanged;
+    internal event EventHandler<string>? UpdateModeChanged;
 
     public UpdatePane()
     {
@@ -110,6 +112,12 @@ public sealed partial class UpdatePane : UserControl
         InstallAnywayButton.Content = _loc("updateIgnoredInstall");
         IgnoredHint.Text = _loc("updateIgnoredHint");
         SafetyNote.Text = _loc("updateSafetyNote");
+        UpdateModeLabel.Text = TextOr("updateModeLabel", "更新方式");
+        UpdateModeHint.Text = TextOr("updateModeHint", "静默下载会在后台完成校验，关闭启动器后自动替换；下次启动直接进入新版。");
+        UpdateModeSilentItem.Content = TextOr("updateModeSilent", "静默下载并伴随启动器更新");
+        UpdateModePromptItem.Content = TextOr("updateModePrompt", "仅提示更新，手动安装");
+        UpdateModeManualItem.Content = TextOr("updateModeManual", "仅手动检查");
+        AutomationProperties.SetName(UpdateModeComboBox, UpdateModeLabel.Text);
         AutomationProperties.SetName(NotesScroller, _loc("updateNotesHeading"));
         RefreshEnvironment();
         ApplyState();
@@ -193,6 +201,7 @@ public sealed partial class UpdatePane : UserControl
         InstallButton.CornerRadius = radius;
         InstallAnywayButton.CornerRadius = radius;
         NotesToggleButton.CornerRadius = radius;
+        UpdateModeComboBox.CornerRadius = radius;
 
         foreach (Control mirrorPill in MirrorPillsGrid.Children.OfType<Control>())
             mirrorPill.CornerRadius = inner;
@@ -214,7 +223,7 @@ public sealed partial class UpdatePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [CheckButton, InstallButton, InstallAnywayButton, AutoProbeToggle, NotesToggleButton];
+        Control[] stops = [CheckButton, InstallButton, InstallAnywayButton, UpdateModeComboBox, AutoProbeToggle, NotesToggleButton];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
@@ -274,6 +283,13 @@ public sealed partial class UpdatePane : UserControl
         CheckButton.Style = (Style)Resources[showInstall ? "PaneSecondaryButtonStyle" : "PanePrimaryButtonStyle"];
         InstallButton.Visibility = showInstall ? Visibility.Visible : Visibility.Collapsed;
         InstallButton.IsEnabled = showInstall && !working;
+        string installText = snapshot.Activity == UpdateUiActivity.ReadyToInstall
+            ? TextOr("updateDialogRestartInstall", "重启并更新")
+            : _loc("updateDialogInstall");
+        InstallButtonText.Text = installText;
+        AutomationProperties.SetName(InstallButton, installText);
+
+        SyncUpdateMode(snapshot.UpdateMode);
 
         bool ignored = showInstall && !string.IsNullOrWhiteSpace(snapshot.SkippedTag)
             && string.Equals(snapshot.SkippedTag, version, StringComparison.OrdinalIgnoreCase);
@@ -294,7 +310,7 @@ public sealed partial class UpdatePane : UserControl
 
         HeroStatusIcon.Glyph = activity switch
         {
-            UpdateUiActivity.UpToDate => "\uE73E",
+            UpdateUiActivity.UpToDate or UpdateUiActivity.ReadyToInstall => "\uE73E",
             UpdateUiActivity.Available or UpdateUiActivity.Downloading or UpdateUiActivity.StartingHelper => "\uE896",
             UpdateUiActivity.Failed => "\uE783",
             _ => "\uE895",
@@ -312,6 +328,7 @@ public sealed partial class UpdatePane : UserControl
         switch (activity)
         {
             case UpdateUiActivity.Available:
+            case UpdateUiActivity.ReadyToInstall:
                 StatusBadge.Background = accentSoft;
                 StatusBadge.BorderBrush = accent;
                 StatusDot.Fill = accent;
@@ -680,6 +697,35 @@ public sealed partial class UpdatePane : UserControl
         return pill;
     }
 
+    private void SyncUpdateMode(string? mode)
+    {
+        if (UpdateModeComboBox is null)
+            return;
+        string normalized = Engine.UpdateSettings.NormalizeMode(mode);
+        _syncingUpdateMode = true;
+        try
+        {
+            UpdateModeComboBox.SelectedItem = normalized switch
+            {
+                Engine.UpdateSettings.ModePrompt => UpdateModePromptItem,
+                Engine.UpdateSettings.ModeManual => UpdateModeManualItem,
+                _ => UpdateModeSilentItem,
+            };
+        }
+        finally
+        {
+            _syncingUpdateMode = false;
+        }
+    }
+
+    private void UpdateModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (_syncingUpdateMode)
+            return;
+        if (UpdateModeComboBox.SelectedItem is ComboBoxItem { Tag: string mode })
+            UpdateModeChanged?.Invoke(this, Engine.UpdateSettings.NormalizeMode(mode));
+    }
+
     private void AutoProbeToggle_Toggled(object sender, RoutedEventArgs args)
     {
         if (_syncingAutoProbe)
@@ -704,6 +750,9 @@ public sealed partial class UpdatePane : UserControl
             UpdateUiActivity.Available when version is not null =>
                 (string.Format(CultureInfo.CurrentCulture, _loc("updateDialogVersionsFormat"),
                     LauncherBuildInfo.DisplayVersion, version), Visibility.Visible),
+            UpdateUiActivity.ReadyToInstall when version is not null =>
+                (string.Format(CultureInfo.CurrentCulture, TextOr("updateReadyDetailFormat", "v{0} → v{1} · 退出时自动更新"),
+                    LauncherBuildInfo.DisplayVersion, version), Visibility.Visible),
             UpdateUiActivity.Downloading when progress is { } percent =>
                 (string.Format(CultureInfo.CurrentCulture, "{0}%", (int)Math.Clamp(percent, 0, 100)), Visibility.Visible),
             UpdateUiActivity.NotConfigured => (_loc("updateNotConfiguredHint"), Visibility.Visible),
@@ -719,7 +768,7 @@ public sealed partial class UpdatePane : UserControl
     {
         bool show = version is not null
                     && snapshot.Activity is UpdateUiActivity.Available or UpdateUiActivity.Downloading
-                        or UpdateUiActivity.StartingHelper or UpdateUiActivity.Failed;
+                        or UpdateUiActivity.ReadyToInstall or UpdateUiActivity.StartingHelper or UpdateUiActivity.Failed;
         if (!show)
         {
             NotesCard.Visibility = Visibility.Collapsed;

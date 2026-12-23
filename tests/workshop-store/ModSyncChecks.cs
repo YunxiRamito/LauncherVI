@@ -30,11 +30,12 @@ internal static class ModSyncChecks
         byte[] archive = [];
         int requests = 0;
         using var http = new HttpClient(new MockZipHandler(() => { requests++; return archive; }));
+        const string nativeId = "community.jf-pc-native-controls";
         WorkshopInstalledRecord Install(string name, params string[] deps)
         {
             using var stream = new MemoryStream();
             using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
-            using (var member = zip.CreateEntry(name + ".dll").Open()) member.WriteByte(1);
+            using (var member = zip.CreateEntry(name == nativeId ? "native_input.dll" : name + ".dll").Open()) member.WriteByte(1);
             archive = stream.ToArray();
             var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(JsonSerializer.Serialize(new
             {
@@ -111,6 +112,27 @@ internal static class ModSyncChecks
         var local = reg.Load().Single(r => r.SourceType == "local");
         Require(!Plan([local], other).Single().CanApply && RunSteps(Plan([local], fresh)).Single().Ok &&
             Lookup(fresh, local.Id)?.SourceType == "local", "local build boundary");
+
+        var native = Install(nativeId);
+        static string NativeDir(ModTargetBuild build) => Path.Combine(build.Directory, "mods", "native-input");
+        Directory.CreateDirectory(NativeDir(source));
+        Directory.CreateDirectory(NativeDir(other));
+        string[] preferences = ["native-bindings.ini", "bindings.ini", "native-input.ini"];
+        foreach (string ini in preferences)
+            File.WriteAllText(Path.Combine(NativeDir(source), ini), "Profile=" + ini);
+        File.WriteAllText(Path.Combine(NativeDir(source), "native-input.log"), "diagnostics");
+        File.WriteAllText(Path.Combine(NativeDir(other), "bindings.ini"), "Profile=existing");
+        var synced = RunSteps(Plan([native], dest, other));
+        Require(synced.Count == 2 && synced.All(r => r.Ok), string.Join(" / ", synced.Select(r => r.Message)));
+        foreach (var target in new[] { dest, other })
+        {
+            foreach (string ini in preferences)
+            {
+                string expected = target == other && ini == "bindings.ini" ? "Profile=existing" : "Profile=" + ini;
+                Require(File.ReadAllText(Path.Combine(NativeDir(target), ini)) == expected, "sync preferences " + ini);
+            }
+            Require(!File.Exists(Path.Combine(NativeDir(target), "native-input.log")), "sync copied native input log");
+        }
 
         var original = catalog[1];
         catalog[1] = original with { TargetRepos = ["unsupported/repo"] };

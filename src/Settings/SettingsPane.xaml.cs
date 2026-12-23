@@ -178,6 +178,7 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
+        UpdateControl.UpdateModeChanged += (_, mode) => UpdateModeChanged?.Invoke(this, mode);
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         PluginsControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
@@ -187,6 +188,11 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
+        RepositorySettingsControl.ShareSaveRequested += (root, directory) =>
+        {
+            OpenWorkshopCategoryFiltered("save");
+            WorkshopControl.ShareLocalSave(root, directory);
+        };
         WorkshopControl.CanShowSummary = () => IsOpen &&
             (WorkshopControl.Visibility == Visibility.Visible || ModsControl.Visibility == Visibility.Visible);
         ModsControl.CanShowSync = () => IsOpen && ModsControl.Visibility == Visibility.Visible;
@@ -242,6 +248,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(WorkshopControl.McpServiceButton);
+        foreach (var control in WorkshopControl.SaveButtons) _focusFrost.Attach(control);
         ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(PluginsControl.InstallButtonControl);
@@ -317,6 +324,7 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? UpdateCheckRequested;
     public event EventHandler? UpdateInstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? UpdateSourcePreferenceChanged;
+    internal event EventHandler<string>? UpdateModeChanged;
     internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>
@@ -650,6 +658,7 @@ public sealed partial class SettingsPane : UserControl
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
         // Only the active account supplies a UID. The browser handles its own session.
         WorkshopControl.SetMcpAccess(_uid is not null);
+        WorkshopControl.SetSaveAccount(_uid);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
         _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);
         _canEditAccountPreferences = canEditPreferences && _nickname is not null;

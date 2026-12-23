@@ -236,7 +236,7 @@
                                  PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
                                  AutomationProperties.AutomationId="WorkshopSearchBox" />
                     </Grid>
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
                         <CheckBox x:Name="InstalledOnlyCheckBox"
                                   Grid.Column="1"
                                   Content="仅看已安装"
@@ -244,13 +244,22 @@
                                   Unchecked="InstalledOnlyCheckBox_Changed"
                                   VerticalAlignment="Center"
                                   AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
-                    <StackPanel Orientation="Horizontal" Spacing="6">
+                    <StackPanel x:Name="KindButtons" Orientation="Horizontal" Spacing="6">
                         <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
                         <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
                         <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />
                         <Button x:Name="FilterThemeButton" Tag="theme" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterTheme" />
+                        <Button x:Name="FilterSaveButton" Tag="save" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterSave" />
                     </StackPanel>
                     </Grid>
+                    <StackPanel x:Name="SaveActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                        <Button x:Name="ShareSaveButton" Style="{StaticResource WorkshopAccentButtonStyle}"
+                                Click="ShareSave_Click" AutomationProperties.AutomationId="WorkshopShareSave" />
+                        <Button x:Name="MySavesButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                Click="MySaves_Click" AutomationProperties.AutomationId="WorkshopMySaves" />
+                        <Button x:Name="SaveFilterButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                Click="SaveFilter_Click" AutomationProperties.AutomationId="WorkshopSaveFilters" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

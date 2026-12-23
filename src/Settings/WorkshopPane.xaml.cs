@@ -45,6 +45,7 @@ public sealed partial class WorkshopPane : UserControl
     private bool _loading;
     private Task _catalogRefresh = Task.CompletedTask;
     private bool _extensionsUnavailable;
+    private bool _themesUnavailable;
     private bool _loadedOnce;
     private int _focusGeneration;
     private string? _highlightedKey;
@@ -74,6 +75,8 @@ public sealed partial class WorkshopPane : UserControl
         if (_animateDetails)
         {
             LauncherButtonMotion.AttachFade(McpServiceButton);
+            LauncherButtonMotion.AttachFade(SaveActions);
+            LauncherButtonMotion.AttachFade(InstalledOnlyCheckBox);
             ItemsHost.ChildrenTransitions = new TransitionCollection
             {
                 new EntranceThemeTransition { FromVerticalOffset = 8, IsStaggeringEnabled = false },
@@ -188,6 +191,8 @@ public sealed partial class WorkshopPane : UserControl
         FilterPluginButton.Content = T("workshopFilterPlugin", "插件");
         FilterModButton.Content = T("workshopFilterMod", "Mod");
         FilterThemeButton.Content = T("workshopFilterTheme", "主题");
+        FilterSaveButton.Content = T("savesSection", "存档");
+        UpdateSaveToolbar();
         AutomationProperties.SetName(RefreshButton, RefreshButtonText.Text);
         AutomationProperties.SetName(SubmitWebButton, SubmitWebButtonText.Text);
         AutomationProperties.SetName(DocsWebButton, DocsWebButtonText.Text);
@@ -219,6 +224,7 @@ public sealed partial class WorkshopPane : UserControl
                  {
                      RefreshButton, SubmitWebButton, DocsWebButton, McpServiceButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
+                     FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton,
                  })
         {
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
@@ -242,7 +248,15 @@ public sealed partial class WorkshopPane : UserControl
             FilterPluginButton,
             FilterModButton,
             FilterThemeButton,
+            FilterSaveButton,
         };
+        if (_kindFilter == "save")
+        {
+            stops.Remove(InstalledOnlyCheckBox);
+            stops.Remove(SubmitWebButton);
+            stops.Remove(DocsWebButton);
+            stops.AddRange([ShareSaveButton, MySavesButton, SaveFilterButton]);
+        }
         if (McpServiceButton.Visibility != Visibility.Visible) stops.Remove(McpServiceButton);
         stops.AddRange(_picks);
         stops.AddRange(_dynamicButtons.Where(b => b.IsLoaded && b.IsEnabled && b.Visibility == Visibility.Visible));
@@ -251,6 +265,11 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void OnOpened()
     {
+        if (_kindFilter == "save")
+        {
+            _ = LoadSavesAsync();
+            return;
+        }
         ReloadLocalState();
         if (!_loadedOnce && !_loading)
             _ = RefreshCatalogAsync();
@@ -402,6 +421,8 @@ public sealed partial class WorkshopPane : UserControl
     {
         _loading = true;
         _extensionsUnavailable = true;
+        _themesUnavailable = false;
+        _catalogNotice = null;
         RefreshButton.IsEnabled = false;
         StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         try
@@ -416,11 +437,11 @@ public sealed partial class WorkshopPane : UserControl
                 _ = RecountModUpdatesAsync();
             }
             _loadedOnce = true;
-            _catalogNotice = !string.IsNullOrEmpty(snapshot.ExtensionsError)
-                ? (snapshot.ExtensionsFromCache
-                    ? T("workshopLoadFailedCached", "无法连接创意工坊目录，当前显示上次缓存内容。")
-                    : T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。"))
-                : null;
+            _themesUnavailable = snapshot.ThemesError is not null;
+            if (_extensionsUnavailable)
+                _catalogNotice = snapshot.ExtensionsFromCache
+                    ? T("workshopLoadFailedCached", "无法刷新 Mod 和插件目录，当前显示缓存内容。")
+                    : T("workshopExtensionsLoadFailed", "无法加载 Mod 和插件目录，请检查网络或代理设置后重试。");
             ReloadLocalState();
         }
         catch (OperationCanceledException)
@@ -451,13 +472,17 @@ public sealed partial class WorkshopPane : UserControl
         Grid.SetColumn(HeaderActions, stacked ? 0 : 1);
         Grid.SetColumnSpan(HeaderActions, stacked ? 2 : 1);
         HeaderActions.Orientation = width < 465 ? Orientation.Vertical : Orientation.Horizontal;
+        SaveActions.Orientation = width < 390 ? Orientation.Vertical : Orientation.Horizontal;
+        Grid.SetColumnSpan(KindButtons, width < 540 ? 2 : 1);
+        Grid.SetColumn(InstalledOnlyCheckBox, width < 540 ? 0 : 1);
+        Grid.SetRow(InstalledOnlyCheckBox, width < 540 ? 1 : 0);
     }
 
     internal void SetMcpAccess(bool allowed)
     {
         if (!allowed && McpServiceButton.FocusState != FocusState.Unfocused)
             DocsWebButton.Focus(FocusState.Programmatic);
-        McpServiceButton.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
+        McpServiceButton.Visibility = allowed && _kindFilter != "save" ? Visibility.Visible : Visibility.Collapsed;
         ArrangeToolbar(HeaderGrid.ActualWidth);
     }
 
@@ -488,7 +513,8 @@ public sealed partial class WorkshopPane : UserControl
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
         SoundRequested?.Invoke(this, "selected");
-        _ = RefreshCatalogAsync();
+        if (_kindFilter == "save") _ = LoadSavesAsync();
+        else _ = RefreshCatalogAsync();
     }
 
     private void SubmitWebButton_Click(object sender, RoutedEventArgs e)
@@ -506,6 +532,7 @@ public sealed partial class WorkshopPane : UserControl
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         _searchQuery = SearchBox.Text ?? string.Empty;
+        if (_kindFilter == "save") _saveLimit = 24;
         RenderList();
     }
 
@@ -524,14 +551,16 @@ public sealed partial class WorkshopPane : UserControl
             WorkshopScrollViewer.ChangeView(null, 0, null, true);
             SoundRequested?.Invoke(this, "select");
             UpdateKindFilterVisuals();
-            RenderList();
+            if (kind == "save") _ = LoadSavesAsync();
+            else RenderList();
         }
     }
 
     private void UpdateKindFilterVisuals()
     {
         var controlDesign = new CornerRadius(6);
-        foreach (var btn in new[] { FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton })
+        UpdateSaveToolbar();
+        foreach (var btn in new[] { FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton, FilterSaveButton })
         {
             bool active = string.Equals(btn.Tag as string, _kindFilter, StringComparison.OrdinalIgnoreCase);
             btn.Style = Resources[active ? "WorkshopFilterActiveButtonStyle" : "WorkshopSecondaryButtonStyle"] as Style;
@@ -732,6 +761,11 @@ public sealed partial class WorkshopPane : UserControl
         foreach (var row in _states.Values)
             row.ProgressBar = null;
 
+        if (_kindFilter == "save")
+        {
+            RenderSaves();
+            return;
+        }
         var builtIns = BuiltInPluginIds();
         string q = _searchQuery.Trim();
         var filtered = _items.Where(item =>
@@ -759,11 +793,17 @@ public sealed partial class WorkshopPane : UserControl
         .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
         .ToList();
 
+        string? notice = _catalogNotice;
+        if (_themesUnavailable && _kindFilter is "theme" or "all")
+        {
+            string themeNotice = T("workshopThemesLoadFailed", "无法加载在线主题目录，请稍后刷新重试。");
+            notice = string.IsNullOrEmpty(notice) ? themeNotice : notice + Environment.NewLine + themeNotice;
+        }
         if (_themeReadFailed)
             StatusText.Text = T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。")
-                + (string.IsNullOrEmpty(_catalogNotice) ? "" : Environment.NewLine + _catalogNotice);
-        else if (!string.IsNullOrEmpty(_catalogNotice))
-            StatusText.Text = _catalogNotice;
+                + (string.IsNullOrEmpty(notice) ? "" : Environment.NewLine + notice);
+        else if (!string.IsNullOrEmpty(notice))
+            StatusText.Text = notice;
         else if (_loading)
             StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         else if (filtered.Count == 0)

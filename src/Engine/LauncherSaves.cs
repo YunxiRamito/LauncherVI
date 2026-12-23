@@ -445,6 +445,8 @@ internal static partial class LauncherSaves
         string configured = settings?.Saves.Dir ?? string.Empty;
         if (configured.Length > 0)
             return configured;
+        if (!string.IsNullOrWhiteSpace(settings?.Ui.SelectedRepo))
+            return ManagedSavesDir(settings.Ui.SelectedRepo);
         // 启动器通过 *_HOME={dataDir} 让端口读写 LauncherPaths.DataDir 下的存档，
         // 即使这里暂时是空的也必须优先作为默认导入/激活目标。
         if (DescribeRoot(LauncherPaths.DataDir) is { } launcherRoot)
@@ -462,28 +464,20 @@ internal static partial class LauncherSaves
         if (configured.Length > 0)
             return configured;
 
-        if (UsesDirectDataDir(repo))
-        {
-            if (DescribeDirectRoot(LauncherPaths.DataDir) is { } directRoot)
-                return directRoot.SavesDir;
-            string titleId = DiscoverRoots(settings).Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
-            return Path.Combine(LauncherPaths.DataDir, titleId, "saves");
-        }
+        return string.IsNullOrWhiteSpace(repo) ? ResolveSavesDir(settings) : ManagedSavesDir(repo);
+    }
 
-        if (DescribeDataRoot(LauncherPaths.DataDir) is { } launcherRoot)
-            return launcherRoot.SavesDir;
+    private static string ManagedSavesDir(string repo) => ResolveTitleSavesDir(UsesDirectDataDir(repo)
+        ? LauncherPaths.DataDir : Path.Combine(LauncherPaths.DataDir, "data"));
 
-        string home = HomeHintFor(repo);
-        if (home.Length > 0)
-        {
-            foreach (var root in DiscoverRoots(settings))
-            {
-                if (string.Equals(root.Home, home, StringComparison.OrdinalIgnoreCase))
-                    return root.SavesDir;
-            }
-        }
-        var resolved = ResolveSavesDir(settings);
-        return resolved.Length > 0 ? resolved : Path.Combine(LauncherPaths.DataDir, "data", "7952987A", "saves");
+    // 其它布局只提供 titleId 提示，不能把另一端口的存档目录当成当前写入目标。
+    private static string ResolveTitleSavesDir(string titleRoot)
+    {
+        if (DescribeDirectRoot(titleRoot) is { } root)
+            return root.SavesDir;
+
+        string titleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
+        return Path.Combine(titleRoot, titleId, "saves");
     }
 
     /// <summary>根据启动计划的 *_DATA_DIR / *_HOME 环境变量解析游戏进程实际读取的 saves 目录。</summary>
@@ -496,10 +490,7 @@ internal static partial class LauncherSaves
             if (!string.IsNullOrWhiteSpace(value)
                 && key.EndsWith("_DATA_DIR", StringComparison.OrdinalIgnoreCase))
             {
-                if (DescribeDirectRoot(value) is { } directRoot)
-                    return directRoot.SavesDir;
-                string directTitleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
-                return Path.Combine(value, directTitleId, "saves");
+                return ResolveTitleSavesDir(value);
             }
         }
 
@@ -515,11 +506,7 @@ internal static partial class LauncherSaves
             }
         }
 
-        if (DescribeDataRoot(homeDir) is { } root)
-            return root.SavesDir;
-
-        string titleId = DiscoverRoots().Select(r => r.TitleId).FirstOrDefault(id => id.Length > 0) ?? "7952987A";
-        return Path.Combine(homeDir, "data", titleId, "saves");
+        return ResolveTitleSavesDir(Path.Combine(homeDir, "data"));
     }
 
     internal static string DataRootOf(string savesDir) => Path.GetDirectoryName(savesDir) ?? string.Empty;

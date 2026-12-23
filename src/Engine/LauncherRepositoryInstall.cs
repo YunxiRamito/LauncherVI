@@ -24,6 +24,7 @@ internal sealed record RepositoryInstallResult(
     int RetryAfterSeconds = 0)
 {
     internal (string Repo, string Version)? PublicDownload404 { get; init; }
+    internal ModMigrationSummary? Migration { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal Exception? Cause { get; init; }
     internal bool Ok => Failure == RepositoryInstallFailure.None && Build is not null;
@@ -199,23 +200,26 @@ internal static class LauncherRepositoryInstall
                 return new RepositoryInstallResult(RepositoryInstallFailure.Registration,
                     $"无法保存启动契约或安装登记：{error.Message}") { Cause = error };
             }
+            ModMigrationSummary? migration = null;
             if (!deferMods)
             {
                 try
                 {
                     var profile = settings.LaunchProfileFor(repository.Repo);
                     var excluded = RepositoryExtras.MigrationExclusions(profile);
-                    var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(record, excludedIds: excluded);
-                    if (migrated.MigratedCount > 0)
-                        LauncherLog.Write("repository", $"仓库 {repository.Repo} ({version.Name}) 已自动迁移 {migrated.MigratedCount} 个已安装 Mod。");
+                    var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
+                    migration = LauncherWorkshopStore.MigrateDefaultMods(record,
+                        settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen);
+                    foreach (var warning in migration.Warnings) LauncherLog.Write("repository", warning);
                 }
                 catch (Exception migrateError)
                 {
                     LauncherLog.Write("repository", $"自动迁移 Mod 时发生异常（不影响仓库部署）：{migrateError.Message}");
+                    migration = new ModMigrationSummary(0, 0, [], [migrateError.Message]);
                 }
             }
             _ = LauncherTelemetryClient.ReportRepoDeployAsync(repository.Repo, CancellationToken.None);
-            return new RepositoryInstallResult(RepositoryInstallFailure.None, reason, record);
+            return new RepositoryInstallResult(RepositoryInstallFailure.None, reason, record) { Migration = migration };
         }
         catch (RepositoryMirrorQuotaException error)
         {

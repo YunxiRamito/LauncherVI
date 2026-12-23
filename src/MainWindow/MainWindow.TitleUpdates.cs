@@ -17,7 +17,11 @@ public sealed partial class MainWindow
 
     private void InitializeTitleUpdates()
     {
-        _titleUpdates = new LauncherTitleUpdates(TitleUpdateHost, (Style)Root.Resources["TitleUpdateButtonStyle"], _reduceMotion);
+        _titleUpdates = new LauncherTitleUpdates(
+            TitleUpdateHost,
+            (Style)Root.Resources["TitleUpdateButtonStyle"],
+            (Microsoft.UI.Xaml.Media.Brush)Root.Resources["BadgeLabelBrush"],
+            _reduceMotion);
         _titleUpdates.Requested += OnTitleUpdateRequested;
         TitleBarContent.SizeChanged += (_, _) => Resize();
         TitleBrand.SizeChanged += (_, _) => Resize();
@@ -67,14 +71,21 @@ public sealed partial class MainWindow
     }
 
     private string? PendingLauncherVersion =>
-        _availableUpdate is { } release && _lastUpdateSnapshot.CanInstall && !_lastUpdateSnapshot.IsWorking &&
-        !_updateBlockedByRollback &&
-        !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase)
+        _availableUpdate is { } release && !_updateBlockedByRollback
+        && !string.Equals(LauncherRuntime.Settings.Updates.SkippedTag, release.Version, StringComparison.OrdinalIgnoreCase)
+        && ((_lastUpdateSnapshot.CanInstall && !_lastUpdateSnapshot.IsWorking)
+            || (_lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload)
+            || _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.ReadyToInstall)
             ? release.Version : null;
 
     private void RefreshTitleUpdates()
     {
-        if (!_closed) _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods);
+        if (_closed) return;
+        bool downloading = _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading
+            && _lastUpdateSnapshot.BackgroundDownload;
+        bool ready = _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.ReadyToInstall;
+        double? progress = downloading ? (_lastUpdateSnapshot.ProgressPercent ?? 0) : null;
+        _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods, progress, ready);
     }
 
     private async Task CheckWorkshopUpdatesAsync(bool startup = false)
@@ -105,6 +116,13 @@ public sealed partial class MainWindow
             switch (kind)
             {
                 case TitleUpdateKind.Launcher when PendingLauncherVersion is { } version && _updateAction is null:
+                    if (_lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.Downloading && _lastUpdateSnapshot.BackgroundDownload)
+                    {
+                        if (!PreferencesPane.IsOpen)
+                            SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                        PreferencesPane.SelectUpdatesCategory();
+                        break;
+                    }
                     using (var action = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
                     {
                         _updateAction = action;

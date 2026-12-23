@@ -359,6 +359,7 @@ public sealed partial class MainWindow
     /// <summary>自更新流程用：先卸托盘再关窗，免得窗口被收进托盘而文件仍被占用。</summary>
     internal void CloseForUpdate()
     {
+        _closingForExplicitUpdate = true;
         _exitRequested = true;
         StopTrayMemoryTimer();
         _trayMenu?.Dispose();

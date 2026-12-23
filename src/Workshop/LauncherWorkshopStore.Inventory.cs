@@ -27,7 +27,12 @@ internal static partial class LauncherWorkshopStore
 
     private static bool Occupied(string path) => Path.Exists(path) || new FileInfo(path).LinkTarget is not null;
 
+    private static bool IsNativeSetting(WorkshopInstalledRecord record, string rel) =>
+        record.SourceType == "workshop" && NativePlugin(record.Id) is { } name &&
+        WithoutVisePrefix(rel).Equals($"plugins/{name}.ini", StringComparison.OrdinalIgnoreCase);
+
     private static bool IsPersonalSetting(WorkshopInstalledRecord record, string rel) =>
+        IsNativeSetting(record, rel) ||
         (IsViseRuntime(record.Id) && WithoutVisePrefix(rel).Equals("vise.ini", StringComparison.OrdinalIgnoreCase)) ||
         (record.Id.Equals(EmotesId, StringComparison.OrdinalIgnoreCase) &&
          WithoutVisePrefix(rel).Equals("plugins/vi-emotes-pose.ini", StringComparison.OrdinalIgnoreCase));
@@ -227,13 +232,16 @@ internal static partial class LauncherWorkshopStore
         if (prior.TargetVersion != build.Version || prior.TargetBuildId != build.BuildId ||
             !LauncherWorkshopRegistry.SameNormalizedPath(prior.InstalledPath, build.Directory) ||
             GetModHealth(prior, true) != ModHealth.Missing) return (false, reason, null);
+        if (prior.Id == ViceHookId && ViceHookReserved(build.Directory)) return (false, reason, null);
+        if (prior.Enabled && LoaderConflict(build.Directory, prior.Files))
+            return (false, LoaderConflictMessage("zh-CN"), null);
         if (IsViseRuntime(prior.Id))
         {
             string? prefix = ViseRunnerPrefix(build.Directory, build.FileName);
-            if (prefix == null || ViseCoreElsewhere(build.Directory, prefix) || HasStandaloneViceHook(build.Directory) ||
+            if (prefix == null || ViseCoreElsewhere(build.Directory, prefix) ||
                 !prior.Files.Contains(prefix + "vise_core.dll", StringComparer.OrdinalIgnoreCase)) return (false, reason, null);
         }
-        if (prior.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase) &&
+        if (NeedsViceHookBridge(prior.Id) &&
             (HasStandaloneViceHook(build.Directory) || VisePrefix(build.Directory) is not { } location ||
              !LauncherPaths.TryResolveFileInside(build.Directory, location + "ViceHook.dll", out _)))
             return (false, reason, null);
