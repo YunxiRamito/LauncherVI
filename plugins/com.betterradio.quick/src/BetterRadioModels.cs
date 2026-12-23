@@ -87,6 +87,15 @@ internal sealed record Card
     public Vip? Vip { get; init; }
     public string Notice { get; init; } = "";
     public bool Has(string method) => Session?.Has(method) == true;
+    public bool ShowsHotkey(ModBridgeSnapshot? mod) => Mode == "offline" && Hotkey != null && Has("get_hotkey") &&
+        mod is { Busy: false, IsGameRunning: false } && Status is { ProfileState: "available" } &&
+        Status.Target == Target.From(mod);
+
+    // Offline heartbeats update timestamps without changing the rendered account or controls.
+    public bool IsOfflineHeartbeatOf(Card previous) =>
+        Mode == "offline" && Status is { } current && previous.Status is { } prior &&
+        current == (prior with { ObservedAt = current.ObservedAt, LastPlay = current.LastPlay }) &&
+        this == (previous with { Status = current });
     public bool CanPlay(DateTimeOffset now) => Has("play_playlist") && Status?.Label(now) == "ready" &&
         Status is { Target.GamePid: > 0, ProfileState: "available" } && Status.AccountRevision == Revision && Current != null;
     public bool CanLogin => Mode is "offline" or "attached" && Radio.ValidId(Revision) &&

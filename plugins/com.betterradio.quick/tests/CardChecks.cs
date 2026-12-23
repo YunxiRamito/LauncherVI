@@ -42,6 +42,30 @@ internal static class CardChecks
             "offline action disappears on game launch even before PID resolution");
 
         var account = offline with { Current = new("1", "Listener", null), AccountState = "ready" };
+        var panel = account with
+        {
+            Hotkey = new(114, "F3"),
+            Session = new("helper", ["hello", "get_status", "get_account", "get_hotkey", "set_hotkey"], [])
+        };
+        bool HasKey(Card card, ModBridgeSnapshot mod) => WidgetViewBuilder.Build(card, mod, "zh-CN", now)
+            .Children[0].Children.Any(n => n is { Command: "key", AutomationId: "BetterRadio.hotkey", Text: "F3" }
+                && n.Argument == card.Key + "/");
+        check(HasKey(panel, local) && HasKey(panel with { Current = null, AccountState = "signed_out" }, local),
+            "offline key is independent of sign-in");
+        var tick = panel with { Status = status with { ObservedAt = "2027-01-01T00:00:05Z" } };
+        check(tick.IsOfflineHeartbeatOf(panel) && !(tick with { Hotkey = new(115, "F4") }).IsOfflineHeartbeatOf(panel)
+            && !(tick with { Current = null }).IsOfflineHeartbeatOf(panel) && !(tick with { Notice = "busy" }).IsOfflineHeartbeatOf(panel),
+            "only a heartbeat may skip rebuilding the offline avatar");
+        check(!HasKey(panel, running) && !HasKey(panel with { Mode = "attached" }, local) &&
+            !HasKey(panel with { Status = status with { Target = target with { InstallId = "other" } } }, local) &&
+            !HasKey(panel with { Session = new("helper", ["get_hotkey"], []) }, local),
+            "hide edit on game launch, new target or missing write capability");
+        UiNode Avatar(string? url) => View(account with { Current = new("1", "Listener", url) }).Children
+            .Single(n => n.AutomationId == "BetterRadio.Account").Children.Single(n => n.Kind == UiNodeKindName.Avatar);
+        const string thumbnail = "https://p1.music.126.net/sample.jpg?param=128y128";
+        check(Avatar(thumbnail).ImageSource == thumbnail && Avatar(null).FallbackText == "L" &&
+            Avatar("https://p1.music.126.net.example.org/image").ImageSource == "" &&
+            Avatar("https://p1.music.126.net:444/image").ImageSource == "", "avatar thumbnail or initial fallback");
         check(!HasLogin(account) && View(account).Children.Any(n => n.Kind == UiNodeKindName.Row &&
             n.AutomationId == "BetterRadio.Account" && n.Children.Any(child => child.Text == "Listener")),
             "read-only account displays a nickname without a menu or repeat login action");

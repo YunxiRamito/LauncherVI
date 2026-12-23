@@ -18,6 +18,7 @@ Check(manifest is { Id: "com.betterradio.quick", ContractVersion: 10 } && manife
 Check(manifest!.Capabilities.SequenceEqual(["window.notify"]), "no file, network or account privileges");
 var widget = new Widget();
 CardChecks.Run(Check);
+await HotkeyChecks.RunAsync(Check);
 var idle = new ModBridgeSnapshot { InstalledInSelectedRepo = true, EnabledInSelectedRepo = true,
     InstallId = "id", SelectedRepository = "skuza-oss/vodka", SelectedVersion = "1", BuildId = "test", HealthStatus = "ready" };
 Check(Widget.ModeFor(idle, false, false) == "offline", "verified idle permits first login");
@@ -83,8 +84,7 @@ Check(!View(card, local).Children[2].MenuItems.Any(x => x.Command == "remove" &&
 Check(await session.SelectAsync(card, "default", "", now, default) == "next" && mock.PlayCount == 0, "resume preference cannot play");
 Check(await session.SelectAsync(card, "play", "00002", now, default) == "queued" && mock.PlayCount == 1, "queued is not playing");
 Check(await session.SelectAsync(card, "play", "00002", now.AddMinutes(1), default) == "unknown" && mock.PlayCount == 1, "no stale replay");
-Check(await session.SetKeyAsync(new(114, "F3"), 49, default) == "keyConflict", "station key conflict");
-Check(await session.SetKeyAsync(new(114, "F3"), 116, default) == "changed", "compare-and-swap conflict");
+Check(await session.SetKeyAsync(new(114, "F3"), 116, default) == "unknown", "no in-game setting changes");
 mock.StalePage = true;
 Check((await session.ReadAsync(target, default)).Current == null, "drop account-mismatched playlist response");
 
@@ -216,8 +216,12 @@ if (args is ["--bridge", var root])
         {
             Check(snapshot.Status!.ProfileState == "available" && snapshot.Revision.Length > 0, "readable profile");
             Check(snapshot.CanLogin == (snapshot.AccountState == "signed_out"), "first sign-in only");
+            Check(snapshot.Has("get_hotkey") && snapshot.Has("set_hotkey") &&
+                snapshot.Hotkey is { } key && Hotkeys.Parse(key.Label) == key.Vk, "offline panel key read");
+            Console.WriteLine($"Account available: {snapshot.Current != null}, accepted avatar: {Radio.Image(snapshot.Current?.AvatarUrl).Length > 0}");
         }
-        else Check(!snapshot.CanLogin && !snapshot.Has("get_account"), "read-only handshake");
+        else Check(!snapshot.CanLogin && !snapshot.Has("get_account") && !snapshot.Has("get_hotkey")
+            && !snapshot.Has("set_hotkey") && snapshot.Hotkey == null, "read-only handshake");
         var lifetime = (IBridgeLifetime)connection;
         Check(await lifetime.ReleaseAsync().WaitAsync(TimeSpan.FromSeconds(3)), "clean EOF handoff");
         Check(await lifetime.ReleaseAsync(), "idempotent shutdown");
@@ -287,8 +291,6 @@ sealed class MockClient : IBetterRadioClient
                 PlayCount++;
                 value = new { accountId = "00001", accountRevision = "r1", runId = "game", playlistId = "00002", state = "queued" };
                 break;
-            case "set_hotkey":
-                return Task.FromResult(Reply.Failure(p.GetProperty("vk").GetInt32() == 49 ? "HOTKEY_CONFLICT" : "SETTINGS_CHANGED"));
             default: throw new NotSupportedException(method);
         }
         return Task.FromResult(new Reply(Guid.NewGuid().ToString(), JsonSerializer.SerializeToElement(value, Radio.Json)));

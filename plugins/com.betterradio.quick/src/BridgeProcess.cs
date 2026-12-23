@@ -14,8 +14,8 @@ internal interface IBridgeLifetime
 /// <summary>Internal test. Only the reviewed Windows x64 helper is allowed to run.</summary>
 internal static class BridgeProcess
 {
-    internal const string ServiceVersion = "0.1.0-test.1";
-    private const string Digest = "738C2827EDE0904D278C4F75E19261D71287FB69EA0ED036429FC7A0E56AC604";
+    internal const string ServiceVersion = "0.1.0-test.2";
+    private const string Digest = "0301489C02257CBBBC5986BFC992B4EF5CEAAAB99AA731B63E8164BC391FAB87";
 
     internal static IBetterRadioClient? Connect(string pluginRoot, string mode) =>
         Connect(pluginRoot, mode, out _);
@@ -56,7 +56,7 @@ internal static class BridgeProcess
             using var file = Open(exe, directory: false);
             if (!ValidateHandle(file, ref failure)) return null;
             using var stream = new FileStream(file, FileAccess.Read);
-            if (stream.Length != 5264896 || Convert.ToHexString(SHA256.HashData(stream)) != Digest)
+            if (stream.Length != 5299200 || Convert.ToHexString(SHA256.HashData(stream)) != Digest)
             {
                 failure = "helperInvalid";
                 return null;

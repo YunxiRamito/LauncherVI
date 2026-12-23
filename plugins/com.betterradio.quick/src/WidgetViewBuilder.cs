@@ -18,8 +18,9 @@ internal static class WidgetViewBuilder
                 new() { Kind = Text, Text = "Better Radio", Weight = "semibold" }
             }
         };
-        if (mod is { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true } && card.Hotkey != null)
-            head.Children.Add(new() { Kind = Badge, Text = card.Hotkey.Label, Variant = UiBadgeVariants.Hotkey,
+        if (card.ShowsHotkey(mod))
+            head.Children.Add(new() { Kind = Badge, Text = card.Hotkey!.Label, Variant = UiBadgeVariants.Hotkey,
+                AutomationId = "BetterRadio.hotkey",
                 Command = card.Has("set_hotkey") ? "key" : "", Argument = Arg(), Tooltip = T("key") });
         if (mod is { InstalledInSelectedRepo: true, EnabledInSelectedRepo: true, HealthStatus: "ready" })
             head.Children.Add(new() { Kind = Button, Text = T("manageMod"), Command = "manage",
@@ -81,7 +82,7 @@ internal static class WidgetViewBuilder
         {
             var trigger = new UiNode { Kind = Row, Spacing = 6, Children =
             {
-                new() { Kind = Avatar, Width = 32, Height = 32, ImageSource = Radio.Image(account.AvatarUrl),
+                new() { Kind = Avatar, AutomationId = "BetterRadio.avatar", Width = 32, Height = 32, ImageSource = Radio.Image(account.AvatarUrl),
                     FallbackText = StringInfo.GetNextTextElement(account.Nickname) },
                 new() { Kind = Text, Text = account.Nickname, Weight = "semibold" }
             }};

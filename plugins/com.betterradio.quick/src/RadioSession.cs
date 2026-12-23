@@ -7,6 +7,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
 {
     internal IBetterRadioClient Client => client;
     internal PlayRequest? LastRequest { get; private set; }
+    internal Hotkey? LastHotkey { get; private set; }
     internal int RetryAfterMs { get; private set; }
 
     // A normal foreground tick only checks the heartbeat. Rebuild the account page
@@ -38,6 +39,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
     internal async Task<Card> ReadAsync(Target? target, CancellationToken ct, Status? observed = null)
     {
         RetryAfterMs = 0;
+        LastHotkey = null;
         if (client.Session is null)
         {
             Reply hello = await client.SendAsync("hello", new { client = "LauncherVI", clientVersion = "2.1.0", contract = "0.2" }, ct);
@@ -54,10 +56,11 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
 
         if (mode == "observe") return card;
         if (mode != "offline" && card.Status == null) return card;
-        if (card.Has("get_hotkey"))
+        if (mode == "offline" && target?.GamePid == null && card.Status?.Game != "running" && card.Has("get_hotkey"))
         {
-            var key = await Query<Hotkey>("get_hotkey", new { }, ct);
-            if (key is { Label.Length: > 0 } && Radio.ValidVk(key.Vk)) card = card with { Hotkey = key };
+            string notice = await ReadKeyAsync(ct);
+            card = card with { Hotkey = LastHotkey, Notice = notice };
+            if (client.Session == null || notice == "busy") return card;
         }
         if (!card.Has("get_account")) return card;
 
@@ -180,14 +183,40 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         };
     }
 
+    private async Task<string> ReadKeyAsync(CancellationToken ct)
+    {
+        var reply = await client.SendAsync("get_hotkey", new { }, ct);
+        LastHotkey = reply.Ok ? Hotkeys.Read(reply.Result) : null;
+        if (!reply.Ok) return ErrorLabel(reply);
+        return LastHotkey == null ? "unconfirmed" : "";
+    }
+
     internal async Task<string> SetKeyAsync(Hotkey current, int vk, CancellationToken ct)
     {
-        if (mode == "observe") return "unknown";
+        if (mode != "offline" || client.Session is not { } session ||
+            !session.Has("get_hotkey") || !session.Has("set_hotkey")) return "unknown";
+        if (LastHotkey != current) return "changed";
         if (!Radio.ValidVk(vk)) return "invalidKey";
+        if (current.Vk == vk) return "";
+
+        // The helper compares expectedVk under its settings lock. Never retry a write,
+        // including when the connection is lost after the helper might have committed.
+        RetryAfterMs = 0;
         var reply = await client.SendAsync("set_hotkey", new { expectedVk = current.Vk, vk }, ct);
-        if (!reply.Ok) return ErrorLabel(reply);
-        if (reply.Result.GetProperty("vk").GetInt32() != vk) return "unconfirmed";
-        return reply.Result.Text("applies") switch { "live" => "live", "next_launch" => "next", _ => "unconfirmed" };
+        if (!reply.Ok)
+        {
+            string error = ErrorLabel(reply);
+            if (error == "unconfirmed" || reply.Error == "SETTINGS_CHANGED") LastHotkey = null;
+            if (reply.Error == "SETTINGS_CHANGED" && RetryAfterMs == 0 && client.Session == session)
+                await ReadKeyAsync(ct);
+            return error;
+        }
+
+        LastHotkey = null;
+        if (client.Session != session || await ReadKeyAsync(ct) != "" || LastHotkey?.Vk != vk ||
+            Hotkeys.Read(reply.Result)?.Vk != vk || reply.Result.Text("applies") != "next_launch")
+            return "unconfirmed";
+        return "next";
     }
 
     internal async Task<string> SelectAsync(Card card, string command, string playlistId, DateTimeOffset now, CancellationToken ct)

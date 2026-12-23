@@ -1,9 +1,22 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace BetterRadio.Quick;
 
 internal static class Hotkeys
 {
+    // Both get_hotkey and the set_hotkey acknowledgement carry this pair.
+    // Reject contradictory labels rather than displaying a different key than we send.
+    internal static Hotkey? Read(JsonElement data)
+    {
+        string label = data.Text("label");
+        if (label.Length is 0 or > 20 || string.IsNullOrWhiteSpace(label) || label.Any(char.IsControl) ||
+            !data.TryGetProperty("vk", out var value) || value.ValueKind != JsonValueKind.Number ||
+            !value.TryGetInt32(out int vk) || !Radio.ValidVk(vk)) return null;
+        int parsed = Parse(label);
+        return parsed != 0 && parsed != vk ? null : new(vk, label);
+    }
+
     public static int Parse(string label)
     {
         string key = label.Trim().ToUpperInvariant();

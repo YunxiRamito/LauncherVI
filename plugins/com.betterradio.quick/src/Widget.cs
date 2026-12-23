@@ -248,12 +248,14 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
 
     private void Publish(Card card, CancellationToken ct)
     {
+        bool heartbeat;
         lock (_gate)
         {
             if (ct.IsCancellationRequested || _page?.Token != ct) return;
+            heartbeat = card.IsOfflineHeartbeatOf(_card);
             _card = card;
         }
-        _host?.RequestRefresh();
+        if (!heartbeat) _host?.RequestRefresh();
     }
 
     public IEnumerable<WidgetDescriptor> GetWidgets()
@@ -311,11 +313,22 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
             string label;
             switch (command)
             {
-                case "key" when page.Hotkey is { } key && page.Has("set_hotkey"):
+                case "key" when page.Hotkey is { } key && page.Has("set_hotkey") && page.ShowsHotkey(Local):
                     var picked = await dialogs.PickHotkeyAsync(T("key"), key.Label, "F3", T("keyHint")).WaitAsync(ct);
                     if (picked == null) return;
-                    label = await radio.SetKeyAsync(key, Hotkeys.Parse(picked), ct);
-                    break;
+                    int vk = Hotkeys.Parse(picked);
+                    if (vk == key.Vk) return;
+                    bool externalGame = await Task.Run(MayHaveExternalGame, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (_gameStarted || externalGame || !page.ShowsHotkey(Local))
+                    {
+                        Reset();
+                        return;
+                    }
+                    label = await radio.SetKeyAsync(key, vk, ct);
+                    Publish(radio.Client.Session == null ? new() { Notice = label } :
+                        page with { Hotkey = radio.LastHotkey, Notice = label }, ct);
+                    return;
                 case "login" when page.CanLogin:
                     var local = Local;
                     if (local == null || Target.From(local) != page.Status?.Target ||
