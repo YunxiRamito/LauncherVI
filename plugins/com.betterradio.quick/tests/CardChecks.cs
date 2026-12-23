@@ -48,7 +48,7 @@ internal static class CardChecks
             Session = new("helper", ["hello", "get_status", "get_account", "get_hotkey", "set_hotkey"], [])
         };
         bool HasKey(Card card, ModBridgeSnapshot mod) => WidgetViewBuilder.Build(card, mod, "zh-CN", now)
-            .Children[0].Children.Any(n => n is { Command: "key", AutomationId: "BetterRadio.hotkey", Text: "F3" }
+            .Children[0].Children.Last().MenuItems.Any(n => n is { Command: "key", BadgeText: "F3" }
                 && n.Argument == card.Key + "/");
         check(HasKey(panel, local) && HasKey(panel with { Current = null, AccountState = "signed_out" }, local),
             "offline key is independent of sign-in");
@@ -60,20 +60,43 @@ internal static class CardChecks
             !HasKey(panel with { Status = status with { Target = target with { InstallId = "other" } } }, local) &&
             !HasKey(panel with { Session = new("helper", ["get_hotkey"], []) }, local),
             "hide edit on game launch, new target or missing write capability");
-        UiNode Avatar(string? url) => View(account with { Current = new("1", "Listener", url) }).Children
-            .Single(n => n.AutomationId == "BetterRadio.Account").Children.Single(n => n.Kind == UiNodeKindName.Avatar);
+        UiNode Profile(Card state) => View(state).Children[0].Children[0];
+        UiNode Avatar(string? url) => Profile(account with { Current = new("1", "Listener", url) })
+            .Children.Single().Children.Single(n => n.Kind == UiNodeKindName.Avatar);
         const string thumbnail = "https://p1.music.126.net/sample.jpg?param=128y128";
         check(Avatar(thumbnail).ImageSource == thumbnail && Avatar(null).FallbackText == "L" &&
             Avatar("https://p1.music.126.net.example.org/image").ImageSource == "" &&
             Avatar("https://p1.music.126.net:444/image").ImageSource == "", "avatar thumbnail or initial fallback");
-        check(!HasLogin(account) && View(account).Children.Any(n => n.Kind == UiNodeKindName.Row &&
-            n.AutomationId == "BetterRadio.Account" && n.Children.Any(child => child.Text == "Listener")),
+        check(!HasLogin(account) && Profile(account) is { AutomationId: "BetterRadio.Account", MenuItems.Count: 0 } &&
+            Profile(account).Children.Single().Children.Any(child => child.Text == "Listener"),
             "read-only account displays a nickname without a menu or repeat login action");
+        check(View(panel).Children[0].Children.Last().MenuItems.Select(i => i.Command)
+            .SequenceEqual(["key", "refresh", "manage", "about"]) && View(panel).ImageSource == "",
+            "overflow keeps all commands without invented artwork");
+        static IEnumerable<UiNode> Visible(UiNode node) =>
+            node.Children.SelectMany(Visible).Prepend(node);
+        check(!Visible(View(panel)).Any(n => n.Command == "key" || n.Text == "F3" || n.Detail == "F3" ||
+            n.Kind == UiNodeKindName.Select || n.Variant == UiHeroVariants.Glass),
+            "hotkey belongs only in the overflow menu, no substitute for a missing playlist selector");
+        var chosen = panel with { Playlists = [new("2", "Radio", 10, thumbnail)], Preference = new("playlist", "2"),
+            Session = new("helper", ["get_account", "get_playlists", "set_default_playlist"], []) };
+        check(View(chosen).ImageSource == thumbnail && View(chosen).Children.Last().MenuItems.Last().ImageSource == thumbnail &&
+            View(chosen).Height > View(panel).Height,
+            "use the default playlist cover on the card and list");
+        check(View(chosen with { Revision = "stale" }).ImageSource == "" &&
+            View(chosen with { Preference = new("resume", null) }).ImageSource == "" &&
+            View(chosen with { Playlists = [new("2", "Radio", 10, "https://other.invalid/")] }).ImageSource == "",
+            "unknown, stale or unsafe artwork falls back to a standard widget");
+        bool HasBadge(Vip vip) => Profile(account with { Vip = vip }).Children.Single().Children
+            .Any(n => n.Variant == UiHeroVariants.Vip && n.ImageSource == thumbnail);
+        check(HasBadge(new("vip", thumbnail, null, false)) && !HasBadge(new("vip", null, null, false))
+            && !HasBadge(new("vip", thumbnail, null, true)) && !HasBadge(new("svip", thumbnail, "2025-01-01T00:00:00Z", false)),
+            "official membership image only with fresh data");
         foreach (string key in new[] { "helperMissing", "helperInvalid", "helperUnavailable", "handoff" })
         {
             var disconnected = View(new() { Notice = key });
             check(disconnected.Children.Any(n => n.Text == Localizer.Text("zh-CN", key)) &&
-                disconnected.Children[1].Children[0].Text.Contains("Mod 已安装"),
+                disconnected.Children.Any(n => n.Text.Contains("Mod 已安装")),
                 $"show local install state alongside {key}");
         }
 

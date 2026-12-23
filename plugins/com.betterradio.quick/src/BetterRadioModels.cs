@@ -65,7 +65,7 @@ internal sealed record Status(Target Target, string Game, string Station, string
 internal sealed record PlayRequest(string Id, Target Target, string RunId, string AccountId,
     string AccountRevision, string PlaylistId);
 internal sealed record Account(string AccountId, string Nickname, string? AvatarUrl, bool CanSwitch = false);
-internal sealed record Playlist(string PlaylistId, string Name, int? TrackCount);
+internal sealed record Playlist(string PlaylistId, string Name, int? TrackCount, string? CoverUrl = null);
 internal sealed record Preference(string Mode, string? PlaylistId);
 internal sealed record Hotkey(int Vk, string Label);
 internal sealed record Vip(string Type, string? BadgeUrl, string? ExpiresAt, bool Stale);
@@ -82,6 +82,7 @@ internal sealed record Card
     public Account[] Accounts { get; init; } = [];
     public Playlist[] Playlists { get; init; } = [];
     public Preference? Preference { get; init; }
+    public PlayRequest? ConfirmedPlay { get; init; }
     public string PreferenceRevision { get; init; } = "";
     public Hotkey? Hotkey { get; init; }
     public Vip? Vip { get; init; }

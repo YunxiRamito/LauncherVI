@@ -49,11 +49,12 @@ public sealed class UiNode
     /// <summary>
     /// Visual style variant (v10):
     /// <see cref="UiBadgeVariants"/> for <see cref="UiNodeKindName.Badge"/>, or
-    /// <see cref="UiButtonVariants"/> (<c>accent</c>/<c>subtle</c>) for <see cref="UiNodeKindName.Button"/>.
+    /// <see cref="UiButtonVariants"/> (<c>accent</c>/<c>subtle</c>) for <see cref="UiNodeKindName.Button"/>,
+    /// or <see cref="UiHeroVariants"/> for media cards.
     /// </summary>
     public string Variant { get; set; } = string.Empty;
 
-    /// <summary>Safe local file path or allowlisted HTTPS URL for <see cref="UiNodeKindName.Avatar"/> (v10).</summary>
+    /// <summary>Local path or allowlisted HTTPS URL for avatars. Media covers require an allowlisted HTTPS URL.</summary>
     public string ImageSource { get; set; } = string.Empty;
 
     /// <summary>Fallback initials / short text shown inside <see cref="UiNodeKindName.Avatar"/> (v10).</summary>
@@ -81,6 +82,22 @@ public sealed class UiNode
     public Dictionary<string, string> Bindings { get; set; } = [];
 
     public List<UiNode> Children { get; set; } = [];
+}
+
+/// <summary>
+/// Optional media card styles. The root stack's first child is the header and the rest are
+/// bottom-aligned. Height is the minimum card height. ImageSource is an optional media cover.
+/// </summary>
+public static class UiHeroVariants
+{
+    public const string Cover = "hero";
+    public const string Headline = "hero-headline";
+    public const string Glass = "hero-glass";
+    public const string Accent = "hero-accent";
+    public const string More = "hero-more";
+    public const string Account = "hero-account";
+    public const string Select = "hero-select";
+    public const string Vip = "hero-vip";
 }
 
 /// <summary>

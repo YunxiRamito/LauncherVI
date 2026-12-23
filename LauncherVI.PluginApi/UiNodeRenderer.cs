@@ -66,7 +66,7 @@ public sealed class UiNodeRenderOptions
 /// The tree comes from a manifest, so it is untrusted input: a self-referencing or absurdly deep
 /// tree must degrade into a placeholder instead of overflowing the stack.
 /// </summary>
-public sealed class UiNodeRenderer
+public sealed partial class UiNodeRenderer
 {
     /// <summary>Depth a declarative tree may reach before it is replaced by a placeholder.</summary>
     private const int MaxDepth = 32;
@@ -130,6 +130,10 @@ public sealed class UiNodeRenderer
         try
         {
             string kind = (node.Kind ?? string.Empty).Trim().ToLowerInvariant();
+            if (_depth == 1 && kind == UiNodeKindName.Stack && node.Variant == UiHeroVariants.Cover)
+                return RenderCover(node);
+            if (RenderHeroControl(node, kind) is { } hero)
+                return hero;
             return kind switch
             {
                 UiNodeKindName.Stack => RenderStack(node),
@@ -232,16 +236,21 @@ public sealed class UiNodeRenderer
 
     private UIElement RenderText(UiNode node)
     {
+        bool headline = _onCover && node.Variant == UiHeroVariants.Headline;
         var block = new TextBlock
         {
             Text = node.Text ?? string.Empty,
-            FontSize = node.FontSize > 0 ? node.FontSize : 12,
+            FontSize = node.FontSize > 0 ? node.FontSize : headline ? 20 : 12,
             Foreground = _brush(UiNodeTones.PaletteKey(node.Tone)),
             TextWrapping = TextWrapping.Wrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 3,
+            MaxLines = headline ? 2 : 3,
             VerticalAlignment = VerticalAlignment.Center,
         };
+        if (headline)
+            block.FontFamily = new FontFamily("Georgia, Yu Mincho, Songti SC, SimSun, PMingLiU");
+        if (!string.IsNullOrEmpty(node.AutomationId))
+            AutomationProperties.SetAutomationId(block, node.AutomationId);
         block.FontWeight = (node.Weight ?? string.Empty).ToLowerInvariant() switch
         {
             "bold" => FontWeights.Bold,
@@ -670,12 +679,12 @@ public sealed class UiNodeRenderer
         return host;
     }
 
-    private void LoadBadgeImageAsync(Grid host, Image officialImage, Border fallbackPill, string source)
+    private void LoadBadgeImageAsync(Grid host, Image officialImage, Border? fallbackPill, string source)
     {
         _ = LoadBadgeImageCoreAsync(host, officialImage, fallbackPill, source);
     }
 
-    private async Task LoadBadgeImageCoreAsync(Grid host, Image officialImage, Border fallbackPill, string source)
+    private async Task LoadBadgeImageCoreAsync(Grid host, Image officialImage, Border? fallbackPill, string source)
     {
         try
         {
@@ -703,7 +712,7 @@ public sealed class UiNodeRenderer
                     await bitmap.SetSourceAsync(stream);
                     officialImage.Source = bitmap;
                     officialImage.Visibility = Visibility.Visible;
-                    fallbackPill.Visibility = Visibility.Collapsed;
+                    if (fallbackPill != null) fallbackPill.Visibility = Visibility.Collapsed;
                 }
                 catch
                 {
@@ -787,6 +796,8 @@ public sealed class UiNodeRenderer
 
     private UIElement RenderButton(UiNode node)
     {
+        if (_onCover && node.Variant is UiHeroVariants.Glass or UiHeroVariants.Accent)
+            return RenderCoverButton(node);
         bool isAccent = string.Equals(node.Variant, UiButtonVariants.Accent, StringComparison.OrdinalIgnoreCase);
         Brush background;
         Brush foreground;
@@ -1286,8 +1297,11 @@ public sealed class UiNodeRenderer
         if (!string.IsNullOrWhiteSpace(item.BadgeText) || !string.IsNullOrWhiteSpace(item.BadgeImageSource))
         {
             titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var miniBadge = BuildBadgeElement(item.BadgeText, item.BadgeVariant, glyph: null,
-                imageSource: item.BadgeImageSource, imageHeight: 15, fontSize: 9.5, compact: true);
+            var miniBadge = IsHeroFlyout(flyout) && item.BadgeVariant is UiBadgeVariants.VipCvip
+                or UiBadgeVariants.VipSvip or UiBadgeVariants.VipPackage or UiHeroVariants.Vip
+                ? BuildHeroVip(item.BadgeImageSource, item.BadgeText)
+                : BuildBadgeElement(item.BadgeText, item.BadgeVariant, glyph: null,
+                    imageSource: item.BadgeImageSource, imageHeight: 15, fontSize: 9.5, compact: true);
             Grid.SetColumn(miniBadge, 1);
             titleLine.Children.Add(miniBadge);
         }

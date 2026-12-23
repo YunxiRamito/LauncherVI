@@ -275,6 +275,12 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         {
             case "install": _mods?.OpenWorkshopMod(ModId); return true;
             case "manage": _mods?.OpenInstalledMods(ModId); return true;
+            case "about":
+                string version = Local?.InstalledVersion ?? "";
+                _host.ShowNotice("Better Radio" + (version.Length == 0 ? "" : " v" + version.TrimStart('v', 'V')),
+                    T("status") + " · " + T(WidgetViewBuilder.StatusKey(_card, Local, DateTimeOffset.UtcNow, _repairing != 0))
+                    + "\nLauncher VI · Better Radio 2.1.0");
+                return true;
             case "refresh": Reset(); return true;
             case "repair":
                 if (Local is not { CanRepair: true, Busy: false, EnabledInSelectedRepo: true, HealthStatus: "missing" } mod

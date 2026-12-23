@@ -28,12 +28,18 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         if (mode == "observe" || next.ProfileState != "available")
             return new() { Mode = mode, Session = current.Session, Status = next };
         string notice = current.Notice;
+        var confirmed = LastRequest ?? current.ConfirmedPlay;
         if (LastRequest is { } play)
         {
             notice = next.Label(DateTimeOffset.UtcNow) == "ready" ? next.Receipt(play) : "unconfirmed";
             if (notice != "queued") LastRequest = null;
         }
-        return current with { Status = next, Notice = notice };
+        if (confirmed != null && (next.Receipt(confirmed) != "playing" || next.Label(DateTimeOffset.UtcNow) != "ready"))
+        {
+            confirmed = null;
+            if (notice == "playing") notice = "";
+        }
+        return current with { Status = next, Notice = notice, ConfirmedPlay = confirmed };
     }
 
     internal async Task<Card> ReadAsync(Target? target, CancellationToken ct, Status? observed = null)
@@ -150,6 +156,8 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
                 catch (JsonException) { /* Badge data is optional. */ }
             }
         }
+        if (LastRequest is { } play && card.Status?.Receipt(play) == "playing")
+            card = card with { ConfirmedPlay = play };
         return client.Session is null ? new() : card;
     }
 

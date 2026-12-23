@@ -703,6 +703,9 @@ internal sealed class LauncherWidgetsSurface : Grid
             node = c.Body;
         }
 
+        bool cover = c.HideHeader && node is { Kind: UiNodeKindName.Stack, Variant: UiHeroVariants.Cover };
+        entry.Card.Padding = cover ? default : new Thickness(14, 11, 14, 12);
+
         if (node is not null)
         {
             var options = new UiNodeRenderOptions

@@ -46,12 +46,12 @@ var target = Target.From(local)!;
 Check(Widget.ModeFor(local, true, false) == "attached", "PID-confirmed game may attach");
 var now = DateTimeOffset.Parse("2027-01-01T00:00:00Z");
 UiNode View(Card card, ModBridgeSnapshot? mod) => WidgetViewBuilder.Build(card, mod, "zh-CN", now);
-Check(View(new(), local).Children[1].Children[0].Text.Contains("等待接口"), "no fake online state");
+Check(View(new(), local).Children.Any(n => n.Text.Contains("等待接口")), "no fake online state");
 foreach (string health in new[] { "conflict", "disabled", "missing", "ready" })
 {
     var mod = new ModBridgeSnapshot { InstalledInSelectedRepo = true, EnabledInSelectedRepo = health != "disabled",
         HealthStatus = health, CanRepair = true, InstallId = "test" };
-    var actions = View(new(), mod).Children[1].Children;
+    var actions = View(new(), mod).Children;
     Check(actions.Any(a => a.Command == "repair") == (health == "missing"), "only missing files permit repair");
 }
 var status = new Status(target, "running", "loaded", "ready", "available", "r1", "game", "2027-01-01T00:00:00Z", default, null);
@@ -70,17 +70,39 @@ Check(card.Current?.AccountId == "00001" && card.Playlists.Single().PlaylistId =
 Check((await session.TickAsync(card, target, default)).Playlists == card.Playlists && mock.AccountReads == 1,
     "heartbeat does not re-fetch account or playlists");
 Check(card.CanLogin && card.CanPlay(now) && !card.CanPlay(now.AddMinutes(1)), "capabilities and heartbeat");
-Check(View(card, local).Children[2].MenuItems.Any(x => x.Command == "switch"), "other account enabled");
+Check(View(card, local).Children[0].Children[0].MenuItems.Any(x => x.Command == "switch"), "other account enabled");
+const string defaultArt = "https://p1.music.126.net/default.jpg";
+const string requestedArt = "https://p2.music.126.net/requested.jpg";
+var request = new PlayRequest("p", target, "game", "00001", "r1", "2");
+var confirmed = card with
+{
+    Playlists = [new("1", "First", 10, defaultArt), new("2", "Second", 4, requestedArt)],
+    Preference = new("playlist", "1"), ConfirmedPlay = request,
+    Status = status with { LastPlay = JsonSerializer.SerializeToElement(new
+        { requestId = "p", accountId = "00001", accountRevision = "r1", playlistId = "2", state = "playing" }) }
+};
+Check(View(confirmed, local).ImageSource == requestedArt && View(confirmed with
+    { ConfirmedPlay = request with { RunId = "old" } }, local).ImageSource == defaultArt &&
+    View(confirmed with { ConfirmedPlay = null }, local).ImageSource == defaultArt &&
+    View(confirmed with { Revision = "stale" }, local).ImageSource == "",
+    "cover selection requires matching request, game session and account revision");
+foreach (var language in new[] { "zh-CN", "zh-TW", "en-US", "ja-JP" })
+{
+    var localized = WidgetViewBuilder.Build(confirmed, local, language, now);
+    Check(localized.Children.Any(n => n.Variant == UiHeroVariants.Select && n.Text == Localizer.Text(language, "default"))
+        && localized.Children[0].Children.Last().Tooltip == Localizer.Text(language, "more"),
+        "localized playlist and options menu");
+}
 foreach (bool elsewhere in new[] { false, true })
 {
     var missing = View(card, new ModBridgeSnapshot { ModId = Widget.ModId, InstalledAnywhere = elsewhere });
-    Check(missing.Children[1].Children.Single().Text == (elsewhere ? "当前版本未安装 Mod" : "未安装 Mod"),
+    Check(missing.Children.Any(n => n.Text == (elsewhere ? "当前版本未安装 Mod" : "未安装 Mod")),
         "distinguish missing on this build from missing everywhere");
-    Check(missing.Children.Count == 3 && missing.Children[2] is
+    Check(missing.ImageSource == "" && missing.Children[0].Children[0].Text == "" && missing.Children.Last() is
         { Command: "install", AutomationId: "BetterRadio.install", Text: "去创意工坊安装 Mod" },
         "show only the Workshop action even if a previous account is cached");
 }
-Check(!View(card, local).Children[2].MenuItems.Any(x => x.Command == "remove" && x.Argument!.EndsWith("/00001")), "never remove active account");
+Check(!View(card, local).Children[0].Children[0].MenuItems.Any(x => x.Command == "remove" && x.Argument!.EndsWith("/00001")), "never remove active account");
 Check(await session.SelectAsync(card, "default", "", now, default) == "next" && mock.PlayCount == 0, "resume preference cannot play");
 Check(await session.SelectAsync(card, "play", "00002", now, default) == "queued" && mock.PlayCount == 1, "queued is not playing");
 Check(await session.SelectAsync(card, "play", "00002", now.AddMinutes(1), default) == "unknown" && mock.PlayCount == 1, "no stale replay");
