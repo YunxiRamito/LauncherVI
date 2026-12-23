@@ -101,8 +101,23 @@ class AiNoticeReloadContracts(unittest.TestCase):
     def test_conversation_switch_releases_fade_and_uses_final_reply(self):
         fade = DRAWER[DRAWER.index('private async Task FadeAndClearMessagesAsync'):]
         self.assertLess(fade.index('storyboard.Stop();'), fade.index('MessagesPanel.Opacity = 1;'))
-        self.assertIn('_orchestrator.History.Skip(turnStart)', DRAWER)
+        self.assertIn('AiReplyPresentation.FinalAnswer(_orchestrator.History, turnStart)', DRAWER)
+        self.assertNotIn('string.Concat(_orchestrator.History.Skip(turnStart)', DRAWER)
+        self.assertNotIn('finalText = streamedBuffer.Snapshot()', DRAWER)
+        self.assertIn('if (LastReplySucceeded && (!_isOpen || _isClosing)', DRAWER)
         self.assertIn('string.IsNullOrWhiteSpace(assistantBubbleText.Text)', DRAWER)
+
+    def test_tool_preamble_handoff_is_ordered_and_revocable(self):
+        note = DRAWER[DRAWER.index('async Task CommitPreambleAsync'):DRAWER.index('OnToolPreambleAsync = CommitPreambleAsync')]
+        self.assertLess(note.index('!ActiveTurn()'), note.index('previewTimer.Stop()'))
+        self.assertLess(note.index('streamedBuffer = new AiStreamPreview()'), note.index('timeline.InsertNote('))
+        self.assertLess(note.index('timeline.InsertNote('), note.index('committed.TrySetResult()'))
+        self.assertIn('committed.Task.WaitAsync(token)', note)
+        self.assertIn('sender != previewTimer', DRAWER)
+        self.assertIn('buffer == streamedBuffer', DRAWER)
+        self.assertIn('follow != _transcriptFollow || !follow.Following', DRAWER)
+        self.assertLess(ORCHESTRATOR.index('arguments.Add(ParseArgsObject('), ORCHESTRATOR.index('await beforeTools('))
+        self.assertLess(ORCHESTRATOR.index('await beforeTools('), ORCHESTRATOR.index('callbacks.OnToolUpdate?.Invoke('))
 
     def test_new_conversation_and_diagnosis_use_the_same_reset(self):
         self.assertIn('await ResetConversationAsync()', DRAWER[DRAWER.index('private async void NewChatButton_Click'):DRAWER.index('private async Task ResetConversationAsync')])

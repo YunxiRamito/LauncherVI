@@ -33,6 +33,7 @@ internal sealed class AiStreamPreview
 
     internal bool Append(string chunk)
     {
+        if (chunk.Length == 0) return false;
         lock (_text)
         {
             _text.Append(chunk);
@@ -49,5 +50,24 @@ internal sealed class AiStreamPreview
             _pending = false;
             return _text.ToString();
         }
+    }
+}
+
+// Changes in content height alone must not detach a reader following a stream.
+// A new conversation or an explicit send gets a fresh follow state.
+internal sealed class AiTranscriptFollow
+{
+    private double _lastOffset;
+    private const double BottomTolerance = 24;
+    internal bool Following { get; private set; } = true;
+    internal bool ScrollQueued { get; set; }
+
+    internal void ViewChanged(double offset, double scrollableHeight)
+    {
+        if (offset < _lastOffset && scrollableHeight - offset > BottomTolerance)
+            Following = false;
+        else if (offset > _lastOffset && scrollableHeight - offset <= BottomTolerance)
+            Following = true;
+        _lastOffset = offset;
     }
 }

@@ -1,3 +1,4 @@
+using LauncherVI.Ai;
 using LauncherVI.Mcp;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -15,48 +16,54 @@ public sealed partial class AiChatDrawerPane
         var result = new TaskCompletionSource<McpFileApprovalDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!DispatcherQueue.TryEnqueue(async () =>
         {
-            if (!_isOpen || _isClosing || XamlRoot is not { } root || cancellation.IsCancellationRequested)
+            ContentDialog? dialog = null;
+            int generation = _conversationGeneration;
+            bool Active()
             {
-                result.TrySetResult(McpFileApprovalDecision.Deny);
-                return;
+                if (_turnCts?.Token != cancellation || cancellation.IsCancellationRequested || !IsLoaded ||
+                    generation != _conversationGeneration || _turnDrawerGeneration != _animationGeneration ||
+                    !_isOpen || _isClosing || NeedsAcknowledgement || _isResettingConversation ||
+                    !_settings.AllowLauncherTools || ConversationScopeChanged(_settings)) return false;
+                var live = LauncherAiSettingsStore.Load();
+                return live.AllowLauncherTools && live.FileAccessMode == _settings.FileAccessMode &&
+                    !ConversationScopeChanged(live);
             }
-            var dialog = new ContentDialog
-            {
-                XamlRoot = root,
-                Title = request.Kind == McpFileApprovalKind.Destructive
-                    ? T("aiFileDestructive", "确认删除或覆盖") : T("aiFileApprove", "允许访问外部目录？"),
-                Content = BuildFileApprovalContent(request),
-                PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
-                CloseButtonText = T("aiFileDeny", "拒绝"),
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (request.CanAllowForSession)
-                dialog.SecondaryButtonText = T("aiFileSession", "本会话允许");
-            using var cancelDialog = cancellation.Register(() => DispatcherQueue.TryEnqueue(() => dialog.Hide()));
+
             try
             {
-                if (cancellation.IsCancellationRequested)
+                if (!Active() || _importing || _managedActionBusy || _visibleAiDialog is not null ||
+                    _fileApprovalDialog is not null || XamlRoot is not { } root) return;
+                dialog = new ContentDialog
                 {
-                    result.TrySetResult(McpFileApprovalDecision.Deny);
-                    return;
-                }
+                    XamlRoot = root,
+                    Title = request.Kind == McpFileApprovalKind.Destructive
+                        ? T("aiFileDestructive", "确认删除或覆盖") : T("aiFileApprove", "允许访问外部目录？"),
+                    Content = BuildFileApprovalContent(request),
+                    PrimaryButtonText = T("aiFileOnce", "仅允许本次"),
+                    CloseButtonText = T("aiFileDeny", "拒绝"),
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (request.CanAllowForSession)
+                    dialog.SecondaryButtonText = T("aiFileSession", "本会话允许");
+                using var cancelDialog = cancellation.Register(() => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(_fileApprovalDialog, dialog)) dialog.Hide();
+                }));
+                if (!Active()) return;
                 _fileApprovalDialog = dialog;
                 var choice = await ShowAiDialogAsync(dialog);
-                var decision = choice switch
+                if (Active()) result.TrySetResult(choice switch
                 {
                     ContentDialogResult.Primary => McpFileApprovalDecision.AllowOnce,
                     ContentDialogResult.Secondary when request.CanAllowForSession => McpFileApprovalDecision.AllowForSession,
                     _ => McpFileApprovalDecision.Deny
-                };
-                result.TrySetResult(cancellation.IsCancellationRequested ? McpFileApprovalDecision.Deny : decision);
+                });
             }
-            catch (Exception)
-            {
-                result.TrySetResult(McpFileApprovalDecision.Deny);
-            }
+            catch (Exception) { /* No usable confirmation means no access. */ }
             finally
             {
                 if (ReferenceEquals(_fileApprovalDialog, dialog)) _fileApprovalDialog = null;
+                result.TrySetResult(McpFileApprovalDecision.Deny);
             }
         }))
             return ValueTask.FromResult(McpFileApprovalDecision.Deny);

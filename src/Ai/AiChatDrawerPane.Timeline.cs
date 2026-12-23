@@ -69,6 +69,23 @@ public sealed partial class AiChatDrawerPane
             stack.Visibility = Visibility.Visible;
         }
 
+        internal bool HasSteps => _body.Children.Count != 0;
+
+        internal void InsertNote(StackPanel stack, string text)
+        {
+            // Keep public speech visible, outside the collapsible technical steps.
+            var note = new TextBlock
+            {
+                FontSize = 13.5, LineHeight = 21, Foreground = (Brush)_pane.Resources["AiTextBrush"],
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                Margin = new Thickness(3, 5, 16, 4)
+            };
+            RenderProse(note, text);
+            AutomationProperties.SetName(note, text);
+            stack.Children.Insert(stack.Children.IndexOf(_toggle), note);
+            if (!_pane._reduceMotion) _pane.AnimateMessageEntry(note);
+        }
+
         private static Button RowButton(Grid line) => new()
         {
             Content = line, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),

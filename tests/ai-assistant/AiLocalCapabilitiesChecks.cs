@@ -5,6 +5,18 @@ using LauncherVI.Mcp;
 
 internal static class AiLocalCapabilitiesChecks
 {
+    internal static async Task CheckAttachmentsAsync(Action<bool, string> check)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "ai-attachments-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            await CheckLogImportAsync(check, directory);
+            await CheckAttachmentHistoryAsync(check);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     private static async Task CheckLogImportAsync(Action<bool, string> check, string directory)
     {
         var path = Path.Combine(directory, "diagnostic.log");
@@ -39,6 +51,45 @@ internal static class AiLocalCapabilitiesChecks
             }
         }
         finally { AiProtocolClient.StreamHandler = null; }
+        string longLine = Path.Combine(directory, "single.LOG");
+        await File.WriteAllTextAsync(longLine, new string('界', 26000) + "last entry\n");
+        var tail = AiComposerAttachments.LogPreview(await AiComposerAttachments.ReadLogTailAsync(longLine));
+        check(tail.Length == AiComposerAttachments.MaxLogChars && tail.EndsWith("last entry") && !tail.Contains('\uFFFD'),
+            "A single long UTF-8 line survives a mid-character snapshot boundary");
+        string longName = AiComposerAttachments.SafeDisplayName(@"C:\private\" + new string('a', 150) + ".log");
+        check(longName.Length <= 120 && AiComposerAttachments.IsLog(longName) && !longName.Contains("private"),
+            "Truncated names retain log privacy classification and omit directories");
+        check(AiComposerAttachments.PickerExtensions(true).SequenceEqual([".log", ".txt"]) &&
+            !AiComposerAttachments.CanPick("config.json", true) && !AiComposerAttachments.CanPick("screenshot.png", true) &&
+            AiComposerAttachments.CanPick("LOG.TXT", true) && AiComposerAttachments.CanPick("guide.md", false) &&
+            AiComposerAttachments.CanPick("image.png", false) && !AiComposerAttachments.CanPick("secret.env", false),
+            "The picker and post-selection checks enforce provider-specific formats");
+        var nextFile = file with { FileName = "another.txt" };
+        var live = new List<AiComposerAttachment> { file };
+        check(AiComposerAttachments.AdditionError(live, [nextFile], true) is null && live.Count == 1,
+            "Appending a reviewed batch validates without mutating the draft");
+        check(AiComposerAttachments.AdditionError(live, [nextFile, file with { FileName = "DIAGNOSTIC.LOG" }], true) ==
+            "aiAttachmentDuplicate" && live.SequenceEqual([file]), "A duplicate never replaces an existing file");
+        check(AiComposerAttachments.AdditionError(live, [nextFile, nextFile], true) == "aiAttachmentDuplicate" &&
+            AiComposerAttachments.AdditionError(live, [file with { FileName = "config.json" }], true) == "aiAttachmentInvalid",
+            "Within-batch name collisions and unsupported choices are refused");
+        var four = Enumerable.Range(0, 4).Select(i => file with { FileName = i + ".log" }).ToArray();
+        check(AiComposerAttachments.AdditionError(live, four, true) is null &&
+            AiComposerAttachments.AdditionError([file, nextFile], four, true) == "aiAttachmentCount",
+            "The five-file limit includes previous selections");
+        byte[] image = new byte[AiComposerAttachments.MaxImageFileBytes];
+        new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }.CopyTo(image, 0);
+        var picture = new AiComposerAttachment("picture.png", "image/png", image, true);
+        check(AiComposerAttachments.AdditionError([picture], [picture with { FileName = "2.png" }, file], false)
+            == "aiAttachmentSize", "The total byte limit covers previous selections");
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        try { await AiComposerAttachments.ReadLogTailAsync(longLine, cancel.Token); check(false, "Stop cancelled read"); }
+        catch (OperationCanceledException) { check(live.SequenceEqual([file]), "Cancelled imports preserve the previous draft"); }
+        var draft = new AiComposerSubmission("question", 1, 2, 3, [file, nextFile]);
+        check(draft.StillCurrent(2, [file, nextFile]) && !draft.StillCurrent(3, [file, nextFile]) &&
+            !draft.StillCurrent(2, [file]) && !draft.StillCurrent(2, [file, nextFile with { Bytes = "edit"u8.ToArray() }]),
+            "A changed chat, removed file or replacement invalidates a captured send");
         string binary = Path.Combine(directory, "binary.txt");
         await File.WriteAllBytesAsync(binary, [65, 0, 66]);
         try { await AiComposerAttachments.ReadLogTailAsync(binary); check(false, "Reject binary log"); }

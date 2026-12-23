@@ -208,7 +208,13 @@ if (args.Contains("--recovery-only"))
             emit(new(AiStreamEventKind.Delta, DeltaText: "Check the module."));
             return Task.CompletedTask;
         };
-        await secondChat.ResumeConclusionAsync(resumed, new(), default);
+        await secondChat.ResumeConclusionAsync(resumed, new()
+        {
+            OnToolPreambleAsync = (_, _) => throw new InvalidOperationException("Continuation started tools")
+        }, default);
+        Check(AiProtocolClient.SentContext?["progressNotes"] == null &&
+            AiReplyPresentation.FinalAnswer(secondChat.History, secondChat.LastTurnStart) == "Check the module.",
+            "A resumed conclusion is final-only and does not advertise progress notes");
         Check(secondChat.History.Count == 2 && secondChat.SessionId == turn.SessionId && executions == 1,
             "Commit one complete turn under the original session");
         try { await secondChat.ResumeConclusionAsync(resumed, new(), new CancellationToken(true)); }
@@ -236,6 +242,13 @@ if (args.Contains("--routing-only"))
 {
     await AiRoutingChecks.RunAsync(Check);
     Console.WriteLine($"Routing: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
+
+if (args.Contains("--attachments-only"))
+{
+    await AiLocalCapabilitiesChecks.CheckAttachmentsAsync(Check);
+    Console.WriteLine($"AI attachments: {passed} passed, {failed} failed.");
     return failed == 0 ? 0 : 1;
 }
 

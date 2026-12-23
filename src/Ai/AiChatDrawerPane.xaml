@@ -377,9 +377,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button x:Name="AttachButton" Background="Transparent" BorderThickness="0" Foreground="{StaticResource AiOnAccentSoftBrush}" Width="38" Height="38" Padding="0"
                                         Click="AttachButton_Click" AutomationProperties.AutomationId="AiDrawerAttachButton">
-                                    <!-- Folded log sheet with two text lines and an inward arrow. -->
-                                    <PathIcon Width="18" Height="20"
-                                              Data="M4,0 H13 L18,5 V18 Q18,20 16,20 H4 Q2,20 2,18 V16 H3.5 V18 Q3.5,18.5 4,18.5 H16 Q16.5,18.5 16.5,18 V6 H12 V1.5 H4 Q3.5,1.5 3.5,2 V9 H2 V2 Q2,0 4,0 Z M13.5,2.6 V4.5 H15.4 Z M6,4 H10 V5.5 H6 Z M6,7 H14 V8.5 H6 Z M0,12 H8 L6,10 L7.1,8.9 L11,12.75 L7.1,16.6 L6,15.5 L8,13.5 H0 Z" />
+                                    <FontIcon Glyph="&#xE723;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" />
                                 </Button>
                                 <Button x:Name="MemeButton" Width="38" Height="38" Padding="0"
                                         Click="MemeButton_Click" Visibility="Collapsed" ToolTipService.ToolTip="选择哦鲸鲸表情包"
