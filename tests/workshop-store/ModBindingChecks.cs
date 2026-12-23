@@ -103,6 +103,46 @@ internal static class ModBindingChecks
         menu.Save(values);
         Require(File.ReadAllText(store) == """{"enabled":false}""", "script initialize");
 
+        // Both configs were created after installation. Only the DLL and script belong to the packages.
+        honor.InstallLayout = LauncherWorkshopCatalogParser.LayoutVisePlugins;
+        honor.Dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId];
+        Put(Path.Combine(honor.InstalledPath, "scripts/.data/unrelated.json"), "{}");
+        Put(Path.Combine(b.InstalledPath, "mods/native-input/other.ini"), "Other=1");
+        foreach (bool existing in new[] { false, true })
+        {
+            var upgrade = new InstalledBuild { Repo = "sample/config", Version = "2", BuildId = "new",
+                Directory = Path.Combine(root, existing ? "existing" : "fresh") };
+            Put(Path.Combine(upgrade.Directory, "bin/vise/vise_core.dll"), "fixture");
+            var ledger = new LauncherWorkshopRegistry(Path.Combine(root, $"upgrade-{existing}.json"));
+            foreach (var source in new[] { b, honor })
+            {
+                source.TargetRepo = upgrade.Repo;
+                source.TargetVersion = "1";
+                source.TargetBuildId = "old";
+                source.FileHashes[source.Files[0]] = LauncherWorkshopStore.ComputeFileSha256(
+                    Path.Combine(source.InstalledPath, source.Files[0]));
+                ledger.Upsert(source);
+            }
+            string newStore = Path.Combine(upgrade.Directory, "bin/vise/scripts/.data/no_honor.json");
+            string newIni = Path.Combine(upgrade.Directory, "mods/native-input/native-input.ini");
+            if (existing)
+            {
+                Put(newStore, """{"enabled":true}""");
+                Put(newIni, "MenuKey=F9");
+            }
+            var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgrade, ledger, _ => null);
+            Require(migrated.MigratedCount == 2, "config migration failed " + string.Join(", ", migrated.Warnings));
+            Require(File.ReadAllText(newStore) == (existing ? """{"enabled":true}""" : File.ReadAllText(store)),
+                "script state did not follow the new VISE prefix or overwrote existing state");
+            Require(File.ReadAllText(newIni) == (existing ? "MenuKey=F9" : File.ReadAllText(Jf(b))),
+                "native preferences missing or overwritten");
+            Require(!File.Exists(Path.Combine(upgrade.Directory, "bin/vise/scripts/.data/unrelated.json")) &&
+                !File.Exists(Path.Combine(upgrade.Directory, "mods/native-input/other.ini")), "unrelated settings copied");
+            var copies = ledger.Load().Where(r => r.TargetBuildId == upgrade.BuildId).ToArray();
+            Require(copies.Length == 2 && copies.All(r => r.Files.Count == 1 && r.FileHashes.Count == 1 &&
+                LauncherWorkshopStore.GetModHealth(r, true) == ModHealth.Ready), "player settings became package files");
+        }
+
         var cars = Install("community.palmshift", "cars", "bin/scripts/palmshift_rt.luau");
         var garage = Path.Combine(cars.InstalledPath, "bin/scripts/.data/palmshift_rt.json");
         menu = Resolve(cars);

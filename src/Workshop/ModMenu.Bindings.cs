@@ -138,6 +138,27 @@ internal sealed partial record ModMenu
         return menu;
     }
 
+    // Runtime-created preferences have no package hash. Only built-in profiles may name
+    // them, and each build must independently resolve its own anchor (e.g. VISE moved).
+    internal static IEnumerable<(string Source, string Destination)> GeneratedConfigs(
+        WorkshopInstalledRecord source, WorkshopInstalledRecord target)
+    {
+        if (FromProfile(source) is not { ConfigRoot: { } from } menu ||
+            !LauncherPaths.IsInside(source.InstalledPath, from) ||
+            FromProfile(target) is not { ConfigRoot: { } to } ||
+            !LauncherPaths.IsInside(target.InstalledPath, to)) yield break;
+
+        foreach (var file in menu.Inputs.Select(f => f.Config).OfType<Binding>()
+                     .Select(c => c.File).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!LauncherPaths.TryResolveFileInside(source.InstalledPath, Path.Combine(from, file), out var src) ||
+                !LauncherPaths.TryResolveInside(target.InstalledPath, Path.Combine(to, file), out var dst)) continue;
+            var relative = Path.GetRelativePath(source.InstalledPath, src).Replace('\\', '/');
+            if (!source.Files.Contains(relative, StringComparer.OrdinalIgnoreCase))
+                yield return (src, dst);
+        }
+    }
+
     // Keep settings accessible for old components that could not be safely adopted.
     internal static IEnumerable<(string Id, string Title, ModMenu Menu)> ExtraMenus(IEnumerable<InstalledBuild> builds)
     {
