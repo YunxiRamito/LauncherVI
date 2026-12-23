@@ -288,6 +288,7 @@ internal static partial class LauncherWorkshopStore
                 }
                 if (owners.Any(o => !SameInstall(o, prior) && Overlaps(prior, o)) ||
                     !RestoreMissingFiles(src, prior, build).Ok) return Changed();
+                CopyGeneratedConfigs(src, prior, owners);
                 if (prior.Enabled == step.Enabled) return new(step, true, step.Message);
             }
             if (step.Existing == null) return Changed();

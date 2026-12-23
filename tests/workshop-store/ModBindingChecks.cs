@@ -108,13 +108,27 @@ internal static class ModBindingChecks
         honor.Dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId];
         Put(Path.Combine(honor.InstalledPath, "scripts/.data/unrelated.json"), "{}");
         Put(Path.Combine(b.InstalledPath, "mods/native-input/other.ini"), "Other=1");
+        b.Version = "1.3.3";
+        b.Sha256 = "e31e77299dcc2a734a5068895453d00151d80c7076dfef3f33911e238402ae0c";
+        Put(Path.Combine(b.InstalledPath, "mods/native-input/native-bindings.ini"), "Jump=Space");
+        Put(Path.Combine(b.InstalledPath, "mods/native-input/bindings.ini"), "Sensitivity=2");
+        var hud = new WorkshopInstalledRecord { Kind = "mod", Id = "community.gps-hud", Version = "1.6.0",
+            InstalledPath = Path.Combine(root, "hud"), Files = ["plugins/GpsArrows.asi"],
+            InstallLayout = LauncherWorkshopCatalogParser.LayoutVisePlugins,
+            Dependencies = [LauncherWorkshopCatalogParser.ViseRuntimeId] };
+        var gps = new WorkshopInstalledRecord { Kind = "mod", Id = "community.x3gps", Version = "0.3.2",
+            InstalledPath = Path.Combine(root, "gps"), Files = ["mods/x3GPS.dll"] };
+        Put(Path.Combine(hud.InstalledPath, hud.Files[0]), "hud");
+        Put(Path.Combine(hud.InstalledPath, "plugins/GpsArrows.ini"), "size=2");
+        Put(Path.Combine(gps.InstalledPath, gps.Files[0]), "gps");
+        Put(Path.Combine(gps.InstalledPath, "mods/x3gps.ini"), "arrows=0");
         foreach (bool existing in new[] { false, true })
         {
             var upgrade = new InstalledBuild { Repo = "sample/config", Version = "2", BuildId = "new",
                 Directory = Path.Combine(root, existing ? "existing" : "fresh") };
             Put(Path.Combine(upgrade.Directory, "bin/vise/vise_core.dll"), "fixture");
             var ledger = new LauncherWorkshopRegistry(Path.Combine(root, $"upgrade-{existing}.json"));
-            foreach (var source in new[] { b, honor })
+            foreach (var source in new[] { b, honor, hud, gps })
             {
                 source.TargetRepo = upgrade.Repo;
                 source.TargetVersion = "1";
@@ -131,7 +145,12 @@ internal static class ModBindingChecks
                 Put(newIni, "MenuKey=F9");
             }
             var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(upgrade, ledger, _ => null);
-            Require(migrated.MigratedCount == 2, "config migration failed " + string.Join(", ", migrated.Warnings));
+            Require(migrated.MigratedCount == 4, "config migration failed " + string.Join(", ", migrated.Warnings));
+            string Read(string file) => File.ReadAllText(Path.Combine(upgrade.Directory, file));
+            Require(Read("mods/native-input/native-bindings.ini") == "Jump=Space" &&
+                Read("mods/native-input/bindings.ini") == "Sensitivity=2", "JF bindings or mouse settings lost");
+            Require(Read("bin/vise/plugins/GpsArrows.ini") == "size=2" &&
+                Read("mods/x3gps.ini") == "arrows=0", "GPS settings did not follow plugin locations");
             Require(File.ReadAllText(newStore) == (existing ? """{"enabled":true}""" : File.ReadAllText(store)),
                 "script state did not follow the new VISE prefix or overwrote existing state");
             Require(File.ReadAllText(newIni) == (existing ? "MenuKey=F9" : File.ReadAllText(Jf(b))),
@@ -139,7 +158,7 @@ internal static class ModBindingChecks
             Require(!File.Exists(Path.Combine(upgrade.Directory, "bin/vise/scripts/.data/unrelated.json")) &&
                 !File.Exists(Path.Combine(upgrade.Directory, "mods/native-input/other.ini")), "unrelated settings copied");
             var copies = ledger.Load().Where(r => r.TargetBuildId == upgrade.BuildId).ToArray();
-            Require(copies.Length == 2 && copies.All(r => r.Files.Count == 1 && r.FileHashes.Count == 1 &&
+            Require(copies.Length == 4 && copies.All(r => r.Files.Count == 1 && r.FileHashes.Count == 1 &&
                 LauncherWorkshopStore.GetModHealth(r, true) == ModHealth.Ready), "player settings became package files");
         }
 

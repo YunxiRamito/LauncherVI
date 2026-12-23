@@ -169,27 +169,10 @@ internal static partial class LauncherWorkshopStore
                 {
                     migrated++;
                     migratedNames.Add(newRecord.EffectiveDisplayName);
-                    try
-                    {
-                        // Copy after registration so a failed Mod install leaves no preferences behind.
-                        // Player files stay outside the ledger and survive uninstall.
-                        foreach (var (src, dst) in ModMenu.GeneratedConfigs(sourceRec, newRecord))
-                        {
-                            string parent = Path.GetDirectoryName(dst)!;
-                            if (LauncherPaths.HasReparsePoint(newDirFull, parent) || Occupied(dst) ||
-                                Occupied(dst + DisabledSuffix) || owners.Any(owner => owner.Files.Any(file =>
-                                    LauncherPaths.TryResolveInside(owner.InstalledPath, file, out var owned) &&
-                                    owned.Equals(dst, StringComparison.OrdinalIgnoreCase)))) continue;
-                            Directory.CreateDirectory(parent);
-                            File.Copy(src, dst, overwrite: false);
-                        }
-                    }
-                    catch (Exception error) when (InventoryError(error))
+                    foreach (var error in CopyGeneratedConfigs(sourceRec, newRecord, owners))
                     {
                         accessDenied |= error is UnauthorizedAccessException;
-                        string warning = $"已迁移 {newRecord.Id}，但未能复制个人配置：{error.Message}";
-                        warnings.Add(warning);
-                        LauncherLog.Write("workshop", warning);
+                        warnings.Add($"已迁移 {newRecord.Id}，但未能复制个人配置：{error.Message}");
                     }
                     LauncherLog.Write("workshop",
                         $"Migrated mod {newRecord.Id} ({(newRecord.Enabled ? "enabled" : "disabled")}) -> {newBuild.Repo} ({newBuild.Version})");
@@ -215,6 +198,34 @@ internal static partial class LauncherWorkshopStore
         }
 
         return new ModMigrationSummary(migrated, skipped, migratedNames, warnings, accessDenied);
+    }
+
+    // Run only after registration. Player files never become uninstallable package files.
+    private static List<Exception> CopyGeneratedConfigs(WorkshopInstalledRecord source,
+        WorkshopInstalledRecord target, IReadOnlyList<WorkshopInstalledRecord> owners)
+    {
+        var errors = new List<Exception>();
+        try
+        {
+            foreach (var (src, dst) in ModMenu.GeneratedConfigs(source, target))
+            {
+                try
+                {
+                    string parent = Path.GetDirectoryName(dst)!;
+                    if (LauncherPaths.HasReparsePoint(target.InstalledPath, parent) || Occupied(dst) ||
+                        Occupied(dst + DisabledSuffix) || owners.Any(owner => owner.Files.Any(file =>
+                            LauncherPaths.TryResolveInside(owner.InstalledPath, file, out var owned) &&
+                            owned.Equals(dst, StringComparison.OrdinalIgnoreCase)))) continue;
+                    Directory.CreateDirectory(parent);
+                    File.Copy(src, dst, overwrite: false);
+                }
+                catch (Exception error) when (InventoryError(error)) { errors.Add(error); }
+            }
+        }
+        catch (Exception error) when (InventoryError(error)) { errors.Add(error); }
+        foreach (var error in errors)
+            LauncherLog.Write("workshop", $"未能复制 {target.Id} 的个人配置：{error.Message}");
+        return errors;
     }
 
     private static (bool Ok, string Warning, WorkshopInstalledRecord? Record) MigrateSingleModRecord(
