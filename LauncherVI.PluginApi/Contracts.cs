@@ -74,6 +74,9 @@ public sealed class WidgetDescriptor
     /// </summary>
     public bool HideHeader { get; set; }
 
+    /// <summary>Optional built-in view factory. Keep Render as the fallback and data source.</summary>
+    public Func<IWidgetView>? CreateView { get; set; }
+
     /// <summary>Restrict the widget's body and action delegates to the launcher's built-in surface.
     /// Use for widgets with private account data or sensitive actions (v10).</summary>
     public bool BuiltInSurfaceOnly { get; set; }
