@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using LauncherVI;
 
@@ -193,6 +194,16 @@ Check(mixed[LauncherSiteSource.ViTop].State == LauncherProbeState.Unreachable &&
       LauncherSiteRoutes.Select(defaults, mixed) == LauncherSiteSource.IpDirect &&
       !LauncherSiteRoutes.AllRoutesUnreachable(mixed),
     "DNS, refused connection and timeout qualify together when IP validates");
+var resets = await SiteRound("site-tls-reset", "site-tls-io-reset", "site-tls-reset", "site-ok");
+Check(resets[LauncherSiteSource.ViTop].State == LauncherProbeState.Unreachable &&
+      resets[LauncherSiteSource.VixTop].State == LauncherProbeState.Unreachable &&
+      LauncherSiteRoutes.Select(defaults, resets) == LauncherSiteSource.IpDirect &&
+      !LauncherSiteRoutes.AllRoutesUnreachable(resets),
+    "Direct and IO-wrapped TLS handshake resets qualify for restricted IP when its probe validates");
+var afterHeaders = await SiteRound("site-body-reset", "site-tls-reset", "site-tls-io-reset", "site-ok");
+Check(afterHeaders[LauncherSiteSource.ViTop] is { State: LauncherProbeState.Unavailable, ReceivedResponse: true } &&
+      LauncherSiteRoutes.Select(defaults, afterHeaders) != LauncherSiteSource.IpDirect,
+    "A reset while reading a response body cannot qualify for automatic IP");
 var offline = await SiteRound("site-dns", "site-refused", "site-slow", "site-socket-timeout");
 Check(LauncherSiteRoutes.AllRoutesUnreachable(offline) && LauncherSiteRoutes.AllRoutesUnreachable(allTimeouts) &&
       LauncherSiteRoutes.Select(defaults, offline) != LauncherSiteSource.IpDirect,
@@ -203,7 +214,8 @@ Check(LauncherSiteRoutes.Select(defaults with { ManualSiteSource = LauncherSiteS
       !LauncherSiteRoutes.AllRoutesUnreachable(incomplete) &&
       !LauncherSiteRoutes.AllRoutesUnreachable(offline.Where(p => p.Key != LauncherSiteSource.IpDirect).ToDictionary()),
     "A missing hostname or IP result cannot imply IP availability or offline status");
-foreach (var invalid in new[] { "site-http-error", "site-bad-json", "site-tls", "site-cancel", "site-unknown" })
+foreach (var invalid in new[] { "site-http-error", "site-bad-json", "site-tls", "site-tls-auth", "site-tls-cancel",
+    "site-tls-other", "site-tls-status", "site-cancel", "site-unknown" })
 {
     var failed = await SiteRound(invalid, "site-dns", "site-refused", "site-ok");
     Check(failed[LauncherSiteSource.ViTop].State == LauncherProbeState.Unavailable &&
@@ -426,15 +438,25 @@ try
         "Override leaves migrated settings and their backup untouched");
 
     bool HasIp(IReadOnlyList<Uri> origins) => origins.Any(uri => uri.Host == LauncherConnectionHttp.DirectEdgeIpHost);
+    var workshopPrimary = LauncherSiteRoutes.Get(LauncherSiteSource.ViTop).SiteOrigin;
+    IReadOnlyList<Uri> CatalogOrigins() => LauncherSiteRoutes.OrderedWorkshopOrigins(workshopPrimary, anonymousCatalog: true);
+    bool OnlyCatalogUsesIp() =>
+        CatalogOrigins()[0] == LauncherSiteRoutes.Get(LauncherSiteSource.IpDirect).SiteOrigin &&
+        CatalogOrigins().Skip(1).SequenceEqual(LauncherSiteRoutes.OrderedWorkshopOrigins(workshopPrimary)) &&
+        !HasIp(LauncherSiteRoutes.OrderedWorkshopOrigins(workshopPrimary));
     var authTop = LauncherSiteRoutes.Get(LauncherSiteSource.ViTop).AuthOrigin;
     var authCc = LauncherSiteRoutes.Get(LauncherSiteSource.ViCc).AuthOrigin;
     LauncherConnectionRuntime.Apply(defaults with { AutomaticSiteSource = false, ManualSiteSource = LauncherSiteSource.ViCc });
+    Check(!HasIp(CatalogOrigins()) && CatalogOrigins()[0] == LauncherSiteRoutes.Get(LauncherSiteSource.ViCc).SiteOrigin,
+        "A manual hostname never implicitly appends IP to the Workshop catalog");
     Check(LauncherSiteRoutes.OrderedAuthOrigins(authTop).SequenceEqual([authCc]) &&
           LauncherSiteRoutes.OrderedAuthOrigins(authTop, authTop).SequenceEqual([authCc]),
         "Manual CC browser and session cannot fall back to a cached TOP authority before any probe");
     var devOrigin = new Uri("http://localhost:8023");
     Check(LauncherSiteRoutes.OrderedAuthOrigins(devOrigin, authCc).SequenceEqual([devOrigin]), "Local sign-in override stays isolated");
     LauncherConnectionRuntime.Apply(defaults with { AutomaticSiteSource = false, ManualSiteSource = LauncherSiteSource.IpDirect });
+    Check(OnlyCatalogUsesIp() && LauncherSiteRoutes.OrderedWorkshopOrigins(devOrigin, anonymousCatalog: true).SequenceEqual([devOrigin]),
+        "Manual IP only affects anonymous Workshop catalog reads and leaves local fixtures isolated");
     Check(LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins(authTop, authTop).Count == 0 &&
           LauncherSiteRoutes.OrderedAuthOrigins(devOrigin, authCc).Count == 0,
         "Manual IP disables account routes even with a known CC gateway or development override");
@@ -457,9 +479,9 @@ try
     Check(LauncherSiteRoutes.OrderedAuthOrigins(authTop)[0] == authTop, "Default login keeps TOP first");
     Check(LauncherSiteRoutes.OrderedAuthOrigins(authTop, authCc).SequenceEqual([authCc]),
         "Automatic login through CC keeps its session on CC before the first measurement");
-    Check(!HasIp(LauncherSiteRoutes.OrderedAuthOrigins()) && !HasIp(LauncherSiteRoutes.OrderedSiteOrigins()),
+    Check(!HasIp(LauncherSiteRoutes.OrderedAuthOrigins()) && !HasIp(LauncherSiteRoutes.OrderedSiteOrigins()) && !HasIp(CatalogOrigins()),
         "Automatic business routes exclude IP before the first full measurement");
-    Check(await Recheck(mixed) && LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins().Count == 0 &&
+    Check(await Recheck(resets) && OnlyCatalogUsesIp() && LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins().Count == 0 &&
           LauncherSiteRoutes.OrderedSiteOrigins()[0].Host == LauncherConnectionHttp.DirectEdgeIpHost,
         "Automatic IP fallback disables authentication while preserving public content");
     Check(await Recheck(hostnameUnavailable) && LauncherConnectionRuntime.SiteRouteDecision.EffectiveSource == LauncherSiteSource.IpDirect,
@@ -475,7 +497,7 @@ try
         "Canceled background checks leave the active IP and last measurement in place");
     Check(await Recheck(hostnameReachable) && LauncherConnectionRuntime.SiteRouteDecision.EffectiveSource == LauncherSiteSource.ViCc &&
           !LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins(authTop, authTop).SequenceEqual([authCc]) &&
-          !HasIp(LauncherSiteRoutes.OrderedSiteOrigins()) &&
+          !HasIp(LauncherSiteRoutes.OrderedSiteOrigins()) && !HasIp(CatalogOrigins()) &&
           (string?)AppContext.GetData("LauncherVI.PreferredSiteHost") == "vi.ramirinko.cc",
         "Recovery restores the first working hostname and removes IP from automatic failover");
     await CcGrantChecks.RunAsync(Check);
@@ -642,6 +664,14 @@ sealed class GuestQuotaHandler : HttpMessageHandler
 
 sealed class FixtureHandler(byte[] fixture) : HttpMessageHandler
 {
+    private static SocketException Reset() => new((int)SocketError.ConnectionReset);
+
+    private sealed class ResetStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError, "body reset", Reset());
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         return request.RequestUri!.AbsolutePath switch
@@ -662,6 +692,21 @@ sealed class FixtureHandler(byte[] fixture) : HttpMessageHandler
             "/site-socket-timeout" => throw new HttpRequestException(HttpRequestError.ConnectionError, "timeout",
                 new SocketException((int)SocketError.TimedOut)),
             "/site-tls" => throw new HttpRequestException(HttpRequestError.SecureConnectionError),
+            "/site-tls-reset" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "reset", Reset()),
+            "/site-tls-io-reset" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "reset",
+                new IOException("read failed", Reset())),
+            "/site-tls-auth" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS",
+                new IOException("read failed", new AuthenticationException("certificate rejected", Reset()))),
+            "/site-tls-cancel" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS",
+                new OperationCanceledException("cancelled", Reset())),
+            "/site-tls-other" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS",
+                new SocketException((int)SocketError.ConnectionAborted)),
+            "/site-tls-status" => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "HTTP",
+                Reset(), HttpStatusCode.BadGateway),
+            "/site-body-reset" => new(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new ResetStream()) { Headers = { ContentType = new("application/json") } }
+            },
             "/site-cancel" => throw new OperationCanceledException(),
             "/site-unknown" => throw new HttpRequestException("unknown"),
             "/site-http-error" => new(HttpStatusCode.ServiceUnavailable),

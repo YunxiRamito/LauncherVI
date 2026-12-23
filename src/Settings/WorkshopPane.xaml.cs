@@ -45,6 +45,7 @@ public sealed partial class WorkshopPane : UserControl
     private bool _loading;
     private Task _catalogRefresh = Task.CompletedTask;
     private bool _extensionsUnavailable;
+    private bool _themesUnavailable;
     private bool _loadedOnce;
     private int _focusGeneration;
     private string? _highlightedKey;
@@ -420,6 +421,8 @@ public sealed partial class WorkshopPane : UserControl
     {
         _loading = true;
         _extensionsUnavailable = true;
+        _themesUnavailable = false;
+        _catalogNotice = null;
         RefreshButton.IsEnabled = false;
         StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         try
@@ -434,11 +437,11 @@ public sealed partial class WorkshopPane : UserControl
                 _ = RecountModUpdatesAsync();
             }
             _loadedOnce = true;
-            _catalogNotice = !string.IsNullOrEmpty(snapshot.ExtensionsError)
-                ? (snapshot.ExtensionsFromCache
-                    ? T("workshopLoadFailedCached", "无法连接创意工坊目录，当前显示上次缓存内容。")
-                    : T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。"))
-                : null;
+            _themesUnavailable = snapshot.ThemesError is not null;
+            if (_extensionsUnavailable)
+                _catalogNotice = snapshot.ExtensionsFromCache
+                    ? T("workshopLoadFailedCached", "无法刷新 Mod 和插件目录，当前显示缓存内容。")
+                    : T("workshopExtensionsLoadFailed", "无法加载 Mod 和插件目录，请检查网络或代理设置后重试。");
             ReloadLocalState();
         }
         catch (OperationCanceledException)
@@ -790,11 +793,17 @@ public sealed partial class WorkshopPane : UserControl
         .ThenBy(i => i.LocalizedTitle(_language), StringComparer.OrdinalIgnoreCase)
         .ToList();
 
+        string? notice = _catalogNotice;
+        if (_themesUnavailable && _kindFilter is "theme" or "all")
+        {
+            string themeNotice = T("workshopThemesLoadFailed", "无法加载在线主题目录，请稍后刷新重试。");
+            notice = string.IsNullOrEmpty(notice) ? themeNotice : notice + Environment.NewLine + themeNotice;
+        }
         if (_themeReadFailed)
             StatusText.Text = T("themePackInvalidInstalled", "已安装主题包无法读取，请重新安装或移除损坏的主题包。")
-                + (string.IsNullOrEmpty(_catalogNotice) ? "" : Environment.NewLine + _catalogNotice);
-        else if (!string.IsNullOrEmpty(_catalogNotice))
-            StatusText.Text = _catalogNotice;
+                + (string.IsNullOrEmpty(notice) ? "" : Environment.NewLine + notice);
+        else if (!string.IsNullOrEmpty(notice))
+            StatusText.Text = notice;
         else if (_loading)
             StatusText.Text = T("workshopLoading", "正在加载创意工坊目录…");
         else if (filtered.Count == 0)

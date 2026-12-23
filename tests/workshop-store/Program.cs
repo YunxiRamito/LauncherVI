@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -2581,6 +2582,18 @@ try
         Assert(removeFolder.Ok && !Directory.Exists(folder), $"folder uninstall failed: {removeFolder.Message}");
     });
 
+    Check("workshop catalog diagnostics: classify nested errors without logging exception messages", () =>
+    {
+        var reset = new HttpRequestException(HttpRequestError.SecureConnectionError, "private-url",
+            new IOException("private-path", new SocketException((int)SocketError.ConnectionReset)));
+        string detail = LauncherWorkshopCatalogTransport.DescribeFailure(reset);
+        Assert(detail.Contains("SecureConnectionError") && detail.Contains("ConnectionReset") &&
+            !detail.Contains("private-"), $"Unexpected TLS diagnostic: {detail}");
+        var rejected = new HttpRequestException("private-url", null, HttpStatusCode.BadGateway);
+        Assert(LauncherWorkshopCatalogTransport.DescribeFailure(rejected) == "HttpRequestException(HTTP 502)",
+            "HTTP errors must retain their status without the raw message");
+    });
+
     Check("workshop catalog transport: falls back across origins and persists local cache", () =>
     {
         string cacheFile = Path.Combine(testRoot, "cache", "workshop-extensions.json");
@@ -2607,6 +2620,20 @@ try
             """;
 
         var seenHosts = new List<string>();
+        var edge = new Uri($"https://{RepositoryDownloadRoutes.EdgeHost}/");
+        var direct = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+            [edge, new Uri("https://vi.ramirinko.top")],
+            timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+            {
+                Assert(req.RequestUri == new Uri(edge, "/api/launcher/extensions") &&
+                    req.Method == HttpMethod.Get && req.Content is null &&
+                    req.Headers.Authorization is null && !req.Headers.Contains("Cookie"),
+                    "Only an anonymous catalog GET may use the selected IP");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(validJson) };
+            })) { Timeout = timeout },
+            TimeSpan.FromSeconds(8), null, null, CancellationToken.None).GetAwaiter().GetResult();
+        Assert(direct.Items.Single().Id == "community.fallback-test", "IP catalog item did not load");
+
         var origins = new[]
         {
             new Uri("https://vi.ramirinko.top"),
