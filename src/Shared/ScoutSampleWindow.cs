@@ -11,7 +11,14 @@ internal interface IBenchmarkFrameSampler : IDisposable
     string TelemetryMode { get; }
     BenchmarkFrameStats? TryFinalize();
     long? FirstFrameTick => null;
+    FrameEvidence Evidence { get; }
 }
+
+internal enum StartupWindowObservation { Unknown, ExitedBeforeWindow, Seen }
+
+// Ordered by strongest evidence across ETW and fallback. A complete sample
+// can still fail later validation; don't report it as too few frames.
+internal enum FrameEvidence { None, Filtered, Insufficient, Complete }
 
 internal readonly record struct BenchmarkFrameStats(
     double AvgFps,
@@ -69,6 +76,33 @@ internal sealed class ScoutSampleWindow
 
 internal static class ScoutCapture
 {
+    // A window or a first frame is evidence of startup progress, never proof of gameplay.
+    internal static string? StartupEvidence(bool? enteredWorld, StartupWindowObservation window, bool sawFrame)
+    {
+        if (enteredWorld.HasValue) return null;
+        if (sawFrame) return "first-frame";
+        return window switch
+        {
+            StartupWindowObservation.Seen => "window-seen",
+            StartupWindowObservation.ExitedBeforeWindow => "before-window",
+            _ => null,
+        };
+    }
+
+    internal static string? CaptureDetail(string? reason, bool? sawForeground, FrameEvidence etw, FrameEvidence fallback)
+    {
+        if (reason == "gate-inactive")
+            return sawForeground switch { true => "gate-not-armed", false => "foreground-unseen", _ => null };
+        if (reason != "no-frames") return null;
+        return (FrameEvidence)Math.Max((int)etw, (int)fallback) switch
+        {
+            FrameEvidence.None => "no-frame-signal",
+            FrameEvidence.Filtered => "frames-filtered",
+            FrameEvidence.Insufficient => "insufficient-frames",
+            _ => null,
+        };
+    }
+
     // Drop malformed optional measurements rather than losing an entire run on HTTP 400.
     internal static double? Fps(double? value, int max = 400) => value is > 0 && value <= max ? value : null;
     internal static int? Seconds(int? value) => value is >= 0 and <= 86_400 ? value : null;
@@ -286,6 +320,7 @@ internal sealed class ActivityGateState
     private long _inWorldSince;
     private volatile bool _armed;
     private volatile bool _foreground;
+    private volatile bool _sawForeground;
     private volatile ActivityArmReason _armReason;
 
     internal ActivityGateState(int requiredInputs = 4, int windowMs = 6000,
@@ -299,6 +334,7 @@ internal sealed class ActivityGateState
 
     internal bool IsArmed => _armed;
     internal bool IsForeground => _foreground;
+    internal bool SawForeground => _sawForeground;
     internal ActivityArmReason ArmReason => _armReason;
     internal long ActiveMilliseconds => Interlocked.Read(ref _activeMs);
     internal int ActiveSeconds => (int)Math.Round(ActiveMilliseconds / 1000.0);
@@ -312,6 +348,7 @@ internal sealed class ActivityGateState
         bool foreground = ownership is ForegroundOwnership.Game or ForegroundOwnership.OwnedChild;
         bool wasForeground = _foreground;
         _foreground = foreground;
+        if (foreground) _sawForeground = true;
         if (!_armed)
         {
             if (!foreground)

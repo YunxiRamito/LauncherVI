@@ -169,9 +169,18 @@ try
         1, "v1.2")!.Type.EndsWith(".SaveCopy"), "unrelated operation is not diagnosed as TLS");
     var avBlocked = LauncherFailureReport.Create("precompile", "blocked",
         new System.ComponentModel.Win32Exception(225), null, "ByBogdy/victory-bogdy", "Optional", 0.002, "2.4.0")!;
-    Check(avBlocked.Type == "launch-failure.precompile.antivirus-blocked"
+    Check(avBlocked.Type == "launch-failure.precompile-optional.antivirus-blocked"
         && avBlocked.Message.Contains("win32=225 ") && avBlocked.Message.Contains("exit=- "),
         "precompile AV block reports win32=225 instead of fake exit-FFFFFFFF");
+    var optional = LauncherFailureReport.Create("precompile", null, null, 2, "owner/port", "Optional", 1, "6.0")!;
+    var required = LauncherFailureReport.Create("precompile", null, null, 2, "owner/port", "Required", 1, "6.0")!;
+    Check(optional.Type == "launch-failure.precompile-optional.exit-00000002" &&
+        required.Type == "launch-failure.precompile.exit-00000002" &&
+        optional.Message.Contains("stage=precompile operation=Optional") && required.Message.Contains("operation=Required"),
+        "identical warmup failures separate optional skips from blocking exits");
+    Check(LauncherFailureReport.Create("precompile", null, new FileNotFoundException(), null,
+        "owner/port", "Optional", 0, "6.0")!.Type == "launch-failure.precompile-optional.missing",
+        "a missing optional compiler preserves both cause and non-blocking mode");
     var precompileMissing = LauncherFailureReport.Create("precompile", @"预编译程序不存在：D:\private\victory-amd.exe",
         null, null, "ByBogdy/victory-bogdy", "Missing", 0.001, "2.4.0")!;
     Check(precompileMissing.Type == "launch-failure.precompile.missing"

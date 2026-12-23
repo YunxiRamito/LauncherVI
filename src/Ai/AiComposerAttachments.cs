@@ -41,6 +41,33 @@ internal static class AiComposerAttachments
 
     internal const int MaxLogChars = 6000;
 
+    // The drawer exposes only reviewed logs to the official service. Keep this
+    // narrower than the generic validator used by other local callers.
+    internal static string[] PickerExtensions(bool official) => official
+        ? [".log", ".txt"]
+        : [".log", ".txt", ".md", ".markdown", ".json", ".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+    internal static bool CanPick(string path, bool official) =>
+        PickerExtensions(official).Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    // Check the entire proposal before changing the live draft. Even two different
+    // files with equal leaf names would be indistinguishable in the prompt.
+    internal static string? AdditionError(IReadOnlyList<AiComposerAttachment> existing,
+        IReadOnlyList<AiComposerAttachment> added, bool official)
+    {
+        if (existing.Count + added.Count > MaxFiles) return "aiAttachmentCount";
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var all = existing.Concat(added).ToArray();
+        foreach (var file in all)
+        {
+            if (!CanPick(file.FileName, official)) return "aiAttachmentInvalid";
+            if (!names.Add(file.FileName)) return "aiAttachmentDuplicate";
+        }
+        if (all.Sum(file => (long)file.Bytes.Length) > MaxCombinedBytes) return "aiAttachmentSize";
+        ValidateBatch(all, supportsImages: !official);
+        return null;
+    }
+
     internal static bool IsLog(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".log" or ".txt";
 
@@ -60,8 +87,13 @@ internal static class AiComposerAttachments
         {
             // Drop the first partial line, including any incomplete UTF-8 sequence.
             int newline = Array.IndexOf(bytes, (byte)'\n');
-            if (newline < 0 || newline == count - 1) throw new InvalidDataException();
-            start = newline + 1;
+            if (newline >= 0 && newline < count - 1) start = newline + 1;
+            else
+            {
+                // Some logs are a single very long line. Ignore only incomplete
+                // leading UTF-8 bytes and require the same editable review.
+                while (start < 3 && (bytes[start] & 0xC0) == 0x80) start++;
+            }
         }
         var text = new UTF8Encoding(false, true).GetString(bytes, start, count - start).TrimStart('\uFEFF');
         if (string.IsNullOrWhiteSpace(text) || text.Contains('\0')) throw new InvalidDataException();
@@ -155,7 +187,17 @@ internal static class AiComposerAttachments
     {
         string leaf = (name ?? string.Empty).Replace('\\', '/');
         leaf = leaf[(leaf.LastIndexOf('/') + 1)..];
-        string safe = new(leaf.Where(c => !char.IsControl(c)).Take(120).ToArray());
+        string safe = new string(leaf.Where(c => !char.IsControl(c) &&
+            char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).ToArray()).Trim();
+        if (safe.Length > 120)
+        {
+            // IsLog uses this suffix to prevent the next turn from resending a log.
+            string extension = Path.GetExtension(safe);
+            if (extension.Length > 20) extension = "";
+            int end = 120 - extension.Length;
+            if (char.IsHighSurrogate(safe[end - 1])) end--;
+            safe = safe[..end] + extension;
+        }
         return string.IsNullOrWhiteSpace(safe) ? "attachment" : safe.Trim();
     }
 

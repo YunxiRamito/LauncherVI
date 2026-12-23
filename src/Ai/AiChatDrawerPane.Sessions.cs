@@ -198,6 +198,14 @@ public sealed partial class AiChatDrawerPane
         _localConversationSaved = session is not null;
         _conversationStorageNotice = null;
         AiChatMessage[] messages = session?.Messages.Select(message => message.ToChatMessage()).ToArray() ?? [];
+        // Do not replay protocol text from a conversation saved by an older launcher.
+        if (_lastOperation?.Answer is { } answer && AiReplyPresentation.HasToolMarkup(answer))
+            _lastOperation = null;
+        for (int i = 0; i < messages.Length; i++)
+        {
+            if (messages[i].Role == "assistant" && AiReplyPresentation.HasToolMarkup(messages[i].Content))
+                messages[i] = messages[i] with { Content = T("aiOfficialInvalidToolCall", "AI 返回的工具指令不完整，请重试。") };
+        }
         _orchestrator.RestoreHistory(messages, _lastOperation?.SessionId);
         return messages;
     }
@@ -380,6 +388,7 @@ public sealed partial class AiChatDrawerPane
             {
                 if (!CanUseConversationSessions(session.Mode) || _isStreaming || !InputBox.IsEnabled) return;
                 string excerpt = string.Join(Environment.NewLine, session.Messages.TakeLast(2)
+                    .Where(message => message.Role != AiSavedChatRole.Assistant || !AiReplyPresentation.HasToolMarkup(message.Text))
                     .Select(message => AiReplyPresentation.Limit(AiReplyPresentation.Draft(message.Text), 600))
                     .Where(text => text.Length != 0)
                     .Select(text => "> " + text.ReplaceLineEndings(Environment.NewLine + "> ")));

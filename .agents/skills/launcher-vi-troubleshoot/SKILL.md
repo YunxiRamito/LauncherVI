@@ -9,13 +9,17 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 
 ## V2 功能速查（真实工具与权限边界）
 
-**内置 AI vs 外部 MCP**：`get_playability_ranking`、`manage_old_shader_cache`、`scan_local_mods`、`import_local_mods` 等工具仅供启动器内置对话使用。读取榜单无需确认。扫描本地 Mod、导入和删除旧版缓存时会弹出原生确认窗。外部 stdio MCP（`LauncherVI.exe --mcp`）有文件和存档工具；存档导入用独立 Win32 确认窗，其它无法弹窗即拒绝。`site_*` 是官网公共只读 MCP，需开启官网资料查询。
+**内置 AI vs 外部 MCP**：`get_playability_ranking`、`manage_old_shader_cache`、`scan_local_mods`、`import_local_mods` 等工具仅供启动器内置对话使用。读取榜单无需确认。扫描本地 Mod、导入和删除旧版缓存时会弹出原生确认窗。外部 stdio MCP（`LauncherVI.exe --mcp`）有文件和存档工具；存档导入用独立 Win32 确认窗，其它无法弹窗即拒绝。内置 AI 的 `site_*` 来自官网只读 MCP，需开启官网资料查询。直连官网 `/mcp` 时工具名不带 `site_`，无法读取本机。
+
+**当前仓库与版本**　先用 `get_active_context` 区分选中的版本和实际安装版本。用 `list_repositories` 查可下载版本，按 `repoId` 和 `nextVersionOffset` 翻页。检查更新只覆盖启动器和已装仓库。过期缓存不能证明版本仍可下载。问到同显卡帧率时才加 `includePerformance=true`，同型号的混合版本样本不能当作本机实测。工具不可用时以当前界面和目录为准。
+
+**当前存档与备份**　先查 `list_saves_and_mods` 的 `saves.activeSavesDir` 和 `slots`，对照 `get_all_settings` 的 `directories.effectiveSavesDir`。手动指定的目录优先。未指定时，默认备份跟随当前仓库的存档布局。检测到其他仓库的目录或 `candidateSavesDir` 只代表候选。切换仓库后重新核对目标与槽位，不能据此自动迁移、覆盖或重定向。工坊分享涉及公开投稿，先由玩家在工坊或存档管理页自行预览和确认。
 
 **从其他启动器导入存档**：界面「设置 → 存档」有「导入压缩包」「从文件夹导入」。内置对话中不知道路径时先用 `scan_saves_directory({})` 打开本机文件夹选择器。外部 MCP 仍需明确路径。已知路径时先用 `scan_saves_directory(path)` 只读扫描指定目录、其父目录或单个槽位，再 `import_saves_from_directory(sourceRoot, slotIds, …)`。`slotIds` 1–64 个；不指定目标时占用最低空闲手动槽 0–14（自动槽 15 禁止作目标），可用 `targetSlot`/`targetSlots`；`conflictMode` 默认 `skip`，显式 `replace` 才替换。先备份、失败即停；游戏运行、目标变化或取消即拒绝/停止。
 
 **从其他启动器导入 Mod**：界面「设置 → Mod → 导入本地 Mod」。内置 AI 用 `scan_local_mods(path?, targetRepo?, targetVersion?)`，只扫目录首层 `.dll`/`.zip`（最多 32 项、共 256 MB，预览 10 分钟有效），目标仓库/版本必须唯一；再 `import_local_mods(scanId, itemIds)`，1–16 个 ready 项。不覆盖已有文件、失败回滚、游戏关闭、逐次原生确认。布局检查不代表安全或兼容，保留原件，可在设置 → Mod 卸载。
 
-**清指定旧版着色器**：只用内置 AI `manage_old_shader_cache`，不要用清当前版的 `manage_shader_cache`。先 `{repoId}` 列旧版，或 `{repoId, version}` 预览取得 `previewId`（约 5 分钟，绑定会话/仓库/版本）；删除必须传 `{repoId, version, previewId}` 并再次原生确认。仅当前选中已安装仓库、版本隔离开启（`CacheMode=perPort`，默认）且无自定义/共享缓存时可删；游戏运行或缓存占用即拒绝。只删此旧版编译缓存，保留其他版本、共享缓存、管线索引和存档；不可撤销，取消或报错即停。
+**清指定旧版着色器**：只用内置 AI `manage_old_shader_cache`，不要用清当前版的 `manage_shader_cache`。先 `{repoId}` 列旧版，或 `{repoId, version}` 预览取得 `previewId`（约 5 分钟，绑定会话/仓库/版本）；删除必须传 `{repoId, version, previewId}` 并再次原生确认。仅当前选中已安装仓库、版本隔离开启（`CacheMode=perPort`，默认值为 `shared`）且无自定义/共享缓存时可删；游戏运行或缓存占用即拒绝。只删此旧版编译缓存，保留其他版本、共享缓存、管线索引和存档；不可撤销，取消或报错即停。
 
 **设置、键位与存储**：内置对话用 `get_key_bindings(query?, offset?)` 查当前端口键位，区分配置文件与默认值，编辑到启动参数页。用 `get_storage_summary` 查看分盘占用，`preview_data_migration` 估算复制空间，标为不完整时要说明。实际迁移可用 `migrate_launcher_data`，玩家在本机选择空目录并确认。保留原件，切回时用 `action=rollback`，新位置的更改不会同步回去。切换后手动重启。若无工具，引导到设置 → 目录。仅当 `undo_ai_settings` 可用时，才可在本机确认后撤销当前对话中上一次符合条件的画面或外观调整。不要用整份备份代替单项撤销。
 
@@ -88,6 +92,7 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 - **Mod 与插件注入**：启动前汇总所有启用的 `IModProvider` 插件贡献 → `LauncherModMerge.Apply` 校验 `DependsOn` / `ConflictsWith`（整份通过或整份拒绝，不应用一半；同一命令行开关不同值写入启动备注提示而不擅自重排 argv）→ `LauncherModFiles.Apply` 在游戏目录围栏内执行文件操作（首次覆盖目标文件前自动保存 `<file>.pre-mod` 备份）。
 
 ### 2.4 着色器预编译、版本隔离与自动清理（`LauncherPrecompile*.cs`）
+- 预编译退出码 `2`（`0x00000002`）先核对失败阶段、目标构建、实际参数和是否仍有后续启动记录。可选预编译失败后仍可能进入游戏，不计作游戏崩溃。Nerr 6.0、Suspect 2.0.1 的旧目录曾分别使用 `prepare-pipelines` 与 `prepare`，对应发布版使用 `precompile`。优先刷新官方目录并检查是否有手工重复的附加参数。首次没有管线清单而跳过与退出码 2 要分开判断，勿先删缓存或存档。
 - **三态独立追踪**（`settings.json` → `Precompile`）：
   - `Compiled`（`repo → "version|UTC"`）：着色器字节哈希翻译完成（如 VODKA `prepare-shaders`、LARP `LARP_PRELOAD=1`）。
   - `PipelineWarm`（`repo → "version|attempts|UTC[|warm]"`）：管线预热状态。管线预热依赖游戏实际运行一次后产出的“已知管线清单”，**首次预热打印 `0 pipelines known` 并正常退出 0 属于预期行为**，进游戏跑一遍后再预热即可补齐管线。
@@ -99,8 +104,9 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
   - 默认**关闭**，默认上限 `AutoPruneMaxGb = 10`（可设 `1–200 GB`）。
   - 开启后，在启动检查与游戏退出时机扫描着色器缓存总占用；若超过设定上限，按文件最久未修改时间（LRU）优先清理旧着色器文件，直到回落到上限以内。
 
-### 2.5 四源自更新、运行时指纹与看门狗自动回滚（`Updates/`）
-- **四个官方更新源**：
+### 2.5 启动器更新、运行时指纹与看门狗自动回滚（`Updates/`）
+- 用 `get_all_settings` 的 `updates.effectiveMode` 读取启动器实际更新方式。`silent` 表示后台下载并在退出后更新，`prompt` 表示仅提示，`manual` 表示仅手动检查。旧客户端没有该字段时请玩家在「设置 → 更新」核对。`updates.autoApply` 控制仓库更新，不能用它判断或切换启动器更新方式。更改模式请使用设置页。
+- 官方更新源包括
   1. `R2`（`dl.ramirinko.top`）
   2. `VI`（`vi.ramirinko.top`）
   3. `VIX`（`vix.ramirinko.top`）
@@ -124,6 +130,8 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
   - 硬件画像：不可逆 `machineHash`、GPU 型号与显存容量、CPU 型号、内存容量/代数与频率、Windows 版本号。
   - 性能样本：目标仓库与构建版本、分辨率与渲染分辨率、超分模式（DLSS/FSR/关闭）、主机配置档（Series X / Series S）、光追状态、平均帧率（Avg FPS）、1% Low FPS、GPU 占用率（`gpuBusyPct`）、显存峰值（`peakVramGb`）、内存峰值（`peakRamGb`）、总运行时长与有效游玩时长、退出码。
 - **强制停止识别**：玩家点击启动器「停止/强制终止游戏」按钮结束进程时，会标记 `forceStopped = true`，不将其统计为端口崩溃。
+- 核对运行结局时分开列出正常退出、非零退出、强停和未知。非零退出率只用已知退出码且未强停的运行作分母。采样覆盖率另行排除强停、异常退出和明确短局。未报告 GPU 忙碌度或显存压力时保留未知，不能用零或占用率补齐。
+- 支持采集证据的版本中，`startupEvidence` 只说明最近观测到的启动阶段，首帧不代表进入世界。`captureDetail`、`gpuBusyMissingReason` 和 `vramPressureMissingReason` 只解释缺失原因，旧版本不一定提供。本机 MCP 的缓存摘要无法查询单次私人回执。
 
 ---
 
@@ -134,7 +142,7 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 | 相对路径 | 作用说明 | 是否纳入热更新 zip | 备注 |
 | --- | --- | --- | --- |
 | `LauncherVI.exe` / `LauncherVI.dll` | 启动器主程序（兼 `--console-host` 镜像控制台） | 是 | 与 `LauncherVI.deps.json` / `.runtimeconfig.json` / `.pri` 配套 |
-| `LauncherVI.PluginApi.dll` | 插件契约程序集（当前 `PluginContract.Version = 8`） | 是 | 冻结兼容 v6/v7 老插件 |
+| `LauncherVI.PluginApi.dll` | 插件契约程序集（当前 `PluginContract.Version = 10`） | 是 | 保留 IPluginHostV8 核心接口 |
 | `LauncherVI.Updates.dll` | 更新客户端、验签、运行时指纹与看门狗逻辑 | 是 | — |
 | `LauncherVI.UpdateHelper.*` | 独立更新/回滚助手及其文件清单 `.files` | 是 | 运行时会复制到同级 `.launchervi-update-runtime/helper-*` |
 | `LauncherVI.InfoHost.*` | 信息窗/副宿主组件 | 是 | — |
@@ -228,7 +236,7 @@ description: Troubleshoot Launcher VI (GTA VI PC Port Launcher) crashes, shader 
 | `/stats/#statsHardwareSection` | 星探设备显卡、CPU、内存容量/代数与 Windows 版本占比 |
 | `/stats/#statsCrashesSection` | 端口崩溃退出码聚类（含高发构建、显卡厂商分布与启动/游戏阶段拆分） |
 | `/workshop/` | 创意工坊（启动器插件、游戏 Mod、`.vitheme` 主题包目录与社区投稿） |
-| `/workshop/docs/` | 创意工坊编写文档（`PluginApi v8`、游戏 Mod、`.vitheme` 主题包与投稿规范） |
+| `/workshop/docs/` | 创意工坊编写文档（`PluginApi v10`、游戏 Mod、`.vitheme` 主题包与投稿规范） |
 | `/changelog/` | Launcher VI 四语更新日志（配套订阅源 `/rss.xml?lang=zh-CN\|zh-Hant\|en\|ja`） |
 | `/download/` | 启动器下载中心（多源分流与校验和） |
 | `/about/` | 项目介绍与社区贡献者名单 |

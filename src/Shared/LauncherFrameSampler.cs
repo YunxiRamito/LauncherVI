@@ -212,6 +212,18 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
             return tick >= 0 ? tick : null;
         }
     }
+    private const int MinimumFrames = 30;
+    public FrameEvidence Evidence
+    {
+        get
+        {
+            lock (_gate)
+                return _firstFrameTick < 0 ? FrameEvidence.None
+                    : _firstTimestamp == 0 ? FrameEvidence.Filtered
+                    : _storedCount < MinimumFrames ? FrameEvidence.Insufficient : FrameEvidence.Complete;
+        }
+    }
+
     private long _firstTimestamp;
     private readonly FrameIntervalTracker _interval = new();
     private int _writeIndex;
@@ -432,7 +444,7 @@ internal sealed class EtwDxgiFrameSampler : IBenchmarkFrameSampler
         ScoutFpsSegments segments;
         lock (_gate)
         {
-            if (_storedCount < 30)
+            if (_storedCount < MinimumFrames)
                 return null;
             snapshot = new double[_storedCount];
             Array.Copy(_frameTimesMs, 0, snapshot, 0, _storedCount);
@@ -740,6 +752,9 @@ internal sealed partial class FallbackFpsCollector
     private volatile int _detectedPeakVramMb;
     private volatile int _detectedPeakSharedVramMb;
     private int _vramSignal; // 0 unavailable, 1 monitored with zero refusals, 2 refusals observed
+    private volatile bool _invalidVramSignal;
+    private volatile bool _invalidGpuBusy;
+    private volatile bool _filteredGpuBusy;
     private long _firstWorldTick = -1;
     private long _firstFrameTick = -1;
     private volatile bool _hasDrawCountSignal;
@@ -759,6 +774,22 @@ internal sealed partial class FallbackFpsCollector
     internal long DetectedPeakVramBytes => _detectedPeakVramMb > 0 ? (long)_detectedPeakVramMb * 1024L * 1024L : 0;
     internal long DetectedPeakSharedVramBytes => _detectedPeakSharedVramMb > 0 ? (long)_detectedPeakSharedVramMb * 1024L * 1024L : 0;
     internal bool? DetectedVramStreamPressure => Volatile.Read(ref _vramSignal) switch { 1 => false, 2 => true, _ => null };
+    internal volatile StartupWindowObservation StartupWindow = StartupWindowObservation.Unknown;
+    private const int MinimumSamples = 3;
+    internal FrameEvidence Evidence
+    {
+        get
+        {
+            lock (_gate)
+                return Interlocked.Read(ref _firstFrameTick) < 0 ? FrameEvidence.None
+                    : _samples.Count == 0 ? FrameEvidence.Filtered
+                    : _samples.Count < MinimumSamples ? FrameEvidence.Insufficient : FrameEvidence.Complete;
+        }
+    }
+    internal string? GpuBusyMissingReason => ComputeAverageGpuBusyPct().HasValue ? null
+        : _filteredGpuBusy ? "filtered" : _invalidGpuBusy ? "invalid-signal" : "no-signal";
+    internal string? VramPressureMissingReason => DetectedVramStreamPressure.HasValue ? null
+        : _invalidVramSignal ? "invalid-signal" : "no-signal";
     internal bool? EnteredWorld => _hasDrawCountSignal ? Interlocked.Read(ref _firstWorldTick) >= 0 : null;
     internal int? TimeToGameplaySec => ElapsedSeconds(Interlocked.Read(ref _firstWorldTick));
 
@@ -807,7 +838,10 @@ internal sealed partial class FallbackFpsCollector
             Interlocked.CompareExchange(ref _firstFrameTick, now, -1);
 
         // A first FPS signal is startup timing only. Do not count menu/background frames.
-        if ((_isRecordingActive is not null && !_isRecordingActive()) || !IsInWorld)
+        bool recording = (_isRecordingActive is null || _isRecordingActive()) && IsInWorld;
+        if (text.Contains("the card about", StringComparison.OrdinalIgnoreCase))
+            ObserveGpuBusy(text, recording);
+        if (!recording)
         {
             lock (_gate) _lastRecordedTick = 0;
             return;
@@ -837,7 +871,7 @@ internal sealed partial class FallbackFpsCollector
         ScoutFpsSegments segments;
         lock (_gate)
         {
-            if (_samples.Count < 3)
+            if (_samples.Count < MinimumSamples)
                 return null;
 
             segments = _segments.Read();
@@ -850,7 +884,7 @@ internal sealed partial class FallbackFpsCollector
             }
 
             // If the run was short and fewer than 3 post-warmup samples exist, drop the first 20% instead.
-            if (values.Count < 3)
+            if (values.Count < MinimumSamples)
             {
                 values.Clear();
                 int skip = Math.Max(0, _samples.Count / 5);
@@ -859,7 +893,7 @@ internal sealed partial class FallbackFpsCollector
             }
         }
 
-        if (values.Count < 3)
+        if (values.Count < MinimumSamples)
             return null;
 
         values.Sort();
@@ -898,24 +932,30 @@ internal sealed partial class FallbackFpsCollector
         return new BenchmarkFrameStats(avgFps, low1Fps, null, values.Count, Segments: segments);
     }
 
+    private void ObserveGpuBusy(string text, bool recording)
+    {
+        var match = GpuBusyRegex().Match(text);
+        if (!match.Success
+            || !double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
+            || pct is < 0 or > 100)
+        {
+            _invalidGpuBusy = true;
+            return;
+        }
+        if (!recording)
+        {
+            _filteredGpuBusy = true;
+            return;
+        }
+        lock (_gate)
+        {
+            if (_gpuBusyPctSamples.Count < MaxSamples)
+                _gpuBusyPctSamples.Add(pct);
+        }
+    }
+
     private void ObserveInWorldMetrics(string text)
     {
-        // larp_gpu::host 每 5 秒打印 "the card about 43% busy"
-        if (text.Contains("% busy", StringComparison.OrdinalIgnoreCase))
-        {
-            var busyMatch = GpuBusyRegex().Match(text);
-            if (busyMatch.Success
-                && double.TryParse(busyMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
-                && pct is >= 0 and <= 100)
-            {
-                lock (_gate)
-                {
-                    if (_gpuBusyPctSamples.Count < MaxSamples)
-                        _gpuBusyPctSamples.Add(pct);
-                }
-            }
-        }
-
         // larp_gpu::host 每 5 秒打印 "times between presents ... 99th 139.0"（无管理员 ETW 时的精准 1% Low 兜底）
         if (text.Contains("times between presents", StringComparison.OrdinalIgnoreCase))
         {
@@ -1160,6 +1200,7 @@ internal sealed partial class FallbackFpsCollector
                 if (refusals > 0) Interlocked.Exchange(ref _vramSignal, 2);
                 else Interlocked.CompareExchange(ref _vramSignal, 1, 0);
             }
+            else _invalidVramSignal = true;
         }
 
         // larp_gpu::sessionwatch 每分钟打印光线追踪池和帧生成池大小（MB）。
@@ -1224,7 +1265,7 @@ internal sealed partial class FallbackFpsCollector
     [GeneratedRegex(@"\((\d{1,7})\s+being made\)", RegexOptions.IgnoreCase)]
     private static partial Regex PipelinesBeingMadeRegex();
 
-    [GeneratedRegex(@"the card about\s+(\d{1,3}(?:\.\d{1,2})?)%\s+busy", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bthe card about\s+(\d{1,3}(?:\.\d{1,2})?)\s*%\s+busy\b", RegexOptions.IgnoreCase)]
     private static partial Regex GpuBusyRegex();
 
     [GeneratedRegex(@"\b99th(?:\s+percentile)?\s+(\d{1,4}(?:\.\d{1,2})?)\b", RegexOptions.IgnoreCase)]
@@ -1239,7 +1280,7 @@ internal sealed partial class FallbackFpsCollector
     [GeneratedRegex(@"shared with the card in use\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
     private static partial Regex SharedVramRegex();
 
-    [GeneratedRegex(@"streamed memory:\s*(\d+)\s+refusals\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bstreamed memory:\s*(\d+)\s+refusals?\b", RegexOptions.IgnoreCase)]
     private static partial Regex StreamedRefusalsRegex();
 
     [GeneratedRegex(@"(?:光线追踪|ray\s*tracing)\s+(\d{1,6})\b", RegexOptions.IgnoreCase)]
@@ -1486,6 +1527,7 @@ internal sealed class PlayerActivityGate : IDisposable
     private bool _disposed;
 
     public bool IsActive => _state.IsArmed;
+    public bool SawForeground => _state.SawForeground;
     public bool IsGameForeground => Foreground.Read().Pid > 0;
     public int ActiveGameplaySeconds => _state.ActiveSeconds;
 

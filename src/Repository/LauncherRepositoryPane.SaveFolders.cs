@@ -365,48 +365,35 @@ public sealed partial class LauncherRepositoryPane
         return rows;
     }
 
-    // ContentDialog and ComboBox each host a popup outside the settings visual tree.
-    // Reuse the pane's brushes there, including the WinUI focus plate and selection pill.
+    // LauncherDialog.Create owns the common button, text and checkbox keys. Keep
+    // popup-only resources local to this dictionary, never reparent pane resources.
     private void ApplySaveDialogPalette(ContentDialog dialog)
     {
         if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
-        var r = dialog.Resources;
-        var theme = DialogTheme();
-        var onAccent = new SolidColorBrush(theme.OnAccent);
-        r["TextFillColorPrimaryBrush"] = _textBrush;
-        r["TextFillColorSecondaryBrush"] = _mutedBrush;
-        r["FocusStrokeColorOuterBrush"] = _accentBrush;
-        r["FocusStrokeColorInnerBrush"] = _cardBrush;
-        foreach (string state in new[] { "", "PointerOver", "Pressed" })
+        try
         {
-            Brush accent = state switch
+            var r = dialog.Resources;
+            var theme = DialogTheme();
+            var accent = new SolidColorBrush(theme.ControlAccent);
+            var muted = new SolidColorBrush(theme.Muted);
+            var ink = new SolidColorBrush(theme.OnAccent);
+            var surface = new SolidColorBrush(theme.Surface);
+            r["FocusStrokeColorOuterBrush"] = accent;
+            r["FocusStrokeColorInnerBrush"] = surface;
+            r["CheckBoxCheckBackgroundStrokeUnchecked"] = muted;
+            foreach (string state in new[] { "", "PointerOver", "Pressed" })
             {
-                "PointerOver" => MixBrush(_accentBrush, onAccent, 0.08, _accentBrush),
-                "Pressed" => MixBrush(_accentBrush, onAccent, 0.16, _accentBrush),
-                _ => _accentBrush,
-            };
-            Brush fill = state switch
-            {
-                "PointerOver" => (Brush)Resources["RepositoryControlHoverBrush"],
-                "Pressed" => (Brush)Resources["RepositoryControlPressedBrush"],
-                _ => _cardBrush,
-            };
-            r["AccentButtonBackground" + state] = accent;
-            r["AccentButtonForeground" + state] = onAccent;
-            r["AccentButtonBorderBrush" + state] = accent;
-            r["ButtonBackground" + state] = fill;
-            r["ButtonForeground" + state] = _textBrush;
-            r["ButtonBorderBrush" + state] = state == "" ? _lineBrush : _accentBrush;
-            r["CheckBoxCheckBackgroundFillChecked" + state] = accent;
-            r["CheckBoxCheckBackgroundStrokeChecked" + state] = accent;
-            r["CheckBoxCheckGlyphForegroundChecked" + state] = onAccent;
-            r["CheckBoxCheckBackgroundStrokeUnchecked" + state] = state == "" ? _mutedBrush : accent;
-            r["RadioButtonOuterEllipseCheckedFill" + state] = accent;
-            r["RadioButtonOuterEllipseCheckedStroke" + state] = accent;
-            r["RadioButtonOuterEllipseStroke" + state] = state == "" ? _mutedBrush : accent;
-            r["RadioButtonCheckGlyphFill" + state] = onAccent;
+                r["RadioButtonOuterEllipseCheckedFill" + state] = accent;
+                r["RadioButtonOuterEllipseCheckedStroke" + state] = accent;
+                r["RadioButtonOuterEllipseStroke" + state] = state == "" ? muted : accent;
+                r["RadioButtonCheckGlyphFill" + state] = ink;
+            }
+            SetFocusBrushes(dialog, accent, surface);
         }
-        SetFocusBrushes(dialog, _accentBrush, _cardBrush);
+        catch (System.Runtime.InteropServices.COMException error)
+        {
+            LauncherLog.Write("saves", $"Dialog accent unavailable (0x{error.HResult:X8}).");
+        }
     }
 
     private void ApplySlotPickerPalette(ComboBox picker)

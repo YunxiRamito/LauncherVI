@@ -10,9 +10,24 @@ namespace LauncherVI;
 public sealed partial class AiChatDrawerPane
 {
     private AiTurnRecovery? _lastOperation;
+    private (string OperationId, int AttemptIndex, Task<bool> Receipt)? _completionReceipt;
     private bool _stopRequested;
     private bool _recoverySaveFailed;
     private AiRecoveryStore RecoveryStore => new(Path.Combine(LauncherPaths.DataDir, "ai-conversations"), _activeConversationScope);
+
+    private async Task ConfirmFeedbackAsync(AiTurnRecovery updated)
+    {
+        var prior = _completionReceipt is { } pending && pending.OperationId == updated.OperationId &&
+            pending.AttemptIndex == updated.AttemptIndex ? pending.Receipt : null;
+        long revision = _turnRevision;
+        if (!await AiProtocolClient.ReportTurnAsync(updated, "feedback", afterCompletion: prior) ||
+            revision != _turnRevision || !ReferenceEquals(updated, _lastOperation) ||
+            updated.Scope != _activeConversationScope || updated.ConversationId != _activeLocalConversationId ||
+            ConversationScopeChanged(_settings)) return;
+        _lastOperation = updated with { RetestAcknowledged = true };
+        _recoverySaveFailed = !RecoveryStore.Save(_lastOperation);
+        if (IsLoaded && !_isClosing) UpdateTurnActions();
+    }
 
     private void UpdateTurnActions()
     {
@@ -89,7 +104,8 @@ public sealed partial class AiChatDrawerPane
         else
         {
             Label(row.Retest is null ? T("aiTurnRetest", "试过这一步后，问题解决了吗？")
-                : T("aiTurnRecorded", "已记录本轮复测结果。你可以继续补充。"));
+                : row.RetestAcknowledged ? T("aiTurnRecorded", "已记录本轮复测结果。你可以继续补充。")
+                : T("aiTurnUnconfirmed", "已选择复测结果，服务器尚未确认。你可以继续补充。"));
             void Feedback(string result, string text)
             {
                 ActionButton(text, "AiRetest_" + result, canPost && row.Retest is null, () =>
@@ -98,7 +114,7 @@ public sealed partial class AiChatDrawerPane
                     var updated = row with { Retest = result, Updated = DateTimeOffset.UtcNow };
                     _lastOperation = updated;
                     _recoverySaveFailed = !RecoveryStore.Save(updated);
-                    _ = AiProtocolClient.ReportTurnAsync(updated, "feedback");
+                    _ = ConfirmFeedbackAsync(updated);
                     UpdateTurnActions();
                     DeferFocus(InputBox.IsEnabled ? InputBox : OpenSettingsButton);
                 }, row.Retest == result);

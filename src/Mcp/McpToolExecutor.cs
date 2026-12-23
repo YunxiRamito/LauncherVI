@@ -254,6 +254,7 @@ internal static partial class McpToolExecutor
             },
             ["updates"] = new JsonObject
             {
+                ["effectiveMode"] = settings.Updates.EffectiveMode(),
                 ["autoCheck"] = settings.Updates.AutoCheck,
                 ["intervalMinutes"] = settings.Updates.IntervalMinutes,
                 ["autoApply"] = settings.Updates.AutoApply,

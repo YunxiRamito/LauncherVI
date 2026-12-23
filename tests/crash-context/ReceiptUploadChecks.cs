@@ -64,6 +64,16 @@ internal static class ReceiptUploadChecks
             data.GetProperty("assetId").GetString() == "vodka-amd" && data.GetProperty("downloadSource").GetString() == "r2" &&
             data.GetProperty("fallbackResult").GetString() == "failed" && !data.GetProperty("userCancelled").GetBoolean(),
             "installed and requested builds, download source and fallback are distinct");
+        var timeout = Read(LauncherFailureReport.Create("deploy-download", null,
+            new TaskCanceledException(), null, "owner/repo", "Timeout", 30, "0.7.0", info)!
+            .Write("1.0.4.1", queue, "en")!);
+        check(timeout.GetProperty("exceptionType").GetString() == "deploy-failure.deploy-download.timeout" &&
+            timeout.GetProperty("assetId").GetString() == "vodka-amd" &&
+            timeout.GetProperty("downloadSource").GetString() == "r2" &&
+            timeout.GetProperty("fallbackResult").GetString() == "failed" &&
+            LauncherFailureReport.Create("deploy-download", null, new OperationCanceledException(),
+                null, "owner/repo", "Network", 1, "0.7.0", info) is null,
+            "a deadline retains its route and fallback but an explicit cancellation is silent");
         var stopped = Deploy(info with { DownloadSource = "cc", FallbackResult = "cancelled", UserCancelled = true });
         check(stopped.GetProperty("userCancelled").GetBoolean() && stopped.GetProperty("fallbackResult").GetString() == "cancelled",
             "an earlier mirror failure can identify explicit cancellation of its fallback");
