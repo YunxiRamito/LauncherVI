@@ -658,6 +658,24 @@ try
         && !LauncherSaves.UsesDirectDataDir("eikkapine/jaxe"),
         "UsesDirectDataDir matches larp-family (including VODKA, MiniXS, Larp-nerr) and mandy repositories without matching *_HOME or data-subpath ports");
 
+    var selection = new LauncherSettings();
+    string managedDirect = Directory.CreateDirectory(Path.Combine(LauncherPaths.DataDir, "7952987A", "saves")).FullName;
+    string managedNested = Path.Combine(LauncherPaths.DataDir, "data", "7952987A", "saves");
+    foreach (string portName in new[] { "TrustNo1/Darner", "naixue2233/yukibare", "ByBogdy/victory-bogdy",
+                                        "RedLightDOWN/VIvidia", "DKSus17/Suspect" })
+    {
+        selection.Ui.SelectedRepo = portName;
+        Check(LauncherSaves.ResolveSavesDirFor(selection, portName) == managedNested
+            && LauncherSaves.ResolveSavesDir(selection) == managedNested && !Directory.Exists(managedNested),
+            $"{portName} targets its missing data subdirectory even when direct saves exist");
+    }
+    Directory.CreateDirectory(managedNested);
+    selection.Ui.SelectedRepo = larpRepo;
+    Check(LauncherSaves.ResolveSavesDir(selection) == managedDirect, "backup follows selected direct port with both layouts");
+    selection.Saves.Dir = sourceSaves;
+    Check(LauncherSaves.ResolveSavesDir(selection) == sourceSaves
+        && LauncherSaves.ResolveSavesDirFor(selection, larpRepo) == sourceSaves, "explicit save directory wins");
+
     if (focused)
     {
         Console.WriteLine($"PASS: {passed} engine operation checks (focused)");
