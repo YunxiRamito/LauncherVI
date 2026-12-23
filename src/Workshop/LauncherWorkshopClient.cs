@@ -23,20 +23,11 @@ internal static class LauncherWorkshopClient
         return client;
     }
 
-    internal static IReadOnlyList<Uri> OrderedWorkshopOrigins()
-    {
-        var primary = LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top");
-        var origins = LauncherSiteRoutes.OrderedSiteOrigins(primary)
-            .Where(origin => !string.Equals(origin.Host, LauncherConnectionHttp.DirectEdgeIpHost, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (origins.Count == 0)
-            origins.Add(new Uri("https://vi.ramirinko.top"));
-        return origins;
-    }
+    private static Uri PrimaryOrigin => LauncherData.ServiceOrigin("LAUNCHER_SITE_ORIGIN", "https://vi.ramirinko.top");
 
     internal static string ResolveWebsiteUrl(string relativePath)
     {
-        Uri origin = OrderedWorkshopOrigins()[0];
+        Uri origin = LauncherSiteRoutes.OrderedWorkshopOrigins(PrimaryOrigin)[0];
         return new Uri(origin, relativePath).AbsoluteUri;
     }
 
@@ -44,12 +35,14 @@ internal static class LauncherWorkshopClient
         FetchExtensionsAsync(CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Workshop, cancellation);
+        var primary = PrimaryOrigin;
+        var origins = LauncherSiteRoutes.OrderedWorkshopOrigins(primary, anonymousCatalog: true);
         return await LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
-            OrderedWorkshopOrigins(),
+            origins,
             CreateWebsiteClient,
             PerOriginCatalogTimeout,
             ExtensionsCacheFile,
-            (host, ex) => LauncherLog.Write("workshop", $"Extensions catalog attempt failed ({host}): {ex.Message}"),
+            (host, ex) => LauncherLog.Write("workshop", $"Extensions catalog attempt failed ({host}): {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}"),
             cancellation).ConfigureAwait(false);
     }
 
@@ -82,7 +75,7 @@ internal static class LauncherWorkshopClient
         catch (Exception ex)
         {
             extError = ex.Message;
-            LauncherLog.Write("workshop", $"Extensions catalog fetch failed: {ex.Message}");
+            LauncherLog.Write("workshop", $"Extensions catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
             if (LauncherWorkshopCatalogTransport.TryReadExtensionsCache(ExtensionsCacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt))
             {
                 extensions = cachedItems;
@@ -104,7 +97,7 @@ internal static class LauncherWorkshopClient
         catch (Exception ex)
         {
             themeError = ex.Message;
-            LauncherLog.Write("workshop", $"Themes catalog fetch failed: {ex.Message}");
+            LauncherLog.Write("workshop", $"Themes catalog fetch failed: {LauncherWorkshopCatalogTransport.DescribeFailure(ex)}");
         }
 
         var merged = LauncherWorkshopCatalogParser.MergeWithThemes(extensions, themeDownloads, themeCatalog);
@@ -121,7 +114,7 @@ internal static class LauncherWorkshopClient
             kind,
             machineHash = LauncherTelemetryClient.MachineHash,
         });
-        foreach (Uri origin in OrderedWorkshopOrigins())
+        foreach (Uri origin in LauncherSiteRoutes.OrderedWorkshopOrigins(PrimaryOrigin))
         {
             try
             {

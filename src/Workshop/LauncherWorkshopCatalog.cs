@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
@@ -1092,6 +1093,23 @@ internal static class LauncherWorkshopCatalogParser
 
 internal static class LauncherWorkshopCatalogTransport
 {
+    // Exception messages can include a request URL, a query string or a local path.
+    internal static string DescribeFailure(Exception error)
+    {
+        var causes = new List<string>();
+        for (Exception? cause = error; cause is not null; cause = cause.InnerException)
+        {
+            causes.Add(cause switch
+            {
+                HttpRequestException { StatusCode: { } status } => $"HttpRequestException(HTTP {(int)status})",
+                HttpRequestException http => $"HttpRequestException({http.HttpRequestError})",
+                SocketException socket => $"SocketException({socket.SocketErrorCode}/{socket.ErrorCode})",
+                _ => cause.GetType().Name
+            });
+        }
+        return string.Join(" -> ", causes);
+    }
+
     internal static async Task<(IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt)>
         FetchExtensionsFromOriginsAsync(
             IReadOnlyList<Uri> origins,
@@ -1131,7 +1149,7 @@ internal static class LauncherWorkshopCatalogTransport
             }
         }
 
-        string summary = $"All Workshop catalog origins failed ({string.Join(", ", attempted)}): {lastError?.Message}";
+        string summary = $"All Workshop catalog origins failed ({string.Join(", ", attempted)}): {DescribeFailure(lastError!)}";
         throw new HttpRequestException(summary, lastError);
     }
 
