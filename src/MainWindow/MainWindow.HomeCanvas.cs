@@ -358,6 +358,7 @@ public sealed partial class MainWindow
                 HideHeader = descriptor.HideHeader,
                 Body = descriptor.Body,
                 Render = descriptor.Render,
+                CreateView = builtIn && descriptor.HideHeader ? descriptor.CreateView : null,
                 ExecuteCommand = cmd => { if (plugin.Enabled) _pluginHost?.ExecuteCommand(capturedPluginId, cmd); },
                 ExecuteCommandWithArgument = (cmd, arg) =>
                 {
@@ -396,7 +397,10 @@ public sealed partial class MainWindow
             prepareFlyout: PreparePluginFlyout,
             isDark: () => _palette.IsDark,
             isHighContrast: () => _highContrast,
-            createHttpClient: PluginHttpAccess.CreateImageClient);
+            createHttpClient: PluginHttpAccess.CreateImageClient,
+            activePack: () => _activeThemePack?.Id ?? "",
+            readFont: (id, file, ct) => WidgetThemeFont.ReadAsync(
+                _installedThemePacks.FirstOrDefault(p => p.Id == id), file, ct));
     }
 
     private void PreparePluginFlyout(FlyoutBase flyout)

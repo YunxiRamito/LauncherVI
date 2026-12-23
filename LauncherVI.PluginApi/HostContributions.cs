@@ -31,6 +31,9 @@ public sealed class HostWidgetContribution
     /// <summary>When <c>true</c> (v10), the surface skips the default icon + title header.</summary>
     public bool HideHeader { get; set; }
 
+    /// <summary>Optional built-in view factory. Keep Render as the fallback and data source.</summary>
+    public Func<IWidgetView>? CreateView { get; set; }
+
     /// <summary>Declarative body, when the contributing plugin provided one.</summary>
     public UiNode? Body { get; set; }
 
