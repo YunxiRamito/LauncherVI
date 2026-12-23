@@ -113,9 +113,15 @@ public sealed partial class UiNodeRenderer
         var title = HeroLabel(node.Text, strong: false);
         title.MaxWidth = 120;
         HeroColumn(row, title);
-        var detail = HeroLabel(node.Detail, strong: true);
-        detail.TextAlignment = TextAlignment.Right;
-        HeroColumn(row, detail, stretch: true);
+        var selection = new Grid { ColumnSpacing = 7, HorizontalAlignment = HorizontalAlignment.Right };
+        if (!string.IsNullOrWhiteSpace(node.ImageSource) && !string.IsNullOrWhiteSpace(node.Detail))
+        {
+            var cover = BuildAvatarElement(23, 23, node.ImageSource, node.FallbackText, node.Detail, radius: 4);
+            AutomationProperties.SetAutomationId(cover, "PluginUi.Select.Cover");
+            HeroColumn(selection, cover);
+        }
+        HeroColumn(selection, HeroLabel(node.Detail, strong: true), stretch: true);
+        HeroColumn(row, selection, stretch: true);
         if (node.MenuItems is { Count: > 0 })
             HeroColumn(row, HeroGlyph("\uE70D", 11));
         return HeroTrigger(node, row, $"{node.Text} {node.Detail}".Trim());
@@ -142,13 +148,27 @@ public sealed partial class UiNodeRenderer
             Padding = more ? new Thickness(0) : profile ? new Thickness(5, 3, 7, 3) : new Thickness(13, 6, 13, 6),
             Margin = profile ? new Thickness(-5, -3, 0, -3) : new Thickness(0),
             CornerRadius = Corner(more ? 16 : profile ? 22 : 10),
-            BorderThickness = new Thickness(profile ? 0 : 1),
+            BorderThickness = new Thickness(profile || more ? 0 : 1),
             BorderBrush = _brush(ThemeBrushKeys.Line),
-            Background = profile ? new SolidColorBrush(Colors.Transparent) : _brush(ThemeBrushKeys.Soft),
+            Background = profile || more ? new SolidColorBrush(Colors.Transparent) : _brush(ThemeBrushKeys.Soft),
             Foreground = _brush(ThemeBrushKeys.Text),
             IsEnabled = !node.Disabled && (items.Count > 0 ||
                 !string.IsNullOrWhiteSpace(node.Command) && _options.Command != null),
         };
+        if (more)
+        {
+            button.Loaded += (_, _) =>
+            {
+                for (DependencyObject? parent = button.Parent; parent != null; parent = VisualTreeHelper.GetParent(parent))
+                {
+                    if (parent is not FrameworkElement element ||
+                        !element.Resources.TryGetValue("UnframedButtonTemplate", out object? value) ||
+                        value is not ControlTemplate template) continue;
+                    button.Template = template;
+                    break;
+                }
+            };
+        }
         if (!string.IsNullOrWhiteSpace(name))
             AutomationProperties.SetName(button, name);
         ApplyAutomationId(button, node.AutomationId, node.Variant, node.Command, null);
@@ -178,10 +198,23 @@ public sealed partial class UiNodeRenderer
         {
             bool searchable = node.Variant == UiHeroVariants.Select && items.Take(MaxMenuItems)
                 .Count(item => item is { IsDivider: false, IsGroupHeader: false }) > SelectSearchThreshold;
-            var flyout = BuildRichFlyout(items, searchable);
+            var flyout = BuildRichFlyout(items, searchable, account: profile);
             if (flyout.Content is StackPanel panel)
             {
                 panel.Tag = "PluginUi.HeroFlyout";
+                if (node.Variant == UiHeroVariants.Select && panel.Children.LastOrDefault() is ScrollViewer scroll)
+                {
+                    flyout.Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft;
+                    flyout.Opening += (_, _) =>
+                    {
+                        if (button.XamlRoot is not { } root) return;
+                        var bottom = button.TransformToVisual(null)
+                            .TransformPoint(new Windows.Foundation.Point(0, button.ActualHeight));
+                        double room = root.Size.Height - bottom.Y - (searchable ? 92 : 50);
+                        scroll.MaxHeight = Math.Clamp(room, 54, 260);
+                        panel.Width = Math.Clamp(button.ActualWidth - 26, panel.MinWidth, panel.MaxWidth);
+                    };
+                }
                 if (more)
                 {
                     panel.MinWidth = 144;

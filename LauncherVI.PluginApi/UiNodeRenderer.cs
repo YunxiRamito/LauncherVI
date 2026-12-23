@@ -296,10 +296,9 @@ public sealed partial class UiNodeRenderer
         return avatar;
     }
 
-    private Border BuildAvatarElement(double width, double height, string? imageSource, string? fallbackText, string? secondaryFallback = null)
+    private Border BuildAvatarElement(double width, double height, string? imageSource, string? fallbackText, string? secondaryFallback = null, double? radius = null)
     {
-        double radius = Math.Min(width, height) / 2.0;
-        var corner = Corner(radius);
+        var corner = Corner(radius ?? Math.Min(width, height) / 2.0);
 
         string initials = ExtractInitials(fallbackText, secondaryFallback);
         var initialsBlock = new TextBlock
@@ -1118,7 +1117,7 @@ public sealed partial class UiNodeRenderer
         return button;
     }
 
-    private Flyout BuildRichFlyout(List<UiMenuItem> rawItems, bool searchable)
+    private Flyout BuildRichFlyout(List<UiMenuItem> rawItems, bool searchable, bool account = false)
     {
         var boundedItems = rawItems.Where(i => i is not null).Take(MaxMenuItems).ToList();
         var flyout = new Flyout
@@ -1165,7 +1164,7 @@ public sealed partial class UiNodeRenderer
 
             for (int index = 0; index < visible.Count; index++)
             {
-                var element = BuildFlyoutItem(visible[index], flyout, index);
+                var element = BuildFlyoutItem(visible[index], flyout, index, account);
                 _options.AttachFade?.Invoke(element);
                 listPanel.Children.Add(element);
             }
@@ -1208,7 +1207,7 @@ public sealed partial class UiNodeRenderer
         return flyout;
     }
 
-    private UIElement BuildFlyoutItem(UiMenuItem item, Flyout flyout, int index)
+    private UIElement BuildFlyoutItem(UiMenuItem item, Flyout flyout, int index, bool account)
     {
         if (item.IsDivider)
         {
@@ -1235,7 +1234,8 @@ public sealed partial class UiNodeRenderer
             };
         }
 
-        bool hasSecondary = !string.IsNullOrWhiteSpace(item.SecondaryCommand);
+        bool hasSecondary = !string.IsNullOrWhiteSpace(item.SecondaryCommand) ||
+            (account && !string.IsNullOrWhiteSpace(item.SecondaryGlyph));
         var rowGrid = new Grid
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -1257,7 +1257,8 @@ public sealed partial class UiNodeRenderer
         if (hasAvatar)
         {
             contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var miniAvatar = BuildAvatarElement(24, 24, item.ImageSource, item.FallbackText, item.Text);
+            double size = account ? 38 : 24;
+            var miniAvatar = BuildAvatarElement(size, size, item.ImageSource, item.FallbackText, item.Text);
             Grid.SetColumn(miniAvatar, col++);
             contentGrid.Children.Add(miniAvatar);
         }
@@ -1268,7 +1269,8 @@ public sealed partial class UiNodeRenderer
             {
                 Glyph = item.Glyph,
                 FontFamily = new FontFamily(IconFontStack),
-                FontSize = 13.5,
+                FontSize = account ? 16 : 13.5,
+                Width = account ? 38 : double.NaN,
                 Foreground = item.IsChecked ? _brush(ThemeBrushKeys.Accent) : _brush(ThemeBrushKeys.Muted),
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -1284,8 +1286,8 @@ public sealed partial class UiNodeRenderer
         var primaryText = new TextBlock
         {
             Text = item.Text ?? string.Empty,
-            FontSize = 12.5,
-            FontWeight = item.IsChecked ? FontWeights.SemiBold : FontWeights.Normal,
+                FontSize = account ? 14 : 12.5,
+                FontWeight = item.IsChecked || account && hasAvatar ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = _brush(ThemeBrushKeys.Text),
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1,
@@ -1312,7 +1314,7 @@ public sealed partial class UiNodeRenderer
             textStack.Children.Add(new TextBlock
             {
                 Text = item.Detail,
-                FontSize = 11,
+                FontSize = account ? 12 : 11,
                 Foreground = _brush(ThemeBrushKeys.Muted),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 MaxLines = 1,
@@ -1338,38 +1340,47 @@ public sealed partial class UiNodeRenderer
 
         string primaryCmd = (item.Command ?? string.Empty).Trim();
         bool primaryEnabled = !item.IsDisabled && primaryCmd.Length > 0 && _options.Command is not null;
-        var mainButton = new Button
+        if (account && hasAvatar && primaryCmd.Length == 0)
         {
-            Content = contentGrid,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            MinHeight = 32,
-            Padding = new Thickness(8, 5, 8, 5),
-            CornerRadius = Corner(6),
-            BorderThickness = new Thickness(0),
-            Background = new SolidColorBrush(Colors.Transparent),
-            Foreground = _brush(ThemeBrushKeys.Text),
-            IsEnabled = primaryEnabled,
-            Opacity = item.IsDisabled ? 0.55 : 1.0,
-        };
-        if (primaryEnabled)
-        {
-            string? arg = item.Argument;
-            mainButton.Click += (_, _) =>
-            {
-                flyout.Hide();
-                InvokeCommand(primaryCmd, arg, "selected");
-            };
+            contentGrid.Margin = new Thickness(8, 5, 8, 5);
+            ApplyAutomationId(contentGrid, null, "menu-item", null, index.ToString());
+            rowGrid.Children.Add(contentGrid);
         }
-        ApplyAutomationId(mainButton, null, "menu-item", primaryCmd, index.ToString());
-        Grid.SetColumn(mainButton, 0);
-        rowGrid.Children.Add(mainButton);
+        else
+        {
+            var mainButton = new Button
+            {
+                Content = contentGrid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                MinHeight = 32,
+                Padding = new Thickness(8, 5, 8, 5),
+                CornerRadius = Corner(6),
+                BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Colors.Transparent),
+                Foreground = _brush(ThemeBrushKeys.Text),
+                IsEnabled = primaryEnabled,
+                Opacity = item.IsDisabled ? (account ? 0.75 : 0.55) : 1.0,
+            };
+            if (primaryEnabled)
+            {
+                string? arg = item.Argument;
+                mainButton.Click += (_, _) =>
+                {
+                    flyout.Hide();
+                    InvokeCommand(primaryCmd, arg, "selected");
+                };
+            }
+            ApplyAutomationId(mainButton, null, "menu-item", primaryCmd, index.ToString());
+            Grid.SetColumn(mainButton, 0);
+            rowGrid.Children.Add(mainButton);
+        }
 
         if (hasSecondary)
         {
-            string secondaryCmd = item.SecondaryCommand.Trim();
-            bool secondaryEnabled = !item.IsDisabled && _options.Command is not null;
+            string secondaryCmd = (item.SecondaryCommand ?? string.Empty).Trim();
+            bool secondaryEnabled = secondaryCmd.Length > 0 && !item.IsDisabled && _options.Command is not null;
             var secondaryButton = new Button
             {
                 Content = new FontIcon
@@ -1387,6 +1398,7 @@ public sealed partial class UiNodeRenderer
                 Background = new SolidColorBrush(Colors.Transparent),
                 VerticalAlignment = VerticalAlignment.Center,
                 IsEnabled = secondaryEnabled,
+                Opacity = account && !secondaryEnabled ? 0.55 : 1,
             };
             if (secondaryEnabled)
             {
@@ -1397,10 +1409,15 @@ public sealed partial class UiNodeRenderer
                     InvokeCommand(secondaryCmd, secArg, "selected");
                 };
             }
-            ApplyTooltip(secondaryButton, item.SecondaryTooltip);
+            if (account && !string.IsNullOrWhiteSpace(item.SecondaryTooltip))
+                AutomationProperties.SetName(secondaryButton, item.SecondaryTooltip);
             ApplyAutomationId(secondaryButton, null, "menu-item-secondary", secondaryCmd, index.ToString());
-            Grid.SetColumn(secondaryButton, 1);
-            rowGrid.Children.Add(secondaryButton);
+            FrameworkElement secondary = account && !secondaryEnabled
+                ? new Border { Background = new SolidColorBrush(Colors.Transparent), Child = secondaryButton }
+                : secondaryButton;
+            ApplyTooltip(secondary, item.SecondaryTooltip);
+            Grid.SetColumn(secondary, 1);
+            rowGrid.Children.Add(secondary);
         }
 
         return rowGrid;
