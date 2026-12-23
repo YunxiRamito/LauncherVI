@@ -1,8 +1,8 @@
 {
   "id": "com.betterradio.quick",
   "name": "Better Radio",
-  "version": "2.1.0",
-  "author": "网站用户 @wish_u_w",
+  "version": "2.1.1",
+  "author": "wish_u_w",
   "description": "查看 Better Radio 账号、会员和歌单信息，管理默认歌单与面板快捷键，并查看配套 Mod 的安装状态或执行修复。",
   "contractVersion": 10,
   "minimumContractVersion": 10,

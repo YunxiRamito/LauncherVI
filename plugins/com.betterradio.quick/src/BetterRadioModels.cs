@@ -92,12 +92,14 @@ internal sealed record Card
         mod is { Busy: false, IsGameRunning: false } && Status is { ProfileState: "available" } &&
         Status.Target == Target.From(mod);
 
-    // Offline heartbeats update timestamps without changing the rendered account or controls.
-    public bool IsOfflineHeartbeatOf(Card previous) =>
-        Mode == "offline" && Status is { } current && previous.Status is { } prior &&
+    // Rebuilding an unchanged card closes the open playlist search. TickAsync has already
+    // reduced the raw receipt to Notice and ConfirmedPlay. Never suppress a lost heartbeat.
+    public bool IsHeartbeatOf(Card previous, DateTimeOffset now) =>
+        Mode is "offline" or "attached" && Status is { } current && previous.Status is { } prior &&
+        (Mode == "offline" || current.Label(now) != "unknown" && prior.Label(now) == current.Label(now)) &&
         current == (prior with { ObservedAt = current.ObservedAt, LastPlay = current.LastPlay }) &&
         this == (previous with { Status = current });
-    public bool CanPlay(DateTimeOffset now) => Has("play_playlist") && Status?.Label(now) == "ready" &&
+    public bool CanPlay(DateTimeOffset now) => Mode == "attached" && Has("play_playlist") && Status?.Label(now) == "ready" &&
         Status is { Target.GamePid: > 0, ProfileState: "available" } && Status.AccountRevision == Revision && Current != null;
     public bool CanLogin => Mode is "offline" or "attached" && Radio.ValidId(Revision) &&
         Status is { ProfileState: "available" } && Status.AccountRevision == Revision &&

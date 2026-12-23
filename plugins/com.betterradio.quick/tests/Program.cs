@@ -89,7 +89,8 @@ Check(View(confirmed, local).ImageSource == requestedArt && View(confirmed with
 foreach (var language in new[] { "zh-CN", "zh-TW", "en-US", "ja-JP" })
 {
     var localized = WidgetViewBuilder.Build(confirmed, local, language, now);
-    Check(localized.Children.Any(n => n.Variant == UiHeroVariants.Select && n.Text == Localizer.Text(language, "default"))
+    Check(localized.Children.Any(n => n.Variant == UiHeroVariants.Select && n.Text == Localizer.Text(language, "play"))
+          && !localized.Children.Any(n => n.AutomationId == "BetterRadio.default")
         && localized.Children[0].Children.Last().Tooltip == Localizer.Text(language, "more"),
         "localized playlist and options menu");
 }
@@ -103,7 +104,12 @@ foreach (bool elsewhere in new[] { false, true })
         "show only the Workshop action even if a previous account is cached");
 }
 Check(!View(card, local).Children[0].Children[0].MenuItems.Any(x => x.Command == "remove" && x.Argument!.EndsWith("/00001")), "never remove active account");
-Check(await session.SelectAsync(card, "default", "", now, default) == "next" && mock.PlayCount == 0, "resume preference cannot play");
+Check(await session.SelectAsync(card, "default", "", now, default) == "unknown" && mock.PlayCount == 0, "attached mode cannot change defaults");
+var offlineSession = new RadioSession(mock, "offline");
+var stopped = card with { Mode = "offline", Status = status with { Game = "stopped", Target = target with { GamePid = null } } };
+Check(await offlineSession.SelectAsync(stopped, "default", "", now, default) == "next" && mock.PlayCount == 0, "resume preference cannot play");
+Check(await offlineSession.SelectAsync(stopped with { Status = status }, "default", "", now, default) == "unknown",
+    "prevent default writes when the game starts");
 Check(await session.SelectAsync(card, "play", "00002", now, default) == "queued" && mock.PlayCount == 1, "queued is not playing");
 Check(await session.SelectAsync(card, "play", "00002", now.AddMinutes(1), default) == "unknown" && mock.PlayCount == 1, "no stale replay");
 Check(await session.SetKeyAsync(new(114, "F3"), 116, default) == "unknown", "no in-game setting changes");
@@ -241,9 +247,27 @@ if (args is ["--bridge", var root])
             Check(snapshot.Has("get_hotkey") && snapshot.Has("set_hotkey") &&
                 snapshot.Hotkey is { } key && Hotkeys.Parse(key.Label) == key.Vk, "offline panel key read");
             Console.WriteLine($"Account available: {snapshot.Current != null}, accepted avatar: {Radio.Image(snapshot.Current?.AvatarUrl).Length > 0}");
+            Check(snapshot.Has("get_default_playlist") && snapshot.Has("set_default_playlist") &&
+                snapshot.Has("get_playlists") && snapshot.Has("get_vip") && !snapshot.Has("play_playlist"),
+                "offline library methods");
+            if (snapshot.Current != null)
+            {
+                Console.WriteLine($"Playlists: {snapshot.Playlists.Length}, accepted covers: {snapshot.Playlists.Count(p => Radio.Image(p.CoverUrl).Length > 0)}, " +
+                    $"preference: {snapshot.Preference?.Mode}, VIP reply: {snapshot.Vip != null}, " +
+                    $"badge URL accepted: {Radio.Image(snapshot.Vip?.BadgeUrl).Length > 0}, expiry parsed: {Radio.Time(snapshot.Vip?.ExpiresAt) != null}");
+                Check(snapshot.Preference != null, "account preference readable");
+            }
         }
-        else Check(!snapshot.CanLogin && !snapshot.Has("get_account") && !snapshot.Has("get_hotkey")
-            && !snapshot.Has("set_hotkey") && snapshot.Hotkey == null, "read-only handshake");
+        else
+        {
+            Check(!snapshot.CanLogin && !snapshot.Has("login_qr") && !snapshot.Has("get_hotkey") &&
+                !snapshot.Has("set_hotkey") && snapshot.Hotkey == null &&
+                !snapshot.Has("get_vip") && !snapshot.Has("set_default_playlist"), "no offline operations");
+            Check(snapshot.Has("get_account") == (mode == "attached") &&
+                snapshot.Has("get_playlists") == (mode == "attached") &&
+                snapshot.Has("play_playlist") == (mode == "attached"), "attached and observe capabilities");
+            Check(snapshot.Current == null && !snapshot.CanPlay(DateTimeOffset.UtcNow), "no game PID, no attached data");
+        }
         var lifetime = (IBridgeLifetime)connection;
         Check(await lifetime.ReleaseAsync().WaitAsync(TimeSpan.FromSeconds(3)), "clean EOF handoff");
         Check(await lifetime.ReleaseAsync(), "idempotent shutdown");

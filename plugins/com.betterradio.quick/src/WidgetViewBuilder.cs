@@ -6,6 +6,9 @@ namespace BetterRadio.Quick;
 
 internal static class WidgetViewBuilder
 {
+    // NetEase Cloud Music's public, non-level VIP icon. Never infer a membership level.
+    internal const string VipIcon = "https://p6.music.126.net/obj/wonDlsKUwrLClGjCm8Kx/31289879300/0ce6/0791/894f/2d90cb8ac138e4e4eda83f13d7979e88.png";
+
     internal static string StatusKey(Card card, ModBridgeSnapshot? mod, DateTimeOffset now, bool repairing)
     {
         if (mod == null) return "unknown";
@@ -19,7 +22,8 @@ internal static class WidgetViewBuilder
         return card.Session == null && card.Notice.Length == 0 ? "waiting" : "installed";
     }
 
-    internal static UiNode Build(Card card, ModBridgeSnapshot? mod, string language, DateTimeOffset now, bool repairing = false)
+    internal static UiNode Build(Card card, ModBridgeSnapshot? mod, string language, DateTimeOffset now,
+        bool repairing = false, int playlistPage = 0)
     {
         string T(string key) => Localizer.Text(language, key);
         string Arg(string id = "") => card.Key + "/" + id;
@@ -35,7 +39,7 @@ internal static class WidgetViewBuilder
         more.MenuItems.Add(new() { Text = T("about"), Glyph = "\uE946", Command = "about" });
 
         var head = new UiNode { Kind = Row, Spacing = 8, Children = { new() { Kind = Text }, more } };
-        var root = new UiNode { Kind = Stack, Spacing = 8, Height = 216, Variant = UiHeroVariants.Cover,
+        var root = new UiNode { Kind = Stack, Spacing = 8, Height = 198, Variant = UiHeroVariants.Cover,
             AutomationId = "BetterRadio.card", Children = { head } };
         void Title(string caption, string title, string glyph = "\uE8D6")
         {
@@ -90,9 +94,15 @@ internal static class WidgetViewBuilder
             if (status == "error") Title(T("status"), T(status), "\uE7BA");
             else if (requested != null) Title(T("requested"), requested.Name);
             else if (chosen != null) Title(T("default"), string.Format(T("startWith"), chosen.Name));
+            else if (card.Playlists.Length > 0 && (card.CanPlay(now) || card.Mode == "offline"))
+            {
+                root.Height = 154;
+                root.Children.Add(new() { Kind = Text, Weight = "semibold", FontSize = 14,
+                    Text = string.Format(T("library"), card.Playlists.Length), AutomationId = "BetterRadio.library" });
+            }
             else if (card.Mode == "offline") Title(T("connected"), T("listen"));
             else Title(T("status"), T(status));
-            AddSelectors(root, card, language, now);
+            AddSelectors(root, card, language, now, playlistPage, chosen, requested);
             if (root.ImageSource.Length == 0 && !root.Children.Any(n => n.Kind == Select))
                 root.Height = 132;
         }
@@ -127,48 +137,99 @@ internal static class WidgetViewBuilder
         }};
         var menu = new UiNode { Kind = MenuButton, Variant = UiHeroVariants.Account,
             AutomationId = "BetterRadio.Account", Children = { trigger } };
-        if (card.Vip is { Stale: false, Type: "vip" or "svip" or "other" } vip &&
-            Radio.Image(vip.BadgeUrl) is { Length: > 0 } badge)
+        var current = new UiMenuItem
+        {
+            Text = account.Nickname, ImageSource = Radio.Image(account.AvatarUrl),
+            FallbackText = StringInfo.GetNextTextElement(account.Nickname), Detail = T("currentAccount"),
+            SecondaryGlyph = "\uE74D", SecondaryTooltip = T("removeDisabled")
+        };
+        menu.MenuItems.Add(current);
+        if (card.Vip is { Stale: false, Type: "vip" or "svip" or "other" } vip)
         {
             DateTimeOffset? expiry = Radio.Time(vip.ExpiresAt);
             if (vip.ExpiresAt == null || expiry > now)
             {
-                string detail = expiry == null ? "" : T("expires") + " " + expiry.Value.ToLocalTime().ToString("yyyy.MM.dd");
-                trigger.Children.Add(new() { Kind = Badge, Variant = UiHeroVariants.Vip, ImageSource = badge,
-                    Text = vip.Type == "other" ? "" : vip.Type.ToUpperInvariant(), Tooltip = detail });
-                if (detail.Length != 0) menu.MenuItems.Add(new() { IsGroupHeader = true, Text = detail });
+                string detail = expiry == null ? "" : string.Format(T("expires"), expiry.Value.ToLocalTime().ToString("yyyy.MM.dd"));
+                string tier = vip.Type == "other" ? "" : vip.Type.ToUpperInvariant();
+                string badge = Radio.Image(vip.BadgeUrl);
+                if (badge.Length == 0 && vip.Type == "vip") badge = VipIcon;
+                if (badge.Length > 0)
+                {
+                    trigger.Children.Add(new() { Kind = Badge, Variant = UiHeroVariants.Vip, ImageSource = badge,
+                        Text = tier, Tooltip = detail });
+                    current.BadgeImageSource = badge;
+                    current.BadgeVariant = UiHeroVariants.Vip;
+                    current.BadgeText = tier;
+                }
+                if (detail.Length > 0) current.Detail = badge.Length == 0 && tier.Length != 0 ? tier + " · " + detail : detail;
             }
         }
-        if (card.Has("list_accounts"))
-            menu.MenuItems.Add(new() { Text = account.Nickname, ImageSource = Radio.Image(account.AvatarUrl),
-                IsChecked = true, IsDisabled = true });
         foreach (var other in card.Accounts.Where(a => a.AccountId != account.AccountId))
         {
-            if (other.CanSwitch && card.Has("switch_account"))
-                menu.MenuItems.Add(new() { Text = other.Nickname, ImageSource = Radio.Image(other.AvatarUrl),
-                    Command = "switch", Argument = Arg(other.AccountId) });
-            if (card.Has("remove_account"))
-                menu.MenuItems.Add(new() { Text = T("remove") + " · " + other.Nickname, Glyph = "\uE74D",
-                    Command = "remove", Argument = Arg(other.AccountId) });
+            bool canSwitch = other.CanSwitch && card.Has("switch_account");
+            bool canRemove = card.Has("remove_account");
+            menu.MenuItems.Add(new() { Text = other.Nickname, ImageSource = Radio.Image(other.AvatarUrl),
+                FallbackText = StringInfo.GetNextTextElement(other.Nickname),
+                Command = canSwitch ? "switch" : "", Argument = canSwitch ? Arg(other.AccountId) : null,
+                SecondaryCommand = canRemove ? "remove" : "", SecondaryArgument = canRemove ? Arg(other.AccountId) : null,
+                SecondaryGlyph = canRemove ? "\uE74D" : "", SecondaryTooltip = T("remove") });
         }
-        if (card.CanLogin) menu.MenuItems.Add(new() { Text = T("add"), Glyph = "\uE710", Command = "login", Argument = Arg() });
+        if (card.Mode == "offline" || card.CanLogin)
+        {
+            menu.MenuItems.Add(new() { IsDivider = true });
+            menu.MenuItems.Add(new() { Text = T("accountLogin"), Glyph = "\uE710",
+                Detail = card.CanLogin ? "" : T("singleOnly"), IsDisabled = !card.CanLogin,
+                Command = card.CanLogin ? "login" : "", Argument = card.CanLogin ? Arg() : null });
+        }
         if (card.Has("logout")) menu.MenuItems.Add(new() { Text = T("logout"), Glyph = "\uF3B1", Command = "logout", Argument = Arg(account.AccountId) });
-        if (!menu.MenuItems.Any(item => item.Command.Length > 0)) menu.MenuItems.Clear();
         return menu;
     }
 
-    private static void AddSelectors(UiNode root, Card card, string language, DateTimeOffset now)
+    // Launcher VI 1.0.4 searches only the first 256 entries, including resume and page controls.
+    private const int PageSize = 200;
+    private static int PageCount(Card card) => card.Playlists.Length <= 255 ? 1 :
+        (card.Playlists.Length + PageSize - 1) / PageSize;
+    internal static string PlaylistPrefix(Card card, int page) => $"{card.Key}/{page}/";
+
+    internal static bool TryMovePage(Card card, string? argument, ref int page)
+    {
+        string prefix = PlaylistPrefix(card, page);
+        int next = argument == prefix + "next" ? page + 1 :
+            argument == prefix + "previous" ? page - 1 : -1;
+        if (next < 0 || next >= PageCount(card)) return false;
+        page = next;
+        return true;
+    }
+
+    private static void AddSelectors(UiNode root, Card card, string language, DateTimeOffset now, int page,
+        Playlist? chosen, Playlist? requested)
     {
         string T(string key) => Localizer.Text(language, key);
-        string Arg(string id = "") => card.Key + "/" + id;
-        if (card.Preference is { } pref && card.Has("set_default_playlist"))
+        int count = PageCount(card);
+        page = Math.Clamp(page, 0, count - 1);
+        string prefix = PlaylistPrefix(card, page);
+        string Arg(string id = "") => prefix + id;
+        IEnumerable<Playlist> items = count == 1 ? card.Playlists : card.Playlists.Skip(page * PageSize).Take(PageSize);
+        void AddNavigation(UiNode select)
         {
-            string current = pref.PlaylistId == null ? T("resume") :
-                card.Playlists.FirstOrDefault(p => p.PlaylistId == pref.PlaylistId)?.Name ?? T("specified");
+            select.Tooltip = T("browse");
+            if (count == 1) return;
+            select.Text += $" {page + 1}/{count}";
+            if (page > 0)
+                select.MenuItems.Add(new() { Text = T("previousPage"), Glyph = "\uE76B", Command = "playlistPage", Argument = Arg("previous") });
+            if (page + 1 < count)
+                select.MenuItems.Add(new() { Text = T("nextPage"), Glyph = "\uE76C", Command = "playlistPage", Argument = Arg("next") });
+        }
+        if (card.Mode == "offline" && card.Status is { Game: "stopped", Target.GamePid: null } &&
+            card.Preference is { } pref && card.Has("set_default_playlist"))
+        {
+            string current = pref.PlaylistId == null ? T("resume") : chosen?.Name ?? T("specified");
             var select = new UiNode { Kind = Select, Text = T("default"), Detail = current, Glyph = "\uE90B",
+                ImageSource = Radio.Image(chosen?.CoverUrl),
                 Variant = UiHeroVariants.Select, AutomationId = "BetterRadio.default",
                 MenuItems = { new() { Text = T("resume"), IsChecked = pref.Mode == "resume", Command = "default", Argument = Arg() } } };
-            foreach (var p in card.Playlists)
+            AddNavigation(select);
+            foreach (var p in items)
                 select.MenuItems.Add(new() { Text = p.Name, ImageSource = Radio.Image(p.CoverUrl),
                     IsChecked = pref.PlaylistId == p.PlaylistId, Command = "default", Argument = Arg(p.PlaylistId) });
             root.Children.Add(select);
@@ -176,8 +237,10 @@ internal static class WidgetViewBuilder
         if (card.CanPlay(now) && card.Playlists.Length > 0)
         {
             var select = new UiNode { Kind = Select, Variant = UiHeroVariants.Select, Text = T("play"), Glyph = "\uE768",
+                Detail = requested?.Name ?? T("browse"), ImageSource = Radio.Image(requested?.CoverUrl),
                 AutomationId = "BetterRadio.play" };
-            foreach (var p in card.Playlists)
+            AddNavigation(select);
+            foreach (var p in items)
                 select.MenuItems.Add(new() { Text = p.Name, ImageSource = Radio.Image(p.CoverUrl), Command = "play", Argument = Arg(p.PlaylistId),
                     SecondaryCommand = "shuffle", SecondaryArgument = Arg(p.PlaylistId), SecondaryGlyph = "\uE8B1",
                     SecondaryTooltip = T("shuffle") });

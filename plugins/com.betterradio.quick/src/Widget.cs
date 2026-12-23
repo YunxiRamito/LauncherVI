@@ -14,6 +14,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
     private IPluginDialogService? _dialogs;
     private RadioSession? _session;
     private volatile Card _card = new();
+    private int _playlistPage;
     private CancellationTokenSource? _page;
     private Task<bool> _released = Task.FromResult(true);
     private bool _launching;
@@ -79,7 +80,10 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                 Reset(refresh: false);
             }
         }
-        return WidgetViewBuilder.Build(_card, Local, language, DateTimeOffset.UtcNow, _repairing != 0);
+        Card card;
+        int playlistPage;
+        lock (_gate) { card = _card; playlistPage = _playlistPage; }
+        return WidgetViewBuilder.Build(card, Local, language, DateTimeOffset.UtcNow, _repairing != 0, playlistPage);
     }
 
     private void Reset(bool refresh = true)
@@ -89,6 +93,7 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
             var old = _page;
             _page = null;
             _card = new();
+            _playlistPage = 0;
             old?.Cancel();
             Task<bool> previous = _released;
             if (old != null) _released = Task.Run(() => ReleaseAsync(previous, old));
@@ -252,7 +257,8 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
         lock (_gate)
         {
             if (ct.IsCancellationRequested || _page?.Token != ct) return;
-            heartbeat = card.IsOfflineHeartbeatOf(_card);
+            heartbeat = card.IsHeartbeatOf(_card, DateTimeOffset.UtcNow);
+            if (card.Key != _card.Key) _playlistPage = 0;
             _card = card;
         }
         if (!heartbeat) _host?.RequestRefresh();
@@ -279,20 +285,34 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                 string version = Local?.InstalledVersion ?? "";
                 _host.ShowNotice("Better Radio" + (version.Length == 0 ? "" : " v" + version.TrimStart('v', 'V')),
                     T("status") + " · " + T(WidgetViewBuilder.StatusKey(_card, Local, DateTimeOffset.UtcNow, _repairing != 0))
-                    + "\nLauncher VI · Better Radio 2.1.0");
+                    + "\nLauncher VI · Better Radio 2.1.1");
                 return true;
             case "refresh": Reset(); return true;
+            case "playlistPage":
+                lock (_gate)
+                {
+                    if (!WidgetViewBuilder.TryMovePage(_card, argument, ref _playlistPage)) return false;
+                }
+                _host.RequestRefresh();
+                return true;
             case "repair":
                 if (Local is not { CanRepair: true, Busy: false, EnabledInSelectedRepo: true, HealthStatus: "missing" } mod
                     || string.IsNullOrEmpty(argument) || mod.InstallId != argument) return false;
                 _ = RepairAsync();
                 return true;
         }
-        var card = _card;
-        if (argument?.StartsWith(card.Key + "/", StringComparison.Ordinal) != true ||
+        Card card;
+        string prefix;
+        lock (_gate)
+        {
+            card = _card;
+            prefix = commandId is "default" or "play" or "shuffle"
+                ? WidgetViewBuilder.PlaylistPrefix(card, _playlistPage) : card.Key + "/";
+        }
+        if (argument?.StartsWith(prefix, StringComparison.Ordinal) != true ||
             card.Session == null || _dialogs == null || !_operation.Wait(0)) return false;
         if (_page == null || _session == null) { _operation.Release(); return false; }
-        _ = ActAsync(card, _session, _dialogs, commandId, argument[(card.Key.Length + 1)..], _page.Token);
+        _ = ActAsync(card, _session, _dialogs, commandId, argument[prefix.Length..], _page.Token);
         return true;
     }
 
@@ -366,7 +386,18 @@ public sealed class Widget : ILauncherPlugin, IWidgetProvider, ICommandProviderV
                     label = reply.Ok ? "" : radio.ErrorLabel(reply);
                     break;
                 case "default" or "play" or "shuffle":
-                    if (command != "default" && Target.From(Local) != page.Status?.Target) return;
+                    if (Target.From(Local) != page.Status?.Target) return;
+                    if (command == "default")
+                    {
+                        bool external = await Task.Run(MayHaveExternalGame, ct);
+                        if (Local is not { } current || ModeFor(current, _gameStarted, external) != "offline" ||
+                            Target.From(current) != page.Status?.Target)
+                        {
+                            Reset();
+                            return;
+                        }
+                        ct.ThrowIfCancellationRequested();
+                    }
                     label = await radio.SelectAsync(page, command, id, DateTimeOffset.UtcNow, ct);
                     break;
                 default: return;

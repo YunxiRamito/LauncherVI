@@ -48,7 +48,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         LastHotkey = null;
         if (client.Session is null)
         {
-            Reply hello = await client.SendAsync("hello", new { client = "LauncherVI", clientVersion = "2.1.0", contract = "0.2" }, ct);
+            Reply hello = await client.SendAsync("hello", new { client = "LauncherVI", clientVersion = "2.1.1", contract = "0.2" }, ct);
             if (!hello.Ok) return new() { Notice = ErrorLabel(hello) };
         }
         Card card = new() { Mode = mode, Session = client.Session };
@@ -183,6 +183,7 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         {
             "UNSUPPORTED_VERSION" or "METHOD_NOT_SUPPORTED" => "mismatch",
             "HOTKEY_CONFLICT" => "keyConflict",
+            "STATION_NOT_READY" => "selectStation",
             "SETTINGS_CHANGED" or "ACCOUNT_CHANGED" or "RUN_CHANGED" => "changed",
             "BUSY" => "busy",
             "STORAGE_ERROR" => "profileUnavailable",
@@ -232,7 +233,9 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
         if (mode == "observe" || card.Current is null || !Radio.ValidId(card.Revision) ||
             (playlistId != "" && !card.Playlists.Any(p => p.PlaylistId == playlistId))) return "changed";
         string accountId = card.Current.AccountId, accountRevision = card.Revision;
-        if (command == "default" && card.Preference != null && Radio.ValidId(card.PreferenceRevision))
+        if (command == "default" && mode == "offline" && card.Mode == mode && card.Has("set_default_playlist") &&
+            card.Status is { Game: "stopped", Target.GamePid: null, ProfileState: "available" } &&
+            card.Status.AccountRevision == card.Revision && card.Preference != null && Radio.ValidId(card.PreferenceRevision))
         {
             var preference = playlistId == "" ? new Preference("resume", null) : new Preference("playlist", playlistId);
             var saved = await client.SendAsync("set_default_playlist",
@@ -249,11 +252,14 @@ internal sealed class RadioSession(IBetterRadioClient client, string mode = "obs
             accountId, accountRevision, playlistId, status.Target, status.RunId,
             mode = command == "play" ? "sequential" : "shuffle"
         }, ct);
-        LastRequest = new(play.Id, status.Target, status.RunId!, accountId, accountRevision, playlistId);
+        LastRequest = null;
         if (!play.Ok) return ErrorLabel(play);
         var data = play.Result;
         if (data.Text("accountId") != accountId || data.Text("accountRevision") != accountRevision ||
             data.Text("runId") != status.RunId || data.Text("playlistId") != playlistId) return "unconfirmed";
-        return data.Text("state") switch { "queued" => "queued", "playing" => "playing", _ => "unconfirmed" };
+        var state = data.Text("state");
+        if (state is not ("queued" or "playing")) return "unconfirmed";
+        LastRequest = new(play.Id, status.Target, status.RunId!, accountId, accountRevision, playlistId);
+        return state;
     }
 }
