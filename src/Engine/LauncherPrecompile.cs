@@ -632,8 +632,7 @@ internal static partial class LauncherPrecompile
         string Error,
         string CacheDir,
         int? ExitCode,
-        Exception? Cause = null,
-        string? FailureOperation = null);
+        Exception? Cause = null);
 
     /// <summary>Run the precompile step for one deployed port.</summary>
     internal static async Task<PrecompileRunResult> RunAsync(LauncherJob job,
@@ -671,7 +670,7 @@ internal static partial class LauncherPrecompile
     {
         if (!File.Exists(plan.Exe))
             return new PrecompileRunResult(false, $"预编译程序不存在：{plan.Exe}", plan.CacheDir, null,
-                FailureOperation: "Missing");
+                Cause: new FileNotFoundException());
 
         LauncherPaths.EnsureDir(plan.CacheDir);
         bool isLarp = LauncherPipelineWarmup.IsLarpRepo(job.Repo)

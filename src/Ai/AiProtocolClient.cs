@@ -163,13 +163,22 @@ internal static class AiProtocolClient
     // ── Official AI (哦鲸鲸) ───────────────────────────────────────────────
 
     // Best-effort lifecycle metadata only. Never renew credentials, retry or submit model input.
-    internal static async Task ReportTurnAsync(AiTurnRecovery turn, string status, bool offered = false)
+    internal static async Task<bool> ReportTurnAsync(AiTurnRecovery turn, string status, bool offered = false,
+        Task<bool>? afterCompletion = null)
     {
         try
         {
             if (LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline ||
                 LauncherAuth.AccessToken is not { Length: > 0 } token || ResolveOfficialOrigins().FirstOrDefault() is not { } origin)
-                return;
+                return false;
+            // A fast click can otherwise reach the server before it commits the
+            // completed turn. Do not carry a delayed post across account changes.
+            if (afterCompletion is not null)
+            {
+                await afterCompletion.ConfigureAwait(false);
+                if (LauncherOnlineStatus.AccountsDisabled || LauncherOnlineStatus.ManualOffline ||
+                    LauncherAuth.AccessToken != token) return false;
+            }
             var payload = new JsonObject
             {
                 ["sessionId"] = turn.SessionId, ["operationId"] = turn.OperationId, ["attempt"] = turn.Attempt,
@@ -187,8 +196,11 @@ internal static class AiProtocolClient
             request.Headers.TryAddWithoutValidation("X-Launcher-Machine-Id", LauncherAiMachineId.GetMachineId());
             using var response = await GetHttpClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
                 .ConfigureAwait(false);
+            if (response.StatusCode != System.Net.HttpStatusCode.OK) return false;
+            byte[] body = await ReadBoundedContentAsync(response.Content, 4096, timeout.Token).ConfigureAwait(false);
+            return AiTurnRecovery.ReceiptAccepted((int)response.StatusCode, body);
         }
-        catch (Exception) { /* A missing receipt cannot invalidate a reply or trigger a second request. */ }
+        catch (Exception) { return false; } // Never repeat a model or tool call for missing metadata.
     }
 
     internal static async Task<AiQuotaStatus> GetOfficialQuotaAsync(CancellationToken ct)

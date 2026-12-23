@@ -10,8 +10,20 @@ internal sealed record AiTurnRecovery(string Scope, Guid ConversationId, string 
     string Question, bool Diagnostic, DateTimeOffset Updated, int AttemptIndex = 0,
     string Evidence = "", string? Unconfirmed = null, string? Answer = null,
     string? Retest = null, string? PreviousOperationId = null, string? LastResult = null, string? PriorAdvice = null,
-    bool AwaitingExternalResult = false)
+    bool AwaitingExternalResult = false, bool RetestAcknowledged = false)
 {
+    internal static bool ReceiptAccepted(int status, byte[] body)
+    {
+        if (status != 200) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException) { return false; }
+    }
+
     internal bool Pending => Answer is null;
     internal bool CanResume => Pending && Unconfirmed is null && Evidence.Length != 0;
     internal string Attempt => AttemptIndex == 0 ? "new" : "resume";

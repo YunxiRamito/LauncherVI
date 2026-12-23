@@ -105,7 +105,7 @@ if (args.Contains("--quota-only") || args.Length == 0)
 
 if (args.Contains("--recovery-only"))
 {
-    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u })
+    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u })
     {
         var report = new AiErrorContext("crash", "ignored", unchecked((int)code), "game_crash", LogExcerpt: "SECRET-LOG")
         {
@@ -127,9 +127,17 @@ if (args.Contains("--recovery-only"))
         Check(calls == 3 && evidence.Contains("guide-one") && evidence.Contains("local-guide") &&
             evidence.Contains("vcRedistPresent=True") && evidence.Contains("0.8.1.1") &&
             evidence.Contains("1970-01-01") && !evidence.Contains("SECRET-") &&
+            (code != 0xC0000135 || evidence.Contains("缺失模块")) &&
             evidence.Contains(code == 0x887A0005 ? "runtime_exit" : "early_exit"),
             $"Compact evidence uses three authorized reads with safe arguments for 0x{code:X8}");
     }
+    var okReceipt = """{"ok":true}"""u8.ToArray();
+    Check(AiTurnRecovery.ReceiptAccepted(200, okReceipt) &&
+        !AiTurnRecovery.ReceiptAccepted(409, okReceipt) &&
+        !AiTurnRecovery.ReceiptAccepted(503, okReceipt) &&
+        !AiTurnRecovery.ReceiptAccepted(200, """{"ok":false}"""u8.ToArray()) &&
+        !AiTurnRecovery.ReceiptAccepted(200, "<html>"u8.ToArray()),
+        "only a positive server acknowledgement confirms a retest");
     var deniedContext = new AiErrorContext("crash", "ignored", unchecked((int)0xC0000005), "prelaunch");
     int deniedCalls = 0;
     var restricted = await AiDiagnosticEvidence.CollectAsync(deniedContext, false, true, (_, _, _) =>

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -437,21 +438,41 @@ public sealed partial class LauncherRepositoryPane
         string repo = settings.Ui.SelectedRepo;
         string currentRoot = SavesDirNow();
         string targetDir = string.IsNullOrEmpty(sourceSavesDir) ? currentRoot : sourceSavesDir;
-        var theme = DialogTheme();
-        var dialog = LauncherDialog.Create(XamlRoot, theme, Get("savesDeleteTitle"),
-            LauncherDialog.Text(string.Format(Get("savesDeleteBody"), slotId), theme),
-            primaryButtonText: Get("savesDeleteConfirm"),
-            closeButtonText: Get("cancel"),
-            defaultButton: ContentDialogButton.Close);
-        ApplySaveDialogPalette(dialog);
-        var answer = await LauncherDialog.ShowSerializedAsync(dialog, "saves");
-        if (answer != ContentDialogResult.Primary)
-            return;
-
         try
         {
+            string title = Get("savesDeleteTitle");
+            string body = string.Format(Get("savesDeleteBody"), slotId);
+            string confirm = Get("savesDeleteConfirm");
+            string cancel = Get("cancel");
+            ContentDialog dialog;
+            try
+            {
+                // No picker controls here. Keep the dialog's own palette.
+                var theme = DialogTheme();
+                dialog = LauncherDialog.Create(XamlRoot, theme, title, LauncherDialog.Text(body, theme),
+                    primaryButtonText: confirm, closeButtonText: cancel, defaultButton: ContentDialogButton.Close);
+            }
+            catch (COMException error)
+            {
+                LauncherLog.Write("saves", $"Using system delete confirmation (0x{error.HResult:X8}).");
+                dialog = new ContentDialog
+                {
+                    XamlRoot = XamlRoot, Title = title, Content = body,
+                    PrimaryButtonText = confirm, CloseButtonText = cancel, DefaultButton = ContentDialogButton.Close
+                };
+            }
+            var answer = await LauncherDialog.TryShowSerializedAsync(dialog, "saves");
+            if (answer is null)
+            {
+                ShowSavesNotice("savesDeleteFailed");
+                return;
+            }
+            if (answer != ContentDialogResult.Primary) return;
+
             if (!ReferenceEquals(settings, LauncherRuntime.Settings) ||
-                !string.Equals(repo, settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(repo, settings.Ui.SelectedRepo, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(currentRoot, SavesDirNow(), StringComparison.OrdinalIgnoreCase) ||
+                _selectedSaveId != slotId || _selectedSaveRoot != sourceSavesDir)
             {
                 ShowSavesNotice("savesDeleteFailed");
                 return;
@@ -470,6 +491,11 @@ public sealed partial class LauncherRepositoryPane
             }
             ShowSavesNotice("savesDeleteDone");
             RefreshSaves();
+        }
+        catch (COMException error)
+        {
+            LauncherLog.Write("saves", $"Delete dialog unavailable (0x{error.HResult:X8}).");
+            ShowSavesNotice("savesDeleteFailed");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {

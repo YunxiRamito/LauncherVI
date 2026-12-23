@@ -1527,9 +1527,18 @@ public sealed partial class MainWindow
                 await FailAsync(_text.Get("launchDeployFailedTitle"), error.Message).ConfigureAwait(true);
                 return null;
             }
-            result = await LauncherRepositoryInstall
-                .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download, deferMods: true)
-                .ConfigureAwait(true);
+            try
+            {
+                result = await LauncherRepositoryInstall
+                    .InstallAsync(catalog, settings, downloader, repo, wanted, LauncherAuth.AccessToken, progress, token, download, deferMods: true)
+                    .ConfigureAwait(true);
+            }
+            catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+            {
+                // Preserve the in-flight trace before outer job cleanup loses the asset and route.
+                ReportLaunchJobFailure(job, "deploy-download", error: error, operation: "Timeout", download: download);
+                throw;
+            }
         }
         if (!result.Ok)
         {
@@ -1773,7 +1782,7 @@ public sealed partial class MainWindow
             if (requireBeforeLaunch)
             {
                 ReportLaunchJobFailure(job, "precompile", error, error: precompileResult.Cause,
-                    exitCode: precompileResult.ExitCode, operation: precompileResult.FailureOperation ?? "Required");
+                    exitCode: precompileResult.ExitCode, operation: "Required");
                 await FailAsync(_text.Get("launchFailedTitle"), error).ConfigureAwait(true);
                 return PrecompileOutcome.Aborted;
             }
@@ -1781,7 +1790,7 @@ public sealed partial class MainWindow
             if (ReferenceEquals(_launchJob, job) && !_closed && !_forceStoppedByUser && job.State != LauncherJobState.Cancelled)
                 ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
                     exitCode: precompileResult.ExitCode, repo: repo,
-                    operation: precompileResult.FailureOperation ?? "Optional",
+                    operation: "Optional",
                     elapsedSeconds: (DateTime.UtcNow - stageStartedAt).TotalSeconds);
             job.Log($"预编译未完成（{error}），本次跳过预编译并继续启动游戏（下次启动会自动重试）", "warn");
             return PrecompileOutcome.Skipped;
