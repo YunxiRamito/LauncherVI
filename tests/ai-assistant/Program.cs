@@ -231,6 +231,13 @@ if (args.Contains("--routing-only"))
     return failed == 0 ? 0 : 1;
 }
 
+if (args.Contains("--attachments-only"))
+{
+    await AiLocalCapabilitiesChecks.CheckAttachmentsAsync(Check);
+    Console.WriteLine($"AI attachments: {passed} passed, {failed} failed.");
+    return failed == 0 ? 0 : 1;
+}
+
 if (args.Contains("--save-picker-only"))
 {
     await AiSavePickerChecks.RunAsync(Check);

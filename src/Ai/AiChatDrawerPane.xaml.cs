@@ -112,6 +112,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         };
         Unloaded += (_, _) =>
         {
+            CancelAttachmentReview();
             CancelActiveTurn();
             _quotaRequest?.Cancel();
             ++_conversationGeneration;
@@ -458,6 +459,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         // Dismissing the drawer withdraws installation consent, not the conversation.
         _extraInstallCancellation?.Cancel();
         CancelPendingFileApproval();
+        CancelAttachmentReview();
         CloseSessionControls();
         AnimateDrawer(show: false);
     }
@@ -658,7 +660,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             UpdateHeaderBadges();
             if (string.Equals(q.ErrorCode, "auth_required", StringComparison.Ordinal))
                 ShowErrorInfoBar("auth_required", T("aiQuotaLoginRequired", "请先登录启动器账号以使用官方 AI（哦鲸鲸），或切换为自定义 API。"), q);
-            else if (!preserveError)
+            else if (!preserveError && _statusActionKind != "attachment")
                 InlineStatusInfoBar.IsOpen = false;
         }
         catch
@@ -716,7 +718,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             UpdateModerationStrip(restriction);
             bool blockedByModeration = restriction is not null;
             InputBox.IsEnabled = !blockedByModeration;
-            SendOrStopButton.IsEnabled = !blockedByModeration;
+            SendOrStopButton.IsEnabled = !blockedByModeration && !_importing && !_isPreparingSkills;
             if (restriction is not null)
             {
                 ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
@@ -745,7 +747,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         {
             SetModerationStrip(null);
             InputBox.IsEnabled = true;
-            SendOrStopButton.IsEnabled = true;
+            SendOrStopButton.IsEnabled = !_importing && !_isPreparingSkills;
             string model = string.IsNullOrWhiteSpace(_settings.CustomModel) ? T("aiQuotaNoModelText", "未配置模型") : _settings.CustomModel;
             ModeBadgeText.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
                 T("aiQuotaCustomBadge", "自定义 AI · {0}"), model);
@@ -807,6 +809,7 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private async Task ResetConversationAsync(AiChatSession? session = null)
     {
+        CancelAttachmentReview();
         // Account/provider changes may arrive while the old transcript is fading or replaying.
         // Hide it immediately and invalidate any in-flight media before returning to the reset.
         if (_activeConversationScope.Length != 0 && ConversationScopeChanged(_settings))
@@ -1077,6 +1080,7 @@ public sealed partial class AiChatDrawerPane : UserControl
         {
             InputBox.Text = string.Empty;
         }
+        long clearedRevision = _draftRevision;
         var turnAttachments = resume is null ? submission.Attachments : [];
         if (resume is null) ClearComposerAttachments();
         EmptyStatePanel.Visibility = Visibility.Collapsed;
@@ -1216,6 +1220,7 @@ public sealed partial class AiChatDrawerPane : UserControl
             else
             {
                 memes = await LoadMemeCatalogAsync(turnMode, ct);
+                if (!CurrentTurn() || ConversationScopeChanged(LauncherAiSettingsStore.Load())) return;
                 await _orchestrator.SendUserMessageAsync(text, turnSettings, callbacks, ct, turnAttachments, reasoning, memes).ConfigureAwait(true);
             }
 
@@ -1274,6 +1279,17 @@ public sealed partial class AiChatDrawerPane : UserControl
         catch (AiApiException apiEx)
         {
             if (turnGeneration != _conversationGeneration) return;
+            // Restore only rejected input. An ambiguous transport failure or a
+            // stopped turn must never silently attach a file to the next prompt.
+            if (apiEx.ErrorCode is "context_too_large" or "missing_model" or "invalid_base_url" &&
+                turnAttachments.Length > 0 && IsLoaded && !_isResettingConversation &&
+                submission.Drawer == _animationGeneration && !ConversationScopeChanged(LauncherAiSettingsStore.Load()) &&
+                _pendingAttachments.Count == 0 && _draftRevision == clearedRevision && InputBox.Text.Length == 0)
+            {
+                _pendingAttachments.AddRange(turnAttachments);
+                InputBox.Text = submission.Draft;
+                InputBox.SelectionStart = InputBox.Text.Length;
+            }
             ShowActivityTerminal("error");
             if (turnMode == AiServiceMode.Official && apiEx.QuotaStatus is not null)
             {
@@ -1301,7 +1317,7 @@ public sealed partial class AiChatDrawerPane : UserControl
                 "global_quota_exceeded" => T("aiQuotaGlobalCap", "全站剩余额度暂不足以完成本次请求。请缩短对话或稍后重试。"),
                 "response_too_large" => T("aiResponseTooLarge", apiEx.Message),
                 "context_too_large" => T("aiContextTooLarge", apiEx.Message),
-                _ when turnMode == AiServiceMode.Official &&
+                _ when (turnMode == AiServiceMode.Official || apiEx.ErrorCode == "invalid_tool_call") &&
                     AiErrorGuidance.ForOfficialStreamCode(apiEx.ErrorCode) is { } guidance =>
                     T(guidance.Key, guidance.Fallback),
                 _ => apiEx.Message
@@ -1393,7 +1409,15 @@ public sealed partial class AiChatDrawerPane : UserControl
 
     private void ShowErrorInfoBar(string code, string message, AiQuotaStatus? quota)
     {
-        if (code == "auth_required")
+        InlineStatusActionButton.Visibility = code == "attachment_invalid" ? Visibility.Collapsed : Visibility.Visible;
+        if (code == "attachment_invalid")
+        {
+            _statusActionKind = "attachment";
+            InlineStatusInfoBar.Severity = InfoBarSeverity.Warning;
+            InlineStatusInfoBar.Title = T("aiAttachmentFailed", "未添加文件");
+            InlineStatusInfoBar.Message = message;
+        }
+        else if (code == "auth_required")
         {
             _statusActionKind = "account";
             InlineStatusInfoBar.Severity = InfoBarSeverity.Informational;

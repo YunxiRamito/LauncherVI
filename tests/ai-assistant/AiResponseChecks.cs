@@ -271,6 +271,39 @@ internal static class AiResponseChecks
 
         var chat = new AiChatOrchestrator();
         AiChatMessage[] baseline = [new() { Content = "prior" }, new() { Role = "assistant", Content = "ok" }];
+        foreach (string leak in new[] { "<｜DSML｜calls>", "< | dsml ｜ invoke name=\"read\">",
+            "</｜DSML｜parameter>", "<|DSML|function_calls>", "<|DSML", "`<|DSML|tool_calls>" })
+        {
+            chat.RestoreHistory(baseline);
+            int invoked = 0;
+            bool rejected = false;
+            var visible = new StringBuilder();
+            try
+            {
+                await chat.SendUserMessageCoreAsync("diagnose", LauncherAiSettings.Defaults,
+                    new() { OnTextDelta = delta => visible.Append(delta) }, (_, _, emit, _) =>
+                {
+                    emit(new(AiStreamEventKind.ToolCalls, ToolCalls: [new("a", "read", "{}")]));
+                    foreach (char ch in "开始检查。" + leak)
+                        emit(new(AiStreamEventKind.Delta, DeltaText: ch.ToString()));
+                    emit(new(AiStreamEventKind.Done, FinishReason: "tool_calls"));
+                    return Task.CompletedTask;
+                }, (_, _, _) => { invoked++; return Task.FromResult((true, "{}", "ok")); }, default);
+            }
+            catch (AiApiException e) when (e.ErrorCode == "invalid_tool_call") { rejected = true; }
+            check(rejected && invoked == 0 && chat.History.SequenceEqual(baseline) &&
+                !visible.ToString().Contains('<') && AiReplyPresentation.HasToolMarkup(leak),
+                "Protocol text must not reach the preview, history, or dispatcher: " + leak);
+        }
+        foreach (string literal in new[] { "x < 3 && y > 4 <a> <", "示例 `<|DSML|invoke>`。",
+            "```xml\n<｜DSML｜calls>\n</｜DSML｜calls>\n```", "~~~\n<|DSML|tool_calls>\n~~~\n结论" })
+        {
+            var visible = new StringBuilder();
+            var buffer = new AiReplyPresentation.ReplyBuffer(delta => visible.Append(delta));
+            check(literal.All(ch => buffer.TryAppend(ch.ToString())) && buffer.TryFinish() &&
+                visible.ToString() == literal && buffer.ToString() == literal && !AiReplyPresentation.HasToolMarkup(literal),
+                "Preserve literal Markdown and comparisons across arbitrary delta boundaries");
+        }
         foreach (string? raw in new string?[]
         {
             null, "", "[]", "null", "{", "{\"x\":1,\"x\":2}",

@@ -150,7 +150,7 @@ internal sealed class AiChatOrchestrator
     internal async Task ResumeConclusionAsync(AiTurnRecovery operation, AiTurnCallbacks callbacks, CancellationToken ct)
     {
         string originalSession = SessionId;
-        var answer = new StringBuilder();
+        var answer = new AiReplyPresentation.ReplyBuffer(callbacks.OnTextDelta);
         bool done = false;
         void Receive(AiStreamEvent frame)
         {
@@ -161,8 +161,7 @@ internal sealed class AiChatOrchestrator
             if (frame.Kind == AiStreamEventKind.Delta && frame.DeltaText is { } text)
             {
                 if (text.Length > AiConversationLimits.MaxContextChars - answer.Length) throw ContextTooLarge();
-                answer.Append(text);
-                callbacks.OnTextDelta?.Invoke(text);
+                if (!answer.TryAppend(text)) throw AiProtocolParsers.InvalidToolCall();
             }
             if (frame.Quota is not null) callbacks.OnQuotaUpdated?.Invoke(frame.Quota);
             if (frame.Moderation is not null) callbacks.OnModeration?.Invoke(frame.Moderation);
@@ -175,6 +174,7 @@ internal sealed class AiChatOrchestrator
                 ["finalAnswerOnly"] = true, ["jingjingTurn"] = operation.Metadata() },
             operation.SessionId, Receive, ct, AiReasoningPolicy.Official).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        if (!answer.TryFinish()) throw AiProtocolParsers.InvalidToolCall();
         string text = AiReplyPresentation.StripActions(answer.ToString(), out _);
         if (!done || string.IsNullOrWhiteSpace(text)) throw AiResponseReader.IncompleteStream();
         if (originalSession != SessionId) throw new OperationCanceledException(ct);
@@ -523,7 +523,7 @@ internal sealed class AiChatOrchestrator
             imports.Describe(roundTools);
             var advertised = roundTools?.Select(t => t!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
             if (finalOnly && launcherContext is not null) launcherContext["finalAnswerOnly"] = true;
-            var assistantText = new StringBuilder();
+            var assistantText = new AiReplyPresentation.ReplyBuffer(callbacks.OnTextDelta);
             var pendingToolCalls = new List<AiToolCall>();
             AiApiException? streamError = null;
             bool done = false;
@@ -546,8 +546,7 @@ internal sealed class AiChatOrchestrator
                         if (firstTextTick == 0) firstTextTick = System.Diagnostics.Stopwatch.GetTimestamp();
                         if (ev.DeltaText.Length > AiConversationLimits.MaxContextChars - assistantText.Length)
                             throw ContextTooLarge();
-                        assistantText.Append(ev.DeltaText);
-                        callbacks.OnTextDelta?.Invoke(ev.DeltaText);
+                        if (!assistantText.TryAppend(ev.DeltaText)) throw AiProtocolParsers.InvalidToolCall();
                         break;
                     case AiStreamEventKind.ToolCalls when ev.ToolCalls is { Count: > 0 }:
                         // Bound timeline controls and execution even for many tiny calls.
@@ -626,6 +625,7 @@ internal sealed class AiChatOrchestrator
                 throw streamError;
             if (official && !done)
                 throw AiResponseReader.IncompleteStream();
+            if (!assistantText.TryFinish()) throw AiProtocolParsers.InvalidToolCall();
             if (official && finishReason is not null && (finishReason == "tool_calls") != (pendingToolCalls.Count != 0))
                 throw AiProtocolParsers.InvalidToolCall();
 
@@ -644,8 +644,7 @@ internal sealed class AiChatOrchestrator
             {
                 callbacks.Memory?.Discard();
                 string capNotice = "\n\n[已停止继续调用工具，本次请求未完成。]";
-                callbacks.OnTextDelta?.Invoke(capNotice);
-                assistantText.Append(capNotice);
+                if (!assistantText.TryAppend(capNotice)) throw AiProtocolParsers.InvalidToolCall();
                 pendingToolCalls.Clear();
             }
 

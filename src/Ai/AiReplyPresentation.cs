@@ -10,6 +10,83 @@ internal static class AiReplyPresentation
     internal const int BodyLimit = 1200;
     internal sealed record Part(string Text, string? Language = null);
 
+    // Tool requests belong to the structured channel. Hold a possible DSML prefix across
+    // deltas, even a single '<', so the live preview never flashes protocol fragments.
+    // A quoted example is safe to release only once its Markdown delimiter closes.
+    internal sealed class ReplyBuffer(Action<string>? publish = null)
+    {
+        private const string Prefix = "<|DSML|";
+        private readonly System.Text.StringBuilder _text = new();
+        private int _sent, _matched, _start;
+        private int _quotedMarker = -1;
+        private char _delimiter, _code;
+        private int _run, _width;
+
+        internal int Length => _text.Length;
+        public override string ToString() => _text.ToString();
+
+        private void EndDelimiter()
+        {
+            if (_code == 0 && (_delimiter == '`' || _run >= 3))
+            {
+                _code = _delimiter;
+                _width = _run;
+            }
+            else if (_delimiter == _code && (_run == _width || (_width >= 3 && _run > _width)))
+            {
+                _code = default;
+                _quotedMarker = -1;
+            }
+            _run = 0;
+        }
+
+        internal bool TryAppend(string delta)
+        {
+            if (_matched == Prefix.Length) return false;
+            int offset = Length;
+            _text.Append(delta);
+            foreach (char ch in delta)
+            {
+                if (_run > 0 && ch != _delimiter) EndDelimiter();
+                if (ch is '`' or '~') { _delimiter = ch; _run++; }
+                if (ch == '<') { _start = offset; _matched = 1; }
+                else if (_matched > 0 && !char.IsWhiteSpace(ch) && !(_matched == 1 && ch == '/'))
+                {
+                    char normalized = ch is '｜' or '∣' ? '|' : char.ToUpperInvariant(ch);
+                    _matched = normalized == Prefix[_matched] ? _matched + 1 : 0;
+                    if (_matched == Prefix.Length)
+                    {
+                        if (_code == 0) return false;
+                        if (_quotedMarker < 0) _quotedMarker = _start;
+                        _matched = 0;
+                    }
+                }
+                offset++;
+            }
+            int safe = _quotedMarker >= 0 ? _quotedMarker : _matched > 0 ? _start : Length;
+            if (safe > _sent)
+                publish?.Invoke(_sent == Length - delta.Length && safe == Length ? delta : _text.ToString(_sent, safe - _sent));
+            _sent = safe;
+            return true;
+        }
+
+        internal bool TryFinish()
+        {
+            if (_run > 0) EndDelimiter();
+            if (_quotedMarker >= 0 || _matched >= Prefix.Length - 1) return false;
+            if (_sent < Length) publish?.Invoke(_text.ToString(_sent, Length - _sent));
+            _sent = Length;
+            return true;
+        }
+    }
+
+    internal static bool HasToolMarkup(string text)
+    {
+        if (!text.Contains('<')) return false;
+        var buffer = new ReplyBuffer();
+        return !buffer.TryAppend(text) || !buffer.TryFinish();
+    }
+
     // Keep markers inside code examples literal, even when a real button follows the example.
     internal static int MetadataOffset(string text)
     {
