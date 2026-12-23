@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'LauncherVI'">
+    <Compile Include="$(MSBuildThisFileDirectory)Smoke.cs" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'LauncherVI'">
+    <StartupObject>LauncherVI.RadioSmoke</StartupObject>
+  </PropertyGroup>
+</Project>
