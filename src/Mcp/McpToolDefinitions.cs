@@ -100,7 +100,7 @@ internal static class McpToolDefinitions
 
             Tool(
                 "get_all_settings",
-                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, build, updates, launch, saves, active repo & launch params). For appearance questions quote localized uiLabels, not internal IDs. Never exposes tokens or passwords.",
+                "Read-only sanitized Launcher VI settings (language, appearance, connection, directories, precompile, telemetry, build, updates, launch, saves, active repo & launch params). updates.effectiveMode is the launcher update mode (silent, prompt or manual). updates.autoApply controls repository updates. For appearance questions quote localized uiLabels, not internal IDs. Never exposes tokens or passwords.",
                 Obj()),
 
             Tool(
@@ -225,7 +225,7 @@ internal static class McpToolDefinitions
                     ["updates"] = new JsonObject
                     {
                         ["type"] = "object",
-                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply, autoProbeSource, preferredSource (\"\"|R2|VI|VIX|VI-CC|IP|ghproxy.net|gh-proxy|GitHub), skippedTags (one release tag or [] to clear the skipped release)."
+                        ["description"] = "Update settings: autoCheck, intervalMinutes (5-1440), autoApply (repository updates), autoProbeSource, preferredSource (\"\"|R2|VI|VIX|VI-CC|IP|ghproxy.net|gh-proxy|GitHub), skippedTags (one release tag or [] to clear the skipped release). Launcher update mode is read-only here. Change it in Settings > Updates."
                     },
                     ["launch"] = new JsonObject
                     {
