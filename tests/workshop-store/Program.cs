@@ -2570,6 +2570,118 @@ try
         Assert(removeFolder.Ok && !Directory.Exists(folder), $"folder uninstall failed: {removeFolder.Message}");
     });
 
+    Check("workshop catalog transport: falls back across origins and persists local cache", () =>
+    {
+        string cacheFile = Path.Combine(testRoot, "cache", "workshop-extensions.json");
+        const string validJson = """
+            {
+              "schemaVersion": 1,
+              "updatedAt": "2026-12-22T12:00:00Z",
+              "items": [
+                {
+                  "id": "community.fallback-test",
+                  "kind": "mod",
+                  "version": "1.0.0",
+                  "titles": { "zh-CN": "回退测试" },
+                  "descriptions": { "zh-CN": "测试多源回退" },
+                  "package": {
+                    "url": "https://dl.ramirinko.top/mods/test.zip",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "sizeBytes": 123
+                  }
+                }
+              ],
+              "themeDownloads": { "theme.demo": 7 }
+            }
+            """;
+
+        var seenHosts = new List<string>();
+        var origins = new[]
+        {
+            new Uri("https://vi.ramirinko.top"),
+            new Uri("https://vix.ramirinko.top"),
+            new Uri("https://vi.ramirinko.cc"),
+        };
+
+        var result = LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+            origins,
+            timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+            {
+                string host = req.RequestUri!.Host;
+                seenHosts.Add(host);
+                if (host == "vi.ramirinko.top")
+                    throw new TaskCanceledException("Simulated 8s timeout on primary origin.");
+                if (host == "vix.ramirinko.top")
+                    return new HttpResponseMessage(HttpStatusCode.BadGateway);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(validJson, Encoding.UTF8, "application/json"),
+                };
+            })) { Timeout = timeout },
+            TimeSpan.FromSeconds(8),
+            cacheFile,
+            onAttemptFailed: null,
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        Assert(seenHosts.SequenceEqual(["vi.ramirinko.top", "vix.ramirinko.top", "vi.ramirinko.cc"]),
+            $"unexpected origin attempt order: {string.Join(", ", seenHosts)}");
+        Assert(result.Items.Count == 1 && result.Items[0].Id == "community.fallback-test", "fallback did not parse item");
+        Assert(result.ThemeDownloads.TryGetValue("theme.demo", out int td) && td == 7, "fallback did not parse themeDownloads");
+        Assert(File.Exists(cacheFile), "successful fetch must write local cache file");
+
+        // All origins fail -> throws HttpRequestException listing attempted hosts, and cache can still be read back.
+        bool threw = false;
+        string errorMessage = string.Empty;
+        try
+        {
+            LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                origins,
+                timeout => new HttpClient(new RoutingWorkshopHandler(_ => throw new HttpRequestException("offline"))) { Timeout = timeout },
+                TimeSpan.FromSeconds(8),
+                cacheFile,
+                onAttemptFailed: null,
+                CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch (HttpRequestException ex)
+        {
+            threw = true;
+            errorMessage = ex.Message;
+        }
+        Assert(threw && errorMessage.Contains("vi.ramirinko.top") && errorMessage.Contains("vi.ramirinko.cc"),
+            $"expected summary error with attempted hosts, got: {errorMessage}");
+
+        Assert(LauncherWorkshopCatalogTransport.TryReadExtensionsCache(cacheFile, out var cachedItems, out var cachedDownloads, out var cachedUpdatedAt),
+            "cache read failed after all-origin failure");
+        Assert(cachedItems.Count == 1 && cachedItems[0].Id == "community.fallback-test" && cachedUpdatedAt == "2026-12-22T12:00:00Z",
+            "cached catalog contents mismatch");
+        Assert(cachedDownloads.TryGetValue("theme.demo", out int ctd) && ctd == 7, "cached themeDownloads mismatch");
+
+        // Caller cancellation must stop immediately without probing fallback origins.
+        var cancelSeen = new List<string>();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        bool canceled = false;
+        try
+        {
+            LauncherWorkshopCatalogTransport.FetchExtensionsFromOriginsAsync(
+                origins,
+                timeout => new HttpClient(new RoutingWorkshopHandler(req =>
+                {
+                    cancelSeen.Add(req.RequestUri!.Host);
+                    throw new OperationCanceledException(cts.Token);
+                })) { Timeout = timeout },
+                TimeSpan.FromSeconds(8),
+                cacheFile,
+                onAttemptFailed: null,
+                cts.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            canceled = true;
+        }
+        Assert(canceled && cancelSeen.Count <= 1, "caller cancellation must not continue probing fallback origins");
+    });
+
 }
 finally
 {
@@ -2590,5 +2702,14 @@ sealed class MockZipHandler(Func<byte[]> payloadFactory) : HttpMessageHandler
         };
         response.Content.Headers.ContentLength = data.Length;
         return Task.FromResult(response);
+    }
+}
+
+sealed class RoutingWorkshopHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(responder(request));
     }
 }

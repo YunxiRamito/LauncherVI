@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using LauncherVI.Updates;
+using Microsoft.Win32.SafeHandles;
 
 internal static class PackageCleanupChecks
 {
@@ -78,5 +80,100 @@ internal static class PackageCleanupChecks
         }
         finally { File.Delete(link); }
         Console.WriteLine("PASS: package cleanup refuses symbolic links");
+        RunStaleSlotCleanupChecks(root);
     }
+
+    private static void RunStaleSlotCleanupChecks(string root)
+    {
+        static void Check(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException("Update slot cleanup: " + message);
+        }
+
+        string runtimeRoot = Path.Combine(root, "slot-cleanup", ".launchervi-update-runtime");
+        string stagingRoot = Directory.CreateDirectory(Path.Combine(runtimeRoot, "staging")).FullName;
+        string txRoot = Directory.CreateDirectory(Path.Combine(runtimeRoot, "transactions")).FullName;
+        DateTime oldUtc = DateTime.UtcNow.AddMinutes(-20);
+
+        // 1. Stale empty unmarked orphan slots (both helper- and tx-) must be reclaimed without throwing.
+        string orphanHelper = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-" + Guid.NewGuid().ToString("N"))).FullName;
+        Directory.SetLastWriteTimeUtc(orphanHelper, oldUtc);
+        string orphanTx = Directory.CreateDirectory(Path.Combine(txRoot, "tx-" + Guid.NewGuid().ToString("N"))).FullName;
+        Directory.SetLastWriteTimeUtc(orphanTx, oldUtc);
+
+        // 2. Fresh unmarked slot (still within minimumAge) must not be reclaimed prematurely.
+        string freshUnmarked = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-" + Guid.NewGuid().ToString("N"))).FullName;
+
+        // 3. Invalid-named sibling must not abort cleanup of valid stale slots and must not be deleted.
+        string invalidSibling = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-not-a-guid")).FullName;
+        Directory.SetLastWriteTimeUtc(invalidSibling, oldUtc);
+
+        // 4. Stale marked unlocked slot is deleted; stale marked locked slot is kept.
+        string staleUnlocked = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-" + Guid.NewGuid().ToString("N"))).FullName;
+        UpdateHelperStaging.CreateActiveLockFile(staleUnlocked).Dispose();
+        File.WriteAllText(Path.Combine(staleUnlocked, "payload.tmp"), "stale");
+        Directory.SetLastWriteTimeUtc(staleUnlocked, oldUtc);
+
+        string staleLocked = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-" + Guid.NewGuid().ToString("N"))).FullName;
+        using (UpdateHelperStaging.CreateActiveLockFile(staleLocked))
+        {
+            Directory.SetLastWriteTimeUtc(staleLocked, oldUtc);
+            UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+            UpdateHelperStaging.CleanupStale(txRoot, "tx-", TimeSpan.FromMinutes(10));
+            Check(!Directory.Exists(orphanHelper), "stale unmarked helper orphan slot was not reclaimed");
+            Check(!Directory.Exists(orphanTx), "stale unmarked tx orphan slot was not reclaimed");
+            Check(!Directory.Exists(staleUnlocked), "stale unlocked managed slot was not reclaimed");
+            Check(Directory.Exists(freshUnmarked), "fresh unmarked slot was prematurely deleted");
+            Check(Directory.Exists(invalidSibling), "non-GUID directory must not be deleted");
+            Check(Directory.Exists(staleLocked), "locked active slot must not be deleted");
+        }
+
+        // 5. Simulate Directory.Delete(slot) failure via open directory handle: marker must be restored so next cleanup succeeds.
+        if (OperatingSystem.IsWindows())
+        {
+            string busyDirSlot = Directory.CreateDirectory(Path.Combine(stagingRoot, "helper-" + Guid.NewGuid().ToString("N"))).FullName;
+            UpdateHelperStaging.CreateActiveLockFile(busyDirSlot).Dispose();
+            File.WriteAllText(Path.Combine(busyDirSlot, "payload.tmp"), "busy");
+            Directory.SetLastWriteTimeUtc(busyDirSlot, oldUtc);
+
+            using (SafeFileHandle dirHandle = CreateFileW(
+                busyDirSlot,
+                FileListDirectory,
+                FileShareRead | FileShareWrite, // intentionally omit FILE_SHARE_DELETE so Directory.Delete fails
+                IntPtr.Zero,
+                OpenExisting,
+                FileFlagBackupSemantics,
+                IntPtr.Zero))
+            {
+                Check(!dirHandle.IsInvalid, "failed to open directory handle fixture");
+                bool deletedWhileHeld = UpdateHelperStaging.TryDeleteManagedSlot(stagingRoot, busyDirSlot, "helper-");
+                Check(!deletedWhileHeld, "slot deletion unexpectedly succeeded while directory handle was held");
+                Check(Directory.Exists(busyDirSlot), "slot directory should still exist while held");
+                Check(File.Exists(Path.Combine(busyDirSlot, UpdateHelperStaging.ActiveLockFileName)),
+                    "active marker must be restored when Directory.Delete fails");
+            }
+
+            Directory.SetLastWriteTimeUtc(busyDirSlot, oldUtc);
+            UpdateHelperStaging.CleanupStale(stagingRoot, "helper-", TimeSpan.FromMinutes(10));
+            Check(!Directory.Exists(busyDirSlot), "slot was not reclaimed after releasing directory handle");
+        }
+
+        Console.WriteLine("PASS: stale update slot cleanup reclaims unmarked orphans and restores marker on delete failure");
+    }
+
+    private const uint FileListDirectory = 0x0001;
+    private const uint FileShareRead = 0x0001;
+    private const uint FileShareWrite = 0x0002;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
 }

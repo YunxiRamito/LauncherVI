@@ -179,6 +179,19 @@ internal sealed class UpdateHelperStaging
         }
     }
 
+    internal static void TryCleanupStale(string parentDirectory, string prefix, TimeSpan minimumAge)
+    {
+        try
+        {
+            CleanupStale(parentDirectory, prefix, minimumAge);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException
+            or ArgumentException or InvalidDataException or InvalidOperationException or System.Security.SecurityException)
+        {
+            // Stale slot cleanup is best effort and must never abort an active update or rollback.
+        }
+    }
+
     internal static void CleanupStale(string parentDirectory, string prefix, TimeSpan minimumAge)
     {
         if (minimumAge < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(minimumAge));
@@ -190,19 +203,29 @@ internal sealed class UpdateHelperStaging
         {
             try
             {
-                ValidateManagedSlot(parent, directory, prefix);
+                ValidateManagedSlotLocation(parent, directory, prefix);
                 if (Directory.GetLastWriteTimeUtc(directory) > cutoff) continue;
+                string marker = Path.Combine(directory, ActiveLockFileName);
+                if (!File.Exists(marker))
+                {
+                    // A slot older than minimumAge without an active marker cannot be a live slot still being created;
+                    // reclaim it as an orphan left behind by an interrupted cleanup or failed directory deletion.
+                    TryDeleteOrphanedSlot(parent, directory, prefix);
+                    continue;
+                }
+                EnsureNoReparsePoints(marker);
                 bool unlocked;
-                using (FileStream? active = TryOpenExclusive(Path.Combine(directory, ActiveLockFileName)))
+                using (FileStream? active = TryOpenExclusive(marker))
                     unlocked = active is not null;
                 if (!unlocked) continue;
                 bool deleted = TryDeleteManagedSlot(parent, directory, prefix);
-                if (deleted && (Directory.Exists(directory) || File.Exists(Path.Combine(directory, ActiveLockFileName))))
+                if (deleted && (Directory.Exists(directory) || File.Exists(marker)))
                     throw new InvalidOperationException("Update cleanup reported success while the slot or marker still exists.");
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException
+                or InvalidDataException or InvalidOperationException)
             {
-                // Another updater may still be creating or removing this slot.
+                // Another updater may still be creating or removing this slot, or a single corrupt slot was encountered.
             }
         }
     }
@@ -229,6 +252,25 @@ internal sealed class UpdateHelperStaging
         }
     }
 
+    private static bool TryDeleteOrphanedSlot(string parentDirectory, string path, string prefix)
+    {
+        try
+        {
+            string parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parentDirectory));
+            string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            ValidateManagedParent(parent);
+            ValidateManagedSlotLocation(parent, fullPath, prefix);
+            if (!Directory.Exists(fullPath)) return true;
+            if (File.Exists(Path.Combine(fullPath, ActiveLockFileName))) return false;
+            EnsureNoReparseTree(fullPath);
+            return DeleteManagedContents(fullPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            return !Directory.Exists(path);
+        }
+    }
+
     private static void ValidateManagedParent(string parent)
     {
         EnsureNoReparsePoints(parent);
@@ -241,7 +283,7 @@ internal sealed class UpdateHelperStaging
             throw new InvalidDataException("The update cleanup parent is not under the approved runtime root.");
     }
 
-    private static void ValidateManagedSlot(string parent, string path, string prefix)
+    private static void ValidateManagedSlotLocation(string parent, string path, string prefix)
     {
         if (prefix is not ("helper-" or "tx-"))
             throw new ArgumentException("The update slot prefix is not approved.", nameof(prefix));
@@ -256,6 +298,12 @@ internal sealed class UpdateHelperStaging
                 System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             throw new InvalidDataException("The update cleanup slot is not an approved GUID directory.");
         EnsureNoReparsePoints(fullPath);
+    }
+
+    private static void ValidateManagedSlot(string parent, string path, string prefix)
+    {
+        ValidateManagedSlotLocation(parent, path, prefix);
+        string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         string marker = Path.Combine(fullPath, ActiveLockFileName);
         if (!File.Exists(marker)) throw new InvalidDataException("The update cleanup slot has no active marker.");
         EnsureNoReparsePoints(marker);
@@ -275,8 +323,33 @@ internal sealed class UpdateHelperStaging
             }
             directories.Sort((left, right) => right.Length.CompareTo(left.Length));
             foreach (string directory in directories) Directory.Delete(directory, recursive: false);
-            File.Delete(marker);
-            Directory.Delete(slot, recursive: false);
+            bool hadMarker = File.Exists(marker);
+            if (hadMarker) File.Delete(marker);
+            try
+            {
+                Directory.Delete(slot, recursive: false);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (hadMarker)
+                {
+                    // Restore the marker so a transient directory lock never leaves an unmarked poison slot.
+                    try
+                    {
+                        using var restored = new FileStream(marker, FileMode.CreateNew, FileAccess.ReadWrite,
+                            FileShare.None, 1, FileOptions.WriteThrough);
+                    }
+                    catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+                    {
+                        // Orphan cleanup in CleanupStale will still reclaim the slot on the next run.
+                    }
+                }
+                return false;
+            }
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or DirectoryNotFoundException)

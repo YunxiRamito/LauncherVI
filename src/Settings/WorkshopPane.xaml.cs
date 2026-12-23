@@ -416,8 +416,10 @@ public sealed partial class WorkshopPane : UserControl
                 _ = RecountModUpdatesAsync();
             }
             _loadedOnce = true;
-            _catalogNotice = !string.IsNullOrEmpty(snapshot.ExtensionsError) && !string.IsNullOrEmpty(snapshot.ThemesError)
-                ? T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。")
+            _catalogNotice = !string.IsNullOrEmpty(snapshot.ExtensionsError)
+                ? (snapshot.ExtensionsFromCache
+                    ? T("workshopLoadFailedCached", "无法连接创意工坊目录，当前显示上次缓存内容。")
+                    : T("workshopLoadFailed", "无法连接创意工坊目录，请检查网络或代理设置后重试。"))
                 : null;
             ReloadLocalState();
         }
@@ -492,13 +494,13 @@ public sealed partial class WorkshopPane : UserControl
     private void SubmitWebButton_Click(object sender, RoutedEventArgs e)
     {
         SoundRequested?.Invoke(this, "selected");
-        LauncherPaths.OpenExternal(LauncherWorkshopCatalogParser.WebWorkshopSubmitUrl);
+        LauncherPaths.OpenExternal(LauncherWorkshopClient.ResolveWebsiteUrl(LauncherWorkshopCatalogParser.WebWorkshopSubmitPath));
     }
 
     private void DocsWebButton_Click(object sender, RoutedEventArgs e)
     {
         SoundRequested?.Invoke(this, "selected");
-        LauncherPaths.OpenExternal(LauncherWorkshopCatalogParser.WebWorkshopDocsUrl);
+        LauncherPaths.OpenExternal(LauncherWorkshopClient.ResolveWebsiteUrl(LauncherWorkshopCatalogParser.WebWorkshopDocsPath));
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)

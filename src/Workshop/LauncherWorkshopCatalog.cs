@@ -1,3 +1,5 @@
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 
 namespace LauncherVI;
@@ -155,7 +157,8 @@ internal sealed record WorkshopCatalogSnapshot(
     IReadOnlyList<WorkshopItem> Items,
     string UpdatedAt,
     string? ExtensionsError = null,
-    string? ThemesError = null);
+    string? ThemesError = null,
+    bool ExtensionsFromCache = false);
 
 /// <summary>
 /// Pure parsing, URL allowlisting, and merging logic for the unified Workshop catalog
@@ -164,6 +167,11 @@ internal sealed record WorkshopCatalogSnapshot(
 /// </summary>
 internal static class LauncherWorkshopCatalogParser
 {
+    internal const string ExtensionsCatalogPath = "/api/launcher/extensions";
+    internal const string ExtensionsDownloadReportPath = "/api/launcher/extensions/download";
+    internal const string WebWorkshopSubmitPath = "/workshop/#submit";
+    internal const string WebWorkshopDocsPath = "/workshop/docs/";
+
     internal const string ExtensionsCatalogUrl = "https://vi.ramirinko.top/api/launcher/extensions";
     internal const string ExtensionsDownloadReportUrl = "https://vi.ramirinko.top/api/launcher/extensions/download";
     internal const string PublicAssetsBaseUrl = "https://dl.ramirinko.top/";
@@ -1079,5 +1087,93 @@ internal static class LauncherWorkshopCatalogParser
                 list.Add(item.GetString()!);
         }
         return list;
+    }
+}
+
+internal static class LauncherWorkshopCatalogTransport
+{
+    internal static async Task<(IReadOnlyList<WorkshopItem> Items, IReadOnlyDictionary<string, int> ThemeDownloads, string UpdatedAt)>
+        FetchExtensionsFromOriginsAsync(
+            IReadOnlyList<Uri> origins,
+            Func<TimeSpan, HttpClient> clientFactory,
+            TimeSpan perOriginTimeout,
+            string? cacheFilePath,
+            Action<string, Exception>? onAttemptFailed,
+            CancellationToken cancellation)
+    {
+        if (origins.Count == 0)
+            throw new HttpRequestException("No Workshop catalog origins are configured.");
+
+        Exception? lastError = null;
+        var attempted = new List<string>(origins.Count);
+        foreach (Uri origin in origins)
+        {
+            attempted.Add(origin.Host);
+            using var client = clientFactory(perOriginTimeout);
+            try
+            {
+                Uri url = new(origin, LauncherWorkshopCatalogParser.ExtensionsCatalogPath);
+                using var response = await client.GetAsync(url, cancellation).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                string json = await response.Content.ReadAsStringAsync(cancellation).ConfigureAwait(false);
+                var parsed = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+                TryWriteExtensionsCache(cacheFilePath, json);
+                return parsed;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidOperationException or JsonException)
+            {
+                lastError = ex;
+                onAttemptFailed?.Invoke(origin.Host, ex);
+            }
+        }
+
+        string summary = $"All Workshop catalog origins failed ({string.Join(", ", attempted)}): {lastError?.Message}";
+        throw new HttpRequestException(summary, lastError);
+    }
+
+    internal static bool TryReadExtensionsCache(
+        string? cacheFilePath,
+        out IReadOnlyList<WorkshopItem> items,
+        out IReadOnlyDictionary<string, int> themeDownloads,
+        out string updatedAt)
+    {
+        items = [];
+        themeDownloads = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        updatedAt = string.Empty;
+        if (string.IsNullOrWhiteSpace(cacheFilePath) || !File.Exists(cacheFilePath))
+            return false;
+        try
+        {
+            string json = File.ReadAllText(cacheFilePath, Encoding.UTF8);
+            (items, themeDownloads, updatedAt) = LauncherWorkshopCatalogParser.ParseExtensionsJson(json);
+            return items.Count > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void TryWriteExtensionsCache(string? cacheFilePath, string json)
+    {
+        if (string.IsNullOrWhiteSpace(cacheFilePath))
+            return;
+        try
+        {
+            string? dir = Path.GetDirectoryName(cacheFilePath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+            string temp = cacheFilePath + ".tmp";
+            File.WriteAllText(temp, json, Encoding.UTF8);
+            File.Move(temp, cacheFilePath, overwrite: true);
+        }
+        catch
+        {
+            // Cache persistence is best effort.
+        }
     }
 }
