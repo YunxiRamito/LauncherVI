@@ -10,6 +10,7 @@
 [![Windows 11](https://img.shields.io/badge/Windows-11-5b5fc7)](https://www.microsoft.com/windows/windows-11)
 [![.NET 8](https://img.shields.io/badge/.NET-8.0-512bd4)](https://dotnet.microsoft.com/download/dotnet/8.0)
 [![许可证](https://img.shields.io/badge/许可证-PolyForm%20Noncommercial%201.0.0-6b5cff)](./LICENSE.md)
+[![BSC](https://img.shields.io/badge/BSC-0x2620...7777-f0b90b)](https://bscscan.com/address/0x262051be83a2f8faa363476b846214de01be7777)
 
 <img src="assets/readme/launcher-home.webp" alt="Launcher VI 主页，显示已选择的社区构建和部署操作" width="100%">
 
@@ -115,3 +116,4 @@ dotnet run --project .\tests\precompile-progress\PrecompileProgressChecks.csproj
 - [Launcher VI 介绍页](https://vi.ramirinko.top/launcher/)
 - [主题中心](https://1813561458.share.123pan.cn/123pan/posSVv-tp9Z)
 - [GitHub Releases 与标签](https://github.com/YunxiRamito/LauncherVI/tags)
+- BSC 社区代币合约（非投资建议）：`0x262051be83a2f8faa363476b846214de01be7777`（[BscScan](https://bscscan.com/address/0x262051be83a2f8faa363476b846214de01be7777)）
