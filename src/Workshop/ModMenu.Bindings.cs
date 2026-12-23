@@ -93,6 +93,19 @@ internal sealed partial record ModMenu
         return result;
     }
 
+    private static string? AnchorDirectory(WorkshopInstalledRecord record, string anchor)
+    {
+        if (!Path.IsPathFullyQualified(record.InstalledPath)) return null;
+        var anchors = record.Files.Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Replace('\\', '/')).Where(f =>
+                !Path.IsPathRooted(f) && !f.Contains(':') && !f.Split('/').Any(part => part is "" or "." or "..") &&
+                Path.GetFileName(f).Equals(anchor, StringComparison.OrdinalIgnoreCase))
+            .Where(f => LauncherPaths.TryResolveFileInside(record.InstalledPath, f, out _) ||
+                LauncherPaths.TryResolveFileInside(record.InstalledPath, f + LauncherWorkshopStore.DisabledSuffix, out _))
+            .Select(f => Path.GetDirectoryName(Path.Combine(record.InstalledPath, f))!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return anchors.Length == 1 ? anchors[0] : null;
+    }
+
     private static ModMenu? FromProfile(WorkshopInstalledRecord record, bool extra = false)
     {
         if (record.Kind != "mod" || record.SourceType != (extra ? "extra" : "workshop")) return null;
@@ -102,16 +115,7 @@ internal sealed partial record ModMenu
              !extra && !string.IsNullOrEmpty(record.Version) &&
              p.CompatibleReleases?.TryGetValue(record.Version, out var digest) == true &&
              digest.Equals(record.Sha256, StringComparison.OrdinalIgnoreCase)));
-        if (profile == null || !Path.IsPathFullyQualified(record.InstalledPath)) return null;
-        var anchors = record.Files.Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => f.Replace('\\', '/')).Where(f =>
-                !Path.IsPathRooted(f) && !f.Contains(':') && !f.Split('/').Any(part => part is "" or "." or "..") &&
-                Path.GetFileName(f).Equals(profile.Anchor, StringComparison.OrdinalIgnoreCase))
-            .Where(f => LauncherPaths.TryResolveFileInside(record.InstalledPath, f, out _) ||
-                LauncherPaths.TryResolveFileInside(record.InstalledPath, f + LauncherWorkshopStore.DisabledSuffix, out _))
-            .Select(f => Path.GetDirectoryName(Path.Combine(record.InstalledPath, f))!)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
-        if (anchors.Length != 1) return null;
-        var root = anchors[0];
+        if (profile == null || AnchorDirectory(record, profile.Anchor) is not { } root) return null;
         if (profile.LocalAppData != null)
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -136,6 +140,57 @@ internal sealed partial record ModMenu
             }
         }
         return menu;
+    }
+
+    // Copy-only rules for settings outside the menu. These do not grant menu editing rights.
+    private static IEnumerable<(string Root, string File)> RuntimeConfigs(WorkshopInstalledRecord record)
+    {
+        if (record.Kind != "mod" || record.SourceType != "workshop") yield break;
+        switch (record.Id.ToLowerInvariant())
+        {
+            case "community.jf-pc-native-controls":
+                if (AnchorDirectory(record, "native_input.dll") is { } input)
+                    foreach (var file in new[] { "native-bindings.ini", "bindings.ini", "native-input.ini" })
+                        yield return (input, "native-input/" + file);
+                yield break;
+            case "community.gps-hud":
+                if (AnchorDirectory(record, "GpsArrows.asi") is { } plugins)
+                    yield return (plugins, "GpsArrows.ini");
+                yield break;
+            case "community.x3gps":
+                if (AnchorDirectory(record, "x3GPS.dll") is { } gps)
+                    yield return (gps, "x3gps.ini");
+                yield break;
+        }
+        if (FromProfile(record) is not { ConfigRoot: { } root } menu ||
+            !LauncherPaths.IsInside(record.InstalledPath, root)) yield break;
+        foreach (var file in menu.Inputs.Select(f => f.Config).OfType<Binding>()
+                     .Select(c => c.File).Distinct(StringComparer.OrdinalIgnoreCase))
+            yield return (root, file);
+    }
+
+    internal static IEnumerable<string> AvailableConfigs(WorkshopInstalledRecord source)
+    {
+        foreach (var (root, file) in RuntimeConfigs(source))
+            if (LauncherPaths.TryResolveFileInside(source.InstalledPath, Path.Combine(root, file), out var path))
+                yield return Path.GetRelativePath(source.InstalledPath, path).Replace('\\', '/');
+    }
+
+    // Resolve both anchors independently because an upgrade can move the VISE directory.
+    internal static IEnumerable<(string? Source, string Destination)> GeneratedConfigs(
+        WorkshopInstalledRecord source, WorkshopInstalledRecord target)
+    {
+        if (!source.Id.Equals(target.Id, StringComparison.OrdinalIgnoreCase)) yield break;
+        var destinations = RuntimeConfigs(target).ToDictionary(c => c.File, c => c.Root, StringComparer.OrdinalIgnoreCase);
+        foreach (var (from, file) in RuntimeConfigs(source))
+        {
+            if (!destinations.TryGetValue(file, out var to) ||
+                !LauncherPaths.TryResolveInside(source.InstalledPath, Path.Combine(from, file), out var src) ||
+                !LauncherPaths.TryResolveInside(target.InstalledPath, Path.Combine(to, file), out var dst)) continue;
+            var relative = Path.GetRelativePath(source.InstalledPath, src).Replace('\\', '/');
+            if (!source.Files.Contains(relative, StringComparer.OrdinalIgnoreCase))
+                yield return (LauncherPaths.TryResolveFileInside(source.InstalledPath, src, out _) ? src : null, dst);
+        }
     }
 
     // Keep settings accessible for old components that could not be safely adopted.

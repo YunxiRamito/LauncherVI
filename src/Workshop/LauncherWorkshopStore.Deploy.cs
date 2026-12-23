@@ -623,6 +623,8 @@ internal static partial class LauncherWorkshopStore
             }
             if (migration is null && sourceType == "workshop" && keepConfigs.Count == 0)
                 ModMenu.ApplyPreferences(modRecord);
+            if (sync?.Source is { } sourceRecord)
+                CopyGeneratedConfigs(sourceRecord, modRecord, records);
 
             LauncherLog.Write("workshop",
                 $"Deployed mod {id} ({version}, layout={layout}, proxy={useProxy}, {trackedRelFiles.Count} files) -> {target.Repo} ({baseFull})");

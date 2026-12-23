@@ -797,9 +797,16 @@ public sealed partial class LauncherRepositoryPane : UserControl
                 throw new IOException(Get("dashboardSettingsSaveUnavailable"));
             try
             {
-                var migrated = LauncherWorkshopStore.MigrateModsOnRepoUpgrade(installedRecord);
+                var profile = settings.LaunchProfileFor(repository.Repo);
+                var excluded = RepositoryExtras.MigrationExclusions(profile);
+                var chosen = excluded == null ? null : RepositoryExtras.ParseIdList(profile.GetValueOrDefault(RepositoryExtras.ChosenKey));
+                var migrated = await Task.Run(() => LauncherWorkshopStore.MigrateDefaultMods(installedRecord,
+                    settings.Stats.LastLaunchedDirectory(repository.Repo), excluded, chosen));
+                foreach (var warning in migrated.Warnings) job.Log(warning, "warn");
                 if (migrated.MigratedCount > 0)
-                    LauncherLog.Write("repository", $"仓库 {repository.Repo} ({version.Name}) 已自动迁移 {migrated.MigratedCount} 个已安装 Mod。");
+                    job.Log(string.Format(Get("modsTransferCounts"), migrated.MigratedCount, migrated.SkippedCount) + " · " +
+                        string.Format(Get("modsTransferSettings"), migrated.Configs.Copied, migrated.Configs.Preserved,
+                            migrated.Configs.Missing, migrated.Configs.Failed));
             }
             catch (Exception migrateError)
             {

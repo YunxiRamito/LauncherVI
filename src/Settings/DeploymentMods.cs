@@ -9,7 +9,8 @@ internal sealed class DeploymentMods
     private readonly IReadOnlyList<WorkshopItem> _catalog;
     private readonly ModTargetBuild _target;
     private readonly Dictionary<string, WorkshopItem> _new = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _copies = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WorkshopInstalledRecord> _copies = new(StringComparer.OrdinalIgnoreCase);
+    internal List<ModMigrationSummary> Transfers { get; } = [];
     private DeploymentMods(InstalledBuild build, LauncherText text, IReadOnlyList<WorkshopItem> catalog)
     {
         _build = build;
@@ -34,12 +35,15 @@ internal sealed class DeploymentMods
         }
         token.ThrowIfCancellationRequested();
         var mods = new DeploymentMods(build, text, catalog);
-        await Task.Run(() => mods.Append(pending), token);
+        string? lastUsed = LauncherRuntime.Settings.Stats.LastLaunchedDirectory(build.Repo);
+        await Task.Run(() => mods.Append(pending, lastUsed), token);
         return mods;
     }
 
-    private void Append(List<PendingRepositoryExtra> pending)
+    private void Append(List<PendingRepositoryExtra> pending, string? lastUsed)
     {
+        var preferred = LauncherWorkshopStore.PreferredModDirectory(_build, lastUsed, LauncherInstalledBuilds.Load());
+        bool Preferred(WorkshopInstalledRecord r) => LauncherWorkshopRegistry.MatchesBuildPath(r.InstalledPath, preferred);
         var records = LauncherWorkshopRegistry.Default().Load().Where(r => r.Kind == "mod" &&
             r.TargetRepo.Equals(_target.Repo, StringComparison.OrdinalIgnoreCase)).ToList();
         var installed = records.Where(r => LauncherWorkshopStore.MatchesTargetBuild(r, _target)).ToList();
@@ -54,17 +58,19 @@ internal sealed class DeploymentMods
             active.Add(LauncherWorkshopCatalogParser.ViseRuntimeId);
         var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         const string trainer = "community.worldsmith";
-        void Add(string id, string title, string description, long bytes, bool migrate, string[] dependencies)
+        void Add(string id, string title, string description, long bytes, bool migrate, string[] dependencies,
+            bool defaultMigration = false)
         {
             if (id == trainer) pending.RemoveAll(p => p.Extra.Id.Equals("worldsmith", StringComparison.OrdinalIgnoreCase));
             pending.Add(new PendingRepositoryExtra(new RepositoryExtra { Id = "mod:" + id, IsMod = true },
-                _target.Directory, false, title, description, bytes, id, migrate, dependencies));
+                _target.Directory, false, title, description, bytes, id, migrate, dependencies, defaultMigration));
         }
 
         if (Present(trainer)) pending.RemoveAll(p => p.Extra.Id == "worldsmith");
-        foreach (var record in records.OrderByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase))
+        foreach (var record in records.OrderByDescending(Preferred).ThenByDescending(r => r.InstalledAt, StringComparer.OrdinalIgnoreCase))
         {
-            if (Present(record.Id) || _copies.Contains(record.Id) ||
+            if (Present(record.Id) || _copies.ContainsKey(record.Id) ||
+                LauncherWorkshopRegistry.MatchesBuildPath(record.InstalledPath, _target.Directory) ||
                 !LauncherWorkshopStore.SupportsWorkshopBuild(record.Id, _target) ||
                 LauncherWorkshopStore.GetModHealth(record) != ModHealth.Ready) continue;
             var source = _catalog.FirstOrDefault(i => i.Id == record.Id);
@@ -73,17 +79,24 @@ internal sealed class DeploymentMods
             if (current != null && (current.Version != record.Version || current.Sha256 != record.Sha256 ||
                 current.SourceType != record.SourceType || current.InstallLayout != record.InstallLayout)) continue;
             var effective = current ?? record;
-            _copies.Add(record.Id);
+            _copies.Add(record.Id, record);
             if (!effective.Enabled) disabled.Add(record.Id);
+            var origin = LauncherWorkshopRegistry.MatchesBuildPath(record.InstalledPath, lastUsed)
+                ? string.Format(_text.Get("modsLastUsed"), record.TargetVersion)
+                : Preferred(record) ? _text.Get("modsFromOther") + " · " + record.TargetVersion
+                : string.Format(_text.Get("modsOtherSource"), record.TargetVersion);
+            var files = ModMenu.AvailableConfigs(record).ToArray();
+            var config = files.Length == 0 ? _text.Get("modsTransferNone") :
+                string.Format(_text.Get("modsTransferFiles"), files.Length, string.Join(", ", files.Select(System.IO.Path.GetFileName)));
             Add(record.Id, record.EffectiveDisplayName + " · v" + record.Version,
-                _text.Get("modsFromOther") + " · " + record.TargetVersion + " · " +
-                _text.Get(effective.Enabled ? "modsStateEnabled" : "modsStateDisabled"), 0, true,
-                effective.Enabled ? LauncherWorkshopStore.Requires(effective).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : []);
+                origin + " · " + _text.Get(effective.Enabled ? "modsStateEnabled" : "modsStateDisabled") + "\n" + config, 0, true,
+                effective.Enabled ? LauncherWorkshopStore.Requires(effective).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : [],
+                Preferred(record));
         }
 
         foreach (var item in items.Values.OrderByDescending(i => i.Downloads))
         {
-            if (Present(item.Id) || _copies.Contains(item.Id) ||
+            if (Present(item.Id) || _copies.ContainsKey(item.Id) ||
                 installed.Any(r => r.Id == item.Id) || WorkshopModConflict.Find(item, _target, records) != null) continue;
             var deps = WorkshopModDialogs.Requirements(item, _catalog, _text.Language);
             bool cached = DownloadPackageCache.Contains(item.PackageSha256, item.SizeBytes);
@@ -127,6 +140,8 @@ internal sealed class DeploymentMods
             var ready = remaining.Where(p => (p.Requires ?? []).All(active.Contains)).ToList();
             if (ready.Count == 0)
             {
+                int blocked = remaining.Count(p => p.Migrate);
+                if (blocked > 0) Transfers.Add(new(0, blocked, [], [_text.Get("workshopModUpdateDependency")]));
                 warnings.Add(_text.Get("workshopModUpdateDependency") + " " +
                     string.Join(", ", remaining.Select(p => p.Title)));
                 break;
@@ -136,11 +151,9 @@ internal sealed class DeploymentMods
             {
                 status(_text.Get("modsFromOther"));
                 var copy = await Task.Run(() => LauncherWorkshopStore.MigrateModsOnRepoUpgrade(_build,
-                    selectedIds: copies), token);
+                    selectedIds: copies, sources: _copies), token);
+                Transfers.Add(copy);
                 foreach (string warning in copy.Warnings) LauncherLog.Write("workshop", warning);
-                if (copy.Warnings.Count > 0)
-                    warnings.Add(_text.Get("modsFromOther") + " · " +
-                        string.Format(_text.Get("modsBulkSummary"), copy.MigratedCount, 0, copy.Warnings.Count));
             }
             var incoming = ready.Where(p => !p.Migrate).Select(p => _new[p.ModId!]).ToArray();
             if (incoming.Length > 0)
