@@ -35,17 +35,20 @@ public sealed partial class WorkshopPane
 
     private ContentDialog SaveDialog(string id, string title, StackPanel body, string primary)
     {
-        var scroll = new ScrollViewer
+        // Let the dialog template own its scroll viewer and create the title presenter.
+        // A single visual must never be shared by multiple presenters during layout.
+        var dialog = new ContentDialog
         {
-            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MaxHeight = Math.Clamp(XamlRoot.Size.Height - 230, 140, 520),
+            XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
+            Title = title,
             Content = body,
+            PrimaryButtonText = primary,
+            CloseButtonText = T("cancel", ""),
+            DefaultButton = ContentDialogButton.Close,
+            CornerRadius = new CornerRadius(_rounded ? 10 : 0),
         };
-        var dialog = LauncherDialog.Create(XamlRoot, DialogTheme, title, scroll,
-            primaryButtonText: primary, closeButtonText: T("cancel", ""), defaultButton: ContentDialogButton.Close);
         AutomationProperties.SetAutomationId(dialog, "WorkshopSave" + id);
-        if (_animateDetails) LauncherButtonMotion.AttachFade(body);
         LauncherCornerStyle.Sweep(body, _rounded);
         return dialog;
     }
@@ -70,7 +73,7 @@ public sealed partial class WorkshopPane
     {
         var check = new CheckBox
         {
-            Content = LauncherDialog.Text(label, DialogTheme),
+            Content = label,
             IsChecked = selected, HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         AutomationProperties.SetAutomationId(check, "WorkshopSave" + id);
