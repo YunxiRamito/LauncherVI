@@ -9,7 +9,8 @@ namespace LauncherVI.Ai;
 internal static class AiDiagnosticEvidence
 {
     internal static bool Supports(AiErrorContext? context) => context?.ExitCode is
-        unchecked((int)0x887A0005) or unchecked((int)0xC0000005) or unchecked((int)0x80000003) or unchecked((int)0xC0000409);
+        unchecked((int)0x887A0005) or unchecked((int)0xC0000005) or unchecked((int)0x80000003) or
+        unchecked((int)0xC0000409) or unchecked((int)0xC0000135);
 
     internal static string Phase(AiErrorContext context) => context.Stage switch
     {
@@ -72,6 +73,7 @@ internal static class AiDiagnosticEvidence
         {
             "0x887A0005" => "先区分画面出现前后，核对驱动版本、显卡、画质和最近改动。设备移除不等于硬件损坏。",
             "0xC0000005" => "核对故障模块、是否进入画面、切换构建前后的差异。访问冲突不能单独证明原因。",
+            "0xC0000135" => "先核对当前构建的依赖完整性和缺失模块名称，检查隔离记录。不能仅凭退出码断定缺少某个运行库，不要推荐下载散装 DLL。",
             "0x80000003" => "查找断点前紧邻的断言或初始化失败记录，核对该版本的必要组件。",
             _ => "检查快速失败前的首条异常和故障模块，不能仅凭退出码认定栈溢出。"
         };

@@ -1354,7 +1354,9 @@ public sealed partial class AiChatDrawerPane : UserControl
                         _lastOperation = keep ? operation : null;
                         _recoverySaveFailed = saveFailed;
                         UpdateTurnActions();
-                        _ = AiProtocolClient.ReportTurnAsync(operation, endStatus, offered && TurnActions.Visibility == Visibility.Visible);
+                        var receipt = AiProtocolClient.ReportTurnAsync(operation, endStatus,
+                            offered && TurnActions.Visibility == Visibility.Visible);
+                        _completionReceipt = offered ? (operation.OperationId, operation.AttemptIndex, receipt) : null;
                     }
                 }
                 if (turnGeneration == _conversationGeneration && IsLoaded) ScrollToBottom();

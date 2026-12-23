@@ -437,7 +437,7 @@ public sealed partial class PrecompilePane : UserControl
                 reported = true;
                 MainWindow.ReportLaunchFailure("precompile", error, error: precompileResult.Cause,
                     exitCode: precompileResult.ExitCode, repo: repo,
-                    operation: precompileResult.FailureOperation ?? "Manual",
+                    operation: "Manual",
                     elapsedSeconds: (DateTime.UtcNow - job.StartedAt).TotalSeconds);
             }
             completed = ok;

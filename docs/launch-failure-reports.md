@@ -27,7 +27,7 @@
 | `launch-cache` | 缓存目录创建与写入。结合系统错误码判断空间、权限、路径长度与占用。 |
 | `launch-plan` / `launch-executable` | 检查启动配置、程序是否存在、文件类型和位数是否匹配。 |
 | `launch-save` | 检查启动前的存档同步。不要要求玩家公开上传个人存档。 |
-| `precompile` | 区分手动、必需和可选预编译。可选步骤失败后游戏仍可能启动。 |
+| `precompile` | 区分手动、必需和可选预编译。可选步骤失败后游戏仍可能启动。用 precompile-optional 分类单独统计跳过预热的情况，仍保留 stage=precompile 和 operation=Optional。旧版按 operation=Optional 分流。 |
 | `launch-process` / `launch-early-exit` | 区分创建进程失败与进程已创建后过早退出。检查是否发生自动重试，结合退出码判断。 |
 
 ## 如何阅读样本

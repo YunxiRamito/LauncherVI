@@ -93,7 +93,9 @@ internal sealed record LauncherFailureReport(string Source, string Type, string 
             + $" exception={type} hr={cause?.HResult.ToString("X8") ?? "-"} win32={win32?.ToString() ?? "-"}"
             + $" http={http?.ToString() ?? "-"} exit={exitCode?.ToString("X8") ?? "-"}"
             + $" arch={RuntimeInformation.ProcessArchitecture} cpuCount={Environment.ProcessorCount}";
-        return new(source, $"{source}.{stage}.{reason}", summary,
+        // Expose non-blocking warmup in compact summaries without changing stage or reason.
+        string category = stage == "precompile" && op == "Optional" ? "precompile-optional" : stage;
+        return new(source, $"{source}.{category}.{reason}", summary,
             $"stage={stage} repo={repo} op={op} exception={type} exit={exitCode?.ToString("X8") ?? "-"}\n" +
             string.Join('\n', frames), repo, version)
         {
