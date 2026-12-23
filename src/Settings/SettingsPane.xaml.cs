@@ -178,6 +178,7 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.CheckRequested += (_, _) => UpdateCheckRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
+        UpdateControl.UpdateModeChanged += (_, mode) => UpdateModeChanged?.Invoke(this, mode);
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         PluginsControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
@@ -317,6 +318,7 @@ public sealed partial class SettingsPane : UserControl
     public event EventHandler? UpdateCheckRequested;
     public event EventHandler? UpdateInstallRequested;
     internal event EventHandler<(bool AutoProbe, string PreferredSource)>? UpdateSourcePreferenceChanged;
+    internal event EventHandler<string>? UpdateModeChanged;
     internal event EventHandler<LauncherAppearanceSettings>? AppearanceChanged;
 
     /// <summary>「仓库」页卸载 / 切换版本之后：首页按钮与仓库选择要跟着重算。</summary>

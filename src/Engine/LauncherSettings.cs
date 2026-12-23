@@ -317,6 +317,20 @@ internal sealed class UpdateCheckResult
 
 internal sealed class UpdateSettings
 {
+    internal const string ModeSilent = "silent";
+    internal const string ModePrompt = "prompt";
+    internal const string ModeManual = "manual";
+
+    /// <summary>更新方式：silent（静默下载并伴随启动器更新）/ prompt（仅提示手动安装）/ manual（仅手动检查）。</summary>
+    public string Mode { get; set; } = ModeSilent;
+
+    internal static string NormalizeMode(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        ModePrompt or "notify" => ModePrompt,
+        ModeManual or "off" or "none" => ModeManual,
+        _ => ModeSilent,
+    };
+
     public bool AutoCheck { get; set; } = true;
     public int IntervalMinutes { get; set; } = 60;
     public bool AutoApply { get; set; }

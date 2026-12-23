@@ -304,11 +304,15 @@ try
     }
 
     // 新 exe 的 FileVersion 是四段的，所以这里也要拿归一后的版本去比（标签清单同样适用）。
+    // 退出时静默更新（Relaunch=false）不重新弹出启动器窗口，只校验新 exe 文件版本，
+    // 并保留 pending-update.json 与回滚备份，交由下次启动观察期自动转正或回滚。
     await UpdateInstallTransaction.ApplyZipAsync(release, package, install,
-        (directory, token) => ConfirmNewVersionAsync(directory, release.ComparableVersion, token, Log),
+        handoff.Relaunch
+            ? (directory, token) => ConfirmNewVersionAsync(directory, release.ComparableVersion, token, Log)
+            : (directory, _) => Task.FromResult(ConfirmNewVersionSilent(directory, release.ComparableVersion, Log)),
         CancellationToken.None, preservedFiles, Log, previousVersion: handoff.InstalledVersion);
     exitCode = 0;
-    Log($"UpdateHelper completed successfully (exitCode=0, version={release.ComparableVersion}).");
+    Log($"UpdateHelper completed successfully (exitCode=0, version={release.ComparableVersion}, relaunch={handoff.Relaunch}).");
 }
 catch (OperationCanceledException)
 {
@@ -336,6 +340,19 @@ finally
         UpdateHelperStaging.CleanupAfterUse(stagingRoot, staging, "helper-");
 }
 return exitCode;
+
+static bool ConfirmNewVersionSilent(string install, string version, Action<string> log)
+{
+    string exe = Path.GetFullPath(Path.Combine(install, "LauncherVI.exe"));
+    string? actualVersion = FileVersionInfo.GetVersionInfo(exe).FileVersion;
+    if (!StringComparer.Ordinal.Equals(actualVersion, version))
+    {
+        log($"ConfirmNewVersionSilent failed: on-disk FileVersion '{actualVersion}' != expected '{version}'.");
+        return false;
+    }
+    log($"ConfirmNewVersionSilent succeeded (version={version}); awaiting next user launch for promotion.");
+    return true;
+}
 
 static async Task<bool> ConfirmNewVersionAsync(string install, string version, CancellationToken cancellationToken, Action<string> log)
 {
