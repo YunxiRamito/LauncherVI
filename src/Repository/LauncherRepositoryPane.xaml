@@ -618,6 +618,7 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
@@ -642,7 +643,16 @@
                                     <TextBlock x:Name="SavesExportText" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="SaveDeleteActionButton" Grid.Row="0" Grid.Column="2"
+                            <Button x:Name="SaveShareActionButton" Grid.Row="0" Grid.Column="2"
+                                    Style="{StaticResource SavesSecondaryButtonStyle}"
+                                    AutomationProperties.AutomationId="SaveShareActionButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"
+                                              AutomationProperties.AccessibilityView="Raw" />
+                                    <TextBlock x:Name="SaveShareActionText" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SaveDeleteActionButton" Grid.Row="0" Grid.Column="3"
                                     Style="{StaticResource SavesDangerButtonStyle}"
                                     AutomationProperties.AutomationId="SaveDeleteActionButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

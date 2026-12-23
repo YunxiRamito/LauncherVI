@@ -430,6 +430,7 @@ try
     if (foldersOnly || args.Length == 1)
     {
         await SaveFolderChecks.Run(root, Check, SaveFixture);
+        await WorkshopSaveChecks.Run(root, Check);
         if (foldersOnly)
         {
             Console.WriteLine($"PASS {passed} save folder checks");

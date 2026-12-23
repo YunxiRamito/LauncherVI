@@ -10,6 +10,8 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="SaveFolderChecks.cs" />
+    <Compile Include="WorkshopSaveChecks.cs" />
+    <Compile Include="../../src/Engine/LauncherSaves.Workshop.cs" Link="LauncherSaves.Workshop.cs" />
     <Compile Include="SaveActivationChecks.cs" />
     <Compile Include="../../src/Engine/LauncherPortOperation.cs" Link="LauncherPortOperation.cs" />
     <Compile Include="RequiredExtraChecks.cs" />

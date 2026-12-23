@@ -74,6 +74,8 @@ public sealed partial class WorkshopPane : UserControl
         if (_animateDetails)
         {
             LauncherButtonMotion.AttachFade(McpServiceButton);
+            LauncherButtonMotion.AttachFade(SaveActions);
+            LauncherButtonMotion.AttachFade(InstalledOnlyCheckBox);
             ItemsHost.ChildrenTransitions = new TransitionCollection
             {
                 new EntranceThemeTransition { FromVerticalOffset = 8, IsStaggeringEnabled = false },
@@ -188,6 +190,8 @@ public sealed partial class WorkshopPane : UserControl
         FilterPluginButton.Content = T("workshopFilterPlugin", "插件");
         FilterModButton.Content = T("workshopFilterMod", "Mod");
         FilterThemeButton.Content = T("workshopFilterTheme", "主题");
+        FilterSaveButton.Content = T("savesSection", "存档");
+        UpdateSaveToolbar();
         AutomationProperties.SetName(RefreshButton, RefreshButtonText.Text);
         AutomationProperties.SetName(SubmitWebButton, SubmitWebButtonText.Text);
         AutomationProperties.SetName(DocsWebButton, DocsWebButtonText.Text);
@@ -219,6 +223,7 @@ public sealed partial class WorkshopPane : UserControl
                  {
                      RefreshButton, SubmitWebButton, DocsWebButton, McpServiceButton,
                      FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton,
+                     FilterSaveButton, ShareSaveButton, MySavesButton, SaveFilterButton,
                  })
         {
             LauncherCornerStyle.Apply(button, Control.CornerRadiusProperty, controlDesign, _rounded);
@@ -242,7 +247,15 @@ public sealed partial class WorkshopPane : UserControl
             FilterPluginButton,
             FilterModButton,
             FilterThemeButton,
+            FilterSaveButton,
         };
+        if (_kindFilter == "save")
+        {
+            stops.Remove(InstalledOnlyCheckBox);
+            stops.Remove(SubmitWebButton);
+            stops.Remove(DocsWebButton);
+            stops.AddRange([ShareSaveButton, MySavesButton, SaveFilterButton]);
+        }
         if (McpServiceButton.Visibility != Visibility.Visible) stops.Remove(McpServiceButton);
         stops.AddRange(_picks);
         stops.AddRange(_dynamicButtons.Where(b => b.IsLoaded && b.IsEnabled && b.Visibility == Visibility.Visible));
@@ -251,6 +264,11 @@ public sealed partial class WorkshopPane : UserControl
 
     internal void OnOpened()
     {
+        if (_kindFilter == "save")
+        {
+            _ = LoadSavesAsync();
+            return;
+        }
         ReloadLocalState();
         if (!_loadedOnce && !_loading)
             _ = RefreshCatalogAsync();
@@ -451,13 +469,17 @@ public sealed partial class WorkshopPane : UserControl
         Grid.SetColumn(HeaderActions, stacked ? 0 : 1);
         Grid.SetColumnSpan(HeaderActions, stacked ? 2 : 1);
         HeaderActions.Orientation = width < 465 ? Orientation.Vertical : Orientation.Horizontal;
+        SaveActions.Orientation = width < 390 ? Orientation.Vertical : Orientation.Horizontal;
+        Grid.SetColumnSpan(KindButtons, width < 540 ? 2 : 1);
+        Grid.SetColumn(InstalledOnlyCheckBox, width < 540 ? 0 : 1);
+        Grid.SetRow(InstalledOnlyCheckBox, width < 540 ? 1 : 0);
     }
 
     internal void SetMcpAccess(bool allowed)
     {
         if (!allowed && McpServiceButton.FocusState != FocusState.Unfocused)
             DocsWebButton.Focus(FocusState.Programmatic);
-        McpServiceButton.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
+        McpServiceButton.Visibility = allowed && _kindFilter != "save" ? Visibility.Visible : Visibility.Collapsed;
         ArrangeToolbar(HeaderGrid.ActualWidth);
     }
 
@@ -488,7 +510,8 @@ public sealed partial class WorkshopPane : UserControl
     private void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
         SoundRequested?.Invoke(this, "selected");
-        _ = RefreshCatalogAsync();
+        if (_kindFilter == "save") _ = LoadSavesAsync();
+        else _ = RefreshCatalogAsync();
     }
 
     private void SubmitWebButton_Click(object sender, RoutedEventArgs e)
@@ -506,6 +529,7 @@ public sealed partial class WorkshopPane : UserControl
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         _searchQuery = SearchBox.Text ?? string.Empty;
+        if (_kindFilter == "save") _saveLimit = 24;
         RenderList();
     }
 
@@ -524,14 +548,16 @@ public sealed partial class WorkshopPane : UserControl
             WorkshopScrollViewer.ChangeView(null, 0, null, true);
             SoundRequested?.Invoke(this, "select");
             UpdateKindFilterVisuals();
-            RenderList();
+            if (kind == "save") _ = LoadSavesAsync();
+            else RenderList();
         }
     }
 
     private void UpdateKindFilterVisuals()
     {
         var controlDesign = new CornerRadius(6);
-        foreach (var btn in new[] { FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton })
+        UpdateSaveToolbar();
+        foreach (var btn in new[] { FilterAllButton, FilterPluginButton, FilterModButton, FilterThemeButton, FilterSaveButton })
         {
             bool active = string.Equals(btn.Tag as string, _kindFilter, StringComparison.OrdinalIgnoreCase);
             btn.Style = Resources[active ? "WorkshopFilterActiveButtonStyle" : "WorkshopSecondaryButtonStyle"] as Style;
@@ -732,6 +758,11 @@ public sealed partial class WorkshopPane : UserControl
         foreach (var row in _states.Values)
             row.ProgressBar = null;
 
+        if (_kindFilter == "save")
+        {
+            RenderSaves();
+            return;
+        }
         var builtIns = BuiltInPluginIds();
         string q = _searchQuery.Trim();
         var filtered = _items.Where(item =>
