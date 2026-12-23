@@ -18,29 +18,43 @@ internal static partial class RepositoryDownloadRoutes
     // At most one attempt per source. A rejected quota check counts as an attempt.
     internal static async Task<string> DownloadPackageAsync(Uri original, string destination,
         long size, long limit, string? expected, Action<long, long>? report, CancellationToken cancellation,
-        Func<Task<string>> fromOrigin, Func<Exception, bool>? retryable = null)
+        Func<Task<string>> fromOrigin, Func<Exception, bool>? retryable = null,
+        bool githubFirst = false, bool allowGithubFallback = false)
     {
         cancellation.ThrowIfCancellationRequested();
         if (!IsMirrorable(original, expected)) return await fromOrigin().ConfigureAwait(false);
         if (size < 0 || size > limit || limit <= 0) throw new InvalidDataException("Invalid package size");
-        bool triedCc = false, automatic = Automatic;
+        bool triedCc = false, preferGithub = githubFirst && HostedDownloads.Release(original, expected);
+        var settings = Settings();
         Task<string?> Mirror(bool force) => TryDownloadPackageCcAsync(original, destination, size, limit,
             expected, report, cancellation, () => triedCc = true, force);
-        if (await Mirror(false).ConfigureAwait(false) is { } digest) return digest;
+        if (!preferGithub && await Mirror(false).ConfigureAwait(false) is { } digest) return digest;
         cancellation.ThrowIfCancellationRequested();
-        OnlineOperation.SessionToken.ThrowIfCancellationRequested();
+        var session = OnlineOperation.SessionToken;
+        session.ThrowIfCancellationRequested();
         ReportRoute(false, triedCc, !IsR2(original));
         try { return await fromOrigin().ConfigureAwait(false); }
-        catch (Exception error) when (automatic && !triedCc && Automatic &&
-            !cancellation.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
-            (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or TimeoutException
-                || retryable?.Invoke(error) == true))
+        catch (Exception error) when (!triedCc && !cancellation.IsCancellationRequested &&
+            !session.IsCancellationRequested && !OnlineOperation.SessionToken.IsCancellationRequested &&
+            (preferGithub
+                ? allowGithubFallback && (settings.Auto || settings.UseCc) && GithubUnavailable(error)
+                : settings.Auto && Automatic && (error is HttpRequestException or IOException or InvalidDataException
+                    or OperationCanceledException or TimeoutException || retryable?.Invoke(error) == true)))
         {
             if (await Mirror(true).ConfigureAwait(false) is { } retry) return retry;
             cancellation.ThrowIfCancellationRequested();
             throw;
         }
     }
+
+    // Generic HTTP errors include blocked redirects. Only retry known connectivity failures
+    // and temporary outages, after excluding caller and session cancellation above.
+    private static bool GithubUnavailable(Exception error) => error is
+        TimeoutException or OperationCanceledException or
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError } or
+        HttpRequestException { StatusCode: HttpStatusCode.RequestTimeout or HttpStatusCode.InternalServerError or
+            HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout } or
+        IOException { InnerException: System.Net.Sockets.SocketException };
 
     // Never send tickets through the caller's HTTP client.
     private static async Task<string?> TryDownloadPackageCcAsync(Uri original, string destination,

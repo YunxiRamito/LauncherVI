@@ -1008,9 +1008,8 @@ internal static partial class LauncherWorkshopStore
                         fileName = rawFileName;
 
                     downloadedFile = Path.Combine(stagingDir, $"{Guid.NewGuid():N}-{fileName}");
-                    var (dlOk, dlErr, sha) = await DownloadAndVerifyAsync(
-                        uri!, downloadedFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                        cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
+                    var (dlOk, dlErr, sha) = await DownloadItemAsync(
+                        item, uri!, downloadedFile, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         foreach (var t in unlockedTargets)
@@ -1308,9 +1307,8 @@ internal static partial class LauncherWorkshopStore
 
         try
         {
-            var (dlOk, dlErr, actualHash) = await DownloadAndVerifyAsync(
-                uri!, tempFile, item.PackageSha256, LeonidaProgramProgress(item, progress),
-                cancellation, httpClientOverride, language, item.SizeBytes, item.PackageHosting).ConfigureAwait(false);
+            var (dlOk, dlErr, actualHash) = await DownloadItemAsync(
+                item, uri!, tempFile, progress, cancellation, httpClientOverride, language).ConfigureAwait(false);
             if (!dlOk)
                 return new WorkshopOperationResult(false, dlErr);
 
@@ -1460,7 +1458,8 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsXboxTrigger(record.Id))
                 return ChangeXboxTrigger(record, enable, reg, language);
-            if (GetModHealth(record) != ModHealth.Ready)
+            if ((enable && record.Id == ViceHookId && ViceHookReserved(rootFull)) ||
+                GetModHealth(record) != ModHealth.Ready)
                 return new(false, Loc(language,
                     "文件缺失或存在冲突，请先校验并修复。", "檔案遺失或存在衝突，請先驗證並修復。",
                     "Files are missing or in conflict. Verify and repair them first.",
@@ -1541,6 +1540,19 @@ internal static partial class LauncherWorkshopStore
                     if (IsToggleablePlugin(rel))
                         candidates.Add(rel + DisabledSuffix);
                 }
+
+                // A v1 ledger may be rooted directly at the build's mods/ directory.
+                string loaderRoot = rootFull;
+                IEnumerable<string> activePaths = candidates.Select(path => path[..^DisabledSuffix.Length]);
+                if (record.InstallLayout == LauncherWorkshopCatalogParser.LayoutModsDir &&
+                    Path.GetFileName(Path.TrimEndingDirectorySeparator(rootFull)).Equals("mods", StringComparison.OrdinalIgnoreCase) &&
+                    Directory.GetParent(Path.TrimEndingDirectorySeparator(rootFull)) is { } buildDir)
+                {
+                    loaderRoot = buildDir.FullName;
+                    activePaths = activePaths.Select(path => "mods/" + path);
+                }
+                if (record.InstallLayout != LauncherWorkshopCatalogParser.LayoutAppDataMods && LoaderConflict(loaderRoot, activePaths))
+                    return new(false, LoaderConflictMessage(language));
 
                 foreach (string disabledRel in candidates)
                 {

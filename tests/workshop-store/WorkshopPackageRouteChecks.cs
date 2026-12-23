@@ -6,6 +6,12 @@ using System.Text.Json;
 
 namespace LauncherVI;
 
+internal sealed partial class OnlineOperation
+{
+    internal static CancellationToken WorkshopTestSession;
+    static partial void CaptureSession(ref CancellationToken token) => token = WorkshopTestSession;
+}
+
 internal static partial class RepositoryDownloadRoutes
 {
     internal static (bool Cc, bool Auto, Func<HttpMessageHandler> Handler)? WorkshopTestRoute;
@@ -126,7 +132,10 @@ internal static partial class LauncherWorkshopStore
         foreach (string mode in new[] { "r2", "cc", "auto-quota", "manual-quota", "auto-ticket", "auto-hash",
             "github-ranges", "github-404", "auto-github-hash", "auto-github-quota", "manual-github-quota",
             "manual-hash", "cc-ranges", "cc-theme", "auto-theme", "manual-theme", "auto-r2-first",
-            "auto-r2-theme", "auto-r2-cancel", "manual-r2-failed", "auto-r2-timeout" })
+            "auto-r2-theme", "auto-r2-cancel", "manual-r2-failed", "auto-r2-timeout",
+            "github-first-ok", "github-first-timeout", "github-first-dns", "github-first-503",
+            "github-first-disabled", "github-first-no-cc", "github-first-cancel", "github-first-hash",
+            "github-first-size", "github-first-redirect", "github-first-404", "github-first-session" })
         {
             bool theme = mode.EndsWith("theme", StringComparison.Ordinal);
             bool automatic = mode.StartsWith("auto", StringComparison.Ordinal);
@@ -134,7 +143,9 @@ internal static partial class LauncherWorkshopStore
             bool r2First = mode.Contains("r2", StringComparison.Ordinal);
             bool retryMirror = mode is "auto-r2-first" or "auto-r2-theme" or "auto-r2-timeout";
             using var cancel = new CancellationTokenSource();
+            using var session = new CancellationTokenSource();
             bool github = mode.Contains("github");
+            bool githubFirst = mode.StartsWith("github-first-", StringComparison.Ordinal);
             bool rangesMode = mode.EndsWith("-ranges");
             byte[] bytes = new byte[rangesMode ? 8 * 1024 * 1024 : 160];
             new Random(42).NextBytes(bytes);
@@ -144,7 +155,10 @@ internal static partial class LauncherWorkshopStore
                 ? "workshop/data/leonidasub/2026.12.7/LocalizationPlus-Database-Radio-2026.12.7.zip"
                 : "workshop/demo/1.zip";
             if (github) key = "github-releases/" + digest;
-            var uri = new Uri(github ? release : "https://dl.ramirinko.top/" + key);
+            string upstream = mode == "github-first-disabled" ? "NativeFirstPerson" : "NativeQuit";
+            var uri = githubFirst
+                ? new Uri($"https://github.com/0xAuro/{upstream}/releases/download/v0.4.2/{upstream}-v0.4.2.zip")
+                : new Uri(github ? release : "https://dl.ramirinko.top/" + key);
             string folder = Directory.CreateDirectory(Path.Combine(root, mode)).FullName;
             string destination = Path.Combine(folder, "package.zip");
             int r2 = 0, quota = 0, ticket = 0, cc = 0;
@@ -155,20 +169,33 @@ internal static partial class LauncherWorkshopStore
                 Expect(!request.Headers.Contains("X-Repository-Ticket") && !request.Headers.Contains("X-Repository-Grant") &&
                     request.Headers.Authorization == null, "CC credential leaked to origin");
                 r2++;
-                if (mode == "auto-r2-timeout") throw new TimeoutException();
-                if (mode == "auto-r2-cancel")
+                if (mode is "auto-r2-timeout" or "github-first-timeout") throw new TimeoutException();
+                if (mode == "github-first-session")
+                {
+                    session.Cancel();
+                    throw new OperationCanceledException(session.Token);
+                }
+                if (mode is "github-first-dns" or "github-first-disabled" or "github-first-no-cc")
+                    throw new HttpRequestException(HttpRequestError.NameResolutionError);
+                if (mode == "github-first-404") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+                if (mode == "github-first-redirect")
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri(author) } });
+                if (mode == "github-first-size")
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes[..^1]) });
+                if (mode is "auto-r2-cancel" or "github-first-cancel")
                 {
                     cancel.Cancel();
                     throw new OperationCanceledException(cancel.Token);
                 }
-                if (mode == "auto-r2-theme")
+                if (mode is "auto-r2-theme" or "github-first-hash")
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[bytes.Length]) });
-                if (mode is "auto-r2-first" or "manual-r2-failed")
+                if (mode is "auto-r2-first" or "manual-r2-failed" or "github-first-503")
                     return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
             }));
             async Task<HttpResponseMessage> Mirror(HttpRequestMessage request)
             {
+                Expect(!githubFirst || r2 == 1, "Mirror contacted before GitHub");
                 var target = request.RequestUri!;
                 Expect(target.Scheme == "https" && target.Host == RepositoryDownloadRoutes.EdgeHost, "Unexpected mirror host");
                 if (target.AbsolutePath == "/api/repository/quota")
@@ -206,6 +233,44 @@ internal static partial class LauncherWorkshopStore
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(corrupt ? new byte[bytes.Length] : bytes) };
             }
 
+            if (githubFirst)
+            {
+                bool fallback = mode is "github-first-timeout" or "github-first-dns" or "github-first-503";
+                bool success = mode == "github-first-ok" || fallback;
+                // Exercise manual CC, automatic with CC initially off, and manual origin only.
+                var (useCc, auto) = mode switch
+                {
+                    "github-first-no-cc" => (false, false),
+                    "github-first-timeout" => (false, true),
+                    "github-first-dns" or "github-first-ok" => (true, false),
+                    _ => (true, true)
+                };
+                RepositoryDownloadRoutes.WorkshopTestRoute = (useCc, auto, () => new PackageHandler(Mirror));
+                OnlineOperation.WorkshopTestSession = session.Token;
+                try
+                {
+                    var item = Catalog("github", uri.AbsoluteUri, bytes.Length, "1.0.5", digest, vise: true) with
+                    {
+                        Id = mode == "github-first-disabled" ? FirstPersonId : QuitId, Version = "0.4.2"
+                    };
+                    var result = await DownloadItemAsync(item, uri, destination, null, cancel.Token, origin, "en");
+                    Expect(result.Ok == success, mode + " unexpected GitHub result");
+                    if (success)
+                        Expect(result.Sha256 == digest && File.ReadAllBytes(destination).SequenceEqual(bytes), mode + " wrong payload");
+                }
+                catch (OperationCanceledException) when (mode == "github-first-cancel" && cancel.IsCancellationRequested) { }
+                catch (OperationCanceledException) when (mode == "github-first-session" && session.IsCancellationRequested) { }
+                catch (HttpRequestException) when (mode is "github-first-redirect" or "github-first-404" or
+                    "github-first-disabled" or "github-first-no-cc") { }
+                finally
+                {
+                    RepositoryDownloadRoutes.WorkshopTestRoute = null;
+                    OnlineOperation.WorkshopTestSession = default;
+                }
+                Expect(r2 == 1 && quota == (fallback ? 1 : 0) && ticket == quota && cc == quota,
+                    mode + " violated GitHub fallback policy");
+                continue;
+            }
             RepositoryDownloadRoutes.WorkshopTestRoute = (!r2First, automatic, () => new PackageHandler(Mirror));
             try
             {

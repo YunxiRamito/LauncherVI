@@ -210,8 +210,10 @@ internal static partial class LauncherWorkshopStore
         bool runtime = IsViseRuntime(sourceRec.Id);
         bool vise = ProtectedViseRecord(sourceRec);
         string? prefix = runtime ? ViseRunnerPrefix(newDirFull, newBuild.FileName) : vise ? VisePrefix(newDirFull) : null;
-        if ((runtime || sourceRec.Id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase)) &&
-            (HasStandaloneViceHook(newDirFull) || (!runtime && !LauncherPaths.TryResolveFileInside(newDirFull, prefix + "ViceHook.dll", out _))))
+        if (sourceRec.Id == ViceHookId && ViceHookReserved(newDirFull))
+            return (false, "跳过独立 ViceHook，目标已有其他组件或手动停用的文件。", null);
+        if (NeedsViceHookBridge(sourceRec.Id) &&
+            (HasStandaloneViceHook(newDirFull) || !LauncherPaths.TryResolveFileInside(newDirFull, prefix + "ViceHook.dll", out _)))
             return (false, $"跳过 {sourceRec.Id}：请检查 VISE 兼容组件和独立 ViceHook 冲突。", null);
         if (runtime && (prefix is null || ViseCoreElsewhere(newDirFull, null)))
             return (false, $"跳过 {sourceRec.Id}：新构建已有 VISE 或无法确定游戏程序位置。", null);
@@ -276,6 +278,9 @@ internal static partial class LauncherWorkshopStore
 
         if (copyPlan.Count == 0 || (vise && copyPlan.Count != sourceRec.Files.Count))
             return (false, $"迁移 Mod {sourceRec.Id} 时未找到可复制的已追踪文件。", null);
+
+        if (LoaderConflict(newDirFull, copyPlan.Select(p => p.ActualRel)))
+            return (false, $"跳过 {sourceRec.Id}：{LoaderConflictMessage("zh-CN")}", null);
 
         var migratedRec = CloneRecord(sourceRec);
         migratedRec.TargetVersion = newBuild.Version;

@@ -31,10 +31,11 @@ internal static partial class LauncherWorkshopStore
 
     private static string VisePayloadPath(string path) => IsWrappedScript(path) ? path[4..] : path;
 
-    private static string[] ViseEntries(ZipArchive archive)
+    private static string[] ViseEntries(ZipArchive archive) => ViseEntries(archive.Entries
+        .Where(e => e.Name.Length > 0).Select(e => e.FullName.Replace('\\', '/')).ToArray());
+
+    private static string[] ViseEntries(string[] entries)
     {
-        var entries = archive.Entries.Where(e => e.Name.Length > 0)
-            .Select(e => e.FullName.Replace('\\', '/')).ToArray();
         if (entries.Any(p => p.StartsWith("bin/plugins/", StringComparison.OrdinalIgnoreCase)) ||
             entries.Any(IsWrappedScript) && entries.Any(IsViseFolder))
             throw new InvalidDataException("Unsupported or mixed VISE package layout.");
@@ -111,14 +112,38 @@ internal static partial class LauncherWorkshopStore
         return dir.Length == 0 ? "" : dir.Equals("bin", StringComparison.OrdinalIgnoreCase) ? "bin/" : null;
     }
 
-    private static bool ViseCoreElsewhere(string root, string? allowed) =>
+    private static bool ViseCoreElsewhere(string root, string? allowed, bool includeDisabled = true) =>
         ViseLocations.Any(prefix => prefix != allowed &&
             (Path.Exists(Path.Combine(root, prefix + "vise_core.dll")) ||
-             Path.Exists(Path.Combine(root, prefix + "vise_core.dll" + DisabledSuffix))));
+             includeDisabled && Path.Exists(Path.Combine(root, prefix + "vise_core.dll" + DisabledSuffix))));
+
+    private static readonly string[] StandaloneViceHookPaths = ["mods/ViceHook.dll", "bin/mods/ViceHook.dll"];
 
     private static bool HasStandaloneViceHook(string root) =>
-        Path.Exists(Path.Combine(root, "mods", "ViceHook.dll")) ||
-        Path.Exists(Path.Combine(root, "bin", "mods", "ViceHook.dll"));
+        StandaloneViceHookPaths.Any(path => Path.Exists(Path.Combine(root, path)));
+
+    // Check final destinations, including legacy bundles with a different Mod ID.
+    // ViceHook.dll beside vise_core.dll is VISE's own bridge. Disabled files do not load.
+    private static bool LoaderConflict(string root, IEnumerable<string> activePaths)
+    {
+        bool standalone = false, core = false;
+        foreach (string path in activePaths)
+        {
+            if (!path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+            string rel = path.Replace('\\', '/');
+            standalone |= StandaloneViceHookPaths.Contains(rel, StringComparer.OrdinalIgnoreCase);
+            core |= rel.EndsWith("vise_core.dll", StringComparison.OrdinalIgnoreCase) &&
+                ViseLocations.Any(prefix => rel.Equals(prefix + "vise_core.dll", StringComparison.OrdinalIgnoreCase));
+        }
+        return (standalone && (core || ViseCoreElsewhere(root, null, includeDisabled: false))) ||
+            (core && HasStandaloneViceHook(root));
+    }
+
+    private static string LoaderConflictMessage(string language) => Loc(language,
+        "VISE 与独立版 ViceHook 不能同时启用。请先禁用其中一个加载器。未修改文件。",
+        "VISE 與獨立版 ViceHook 不能同時啟用。請先停用其中一個載入器。未修改檔案。",
+        "VISE and standalone ViceHook cannot run together. Disable one loader first. No files were changed.",
+        "VISE と単体版 ViceHook は同時に使用できません。先に一方を無効にしてください。ファイルは変更していません。");
 
     internal static bool CanAddViseRuntime(ModTargetBuild target, WorkshopItem runtime) =>
         IsViseRuntimePackage(runtime) && LauncherVersionRequirement.Allows(runtime.MinLauncherVersion) &&
@@ -228,9 +253,19 @@ internal static partial class LauncherWorkshopStore
         bool runtime = IsViseRuntime(id);
         bool vise = runtime || deployMode == ResolvedModDeployMode.VisePlugins;
         string? visePrefix = runtime ? ViseRunnerPrefix(baseFull, target.FileName) : vise ? VisePrefix(baseFull) : null;
-        bool subtitles = id.Equals("community.leonidasub", StringComparison.OrdinalIgnoreCase);
-        if (((runtime || subtitles) && HasStandaloneViceHook(baseFull)) ||
-            (subtitles && (visePrefix is null || !LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "ViceHook.dll", out _))))
+        bool viceHook = id == ViceHookId;
+        if ((viceHook || id == KeroseneId) &&
+            (sourceType != "workshop" || !packageFileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+             !ValidBundle(id, version, packageSha256, deployMode)))
+            return RepairChanged(language);
+        if (viceHook && ViceHookReserved(baseFull))
+            return new(false, Loc(language,
+                "检测到其他目录中的 ViceHook 组件或手动停用的文件。请先检查现有安装。",
+                "偵測到其他目錄中的 ViceHook 元件或手動停用的檔案。請先檢查現有安裝。",
+                "Found ViceHook components in another folder or manually disabled files. Check the existing installation first.",
+                "別のフォルダーに ViceHook の構成ファイルがあるか、手動で無効になっています。既存のインストールを確認してください。"));
+        if (NeedsViceHookBridge(id) && (HasStandaloneViceHook(baseFull) || visePrefix is null ||
+            !LauncherPaths.TryResolveFileInside(baseFull, visePrefix + "ViceHook.dll", out _)))
             return new(false, Loc(language,
                 "请检查 VISE 的 ViceHook 兼容组件，避免同时加载 mods 中的独立 ViceHook。未修改文件。",
                 "請檢查 VISE 的 ViceHook 相容元件，避免同時載入 mods 中的獨立 ViceHook。未修改檔案。",
@@ -288,7 +323,8 @@ internal static partial class LauncherWorkshopStore
                     deployMode,
                     visePrefix,
                     proxySet,
-                    plannedFiles, migration is not null || runtime, HasWheelFonts(sourceType, id, version, packageSha256));
+                    plannedFiles, migration is not null || runtime, HasWheelFonts(sourceType, id, version, packageSha256),
+                    sourceType == "workshop" ? id : "");
                 if (runtime)
                 {
                     if (plannedFiles.Count != ViseRuntimeFiles.Length || !plannedFiles.Select(f => f.TargetRel)
@@ -343,6 +379,10 @@ internal static partial class LauncherWorkshopStore
                     "このリポジトリ配置に適用できる Mod ファイルがアーカイブ内にありません。"));
             }
 
+            bool preserveDisabledState = sync?.Enabled == false || previous?.Enabled == false;
+            if (!isAppDataMods && !preserveDisabledState && LoaderConflict(baseFull, plannedFiles.Select(p => p.TargetRel)))
+                return new(false, LoaderConflictMessage(language));
+
             if (migration is not null)
             {
                 var check = migration.Check(target, registry, packageSha256, deployMode, plannedFiles.Select(p => p.TargetRel).ToArray());
@@ -361,7 +401,7 @@ internal static partial class LauncherWorkshopStore
             }
 
             var keepConfigs = previous == null ? new HashSet<string>() : ModMenu.ModifiedConfigs(previous);
-            bool protectFiles = vise || update is not null || sync != null || repair != null || keepConfigs.Count != 0;
+            bool protectFiles = vise || viceHook || update is not null || sync != null || repair != null || keepConfigs.Count != 0;
             if (sync != null)
             {
                 // Missing files still belong to their tracked package.
@@ -402,6 +442,12 @@ internal static partial class LauncherWorkshopStore
                         throw new InvalidDataException("Invalid Mod ledger path.");
                     if (keepConfigs.Contains(rel) || !File.Exists(path)) continue;
                     bool verified = ViseFileMatches(previous, rel, path);
+                    if (!verified && IsNativeSetting(previous, rel))
+                    {
+                        keepConfigs.Add(rel);
+                        continue;
+                    }
+                    if (viceHook && !verified) return RepairChanged(language);
                     if (repair != null && !verified && (IsPersonalSetting(previous, rel) ||
                         Path.GetExtension(rel).ToLowerInvariant() is ".ini" or ".toml" or ".cfg" or ".json" or ".xml" or ".yaml" or ".yml"))
                     {
@@ -454,7 +500,7 @@ internal static partial class LauncherWorkshopStore
                         owned.Remove(path + DisabledSuffix);
                         continue;
                     }
-                    if (repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
+                    if (viceHook || repair != null || sync != null || migration != null || IsXboxTrigger(other.Id) ||
                         other.SourceType == sourceType || IsProxyRelativePath(rel, other.ProxyFiles))
                         return RepairChanged(language);
 
@@ -505,7 +551,6 @@ internal static partial class LauncherWorkshopStore
                 }
             }
 
-            bool preserveDisabledState = sync?.Enabled == false || previous?.Enabled == false;
             if (migration is null)
             {
                 if (!protectFiles)
@@ -703,7 +748,7 @@ internal static partial class LauncherWorkshopStore
         string? visePrefix,
         HashSet<string> proxySet,
         List<(string StagedPath, string TargetRel, bool IsProxy, string Sha256)> plannedFiles,
-        bool migration = false, bool wheelFonts = false)
+        bool migration = false, bool wheelFonts = false, string workshopId = "")
     {
         using var archive = OpenPackage(zipPath);
         if (migration && archive.Entries.Count > 512) throw new InvalidDataException("Too many Mod files.");
@@ -722,7 +767,9 @@ internal static partial class LauncherWorkshopStore
         }
 
         bool vise = deployMode == ResolvedModDeployMode.VisePlugins;
-        if (vise && ViseEntries(archive).Length == 0)
+        if (vise || workshopId == ViceHookId)
+            MapUpstreamEntries(workshopId, validEntries, archive);
+        if (vise && ViseEntries(validEntries.Select(f => f.NormName).ToArray()).Length == 0)
             throw new InvalidDataException("VISE ZIP: expected plugins/*.asi or scripts/*.luau.");
         bool hasModsFolder = validEntries.Any(e => e.NormName.StartsWith("mods/", StringComparison.OrdinalIgnoreCase));
         bool hasProxyFolder = validEntries.Any(e => e.NormName.StartsWith("proxy/", StringComparison.OrdinalIgnoreCase));
@@ -864,7 +911,10 @@ internal static partial class LauncherWorkshopStore
                 throw new InvalidDataException($"压缩包包含非法路径：{entry.FullName}");
 
             ExtractChecked(entry, resolvedStage);
-            plannedFiles.Add((resolvedStage, cleanRel, isProxy, ComputeFileSha256(resolvedStage)));
+            string digest = ComputeFileSha256(resolvedStage);
+            if (workshopId == ViceHookId && digest != ViceHookFiles[entry.FullName].Hash)
+                throw new InvalidDataException("ViceHook component hash mismatch.");
+            plannedFiles.Add((resolvedStage, cleanRel, isProxy, digest));
         }
     }
 
@@ -877,7 +927,7 @@ internal static partial class LauncherWorkshopStore
         HttpClient? httpClientOverride,
         string language,
         long declaredSize = 0,
-        string hosting = "")
+        string hosting = "", bool githubFirst = false, bool allowGithubFallback = false)
     {
         if (!LauncherWorkshopCatalogParser.TryPackage(uri.OriginalString, hosting, declaredSize, expectedSha256, out _) ||
             declaredSize is < 0 or > MaxPackageBytes)
@@ -900,7 +950,8 @@ internal static partial class LauncherWorkshopStore
                 return await RepositoryDownloadRoutes.DownloadPackageAsync(uri, tempFile, declaredSize,
                     MaxPackageBytes, expectedSha256, Report, cancellation,
                     () => DownloadWorkshopOriginAsync(uri, tempFile, expectedSha256, Report, cancellation,
-                        httpClientOverride, language, declaredSize, hosting)).ConfigureAwait(false);
+                        httpClientOverride, language, declaredSize, hosting),
+                    githubFirst: githubFirst, allowGithubFallback: allowGithubFallback).ConfigureAwait(false);
             }, cancellation).ConfigureAwait(false);
             Report(1, 1);
             return (true, string.Empty, digest);

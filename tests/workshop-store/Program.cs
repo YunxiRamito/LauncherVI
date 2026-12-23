@@ -1082,10 +1082,21 @@ try
             () => WorkshopPreviewChecks.RunAsync().GetAwaiter().GetResult());
         return failed == 0 ? 0 : 1;
     }
-    if (args is ["--package-routes"])
+    if (args is ["--upstream-bundles", var archives])
+    {
+        Check("VISE upstream archives", () => UpstreamBundleChecks.VerifyArchives(testRoot, archives));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--vise"])
+    {
+        Check("VISE and standalone ViceHook exclusion", () => ViceHookConflictChecks.Run(testRoot));
+        Check("VISE Native upstream packages", () => UpstreamNativeChecks.Run(testRoot));
+        Check("VISE reviewed archive constraints", () => UpstreamBundleChecks.Run(testRoot));
+    }
+    if (args.Length == 0 || args is ["--package-routes"])
     {
         Check("Workshop and theme package routes", () => LauncherWorkshopStore.CheckPackageRoutesAsync(testRoot).GetAwaiter().GetResult());
-        return failed == 0 ? 0 : 1;
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
     if (args is ["--mod-conflicts"])
     {
