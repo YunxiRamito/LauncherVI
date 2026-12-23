@@ -24,6 +24,8 @@ internal static partial class LauncherWorkshopStore
 
     internal static bool SupportsWorkshopBuild(string id, ModTargetBuild target)
     {
+        if (id == ViceHookId)
+            return target.Repo.ToLowerInvariant() is "gamingwithhomie/larp" or "larp-more-better/larp-more-better" or "skuza-oss/vodka";
         if (!id.Equals(EmotesId, StringComparison.OrdinalIgnoreCase)) return true;
         if (!Version.TryParse(target.Version.Split('-', 2)[0], out var version)) return false;
         return target.Repo.ToLowerInvariant() switch

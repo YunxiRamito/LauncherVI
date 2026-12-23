@@ -21,6 +21,10 @@
     <Compile Include="LeonidaSubChecks.cs" />
     <Compile Include="WorkshopPackageRouteChecks.cs" />
     <Compile Include="WorkshopPreviewChecks.cs" />
+    <Compile Include="../../src/Workshop/LauncherWorkshopStore.Upstream.cs" Link="LauncherWorkshopStore.Upstream.cs" />
+    <Compile Include="ViceHookConflictChecks.cs" />
+    <Compile Include="UpstreamNativeChecks.cs" />
+    <Compile Include="UpstreamBundleChecks.cs" />
     <Compile Include="../../src/Workshop/WorkshopPreview.cs" Link="WorkshopPreview.cs" />
     <Compile Include="XboxTriggerChecks.cs" />
     <Compile Include="../../src/Workshop/LauncherWorkshopStore.LeonidaSub.cs" Link="LauncherWorkshopStore.LeonidaSub.cs" />
