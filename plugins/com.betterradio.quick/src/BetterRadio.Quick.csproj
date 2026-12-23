@@ -27,6 +27,17 @@
     </ProjectReference>
   </ItemGroup>
 
+  <!-- The optional view needs the patched built-in surface. The normal v10 build stays unchanged. -->
+  <PropertyGroup Condition="'$(BetterRadioSkins)' == 'true'">
+    <DefineConstants>$(DefineConstants);BETTER_RADIO_SKINS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Skin/**/*.cs" Condition="'$(BetterRadioSkins)' != 'true'" />
+    <EmbeddedResource Include="Skin/Web/**/*.css;Skin/Web/**/*.js;Skin/Web/**/*.html;Skin/Web/glass/LICENSE-MIT.txt"
+                      Condition="'$(BetterRadioSkins)' == 'true'" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" PrivateAssets="all" Condition="'$(BetterRadioSkins)' == 'true'" />
+  </ItemGroup>
+
   <!--
     Guarantee zero host-provided contract/WinUI/Windows SDK artifacts ever land in the plugin folder.
   -->

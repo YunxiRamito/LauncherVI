@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src data:; img-src 'self' data: blob:; script-src __HASHES__; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Better Radio</title>
+<link rel="stylesheet" href="glass/glass.css">
+<link rel="stylesheet" href="style.css">
+<main id="card" aria-label="Better Radio">
+  <canvas id="scene" width="720" height="408"></canvas>
+  <button id="account" aria-label="账号" aria-haspopup="true"><span id="avatar"></span><strong id="name"></strong><span id="vip" class="membership" hidden></span><svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg></button>
+  <button id="more" aria-label="更多" aria-haspopup="true"><svg viewBox="0 0 24 24" stroke="none" fill="currentColor"><circle cx="5" cy="12" r="1.95"/><circle cx="12" cy="12" r="1.95"/><circle cx="19" cy="12" r="1.95"/></svg></button>
+  <button id="daily" aria-haspopup="true"></button>
+  <button id="list" aria-haspopup="true"><span class="line" data-qg-glyph><span id="thumb"></span><span class="words"><small></small><strong></strong></span><svg viewBox="0 0 24 24"><path d="m4 8 8 8 8-8"/></svg></span></button>
+</main>
+<section id="panel" hidden><div id="rows"></div></section>
+<output hidden></output>
+<script src="glass/core.js"></script><script src="glass/optics.js"></script><script src="glass/button.js"></script><script src="glass/surface.js"></script>
+<script src="art.js"></script><script src="app.js"></script>
+</html>

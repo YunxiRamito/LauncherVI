@@ -152,6 +152,10 @@ internal static class WidgetViewBuilder
                 string detail = expiry == null ? "" : string.Format(T("expires"), expiry.Value.ToLocalTime().ToString("yyyy.MM.dd"));
                 string tier = vip.Type == "other" ? "" : vip.Type.ToUpperInvariant();
                 string badge = Radio.Image(vip.BadgeUrl);
+#if BETTER_RADIO_SKINS
+                if (vip.Type == "svip" && badge.Split('?')[0] == VipIcon) badge = "";
+                if (tier.Length != 0) current.BadgeText = tier;
+#endif
                 if (badge.Length == 0 && vip.Type == "vip") badge = VipIcon;
                 if (badge.Length > 0)
                 {

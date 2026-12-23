@@ -1,0 +1,121 @@
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ease:cubic-bezier(.23,1,.32,1);--tint:160 186 226}
+html,body{margin:0;overflow:hidden;background:transparent;color:white;font:14px 'Segoe UI Variable Text','Noto Sans SC','Microsoft YaHei UI',sans-serif;user-select:none}
+html{color-scheme:only dark;background:#171a1e}
+button,input{border:0;background:none;color:inherit;font:inherit;padding:0;letter-spacing:inherit;min-width:0;text-align:left}
+button{cursor:pointer;outline-offset:-2px;transition:background-color .16s,opacity .16s,filter .16s,transform .18s var(--ease)}
+button:focus-visible,input:focus-visible{outline:2px solid #b8e4ff}
+button:disabled{cursor:default}
+svg{width:18px;height:18px;flex:none}
+svg:not([fill]){fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#card{width:360px;height:204px;position:absolute;left:20px;top:16px;border-radius:32px;background:transparent;isolation:isolate;box-shadow:0 7px 16px #02071948,0 1px 3px #0004}
+/* Match the fourth-order perimeter on the cover, its cross-fade and the outer shadow. */
+@supports (corner-shape: squircle) {
+  #card{corner-shape:squircle;border-radius:57px}
+  #card>canvas{corner-shape:inherit}
+  #panel:not([hidden]){corner-shape:squircle;border-radius:37px}
+  #rows,.items{corner-shape:inherit}
+  #panel .row,#panel input{corner-shape:squircle;border-radius:18px}
+  #panel .cover:not(.account .cover){corner-shape:squircle;border-radius:13px}
+}
+#avatar{font-size:13px;font-weight:550}
+#avatar[data-wait],.cover[data-wait],#thumb[data-wait]{background:linear-gradient(150deg,rgb(var(--tint)/.8),#263654);color:#fff}
+#avatar[data-wait]::after,.cover[data-wait]::after,#thumb[data-wait]::after{content:attr(data-wait)}
+#avatar,.cover,#thumb{-webkit-font-smoothing:antialiased}
+#avatar{box-shadow:0 2px 5px #040c2133!important}
+#card>canvas{pointer-events:none}
+/* Near contact, a soft cast shadow and a short return of album colour under the lower face. */
+#card[data-depth="1"]{box-shadow:0 1px 1px rgb(var(--tint)/.10),0 3px 5px #0004,0 9px 17px -5px #0307137a}
+#card[data-depth="2"]{box-shadow:0 1.5px 1px -.5px rgb(var(--tint)/.24),0 3px 1.5px -1px #03050c85,0 5px 8px -2px #0208157d,0 12px 18px -6px #0007}
+#card[data-edge="layered"]::after{content:'';position:absolute;inset:0;border-radius:inherit;corner-shape:inherit;pointer-events:none;box-shadow:inset 1px 1.3px 2px rgb(var(--tint)/.33),inset 0 -2px 3px rgb(var(--tint)/.18),inset 0 -6px 6px #07122b48}
+#card[data-edge="layered"][data-depth="1"]::after{opacity:.62}
+#scene{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit}
+#card>button{position:absolute;display:flex;align-items:center;text-shadow:0 1px 5px #05091950}
+#account{left:16px;top:16px;height:30px;gap:7px;max-width:259px;border-radius:22px}
+#account strong{font-size:14px;font-weight:520;margin-left:1px}
+#account svg{width:14px;height:14px;stroke-width:2}
+/* A local type label is shown while a valid tier's image is missing or loading.
+   Never draw a level number or reuse a different tier's icon. */
+.membership{flex:none;display:inline-flex;align-items:center;justify-content:center;height:16px;line-height:1;text-shadow:none}
+.membership img{display:block;height:16px;width:auto;max-width:65px;object-fit:contain}
+.tierText{height:15px;padding:0 5px 0 3px;display:inline-flex;align-items:center;gap:3px;border-radius:8px;color:#f5dbd3;background:linear-gradient(145deg,#504243,#271f22 77%);box-shadow:inset 0 1px 1px #fff2,0 1px 3px #05060a38;font:700 9.6px/1 'Segoe UI Variable Text','Segoe UI',sans-serif;letter-spacing:.1px}
+.tierText:before{content:'';flex:none;width:11px;height:11px;border-radius:50%;background:radial-gradient(circle,#260f10 0 9%,#ff635b 11% 28%,#1b1719 31% 43%,transparent 47%),conic-gradient(#191718,#74605d,#201c1e 30%,#131114,#5b504d 66%,#171317 90%);box-shadow:0 0 0 .6px #e59f8c42}
+[data-tier=SVIP] .tierText{color:#ffdf99;padding:0 6px 0 3px;font-style:italic;background:linear-gradient(110deg,#292122,#574032 47%,#2b2323);box-shadow:inset 0 0 0 .7px #e7b56977,0 1px 3px #05060a3b}
+[data-tier=SVIP] .tierText:before{background:radial-gradient(circle,#523718 0 9%,#ffdb8d 12% 29%,transparent 32%),conic-gradient(#a9702b,#ffebad,#c58835 35%,#91602d,#fdd88c 71%,#aa7235);box-shadow:inset 0 0 0 .7px #ffe8b2}
+.account .membership{margin-right:1px}
+#account .membership{margin-left:-2px}
+strong,.words small,#daily{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#avatar,.cover,#thumb{display:grid;place-items:center;flex:none;background-size:cover;background-position:center;border-radius:50%;height:30px;width:30px;box-shadow:0 2px 5px #0002,inset 0 0 0 1px #ffffff36;background-color:#3f4e65}
+#more{width:30px;height:30px;top:16px;right:16px;border-radius:50%;justify-content:center}
+#more svg{width:19px;height:19px;filter:drop-shadow(0 1px 2px #00172f66)}
+#daily{left:17px;bottom:73px;max-width:326px;height:32px;line-height:32px;font-size:19px;font-weight:560;letter-spacing:-.24px}
+#card>#daily{display:block;text-shadow:0 1px 7px #040b2088}
+#account:active,#daily:active{transform:scale(.976);opacity:.85}
+#account:hover,#daily:hover{filter:drop-shadow(0 0 6px #ffffff60)}
+#list{left:16px;right:16px;height:49px;bottom:16px;border-radius:24.5px}
+#list .line{display:flex;align-items:center;gap:10px;padding:0 15px 0 7px;width:100%;pointer-events:none}
+#thumb{width:35px;height:35px;border-radius:50%;background-color:#ffffff14;box-shadow:0 2px 6px #0003,0 0 6px rgb(var(--tint)/.18),inset 0 1px 1px #ffffff39,inset 0 -1px 2px rgb(var(--tint)/.28)}
+.words{flex:1;display:flex;flex-direction:column;min-width:0;gap:1px}
+.words small{font-size:11px;opacity:.79;line-height:15px}
+.words strong{font-size:14px;font-weight:560;line-height:19px}
+#list .words strong{font-weight:520;font-size:15px}
+.line>svg,#account svg{transition:transform .24s var(--ease)}
+#account[aria-expanded=true]>svg,#list[aria-expanded=true]>.line>svg{transform:rotate(-180deg)}
+#list:not(.qg-host):hover,#more:not(.qg-host):hover{background:#ffffff17}
+#list .qg-lens,#more .qg-lens{box-shadow:0 3px 10px #07101e23,0 1px 2px #09132924}
+#panel{position:absolute;z-index:5;border-radius:21px;box-shadow:0 9px 22px #01061149,0 2px 5px #02061430;isolation:isolate}
+#panel:not(.qg-host),#panel.fallback{background:linear-gradient(135deg,rgb(var(--tint)/.16),#14182325),#171b28f5;box-shadow:0 8px 18px #01061b48,inset 0 1px 1px #ffffff20}
+#rows{padding:7px;position:relative;border-radius:inherit}
+.items{overflow:auto;max-height:185px;scrollbar-width:thin;scrollbar-color:#ffffff46 transparent;overscroll-behavior:contain;border-radius:15px}
+.row{width:100%;display:flex;align-items:center;gap:10px;padding:0 12px;height:38px;border-radius:14px}
+.row.art{height:43px;padding-left:7px}
+.row .words strong{font-size:13px;font-weight:435}
+.row .words small{line-height:13px;font-size:10.5px;opacity:.65}
+.row.selected{background:rgb(var(--tint)/.13)}
+.row.selected strong{font-weight:545}
+.row:hover:not(:disabled),.row:focus-visible{background:#ffffff1c}
+.row:active:not(:disabled){background:#ffffff29;transform:scale(.977)}
+.row>svg{width:17px;height:17px;opacity:.88}
+.row .tick{color:#fff;opacity:1;stroke-width:2.25}
+.row.disabled{opacity:.58}
+.cover{width:29px;height:29px;border-radius:10px}
+.account .cover{border-radius:50%}
+.row kbd{background:#ffffff16;border-radius:7px;padding:3px 8px;color:#f2f7ff;font:600 11px 'Segoe UI'}
+.head{color:#d9e0f1;font-size:11px;font-weight:600;padding:6px 11px 7px;letter-spacing:.3px}
+hr{margin:4px 12px;border:0;height:1px;background:#ffffff19}
+input{padding:6px 11px;background:#0003;border-radius:13px;width:100%;font-size:13px;margin-bottom:3px;user-select:text}
+input::placeholder{color:#ffffff88}
+.keys{display:grid;gap:5px;grid-template-columns:repeat(4,1fr);padding:3px}
+.keys button{border-radius:12px;background:#ffffff10;justify-content:center}
+.keys .selected{background:rgb(var(--tint)/.36)}
+output{position:absolute;text-align:center;top:229px;left:50%;transform:translateX(-50%);font-size:12px;line-height:1.5;width:max-content;max-width:335px;z-index:6;border-radius:19px;padding:9px 16px;background:#252d3ef9;box-shadow:0 6px 14px #0003}
+.still *{transition:none!important;animation:none!important}
+[hidden]{display:none!important}
+
+.pixel{font-family:BlockLocal,'Microsoft YaHei UI',sans-serif;--brick:inset 2px 2px #ffffff59,inset -2px -3px #0006,0 0 0 2px #101510,0 4px #101510}
+.pixel #card,.pixel #card button,.pixel #avatar,.pixel #thumb,.pixel #panel,.pixel #panel *:not(.tierText){border-radius:0!important}
+.pixel #card{box-shadow:0 0 0 3px #131615,0 5px #080b09,0 10px 14px #0007!important}
+.pixel #card:after{content:'';position:absolute;inset:0;pointer-events:none;box-shadow:inset 3px 3px #ffffff54,inset -3px -3px #0009}
+.pixel #card button,.pixel #panel{font-weight:400;text-shadow:2px 2px #10150ed9}
+.pixel #card strong,.pixel #panel strong,.pixel #card #daily{font-weight:400;letter-spacing:0}
+.pixel #avatar,.pixel #thumb,.pixel .cover{box-shadow:0 0 0 2px #131613!important;image-rendering:pixelated}
+.pixel #card #daily{text-shadow:2px 2px #161913;bottom:74px}
+.pixel #card #list,.pixel #card #more{background:#373c36;box-shadow:var(--brick)}
+.pixel #card #list{background:linear-gradient(#424840,#30362f);border-left:5px solid #77b854}
+.pixel #list .line{padding-left:6px}
+.pixel #list small,.pixel #panel .tick{color:#b4f487}
+.pixel #card #list:hover,.pixel #card #more:hover,.pixel #panel .row:not(:disabled):hover{background:#477c32}
+.pixel #card #list:active,.pixel #card #more:active{transform:translateY(2px)}
+.pixel #panel:not(.qg-host){background:#282d28;box-shadow:var(--brick),0 9px 18px #0008}
+.pixel #panel .selected{background:#394d32;box-shadow:inset 3px 0 #77b854}
+.pixel #panel input{background:#151815;outline-color:#77b854}
+.pixel #panel kbd{background:#567e3d}
+.pixel #more svg circle{display:none}
+.pixel #more svg{display:none}
+.pixel #more:before{content:'';width:4px;height:4px;background:white;box-shadow:-7px 0 white,7px 0 white}
+.pixel #card svg,.pixel #panel svg{stroke-linejoin:miter;stroke-linecap:square}
+
+html,body{background:transparent}
+.paired{display:flex;align-items:center}
+.paired>.row:first-child{flex:1;min-width:0}
+.paired>.auxiliary{font-size:11px;width:auto;color:#f6c2c2}

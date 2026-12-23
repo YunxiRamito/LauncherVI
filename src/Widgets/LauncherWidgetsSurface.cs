@@ -62,6 +62,8 @@ internal sealed class LauncherWidgetsSurface : Grid
     private readonly Func<bool> _isDark;
     private readonly Func<bool> _isHighContrast;
     private readonly Func<System.Net.Http.HttpClient>? _createHttpClient;
+    private readonly Func<string>? _activePack;
+    private readonly Func<string, string, CancellationToken, Task<byte[]?>>? _readFont;
     private int _zCounter = 10;
 
     public LauncherWidgetsSurface(
@@ -78,7 +80,9 @@ internal sealed class LauncherWidgetsSurface : Grid
         Action<FlyoutBase>? prepareFlyout = null,
         Func<bool>? isDark = null,
         Func<bool>? isHighContrast = null,
-        Func<System.Net.Http.HttpClient>? createHttpClient = null)
+        Func<System.Net.Http.HttpClient>? createHttpClient = null,
+        Func<string>? activePack = null,
+        Func<string, string, CancellationToken, Task<byte[]?>>? readFont = null)
     {
         _playSound = playSound ?? (_ => { });
         _motionEnabled = motionEnabled ?? (() => true);
@@ -86,6 +90,13 @@ internal sealed class LauncherWidgetsSurface : Grid
         _isDark = isDark ?? (() => true);
         _isHighContrast = isHighContrast ?? (() => new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast);
         _createHttpClient = createHttpClient;
+        _activePack = activePack;
+        _readFont = readFont;
+        Unloaded += (_, _) =>
+        {
+            foreach (var item in _pluginCards.Values)
+                ReleaseView(item);
+        };
         _getSnapshot = getSnapshot;
         _getSelectedRepo = getSelectedRepo;
         _selectedRepo = (getSelectedRepo() ?? string.Empty).Trim();
@@ -638,6 +649,11 @@ internal sealed class LauncherWidgetsSurface : Grid
             }
             else
             {
+                if (entry.Contribution.CreateView != contribution.CreateView)
+                {
+                    ReleaseView(entry);
+                    entry.Failed = false;
+                }
                 entry.Contribution = contribution;
                 ApplyCardBrushes(entry.Card);
                 UpdateCardContextMenu(entry.Card);
@@ -653,6 +669,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         {
             if (_pluginCards.Remove(stale, out var entry))
             {
+                ReleaseView(entry);
                 _stage.Children.Remove(entry.Card);
                 changed = true;
             }
@@ -661,17 +678,68 @@ internal sealed class LauncherWidgetsSurface : Grid
         return changed;
     }
 
+    private static void ReleaseView(PluginCardEntry entry)
+    {
+        if (entry.View is not { } old)
+            return;
+        entry.View = null;
+        entry.Body.Children.Clear();
+        entry.Card.BorderThickness = new Thickness(1);
+        LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, new CornerRadius(10));
+        try { old.Dispose(); }
+        catch (Exception ex) { LauncherLog.Write("widgets", $"View cleanup ({entry.Key}): {ex.GetType().Name}"); }
+    }
+
+    private bool TryShowView(PluginCardEntry entry, IWidgetContext widget, UiNode node)
+    {
+        var c = entry.Contribution;
+        if (!IsLoaded || entry.Failed || !c.HideHeader || c.CreateView is null || _isHighContrast())
+            return false;
+        try
+        {
+            var view = entry.View ??= c.CreateView();
+            bool Matches() => ReferenceEquals(view, entry.View) && IsLoaded;
+            var context = new WidgetViewContext(_createHttpClient)
+            {
+                Widget = widget,
+                ThemePackId = _activePack?.Invoke() ?? "",
+                ReadThemeFontAsync = _readFont,
+                MotionEnabled = _motionEnabled(),
+                BringToFront = () => { if (Matches()) Canvas.SetZIndex(entry.Card, ++_zCounter); },
+                Command = (cmd, arg) => { if (Matches()) c.ExecuteCommandWithArgument?.Invoke(cmd, arg); },
+                ShowFallback = () => DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!Matches()) return;
+                    entry.Failed = true;
+                    RenderPluginWidgetCard(entry);
+                    ApplyResponsiveLayout();
+                })
+            };
+            if (!view.Update(node, context))
+                return false;
+            if (entry.Body.Children.Count != 1 || !ReferenceEquals(entry.Body.Children[0], view.Root))
+            {
+                entry.Body.Children.Clear();
+                entry.Body.Children.Add(view.Root);
+            }
+            // A rounded Border clips the child hit-test region even if the web surface paints below it.
+            LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, default);
+            entry.Card.Padding = entry.Card.BorderThickness = default;
+            entry.Card.Background = entry.Card.BorderBrush = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            entry.Failed = true;
+            LauncherLog.Write("widgets", $"View fallback ({entry.Key}): {ex.GetType().Name}");
+            return false;
+        }
+    }
+
     private void RenderPluginWidgetCard(PluginCardEntry entry)
     {
         var c = entry.Contribution;
-        entry.Body.Children.Clear();
-        if (!c.HideHeader)
-        {
-            entry.Body.Children.Add(MakeHeader(
-                string.IsNullOrWhiteSpace(c.Glyph) ? "\uE8A5" : c.Glyph,
-                string.IsNullOrWhiteSpace(c.Title) ? c.WidgetId : c.Title));
-        }
-
+        IWidgetContext? widget = null;
         UiNode? node = null;
         if (c.Render is not null)
         {
@@ -691,6 +759,7 @@ internal sealed class LauncherWidgetsSurface : Grid
                         Height = c.PreferredHeight,
                     });
                 node = c.Render(ctx);
+                widget = ctx;
             }
             catch (Exception ex)
             {
@@ -701,6 +770,18 @@ internal sealed class LauncherWidgetsSurface : Grid
         else
         {
             node = c.Body;
+        }
+
+        if (widget != null && node != null && TryShowView(entry, widget, node))
+            return;
+        ReleaseView(entry);
+        ApplyCardBrushes(entry.Card);
+        entry.Body.Children.Clear();
+        if (!c.HideHeader)
+        {
+            entry.Body.Children.Add(MakeHeader(
+                string.IsNullOrWhiteSpace(c.Glyph) ? "\uE8A5" : c.Glyph,
+                string.IsNullOrWhiteSpace(c.Title) ? c.WidgetId : c.Title));
         }
 
         bool cover = c.HideHeader && node is { Kind: UiNodeKindName.Stack, Variant: UiHeroVariants.Cover };
@@ -963,6 +1044,8 @@ internal sealed class LauncherWidgetsSurface : Grid
         public Border Card { get; }
         public StackPanel Body { get; }
         public HostWidgetContribution Contribution { get; set; }
+        public IWidgetView? View { get; set; }
+        public bool Failed { get; set; }
 
         public PluginCardEntry(string key, Border card, StackPanel body, HostWidgetContribution contribution)
         {
