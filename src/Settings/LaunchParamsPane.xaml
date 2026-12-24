@@ -290,13 +290,21 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="ProfileRepoMetaText" Style="{StaticResource PaneHintStyle}"
+                            <TextBlock x:Name="ProfileRepoMetaText" Style="{StaticResource PaneHintStyle}" MaxLines="1" TextTrimming="CharacterEllipsis"
                                        VerticalAlignment="Center" AutomationProperties.AutomationId="PortProfileRepoMeta" />
 
                             <StackPanel x:Name="ProfileHeaderActions" Grid.Column="1"
                                         Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                                         HorizontalAlignment="Right">
-                                <Button x:Name="ProfileReloadButton" Padding="10,5" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                <Button x:Name="ProfilePins" Visibility="Collapsed" Click="ProfilePins_Click" Padding="8,5"
+                                        Style="{StaticResource PaneSecondaryButtonStyle}" AutomationProperties.AutomationId="ProfilePins"
+                                        Background="Transparent" BorderThickness="0" Foreground="{StaticResource PaneAccentBrush}">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <FontIcon Glyph="&#xE72E;" FontSize="13" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" />
+                                        <TextBlock x:Name="ProfilePinCount" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ProfileReloadButton" Padding="8,5" Background="Transparent" BorderThickness="0" Style="{StaticResource PaneSecondaryButtonStyle}"
                                         Click="ProfileReload_Click"
                                         AutomationProperties.AutomationId="PortProfileReloadButton">
                                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -305,7 +313,7 @@
                                         <TextBlock x:Name="ProfileReloadText" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="ProfileOpenDirButton" Padding="10,5" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                <Button x:Name="ProfileOpenDirButton" Padding="8,5" Background="Transparent" BorderThickness="0" Style="{StaticResource PaneSecondaryButtonStyle}"
                                         Click="ProfileOpenDir_Click"
                                         AutomationProperties.AutomationId="PortProfileOpenDirButton">
                                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -314,7 +322,7 @@
                                         <TextBlock x:Name="ProfileOpenDirText" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="ProfileShareButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="10,5"
+                                <Button x:Name="ProfileShareButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="8,5" Background="Transparent" BorderThickness="0"
                                         Click="ProfileShare_Click" KeyDown="ProfileShare_KeyDown"
                                         AutomationProperties.AutomationId="PortProfileShareButton">
                                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -336,6 +344,9 @@
                                 </Button>
                             </StackPanel>
                         </Grid>
+
+                        <TextBlock x:Name="ProfilePinNote" Style="{StaticResource PaneHintStyle}" TextWrapping="Wrap"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
 
                         <TextBlock x:Name="ProfileSyncStatusText" Style="{StaticResource PaneHintStyle}"
                                    Foreground="{StaticResource PaneAccentBrush}"

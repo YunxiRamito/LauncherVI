@@ -236,6 +236,11 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.Dismissed += OnOverlayDismissed;
         RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
         ParamsFlyout.ParamsChanged += (_, _) => UpdateLaunchHint();
+        ParamsFlyout.WorkshopRequested += publish =>
+        {
+            if (_closed || _launchLoadingScreenOpen) return;
+            OpenSettingsCategory(() => PreferencesPane.OpenPresetWorkshop(publish), ParamsButton, "workshopSection");
+        };
         ParamsFlyout.FullSettingsRequested += pageId =>
         {
             if (_closed || _launchLoadingScreenOpen) return;

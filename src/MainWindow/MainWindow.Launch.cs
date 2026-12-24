@@ -884,7 +884,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task RunLaunchFlowAsync()
     {
-        if (_closed)
+        if (_closed || _exitRequested)
             return;
         if (_clearingShaders)
         {
@@ -944,6 +944,7 @@ public sealed partial class MainWindow
         bool openFullProfileSettingsAfterExit = false;
         bool askGraphicsAfterExit = false;
         TaskCompletionSource<GameRunExitOutcome>? benchmarkExitTcs = null;
+        Process? startedProcess = null;
         bool memoryCleanedThisLaunch = false;
         bool lowMemoryWarnedThisLaunch = false;
         async Task PrepareMemoryAsync(string stageLabel, string nextStageText)
@@ -1149,6 +1150,13 @@ public sealed partial class MainWindow
             plan = LauncherLarpLaunch.Prepare(plan, larpGpu, gameExe, LauncherPaths.DataDir);
             plan = LauncherLarpLaunch.ApplyRdna4Workaround(plan, repo, settings.Launch.Rdna4DisableUpscalerRepos);
             var larpOutput = isLarpFamily ? new LauncherLarpLaunch.Output() : null;
+            var mode = isLarpFamily ? await ChooseLarpModeAsync(plan, token) : LarpSafeMode.Choice.Automatic;
+            if (mode == LarpSafeMode.Choice.Cancel)
+            {
+                job.Finish(LauncherJobState.Cancelled);
+                SetLaunchHint(_text.Get("launchCancelled"));
+                return;
+            }
             if (larpOutput is not null || LauncherNvidiaProfile.IsCandidatePort(repo, plan.Exe))
                 await PrepareLarpShaderHeapAsync(plan, larpGpu, token, repo, job, interactive: true).ConfigureAwait(true);
 
@@ -1223,15 +1231,20 @@ public sealed partial class MainWindow
             string runVersion = installed.Version;
             benchmarkExitTcs = new TaskCompletionSource<GameRunExitOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             int gameGeneration = _stageGeneration;
-            _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir, plan.Env,
+            var settingsRun = new GameSettingsSession.Run(repo);
+            startedProcess = _gameProcess = LauncherExe.StartTracked(plan.Exe, plan.Args, plan.Workdir,
+                LarpSafeMode.EnvironmentFor(plan, mode),
                 line =>
                 {
+                    if (larpOutput is not null && LarpSafeMode.IsBanner(line))
+                        scoutDispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                     larpOutput?.Observe(line);
                     if (CanSampleRun()) benchmarkFpsObserver.ObserveText(line);
                     gameJob.Log(line);
                     // 游戏自己在启动阶段也会打进度（着色器缓存、管线预热），一起塞进加载动画。
                     ApplyGameStartupLine(line, gameGeneration);
                 }, showConsole);
+            settingsRun.Started(startedProcess);
             // 进程一拉起即挂载遥测采集，避免启动期崩溃被记录成 0 秒，同时通过 benchmarkExitTcs 接收真实退出码与脱敏崩溃原因。
             _ = LauncherBenchmarkCollector.TrackGameRunAsync(
                 _gameProcess,
@@ -1269,9 +1282,13 @@ public sealed partial class MainWindow
             if (!exitedBeforeWindow && !_forceStoppedByUser)
                 LauncherSettingsStore.RecordLaunchedDirectory(repo, installed.PortDir);
             await ReturnFromLaunchLoadingAsync().ConfigureAwait(true);
-            SetLaunchHint(_text.Get("launchRunning"));
+            token.ThrowIfCancellationRequested();
+            if (!_closeRequests.Requested(startedProcess))
+            {
+                SetLaunchHint(_text.Get("launchRunning"));
+                MinimizeToTaskbarForGame();
+            }
             _watchedGameProcess = _gameProcess;
-            MinimizeToTaskbarForGame();
             _ = WatchGameExitAsync(_gameProcess, plan, repo, larpOutput, larpGpu,
                 larpRetried: false,
                 benchmarkExitTcs: benchmarkExitTcs,
@@ -1298,6 +1315,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            EnsureStartupWatcher(startedProcess, repo);
             _launchInFlight = false;
             _forceStoppedByUser = false;
             _launchJob = null;
@@ -2585,6 +2603,7 @@ public sealed partial class MainWindow
         RepositoryVersion? runContract = null, string? runPortDir = null)
     {
         bool forceStopped = false;
+        bool wasCurrent = false;
         int code = 0;
         bool outcomeReported = false;
         bool exitCodeKnown = false;
@@ -2638,31 +2657,29 @@ public sealed partial class MainWindow
             finally
             {
                 forceStopped = _forceStoppedProcesses.Remove(process);
-                if (ReferenceEquals(_watchedGameProcess, process))
-                    _watchedGameProcess = null;
-                process.Dispose();
-                if (ReferenceEquals(_gameProcess, process))
-                    _gameProcess = null;
-                if (!_closed)
-                    UpdateForceStopButton();
+                wasCurrent = ReferenceEquals(_gameProcess, process);
+                ReleaseGameProcess(process);
             }
 
+            if (!wasCurrent) return;
             EndPluginSession(code, _launchFlowStartedAt is { } startedAt
                 ? Math.Max(0, (DateTime.UtcNow - startedAt).TotalSeconds)
                 : 0);
 
+            // WM_CLOSE is a request, not proof of a forced exit. Keep genuine crash diagnostics.
             if (forceStopped || code == 0)
             {
                 benchmarkExitTcs?.TrySetResult(new GameRunExitOutcome(code, forceStopped, string.Empty));
                 outcomeReported = true;
             }
 
-            if (_closed)
+            if (_closed || _exitRequested)
                 return;
 
             if (forceStopped)
             {
-                RestoreFromGameMinimize();
+                SetLaunchHint(_text.Get("launchForceStopped"));
+                if (_gameProcess is null) RestoreFromGameMinimize();
                 return;
             }
 
@@ -2926,10 +2943,10 @@ public sealed partial class MainWindow
             LauncherRuntime.Settings.GameDir);
     }
 
-    /// <summary>用户主动点击「强行停止」：中止部署 / 预编译 / 启动等待或结束已拉起的游戏进程树。</summary>
+    /// <summary>取消部署或预编译。游戏已启动时先请求正常关闭，再由用户决定是否强停。</summary>
     private void ForceStopCurrentLaunch()
     {
-        if (_closed)
+        if (_closed || _exitRequested)
             return;
         bool hadPending = _launchInFlight || _inlineLaunchLoading || _launchLoadingScreenOpen;
         bool hadProcess = LauncherProcess.IsRunningNoPump(_gameProcess);
@@ -2937,17 +2954,29 @@ public sealed partial class MainWindow
             return;
 
         PlayThemeSound("back");
-        _forceStoppedByUser = true;
+        Process? target = hadProcess && !CancellingDeployment ? _gameProcess : null;
+        if (target is not null)
+        {
+            switch (_closeRequests.ActionFor(target, Environment.TickCount64))
+            {
+                case GameSettingsSession.StopAction.Close:
+                    RequestGameClose(target);
+                    return;
+                case GameSettingsSession.StopAction.Wait:
+                    SetLaunchHint(WaitingForGameExit);
+                    return;
+            }
+        }
+        _forceStoppedByUser = target is not null;
         // 会话若还开着（加载中/已拉起），这里先收口：插件不该永远停在 running。
         EndPluginSessionIfOpen();
-        CancelPendingLaunch();
+        CancelPendingLaunch(target);
         if (hadPending)
         {
             _ = ReturnFromLaunchLoadingAsync();
         }
         else
         {
-            SetLaunchHint(_text.Get("launchForceStopped"));
             UpdateLaunchAvailability();
         }
         UpdateForceStopButton();
@@ -2959,6 +2988,7 @@ public sealed partial class MainWindow
         if (ForceStopButton is null)
             return;
 
+        UpdateGameStopLabel();
         bool show = !_closed && (_launchInFlight || _inlineLaunchLoading || LauncherProcess.IsRunningNoPump(_gameProcess));
         var target = show ? Visibility.Visible : Visibility.Collapsed;
         if (ForceStopButton.Visibility == target)
@@ -3011,37 +3041,40 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Cancel a launch that is still in its deploy / precompile / startup phase.</summary>
-    private void CancelPendingLaunch()
+    private void CancelPendingLaunch() => CancelPendingLaunch(_handledExitGame ? null : _gameProcess);
+
+    private void CancelPendingLaunch(Process? target)
     {
         _launchCancellation?.Cancel();
         // 预编译/下载子进程挂在任务上，任务取消了才会被 KillTree 带走。
         _launchJob?.Cancel();
+        if (target is null || !ReferenceEquals(target, _gameProcess)) return;
         // 端口（Darner 这类）会再拉起自己的 preload / 预热子进程；取消时必须整棵树带走，
         // 否则任务管理器里会堆一堆 darner.exe。
-        if (_gameProcess is { } process)
-            _forceStoppedProcesses.Add(process);
-        KillTrackedPortProcesses(_forceStoppedByUser ? "强行停止" : "取消启动");
+        KillTrackedPortProcesses(target, _forceStoppedByUser ? "强行停止" : "取消启动");
     }
 
     /// <summary>结束当前跟踪的端口进程树（取消启动、关闭窗口时调用）。</summary>
-    private void KillTrackedPortProcesses(string reason)
+    private void KillTrackedPortProcesses(Process process, string reason)
     {
         try
         {
-            if (_gameProcess is not { } process || !LauncherProcess.IsRunningNoPump(process))
+            if (!ReferenceEquals(process, _gameProcess) || !LauncherProcess.IsRunningNoPump(process))
                 return;
             LauncherLog.Write("launch", $"{reason}：结束端口进程树（pid {process.Id}）");
-            LauncherJob.KillTree(process);
-            _gameProcess = null;
-            if (!ReferenceEquals(_watchedGameProcess, process))
-            {
-                _forceStoppedProcesses.Remove(process);
-                process.Dispose();
-            }
+            _forceStoppedProcesses.Add(process);
+            process.Kill(entireProcessTree: true);
+            // Do not dispose or forget a process until its watcher observes the exit.
         }
         catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
-                                          or NotSupportedException)
+                                          or NotSupportedException or AggregateException)
         {
+            if (LauncherProcess.IsRunningNoPump(process))
+            {
+                _forceStoppedProcesses.Remove(process);
+                if (!_closed) SetLaunchHint(GameText("游戏仍在运行，请重试", "遊戲仍在執行，請重試",
+                    "The game is still running. Try again.", "ゲームはまだ実行中です。もう一度お試しください。"));
+            }
             LauncherLog.Write("launch", $"{reason}：结束端口进程失败：{error.Message}");
         }
     }

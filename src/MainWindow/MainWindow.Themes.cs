@@ -447,10 +447,13 @@ public sealed partial class MainWindow
         // 连按返回也不能把仍在运行的游戏当成待取消的启动。
         if (args.KeyStatus.WasKeyDown || _returningFromLaunchLoading)
             return;
-        PlayThemeSound("back");
         if (_themePreviewCancellation is null && _launchInFlight)
-            CancelPendingLaunch();
-        else if (_portUpdateRunning) _portUpdateAction?.Cancel();
+        {
+            ForceStopCurrentLaunch();
+            return;
+        }
+        PlayThemeSound("back");
+        if (_portUpdateRunning) _portUpdateAction?.Cancel();
         _ = ReturnFromLaunchLoadingAsync();
     }
 

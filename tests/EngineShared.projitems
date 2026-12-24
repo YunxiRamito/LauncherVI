@@ -28,6 +28,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/KeybindAssignments.cs" Link="KeybindAssignments.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/Vodka09Bindings.cs" Link="Vodka09Bindings.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherPortProfiles.cs" Link="LauncherPortProfiles.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/GameSettingPins.cs" Link="GameSettingPins.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherGpuInventory.cs" Link="LauncherGpuInventory.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/LauncherLarpLaunch.cs" Link="LauncherLarpLaunch.cs" />
   </ItemGroup>

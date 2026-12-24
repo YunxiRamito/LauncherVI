@@ -75,6 +75,9 @@ internal static partial class LauncherPresets
             byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 Data, Source = source, Shared, Settings = SettingsFile.Path, Bindings = ControlsFile.Path,
+                // Changing a pin can leave the effective value identical. Include local state
+                // in the transient digest, never in the preset or the backup payload.
+                Stored,
                 Catalogue = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(LauncherPortProfiles.BuiltInProfiles),
                 LastSettingsWrite = File.GetLastWriteTimeUtc(LauncherPaths.SettingsFile),
                 OriginalSettings = SettingsFile.Original is null ? null : SHA256.HashData(SettingsFile.Original),
@@ -83,7 +86,7 @@ internal static partial class LauncherPresets
             return Convert.ToHexString(SHA256.HashData(encoded));
         }
 
-        internal void Set(Field field, string value)
+        internal void Set(Field field, string value, bool pinSupported, Dictionary<string, string?> pending)
         {
             if (field.Action is { } action)
             {
@@ -95,6 +98,13 @@ internal static partial class LauncherPresets
 
             var option = field.Option!;
             string key = option.TargetKey.Length == 0 ? field.Key : option.TargetKey;
+            if (field.Target == "ini" && GameSettingPins.CanPin(Profile, option))
+            {
+                bool pin = pinSupported && field.CanPin(this, value);
+                GameSettingPins.SetPin((_, name, setting) => pending[name] = setting,
+                    Data.RepositoryId, Profile, option, pin ? value : null);
+                if (pin) return;
+            }
             bool toggle = LauncherPortProfiles.IsBooleanKind(option.Kind);
             if (toggle && option.IsIniBacked)
                 value = option.DefaultValue.ToLowerInvariant() switch
@@ -111,7 +121,7 @@ internal static partial class LauncherPresets
             {
                 bool reset = toggle ? LauncherPortProfiles.IsTruthy(option.DefaultValue) == (value == "true")
                     : value == option.DefaultValue || (value.Length == 0 && option.Nullable);
-                LauncherRuntime.Settings.SetPortProfileValue(Data.RepositoryId, field.Key, reset ? null : value);
+                pending[field.Key] = reset ? null : value;
             }
         }
     }
@@ -160,7 +170,7 @@ internal static partial class LauncherPresets
         return Valid(data) ? state : null;
     }
 
-    internal static void Apply(PresetPreview preview, IEnumerable<string> keys)
+    internal static void Apply(PresetPreview preview, IEnumerable<string> keys, bool pinSupported = false)
     {
         using var lease = LauncherRuntime.PortOperation.TryEnter();
         if (lease is null || Mcp.McpToolHelpers.DetectRunningGameProcesses(LauncherRuntime.Settings).Running)
@@ -176,27 +186,30 @@ internal static partial class LauncherPresets
         {
             if (!source.Settings.TryGetValue(key, out string? next) || !state.Data.Settings.TryGetValue(key, out string? old)
                 || !CanUse(from, state.Profile, key, next)) throw new InvalidDataException();
-            if (next != old) changes.Add(Schema(state.Profile)[key]);
+            var field = Schema(state.Profile)[key];
+            if (next != old || field.IsPinned(state) != (pinSupported && field.CanPin(state, next))) changes.Add(field);
         }
         if (changes.Count == 0) return;
 
         // Backups are per-selection. Recovering one never rewrites unrelated settings or arbitrary private values.
         Store("", state.Data with { Settings = changes.ToDictionary(f => f.Key, f => state.Data.Settings[f.Key]) }, true);
-        var original = changes.Where(f => f.Target is "cli" or "env")
-            .ToDictionary(f => f.Key, f => state.Stored.GetValueOrDefault(f.Key));
+        var pending = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in changes)
+            state.Set(field, source.Settings[field.Key], pinSupported, pending);
+        var original = pending.Where(pair => state.Stored.GetValueOrDefault(pair.Key) != pair.Value)
+            .ToDictionary(pair => pair.Key, pair => state.Stored.GetValueOrDefault(pair.Key));
         var committed = new Stack<Document>();
         try
         {
-            foreach (var field in changes.Where(f => f.Target is "ini" or "controls-ini"))
-                state.Set(field, source.Settings[field.Key]);
             foreach (var (target, file) in new[] { ("ini", state.SettingsFile), ("controls-ini", state.ControlsFile) })
             {
-                if (!changes.Any(f => f.Target == target)) continue;
+                if (!changes.Any(f => f.Target == target && !(pinSupported && f.CanPin(state, source.Settings[f.Key]))))
+                    continue;
                 file.Commit();
                 committed.Push(file);
             }
-            foreach (var field in changes.Where(f => f.Target is "env" or "cli"))
-                state.Set(field, source.Settings[field.Key]);
+            foreach (var key in original.Keys)
+                LauncherRuntime.Settings.SetPortProfileValue(state.Data.RepositoryId, key, pending[key]);
             if (original.Count > 0 && !LauncherSettingsStore.Save(LauncherRuntime.Settings))
                 throw new IOException("Could not persist launcher settings.");
         }

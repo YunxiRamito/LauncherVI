@@ -20,8 +20,9 @@ internal sealed class FullProfileTab
     private readonly TextBlock _title;
     private readonly Border _marker;
     private readonly Brush _text, _muted;
+    private readonly string _fullTitle, _shortTitle;
 
-    internal FullProfileTab(PortProfilePage page, string locale, ResourceDictionary palette, bool animate)
+    internal FullProfileTab(PortProfilePage page, string locale, ResourceDictionary palette, bool animate, string? compactTitle)
     {
         Page = page;
         _text = (Brush)palette["PaneTextBrush"];
@@ -31,6 +32,8 @@ internal sealed class FullProfileTab
         string suffix = $"({page.Sections.Sum(section => section.Options.Count)})";
         if (page.Searchable && title.EndsWith(suffix, StringComparison.Ordinal))
             title = title[..^suffix.Length].TrimEnd();
+        _fullTitle = title;
+        _shortTitle = compactTitle ?? title;
         _title = new TextBlock
         {
             Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold,
@@ -78,18 +81,28 @@ internal sealed class FullProfileTab
         var strip = new Grid { ColumnSpacing = 4, RowSpacing = 4 };
         if (tabs.Count == 0) return strip;
         // Use measured localized labels. Long words can still wrap within each tab.
-        double preferred = 86;
+        double preferred = 86, compactWidth = 70;
         foreach (var tab in tabs)
         {
             tab._title.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
             preferred = Math.Max(preferred, tab._title.DesiredSize.Width + 7);
+            tab._title.Text = tab._shortTitle;
+            tab._title.FontSize = 12;
+            tab._title.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            compactWidth = Math.Max(compactWidth, tab._title.DesiredSize.Width + 6);
             strip.Children.Add(tab.Button);
         }
         int previous = 0;
         void ArrangeTabs(double width)
         {
             // Balance the last row (e.g. 3 + 2), keeping the same Button instances and focus.
-            int capacity = Math.Clamp((int)(width / preferred), width >= 270 ? 2 : 1, 6);
+            bool compact = width < preferred * tabs.Count;
+            foreach (var tab in tabs)
+            {
+                tab._title.Text = compact ? tab._shortTitle : tab._fullTitle;
+                tab._title.FontSize = compact ? 12 : 13;
+            }
+            int capacity = Math.Clamp((int)(width / (compact ? compactWidth : preferred)), width >= 270 ? 2 : 1, 6);
             int rows = (tabs.Count + capacity - 1) / capacity;
             if (previous == rows) return;
             previous = rows;
@@ -448,7 +461,8 @@ public sealed partial class LaunchParamsPane
         }
         _optionCountLabel.Text = string.Format(CultureInfo.CurrentCulture, TextOr("paramsFlyoutOptionCountFormat", "选项 · {0}"), visible);
         UpdateProfileFilterCount(modifiedCount);
-        if (_searchableResetAllButton is not null) _searchableResetAllButton.IsEnabled = modifiedCount > 0;
+        if (_searchableResetAllButton is not null)
+            _searchableResetAllButton.IsEnabled = modifiedCount > 0 && !GameSettingsSession.IsRunning;
         _searchableEmptyCard.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }

@@ -54,6 +54,36 @@ public sealed partial class LaunchParamsPane
         internal required List<SearchableOptionEntry> Items { get; init; }
     }
 
+    private readonly Dictionary<string, GameSettingControls.PinControl> _pinButtons = new(StringComparer.OrdinalIgnoreCase);
+
+    private void SessionChanged()
+    {
+        if (_activeProfile is null) return;
+        if (GameSettingsSession.IsRunning)
+        {
+            RefreshDependsOnStates();
+            _activeFilter?.Invoke();
+        }
+        else Refresh();
+    }
+
+    private void PinsChanged(bool saved)
+    {
+        Refresh();
+        if (saved) ProfileSyncStatusText.Visibility = Visibility.Collapsed;
+        else SetProfileSyncStatus(_loc("gamePinSaveError"));
+        SoundRequested?.Invoke(this, "selected");
+    }
+
+    private async void ProfilePins_Click(object sender, RoutedEventArgs args)
+    {
+        if (_activeProfile is not { } profile || XamlRoot is null) return;
+        string repo = _activeRepo;
+        var result = await GameSettingControls.ManageAsync(XamlRoot, DialogTheme, repo, profile, CurrentLocale, _loc,
+            () => IsLoaded && _activeProfile == profile && repo == LauncherRuntime.Settings.Ui.SelectedRepo);
+        if (result is bool saved) PinsChanged(saved);
+    }
+
     private PortLaunchProfile? _activeProfile;
     private string _activeRepo = string.Empty;
     private string _activeProfilePageId = string.Empty;
@@ -247,7 +277,7 @@ public sealed partial class LaunchParamsPane
             return;
 
         double width = ActualWidth;
-        ProfileQuickText.Visibility = width >= 400 ? Visibility.Visible : Visibility.Collapsed;
+        ProfileQuickText.Visibility = width >= 465 ? Visibility.Visible : Visibility.Collapsed;
         ProfileShareText.Visibility = width >= 625 ? Visibility.Visible : Visibility.Collapsed;
         ProfileReloadText.Visibility = ProfileOpenDirText.Visibility =
             width >= 885 ? Visibility.Visible : Visibility.Collapsed;
@@ -267,7 +297,10 @@ public sealed partial class LaunchParamsPane
 
         foreach (PortProfilePage page in profile.Pages)
         {
-            var tab = new FullProfileTab(page, CurrentLocale, Resources, _profileMotion);
+            string? shortTitle = profile.Id is "vodka" or "vodka-08" or "vodka-09"
+                && page.Id is "graphics" or "upscaling" or "engine" or "untested" or "keybinds"
+                ? TextOr("gameTab_" + page.Id, page.Title(CurrentLocale)) : null;
+            var tab = new FullProfileTab(page, CurrentLocale, Resources, _profileMotion, shortTitle);
             tab.Button.Click += SubPageTab_Click;
             tab.Button.KeyDown += (_, args) =>
             {
@@ -356,6 +389,7 @@ public sealed partial class LaunchParamsPane
     {
         CancelKeybindCapture(playSound: false);
         SubPageContentHost.Children.Clear();
+        _pinButtons.Clear();
         _activeOptionBindings.Clear();
         _profileComboBoxes.Clear();
         _subPageFocusStops.Clear();
@@ -430,7 +464,7 @@ public sealed partial class LaunchParamsPane
             Height = 6,
             Fill = (Brush)Resources["PaneAccentBrush"],
             VerticalAlignment = VerticalAlignment.Center,
-            Visibility = modified ? Visibility.Visible : Visibility.Collapsed,
+            Visibility = modified && !GameSettingPins.CanPin(profile, option) ? Visibility.Visible : Visibility.Collapsed,
         };
         AutomationProperties.SetAccessibilityView(modifiedDot, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         ToolTipService.SetToolTip(modifiedDot, TextOr("portProfileModifiedBadge", "已修改"));
@@ -460,6 +494,20 @@ public sealed partial class LaunchParamsPane
         AutomationProperties.SetName(resetButton, $"{label} · {resetTip}");
 
         FrameworkElement headerBlock = BuildOptionHeader(option, label, description, modifiedDot, showIniKey);
+        if (GameSettingPins.CanPin(profile, option))
+        {
+            string repo = _activeRepo;
+            headerBlock = GameSettingControls.Attach(headerBlock, repo, profile, option, label, _loc,
+                () => LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                    LauncherRuntime.Settings.PortProfileValuesFor(repo), _settingsIni, _controlsIni),
+                (Style)Resources["PaneSecondaryButtonStyle"], (Brush)Resources["PaneAccentBrush"],
+                (Brush)Resources["PaneMutedBrush"], _profileMotion,
+                () => profile == _activeProfile && repo == LauncherRuntime.Settings.Ui.SelectedRepo,
+                PinsChanged, out var pin);
+            AutomationProperties.SetAutomationId(pin.Button, "PortOptionPin_" + option.Key);
+            _pinButtons[option.Key] = pin;
+            _subPageFocusStops.Add(pin.Button);
+        }
 
         string kind = option.Kind.ToLowerInvariant();
         if (kind == "toggle")
@@ -1077,7 +1125,13 @@ public sealed partial class LaunchParamsPane
             || _activeRepo != LauncherRuntime.Settings.Ui.SelectedRepo) return;
         PortProfileOption option = binding.Option;
         string target = option.Target.ToLowerInvariant();
-        string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+        if (GameSettingControls.ReadOnly(option) || (GameSettingsSession.IsRunning
+            && VodkaConsolePreset.Supports(_activeRepo, profile, option))) return;
+        if (GameSettingControls.EditPin(_activeRepo, profile, option, newValue) is bool pinned)
+        {
+            PinsChanged(pinned);
+            return;
+        }
         bool saveOk = true;
         string saveError = string.Empty;
 
@@ -1094,27 +1148,19 @@ public sealed partial class LaunchParamsPane
                 ? TextOr("portProfileSavedSettings", "已自动保存启动配置")
                 : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
         }
-        else if (target == "ini")
+        else if (target is "ini" or "controls-ini")
         {
-            _settingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
-            bool elideDefault = profile.Storage.SettingsIni?.ElideDefault ?? true;
-            string defaultKeyword = option.DefaultValue.Length > 0
-                ? option.DefaultValue
-                : (profile.Storage.SettingsIni?.DefaultKeyword ?? "default");
-            _settingsIni.SetOrElide(option.Section, targetKey, newValue, defaultKeyword, elideDefault);
-            saveOk = LauncherPortIniStore.SaveSettings(profile, _settingsIni, out saveError, installDir: installDir);
-            string fileName = ResolveSettingsIniFileName(profile, installDir);
-            SetProfileSyncStatus(saveOk
-                ? string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSavedFileFormat", "已自动保存至 {0}"), fileName)
-                : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
-        }
-        else if (target == "controls-ini")
-        {
-            _controlsIni ??= LauncherControlsIni.Load(profile, installDir: installDir);
-            bool elideDefault = profile.Storage.ControlsIni?.ElideDefault ?? false;
-            _controlsIni.SetSetting(targetKey, newValue, option.Section, option.DefaultValue, elideDefault);
-            saveOk = LauncherControlsIni.Save(profile, _controlsIni, out saveError, installDir: installDir);
-            string fileName = ResolveControlsIniFileName(profile, installDir);
+            saveOk = FlyoutIniEdit.TrySave(profile, option, newValue, installDir,
+                ref _settingsIni, ref _controlsIni, out saveError);
+            if (!saveOk)
+            {
+                _profileLoading = true;
+                try { binding.SyncControl(LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                    LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo), _settingsIni, _controlsIni)); }
+                finally { _profileLoading = false; }
+            }
+            string fileName = target == "ini" ? ResolveSettingsIniFileName(profile, installDir)
+                : ResolveControlsIniFileName(profile, installDir);
             SetProfileSyncStatus(saveOk
                 ? string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSavedFileFormat", "已自动保存至 {0}"), fileName)
                 : string.Format(CultureInfo.CurrentCulture, TextOr("portProfileSaveFailedFormat", "保存失败：{0}"), saveError));
@@ -1166,6 +1212,7 @@ public sealed partial class LaunchParamsPane
 
     private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
     {
+        if (GameSettingsSession.IsRunning || profile != _activeProfile || _activeRepo != LauncherRuntime.Settings.Ui.SelectedRepo) return;
         SoundRequested?.Invoke(this, "selected");
         var settings = LauncherRuntime.Settings;
         bool touchedIni = false;
@@ -1173,6 +1220,8 @@ public sealed partial class LaunchParamsPane
         bool touchedSettings = false;
 
         string? installDir = CurrentProfileInstallDir();
+        _settingsIni = LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
+        _controlsIni = LauncherControlsIni.Load(profile, installDir: installDir);
         _profileLoading = true;
         try
         {
@@ -1185,7 +1234,11 @@ public sealed partial class LaunchParamsPane
 
                 if (target == "ini")
                 {
-                    _settingsIni ??= LauncherPortIniStore.LoadSettings(profile, installDir: installDir);
+                    if (GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(_activeRepo)) is not null)
+                    {
+                        GameSettingPins.SetPin(settings, _activeRepo, profile, option, null);
+                        touchedSettings = true;
+                    }
                     if (_settingsIni.Remove(option.Section, targetKey))
                         touchedIni = true;
                 }
@@ -1234,15 +1287,15 @@ public sealed partial class LaunchParamsPane
         var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
         bool modified = LauncherPortProfiles.IsModified(profile, binding.Option, stored, _settingsIni, _controlsIni);
         if (binding.ModifiedDot is not null)
-            binding.ModifiedDot.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+            binding.ModifiedDot.Visibility = modified && !_pinButtons.ContainsKey(binding.Option.Key) ? Visibility.Visible : Visibility.Collapsed;
         if (binding.ResetButton is not null)
             binding.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RefreshDependsOnStates()
     {
-        if (_activeProfile is null || _activeOptionBindings.Count == 0)
-            return;
+        if (_activeProfile is null) return;
+        GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, _activeProfile, CurrentLocale, _loc);
 
         var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
         string Lookup(string key)
@@ -1255,9 +1308,18 @@ public sealed partial class LaunchParamsPane
 
         foreach (OptionBinding binding in _activeOptionBindings)
         {
-            if (binding.Option.DependsOn is null)
-                continue;
-            bool enabled = LauncherPortProfiles.EvaluateCondition(binding.Option.DependsOn, Lookup);
+            bool readOnly = GameSettingControls.ReadOnly(binding.Option) || (GameSettingsSession.IsRunning
+                && VodkaConsolePreset.Supports(_activeRepo, _activeProfile, binding.Option));
+            bool enabled = !readOnly && LauncherPortProfiles.EvaluateCondition(binding.Option.DependsOn, Lookup);
+            if (_pinButtons.TryGetValue(binding.Option.Key, out var pin))
+            {
+                pin.Refresh();
+                if (!enabled && GameSettingPins.PinnedValue(_activeProfile, binding.Option, stored) is null)
+                    pin.Button.IsEnabled = false;
+            }
+            if (binding.ResetButton is { } reset) reset.IsEnabled = !readOnly;
+            if (binding.Aspect is { } aspect) aspect.IsEnabled = enabled;
+            if (binding.RowRoot is Panel panel) panel.IsHitTestVisible = !readOnly;
             if (binding.InputControl is Control ctrl)
                 ctrl.IsEnabled = enabled;
             binding.RowRoot.Opacity = enabled ? 1.0 : 0.52;
@@ -1431,6 +1493,7 @@ public sealed partial class LaunchParamsPane
     {
         var stops = new List<Control>
         {
+            ProfilePins,
             ProfileReloadButton,
             ProfileOpenDirButton,
             ProfileShareButton,
@@ -1460,7 +1523,7 @@ public sealed partial class LaunchParamsPane
 
     private Control? FindPortProfileHorizontalStop(Control focused, int direction)
     {
-        Control[] headerRow = [ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton, ProfileQuickButton];
+        Control[] headerRow = [ProfilePins, ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton, ProfileQuickButton];
         int headerIdx = Array.IndexOf(headerRow, focused);
         if (headerIdx >= 0)
         {

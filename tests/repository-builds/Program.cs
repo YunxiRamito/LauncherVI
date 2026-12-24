@@ -32,6 +32,17 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--game-setting-pins"])
+{
+    try
+    {
+        GameSettingPinChecks.Run(removalDataDir, Check);
+        Console.WriteLine($"Game setting pins: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--bogdy"])
 {
     try

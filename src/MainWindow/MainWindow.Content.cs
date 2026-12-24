@@ -31,10 +31,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(SettingsButton, settings);
         ToolTipService.SetToolTip(SettingsButton, settings);
         AutomationProperties.SetName(LaunchButton, LaunchLabel.Text);
-        string forceStopLabel = _text.Get("launchForceStop");
-        ForceStopLabel.Text = forceStopLabel;
-        AutomationProperties.SetName(ForceStopButton, forceStopLabel);
-        ToolTipService.SetToolTip(ForceStopButton, forceStopLabel);
+        UpdateGameStopLabel();
         string paramsLabel = _text.Get("paramsFlyoutHeading");
         AutomationProperties.SetName(ParamsButton, paramsLabel);
         ToolTipService.SetToolTip(ParamsButton, paramsLabel);

@@ -20,6 +20,8 @@ public sealed partial class MainWindow
     private LauncherTrayMenu? _trayMenu;
     private DispatcherQueueTimer? _trayMemoryTimer;
     private bool _exitRequested;
+    private bool _waitingForGameExit;
+    private bool _handledExitGame;
     private bool _trayHintShown;
     private bool _closePromptOpen;
     private bool _uiMemoryReleased;
@@ -53,6 +55,11 @@ public sealed partial class MainWindow
 
     private void Window_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (_waitingForGameExit && !_closingForExplicitUpdate && !Environment.HasShutdownStarted)
+        {
+            args.Cancel = true;
+            return;
+        }
         if (_exitRequested || _tray is null)
             return;
 
@@ -262,6 +269,45 @@ public sealed partial class MainWindow
         _tray?.Dispose();
         _tray = null;
 
+        _ = FinishTrayExitAsync(_gameProcess);
+    }
+
+    private async Task FinishTrayExitAsync(Process? target)
+    {
+        // Keep the watcher alive during the grace period. Cancelling its lifetime first
+        // could dispose the tracked handle before we can finish an unresponsive game.
+        if (target is not null && Engine.LauncherProcess.IsRunningNoPump(target) && !Environment.HasShutdownStarted)
+        {
+            _waitingForGameExit = true;
+            try
+            {
+                if (CancellingDeployment) CancelPendingLaunch(null);
+                if (!_closeRequests.Requested(target))
+                    _closeRequests.Record(target, TryRequestGameClose(target), Environment.TickCount64);
+                if (ReferenceEquals(_gameProcess, target) && !_closed && !_closingForExplicitUpdate)
+                {
+                    SetLaunchHint(WaitingForGameExit);
+                    UpdateForceStopButton();
+                }
+                // Use the existing close deadline if Stop was already clicked.
+                while (!_closed && !_closingForExplicitUpdate && ReferenceEquals(_gameProcess, target)
+                    && Engine.LauncherProcess.IsRunningNoPump(target))
+                {
+                    int remaining = _closeRequests.RemainingGraceMs(target, Environment.TickCount64);
+                    if (remaining == 0) break;
+                    await Task.Delay(Math.Min(40, remaining));
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException or COMException or AggregateException)
+            {
+                Engine.LauncherLog.Write("tray", $"请求游戏退出失败，继续关闭启动器：{error.GetType().Name}");
+            }
+            finally { _waitingForGameExit = false; }
+        }
+        if (_closed || _closingForExplicitUpdate) return;
+        if (target is not null && ReferenceEquals(_gameProcess, target))
+            KillTrackedPortProcesses(target, "退出启动器");
+        _handledExitGame = true;
         try { _lifetime.Cancel(); } catch { }
 
         // Defer Close/Exit onto the next dispatcher turn so an active ContentDialog
@@ -313,7 +359,7 @@ public sealed partial class MainWindow
             // 主项跟着启动状态变：运行中（含正在部署/等待游戏进程）显示「停止」。
             bool running = _launchInFlight || _inlineLaunchLoading || Engine.LauncherProcess.IsRunningNoPump(_gameProcess);
             _trayMenu.SetPrimary(running ? "\uE71A" : "\uE768",
-                _text.Get(running ? "trayStop" : "trayStart"));
+                running ? GameStopLabel : _text.Get("trayStart"));
             _trayMenu.Show();
         }
         catch (Exception error)

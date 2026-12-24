@@ -118,6 +118,60 @@ internal static class PresetChecks
         File.WriteAllText(Path.Combine(LauncherPaths.DataDir, "workshop-presets", $"{Guid.NewGuid():N}.json"), "{");
         check(LauncherPresets.ListLocal().Any(x => x.IsBackup), "corrupt local entry does not hide backups");
 
+        // Pin metadata stays on this installation. The transfer schema remains option keys and values only.
+        var upscale = profile.AllOptions().Single(o => o.Key == "upscaler");
+        var reflex = profile.AllOptions().Single(o => o.Key == "reflex");
+        void Pin(PortProfileOption option, string? value) =>
+            GameSettingPins.SetPin(settings.SetPortProfileValue, repo, profile, option, value);
+        string? Pinned(PortProfileOption option) => GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo));
+        string? Shared(string key) => PortIniDocument.Load(ini).Get("picture", key);
+        PresetData Graphics(string value) => capture with { Settings = new() { ["upscaler"] = value } };
+        File.WriteAllText(ini, "[picture]\r\nupscaler = fsr\r\nreflex = off\r\nhdr = off\r\nunknown = keep\r\n");
+        Pin(upscale, "dlss");
+        Pin(reflex, "boost");
+        var pinnedSnapshot = LauncherPresets.Capture()!;
+        check(pinnedSnapshot.Settings["upscaler"] == "dlss" && pinnedSnapshot.Settings["reflex"] == "boost" &&
+            !pinnedSnapshot.Settings.Keys.Any(k => k.StartsWith("gamePin.") || k.StartsWith("LARP_")),
+            "export includes effective values but never local pin metadata");
+        var injected = LauncherPresets.Preview(capture with { Settings = new() {
+            ["gamePin.upscaler"] = "fsr", ["LARP_UPSCALER"] = "dlss" } }, "en");
+        check(injected.Changes.All(c => !c.Supported) &&
+            Rejected(() => LauncherPresets.Apply(injected, injected.Source.Settings.Keys, true)),
+            "downloaded presets cannot choose pin metadata or environment keys");
+        var samePin = LauncherPresets.Preview(Graphics("dlss"), "en");
+        check(samePin.Changes.Single() is { Pinned: true, CanPin: true, Changed: true, ChangedWhenPinned: false },
+            "same effective value can still be applied to the shared game file");
+        LauncherPresets.Apply(samePin, ["upscaler"]);
+        check(Shared("upscaler") == "dlss" && Pinned(upscale) is null && Pinned(reflex) == "boost" &&
+            Shared("reflex") == "off" && Shared("unknown") == "keep",
+            "default apply clears only the selected pin and preserves unrelated preferences");
+        var sameShared = LauncherPresets.Preview(Graphics("dlss"), "zh-Hant");
+        check(sameShared.Changes.Single() is { Pinned: false, Changed: false, ChangedWhenPinned: true },
+            "explicit pin is available for an otherwise identical value");
+        Pin(upscale, "dlss");
+        check(Rejected(() => LauncherPresets.Apply(sameShared, ["upscaler"], true)),
+            "pin-only state changes invalidate preview even if effective values match");
+        Pin(upscale, null);
+        var beforePin = File.ReadAllBytes(ini);
+        LauncherPresets.Apply(LauncherPresets.Preview(Graphics("fsr"), "ja"), ["upscaler"], true);
+        check(beforePin.SequenceEqual(File.ReadAllBytes(ini)) && Pinned(upscale) == "fsr" &&
+            LauncherPresets.Capture()!.Settings["upscaler"] == "fsr", "explicit pin leaves the shared file untouched");
+        var mixed = capture with { Settings = new() { ["upscaler"] = "xess", ["hdr"] = "on" } };
+        LauncherSettingsStore.FailSave = true;
+        check(Rejected(() => LauncherPresets.Apply(LauncherPresets.Preview(mixed, "en"), mixed.Settings.Keys, true))
+            && Pinned(upscale) == "fsr" && beforePin.SequenceEqual(File.ReadAllBytes(ini)),
+            "failed pin persistence rolls back both the previous pin and shared file");
+        check(Rejected(() => LauncherPresets.Apply(LauncherPresets.Preview(mixed, "en"), mixed.Settings.Keys))
+            && Pinned(upscale) == "fsr" && beforePin.SequenceEqual(File.ReadAllBytes(ini)),
+            "failed unpin persistence restores previous pin and shared file");
+        LauncherSettingsStore.FailSave = false;
+        LauncherPresets.Apply(LauncherPresets.Preview(mixed, "en"), mixed.Settings.Keys, true);
+        check(Pinned(upscale) == "xess" && Shared("upscaler") == "dlss" && Shared("hdr") == "on",
+            "mixed apply pins supported fields and writes ordinary fields normally");
+        LauncherPresets.Apply(LauncherPresets.Preview(Graphics("default"), "en"), ["upscaler"], true);
+        check(Pinned(upscale) is null && Shared("upscaler") is null && Pinned(reflex) == "boost",
+            "engine defaults cannot be force-pinned");
+
         settings.Ui.SelectedRepo = "test/builds";
         settings.Ui.SelectedVersion = "build-b";
         LauncherRuntime.RepositoryCatalog = new RepositoryCatalog

@@ -45,6 +45,9 @@ public sealed partial class ModsPane : UserControl
     public ModsPane()
     {
         InitializeComponent();
+        Loaded += (_, _) => { GameSettingsSession.Changed += ShowSessionMode; ShowSessionMode(); };
+        Unloaded += (_, _) => GameSettingsSession.Changed -= ShowSessionMode;
+        if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
         if (ModMotionEnabled)
             WorkshopModsHost.ChildrenTransitions = new TransitionCollection
             {
@@ -68,10 +71,18 @@ public sealed partial class ModsPane : UserControl
     internal event Action<Button>? FocusButtonCreated;
     internal event Action<Button>? FocusButtonRemoved;
 
+    private void ShowSessionMode()
+    {
+        SafeModeNote.Visibility = GameSettingsSession.SafeMode ? Visibility.Visible : Visibility.Collapsed;
+        SafeModeNote.Text = GameSettingsSession.SafeMode
+            ? GameSettingsSession.Repo + " · " + T("gamePinSafe", "") : "";
+    }
+
     internal void ApplyLocalization(LauncherText text)
     {
         _text = text;
         _language = text.Language;
+        ShowSessionMode();
         ToolTipService.SetToolTip(ModSearch, T("modsSubtitle", ""));
         ImportLocalButtonText.Text = T("modsImportLocal", "导入本地 Mod");
         OpenWorkshopButtonText.Text = T("modsOpenWorkshop", "前往创意工坊");

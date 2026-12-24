@@ -554,7 +554,7 @@ internal static class LauncherPortProfiles
         string? overrideJson = version?.LaunchProfileJson ?? record?.LaunchProfileJson ?? ReadDiskOverrideJson(portDir);
         if (!string.IsNullOrWhiteSpace(overrideJson))
         {
-            if (TryResolveOverride(overrideJson, catalog, variant, out PortLaunchProfile? overridden))
+            if (TryResolveOverride(overrideJson, catalog, variant, repo, version?.Name, out PortLaunchProfile? overridden))
                 return overridden;
         }
 
@@ -624,6 +624,8 @@ internal static class LauncherPortProfiles
         ControlsIniDocument? controlsIni = null)
     {
         string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+        if (storedValues is { Count: > 0 } && GameSettingPins.PinnedValue(profile, option, storedValues) is { } pinned)
+            return pinned;
         string? raw = option.Target.ToLowerInvariant() switch
         {
             "ini" => settingsIni?.Get(option.Section, targetKey),
@@ -704,7 +706,7 @@ internal static class LauncherPortProfiles
         IReadOnlyDictionary<string, string> baseEnv,
         IReadOnlyDictionary<string, string> storedValues,
         string installDir, string dataDir, string gameDir,
-        IReadOnlySet<string>? protectedEnvKeys = null)
+        IReadOnlySet<string>? protectedEnvKeys = null, bool disableUpscaler = false)
     {
         var env = new Dictionary<string, string>(baseEnv, StringComparer.Ordinal);
         var joinedEnv = new Dictionary<string, (string Separator, List<string> Tokens)>(StringComparer.Ordinal);
@@ -767,6 +769,7 @@ internal static class LauncherPortProfiles
                 env[envKey] = string.Join(bucket.Separator, bucket.Tokens);
         }
 
+        GameSettingPins.Apply(profile, storedValues, env, protectedEnvKeys, disableUpscaler);
         return env;
     }
 
@@ -778,7 +781,7 @@ internal static class LauncherPortProfiles
     internal static LaunchPlan ApplyToLaunchPlan(PortLaunchProfile profile, LaunchPlan plan,
         IReadOnlyDictionary<string, string> storedValues, string installDir, string dataDir, string gameDir,
         PortThemeContext? theme = null, bool applySidecars = true,
-        IReadOnlySet<string>? protectedEnvKeys = null)
+        IReadOnlySet<string>? protectedEnvKeys = null, bool disableUpscaler = false)
     {
         var args = new List<string>(plan.Args);
         var passthroughArgs = new List<string>();
@@ -795,6 +798,9 @@ internal static class LauncherPortProfiles
             PortProfileOption? opt = profile.FindOption(key);
             if (opt is null)
                 return storedValues.TryGetValue(key, out string? raw) ? raw : string.Empty;
+            if (GameSettingPins.EnvKey(profile, opt) is { Length: > 0 } name &&
+                GameSettingPins.ExplicitValue(name, env, args) is { } explicitValue)
+                return explicitValue;
             return ResolveEffectiveValue(profile, opt, storedValues, settingsIni);
         }
 
@@ -946,6 +952,7 @@ internal static class LauncherPortProfiles
             }
         }
 
+        envApplied += GameSettingPins.Apply(profile, storedValues, env, protectedEnvKeys, disableUpscaler, args);
         IReadOnlyList<string> sidecarNotes = applySidecars
             ? SyncSidecarsInternal(profile, storedValues, settingsIni, installDir, dataDir, gameDir, skipMfgSidecar)
             : [];
@@ -993,8 +1000,13 @@ internal static class LauncherPortProfiles
     {
         suppressSidecar = false;
 
-        string generator = (settingsIni?.Get(rule.XessSection, rule.XessGeneratorKey) ?? string.Empty).Trim();
-        string generation = (settingsIni?.Get(rule.XessSection, rule.XessGenerationKey) ?? string.Empty).Trim();
+        string EffectivePictureValue(string key)
+        {
+            string value = valueOf(key);
+            return value.Length > 0 ? value : (settingsIni?.Get(rule.XessSection, key) ?? string.Empty).Trim();
+        }
+        string generator = EffectivePictureValue(rule.XessGeneratorKey);
+        string generation = EffectivePictureValue(rule.XessGenerationKey);
         if (string.Equals(generator, "xess", StringComparison.OrdinalIgnoreCase))
         {
             suppressSidecar = true;
@@ -1422,7 +1434,7 @@ internal static class LauncherPortProfiles
     }
 
     private static bool TryResolveOverride(string rawJson, IReadOnlyList<PortLaunchProfile> catalog,
-        PortLaunchProfile? variant, out PortLaunchProfile? profile)
+        PortLaunchProfile? variant, string? repo, string? version, out PortLaunchProfile? profile)
     {
         PortLaunchProfile? Lookup(string id) =>
             variant is not null && id.Equals("vodka-08", StringComparison.OrdinalIgnoreCase)
@@ -1476,6 +1488,7 @@ internal static class LauncherPortProfiles
             return true;
         }
 
+        GameSettingPins.UpgradeNerrProfile(obj, repo, version);
         profile = ParseProfile(obj);
         return profile is not null;
     }

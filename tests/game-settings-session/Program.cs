@@ -1,0 +1,138 @@
+using System.Diagnostics;
+using LauncherVI;
+using LauncherVI.Engine;
+
+int checks = 0;
+void Check(bool ok, string reason)
+{
+    if (!ok) throw new InvalidOperationException(reason);
+    checks++;
+}
+
+const string banner = "SAFE MODE: crash-recovery overrides for this run only";
+const string strict = "SAFE MODE (strict): crash-recovery overrides for this run only";
+foreach (var line in new[] { banner, strict })
+{
+    Check(LarpSafeMode.IsBanner(line), "stdout");
+    Check(LarpSafeMode.IsBanner("[INFO ] 12:00 INFO larp::safe_mode: " + line), "tracing");
+}
+Check(!LarpSafeMode.IsBanner("safe mode: LARP_SAFE_MODE=0 refused the automatic Safe Mode request"), "refusal");
+Check(!LarpSafeMode.IsBanner("previous run printed " + banner), "unrelated output");
+
+const string header = "larp-safe-mode-marker=1";
+const string path = @"\\?\D:\Game=1\game.exe";
+const string marker = $"{header}\npath={path}\nsize=10\nmodified=100\n";
+bool Matches(string text) => LarpSafeMode.Matches(text, path, 10, DateTime.UnixEpoch.AddTicks(1));
+Check(Matches(marker) && Matches(marker.Replace("\n", "\r\n")), "Larp marker fields");
+Check(!Matches(marker.Replace("=1\npath", "=2\npath")), "unknown marker version");
+Check(!Matches(marker.Replace("game.exe", "other.exe")), "other executable");
+Check(!Matches(marker.Replace("size=10", "size=11")), "size mismatch");
+Check(!Matches(marker.Replace("modified=100", "modified=101")), "timestamp mismatch");
+Check(!Matches(marker + "size=10") && !Matches(marker + "extra=1") && !Matches(header), "malformed marker");
+
+var plan = new LaunchPlan
+{
+    Exe = "larp.exe", Args = ["run", @"Game\game.exe", "--execute"],
+    Env = new() { ["LARP_SAFE_MODE"] = "", ["LARP_SAFE_STRICT"] = "" },
+    Workdir = Path.Combine(Environment.GetEnvironmentVariable("GTAVI_TMP") ?? Path.GetTempPath(),
+        "session-" + Guid.NewGuid().ToString("N")),
+};
+Check(LarpSafeMode.EnvironmentFor(plan, LarpSafeMode.Choice.NormalOnce)["LARP_SAFE_MODE"] == "0"
+    && plan.Env["LARP_SAFE_MODE"] == "", "per-start opt-out must not carry into retries");
+plan.Env["LARP_SAFE_MODE"] = "off";
+Check(LarpSafeMode.EnvironmentFor(plan, LarpSafeMode.Choice.Safe)["LARP_SAFE_MODE"] == "", "restore automatic budgets");
+plan.Env["LARP_SAFE_MODE"] = "yes";
+Check(LarpSafeMode.EnvironmentFor(plan, LarpSafeMode.Choice.NormalOnce)["LARP_SAFE_MODE"] == "yes", "explicit safe");
+plan.Env["LARP_SAFE_MODE"] = "";
+plan.Args.Add("--safe-strict");
+Check(LarpSafeMode.ExplicitlySafe(plan), "strict command line");
+plan.Args.Insert(3, "--");
+Check(!LarpSafeMode.ExplicitlySafe(plan), "title arguments");
+try
+{
+    LarpSafeMode.EnvironmentFor(plan, LarpSafeMode.Choice.Cancel);
+    throw new InvalidOperationException("cancel continued to process creation");
+}
+catch (OperationCanceledException) { checks++; }
+
+if (OperatingSystem.IsWindows())
+{
+    string game = Path.Combine(plan.Workdir, "Game");
+    string file = Path.Combine(game, "game.exe");
+    string cache = game + ".larp-cache";
+    string custom = Path.Combine(plan.Workdir, "Custom");
+    string local = Path.Combine(plan.Workdir, "Local");
+    try
+    {
+        Directory.CreateDirectory(game);
+        File.WriteAllText(file, "test");
+        long ns = (File.GetLastWriteTimeUtc(file).Ticks - DateTime.UnixEpoch.Ticks) * 100;
+        string record = $"{header}\npath=\\\\?\\{file}\nsize=4\nmodified={ns}\n";
+        void WriteMarker(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "safe-mode.marker"), record);
+        }
+        plan.Env["LOCALAPPDATA"] = local;
+        plan.Env["LARP_CACHE_DIR"] = "";
+        plan.Env["LARP_GAME_DIR"] = game;
+        WriteMarker(cache);
+        Check(LarpSafeMode.HasMatchingMarker(plan), "default game sibling");
+        plan.Env["LARP_CACHE_DIR"] = "Custom";
+        Check(!LarpSafeMode.HasMatchingMarker(plan), "explicit cache must take priority");
+        WriteMarker(custom);
+        Check(LarpSafeMode.HasMatchingMarker(plan), "relative cache override");
+        File.WriteAllBytes(Path.Combine(custom, "safe-mode.marker"), [0xff]);
+        Check(!LarpSafeMode.HasMatchingMarker(plan), "invalid UTF-8");
+        plan.Env["LARP_CACHE_DIR"] = plan.Env["LARP_GAME_DIR"] = "";
+        WriteMarker(Path.Combine(local, "larp", "cache"));
+        Check(LarpSafeMode.HasMatchingMarker(plan), "per-user default");
+        File.AppendAllText(file, "!");
+        Check(!LarpSafeMode.HasMatchingMarker(plan), "obsolete marker after update");
+        Check(File.ReadAllText(Path.Combine(cache, "safe-mode.marker")) == record, "read only");
+    }
+    finally
+    {
+        if (Directory.Exists(plan.Workdir)) Directory.Delete(plan.Workdir, true);
+    }
+}
+
+using var first = new Process();
+using var second = new Process();
+var stops = new GameSettingsSession.StopRequests();
+Check(stops.ActionFor(first, 100) == GameSettingsSession.StopAction.Close, "request a normal exit first");
+stops.Record(first, sent: true, 100);
+Check(stops.RemainingGraceMs(first, 100) == 2000 && stops.RemainingGraceMs(first, 1600) == 500
+    && stops.RemainingGraceMs(first, 2101) == 0, "tray exit shares the first stop deadline");
+Check(stops.ActionFor(first, 101) == GameSettingsSession.StopAction.Wait
+    && stops.ActionFor(first, 2099) == GameSettingsSession.StopAction.Wait, "guard against a double click");
+Check(stops.ActionFor(first, 2100) == GameSettingsSession.StopAction.Force, "force after grace period");
+Check(stops.ActionFor(second, 2100) == GameSettingsSession.StopAction.Close, "do not force another process");
+stops.Record(second, sent: false, 2100);
+Check(stops.ActionFor(second, 2101) == GameSettingsSession.StopAction.Force, "no closeable window");
+stops.Clear(first);
+Check(!stops.Requested(first) && stops.ActionFor(first, 3100) == GameSettingsSession.StopAction.Close, "clear on exit");
+first.StartInfo.Environment.Clear();
+first.StartInfo.Environment["LARP_UPSCALER"] = "fsr";
+first.StartInfo.Environment["LARP_SHARPENING"] = "1";
+first.StartInfo.Environment["LARP_FRAME_RATE"] = "60";
+first.StartInfo.Environment["LARP_UNRELATED"] = "ignore";
+first.StartInfo.Environment["UNRELATED"] = "ignore";
+second.StartInfo.Environment.Clear();
+second.StartInfo.Environment["LARP_FRAME_GENERATION"] = "off";
+var initial = new GameSettingsSession.Run("test");
+var retry = new GameSettingsSession.Run("retry", recovery: true);
+int events = 0;
+GameSettingsSession.Changed += () => events++;
+initial.Started(first);
+Check(GameSettingsSession.IsRunning && !GameSettingsSession.SafeMode && GameSettingsSession.Overrides.Count == 3,
+    "graphics allowlist");
+Check(initial.ConfirmSafeMode() && !initial.ConfirmSafeMode() && GameSettingsSession.SafeMode, "idempotent banner");
+retry.Started(second);
+GameSettingsSession.Ended(first);
+Check(GameSettingsSession.Recovery && !GameSettingsSession.SafeMode && GameSettingsSession.Repo == "retry"
+    && GameSettingsSession.Overrides["LARP_FRAME_GENERATION"] == "off", "late previous exit");
+GameSettingsSession.Ended(second);
+Check(!retry.ConfirmSafeMode() && !GameSettingsSession.IsRunning && !GameSettingsSession.Recovery
+    && GameSettingsSession.Overrides.Count == 0 && GameSettingsSession.Repo == "" && events == 4, "exit cleanup");
+Console.WriteLine($"{checks} game session checks passed");

@@ -60,23 +60,23 @@ public sealed partial class MainWindow
             // 重试同样是"一次启动"：插件要重新拿到 Contribute / Launching / Started，
             // 否则一个启动周期里会出现两次 Exited、零次 Started。
             await BeginPluginLaunchAsync(retry, repo, string.Empty, note => LauncherLog.Write("plugins", note));
-            if (_closed || _lifetime.IsCancellationRequested || _forceStoppedByUser)
+            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser)
             {
                 EndPluginSessionIfOpen();
                 return;
             }
             var process = LauncherExe.StartDetached(retry.Exe, retry.Args, retry.Workdir, retry.Env,
                 LauncherRuntime.Settings.Ui.LogMode);
-            _gameProcess = process;
+            _gameProcess = _watchedGameProcess = process;
+            new GameSettingsSession.Run(repo).Started(process);
             MarkPluginSessionStarted(process);
             UpdateForceStopButton();
+            _ = WatchGameExitAsync(process, retry, repo, runPortDir: runPortDir);
             var settings = LauncherRuntime.Settings;
             settings.Stats.Launches++;
             settings.Stats.LastLaunchAt = DateTime.Now.ToString("o", CultureInfo.InvariantCulture);
             LauncherRuntime.Save();
             SetLaunchHint(_text.Get("launchSeriesSRetry"));
-            _watchedGameProcess = process;
-            _ = WatchGameExitAsync(process, retry, repo, runPortDir: runPortDir);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
                                           or ArgumentException or System.ComponentModel.Win32Exception)

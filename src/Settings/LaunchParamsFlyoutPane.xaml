@@ -126,22 +126,43 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="3" VerticalAlignment="Center">
-                        <TextBlock x:Name="PaneHeading" Text="画面参数" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold"
+                        <TextBlock x:Name="PaneHeading" Text="画面参数" TextTrimming="CharacterEllipsis" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource FpTitleBrush}" />
-                        <TextBlock x:Name="FlyoutMeta" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
+                        <TextBlock x:Name="FlyoutMeta" Visibility="Collapsed" FontSize="12" TextTrimming="CharacterEllipsis"
                                    Foreground="{StaticResource FpMutedBrush}" AutomationProperties.AutomationId="ParamsFlyoutMeta" />
                         <Border x:Name="ClassicMarker" Height="3" Width="26" HorizontalAlignment="Left" CornerRadius="2"
                                 Background="{StaticResource FpAccentBrush}" />
                     </StackPanel>
-                    <Button x:Name="FlyoutFullButton" Grid.Column="1" Visibility="Collapsed" Padding="6,4"
-                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpAccentStrongBrush}"
-                            FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}" Click="FlyoutFull_Click"
-                            AutomationProperties.AutomationId="ParamsFlyoutFullSettings">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <TextBlock x:Name="FlyoutFullText" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                        </StackPanel>
-                    </Button>
+                    <StackPanel x:Name="QuickActions" Grid.Column="1" Visibility="Collapsed" Orientation="Horizontal"
+                                VerticalAlignment="Center" Spacing="3">
+                        <Button x:Name="FlyoutPins" Visibility="Collapsed" Click="FlyoutPins_Click"
+                                Background="Transparent" BorderThickness="0" Height="32" Padding="6,3"
+                                Foreground="{StaticResource FpAccentStrongBrush}" AutomationProperties.AutomationId="FlyoutPins">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <FontIcon Glyph="&#xE72E;" FontSize="13" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" />
+                                <TextBlock x:Name="FlyoutPinCount" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="FlyoutWorkshop" Width="32" Height="32" Padding="0" Click="FlyoutWorkshop_Click"
+                                Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpTextBrush}"
+                                AutomationProperties.AutomationId="ParamsFlyoutWorkshop">
+                            <FontIcon Glyph="&#xE719;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                        </Button>
+                        <Button x:Name="FlyoutShare" Width="32" Height="32" Padding="0" Click="FlyoutWorkshop_Click"
+                                Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpTextBrush}"
+                                AutomationProperties.AutomationId="ParamsFlyoutShare">
+                            <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                        </Button>
+                        <Button x:Name="FlyoutFullButton" Height="32" MinWidth="32" Padding="6,4"
+                                Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpAccentStrongBrush}"
+                                FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}" Click="FlyoutFull_Click"
+                                AutomationProperties.AutomationId="ParamsFlyoutFullSettings">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock x:Name="FlyoutFullText" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                     <Button x:Name="CloseButton" Grid.Column="2" Width="32" Height="32" Padding="0"
                             Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpMutedBrush}"
                             FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}"
@@ -170,6 +191,9 @@
                     <StackPanel Spacing="14" Padding="0,0,4,10">
                         <!-- 命中专项配置档（如 VODKA / Larp-D / ReVIctory / Mandy / VIda / Larp）时覆盖右栏画面参数 -->
                         <StackPanel x:Name="PortProfileRoot" Spacing="12" Visibility="Collapsed">
+                            <TextBlock x:Name="FlyoutPinNote" Foreground="{StaticResource FpMutedBrush}" FontSize="12"
+                                       TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+
                             <Border x:Name="FlyoutKeysHost" Visibility="Collapsed" Background="{StaticResource FpListBrush}"
                                     CornerRadius="9" Padding="12,9,12,6" />
                             <StackPanel x:Name="FlyoutFields" Spacing="6">

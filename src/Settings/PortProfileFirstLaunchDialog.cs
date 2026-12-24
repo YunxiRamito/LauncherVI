@@ -166,7 +166,8 @@ internal static class PortProfileFirstLaunchDialog
         {
             foreach (var option in options.OrderBy(o => o.Key == "upscaler_mode" ? 1 : 0))
             {
-                if (!advice.Values.TryGetValue(option.Key, out var proposed) ||
+                if (GameSettingPins.PinnedValue(profile, option, storedValues) is not null ||
+                    !advice.Values.TryGetValue(option.Key, out var proposed) ||
                     !LauncherPortProfiles.EvaluateCondition(option.DependsOn, key => draftValues.GetValueOrDefault(key, ""))) continue;
                 string current = draftValues.GetValueOrDefault(option.Key, "");
                 string proposedLabel = Display(option, proposed);
@@ -261,7 +262,9 @@ internal static class PortProfileFirstLaunchDialog
         if (action == PortProfileFirstLaunchAction.AskAi) return new(action, 0);
         if (action == PortProfileFirstLaunchAction.SaveAndLaunch)
         {
-            var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, settings, settingsIni, controlsIni, installDir);
+            if (GameSettingsSession.IsRunning)
+                return new(PortProfileFirstLaunchAction.OpenFullSettings, 0, text.Get("workshopPresetGameRunning"));
+            var (saved, warning) = PersistEdits(repo, profile, options, draftValues, editedKeys, settings, installDir);
             if (warning == null) settings.MarkPortProfilePrompted(repo);
             LauncherRuntime.Save();
             return new(warning == null ? action : PortProfileFirstLaunchAction.OpenFullSettings, saved, warning);
@@ -295,20 +298,22 @@ internal static class PortProfileFirstLaunchDialog
         IReadOnlyDictionary<string, string> draftValues,
         IReadOnlySet<string> editedKeys,
         LauncherSettings settings,
-        PortIniDocument? settingsIni,
-        ControlsIniDocument? controlsIni,
         string? installDir)
     {
         if (editedKeys.Count == 0)
             return (0, null);
 
+        // The game or another editor may have changed the files while the recommendation was open.
+        PortIniDocument? settingsIni = null;
+        ControlsIniDocument? controlsIni = null;
         bool iniDirty = false;
         bool controlsDirty = false;
         int savedCount = 0;
 
         foreach (PortProfileOption option in options)
         {
-            if (!editedKeys.Contains(option.Key))
+            if (!editedKeys.Contains(option.Key) ||
+                GameSettingPins.PinnedValue(profile, option, settings.PortProfileValuesFor(repo)) is not null)
                 continue;
 
             string newValue = draftValues.TryGetValue(option.Key, out string? v) ? (v ?? string.Empty).Trim() : string.Empty;
