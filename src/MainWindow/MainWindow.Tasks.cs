@@ -46,13 +46,15 @@ public sealed partial class MainWindow
         AiChatDrawer.Toggle(AiEntry, _reduceMotion);
     }
 
-    private void ParamsButton_Click(object sender, RoutedEventArgs args)
+    private void ParamsButton_Click(object sender, RoutedEventArgs args) => OpenQuickParams();
+
+    private void OpenQuickParams(string? pageId = null)
     {
         if (ParamsFlyout.IsOpen || _launchLoadingScreenOpen)
             return;
         SetMainInteractive(false);
         SetSettingsRailVisible(false, animate: false);
-        ParamsFlyout.Open(ParamsButton, _reduceMotion);
+        ParamsFlyout.Open(ParamsButton, _reduceMotion, pageId);
         // 画面参数浮层自己有一批写死的圆角，Win10 档展开时补一遍直角。
         SyncCornerRadiiAfterLayout(ParamsFlyout);
     }

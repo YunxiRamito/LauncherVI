@@ -543,6 +543,7 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.DialogTheme = dialogTheme;
         WorkshopControl.DialogTheme = dialogTheme;
         PluginsControl.DialogTheme = dialogTheme;
+        LaunchParamsControl.DialogTheme = dialogTheme;
         GameDirectoryControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);

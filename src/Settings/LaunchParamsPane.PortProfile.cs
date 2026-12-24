@@ -18,7 +18,7 @@ namespace LauncherVI;
 /// 专项端口配置档的 JSON 驱动动态子页渲染器：
 /// 根据 <see cref="PortLaunchProfile"/> 自动生成顶卡、自适应分段子页导航、
 /// 各类选项控件（select / toggle / number / text / path / keybinds）、
-/// 支持实时关键词筛选与「仅看已修改」的高级引擎页（81 项无卡顿）以及双向磁盘同步。
+/// 支持在每个分类中按关键词和修改状态筛选，以及双向磁盘同步。
 /// 未命中任何配置档的仓库不走这里，经典界面保持 100% 不变。
 /// </summary>
 public sealed partial class LaunchParamsPane
@@ -31,6 +31,7 @@ public sealed partial class LaunchParamsPane
         internal Ellipse? ModifiedDot { get; init; }
         internal Button? ResetButton { get; init; }
         internal TextBlock? ChoiceHintText { get; init; }
+        internal ComboBox? Aspect { get; init; }
         internal required Action<string> SyncControl { get; init; }
     }
 
@@ -40,11 +41,16 @@ public sealed partial class LaunchParamsPane
         internal required OptionBinding Binding { get; init; }
         internal required FrameworkElement Container { get; init; }
         internal required string SearchText { get; init; }
+        internal required Border Divider { get; init; }
     }
 
     private sealed class SearchableSectionEntry
     {
         internal required Border Card { get; init; }
+        internal required StackPanel Body { get; init; }
+        internal required bool InitiallyExpanded { get; init; }
+        internal Button? Expander { get; init; }
+        internal required string SectionId { get; init; }
         internal required List<SearchableOptionEntry> Items { get; init; }
     }
 
@@ -61,25 +67,36 @@ public sealed partial class LaunchParamsPane
     private int _cloudProfileRefreshInFlight;
 
     private readonly Dictionary<string, bool> _sectionExpandedState = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<LaunchProfileTab> _subPageTabs = [];
+    private readonly List<FullProfileTab> _subPageTabs = [];
     private readonly List<OptionBinding> _activeOptionBindings = [];
     private readonly List<ComboBox> _profileComboBoxes = [];
     private readonly List<Control> _subPageFocusStops = [];
     private readonly List<SearchableSectionEntry> _searchableSections = [];
 
     private Border? _searchableEmptyCard;
-    private Border? _searchableModifiedBadge;
-    private TextBlock? _searchableModifiedBadgeText;
     private Button? _searchableResetAllButton;
-    private Grid? _searchableToolbarActionGrid;
-    private ColumnDefinition? _searchableToolbarCol0;
-    private ColumnDefinition? _searchableToolbarCol1;
-    private FrameworkElement? _searchableToolbarLeft;
-    private FrameworkElement? _searchableToolbarRight;
-    private int _searchableTotalCount;
+    private Button? _modifiedFilterButton;
+    private TextBlock? _optionCountLabel;
+    private Grid? _filterBar;
+    private TextBox? _filterSearch;
+    private Action? _activeFilter;
 
+    internal event Action<string>? QuickSettingsRequested;
     internal event EventHandler? SharePresetRequested;
     internal Button SharePresetButton => ProfileShareButton;
+
+    private void ProfileQuick_KeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Enter || args.Handled) return;
+        args.Handled = true;
+        ProfileQuick_Click(sender, args);
+    }
+
+    private void ProfileQuick_Click(object sender, RoutedEventArgs args)
+    {
+        if (_activeProfile is null || IsCapturingKeybind || Visibility != Visibility.Visible) return;
+        QuickSettingsRequested?.Invoke(_activeProfilePageId);
+    }
 
     private void ProfileShare_KeyDown(object sender, KeyRoutedEventArgs args)
     {
@@ -96,6 +113,9 @@ public sealed partial class LaunchParamsPane
 
     private void ApplyPortProfileLocalization()
     {
+        ProfileQuickText.Text = TextOr("paramsFlyoutOpenQuick", "打开快调");
+        ToolTipService.SetToolTip(ProfileQuickButton, ProfileQuickText.Text);
+        AutomationProperties.SetName(ProfileQuickButton, ProfileQuickText.Text);
         ProfileReloadText.Text = TextOr("portProfileReload", "刷新配置");
         ProfileOpenDirText.Text = TextOr("portProfileOpenDir", "配置目录");
         ProfileShareText.Text = TextOr("workshopPresetShare", "分享至创意工坊");
@@ -147,6 +167,9 @@ public sealed partial class LaunchParamsPane
             _profileComboBoxes.Clear();
             _subPageFocusStops.Clear();
             _searchableSections.Clear();
+            _activeFilter = null;
+            SubPageContentHost.Children.Clear();
+            ClearKeybindEditor();
 
             PortProfileHost.Visibility = Visibility.Collapsed;
             ClassicHeaderHost.Visibility = Visibility.Visible;
@@ -165,7 +188,6 @@ public sealed partial class LaunchParamsPane
             CancelKeybindCapture(playSound: false);
             _advancedSearchQuery = string.Empty;
             _advancedModifiedOnly = false;
-            _keybindsFilterQuery = string.Empty;
             _sectionExpandedState.Clear();
             ProfileSyncStatusText.Text = string.Empty;
             ProfileSyncStatusText.Visibility = Visibility.Collapsed;
@@ -191,6 +213,8 @@ public sealed partial class LaunchParamsPane
         else if (string.IsNullOrEmpty(_activeProfilePageId)
                  || !profile.Pages.Any(p => string.Equals(p.Id, _activeProfilePageId, StringComparison.OrdinalIgnoreCase)))
         {
+            _advancedModifiedOnly = false;
+            _advancedSearchQuery = string.Empty;
             _activeProfilePageId = profile.Pages[0].Id;
         }
 
@@ -203,12 +227,11 @@ public sealed partial class LaunchParamsPane
     private void UpdateProfileHeader(PortLaunchProfile profile, string repo)
     {
         string locale = CurrentLocale;
-        ProfileTitleText.Text = profile.Title(locale);
 
-        string details = string.Join("\n", new[] { profile.Badge(locale), profile.Description(locale) }
+        string details = string.Join("\n", new[] { profile.Title(locale), profile.Description(locale) }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
-        ToolTipService.SetToolTip(ProfileTitleText, details.Length > 0 ? details : null);
-        AutomationProperties.SetHelpText(ProfileTitleText, details);
+        ToolTipService.SetToolTip(ProfileRepoMetaText, details.Length > 0 ? details : null);
+        AutomationProperties.SetHelpText(ProfileRepoMetaText, details);
 
         var settings = LauncherRuntime.Settings;
         var installed = LauncherRuntime.InstalledFor(repo);
@@ -224,37 +247,15 @@ public sealed partial class LaunchParamsPane
             return;
 
         double width = ActualWidth;
-        // Keep the workshop action discoverable before expanding lower-frequency labels.
-        ProfileShareText.Visibility = width >= 485 ? Visibility.Visible : Visibility.Collapsed;
+        ProfileQuickText.Visibility = width >= 400 ? Visibility.Visible : Visibility.Collapsed;
+        ProfileShareText.Visibility = width >= 625 ? Visibility.Visible : Visibility.Collapsed;
         ProfileReloadText.Visibility = ProfileOpenDirText.Visibility =
-            width >= 740 ? Visibility.Visible : Visibility.Collapsed;
-
-        if (_searchableToolbarActionGrid is not null
-            && _searchableToolbarCol0 is not null
-            && _searchableToolbarCol1 is not null
-            && _searchableToolbarLeft is not null
-            && _searchableToolbarRight is not null)
-        {
-            bool stackToolbar = width > 0 && width < 515;
-            if (stackToolbar)
-            {
-                _searchableToolbarCol0.Width = new GridLength(1, GridUnitType.Star);
-                _searchableToolbarCol1.Width = new GridLength(0);
-                Grid.SetRow(_searchableToolbarRight, 1);
-                Grid.SetColumn(_searchableToolbarRight, 0);
-                Grid.SetColumnSpan(_searchableToolbarRight, 2);
-                _searchableToolbarRight.HorizontalAlignment = HorizontalAlignment.Left;
-            }
-            else
-            {
-                _searchableToolbarCol0.Width = new GridLength(1, GridUnitType.Star);
-                _searchableToolbarCol1.Width = GridLength.Auto;
-                Grid.SetRow(_searchableToolbarRight, 0);
-                Grid.SetColumn(_searchableToolbarRight, 1);
-                Grid.SetColumnSpan(_searchableToolbarRight, 1);
-                _searchableToolbarRight.HorizontalAlignment = HorizontalAlignment.Right;
-            }
-        }
+            width >= 885 ? Visibility.Visible : Visibility.Collapsed;
+        if (_filterBar is null || _filterSearch is null) return;
+        bool narrow = width is > 0 and < 398;
+        Grid.SetRow(_filterSearch, narrow ? 1 : 0);
+        Grid.SetColumnSpan(_filterSearch, narrow ? 3 : 1);
+        _filterBar.RowSpacing = narrow ? 6 : 0;
     }
 
     private void RebuildSubPageNav(PortLaunchProfile profile)
@@ -266,7 +267,7 @@ public sealed partial class LaunchParamsPane
 
         foreach (PortProfilePage page in profile.Pages)
         {
-            var tab = new LaunchProfileTab(page, CurrentLocale, page.IconGlyph, Resources, false, _profileMotion);
+            var tab = new FullProfileTab(page, CurrentLocale, Resources, _profileMotion);
             tab.Button.Click += SubPageTab_Click;
             tab.Button.KeyDown += (_, args) =>
             {
@@ -277,19 +278,35 @@ public sealed partial class LaunchParamsPane
             _subPageTabs.Add(tab);
         }
         UpdateSubPageNavVisuals();
-        SubPageNavRows.Children.Add(LaunchProfileTab.CreateStrip(_subPageTabs.ToArray()));
+        SubPageNavRows.Children.Add(FullProfileTab.CreateStrip(_subPageTabs.ToArray()));
     }
 
     private void SubPageTab_Click(object sender, RoutedEventArgs args)
     {
         if (sender is not Button { Tag: string pageId } || _activeProfile is null)
             return;
-        if (string.Equals(_activeProfilePageId, pageId, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        CancelKeybindCapture(playSound: false);
-        _activeProfilePageId = pageId;
+        if (string.Equals(_activeProfilePageId, pageId, StringComparison.OrdinalIgnoreCase)) return;
         SoundRequested?.Invoke(this, "select");
+        SelectProfilePage(pageId);
+    }
+
+    internal void PrepareProfilePage(string pageId)
+    {
+        CancelKeybindCapture(playSound: false);
+        _advancedSearchQuery = string.Empty;
+        _advancedModifiedOnly = false;
+        _activeProfilePageId = pageId;
+        Scroller.ChangeView(null, 0, null, true);
+    }
+
+    private void SelectProfilePage(string pageId)
+    {
+        if (_activeProfile is null || !_activeProfile.Pages.Any(page =>
+            string.Equals(page.Id, pageId, StringComparison.OrdinalIgnoreCase))) return;
+        CancelKeybindCapture(playSound: false);
+        _advancedSearchQuery = string.Empty;
+        _advancedModifiedOnly = false;
+        _activeProfilePageId = pageId;
         UpdateSubPageNavVisuals();
         RenderActiveSubPage();
         UpdatePortProfileResponsiveLayout();
@@ -326,21 +343,14 @@ public sealed partial class LaunchParamsPane
                 }
             }
 
-            foreach (PortKeybindGroup group in schema.Groups)
+            if (_controlsIni != null)
             {
-                foreach (PortKeybindAction action in group.Actions)
-                {
-                    if (IsKeybindActionModified(action, schema.DualSlot))
-                        count += 1;
-                }
+                var bindings = new KeybindAssignments(profile, _controlsIni);
+                count += schema.Groups.Sum(g => g.Actions.Count(bindings.IsModified));
             }
         }
         return count;
     }
-
-    private static int CountPageOptions(PortProfilePage page) =>
-        page.Sections.Sum(section => section.Options.Count(option =>
-            !string.Equals(option.Kind, "keybinds", StringComparison.OrdinalIgnoreCase)));
 
     private void RenderActiveSubPage()
     {
@@ -350,18 +360,14 @@ public sealed partial class LaunchParamsPane
         _profileComboBoxes.Clear();
         _subPageFocusStops.Clear();
         _searchableSections.Clear();
-        _keybindRows.Clear();
-        _keybindGroupContainers.Clear();
+        _activeFilter = null;
+        ClearKeybindEditor();
         _searchableEmptyCard = null;
-        _searchableModifiedBadge = null;
-        _searchableModifiedBadgeText = null;
         _searchableResetAllButton = null;
-        _searchableToolbarActionGrid = null;
-        _searchableToolbarCol0 = null;
-        _searchableToolbarCol1 = null;
-        _searchableToolbarLeft = null;
-        _searchableToolbarRight = null;
-        _keybindsEmptyCard = null;
+        _modifiedFilterButton = null;
+        _optionCountLabel = null;
+        _filterBar = null;
+        _filterSearch = null;
 
         if (_activeProfile is null)
             return;
@@ -379,13 +385,9 @@ public sealed partial class LaunchParamsPane
             {
                 RenderKeybindsPage(_activeProfile, page);
             }
-            else if (page.Searchable)
-            {
-                RenderSearchablePage(_activeProfile, page);
-            }
             else
             {
-                RenderStandardPage(_activeProfile, page);
+                RenderSearchablePage(_activeProfile, page);
             }
         }
         finally
@@ -397,7 +399,7 @@ public sealed partial class LaunchParamsPane
         LauncherCornerStyle.Sweep(SubPageContentHost, _rounded);
     }
 
-    private static bool ShouldRenderAsKeybindsPage(PortLaunchProfile profile, PortProfilePage page)
+    internal static bool ShouldRenderAsKeybindsPage(PortLaunchProfile profile, PortProfilePage page)
     {
         if (profile.KeybindSchema is null)
             return false;
@@ -408,348 +410,6 @@ public sealed partial class LaunchParamsPane
         }
         return page.Id.Equals("keybinds", StringComparison.OrdinalIgnoreCase)
             || page.Id.Equals("controls", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private void RenderStandardPage(PortLaunchProfile profile, PortProfilePage page)
-    {
-        string locale = CurrentLocale;
-        foreach (PortProfileSection section in page.Sections)
-        {
-            var visibleOptions = section.Options
-                .Where(o => !string.Equals(o.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (visibleOptions.Count == 0)
-                continue;
-
-            var card = CreateSectionCard(profile, section, visibleOptions, locale, compactAdvanced: false, out _);
-            SubPageContentHost.Children.Add(card);
-        }
-    }
-
-    private void RenderSearchablePage(PortLaunchProfile profile, PortProfilePage page)
-    {
-        string locale = CurrentLocale;
-        _searchableTotalCount = CountPageOptions(page);
-
-        // 顶部筛选工具条卡片：即时搜索 + 「仅看已修改」开关 + 已修改计数徽章 + 「全部恢复默认」
-        var toolbarCard = new Border
-        {
-            Style = (Style)Resources["PaneCardStyle"],
-            CornerRadius = new CornerRadius(_rounded ? 8 : 0),
-        };
-        var toolbarStack = new StackPanel { Spacing = 9 };
-
-        string pageDesc = page.Description(locale);
-        if (pageDesc.Length > 0)
-        {
-            toolbarStack.Children.Add(new TextBlock
-            {
-                Text = pageDesc,
-                Style = (Style)Resources["PaneHintStyle"],
-            });
-        }
-
-        var searchBox = new TextBox
-        {
-            Text = _advancedSearchQuery,
-            PlaceholderText = string.Format(CultureInfo.CurrentCulture,
-                TextOr("portProfileSearchPlaceholderFormat", "搜索 {0} 项参数（名称 / 键名 / 说明）…"),
-                _searchableTotalCount),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Disabled,
-        };
-        AutomationProperties.SetAutomationId(searchBox, "PortProfileSearchBox");
-        AutomationProperties.SetName(searchBox, searchBox.PlaceholderText);
-        searchBox.TextChanged += (_, _) =>
-        {
-            _advancedSearchQuery = searchBox.Text ?? string.Empty;
-            ApplyAdvancedFilter();
-        };
-        toolbarStack.Children.Add(searchBox);
-        _subPageFocusStops.Add(searchBox);
-
-        var actionGrid = new Grid { ColumnSpacing = 10, RowSpacing = 8 };
-        var col0 = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
-        var col1 = new ColumnDefinition { Width = GridLength.Auto };
-        actionGrid.ColumnDefinitions.Add(col0);
-        actionGrid.ColumnDefinitions.Add(col1);
-        actionGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        actionGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        var leftControls = new Grid { ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        leftControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        leftControls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        leftControls.ColumnDefinitions.Add(new ColumnDefinition());
-        var modifiedOnlyToggle = new ToggleSwitch
-        {
-            IsOn = _advancedModifiedOnly,
-            OnContent = string.Empty,
-            OffContent = string.Empty,
-            MinWidth = 0,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        string modifiedOnlyLabel = TextOr("portProfileModifiedOnly", "仅看已修改");
-        AutomationProperties.SetAutomationId(modifiedOnlyToggle, "PortProfileModifiedOnlyToggle");
-        AutomationProperties.SetName(modifiedOnlyToggle, modifiedOnlyLabel);
-        modifiedOnlyToggle.Toggled += (_, _) =>
-        {
-            if (_profileLoading)
-                return;
-            _advancedModifiedOnly = modifiedOnlyToggle.IsOn;
-            SoundRequested?.Invoke(this, "toggle");
-            ApplyAdvancedFilter();
-        };
-        _subPageFocusStops.Add(modifiedOnlyToggle);
-
-        var modifiedOnlyText = new TextBlock
-        {
-            Text = modifiedOnlyLabel,
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)Resources["PaneTextBrush"],
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var modifiedBadgeText = new TextBlock
-        {
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var modifiedBadge = new Border
-        {
-            CornerRadius = new CornerRadius(_rounded ? 5 : 0),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(7, 2, 7, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = modifiedBadgeText,
-        };
-        AutomationProperties.SetAutomationId(modifiedBadgeText, "PortProfileModifiedCount");
-
-        modifiedBadgeText.TextWrapping = TextWrapping.Wrap;
-        modifiedBadge.HorizontalAlignment = HorizontalAlignment.Left;
-        Grid.SetColumn(modifiedOnlyText, 1);
-        Grid.SetColumn(modifiedBadge, 2);
-        leftControls.Children.Add(modifiedOnlyToggle);
-        leftControls.Children.Add(modifiedOnlyText);
-        leftControls.Children.Add(modifiedBadge);
-        Grid.SetRow(leftControls, 0);
-        Grid.SetColumn(leftControls, 0);
-        actionGrid.Children.Add(leftControls);
-
-        var resetAllButton = new Button
-        {
-            Style = (Style)Resources["PaneSecondaryButtonStyle"],
-            CornerRadius = new CornerRadius(_rounded ? 6 : 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = CreateIconTextContent("\uE777", TextOr("portProfileResetPage", "全部恢复默认")),
-        };
-        AutomationProperties.SetAutomationId(resetAllButton, "PortProfileResetPageButton");
-        AutomationProperties.SetName(resetAllButton, TextOr("portProfileResetPage", "全部恢复默认"));
-        resetAllButton.Click += (_, _) => ResetSearchablePageToDefaults(profile, page);
-        Grid.SetRow(resetAllButton, 0);
-        Grid.SetColumn(resetAllButton, 1);
-        actionGrid.Children.Add(resetAllButton);
-        _subPageFocusStops.Add(resetAllButton);
-
-        toolbarStack.Children.Add(actionGrid);
-        toolbarCard.Child = toolbarStack;
-        SubPageContentHost.Children.Add(toolbarCard);
-
-        _searchableModifiedBadge = modifiedBadge;
-        _searchableModifiedBadgeText = modifiedBadgeText;
-        _searchableResetAllButton = resetAllButton;
-        _searchableToolbarActionGrid = actionGrid;
-        _searchableToolbarCol0 = col0;
-        _searchableToolbarCol1 = col1;
-        _searchableToolbarLeft = leftControls;
-        _searchableToolbarRight = resetAllButton;
-
-        foreach (PortProfileSection section in page.Sections)
-        {
-            var visibleOptions = section.Options
-                .Where(o => !string.Equals(o.Kind, "keybinds", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (visibleOptions.Count == 0)
-                continue;
-
-            var card = CreateSectionCard(profile, section, visibleOptions, locale, compactAdvanced: true,
-                out List<SearchableOptionEntry> searchableItems);
-            _searchableSections.Add(new SearchableSectionEntry { Card = card, Items = searchableItems });
-            SubPageContentHost.Children.Add(card);
-        }
-
-        _searchableEmptyCard = new Border
-        {
-            Style = (Style)Resources["PaneCardStyle"],
-            CornerRadius = new CornerRadius(_rounded ? 8 : 0),
-            Visibility = Visibility.Collapsed,
-            Child = new TextBlock
-            {
-                Text = TextOr("portProfileSearchEmpty", "没有匹配的参数，请尝试其他关键词或关闭「仅看已修改」。"),
-                Style = (Style)Resources["PaneHintStyle"],
-            },
-        };
-        SubPageContentHost.Children.Add(_searchableEmptyCard);
-
-        UpdateSearchableHeaderStats(profile, page);
-        ApplyAdvancedFilter();
-    }
-
-    private Border CreateSectionCard(PortLaunchProfile profile, PortProfileSection section,
-        IReadOnlyList<PortProfileOption> options, string locale, bool compactAdvanced,
-        out List<SearchableOptionEntry> searchableEntries)
-    {
-        searchableEntries = [];
-        string sectionTitle = section.Title(locale);
-        string sectionDesc = section.Description(locale);
-        bool showSectionDesc = HasDistinctDescription(sectionTitle, sectionDesc);
-
-        var card = new Border
-        {
-            Style = (Style)Resources["PaneCardStyle"],
-            CornerRadius = new CornerRadius(_rounded ? 8 : 0),
-        };
-        var cardStack = new StackPanel { Spacing = 14 };
-
-        var itemsStack = new StackPanel { Spacing = compactAdvanced ? 8 : 10 };
-        bool expanded = !section.Collapsible
-            || (_sectionExpandedState.TryGetValue(section.Id, out bool savedExpanded)
-                ? savedExpanded
-                : section.DefaultExpanded);
-        itemsStack.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-
-        if (sectionTitle.Length > 0 || showSectionDesc)
-        {
-            if (section.Collapsible)
-            {
-                var chevron = new FontIcon
-                {
-                    Glyph = expanded ? "\uE70E" : "\uE70D",
-                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                    FontSize = 11,
-                    Foreground = (Brush)Resources["PaneMutedBrush"],
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                var headerGrid = new Grid { ColumnSpacing = 8 };
-                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var titleStack = new StackPanel { Spacing = 2 };
-                if (sectionTitle.Length > 0)
-                {
-                    var titleBlock = new TextBlock
-                    {
-                        Text = sectionTitle,
-                        Style = (Style)Resources["PaneLabelStyle"],
-                    };
-                    AutomationProperties.SetHeadingLevel(titleBlock, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
-                    titleStack.Children.Add(titleBlock);
-                }
-                if (showSectionDesc)
-                {
-                    titleStack.Children.Add(new TextBlock
-                    {
-                        Text = sectionDesc,
-                        Style = (Style)Resources["PaneHintStyle"],
-                    });
-                }
-                Grid.SetColumn(titleStack, 0);
-                Grid.SetColumn(chevron, 1);
-                headerGrid.Children.Add(titleStack);
-                headerGrid.Children.Add(chevron);
-
-                var toggleBtn = new Button
-                {
-                    Style = (Style)Resources["PaneSubPagePillStyle"],
-                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                    BorderThickness = new Thickness(0),
-                    Padding = new Thickness(0, 2, 0, 2),
-                    Content = headerGrid,
-                };
-                AutomationProperties.SetAutomationId(toggleBtn, $"PortSectionToggle_{section.Id}");
-                AutomationProperties.SetName(toggleBtn, sectionTitle);
-                toggleBtn.Click += (_, _) =>
-                {
-                    bool nowExpanded = itemsStack.Visibility != Visibility.Visible;
-                    itemsStack.Visibility = nowExpanded ? Visibility.Visible : Visibility.Collapsed;
-                    chevron.Glyph = nowExpanded ? "\uE70E" : "\uE70D";
-                    _sectionExpandedState[section.Id] = nowExpanded;
-                    SoundRequested?.Invoke(this, "select");
-                };
-                cardStack.Children.Add(toggleBtn);
-                _subPageFocusStops.Add(toggleBtn);
-            }
-            else
-            {
-                var headerStack = new StackPanel { Spacing = 2 };
-                if (sectionTitle.Length > 0)
-                {
-                    var titleBlock = new TextBlock
-                    {
-                        Text = sectionTitle,
-                        Style = (Style)Resources["PaneLabelStyle"],
-                    };
-                    AutomationProperties.SetHeadingLevel(titleBlock, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
-                    headerStack.Children.Add(titleBlock);
-                }
-                if (showSectionDesc)
-                {
-                    headerStack.Children.Add(new TextBlock
-                    {
-                        Text = sectionDesc,
-                        Style = (Style)Resources["PaneHintStyle"],
-                    });
-                }
-                cardStack.Children.Add(headerStack);
-            }
-        }
-
-        for (int i = 0; i < options.Count; i++)
-        {
-            PortProfileOption option = options[i];
-            var rowContainer = new StackPanel { Spacing = compactAdvanced ? 7 : 9 };
-            if (i > 0)
-            {
-                rowContainer.Children.Add(new Border
-                {
-                    Height = 1,
-                    Background = (Brush)Resources["PaneLineBrush"],
-                    Opacity = 0.40,
-                });
-            }
-
-            OptionBinding binding = BuildOptionRow(profile, option, locale, compactAdvanced);
-            rowContainer.Children.Add(binding.RowRoot);
-            itemsStack.Children.Add(rowContainer);
-            _activeOptionBindings.Add(binding);
-
-            if (compactAdvanced)
-            {
-                string choiceHaystack = string.Join(' ', option.Choices.Select(c => $"{c.Value} {c.Label(locale)}"));
-                string searchText = string.Join(' ',
-                    option.Key,
-                    option.TargetKey,
-                    option.Label(locale),
-                    option.Description(locale),
-                    VodkaAspectEditor.Supports(profile, option) ? VodkaAspectEditor.Label(locale) : string.Empty,
-                    sectionTitle,
-                    choiceHaystack).ToLowerInvariant();
-                searchableEntries.Add(new SearchableOptionEntry
-                {
-                    Option = option,
-                    Binding = binding,
-                    Container = rowContainer,
-                    SearchText = searchText,
-                });
-            }
-        }
-
-        cardStack.Children.Add(itemsStack);
-        card.Child = cardStack;
-        return card;
     }
 
     private OptionBinding BuildOptionRow(PortLaunchProfile profile, PortProfileOption option, string locale, bool showIniKey)
@@ -778,8 +438,12 @@ public sealed partial class LaunchParamsPane
         var resetButton = new Button
         {
             Style = (Style)Resources["PaneSecondaryButtonStyle"],
-            MinHeight = 26,
-            Padding = new Thickness(6, 2, 6, 2),
+            MinHeight = 30,
+            MinWidth = 0,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Foreground = (Brush)Resources["PaneAccentBrush"],
+            Padding = new Thickness(3),
             CornerRadius = new CornerRadius(_rounded ? 5 : 0),
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = modified ? Visibility.Visible : Visibility.Collapsed,
@@ -787,7 +451,7 @@ public sealed partial class LaunchParamsPane
             {
                 Glyph = "\uE7A7",
                 FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 11.5,
+                FontSize = 14,
             },
         };
         string resetTip = TextOr("portProfileResetItem", "重置为默认");
@@ -795,7 +459,7 @@ public sealed partial class LaunchParamsPane
         AutomationProperties.SetAutomationId(resetButton, $"PortOptionReset_{option.Key}");
         AutomationProperties.SetName(resetButton, $"{label} · {resetTip}");
 
-        FrameworkElement headerBlock = BuildOptionHeader(option, label, description, modifiedDot, resetButton, showIniKey);
+        FrameworkElement headerBlock = BuildOptionHeader(option, label, description, modifiedDot, showIniKey);
 
         string kind = option.Kind.ToLowerInvariant();
         if (kind == "toggle")
@@ -811,14 +475,8 @@ public sealed partial class LaunchParamsPane
             AutomationProperties.SetAutomationId(toggle, $"PortOption_{option.Key}");
             AutomationProperties.SetName(toggle, label);
 
-            var rowGrid = new Grid { ColumnSpacing = 10 };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            Grid.SetColumn(headerBlock, 0);
-            Grid.SetColumn(toggle, 1);
-            rowGrid.Children.Add(headerBlock);
-            rowGrid.Children.Add(toggle);
+            toggle.HorizontalAlignment = HorizontalAlignment.Center;
+            var rowGrid = FullField(headerBlock, toggle, resetButton);
 
             OptionBinding binding = null!;
             binding = new OptionBinding
@@ -855,14 +513,8 @@ public sealed partial class LaunchParamsPane
             AutomationProperties.SetAutomationId(checkBox, $"PortOption_{option.Key}");
             AutomationProperties.SetName(checkBox, label);
 
-            var rowGrid = new Grid { ColumnSpacing = 10 };
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            Grid.SetColumn(headerBlock, 0);
-            Grid.SetColumn(checkBox, 1);
-            rowGrid.Children.Add(headerBlock);
-            rowGrid.Children.Add(checkBox);
+            checkBox.HorizontalAlignment = HorizontalAlignment.Center;
+            var rowGrid = FullField(headerBlock, checkBox, resetButton);
 
             OptionBinding binding = null!;
             binding = new OptionBinding
@@ -933,8 +585,7 @@ public sealed partial class LaunchParamsPane
             };
             UpdateChoiceHint(option, currentValue, locale, choiceHint);
 
-            rowStack.Children.Add(headerBlock);
-            rowStack.Children.Add(radios);
+            rowStack.Children.Add(FullField(headerBlock, radios, resetButton, wideInput: true));
             rowStack.Children.Add(choiceHint);
 
             OptionBinding binding = null!;
@@ -973,6 +624,8 @@ public sealed partial class LaunchParamsPane
         {
             var combo = new ComboBox
             {
+                FontSize = 12.5,
+                Padding = new Thickness(8, 4, 6, 4),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
             AutomationProperties.SetAutomationId(combo, $"PortOption_{option.Key}");
@@ -995,10 +648,15 @@ public sealed partial class LaunchParamsPane
             }
 
             SelectComboTag(combo, currentValue, option.DefaultValue);
+            void ShowSelectedValue() => ToolTipService.SetToolTip(combo, (combo.SelectedItem as ComboBoxItem)?.Content);
+            ShowSelectedValue();
+            combo.SelectionChanged += (_, _) => ShowSelectedValue();
+            ComboBox? aspect = null;
             if (VodkaAspectEditor.Supports(profile, option))
             {
-                ComboBox aspect = VodkaAspectEditor.Attach(combo, _activeRepo, locale);
-                rowStack.Children.Add(LaunchProfileLayout.Field(new TextBlock
+                aspect = VodkaAspectEditor.Attach(combo, _activeRepo, locale);
+                rowStack.Spacing = 12;
+                rowStack.Children.Add(FullField(new TextBlock
                 {
                     Text = VodkaAspectEditor.Label(locale),
                     FontSize = 13,
@@ -1006,6 +664,7 @@ public sealed partial class LaunchParamsPane
                     Foreground = (Brush)Resources["PaneTextBrush"],
                     TextWrapping = TextWrapping.Wrap,
                 }, aspect));
+                rowStack.Children.Add(new Border { Height = 1, Background = (Brush)Resources["PaneLineBrush"], Opacity = 0.5 });
                 _profileComboBoxes.Add(aspect);
                 _subPageFocusStops.Add(aspect);
             }
@@ -1017,7 +676,7 @@ public sealed partial class LaunchParamsPane
             };
             UpdateChoiceHint(option, currentValue, locale, choiceHint);
 
-            rowStack.Children.Add(LaunchProfileLayout.Field(headerBlock, combo));
+            rowStack.Children.Add(FullField(headerBlock, combo, resetButton));
             rowStack.Children.Add(choiceHint);
 
             OptionBinding binding = null!;
@@ -1026,6 +685,7 @@ public sealed partial class LaunchParamsPane
                 Option = option,
                 RowRoot = rowStack,
                 InputControl = combo,
+                Aspect = aspect,
                 ModifiedDot = modifiedDot,
                 ResetButton = resetButton,
                 ChoiceHintText = choiceHint,
@@ -1108,7 +768,7 @@ public sealed partial class LaunchParamsPane
                 numberRow = box;
             }
 
-            rowStack.Children.Add(LaunchProfileLayout.Field(headerBlock, numberRow, option.Nullable ? 580 : 510));
+            rowStack.Children.Add(FullField(headerBlock, numberRow, resetButton, wideInput: option.Nullable));
 
             OptionBinding binding = null!;
             binding = new OptionBinding
@@ -1166,7 +826,6 @@ public sealed partial class LaunchParamsPane
         }
 
         // text / path
-        rowStack.Children.Add(headerBlock);
         bool isPath = kind == "path";
         var textBox = new TextBox
         {
@@ -1238,13 +897,13 @@ public sealed partial class LaunchParamsPane
             Grid.SetColumn(browseBtn, 1);
             pathGrid.Children.Add(textBox);
             pathGrid.Children.Add(browseBtn);
-            rowStack.Children.Add(pathGrid);
+            rowStack.Children.Add(FullField(headerBlock, pathGrid, resetButton, wideInput: true));
             _subPageFocusStops.Add(textBox);
             _subPageFocusStops.Add(browseBtn);
         }
         else
         {
-            rowStack.Children.Add(textBox);
+            rowStack.Children.Add(FullField(headerBlock, textBox, resetButton));
             _subPageFocusStops.Add(textBox);
         }
 
@@ -1253,101 +912,45 @@ public sealed partial class LaunchParamsPane
     }
 
     private FrameworkElement BuildOptionHeader(PortProfileOption option, string label, string description,
-        Ellipse modifiedDot, Button resetButton, bool showIniKey)
+        Ellipse modifiedDot, bool showIniKey)
     {
-        var outer = new StackPanel { Spacing = 2, MinWidth = 0 };
-
-        var titleGrid = new Grid { ColumnSpacing = 6 };
-        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        titleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var leftFlow = new StackPanel { Spacing = 2, MinWidth = 0 };
-        var topLine = new Grid { ColumnSpacing = 5 };
-        topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        topLine.ColumnDefinitions.Add(new ColumnDefinition());
-        topLine.Children.Add(modifiedDot);
-        var name = new TextBlock
+        var outer = new StackPanel { Spacing = 2 };
+        var title = new Grid { ColumnSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+        title.ColumnDefinitions.Add(new ColumnDefinition());
+        title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        title.Children.Add(new TextBlock
         {
-            Text = label,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)Resources["PaneTextBrush"],
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Grid.SetColumn(name, 1);
-        topLine.Children.Add(name);
-        leftFlow.Children.Add(topLine);
+            Text = label, FontSize = 14, FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)Resources["PaneTextBrush"], TextWrapping = TextWrapping.Wrap,
+        });
+        Grid.SetColumn(modifiedDot, 1);
+        title.Children.Add(modifiedDot);
+        outer.Children.Add(title);
 
-        if (option.AtLaunch)
+        string key = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
+        string hint = string.Join("  ·  ", new[]
         {
-            var badge = new Border
+            showIniKey && !string.Equals(key, label, StringComparison.OrdinalIgnoreCase) ? key : string.Empty,
+            FormatRangeHint(option),
+            option.AtLaunch ? TextOr("portProfileAtLaunchBadge", "重启生效") : string.Empty,
+        }.Where(part => part.Length > 0));
+        if (hint.Length > 0)
+        {
+            var meta = new TextBlock { Text = hint, Style = (Style)Resources["PaneHintStyle"], FontSize = 11 };
+            if (option.AtLaunch)
+                ToolTipService.SetToolTip(meta, TextOr("portProfileAtLaunchTooltip", "该项仅在下次启动游戏时生效"));
+            if (option.AtLaunch && !showIniKey && FormatRangeHint(option).Length == 0)
             {
-                Background = (Brush)Resources["PaneSurfaceBrush"],
-                BorderBrush = (Brush)Resources["PaneLineBrush"],
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(_rounded ? 4 : 0),
-                Padding = new Thickness(5, 1, 5, 1),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = TextOr("portProfileAtLaunchBadge", "重启生效"),
-                    FontSize = 10.5,
-                    Foreground = (Brush)Resources["PaneMutedBrush"],
-                },
-            };
-            ToolTipService.SetToolTip(badge, TextOr("portProfileAtLaunchTooltip", "该项仅在下次启动游戏时生效"));
-            topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            topLine.HorizontalAlignment = HorizontalAlignment.Left;
-            Grid.SetColumn(badge, 2);
-            topLine.Children.Add(badge);
-        }
-
-        string rangeHint = FormatRangeHint(option);
-        if (rangeHint.Length > 0)
-        {
-            leftFlow.Children.Add(new TextBlock
-            {
-                Text = rangeHint,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 11,
-                Foreground = (Brush)Resources["PaneMutedBrush"],
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-        }
-
-        if (showIniKey)
-        {
-            string keyName = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
-            if (!string.Equals(keyName, label, StringComparison.OrdinalIgnoreCase))
-            {
-                leftFlow.Children.Add(new TextBlock
-                {
-                    Text = keyName,
-                    FontSize = 11,
-                    FontFamily = new FontFamily("Consolas"),
-                    Foreground = (Brush)Resources["PaneMutedBrush"],
-                    Opacity = 0.85,
-                    TextWrapping = TextWrapping.Wrap,
-                });
+                title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                meta.VerticalAlignment = VerticalAlignment.Center;
+                meta.MaxWidth = 82;
+                Grid.SetColumn(meta, 2);
+                title.Children.Add(meta);
             }
+            else outer.Children.Add(meta);
         }
-
-        Grid.SetColumn(leftFlow, 0);
-        Grid.SetColumn(resetButton, 1);
-        titleGrid.Children.Add(leftFlow);
-        titleGrid.Children.Add(resetButton);
-        outer.Children.Add(titleGrid);
-
         if (HasDistinctDescription(label, description))
-        {
-            outer.Children.Add(new TextBlock
-            {
-                Text = description,
-                Style = (Style)Resources["PaneHintStyle"],
-            });
-        }
-
+            outer.Children.Add(new TextBlock { Text = description, Style = (Style)Resources["PaneHintStyle"] });
         return outer;
     }
 
@@ -1469,6 +1072,8 @@ public sealed partial class LaunchParamsPane
 
     private void CommitOptionValue(PortLaunchProfile profile, OptionBinding binding, string newValue)
     {
+        if (_activeProfile != profile || !_activeOptionBindings.Contains(binding) || _profileLoading
+            || _activeRepo != LauncherRuntime.Settings.Ui.SelectedRepo) return;
         PortProfileOption option = binding.Option;
         string target = option.Target.ToLowerInvariant();
         string targetKey = option.TargetKey.Length > 0 ? option.TargetKey : option.Key;
@@ -1538,16 +1143,7 @@ public sealed partial class LaunchParamsPane
         UpdateBindingModifiedVisual(profile, binding);
         RefreshDependsOnStates();
         UpdateSubPageNavVisuals();
-
-        PortProfilePage? activePage = profile.Pages.FirstOrDefault(p =>
-            string.Equals(p.Id, _activeProfilePageId, StringComparison.OrdinalIgnoreCase));
-        if (activePage is { Searchable: true })
-        {
-            UpdateSearchableHeaderStats(profile, activePage);
-            if (_advancedModifiedOnly)
-                ApplyAdvancedFilter();
-        }
-
+        _activeFilter?.Invoke();
         UpdatePreview();
     }
 
@@ -1567,7 +1163,7 @@ public sealed partial class LaunchParamsPane
         CommitOptionValue(profile, binding, defaultVal);
     }
 
-    private void ResetSearchablePageToDefaults(PortLaunchProfile profile, PortProfilePage page)
+    private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
     {
         SoundRequested?.Invoke(this, "selected");
         var settings = LauncherRuntime.Settings;
@@ -1628,7 +1224,6 @@ public sealed partial class LaunchParamsPane
 
         RefreshDependsOnStates();
         UpdateSubPageNavVisuals();
-        UpdateSearchableHeaderStats(profile, page);
         ApplyAdvancedFilter();
         UpdatePreview();
     }
@@ -1666,72 +1261,6 @@ public sealed partial class LaunchParamsPane
                 ctrl.IsEnabled = enabled;
             binding.RowRoot.Opacity = enabled ? 1.0 : 0.52;
         }
-    }
-
-    private void UpdateSearchableHeaderStats(PortLaunchProfile profile, PortProfilePage page)
-    {
-        if (_searchableModifiedBadge is null || _searchableModifiedBadgeText is null || _searchableResetAllButton is null)
-            return;
-
-        var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
-        int modified = LauncherPortProfiles.CountModified(profile, page, stored, _settingsIni, _controlsIni);
-
-        _searchableModifiedBadgeText.Text = string.Format(CultureInfo.CurrentCulture,
-            TextOr("portProfileModifiedCountFormat", "已修改 {0} / {1}"),
-            modified, _searchableTotalCount);
-        _searchableModifiedBadge.Background = (Brush)Resources[modified > 0 ? "PaneAccentSoftBrush" : "PaneSurfaceBrush"];
-        _searchableModifiedBadge.BorderBrush = (Brush)Resources[modified > 0 ? "PaneAccentBrush" : "PaneLineBrush"];
-        _searchableModifiedBadgeText.Foreground = (Brush)Resources[modified > 0 ? "PaneOnAccentSoftBrush" : "PaneMutedBrush"];
-        _searchableResetAllButton.IsEnabled = modified > 0;
-    }
-
-    private void ApplyAdvancedFilter()
-    {
-        if (_activeProfile is null || _searchableSections.Count == 0)
-            return;
-
-        string query = (_advancedSearchQuery ?? string.Empty).Trim().ToLowerInvariant();
-        string[] tokens = query.Length > 0
-            ? query.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
-            : [];
-        var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
-        int totalVisible = 0;
-
-        foreach (SearchableSectionEntry section in _searchableSections)
-        {
-            int sectionVisible = 0;
-            foreach (SearchableOptionEntry item in section.Items)
-            {
-                bool match = true;
-                if (_advancedModifiedOnly
-                    && !LauncherPortProfiles.IsModified(_activeProfile, item.Option, stored, _settingsIni, _controlsIni))
-                {
-                    match = false;
-                }
-                if (match && tokens.Length > 0)
-                {
-                    foreach (string token in tokens)
-                    {
-                        if (!item.SearchText.Contains(token, StringComparison.Ordinal))
-                        {
-                            match = false;
-                            break;
-                        }
-                    }
-                }
-
-                item.Container.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
-                if (match)
-                {
-                    sectionVisible += 1;
-                    totalVisible += 1;
-                }
-            }
-            section.Card.Visibility = sectionVisible > 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        if (_searchableEmptyCard is not null)
-            _searchableEmptyCard.Visibility = totalVisible == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SetProfileSyncStatus(string message)
@@ -1889,20 +1418,11 @@ public sealed partial class LaunchParamsPane
             return;
         UpdateSubPageNavVisuals();
         RefreshKeybindThemeVisuals();
-
-        PortProfilePage? activePage = _activeProfile.Pages.FirstOrDefault(p =>
-            string.Equals(p.Id, _activeProfilePageId, StringComparison.OrdinalIgnoreCase));
-        if (activePage is { Searchable: true })
-            UpdateSearchableHeaderStats(_activeProfile, activePage);
+        _activeFilter?.Invoke();
     }
 
     private void ApplyPortProfileCornerRadius()
     {
-        var badge = new CornerRadius(_rounded ? 5 : 0);
-        if (_searchableModifiedBadge is not null)
-            _searchableModifiedBadge.CornerRadius = badge;
-        if (_searchableResetAllButton is not null)
-            _searchableResetAllButton.CornerRadius = new CornerRadius(_rounded ? 6 : 0);
         ApplyKeybindCornerRadius();
     }
 
@@ -1913,6 +1433,7 @@ public sealed partial class LaunchParamsPane
             ProfileReloadButton,
             ProfileOpenDirButton,
             ProfileShareButton,
+            ProfileQuickButton,
         };
         foreach (var tab in _subPageTabs)
             stops.Add(tab.Button);
@@ -1925,12 +1446,20 @@ public sealed partial class LaunchParamsPane
             stops.Add(AddSetButton);
             stops.Add(ExtraArgsBox);
         }
-        return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
+        return stops.Where(control => control.IsEnabled && VisibleInPage(control)).ToArray();
+
+        static bool VisibleInPage(FrameworkElement control)
+        {
+            for (FrameworkElement? current = control; current is not null; current = current.Parent as FrameworkElement)
+                if (current.Visibility != Visibility.Visible)
+                    return false;
+            return true;
+        }
     }
 
     private Control? FindPortProfileHorizontalStop(Control focused, int direction)
     {
-        Control[] headerRow = [ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton];
+        Control[] headerRow = [ProfileReloadButton, ProfileOpenDirButton, ProfileShareButton, ProfileQuickButton];
         int headerIdx = Array.IndexOf(headerRow, focused);
         if (headerIdx >= 0)
         {

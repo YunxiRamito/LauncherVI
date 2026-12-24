@@ -8,6 +8,7 @@
     <UserControl.Resources>
         <!-- 默认全透明：真实颜色由 ApplyPalette 写入元素本身（StaticResource 只解析一次）。 -->
         <SolidColorBrush x:Key="FpSurfaceBrush" Color="Transparent" />
+        <SolidColorBrush x:Key="FpListBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpLineBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpTitleBrush" Color="Transparent" />
         <SolidColorBrush x:Key="FpTextBrush" Color="Transparent" />
@@ -41,6 +42,32 @@
         <StaticResource x:Key="SliderTrackValueFill" ResourceKey="FpControlAccent" />
         <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="FpControlAccentHover" />
         <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="FpControlAccentPressed" />
+        <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="FpControlAccent" />
+        <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="FpAccentSoftBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="FpSurfaceBrush" />
+        <StaticResource x:Key="ComboBoxDropDownBorderBrush" ResourceKey="FpLineBrush" />
+        <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="FpControlAccent" />
+        <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="FpControlAccent" />
+        <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="FpAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="FpAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="FpAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="FpOnAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="FpOnAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="FpOnAccentSoftBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushChecked" ResourceKey="FpAccentBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPointerOver" ResourceKey="FpAccentBrush" />
+        <StaticResource x:Key="ToggleButtonBorderBrushCheckedPressed" ResourceKey="FpAccentBrush" />
+        <Style x:Key="FpActionStyle" TargetType="Button">
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Foreground" Value="{StaticResource FpTextBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource FpLineBrush}" />
+            <Setter Property="FocusVisualPrimaryBrush" Value="{StaticResource FpAccentBrush}" />
+            <Setter Property="FocusVisualSecondaryBrush" Value="{StaticResource FpAccentSoftBrush}" />
+        </Style>
         <Style x:Key="FpLabelStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="13" />
             <Setter Property="FontWeight" Value="SemiBold" />
@@ -53,6 +80,7 @@
             <Setter Property="Foreground" Value="{StaticResource FpMutedBrush}" />
         </Style>
         <Style x:Key="FpComboStyle" TargetType="ComboBox">
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="FontSize" Value="12.5" />
@@ -95,14 +123,26 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="3" VerticalAlignment="Center">
                         <TextBlock x:Name="PaneHeading" Text="画面参数" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource FpTitleBrush}" />
-                        <Border Height="3" Width="26" HorizontalAlignment="Left" CornerRadius="2"
+                        <TextBlock x:Name="FlyoutMeta" Visibility="Collapsed" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{StaticResource FpMutedBrush}" AutomationProperties.AutomationId="ParamsFlyoutMeta" />
+                        <Border x:Name="ClassicMarker" Height="3" Width="26" HorizontalAlignment="Left" CornerRadius="2"
                                 Background="{StaticResource FpAccentBrush}" />
                     </StackPanel>
-                    <Button x:Name="CloseButton" Grid.Column="1" Width="32" Height="32" Padding="0"
+                    <Button x:Name="FlyoutFullButton" Grid.Column="1" Visibility="Collapsed" Padding="6,4"
+                            Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpAccentStrongBrush}"
+                            FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}" Click="FlyoutFull_Click"
+                            AutomationProperties.AutomationId="ParamsFlyoutFullSettings">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock x:Name="FlyoutFullText" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <FontIcon Glyph="&#xE8A7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="CloseButton" Grid.Column="2" Width="32" Height="32" Padding="0"
                             Background="Transparent" BorderThickness="0" Foreground="{StaticResource FpMutedBrush}"
                             FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}"
                             FocusVisualSecondaryBrush="{StaticResource FpAccentSoftBrush}"
@@ -110,17 +150,46 @@
                             KeyDown="CloseButton_KeyDown">
                         <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
                     </Button>
-                    <Border x:Name="FlyoutProfileNav" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,4,0"
-                            Visibility="Collapsed" Padding="3" CornerRadius="8"
-                            Background="{StaticResource FpSurfaceBrush}"
-                            AutomationProperties.AutomationId="ParamsFlyoutProfileNav" />
+                    <Grid x:Name="FlyoutProfileNav" Grid.Row="1" Grid.ColumnSpan="3" Margin="0,12,4,0"
+                          Visibility="Collapsed" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto"
+                          ColumnSpacing="6" SizeChanged="FlyoutToolbar_SizeChanged"
+                          AutomationProperties.AutomationId="ParamsFlyoutProfileNav">
+                        <ComboBox x:Name="FlyoutCategory" Style="{StaticResource FpComboStyle}" MinWidth="0"
+                                  SelectionChanged="FlyoutCategory_Changed" MaxDropDownHeight="360"
+                                  AutomationProperties.AutomationId="ParamsFlyoutCategory" />
+                        <TextBox x:Name="FlyoutSearch" Grid.Column="1" MinWidth="0" FontSize="13"
+                                 TextChanged="FlyoutSearch_Changed" AutomationProperties.AutomationId="ParamsFlyoutSearch" />
+                        <ToggleButton x:Name="FlyoutModifiedOnly" Grid.Column="2" Padding="9,4" FontSize="13"
+                                      Click="FlyoutModified_Click" FocusVisualPrimaryBrush="{StaticResource FpAccentBrush}"
+                                      AutomationProperties.AutomationId="ParamsFlyoutModifiedOnly" />
+                    </Grid>
                 </Grid>
 
                 <ScrollViewer x:Name="ParamsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollMode="Auto" IsTabStop="False">
                     <StackPanel Spacing="14" Padding="0,0,4,10">
                         <!-- 命中专项配置档（如 VODKA / Larp-D / ReVIctory / Mandy / VIda / Larp）时覆盖右栏画面参数 -->
-                        <StackPanel x:Name="PortProfileRoot" Spacing="12" Visibility="Collapsed" />
+                        <StackPanel x:Name="PortProfileRoot" Spacing="12" Visibility="Collapsed">
+                            <Border x:Name="FlyoutKeysHost" Visibility="Collapsed" Background="{StaticResource FpListBrush}"
+                                    CornerRadius="9" Padding="12,9,12,6" />
+                            <StackPanel x:Name="FlyoutFields" Spacing="6">
+                                <Grid Padding="12,0" ColumnDefinitions="*,Auto,30" ColumnSpacing="6">
+                                    <TextBlock x:Name="FlyoutFieldCount" FontSize="12" Foreground="{StaticResource FpMutedBrush}"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                    <TextBlock x:Name="FlyoutCurrent" Grid.Column="1" FontSize="12" Width="170"
+                                               TextAlignment="Center" Foreground="{StaticResource FpMutedBrush}" />
+                                </Grid>
+                                <Border Background="{StaticResource FpListBrush}" CornerRadius="9" Padding="12,0">
+                                    <StackPanel x:Name="FlyoutRows" />
+                                </Border>
+                            </StackPanel>
+                            <StackPanel x:Name="FlyoutEmpty" Visibility="Collapsed" Spacing="10" Padding="4,22">
+                                <TextBlock x:Name="FlyoutEmptyText" HorizontalAlignment="Center" TextWrapping="Wrap"
+                                           FontSize="13" Foreground="{StaticResource FpMutedBrush}" />
+                                <Button x:Name="FlyoutShowAll" Style="{StaticResource FpActionStyle}" HorizontalAlignment="Center"
+                                        Click="FlyoutShowAll_Click" AutomationProperties.AutomationId="ParamsFlyoutShowAll" />
+                            </StackPanel>
+                        </StackPanel>
 
                         <!-- 经典画面参数（未命中专项配置档时显示，保持原有行为 100% 不变） -->
                         <StackPanel x:Name="ClassicParamsRoot" Spacing="14">
@@ -256,7 +325,7 @@
                 </ScrollViewer>
 
                 <!-- 底部：立即应用 + 说明 -->
-                <Grid x:Name="ParamsFooter" Grid.Row="2" RowSpacing="8">
+                <Grid x:Name="ParamsFooter" Grid.Row="2" RowSpacing="8" BorderBrush="{StaticResource FpLineBrush}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

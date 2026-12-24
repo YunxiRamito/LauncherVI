@@ -18,6 +18,7 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class LaunchParamsPane : UserControl
 {
+    internal LauncherDialogTheme DialogTheme { get; set; }
     private Storyboard? _entranceStoryboard;
 
     // 选项集统一来自 LauncherOptionSets：与 Normalize 白名单、adapters.json 契约同源，
@@ -59,6 +60,7 @@ public sealed partial class LaunchParamsPane : UserControl
             LauncherButtonMotion.AttachFade(ProfileOpenDirText);
             LauncherButtonMotion.AttachFade(ProfileShareButton);
             LauncherButtonMotion.AttachFade(ProfileShareText);
+            LauncherButtonMotion.AttachFade(ProfileQuickText);
         }
         Loaded += (_, _) => Refresh();
         Unloaded += (_, _) => CancelKeybindCapture(playSound: false);
@@ -220,7 +222,7 @@ public sealed partial class LaunchParamsPane : UserControl
 
         ProfileHeaderCard.CornerRadius = card;
         ProfileShareButton.CornerRadius = radius;
-        SubPageNavCard.CornerRadius = card;
+        ProfileQuickButton.CornerRadius = radius;
         ProfileReloadButton.CornerRadius = radius;
         ProfileOpenDirButton.CornerRadius = radius;
         ProfileExtrasToggleButton.CornerRadius = navPill;
