@@ -16,8 +16,9 @@ bool backupsOnly = args.Length == 2 && args[1] == "--save-backups";
 bool foldersOnly = args.Length == 2 && args[1] == "--save-folders";
 bool flyoutOnly = args.Length == 2 && args[1] == "--flyout-ini";
 bool portOnly = args.Length == 2 && args[1] == "--port-operation";
-if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !flyoutOnly && !portOnly) || !Path.IsPathFullyQualified(args[0]))
-    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--flyout-ini|--port-operation].");
+bool presetsOnly = args.Length == 2 && args[1] == "--presets";
+if ((args.Length != 1 && !focused && !extrasOnly && !shadersOnly && !backupsOnly && !foldersOnly && !flyoutOnly && !portOnly && !presetsOnly) || !Path.IsPathFullyQualified(args[0]))
+    throw new ArgumentException("Pass an absolute temporary test directory on the project drive [--downloads-and-saves|--extras|--shaders-only|--save-backups|--save-folders|--flyout-ini|--port-operation|--presets].");
 
 // Never clean the caller's directory. Each run owns only this fresh child.
 string root = Path.Combine(Path.GetFullPath(args[0]), $"engine-checks-{Guid.NewGuid():N}");
@@ -427,6 +428,13 @@ async Task TestRestoreSafetyAsync(string archive)
 
 try
 {
+    if (presetsOnly)
+    {
+        PresetChecks.Run(Check);
+        await LauncherVI.PresetClientChecks.RunAsync(Check);
+        Console.WriteLine($"PASS: {passed} preset checks");
+        return;
+    }
     if (foldersOnly || args.Length == 1)
     {
         await SaveFolderChecks.Run(root, Check, SaveFixture);

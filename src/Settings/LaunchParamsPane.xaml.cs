@@ -53,6 +53,13 @@ public sealed partial class LaunchParamsPane : UserControl
     public LaunchParamsPane()
     {
         InitializeComponent();
+        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        {
+            LauncherButtonMotion.AttachFade(ProfileReloadText);
+            LauncherButtonMotion.AttachFade(ProfileOpenDirText);
+            LauncherButtonMotion.AttachFade(ProfileShareButton);
+            LauncherButtonMotion.AttachFade(ProfileShareText);
+        }
         Loaded += (_, _) => Refresh();
         Unloaded += (_, _) => CancelKeybindCapture(playSound: false);
         SizeChanged += (_, _) => UpdatePortProfileResponsiveLayout();
@@ -212,8 +219,7 @@ public sealed partial class LaunchParamsPane : UserControl
         var navPill = new CornerRadius(_rounded ? 7 : 0);
 
         ProfileHeaderCard.CornerRadius = card;
-        ProfileIconBadge.CornerRadius = card;
-        ProfileBadgePill.CornerRadius = pill;
+        ProfileShareButton.CornerRadius = radius;
         SubPageNavCard.CornerRadius = card;
         ProfileReloadButton.CornerRadius = radius;
         ProfileOpenDirButton.CornerRadius = radius;
@@ -699,6 +705,10 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void AnimateEntrance(bool reduceMotion)
     {
+        _profileMotion = !reduceMotion && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        SubPageContentHost.ChildrenTransitions = _profileMotion
+            ? new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() }
+            : null;
         _entranceStoryboard?.Stop();
         _entranceStoryboard = null;
         if (reduceMotion)

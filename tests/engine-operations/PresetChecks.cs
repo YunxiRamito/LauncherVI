@@ -1,0 +1,147 @@
+using LauncherVI.Engine;
+using LauncherVI.Mcp;
+
+internal static class PresetChecks
+{
+    internal static void Run(Action<bool, string> check)
+    {
+        static bool Rejected(Action action)
+        {
+            try { action(); return false; }
+            catch (Exception e) when (e is InvalidDataException or InvalidOperationException or IOException) { return true; }
+        }
+        const string repo = "skuza-oss/vodka";
+        var settings = LauncherRuntime.Settings;
+        settings.Ui.SelectedRepo = repo;
+        settings.Ui.SelectedVersion = "v0.8.0";
+        LauncherRuntime.RepositoryCatalog = new RepositoryCatalog
+        {
+            Repositories = [new RepositoryRecord { Repo = repo, Versions = [
+                new RepositoryVersion { Name = "v0.8.0", LaunchProfileJson = "\"vodka-08\"" },
+                new RepositoryVersion { Name = "v0.9.0", LaunchProfileJson = "\"vodka-08\"" }
+            ] }]
+        };
+
+        var profile = LauncherPortProfiles.FindById("vodka-08")!;
+        string ini = LauncherPortIniStore.ResolveSettingsIniPath(profile);
+        string keys = LauncherPortIniStore.ResolveControlsIniPath(profile);
+        Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
+        File.WriteAllText(ini, "[picture]\r\nhdr = off ; keep\r\nunknown = private\r\n");
+        File.WriteAllText(keys, "Headlights = J\r\nSensitivity = 0.27\r\n# keep this\r\n");
+        settings.SetPortProfileValue(repo, "mfgUnlocker", @"D:\private.dll");
+        settings.SetPortProfileValue(repo, "resolution", @"D:\not-a-resolution");
+        var capture = LauncherPresets.Capture()!;
+        check(capture.EndpointId == "vodka-08" && capture.Settings.Count > 100, "resolves selected build and profile");
+        check(capture.Settings["hdr"] == "off" && capture.Settings["bind.Headlights"] == "J"
+            && capture.Settings["Sensitivity"] == "0.27", "captures effective INI + bindings");
+        check(!capture.Settings.ContainsKey("resolution") && !capture.Settings.ContainsKey("mfgUnlocker")
+            && !capture.Settings.ContainsKey("unknown") && !capture.Settings.ContainsKey("useMfgUnlocker"), "no private values");
+
+        var source = capture with { Settings = new()
+        {
+            ["hdr"] = "on", ["bind.Headlights"] = "Y, Mouse3", ["vsync"] = "true", ["Sensitivity"] = "1.0"
+        } };
+        var plan = LauncherPresets.Preview(source, "en");
+        check(plan.Shared && plan.Compatibility == "exact" && plan.Changes.All(c => c.Supported && c.Changed),
+            "preview flags shared file, supported differences");
+        check(LauncherPresets.Compatibility(source with { RepositoryId = "other/vodka" }, capture) == "incompatible",
+            "repository identity is authoritative");
+        var hostile = source with { Settings = new()
+        {
+            ["hdr"] = "on", ["bind.Headlights"] = "execute", ["Sensitivity"] = "NaN", ["vsync"] = "yes",
+            ["mfgUnlocker"] = "evil", ["streamBudget"] = "9999999", ["extraArgs"] = "-x"
+        } };
+        var partial = LauncherPresets.Preview(hostile, "ja");
+        check(partial.Compatibility == "partial" && partial.Changes.Count(c => c.Supported) == 1,
+            "invalid enum, number, binding and arbitrary command skipped");
+        check(Rejected(() => LauncherPresets.Apply(partial, ["hdr", "extraArgs"])) && LauncherPresets.ListLocal().Count == 0,
+            "forged selection rejected before mutation");
+        check(Rejected(() => LauncherPresets.Preview(source with { Settings = new() { ["hdr"] = "on\nfoo=1" } }, "en")),
+            "line injection rejected");
+        check(Rejected(() => LauncherPresets.Preview(source with { SchemaVersion = 2 }, "en")), "schema gate");
+        McpToolHelpers.Running = true;
+        check(Rejected(() => LauncherPresets.Apply(plan, ["hdr"])), "running game prevents mutation");
+        McpToolHelpers.Running = false;
+        using (LauncherRuntime.PortOperation.TryEnter())
+            check(Rejected(() => LauncherPresets.Apply(plan, ["hdr"])), "busy installation prevents mutation");
+        source.Settings["bind.Headlights"] = "X";
+        check(Rejected(() => LauncherPresets.Apply(plan, ["hdr"])), "changed source invalidates prior preview");
+        source.Settings["bind.Headlights"] = "Y, Mouse3";
+        File.AppendAllText(ini, "; changed by the game\r\n");
+        check(Rejected(() => LauncherPresets.Apply(plan, ["hdr"])), "external INI change invalidates preview");
+        plan = LauncherPresets.Preview(source, "zh-CN");
+        settings.Ui.SelectedVersion = "v0.9.0";
+        var newer = LauncherPresets.Capture()!;
+        check(newer.EndpointId == "vodka-09" && LauncherPresets.Compatibility(source, newer) == "partial"
+            && LauncherPresets.Preview(source, "en").Changes.Single(c => !c.Supported).Key == "bind.Headlights",
+            "skip a legacy multi-key list for a single-key 0.9 action");
+        var bindings = source with { Settings = new() { ["bind.Headlights"] = "", ["bind.Focus"] = "J, Mouse3" } };
+        check(LauncherPresets.Compatibility(bindings, newer) == "compatible",
+            "retain explicit unbinding and both editable slots across profiles");
+        bindings.Settings["bind.Focus"] = "J, Mouse3, K";
+        bindings.Settings["bind.A"] = "";
+        check(LauncherPresets.Preview(bindings, "en").Changes.Single(c => c.Supported).Key == "bind.Headlights",
+            "skip three-key lists and empty required bindings without truncating");
+        check(LauncherPresets.Compatibility(source with { Settings = new() { ["streamBudget"] = "256", ["hdr"] = "on" } },
+            newer) == "partial", "target-specific budget minimum is enforced");
+        check(Rejected(() => LauncherPresets.Apply(plan, ["hdr"])), "switching builds invalidates a preview");
+        settings.Ui.SelectedVersion = "v0.8.0";
+        LauncherPresets.SaveLocal("Daily", capture);
+        var local = LauncherPresets.ListLocal().Single();
+        check(!local.IsBackup && local.Name == "Daily" && local.Data.Settings.Count == capture.Settings.Count,
+            "named snapshot survives round trip");
+        LauncherPresets.Apply(plan, ["hdr", "bind.Headlights", "vsync"]);
+        var changed = LauncherPresets.Capture()!;
+        check(changed.Settings["hdr"] == "on" && changed.Settings["bind.Headlights"] == "Y, Mouse3"
+            && changed.Settings["vsync"] == "true" && changed.Settings["Sensitivity"] == "0.27", "only chosen settings applied");
+        check(File.ReadAllText(ini).Contains("unknown = private") && File.ReadAllText(keys).Contains("# keep this"),
+            "unrelated data survives");
+        var backup = LauncherPresets.ListLocal().Single(x => x.IsBackup);
+        check(backup.Data.Settings.Count == 3 && backup.Data.Settings["hdr"] == "off", "automatic backup before apply");
+        LauncherPresets.Apply(LauncherPresets.Preview(backup.Data, "zh-Hant"), backup.Data.Settings.Keys);
+        check(capture.Settings.SequenceEqual(LauncherPresets.Capture()!.Settings), "restore recovers exact effective values");
+
+        var originalIni = File.ReadAllBytes(ini);
+        var originalKeys = File.ReadAllBytes(keys);
+        LauncherSettingsStore.FailSave = true;
+        check(Rejected(() => LauncherPresets.Apply(LauncherPresets.Preview(source, "en"), source.Settings.Keys))
+            && originalIni.SequenceEqual(File.ReadAllBytes(ini)) && originalKeys.SequenceEqual(File.ReadAllBytes(keys))
+            && capture.Settings.SequenceEqual(LauncherPresets.Capture()!.Settings),
+            "settings save failure rolls back both files and in-memory options");
+        LauncherSettingsStore.FailSave = false;
+        LauncherPresets.DeleteLocal(local.Id);
+        check(LauncherPresets.ListLocal().All(x => x.IsBackup) && Rejected(() => LauncherPresets.DeleteLocal("../settings")),
+            "remove by local ID only");
+        var nextPlan = LauncherPresets.Preview(source, "en");
+        File.WriteAllText(LauncherPaths.SettingsFile, "{}");
+        check(Rejected(() => LauncherPresets.Apply(nextPlan, ["vsync"])), "changed launcher settings invalidate preview");
+        File.WriteAllText(Path.Combine(LauncherPaths.DataDir, "workshop-presets", $"{Guid.NewGuid():N}.json"), "{");
+        check(LauncherPresets.ListLocal().Any(x => x.IsBackup), "corrupt local entry does not hide backups");
+
+        settings.Ui.SelectedRepo = "test/builds";
+        settings.Ui.SelectedVersion = "build-b";
+        LauncherRuntime.RepositoryCatalog = new RepositoryCatalog
+        {
+            Repositories = [new RepositoryRecord { Repo = "test/builds", Versions = [
+                new RepositoryVersion { Name = "build-a", LaunchProfileJson = "\"vodka-08\"" },
+                new RepositoryVersion { Name = "build-b", LaunchProfileJson = "\"larp-d\"" },
+                new RepositoryVersion { Name = "classic", LaunchProfileJson = "false" }
+            ] }]
+        };
+        var alternate = new PresetData(1, "test/builds", "build-a", "vodka-08", new()
+        {
+            ["resolution"] = "1280x720", ["vsync"] = "false", ["hdr"] = "on"
+        });
+        var migrated = LauncherPresets.Preview(alternate, "en");
+        check(migrated.Compatibility == "partial" && migrated.Changes.Single(c => c.Supported).Key == "resolution",
+            "same repo different declared profiles: reject changed option type or section");
+        LauncherPresets.Apply(migrated, ["resolution"]);
+        check(LauncherPresets.Capture()!.Settings["resolution"] == "1280x720", "compatible field writes to the target repository");
+        check(LauncherPresets.Compatibility(alternate with { EndpointId = "vodka" }, LauncherPresets.Capture()!) == "incompatible",
+            "unrecognised endpoint does not inherit the source build's compatibility");
+        settings.Ui.SelectedVersion = "classic";
+        check(LauncherPresets.Capture() is null, "explicit launchProfile false respected");
+        settings.Ui.SelectedRepo = "local";
+        check(LauncherPresets.Capture() is null, "classic/local ports remain untouched");
+    }
+}

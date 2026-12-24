@@ -70,6 +70,8 @@ public sealed partial class PluginsPane : UserControl
     }
 
     /// <summary>Real brushes from the settings shell; the XAML starts transparent.</summary>
+    internal LauncherDialogTheme DialogTheme { get; set; }
+
     internal void ApplyPalette(Brush card, Brush line, Brush text, Brush muted, Brush accent, Brush soft)
     {
         // 颜色没变就不重建列表：ApplyPalette 会随每次外壳重绘被调用（主题包、DPI、
@@ -813,15 +815,9 @@ public sealed partial class PluginsPane : UserControl
         });
         body.Children.Add(checkbox);
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = _text("pluginsRemoveTitle"),
-            Content = body,
-            PrimaryButtonText = _text("pluginsRemove"),
-            CloseButtonText = _text("cancel"),
-            DefaultButton = ContentDialogButton.Close,
-        };
+        var dialog = LauncherDialog.Create(XamlRoot, DialogTheme, _text("pluginsRemoveTitle"), body,
+            primaryButtonText: _text("pluginsRemove"), closeButtonText: _text("cancel"),
+            defaultButton: ContentDialogButton.Close, useNativeTitle: true);
 
         var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "plugins");
         if (shown is not { } result)

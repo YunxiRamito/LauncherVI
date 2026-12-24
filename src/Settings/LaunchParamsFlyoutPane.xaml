@@ -86,14 +86,18 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- 标题行 -->
+                <!-- Keep profile navigation reachable while scrolling long option lists. -->
                 <Grid ColumnSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="3" VerticalAlignment="Center">
-                        <TextBlock x:Name="PaneHeading" Text="画面参数" FontSize="18" FontWeight="SemiBold"
+                        <TextBlock x:Name="PaneHeading" Text="画面参数" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource FpTitleBrush}" />
                         <Border Height="3" Width="26" HorizontalAlignment="Left" CornerRadius="2"
                                 Background="{StaticResource FpAccentBrush}" />
@@ -106,9 +110,13 @@
                             KeyDown="CloseButton_KeyDown">
                         <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
                     </Button>
+                    <Border x:Name="FlyoutProfileNav" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,4,0"
+                            Visibility="Collapsed" Padding="3" CornerRadius="8"
+                            Background="{StaticResource FpSurfaceBrush}"
+                            AutomationProperties.AutomationId="ParamsFlyoutProfileNav" />
                 </Grid>
 
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                <ScrollViewer x:Name="ParamsScroller" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               VerticalScrollMode="Auto" IsTabStop="False">
                     <StackPanel Spacing="14" Padding="0,0,4,10">
                         <!-- 命中专项配置档（如 VODKA / Larp-D / ReVIctory / Mandy / VIda / Larp）时覆盖右栏画面参数 -->
@@ -248,8 +256,16 @@
                 </ScrollViewer>
 
                 <!-- 底部：立即应用 + 说明 -->
-                <StackPanel Grid.Row="2" Spacing="8">
-                    <TextBlock x:Name="ApplyHint" Style="{StaticResource FpHintStyle}"
+                <Grid x:Name="ParamsFooter" Grid.Row="2" RowSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="ApplyHint" VerticalAlignment="Center" Style="{StaticResource FpHintStyle}"
                                AutomationProperties.LiveSetting="Polite" />
                     <!-- 悬停/按下态必须显式接管：WinUI 默认 Button 模板会套用系统
                          ButtonBackgroundPointerOver（浅色主题下是白色），把这里设的实心
@@ -262,7 +278,7 @@
                          主题字典、不查控件自己的 Resources，写在 <Button.Resources> 里无效——
                          这就是「鼠标移上去整个按钮变白」的根因（主页启动按钮也有同样的问题）。
                          这里给按钮一个自带 VisualState 的模板，三态背景直接绑定浮层画刷。 -->
-                    <Button x:Name="ApplyButton" MinHeight="38" HorizontalAlignment="Stretch"
+                    <Button x:Name="ApplyButton" Grid.Row="1" MinHeight="38" HorizontalAlignment="Stretch"
                             CornerRadius="6" BorderThickness="0" FontSize="13"
                             Background="{StaticResource FpAccentBrush}"
                             Foreground="{StaticResource FpTitleBrush}"
@@ -311,7 +327,7 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
-                </StackPanel>
+                </Grid>
             </Grid>
         </Border>
     </Grid>

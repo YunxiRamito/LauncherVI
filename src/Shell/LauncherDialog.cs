@@ -106,7 +106,7 @@ internal static class LauncherDialog
 
     internal static ContentDialog Create(XamlRoot root, LauncherDialogTheme theme, string title, object content,
         string? primaryButtonText = null, string? secondaryButtonText = null, string? closeButtonText = null,
-        ContentDialogButton defaultButton = ContentDialogButton.Primary)
+        ContentDialogButton defaultButton = ContentDialogButton.Primary, bool useNativeTitle = false)
     {
         bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
         var dialog = new ContentDialog
@@ -117,7 +117,8 @@ internal static class LauncherDialog
             BorderBrush = new SolidColorBrush(theme.Line),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(theme.Rounded ? 10 : 0),
-            Title = new TextBlock
+            // Forms with a native scrolling presenter must not share a title visual across templates.
+            Title = useNativeTitle ? title : new TextBlock
             {
                 Text = title,
                 FontSize = 18,

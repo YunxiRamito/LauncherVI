@@ -180,6 +180,9 @@
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="{TemplateBinding CornerRadius}"
                                 Padding="{TemplateBinding Padding}">
+                            <Border.BackgroundTransition>
+                                <BrushTransition Duration="0:0:0.140" />
+                            </Border.BackgroundTransition>
                             <ContentPresenter Foreground="{TemplateBinding Foreground}"
                                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
@@ -279,58 +282,27 @@
             <!-- 专项端口配置模式（匹配 launch-profiles.json 时显示；未匹配仓库保持隐藏，走下方经典模式）。 -->
             <StackPanel x:Name="PortProfileHost" Spacing="10" Visibility="Collapsed"
                         AutomationProperties.AutomationId="PortProfileHost">
-                <!-- 端口配置页顶卡：配置档标题、徽章、仓库信息、磁盘同步与打开目录按钮 -->
-                <Border x:Name="ProfileHeaderCard" Style="{StaticResource PaneCardStyle}">
-                    <StackPanel Spacing="10">
-                        <Grid x:Name="ProfileHeaderGrid" ColumnSpacing="10" RowSpacing="8">
+                <!-- 版本与当前仓库常驻。紧凑宽度保留三个操作图标及其工具提示。 -->
+                <Border x:Name="ProfileHeaderCard" Padding="2,2,2,4">
+                    <StackPanel Spacing="6">
+                        <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition x:Name="ProfileHeaderCol0" Width="*" />
-                                <ColumnDefinition x:Name="ProfileHeaderCol1" Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <Grid Grid.Row="0" Grid.Column="0" ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <Border x:Name="ProfileIconBadge" Width="38" Height="38" CornerRadius="8"
-                                        Background="{StaticResource PaneAccentSoftBrush}"
-                                        BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                        VerticalAlignment="Center">
-                                    <FontIcon Glyph="&#xE9E9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                              FontSize="17" Foreground="{StaticResource PaneOnAccentSoftBrush}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-
-                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center" MinWidth="0">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <TextBlock x:Name="ProfileTitleText" FontSize="15" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource PaneTextBrush}"
-                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                                                   AutomationProperties.HeadingLevel="Level2"
-                                                   AutomationProperties.AutomationId="PortProfileTitle" />
-                                        <Border x:Name="ProfileBadgePill" Background="{StaticResource PaneAccentSoftBrush}"
-                                                BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                                CornerRadius="5" Padding="6,1" VerticalAlignment="Center"
-                                                Visibility="Collapsed">
-                                            <TextBlock x:Name="ProfileBadgeText" FontSize="11" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource PaneOnAccentSoftBrush}" />
-                                        </Border>
-                                    </StackPanel>
-                                    <TextBlock x:Name="ProfileRepoMetaText" Style="{StaticResource PaneHintStyle}"
-                                               AutomationProperties.AutomationId="PortProfileRepoMeta" />
-                                </StackPanel>
-                            </Grid>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="ProfileTitleText" FontSize="16" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaneTextBrush}" TextWrapping="Wrap"
+                                           AutomationProperties.HeadingLevel="Level2"
+                                           AutomationProperties.AutomationId="PortProfileTitle" />
+                                <TextBlock x:Name="ProfileRepoMetaText" Style="{StaticResource PaneHintStyle}"
+                                           AutomationProperties.AutomationId="PortProfileRepoMeta" />
+                            </StackPanel>
 
                             <StackPanel x:Name="ProfileHeaderActions" Grid.Row="0" Grid.Column="1"
                                         Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
                                         HorizontalAlignment="Right">
-                                <Button x:Name="ProfileReloadButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                <Button x:Name="ProfileReloadButton" Padding="10,5" Style="{StaticResource PaneSecondaryButtonStyle}"
                                         Click="ProfileReload_Click"
                                         AutomationProperties.AutomationId="PortProfileReloadButton">
                                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -339,7 +311,7 @@
                                         <TextBlock x:Name="ProfileReloadText" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="ProfileOpenDirButton" Style="{StaticResource PaneSecondaryButtonStyle}"
+                                <Button x:Name="ProfileOpenDirButton" Padding="10,5" Style="{StaticResource PaneSecondaryButtonStyle}"
                                         Click="ProfileOpenDir_Click"
                                         AutomationProperties.AutomationId="PortProfileOpenDirButton">
                                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
@@ -348,11 +320,17 @@
                                         <TextBlock x:Name="ProfileOpenDirText" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
+                                <Button x:Name="ProfileShareButton" Style="{StaticResource PanePrimaryButtonStyle}"
+                                        Click="ProfileShare_Click" KeyDown="ProfileShare_KeyDown"
+                                        AutomationProperties.AutomationId="PortProfileShareButton">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                  FontSize="13" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="ProfileShareText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
                             </StackPanel>
                         </Grid>
-
-                        <TextBlock x:Name="ProfileDescriptionText" Style="{StaticResource PaneHintStyle}"
-                                   Visibility="Collapsed" />
 
                         <TextBlock x:Name="ProfileSyncStatusText" Style="{StaticResource PaneHintStyle}"
                                    Foreground="{StaticResource PaneAccentBrush}"
@@ -363,7 +341,7 @@
                 </Border>
 
                 <!-- JSON 驱动的子页分段导航栏（随宽度自适应换行排布，零横向溢出） -->
-                <Border x:Name="SubPageNavCard" Style="{StaticResource PaneCardStyle}" Padding="10,9">
+                <Border x:Name="SubPageNavCard" Background="{StaticResource PaneCardBrush}" Padding="4">
                     <StackPanel x:Name="SubPageNavRows" Spacing="6"
                                 AutomationProperties.AutomationId="PortProfileSubPageNav" />
                 </Border>
