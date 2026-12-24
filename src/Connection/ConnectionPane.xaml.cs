@@ -723,9 +723,9 @@ public sealed partial class ConnectionPane : UserControl
     }
 
     private void SiteAutomatic_Toggled(object sender, RoutedEventArgs args) => TrySaveFromControls();
-    private void SiteLatency_Click(object sender, RoutedEventArgs args) => StartSiteLatencyProbe();
+    private void SiteLatency_Click(object sender, RoutedEventArgs args) => StartSiteLatencyProbe(checkCatalogs: true);
 
-    private void StartSiteLatencyProbe()
+    private void StartSiteLatencyProbe(bool checkCatalogs = false)
     {
         var network = LauncherOnlineStatus.NetworkToken;
         if (_siteProbeCancellation is not null || network.IsCancellationRequested)
@@ -737,7 +737,7 @@ public sealed partial class ConnectionPane : UserControl
         _siteProbeFailed = false;
         SiteLatencyButton.IsEnabled = false;
         UpdateSiteTestStatus();
-        _siteProbeTask = RunSiteLatencyProbeAsync(cancellation, measuredSettings);
+        _siteProbeTask = RunSiteLatencyProbeAsync(cancellation, measuredSettings, checkCatalogs);
     }
 
     // User-initiated only. Exercise the actual clients, without accepting a local snapshot as a live response.
@@ -760,7 +760,7 @@ public sealed partial class ConnectionPane : UserControl
         }
     }
 
-    private async Task RunSiteLatencyProbeAsync(CancellationTokenSource cancellation, LauncherConnectionSettings measuredSettings)
+    private async Task RunSiteLatencyProbeAsync(CancellationTokenSource cancellation, LauncherConnectionSettings measuredSettings, bool checkCatalogs)
     {
         try
         {
@@ -770,6 +770,7 @@ public sealed partial class ConnectionPane : UserControl
                 return;
             LauncherConnectionRuntime.PublishSiteProbeResults(currentSettings, results);
             RefreshSiteSourceOptions();
+            if (!checkCatalogs) return;
             var token = cancellation.Token;
             var statuses = await Task.WhenAll(
                 CheckCatalogAsync(ct => new Engine.RepositoryDownloader(Engine.LauncherHttpAccess.Client)
@@ -778,8 +779,6 @@ public sealed partial class ConnectionPane : UserControl
                 CheckCatalogAsync(ct => new LauncherThemeCatalogClient(Engine.LauncherHttpAccess.Client).FetchAsync(ct), token));
             if (token.IsCancellationRequested) return;
             _catalogStatusKeys = statuses;
-            RefreshSiteSourceOptions();
-            UpdateSiteTestStatus();
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
