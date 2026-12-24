@@ -62,7 +62,7 @@ public sealed partial class WorkshopPane
 
     private ComboBox PresetCombo(string key, IEnumerable<string> items, int selected = 0)
     {
-        var combo = new ComboBox
+        var combo = new LauncherComboBox
         {
             Header = P(key), ItemsSource = items.ToArray(), SelectedIndex = selected,
             HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = 260,

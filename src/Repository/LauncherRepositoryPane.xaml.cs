@@ -1584,7 +1584,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             BrandChips.Visibility = _chips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             Main.Children.Add(BrandChips);
             // 版本下拉框：一项一个版本，文字前缀是“已部署/可部署”，颜色用系统语义色。
-            VersionBox = new ComboBox
+            VersionBox = new LauncherComboBox
             {
                 MinWidth = 128,
                 FontSize = 11,
@@ -1593,7 +1593,7 @@ public sealed partial class LauncherRepositoryPane : UserControl
             };
             Main.Children.Add(VersionBox);
             // 只有多构建版本才显示；单构建时保持折叠，避免多余的下拉框。
-            BuildBox = new ComboBox
+            BuildBox = new LauncherComboBox
             {
                 MinWidth = 128,
                 FontSize = 11,

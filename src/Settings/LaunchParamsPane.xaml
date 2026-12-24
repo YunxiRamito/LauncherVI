@@ -1,5 +1,6 @@
 <UserControl x:Class="LauncherVI.LaunchParamsPane"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:local="using:LauncherVI"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     IsTabStop="False">
     <UserControl.Resources>
@@ -421,39 +422,39 @@
                         </Grid>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="ResLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="ResSelector" HorizontalAlignment="Stretch" SelectionChanged="Res_Changed"
+                            <local:LauncherComboBox x:Name="ResSelector" HorizontalAlignment="Stretch" SelectionChanged="Res_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsResolution" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="DlssLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="DlssSelector" HorizontalAlignment="Stretch" SelectionChanged="Dlss_Changed"
+                            <local:LauncherComboBox x:Name="DlssSelector" HorizontalAlignment="Stretch" SelectionChanged="Dlss_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsDlss" />
                             <TextBlock x:Name="DlssHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="RayTracingLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="RayTracingSelector" HorizontalAlignment="Stretch" SelectionChanged="RayTracing_Changed"
+                            <local:LauncherComboBox x:Name="RayTracingSelector" HorizontalAlignment="Stretch" SelectionChanged="RayTracing_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsRayTracing" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="TextureQualityLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="TextureQualitySelector" HorizontalAlignment="Stretch" SelectionChanged="TextureQuality_Changed"
+                            <local:LauncherComboBox x:Name="TextureQualitySelector" HorizontalAlignment="Stretch" SelectionChanged="TextureQuality_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsTextureQuality" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="VSyncLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="VSyncSelector" HorizontalAlignment="Stretch" SelectionChanged="VSync_Changed"
+                            <local:LauncherComboBox x:Name="VSyncSelector" HorizontalAlignment="Stretch" SelectionChanged="VSync_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsVSync" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="FramegenLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="FramegenSelector" HorizontalAlignment="Stretch" SelectionChanged="Framegen_Changed"
+                            <local:LauncherComboBox x:Name="FramegenSelector" HorizontalAlignment="Stretch" SelectionChanged="Framegen_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsFramegen" />
                             <TextBlock x:Name="FgTypeHint" Style="{StaticResource PaneHintStyle}" Visibility="Collapsed" />
                         </StackPanel>
                         <StackPanel Spacing="4">
                             <TextBlock x:Name="FramegenMultiplierLabel" Style="{StaticResource PaneHintStyle}" />
-                            <ComboBox x:Name="FramegenMultiplierSelector" HorizontalAlignment="Stretch"
+                            <local:LauncherComboBox x:Name="FramegenMultiplierSelector" HorizontalAlignment="Stretch"
                                       SelectionChanged="FramegenMultiplier_Changed"
                                       AutomationProperties.AutomationId="LaunchParamsFramegenMultiplier" />
                             <TextBlock x:Name="FramegenMultiplierHint" Style="{StaticResource PaneHintStyle}" />

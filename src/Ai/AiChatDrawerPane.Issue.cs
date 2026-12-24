@@ -47,7 +47,7 @@ public sealed partial class AiChatDrawerPane
             });
             if (drafts.Count > 1)
             {
-                var picker = new ComboBox
+                var picker = new LauncherComboBox
                 {
                     Header = T("aiIssueSelect", "选择要上报的问题"),
                     HorizontalAlignment = HorizontalAlignment.Stretch,

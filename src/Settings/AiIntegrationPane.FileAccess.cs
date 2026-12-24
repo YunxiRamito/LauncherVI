@@ -20,7 +20,7 @@ public sealed partial class AiIntegrationPane
             var current = LauncherVI.Ai.LauncherAiSettingsStore.Load();
             var modes = new[] { McpFileAccessMode.ReadOnly, McpFileAccessMode.Ask, McpFileAccessMode.FullAccess };
             string label = T("aiFileAccessTitle", "文件访问权限");
-            var choices = new ComboBox { ItemsSource = modes.Select(FileAccessModeLabel).ToArray(), SelectedIndex = Array.IndexOf(modes, current.FileAccessMode) };
+            var choices = new LauncherComboBox { ItemsSource = modes.Select(FileAccessModeLabel).ToArray(), SelectedIndex = Array.IndexOf(modes, current.FileAccessMode) };
             AutomationProperties.SetName(choices, label);
             AutomationProperties.SetAutomationId(choices, "AiFileAccessModeSelector");
             var details = new TextBlock { TextWrapping = TextWrapping.Wrap };

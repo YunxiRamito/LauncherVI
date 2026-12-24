@@ -103,7 +103,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <ComboBox x:Name="BrandCombo" MinHeight="30" HorizontalAlignment="Stretch"
+                    <local:LauncherComboBox x:Name="BrandCombo" MinHeight="30" HorizontalAlignment="Stretch"
                               VerticalAlignment="Center" FontSize="12" Padding="9,3,0,3"
                               BorderBrush="{StaticResource PanelCardBorderBrush}" BorderThickness="1"
                               Background="{StaticResource PanelSurfaceBrush}"

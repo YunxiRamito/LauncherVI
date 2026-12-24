@@ -670,7 +670,7 @@ public sealed partial class LaunchParamsPane
 
         if (kind == "select")
         {
-            var combo = new ComboBox
+            var combo = new LauncherComboBox
             {
                 FontSize = 12.5,
                 Padding = new Thickness(8, 4, 6, 4),

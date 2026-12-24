@@ -86,7 +86,7 @@ internal sealed class RepositoryOptionEditor
 
             case "select":
             {
-                var combo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+                var combo = new LauncherComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
                 foreach (string option in setting.Options)
                     combo.Items.Add(new ComboBoxItem { Content = option, Tag = option });
                 int index = setting.Options.ToList().FindIndex(option =>

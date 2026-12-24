@@ -13,7 +13,7 @@ $method = $source.Substring($start, $end - $start)
 $focus = $source.Substring($source.IndexOf('internal Control[] FocusStops()'),
     $source.IndexOf('internal void ApplyPalette') - $source.IndexOf('internal Control[] FocusStops()'))
 foreach ($node in $xaml.SelectNodes('//*')) {
-    if ($node.LocalName -notin 'Button','ToggleSwitch','RadioButton','TextBox','ComboBox','PasswordBox') { continue }
+    if ($node.LocalName -notin 'Button','ToggleSwitch','RadioButton','TextBox','ComboBox','LauncherComboBox','PasswordBox') { continue }
     $name = $node.GetAttribute('Name','http://schemas.microsoft.com/winfx/2006/xaml')
     if (!$name -or $focus -notmatch "\b$name\b") { throw "Missing focus stop $name" }
 }

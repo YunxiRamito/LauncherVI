@@ -161,10 +161,10 @@
                         </Grid>
                         <Button x:Name="ShaderOpenButton" Click="ShaderOpen_Click" AutomationProperties.AutomationId="GameDirectoryShaderOpenButton" />
                         <TextBlock x:Name="ActiveShaderPath" Style="{StaticResource PaneHintStyle}" />
-                        <ComboBox x:Name="CacheScope" SelectionChanged="CacheScope_SelectionChanged" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GameDirectoryCacheScope">
+                        <local:LauncherComboBox x:Name="CacheScope" SelectionChanged="CacheScope_SelectionChanged" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="GameDirectoryCacheScope">
                             <ComboBoxItem x:Name="SharedScope" />
                             <ComboBoxItem x:Name="VersionScope" />
-                        </ComboBox>
+                        </local:LauncherComboBox>
                         <ToggleSwitch x:Name="AutoPruneShadersToggle" Toggled="AutoPruneShaders_Toggled" AutomationProperties.AutomationId="GameDirectoryAutoPruneShadersToggle" />
                         <local:LauncherRankBadgeWrapPanel>
                             <TextBlock x:Name="AutoPruneLimitLabel" Style="{StaticResource PaneHintStyle}" VerticalAlignment="Center" />

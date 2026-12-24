@@ -25,6 +25,7 @@ internal static class LauncherCrashContext
         string safe = target switch
         {
             null => "",
+            "LauncherComboBox" => "ComboBox",
             "Button" or "ToggleSwitch" or "ToggleButton" or "CheckBox" or "ComboBox" or "ComboBoxItem"
                 or "RadioButton" or "TextBox" or "PasswordBox" or "TextBlock" or "NumberBox" or "Slider"
                 or "ListViewItem" or "ScrollViewer" or "HyperlinkButton" or "AutoSuggestBox" or "Grid"
