@@ -6,6 +6,13 @@ using System.Text.RegularExpressions;
 
 namespace LauncherVI.Engine;
 
+internal static partial class GameSettingPins
+{
+    internal static void SetPin(LauncherSettings settings, string repo, PortLaunchProfile profile,
+        PortProfileOption option, string? value) =>
+        SetPin(settings.SetPortProfileValue, repo, profile, option, value);
+}
+
 internal sealed class ExitDiagnosis
 {
     internal uint Code { get; init; }
@@ -158,7 +165,8 @@ internal static class LauncherLaunch
             settings.GameDir,
             CurrentThemeContext(),
             applySidecars,
-            protectedEnv);
+            protectedEnv,
+            settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
     }
 
     /// <summary>
@@ -227,7 +235,8 @@ internal static class LauncherLaunch
                 installed.PortDir,
                 LauncherPaths.DataDir,
                 settings.GameDir,
-                protectedEnv);
+                protectedEnv,
+                settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
         }
 
         var args = new List<string>(plan.Args);
@@ -778,7 +787,8 @@ internal static class LauncherLaunch
             settings.GameDir,
             CurrentThemeContext(),
             applySidecars,
-            protectedEnv);
+            protectedEnv,
+            settings.Launch.Rdna4DisableUpscalerRepos.Contains(installed.Repo));
     }
 
     /// <summary>上一次因为"游戏路径占位符展开为空"落过的那句日志（同一条只写一次，预览刷新不会刷屏）。</summary>

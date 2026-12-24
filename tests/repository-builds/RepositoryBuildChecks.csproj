@@ -14,6 +14,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="GameSettingPinChecks.cs" />
     <Compile Include="VodkaConsoleChecks.cs" />
     <Compile Include="Vodka09Checks.cs" />
     <Compile Include="Vodka09BindingChecks.cs" />

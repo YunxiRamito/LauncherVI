@@ -172,18 +172,23 @@ public sealed partial class MainWindow
         {
             LauncherLog.Write("launch", $"larp: restarting {repo} once with a lower streaming budget and frame generation off");
             await BeginPluginLaunchAsync(recovery, repo, string.Empty, note => LauncherLog.Write("plugins", note));
-            if (_closed || _lifetime.IsCancellationRequested || _forceStoppedByUser)
+            if (_closed || _exitRequested || _lifetime.IsCancellationRequested || _forceStoppedByUser)
             {
                 EndPluginSessionIfOpen();
                 return false;
             }
+            var settingsRun = new GameSettingsSession.Run(repo, recovery: true);
+            var dispatcher = DispatcherQueue;
             var process = LauncherExe.StartTracked(recovery.Exe, recovery.Args, recovery.Workdir, recovery.Env,
                 line =>
                 {
+                    if (LarpSafeMode.IsBanner(line))
+                        dispatcher.TryEnqueue(() => ConfirmGameSafeMode(settingsRun));
                     output.Observe(line);
                     LauncherLog.Write("larp", line);
                 }, LauncherRuntime.Settings.Ui.LogMode);
             _gameProcess = _watchedGameProcess = process;
+            settingsRun.Started(process);
             MarkPluginSessionStarted(process);
             UpdateForceStopButton();
             SetLaunchHint(_text.Get("launchLarpRecovery"));

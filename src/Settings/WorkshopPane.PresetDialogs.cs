@@ -2,6 +2,7 @@ using LauncherVI.Engine;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
@@ -152,10 +153,10 @@ public sealed partial class WorkshopPane
     // Group and item checkboxes share a single set of selected keys. Only supported, changed
     // fields can be applied. Export can also include unchanged values.
     private HashSet<string> PickPresetSettings(StackPanel body, PresetPreview preview, bool exporting,
-        Action<int> changed, PresetData? previous = null)
+        Action<int> changed, PresetData? previous = null, bool pinSupported = false, HashSet<string>? omitted = null)
     {
         var selected = new HashSet<string>(StringComparer.Ordinal);
-        var active = preview.Changes.Where(c => c.Supported && (exporting || c.Changed)).ToList();
+        var active = preview.Changes.Where(c => c.Supported && (exporting || c.ChangesWith(pinSupported))).ToList();
         int groupIndex = 0;
         foreach (var group in active.GroupBy(c => c.Group))
         {
@@ -171,8 +172,10 @@ public sealed partial class WorkshopPane
             body.Children.Add(heading);
             foreach (var c in group)
             {
-                string value = exporting ? c.After : $"{c.Before}  →  {c.After}";
-                bool include = previous is null || previous.Settings.ContainsKey(c.Key);
+                string value = exporting || c.Before == c.After ? c.After : $"{c.Before}  →  {c.After}";
+                if (!exporting && (c.Pinned || c.CanPin))
+                    value += "  ·  " + P(c.Pinned ? "Pinned" : "PinEligible");
+                bool include = (previous is null || previous.Settings.ContainsKey(c.Key)) && omitted?.Contains(c.Key) != true;
                 var check = PresetCheck("Option_" + c.Key, $"{c.Label}  ·  {value}", include);
                 check.Margin = new Thickness(18, 0, 0, 0);
                 if (include) selected.Add(c.Key);
@@ -217,11 +220,20 @@ public sealed partial class WorkshopPane
         }
         Line(PF("Target", PresetEnvironment(target)));
         var preview = LauncherPresets.Preview(data, _language);
-        int changed = preview.Changes.Count(c => c.Supported && c.Changed);
         var skipped = preview.Changes.Where(c => !c.Supported).Select(c => c.Label).ToArray();
-        Line(P(preview.Compatibility) + " · " + PF("Summary", changed, preview.Changes.Count - changed - skipped.Length, skipped.Length));
+        var summary = LauncherDialog.Text("", DialogTheme);
+        body.Children.Add(summary);
+        int Summary(bool pin)
+        {
+            int count = preview.Changes.Count(c => c.Supported && c.ChangesWith(pin));
+            summary.Text = P(preview.Compatibility) + " · " + PF("Summary", count,
+                preview.Changes.Count - count - skipped.Length, skipped.Length);
+            return count;
+        }
+        int changed = Summary(false);
         if (skipped.Length > 0) Line(PF("Skipped", string.Join(", ", skipped)));
-        if (changed == 0)
+        bool canPin = preview.Changes.Any(c => c.CanPin);
+        if (changed == 0 && !canPin)
         {
             Line(P(preview.Compatibility == "incompatible" ? "CannotApply" : "Identical"));
             await ShowPresetDialogAsync(PresetDialog("Preview", name, body, null));
@@ -229,19 +241,71 @@ public sealed partial class WorkshopPane
         }
         if (preview.Shared) Line(P("Shared"));
         Line(P("Automatic"));
+        var pin = PresetCheck("Pin", P("Pin"));
+        if (canPin || preview.Changes.Any(c => c.Pinned))
+        {
+            AutomationProperties.SetHelpText(pin, P("PinHint"));
+            body.Children.Add(pin);
+            Line(P("PinHint"));
+        }
+        var runningNotice = LauncherDialog.Text(P("GameRunning"), DialogTheme);
+        AutomationProperties.SetLiveSetting(runningNotice, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        body.Children.Add(runningNotice);
+        var rows = new StackPanel { Spacing = 5 };
+        if (_animateDetails)
+            rows.ChildrenTransitions = new TransitionCollection
+            {
+                new EntranceThemeTransition { FromVerticalOffset = 6, IsStaggeringEnabled = false },
+                new RepositionThemeTransition(), new AddDeleteThemeTransition(),
+            };
+        body.Children.Add(rows);
         string verb = P(_presetScope == "history" ? "Restore" : "Apply");
         ContentDialog? dialog = null;
         void Update(int count)
         {
             if (dialog is null) return;
-            dialog.IsPrimaryButtonEnabled = count > 0;
+            dialog.IsPrimaryButtonEnabled = count > 0 && !GameSettingsSession.IsRunning;
             dialog.PrimaryButtonText = $"{verb} ({count})";
         }
-        var selected = PickPresetSettings(body, preview, false, Update);
+        var selected = PickPresetSettings(rows, preview, false, Update);
+        // Switching modes must not reselect a row the user explicitly excluded.
+        var omitted = preview.Changes.Where(c => changed > 0 && !c.Changed).Select(c => c.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        bool pinSupported = false;
+        pin.Click += (_, _) =>
+        {
+            foreach (var row in preview.Changes.Where(c => c.ChangesWith(pinSupported)))
+            {
+                if (selected.Contains(row.Key)) omitted.Remove(row.Key);
+                else omitted.Add(row.Key);
+            }
+            pinSupported = pin.IsChecked == true;
+            Summary(pinSupported);
+            rows.Children.Clear();
+            selected = PickPresetSettings(rows, preview, false, Update, pinSupported: pinSupported, omitted: omitted);
+            LauncherCornerStyle.Sweep(rows, _rounded);
+            Update(selected.Count);
+        };
         dialog = PresetDialog("Preview", name, body, verb);
-        Update(selected.Count);
-        if (await ShowPresetDialogAsync(dialog) != ContentDialogResult.Primary || selected.Count == 0) return;
-        LauncherPresets.Apply(preview, selected);
+        void RefreshRunningState()
+        {
+            pin.IsEnabled = canPin && !GameSettingsSession.IsRunning;
+            runningNotice.Visibility = GameSettingsSession.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+            Update(selected.Count);
+        }
+        RefreshRunningState();
+        GameSettingsSession.Changed += RefreshRunningState;
+        try
+        {
+            if (await ShowPresetDialogAsync(dialog) != ContentDialogResult.Primary || selected.Count == 0) return;
+        }
+        finally { GameSettingsSession.Changed -= RefreshRunningState; }
+        if (GameSettingsSession.IsRunning)
+        {
+            _presetNotice = P("GameRunning");
+            return;
+        }
+        LauncherPresets.Apply(preview, selected, pinSupported);
         PresetApplied?.Invoke(this, EventArgs.Empty);
         _presetTarget = LauncherPresets.Capture();
         if (LocalScope) _localPresets = LauncherPresets.ListLocal();

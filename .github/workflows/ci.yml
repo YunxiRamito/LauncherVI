@@ -109,6 +109,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet run --project tests/launch-progress/LaunchProgressChecks.csproj -c Debug
           dotnet run --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug
+          dotnet run --no-build --project tests/repository-builds/RepositoryBuildChecks.csproj -c Debug -- --game-setting-pins
+          dotnet run --project tests/game-settings-session/GameSettingsSessionChecks.csproj -c Debug
           dotnet run --project tests/adapter-contract/AdapterContractChecks.csproj -c Debug
           dotnet run --project tests/precompile-progress/PrecompileProgressChecks.csproj -c Debug
           dotnet run --project tests/storage/StorageChecks.csproj -c Debug

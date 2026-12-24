@@ -53,6 +53,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private Func<string, string> _text = key => key;
     private Control? _returnFocus;
     private string? _openFullPage;
+    private bool? _openWorkshop;
+    internal event Action<bool>? WorkshopRequested;
 
     private readonly Control[] _focusStops;
     private readonly LauncherOverlayBlur _overlayBlur;
@@ -60,6 +62,16 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     public LaunchParamsFlyoutPane()
     {
         InitializeComponent();
+        Loaded += (_, _) => GameSettingsSession.Changed += SessionChanged;
+        Unloaded += (_, _) => GameSettingsSession.Changed -= SessionChanged;
+        if (FlyoutMotion)
+        {
+            LauncherButtonMotion.AttachFade(FlyoutPinNote);
+            LauncherButtonMotion.AttachFade(FlyoutPins);
+            LauncherButtonMotion.AttachFade(QuickActions);
+            LauncherButtonMotion.AttachFade(FlyoutWorkshop);
+            LauncherButtonMotion.AttachFade(FlyoutShare);
+        }
         _overlayBlur = new LauncherOverlayBlur(HomeBlur, Backdrop, "LaunchParams");
         HomeBlur.Unloaded += (_, _) => _overlayBlur.Release();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) =>
@@ -118,6 +130,12 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         ApplyButton.Content = Text("paramsFlyoutApply");
         FlyoutFullText.Text = Text("paramsFlyoutFull");
         AutomationProperties.SetName(FlyoutFullButton, FlyoutFullText.Text);
+        ToolTipService.SetToolTip(FlyoutFullButton, FlyoutFullText.Text);
+        string workshop = Text("workshopSection") + " · " + Text("workshopPresetTab");
+        AutomationProperties.SetName(FlyoutWorkshop, workshop);
+        ToolTipService.SetToolTip(FlyoutWorkshop, workshop);
+        AutomationProperties.SetName(FlyoutShare, Text("workshopPresetShare"));
+        ToolTipService.SetToolTip(FlyoutShare, Text("workshopPresetShare"));
         AutomationProperties.SetName(FlyoutCategory, Text("paramsFlyoutCategory"));
         AutomationProperties.SetName(OverrideGameSettingsToggle, Text("launchParamsOverrideTitle"));
         AutomationProperties.SetName(PerRepoToggle, Text("launchParamsPerRepoTitle"));
@@ -271,6 +289,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     internal void Open(Control? returnFocus, bool reduceMotion, string? pageId = null)
     {
         _openFullPage = null;
+        _openWorkshop = null;
         _returnFocus = returnFocus;
         _reduceMotion = reduceMotion;
         if (_isOpen && !_isClosing)
@@ -385,9 +404,13 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         _activeStoryboard = null;
         Visibility = Visibility.Collapsed;
         var page = _openFullPage;
+        var workshop = _openWorkshop;
         _openFullPage = null;
+        _openWorkshop = null;
         Dismissed?.Invoke(this, EventArgs.Empty);
-        if (page is not null && FullSettingsRequested is { } openFull)
+        if (workshop is bool publish && WorkshopRequested is { } openWorkshop)
+            openWorkshop(publish);
+        else if (page is not null && FullSettingsRequested is { } openFull)
             openFull(page);
         else
             _returnFocus?.Focus(FocusState.Programmatic);
@@ -645,6 +668,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     }
 
     private void ApplyButton_Click(object sender, RoutedEventArgs args) => ConfirmFlyout();
+
+    private void FlyoutWorkshop_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_isOpen || _isClosing || _activeFlyoutProfile is null || !ApplyButton.IsEnabled) return;
+        _openWorkshop = ReferenceEquals(sender, FlyoutShare);
+        SoundRequested?.Invoke(this, "selected");
+        Dismiss();
+    }
 
     private void FlyoutFull_Click(object sender, RoutedEventArgs args)
     {

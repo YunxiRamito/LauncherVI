@@ -6,7 +6,10 @@ using System.Text.RegularExpressions;
 namespace LauncherVI.Engine;
 
 internal sealed record PresetChange(string Key, string Group, string Label, string Before, string After,
-    bool Supported, bool Changed);
+    bool Supported, bool Changed, bool CanPin = false, bool Pinned = false, bool ChangedWhenPinned = false)
+{
+    internal bool ChangesWith(bool pinSupported) => pinSupported ? ChangedWhenPinned : Changed;
+}
 
 internal sealed record PresetPreview(PresetData Source, IReadOnlyList<PresetChange> Changes,
     bool Shared, string Compatibility, string Stamp);
@@ -22,6 +25,13 @@ internal static partial class LauncherPresets
         internal string Label(string locale) => Option?.Label(locale) ?? Action!.Label(locale);
         internal string DefaultBinding => Action!.DefaultSecondary.Length > 0
             ? $"{Action.DefaultBinding}, {Action.DefaultSecondary}" : Action.DefaultBinding;
+
+        // Pin eligibility and the storage destination come solely from the resolved local schema.
+        internal bool CanPin(State state, string value) => Option is { Target: "ini" } option &&
+            GameSettingPins.CanPinValue(state.Profile, option, value);
+
+        internal bool IsPinned(State state) => Option is { Target: "ini" } option &&
+            GameSettingPins.PinnedValue(state.Profile, option, state.Stored) is not null;
 
         internal string Display(string value, string locale)
         {
@@ -192,8 +202,11 @@ internal static partial class LauncherPresets
                 && CanUse(from!, state.Profile, key, value))
             {
                 var field = Schema(state.Profile)[key];
+                bool canPin = field.CanPin(state, value);
+                bool pinned = field.IsPinned(state);
                 changes.Add(new(key, field.Page.Title(locale), field.Label(locale), field.Display(before, locale),
-                    field.Display(value, locale), true, before != value));
+                    field.Display(value, locale), true, before != value || pinned, canPin, pinned,
+                    before != value || pinned != canPin));
             }
             else
             {

@@ -146,10 +146,17 @@ string back = MethodBody(themesCs, "void InlineLaunch_PreviewKeyDown(");
 Assert(back.Contains("VirtualKey.Escape or VirtualKey.Back") &&
     Regex.IsMatch(back, @"if \(args\.KeyStatus\.WasKeyDown \|\| _returningFromLaunchLoading\)\s*return;"),
     "Esc and Backspace must ignore key repeat and the entire dismissal animation");
-Assert(Regex.IsMatch(back, @"if \(_themePreviewCancellation is null && _launchInFlight\)\s*CancelPendingLaunch\(\);") &&
-    back.Contains("ReturnFromLaunchLoadingAsync()"), "only a real, pending launch may cancel the tracked process");
+Assert(Regex.IsMatch(back, @"if \(_themePreviewCancellation is null && _launchInFlight\)\s*\{\s*ForceStopCurrentLaunch\(\);\s*return;\s*\}") &&
+    !back.Contains("CancelPendingLaunch(") && back.Contains("ReturnFromLaunchLoadingAsync()"),
+    "only a real, pending launch may enter the normal stop flow from the loading screen");
+string stop = MethodBody(launchCs, "void ForceStopCurrentLaunch(");
+Assert(Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Close:\s*RequestGameClose\(target\);\s*return;") &&
+    Regex.IsMatch(stop, @"case GameSettingsSession.StopAction.Wait:\s*SetLaunchHint\(WaitingForGameExit\);\s*return;") &&
+    stop.IndexOf("CancelPendingLaunch(target)", StringComparison.Ordinal) > stop.IndexOf("GameSettingsSession.StopAction.Wait", StringComparison.Ordinal),
+    "requesting a normal close and waiting for exit must both return before forced cancellation");
 string preview = MethodBody(themesCs, "Task ShowGameLoadingPreviewAsync(");
-Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelPendingLaunch()"),
+Assert(preview.Contains("ReturnFromLaunchLoadingAsync()") && !preview.Contains("CancelPendingLaunch(") &&
+    !preview.Contains("ForceStopCurrentLaunch("),
     "preview timeout must only dismiss playback");
 
 string playback = File.ReadAllText(Path.Combine(repoRoot, "src", "Theme", "LauncherThemePlayback.xaml.cs"));

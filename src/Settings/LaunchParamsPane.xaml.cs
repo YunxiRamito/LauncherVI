@@ -56,14 +56,20 @@ public sealed partial class LaunchParamsPane : UserControl
         InitializeComponent();
         if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
         {
+            LauncherButtonMotion.AttachFade(ProfilePinNote);
+            LauncherButtonMotion.AttachFade(ProfilePins);
             LauncherButtonMotion.AttachFade(ProfileReloadText);
             LauncherButtonMotion.AttachFade(ProfileOpenDirText);
             LauncherButtonMotion.AttachFade(ProfileShareButton);
             LauncherButtonMotion.AttachFade(ProfileShareText);
             LauncherButtonMotion.AttachFade(ProfileQuickText);
         }
-        Loaded += (_, _) => Refresh();
-        Unloaded += (_, _) => CancelKeybindCapture(playSound: false);
+        Loaded += (_, _) => { GameSettingsSession.Changed += SessionChanged; Refresh(); };
+        Unloaded += (_, _) =>
+        {
+            GameSettingsSession.Changed -= SessionChanged;
+            CancelKeybindCapture(playSound: false);
+        };
         SizeChanged += (_, _) => UpdatePortProfileResponsiveLayout();
         PreviewKeyDown += LaunchParamsPane_PreviewKeyDown;
     }
@@ -221,7 +227,7 @@ public sealed partial class LaunchParamsPane : UserControl
         var navPill = new CornerRadius(_rounded ? 7 : 0);
 
         ProfileHeaderCard.CornerRadius = card;
-        ProfileShareButton.CornerRadius = radius;
+        ProfilePins.CornerRadius = ProfileShareButton.CornerRadius = radius;
         ProfileQuickButton.CornerRadius = radius;
         ProfileReloadButton.CornerRadius = radius;
         ProfileOpenDirButton.CornerRadius = radius;
@@ -556,6 +562,8 @@ public sealed partial class LaunchParamsPane : UserControl
     {
         LauncherRuntime.Settings.SyncParamsToLaunchProfile();
         LauncherRuntime.Save();
+        if (_activeProfile is { } profile)
+            GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, profile, CurrentLocale, _loc);
         UpdatePreview();
     }
 

@@ -16,6 +16,34 @@ public sealed partial class LaunchParamsFlyoutPane
     private sealed record FlyoutOptionEntry(PortProfileOption Option, Control InputControl, ComboBox? Aspect,
         Ellipse ModifiedDot, Button ResetButton, Grid Row, Action<string> SyncControl, string SearchTerms);
 
+    private readonly Dictionary<string, GameSettingControls.PinControl> _flyoutPins = new(StringComparer.OrdinalIgnoreCase);
+
+    private void SessionChanged()
+    {
+        if (!_isOpen || _isClosing || _activeFlyoutProfile is not { } profile) return;
+        if (GameSettingsSession.IsRunning) RefreshFlyoutDependsOn(profile);
+        else Refresh();
+    }
+
+    private void PinsChanged(bool saved)
+    {
+        Refresh();
+        ApplyHint.Text = saved ? FlyoutHint : Text("gamePinSaveError");
+        SoundRequested?.Invoke(this, "selected");
+        if (saved) ParamsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async void FlyoutPins_Click(object sender, RoutedEventArgs args)
+    {
+        if (_activeFlyoutProfile is not { } profile || XamlRoot is null) return;
+        var theme = LauncherDialogTheme.FromBrushes((Brush)Resources["FpSurfaceBrush"], (Brush)Resources["FpLineBrush"],
+            (Brush)Resources["FpTitleBrush"], (Brush)Resources["FpTextBrush"], (Brush)Resources["FpMutedBrush"],
+            (Brush)Resources["FpAccentStrongBrush"], LauncherDialogTheme.RoundedFromResources());
+        var result = await GameSettingControls.ManageAsync(XamlRoot, theme, _activeFlyoutRepo, profile,
+            FlyoutLocale(), Text, () => IsCurrentFlyoutProfile(profile));
+        if (result is bool saved) PinsChanged(saved);
+    }
+
     private PortLaunchProfile? _activeFlyoutProfile;
     private string _activeFlyoutRepo = string.Empty;
     private string _activeFlyoutVersion = string.Empty;
@@ -70,7 +98,7 @@ public sealed partial class LaunchParamsFlyoutPane
         Grid.SetRow(ApplyButton, compact ? 0 : 1);
         Grid.SetColumn(ApplyButton, compact ? 1 : 0);
         PaneHeading.FontSize = compact ? 20 : 18;
-        FlyoutMeta.Visibility = FlyoutFullButton.Visibility = FlyoutProfileNav.Visibility =
+        FlyoutMeta.Visibility = QuickActions.Visibility = FlyoutProfileNav.Visibility =
             PortProfileRoot.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         ClassicMarker.Visibility = ClassicParamsRoot.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
 
@@ -110,7 +138,8 @@ public sealed partial class LaunchParamsFlyoutPane
                 name = name[..^suffix.Length].TrimEnd();
                 break;
             }
-            PaneHeading.Text = string.Format(CultureInfo.CurrentCulture, Text("paramsFlyoutQuickFormat"), name);
+            PaneHeading.Text = name;
+            AutomationProperties.SetName(PaneHeading, string.Format(CultureInfo.CurrentCulture, Text("paramsFlyoutQuickFormat"), name));
             ToolTipService.SetToolTip(PaneHeading, profile.Title(locale) + "\n" + profile.Description(locale));
             string version = _activeFlyoutVersion.Length > 0 ? _activeFlyoutVersion
                 : LauncherRuntime.InstalledFor(repo)?.Version ?? "";
@@ -151,6 +180,7 @@ public sealed partial class LaunchParamsFlyoutPane
     private void ArrangeFlyoutToolbar(double width)
     {
         if (width <= 0) return;
+        FlyoutFullText.Visibility = width >= 500 ? Visibility.Visible : Visibility.Collapsed;
         bool stack = width < 342 || Math.Max(78, FlyoutModifiedOnly.ActualWidth) + _categoryWidth + 135 > width;
         FlyoutProfileNav.ColumnDefinitions[0].Width = new GridLength(stack ? 0 : _categoryWidth);
         FlyoutProfileNav.RowSpacing = stack ? 6 : 0;
@@ -251,6 +281,7 @@ public sealed partial class LaunchParamsFlyoutPane
         _flyoutEditor = null;
         FlyoutKeysHost.Child = null;
         _activeFlyoutPageId = page.Id;
+        _flyoutPins.Clear();
         _flyoutBindings.Clear();
         FlyoutRows.Children.Clear();
         if (reset)
@@ -306,7 +337,7 @@ public sealed partial class LaunchParamsFlyoutPane
         LauncherCornerStyle.Sweep(PortProfileRoot);
     }
 
-    private string FlyoutHint => Text(_flyoutEditor is null ? "paramsFlyoutApplyHint" : "paramsFlyoutKeybindHint");
+    private string FlyoutHint => Text(_flyoutEditor is null ? "gamePinDone" : "paramsFlyoutKeybindHint");
 
     private void FlyoutShowAll_Click(object sender, RoutedEventArgs args)
     {
@@ -333,7 +364,8 @@ public sealed partial class LaunchParamsFlyoutPane
                 value = VodkaConsolePreset.DisplayValue(value, _flyoutSettingsIni);
             bool changed = IsFlyoutOptionModified(option, value);
             if (changed) modified++;
-            entry.ModifiedDot.Visibility = entry.ResetButton.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
+            entry.ModifiedDot.Visibility = changed && !_flyoutPins.ContainsKey(option.Key) ? Visibility.Visible : Visibility.Collapsed;
+            entry.ResetButton.Visibility = changed ? Visibility.Visible : Visibility.Collapsed;
             bool show = !only || changed;
             if (show && tokens.Length > 0)
             {
@@ -521,7 +553,21 @@ public sealed partial class LaunchParamsFlyoutPane
         AutomationProperties.SetHelpText(input, desc);
         Grid.SetColumn(input, 1);
         Grid.SetColumn(reset, 2);
-        foreach (FrameworkElement child in new FrameworkElement[] { labels, input, reset })
+        FrameworkElement heading = labels;
+        if (GameSettingPins.CanPin(profile, option))
+        {
+            string repo = _activeFlyoutRepo;
+            heading = GameSettingControls.Attach(labels, repo, profile, option, label, Text,
+                () => LauncherPortProfiles.ResolveEffectiveValue(profile, option,
+                    LauncherRuntime.Settings.PortProfileValuesFor(repo), _flyoutSettingsIni, _flyoutControlsIni),
+                (Style)Resources["FpActionStyle"], (Brush)Resources["FpAccentStrongBrush"],
+                (Brush)Resources["FpMutedBrush"], animate, () => IsCurrentFlyoutProfile(profile) && repo == _activeFlyoutRepo,
+                PinsChanged, out var pin);
+            pin.Button.GotFocus += FocusStop_GotFocus;
+            AutomationProperties.SetAutomationId(pin.Button, "ParamsFlyoutPin_" + option.Key);
+            _flyoutPins[option.Key] = pin;
+        }
+        foreach (FrameworkElement child in new FrameworkElement[] { heading, input, reset })
         {
             Grid.SetRow(child, aspect is null ? 0 : 1);
             row.Children.Add(child);
@@ -579,8 +625,13 @@ public sealed partial class LaunchParamsFlyoutPane
                 settings.PortProfileValuesFor(_activeFlyoutRepo), _flyoutSettingsIni, _flyoutControlsIni);
             return vodkaConsole ? VodkaConsolePreset.DisplayValue(value, _flyoutSettingsIni) : value;
         }
-        if (string.Equals(newValue, Effective(), StringComparison.Ordinal))
+        if (GameSettingControls.ReadOnly(option) || (GameSettingsSession.IsRunning && vodkaConsole)
+            || string.Equals(newValue, Effective(), StringComparison.Ordinal)) return;
+        if (GameSettingControls.EditPin(_activeFlyoutRepo, profile, option, newValue) is bool pinned)
+        {
+            PinsChanged(pinned);
             return;
+        }
 
         string error;
         bool saved;
@@ -648,18 +699,29 @@ public sealed partial class LaunchParamsFlyoutPane
             return LauncherPortProfiles.ResolveEffectiveValue(profile, opt, stored, _flyoutSettingsIni, _flyoutControlsIni);
         }
 
+        GameSettingControls.Summary(FlyoutPinNote, FlyoutPins, FlyoutPinCount, _activeFlyoutRepo, profile, FlyoutLocale(), Text);
         foreach (FlyoutOptionEntry entry in _flyoutBindings)
         {
-            if (entry.Option.DependsOn is null)
-                continue;
-            bool enabled = LauncherPortProfiles.EvaluateCondition(entry.Option.DependsOn, Lookup);
+            bool readOnly = GameSettingControls.ReadOnly(entry.Option) || (GameSettingsSession.IsRunning
+                && VodkaConsolePreset.Supports(_activeFlyoutRepo, profile, entry.Option));
+            bool enabled = !readOnly && LauncherPortProfiles.EvaluateCondition(entry.Option.DependsOn, Lookup);
+            entry.ResetButton.IsEnabled = !readOnly;
+            if (entry.Aspect is { } aspect) aspect.IsEnabled = enabled;
+            if (_flyoutPins.TryGetValue(entry.Option.Key, out var pin))
+            {
+                pin.Refresh();
+                if (!enabled && GameSettingPins.PinnedValue(profile, entry.Option, stored) is null)
+                    pin.Button.IsEnabled = false;
+            }
             entry.InputControl.IsEnabled = enabled;
         }
     }
 
     private Control[] BuildProfileFocusStops()
     {
-        var stops = new List<Control> { FlyoutFullButton, CloseButton, FlyoutCategory, FlyoutSearch, FlyoutModifiedOnly };
+        var stops = new List<Control>();
+        if (FlyoutPins.Visibility == Visibility.Visible && FlyoutPins.IsEnabled) stops.Add(FlyoutPins);
+        stops.AddRange([FlyoutWorkshop, FlyoutShare, FlyoutFullButton, CloseButton, FlyoutCategory, FlyoutSearch, FlyoutModifiedOnly]);
         if (_flyoutEditor is { HasResults: true } editor)
         {
             bool Visible(Control control)
@@ -677,6 +739,7 @@ public sealed partial class LaunchParamsFlyoutPane
         {
             if (entry.Row.Visibility != Visibility.Visible) continue;
             if (entry.Aspect is not null) stops.Add(entry.Aspect);
+            if (_flyoutPins.TryGetValue(entry.Option.Key, out var pin)) stops.Add(pin.Button);
             stops.Add(entry.InputControl);
             stops.Add(entry.ResetButton);
         }

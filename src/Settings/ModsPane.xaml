@@ -177,6 +177,8 @@
                     CornerRadius="8"
                     Padding="10,8">
                 <StackPanel Spacing="6">
+                    <TextBlock x:Name="SafeModeNote" Foreground="{StaticResource ModsAccentBrush}" TextWrapping="Wrap"
+                               Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ModsSafeMode" />
                     <Grid x:Name="ScopeBar" ColumnSpacing="6" SizeChanged="ScopeBar_SizeChanged">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />

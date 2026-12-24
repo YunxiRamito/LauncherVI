@@ -34,6 +34,13 @@ public sealed partial class SettingsPane
     internal void SelectModsCategory() => OpenProtocolCategory(ModsButton);
     internal void SelectUpdatesCategory() => OpenProtocolCategory(UpdatesButton);
     internal void SelectWorkshopCategory() => OpenProtocolCategory(WorkshopButton);
+
+    internal void OpenPresetWorkshop(bool publish)
+    {
+        OpenWorkshopCategoryFiltered("preset");
+        if (publish) _ = WorkshopControl.OpenPresetPublishAsync();
+    }
+
     internal void SelectPluginsCategory() => OpenProtocolCategory(PluginsButton);
     internal void SelectAiIntegrationCategory() => OpenProtocolCategory(AiIntegrationButton);
     internal void SelectAboutCategory() => OpenProtocolCategory(AboutButton);
