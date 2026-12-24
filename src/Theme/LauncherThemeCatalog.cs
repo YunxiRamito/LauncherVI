@@ -585,7 +585,7 @@ internal sealed class LauncherThemeCatalogClient
         string finalPath = Path.Combine(directoryPath, $"{entry.Id}-{entry.Version}.vitheme");
         progress?.Report(new LauncherThemeDownloadProgress(0, entry.SizeBytes));
 
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         attempt.CancelAfter(DownloadTimeout);
         try
         {
