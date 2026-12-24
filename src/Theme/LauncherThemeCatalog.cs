@@ -122,7 +122,7 @@ internal sealed class LauncherThemeCatalogEntry
 internal sealed class LauncherThemeCatalog
 {
     internal const int CurrentSchemaVersion = 1;
-    internal const string DefaultUrl = "https://dl.ramirinko.top/theme-packs/themes.json";
+    internal const string DefaultUrl = LauncherCatalogRoutes.ThemeUrl;
     internal const string CatalogUrlVariable = "LAUNCHER_THEME_CATALOG_URL";
     internal const string ObjectKeyPrefix = "theme-packs/";
     internal const int MaxPacks = 256;
@@ -477,6 +477,7 @@ internal sealed class LauncherThemeCatalogClient
 {
     private static readonly TimeSpan CatalogTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan DownloadIdleTimeout = TimeSpan.FromSeconds(30);
     private const int ProgressStepBytes = 256 * 1024;
     private const int ParallelConnections = 4;
     private const long ParallelThreshold = 6L * 1024 * 1024;
@@ -504,55 +505,49 @@ internal sealed class LauncherThemeCatalogClient
     internal async Task<LauncherThemeCatalog> FetchAsync(CancellationToken cancellation)
     {
         using var online = new OnlineOperation(OnlineFeature.Themes, cancellation);
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        attempt.CancelAfter(CatalogTimeout);
-
-        using var request = new HttpRequestMessage(HttpMethod.Get, _catalogUrl);
-        HttpResponseMessage response;
-        try
+        var session = OnlineOperation.SessionToken;
+        var routes = LauncherCatalogRoutes.Themes(_catalogUrl);
+        bool official = _catalogUrl.OriginalString == LauncherThemeCatalog.DefaultUrl;
+        var client = official ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(CatalogTimeout);
+        LauncherThemeCatalogException? failure = null;
+        foreach (var route in routes)
         {
-            response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attempt.Token)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-        {
-            throw new LauncherThemeCatalogException("The theme catalogue request timed out.");
-        }
-        catch (HttpRequestException error)
-        {
-            throw new LauncherThemeCatalogException($"The theme catalogue request failed: {error.Message}", error);
-        }
-
-        using (response)
-        {
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new LauncherThemeCatalogException(
-                    $"The theme catalogue returned HTTP {(int)response.StatusCode}.");
-            }
-
-            byte[] bytes;
+            cancellation.ThrowIfCancellationRequested();
+            if (session.IsCancellationRequested || deadline.IsCancellationRequested) break;
+            // Give a slow first response room to complete, with a shared cap for all retries.
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            if (routes.Count > 1) attempt.CancelAfter(CatalogTimeout / 2);
             try
             {
-                bytes = await ReadCappedAsync(response, LauncherThemeCatalog.MaxDocumentBytes, attempt.Token)
+                using var response = await client.GetAsync(route, HttpCompletionOption.ResponseHeadersRead, attempt.Token)
                     .ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                byte[] bytes = await ReadCappedAsync(response, LauncherThemeCatalog.MaxDocumentBytes, attempt.Token)
+                    .ConfigureAwait(false);
+                string text = DecodeText(bytes, response.Content.Headers.ContentType?.CharSet);
+                // Mirrors relay the original document. Only the catalogue origin can own its pack keys.
+                var catalog = LauncherThemeCatalog.Parse(text, _catalogUrl);
+                if (official && catalog.Packs.Count == 0 && catalog.Skipped > 0)
+                    throw new InvalidDataException("The theme catalogue contained no valid entries.");
+                online.Complete(true);
+                return catalog;
             }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
-                throw new LauncherThemeCatalogException("The theme catalogue request timed out.");
+                failure = new LauncherThemeCatalogException("The theme catalogue request timed out.");
             }
-
-            string text = DecodeText(bytes, response.Content.Headers.ContentType?.CharSet);
-            try
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+                                               or LauncherThemeCatalogException)
             {
-                return LauncherThemeCatalog.Parse(text, _catalogUrl);
-            }
-            catch (InvalidDataException error)
-            {
-                online.Complete(false);
-                throw new LauncherThemeCatalogException($"The theme catalogue is invalid: {error.Message}", error);
+                failure = error as LauncherThemeCatalogException ??
+                    new LauncherThemeCatalogException($"The theme catalogue request failed: {error.Message}", error);
             }
         }
+        cancellation.ThrowIfCancellationRequested();
+        online.Complete(false);
+        throw failure ?? new LauncherThemeCatalogException("The theme catalogue is offline.");
     }
 
     /// <summary>
@@ -660,9 +655,11 @@ internal sealed class LauncherThemeCatalogClient
     {
         try
         {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+            idle.CancelAfter(DownloadIdleTimeout);
             using var probe = new HttpRequestMessage(HttpMethod.Get, url);
             probe.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, token)
+            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(probe, HttpCompletionOption.ResponseHeadersRead, idle.Token)
                 .ConfigureAwait(false);
             if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
                 return false;
@@ -670,7 +667,8 @@ internal sealed class LauncherThemeCatalogClient
             var range = response.Content.Headers.ContentRange;
             return range is { HasLength: true, Length: > 0 } && range.Length == total;
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is HttpRequestException or IOException or OperationCanceledException)
         {
             return false;
         }
@@ -680,8 +678,11 @@ internal sealed class LauncherThemeCatalogClient
     private async Task<long> DownloadStreamAsync(LauncherThemeCatalogEntry entry, string partialPath,
         IProgress<LauncherThemeDownloadProgress>? progress, CancellationToken token)
     {
+        // A stalled origin must not consume the entire download budget before CC gets its turn.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        idle.CancelAfter(DownloadIdleTimeout);
         using var request = new HttpRequestMessage(HttpMethod.Get, entry.Url);
-        using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+        using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
             .ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
@@ -700,11 +701,13 @@ internal sealed class LauncherThemeCatalogClient
         await using (var target = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None,
                          81920, useAsync: true))
         {
-            await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
             byte[] buffer = new byte[81920];
-            int read;
-            while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                idle.CancelAfter(DownloadIdleTimeout);
+                int read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                if (read == 0) break;
                 received += read;
                 if (received > entry.SizeBytes)
                 {
@@ -742,9 +745,11 @@ internal sealed class LauncherThemeCatalogClient
 
         async Task OneAsync(long start, long end)
         {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+            idle.CancelAfter(DownloadIdleTimeout);
             using var request = new HttpRequestMessage(HttpMethod.Get, entry.Url);
             request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(start, end);
-            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+            using var response = await RepositoryDownloadRoutes.PackageClient(_client).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, idle.Token)
                 .ConfigureAwait(false);
             if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
             {
@@ -752,12 +757,14 @@ internal sealed class LauncherThemeCatalogClient
                     $"A ranged request returned HTTP {(int)response.StatusCode}.");
             }
 
-            await using var source = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var source = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
             byte[] buffer = new byte[81920];
             long offset = start;
-            int read;
-            while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
+            while (true)
             {
+                idle.CancelAfter(DownloadIdleTimeout);
+                int read = await source.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
+                if (read == 0) break;
                 if (offset + read - 1 > end)
                     read = (int)(end - offset + 1);
 

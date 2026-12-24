@@ -121,10 +121,9 @@ internal static class LauncherRepositoryContractCache
     }
 
     /// <summary>
-    /// 线上目录拿不到（断网 / 404 / 解析失败）时：只用本地快照拼一份目录。
-    /// 没有任何仍在本机的已装版本快照时返回 null，由调用方照原样报错。
+    /// 断网时用本地快照拼出已装目录。只有选择器会传入仅供浏览的缓存，合并不改写快照。
     /// </summary>
-    internal static RepositoryCatalog? LoadOffline()
+    internal static RepositoryCatalog? LoadOffline(RepositoryCatalog? listing = null)
     {
         try
         {
@@ -132,8 +131,8 @@ internal static class LauncherRepositoryContractCache
             {
                 var cache = Load();
                 if (cache.Count == 0)
-                    return null;
-                var merged = Merge(new RepositoryCatalog(), cache, LauncherInstalledBuilds.CaptureInstalledVersions());
+                    return listing;
+                var merged = Merge(listing ?? new RepositoryCatalog(), cache, LauncherInstalledBuilds.CaptureInstalledVersions());
                 return merged.Repositories.Count > 0 ? merged : null;
             }
         }
@@ -141,7 +140,7 @@ internal static class LauncherRepositoryContractCache
                                           or InvalidDataException or InvalidOperationException)
         {
             LauncherLog.Write("repository", $"读取启动契约快照失败：{error.Message}");
-            return null;
+            return listing;
         }
     }
 
