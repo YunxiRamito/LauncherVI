@@ -18,6 +18,48 @@ Check(sample.DetectedVramStreamPressure == false, "explicit measured zero");
 sample.ObserveText("streamed memory: 12 refusals");
 sample.ObserveText("streamed memory: 0 refusals");
 Check(sample.DetectedVramStreamPressure == true, "pressure remains latched");
+
+var allocation = new FallbackFpsCollector();
+allocation.ObserveText("streamed memory: the native total pool stays 4096 MB; category target 2048 MB");
+allocation.ObserveText("streamed memory: the host refused to commit pages of the arena; the hand-out is refused");
+allocation.ObserveText("card memory summary refused=0 level=0");
+allocation.ObserveText("unrelated window_refused=27");
+Check(allocation.DetectedVramStreamPressure == null && allocation.VramPressureMissingReason == "no-signal",
+    "allocator diagnostics, per-frame counts and unrelated fields are not window measurements");
+allocation.ObserveText("INFO larp_gpu::cardmem: card memory summary budget_samples=60 window_refused=0 refused=0 level=0");
+Check(allocation.DetectedVramStreamPressure == false && allocation.VramPressureMissingReason == null,
+    "explicit zero across a reporting window");
+allocation.ObserveText("card memory summary \u001b[2mwindow_refused\u001b[0m=8 refused=0");
+allocation.ObserveText("card memory summary window_refused=0");
+Check(allocation.DetectedVramStreamPressure == true, "window refusals latch even if the last frame is clear");
+
+const string pressureEvent = "streaming pressure: far streamed textures thinned to level 1 of 4 ";
+var cumulative = new FallbackFpsCollector();
+cumulative.ObserveText(pressureEvent + "budget_refused_total=0 space_refused_total=0 level=1");
+Check(cumulative.DetectedVramStreamPressure == false, "pressure level alone does not imply a refusal");
+cumulative.ObserveText(pressureEvent + "budget_refused_total=0 space_refused_total=2 refused=0");
+Check(cumulative.DetectedVramStreamPressure == true, "cumulative space refusals count independently of budget");
+var budgetOnly = new FallbackFpsCollector();
+budgetOnly.ObserveText(pressureEvent + "budget_refused_total=1 space_refused_total=0");
+Check(budgetOnly.DetectedVramStreamPressure == true, "cumulative budget refusals count independently of space");
+var pager = new FallbackFpsCollector();
+pager.ObserveText("streamed memory: 0 refusals of 0.0 MB in all for the title's budget and 3 of 1.2 MB "
+    + "for room in the arena in the last 60 s");
+Check(pager.DetectedVramStreamPressure == true, "legacy pager reports arena refusals after the budget count");
+foreach (string bad in new[] {
+    "card memory summary window_refused=-1", "card memory summary window_refused=0.5",
+    "card memory summary window_refused=18446744073709551616", pressureEvent + "budget_refused_total=0",
+    pressureEvent + "budget_refused_total=0 space_refused_total=1n",
+    "streamed memory: 0 refusals of 0.0 MB in all for the title's budget and -1 of 1.0 MB for room in the arena",
+    "streamed memory: 0 refusals of 0.0 MB in all for the title's budget and 2"
+})
+{
+    var invalid = new FallbackFpsCollector();
+    invalid.ObserveText(bad);
+    Check(invalid.DetectedVramStreamPressure == null && invalid.VramPressureMissingReason == "invalid-signal",
+        "invalid or incomplete refusal counters never supply a zero");
+}
+
 sample.AttachActivityGate(() => false);
 sample.ObserveText("FPS: 33.0, 20 draws/frame (0 being made)");
 Check(sample.EnteredWorld == false && sample.TimeToGameplaySec == null, "menu");

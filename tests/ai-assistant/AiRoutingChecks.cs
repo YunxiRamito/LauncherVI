@@ -161,6 +161,11 @@ internal static class AiRoutingChecks
             var follow = await Capture("继续", settings);
             check(follow.Contains("scan_local_mods") && follow.Contains("import_local_mods"),
                 "A terse follow-up retains the last user task");
+            foreach (string question in new[] { "游戏目录少文件", "遊戲檔案是否齊全", "Check my game folder", "ゲームファイルの確認" })
+                check((await Capture(question, settings with { FileAccessMode = McpFileAccessMode.ReadOnly })).Contains("get_diagnostics"),
+                    "Game file questions can request a read-only preflight: " + question);
+            check(!(await Capture("游戏目录少文件", settings with { AllowLauncherTools = false })).Contains("get_diagnostics"),
+                "Disabled launcher tools do not advertise the game preflight");
             var diagnosis = await Capture("游戏闪退 0x80000003", settings);
             check(diagnosis.Count < 20 && diagnosis.Contains("site_diagnose_error") &&
                 diagnosis.Contains("read_local_skill") && !diagnosis.Contains("file_write"),

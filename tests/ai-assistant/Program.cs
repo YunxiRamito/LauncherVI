@@ -105,7 +105,7 @@ if (args.Contains("--quota-only") || args.Length == 0)
 
 if (args.Contains("--recovery-only"))
 {
-    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u })
+    foreach (uint code in new[] { 0x887A0005u, 0xC0000005u, 0x80000003u, 0xC0000409u, 0xC0000135u, 0xC000001Du })
     {
         var report = new AiErrorContext("crash", "ignored", unchecked((int)code), "game_crash", LogExcerpt: "SECRET-LOG")
         {
@@ -122,15 +122,23 @@ if (args.Contains("--recovery-only"))
                 return Task.FromResult("""{"matchedGuides":[{"title":"guide-one","url":"SECRET-URL"}]}""");
             }
             if (name == "read_local_skill") return Task.FromResult("""{"matches":[{"content":"local-guide"}]}""");
-            return Task.FromResult("""{"launcherLogTail":["SECRET-LOG"],"runtimeHealth":{"vcRedistPresent":true}}""");
+            if (!LauncherVI.Mcp.McpDiagnosticLog.TryParse(inputArgs, out var query) ||
+                query.Since != DateTimeOffset.UnixEpoch.AddSeconds(-90) || query.Until != DateTimeOffset.UnixEpoch.AddSeconds(30) ||
+                query.Keyword != $"0x{code:X8}") throw new InvalidDataException();
+            return Task.FromResult("""{"launcherPage":{"matches":12,"partial":true},"runtimeHealth":{"vcRedistPresent":true}}""");
         }, default);
         Check(calls == 3 && evidence.Contains("guide-one") && evidence.Contains("local-guide") &&
             evidence.Contains("vcRedistPresent=True") && evidence.Contains("0.8.1.1") &&
             evidence.Contains("1970-01-01") && !evidence.Contains("SECRET-") &&
+            evidence.Contains("同码日志条数=12") && evidence.Contains("8 MiB") &&
+            (code != 0xC000001D || evidence.Contains("非法指令")) &&
             (code != 0xC0000135 || evidence.Contains("缺失模块")) &&
             evidence.Contains(code == 0x887A0005 ? "runtime_exit" : "early_exit"),
             $"Compact evidence uses three authorized reads with safe arguments for 0x{code:X8}");
     }
+    var generic = AiErrorContextFormatter.FormatDiagnosticPrompt(new("操作", "错误", Stage: "launcher_error"));
+    Check(generic.Contains("不要套用历史退出码") && !generic.Contains("- 退出码："),
+        "A launcher error without a process code is not classified as a game crash");
     var okReceipt = """{"ok":true}"""u8.ToArray();
     Check(AiTurnRecovery.ReceiptAccepted(200, okReceipt) &&
         !AiTurnRecovery.ReceiptAccepted(409, okReceipt) &&
@@ -160,6 +168,52 @@ if (args.Contains("--recovery-only"))
     int executions = 0, round = 0;
     try
     {
+        Directory.CreateDirectory(tempRoot);
+        string log = Path.Combine(tempRoot, "launcher.log");
+        var timed = deniedContext with { Stage = "game_crash", OccurredAt = DateTimeOffset.UnixEpoch };
+        Task<string> LocalEvidence() => AiDiagnosticEvidence.CollectAsync(timed, true, false, (name, filter, ct) =>
+        {
+            if (name != "get_diagnostics") return Task.FromResult("{}");
+            if (!LauncherVI.Mcp.McpDiagnosticLog.TryParse(filter, out var query)) throw new InvalidDataException();
+            var lines = query.Read(log, 0, line => line, out var page, ct);
+            if (lines.Count != 0 || page.ContainsKey("nextOffset")) throw new InvalidDataException();
+            return Task.FromResult(new JsonObject { ["launcherPage"] = page }.ToJsonString());
+        }, default);
+        Check((await LocalEvidence()).Contains("日志缺失"), "A missing log is not zero matching lines");
+        File.WriteAllLines(log, [
+            "1969-12-31 23:58:29.000 +00:00 0xC0000005",
+            "1970-01-01 00:00:01.000 +00:00 0xC0000005 SECRET-LOG",
+            "1970-01-01 00:00:31.000 +00:00 0xC0000005",
+            "1970-01-01 00:00:03.000 +00:00 0xC0000409"
+        ]);
+        string summary = await LocalEvidence();
+        Check(summary.Contains("同码日志条数=1") && !summary.Contains("SECRET-LOG"),
+            "The summary excludes unrelated runs, other codes and raw log text");
+        using (File.Open(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Check((await LocalEvidence()).Contains("日志不可读"), "A locked log is not zero matching lines");
+        try
+        {
+            var cancelled = new LauncherVI.Mcp.McpDiagnosticLog("", 0, null, null);
+            cancelled.Read(log, 0, line => line, out _, new CancellationToken(true));
+            Check(false, "Cancelled log reads must stop");
+        }
+        catch (OperationCanceledException) { Check(true, "Cancelled log reads stop"); }
+
+        LauncherPaths.TestDataDir = tempRoot;
+        var memory = new AiTurnMemory([new(Guid.NewGuid(), null, "Prefer short replies", DateTimeOffset.UtcNow)]);
+        await new AiChatOrchestrator().SendUserMessageCoreAsync(input,
+            LauncherAiSettings.Defaults with { AllowLauncherTools = false, AllowWebsiteMcp = false },
+            new AiTurnCallbacks { Diagnostic = timed, Memory = memory }, (history, tools, emit, _) =>
+            {
+                var message = history[^1].Content;
+                Check(!message.Contains("RECOVERY-PRIVATE-LOG") && message.Contains("Prefer short replies") &&
+                    message.Contains("disabled") && message.Contains("0xC0000005"),
+                    "Remembered preferences cannot prevent removal of the bundled diagnostic log");
+                emit(new(AiStreamEventKind.Delta, DeltaText: "Done"));
+                emit(new(AiStreamEventKind.Done, FinishReason: "stop"));
+                return Task.CompletedTask;
+            }, null, default);
+        LauncherPaths.TestDataDir = null;
         try
         {
             // The injected stream has no advertised registry. Use an ordinary prompt so the
@@ -232,6 +286,7 @@ if (args.Contains("--recovery-only"))
     finally
     {
         AiProtocolClient.StreamHandler = null;
+        LauncherPaths.TestDataDir = null;
         if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
     }
     Console.WriteLine($"Recovery: {passed} passed, {failed} failed.");

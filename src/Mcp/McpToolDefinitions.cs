@@ -120,6 +120,11 @@ internal static class McpToolDefinitions
                 "Read-only diagnostics: sanitized logs (latest 8 MiB per source), crash artifacts, shader cache, runtime health. Literal keyword, ISO since/until on timestamped lines. Offset counts matching lines from newest per source. Use logPages for pagination.",
                 Obj(new JsonObject
                 {
+                    ["gameAssetsOnly"] = new JsonObject
+                    {
+                        ["type"] = "boolean",
+                        ["description"] = "Use true alone for game folder, missing RPF archives or title DLLs. Only checks the configured standard game layout and two child levels. No paths, file contents or logs. Presence does not verify integrity or prove the selected port needs these files. Default false."
+                    },
                     ["keyword"] = new JsonObject { ["type"] = "string", ["maxLength"] = 128 },
                     ["offset"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 50000 },
                     ["since"] = new JsonObject { ["type"] = "string" },
