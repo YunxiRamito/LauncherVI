@@ -18,6 +18,7 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class LaunchParamsPane : UserControl
 {
+    internal LauncherDialogTheme DialogTheme { get; set; }
     private Storyboard? _entranceStoryboard;
 
     // 选项集统一来自 LauncherOptionSets：与 Normalize 白名单、adapters.json 契约同源，
@@ -53,6 +54,14 @@ public sealed partial class LaunchParamsPane : UserControl
     public LaunchParamsPane()
     {
         InitializeComponent();
+        if (new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        {
+            LauncherButtonMotion.AttachFade(ProfileReloadText);
+            LauncherButtonMotion.AttachFade(ProfileOpenDirText);
+            LauncherButtonMotion.AttachFade(ProfileShareButton);
+            LauncherButtonMotion.AttachFade(ProfileShareText);
+            LauncherButtonMotion.AttachFade(ProfileQuickText);
+        }
         Loaded += (_, _) => Refresh();
         Unloaded += (_, _) => CancelKeybindCapture(playSound: false);
         SizeChanged += (_, _) => UpdatePortProfileResponsiveLayout();
@@ -212,9 +221,8 @@ public sealed partial class LaunchParamsPane : UserControl
         var navPill = new CornerRadius(_rounded ? 7 : 0);
 
         ProfileHeaderCard.CornerRadius = card;
-        ProfileIconBadge.CornerRadius = card;
-        ProfileBadgePill.CornerRadius = pill;
-        SubPageNavCard.CornerRadius = card;
+        ProfileShareButton.CornerRadius = radius;
+        ProfileQuickButton.CornerRadius = radius;
         ProfileReloadButton.CornerRadius = radius;
         ProfileOpenDirButton.CornerRadius = radius;
         ProfileExtrasToggleButton.CornerRadius = navPill;
@@ -699,6 +707,10 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void AnimateEntrance(bool reduceMotion)
     {
+        _profileMotion = !reduceMotion && new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+        SubPageContentHost.ChildrenTransitions = _profileMotion
+            ? new TransitionCollection { new AddDeleteThemeTransition(), new RepositionThemeTransition() }
+            : null;
         _entranceStoryboard?.Stop();
         _entranceStoryboard = null;
         if (reduceMotion)

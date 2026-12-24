@@ -236,6 +236,19 @@ public sealed partial class MainWindow : Window
         AiChatDrawer.Dismissed += OnOverlayDismissed;
         RepositoryPickerPanel.Dismissed += OnOverlayDismissed;
         ParamsFlyout.ParamsChanged += (_, _) => UpdateLaunchHint();
+        ParamsFlyout.FullSettingsRequested += pageId =>
+        {
+            if (_closed || _launchLoadingScreenOpen) return;
+            PreferencesPane.PrepareLaunchProfilePage(pageId);
+            OpenSettingsCategory(PreferencesPane.SelectLaunchParamsCategory, ParamsButton, "launchParams");
+        };
+        PreferencesPane.QuickSettingsRequested += async pageId =>
+        {
+            if (!PreferencesPane.IsOpenAndActive || !await PreferencesPane.DismissAsync()
+                || _closed || _launchLoadingScreenOpen || MainOverlayOpen) return;
+            PlayThemeSound("selected");
+            OpenQuickParams(pageId);
+        };
         _greetingTimer = DispatcherQueue.CreateTimer();
         _greetingTimer.Interval = TimeSpan.FromSeconds(30);
         _greetingTimer.Tick += (_, _) =>

@@ -39,6 +39,12 @@ public sealed partial class WorkshopPane
 
     private void UpdateSaveToolbar()
     {
+        if (_kindFilter == "preset")
+        {
+            SaveActions.Visibility = Visibility.Collapsed;
+            _saveGeneration++;
+            return;
+        }
         bool saves = _kindFilter == "save";
         InstalledOnlyCheckBox.Visibility = saves ? Visibility.Collapsed : Visibility.Visible;
         SaveActions.Visibility = saves ? Visibility.Visible : Visibility.Collapsed;
@@ -52,12 +58,15 @@ public sealed partial class WorkshopPane
             _saveGeneration++;
             return;
         }
-        ShareSaveButton.Content = S("Share");
-        MySavesButton.Content = S(_mySaves ? "Public" : "Mine");
+        ShareSaveText.Text = S("Share");
+        AutomationProperties.SetName(ShareSaveButton, ShareSaveText.Text);
+        MySavesText.Text = S(_mySaves ? "Public" : "Mine");
+        AutomationProperties.SetName(MySavesButton, MySavesText.Text);
         ShareSaveButton.IsEnabled = MySavesButton.IsEnabled = SaveFilterButton.IsEnabled = !_saveBusy;
         var count = (_saveCategory > 0 ? 1 : 0) + (_saveRange > 0 ? 1 : 0) +
             (_saveTag > 0 ? 1 : 0) + (_hideSaveSpoilers ? 1 : 0);
-        SaveFilterButton.Content = count > 0 ? $"{S("Filter")} ({count})" : S("Filter");
+        SaveFilterText.Text = count > 0 ? $"{S("Filter")} ({count})" : S("Filter");
+        AutomationProperties.SetName(SaveFilterButton, SaveFilterText.Text);
     }
 
     private void MySaves_Click(object sender, RoutedEventArgs args)

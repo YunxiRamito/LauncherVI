@@ -49,5 +49,32 @@ internal static class Vodka09BindingChecks
         check(Vodka09Bindings.MissingPitchIsUnbound(partial, back.Key)
             && Vodka09Bindings.WritePitch(partial, forward, "Up") && partial.GetSetting(back.Key) is null,
             "a partial pitch mapping does not re-enable the absent peer");
+
+        var doc = LauncherControlsIni.Parse("; keep\nCamera = 75\n", writeNoneKeys:
+            actions.Values.Where(a => a.WriteNoneWhenEmpty).Select(a => a.Key));
+        var edits = new KeybindAssignments(profile, doc);
+        var up = new KeybindAssignments.Slot(actions["MoveUp"]);
+        var down = new KeybindAssignments.Slot(actions["MoveDown"]);
+        var movement = schema.Groups.First(g => g.Actions.Contains(up.Action));
+        check(edits.Conflicts(movement, up, "s").SequenceEqual([down]) && !edits.IsModified(up.Action)
+            && !edits.Conflicts(movement, up, "W").Any(), "checking a conflict is case-insensitive and does not write");
+        edits.Assign(up, "S", down);
+        check(edits.Value(up) == "S" && edits.Value(down) == "W" && edits.IsModified(down.Action)
+            && doc.Serialize().Contains("; keep") && doc.GetSetting("Camera") == "75", "swap both directions without touching settings");
+        edits.Assign(down, "S", up);
+        check(!edits.IsModified(up.Action) && doc.GetSetting(up.Action.Key) == null
+            && doc.GetSetting(down.Action.Key) == null, "swapping back elides both defaults");
+        edits.Assign(new(up.Action, true), "Mouse5");
+        check(edits.Read(up.Action) == ("W", "Mouse5") && !edits.HasSecondary(actions["Headlights"]),
+            "custom secondary and single-key actions");
+        edits.Assign(up, "Mouse5", new(up.Action, true));
+        check(edits.Read(up.Action) == ("Mouse5", "W"), "swap primary and secondary on one action");
+        edits.Assign(new(up.Action, true), "");
+        check(edits.Read(up.Action) == ("Mouse5", ""), "clear secondary without clearing primary");
+        edits.Assign(new(forward), "Num8");
+        check(edits.Read(back).Primary == "Ctrl", "shared editor preserves the aircraft pitch peer");
+        edits.ResetAll();
+        check(edits.Value(up) == "W" && !edits.IsModified(forward) && doc.GetSetting("Camera") == "75",
+            "reset all affects only keyboard bindings");
     }
 }

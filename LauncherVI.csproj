@@ -126,11 +126,12 @@
     <ProjectReference Include="Updates/UpdateHelper/UpdateHelper.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
-  <!--
-    Keep the compressed payloads in sync with their JSON sources. The .gz files are
-    checked in so a build works without PowerShell, but regenerating them here means
-    editing a JSON source can never silently ship a stale embedded resource.
-  -->
+  <!-- Reject new unthemed WinUI dialogs before compiling the launcher. -->
+  <Target Name="CheckLauncherDialogTheme" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="&quot;$(LauncherPowerShell)&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\tools\Test-DialogTheme.ps1&quot;" />
+  </Target>
+
+  <!-- Keep the checked-in compressed payloads in sync with their JSON sources. -->
   <Target Name="CompressEmbeddedResources" BeforeTargets="PrepareForBuild;AssignTargetPaths"
           Condition="Exists('$(MSBuildProjectDirectory)/tools/Compress-Resources.ps1')">
     <!-- 优先 PowerShell 7（pwsh），没有就退回 Windows PowerShell；两者都找不到时构建立刻失败，
