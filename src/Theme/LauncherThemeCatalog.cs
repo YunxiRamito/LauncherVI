@@ -509,14 +509,16 @@ internal sealed class LauncherThemeCatalogClient
         var routes = LauncherCatalogRoutes.Themes(_catalogUrl);
         bool official = _catalogUrl.OriginalString == LauncherThemeCatalog.DefaultUrl;
         var client = official ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(CatalogTimeout);
         LauncherThemeCatalogException? failure = null;
         foreach (var route in routes)
         {
             cancellation.ThrowIfCancellationRequested();
-            if (session.IsCancellationRequested) break;
-            // Leave time for the IP route even when all domain connections stall.
-            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            attempt.CancelAfter(CatalogTimeout / routes.Count);
+            if (session.IsCancellationRequested || deadline.IsCancellationRequested) break;
+            // Give a slow first response room to complete, with a shared cap for all retries.
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            if (routes.Count > 1) attempt.CancelAfter(CatalogTimeout / 2);
             try
             {
                 using var response = await client.GetAsync(route, HttpCompletionOption.ResponseHeadersRead, attempt.Token)
@@ -583,7 +585,7 @@ internal sealed class LauncherThemeCatalogClient
         string finalPath = Path.Combine(directoryPath, $"{entry.Id}-{entry.Version}.vitheme");
         progress?.Report(new LauncherThemeDownloadProgress(0, entry.SizeBytes));
 
-        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         attempt.CancelAfter(DownloadTimeout);
         try
         {
