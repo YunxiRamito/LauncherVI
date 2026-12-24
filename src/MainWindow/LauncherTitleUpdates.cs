@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LauncherVI;
 
-internal enum TitleUpdateKind { Launcher, Repositories, Mods }
+internal enum TitleUpdateKind { Launcher, Repositories, Mods, Plugins }
 
 /// <summary>Use the available caption width after branding, tools and system buttons.</summary>
 internal sealed class LauncherTitleUpdates
@@ -52,6 +52,7 @@ internal sealed class LauncherTitleUpdates
         [
             Add(TitleUpdateKind.Launcher, "LauncherUpdateChip", "\uE895", _launcherProgressTrack),
             Add(TitleUpdateKind.Repositories, "UpdateChip", "\uE8B7"),
+            Add(TitleUpdateKind.Plugins, "PluginUpdateChip", "\uEA86"),
             Add(TitleUpdateKind.Mods, "ModUpdateChip", "\uE7FC"),
         ];
         (_more, _moreLabel) = Create("MoreUpdatesChip", "\uE895");
@@ -61,7 +62,7 @@ internal sealed class LauncherTitleUpdates
         Entry Add(TitleUpdateKind kind, string id, string glyph, UIElement? bottomBar = null)
         {
             var (button, label) = Create(id, glyph, bottomBar);
-            var item = new MenuFlyoutItem { Icon = Icon(glyph, 14) };
+            var item = new MenuFlyoutItem { Icon = Icon(glyph, 14), Visibility = Visibility.Collapsed };
             AutomationProperties.SetAutomationId(item, id + "MenuItem");
             _menu.Items.Add(item);
             item.Click += (_, _) => Requested?.Invoke(kind);
@@ -96,7 +97,7 @@ internal sealed class LauncherTitleUpdates
     }
 
     internal void Refresh(LauncherText text, string? version, int repos, int mods,
-        double? launcherProgress = null, bool launcherReady = false)
+        double? launcherProgress = null, bool launcherReady = false, int plugins = 0)
     {
         bool downloading = version != null && launcherProgress.HasValue && !launcherReady;
         _launcherProgressTrack.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
@@ -113,6 +114,7 @@ internal sealed class LauncherTitleUpdates
                     text.Get("launcherUpdateChipReady"),
                 TitleUpdateKind.Launcher when version != null => text.Get("launcherUpdateChip"),
                 TitleUpdateKind.Repositories when repos > 0 => string.Format(text.Get("portUpdateChip"), repos),
+                TitleUpdateKind.Plugins when plugins > 0 => string.Format(text.Get("pluginUpdateChip"), plugins),
                 TitleUpdateKind.Mods when mods > 0 => string.Format(text.Get("modUpdateChip"), mods),
                 _ => null,
             };
@@ -127,6 +129,7 @@ internal sealed class LauncherTitleUpdates
                     string.Format(text.Get("launcherUpdateChipReadyTip"), version),
                 TitleUpdateKind.Launcher => $"{label} · {version}",
                 TitleUpdateKind.Repositories => text.Get("portUpdateChipTooltip"),
+                TitleUpdateKind.Plugins => text.Get("workshopPluginUpdateTitle"),
                 _ => text.Get("workshopModUpdateTitle"),
             };
             AutomationProperties.SetName(entry.Button, label);

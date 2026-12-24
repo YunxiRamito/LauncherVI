@@ -179,6 +179,9 @@ public sealed partial class SettingsPane : UserControl
         UpdateControl.InstallRequested += (_, _) => UpdateInstallRequested?.Invoke(this, EventArgs.Empty);
         UpdateControl.SourcePreferenceChanged += (_, pref) => UpdateSourcePreferenceChanged?.Invoke(this, pref);
         UpdateControl.UpdateModeChanged += (_, mode) => UpdateModeChanged?.Invoke(this, mode);
+        InitializeUpdateCenter();
+        PluginsControl.PluginsChanged += (_, _) => WorkshopControl.RefreshLocalStateIfLoaded();
+        WorkshopControl.PluginsChanged += (_, _) => PluginsControl.Refresh();
         PluginsControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         WorkshopControl.PluginsChanged += (_, _) => RebuildPluginWidgetsList();
         PluginsControl.PluginsChanged += (_, _) => ModsControl.RefreshCompanions();
@@ -268,7 +271,7 @@ public sealed partial class SettingsPane : UserControl
         _focusFrost.Attach(AccountPreferencesSaveButton);
         _focusFrost.Attach(StarScoutAdviceButton);
         _focusFrost.Attach(PortCheckNowButton);
-        _focusFrost.Attach(PortUpdateAllButton, isPrimaryAccent: true);
+        _focusFrost.Attach(PortUpdateAllButton);
         _focusFrost.Attach(AboutLinkWebsiteButton);
         _focusFrost.Attach(AboutLinkGitHubButton);
         _focusFrost.Attach(AboutLinkGtaHubButton);
@@ -543,6 +546,7 @@ public sealed partial class SettingsPane : UserControl
         ModsControl.DialogTheme = dialogTheme;
         WorkshopControl.DialogTheme = dialogTheme;
         PluginsControl.DialogTheme = dialogTheme;
+        RenderUpdateCenter();
         LaunchParamsControl.DialogTheme = dialogTheme;
         GameDirectoryControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
@@ -1980,6 +1984,7 @@ public sealed partial class SettingsPane : UserControl
             // 面板自己滚到顶：启动器更新与仓库更新每次都从同一处开始读。
             UpdatesPageScrollViewer.ChangeView(null, 0, null, true);
             UpdateControl.Refresh();
+            OpenUpdateCenter(childReduceMotion);
             UpdateControl.AnimateEntrance(childReduceMotion);
         }
         if (about)

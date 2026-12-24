@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Threading;
 using LauncherVI.Engine;
 using LauncherVI.Plugins;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -642,10 +643,9 @@ public sealed partial class WorkshopPane : UserControl
         return map;
     }
 
-    private TResult InvokeOnUiSync<TResult>(Func<TResult> action)
+    internal static TResult InvokeOnUiSync<TResult>(DispatcherQueue dq, Func<TResult> action)
     {
-        var dq = DispatcherQueue;
-        if (dq is null || dq.HasThreadAccess)
+        if (dq.HasThreadAccess)
             return action();
 
         var tcs = new TaskCompletionSource<TResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -660,26 +660,8 @@ public sealed partial class WorkshopPane : UserControl
         return tcs.Task.GetAwaiter().GetResult();
     }
 
-    private void InvokeOnUiSync(Action action)
-    {
-        var dq = DispatcherQueue;
-        if (dq is null || dq.HasThreadAccess)
-        {
-            action();
-            return;
-        }
-
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!dq.TryEnqueue(() =>
-            {
-                try { action(); tcs.TrySetResult(true); }
-                catch (Exception ex) { tcs.TrySetException(ex); }
-            }))
-        {
-            throw new OperationCanceledException();
-        }
-        tcs.Task.GetAwaiter().GetResult();
-    }
+    internal static void InvokeOnUiSync(DispatcherQueue dq, Action action) =>
+        InvokeOnUiSync(dq, () => { action(); return true; });
 
     private async Task<WorkshopOperationResult> InstallOrUpdatePluginWithHostAsync(
         WorkshopItem pluginItem,
@@ -694,14 +676,24 @@ public sealed partial class WorkshopPane : UserControl
         }
 
         var host = _pluginHost;
-        bool alreadyLoaded = host?.Plugins.Any(p =>
-            string.Equals(p.Manifest.Id, pluginItem.Id, StringComparison.OrdinalIgnoreCase)) == true;
+        var pending = LauncherWorkshopStore.GetPendingPluginOperation(pluginItem.Id);
+        if (pending != PendingPluginOperation.None)
+            return new(false, PendingPluginLabel(pending), PendingRestart: true);
+        var inventory = ReadUpdateInventory();
+        if (IsManualPlugin(pluginItem.Id, inventory, verifyFiles: true))
+            return new(false, ManualPluginNotice);
+        string? previous = inventory.FirstOrDefault(r => IsWorkshopPlugin(r) &&
+            r.Id.Equals(pluginItem.Id, StringComparison.OrdinalIgnoreCase))?.Version;
+        var loaded = host?.Plugins.FirstOrDefault(p => p.Manifest.Id.Equals(pluginItem.Id, StringComparison.OrdinalIgnoreCase));
+        bool alreadyLoaded = loaded is not null;
+        bool? wasEnabled = loaded?.Enabled;
 
+        var queue = DispatcherQueue;
         Func<string, bool>? prepare = host is not null && alreadyLoaded
-            ? id => InvokeOnUiSync(() => host.PreparePluginReplace(id))
+            ? id => InvokeOnUiSync(queue, () => host.PreparePluginReplace(id))
             : null;
         Action<string, bool>? complete = host is not null && alreadyLoaded
-            ? (id, restoreEnabled) => InvokeOnUiSync(() => host.CompletePluginReplace(id, restoreEnabled))
+            ? (id, restoreEnabled) => InvokeOnUiSync(queue, () => host.CompletePluginReplace(id, restoreEnabled))
             : null;
 
         var result = await LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
@@ -715,14 +707,22 @@ public sealed partial class WorkshopPane : UserControl
 
         if (result.Ok)
         {
-            _ = LauncherWorkshopClient.ReportDownloadAsync(pluginItem.Id, "plugin", CancellationToken.None);
             if (host is not null)
             {
-                if (!alreadyLoaded)
-                    host.ScanForNew();
+                if (!result.PendingRestart)
+                {
+                    if (!alreadyLoaded) host.ScanForNew();
+                    if (!PluginsPane.VersionLoaded(host, pluginItem.Id, pluginItem.Version))
+                        result = await RestoreAfterPluginFailureAsync(host, pluginItem.Id, previous, wasEnabled);
+                    else if (host.IsDisabled(pluginItem.Id))
+                        result = result with { Message = $"{result.Message} · {T("pluginsDisabled", "已停用")}" };
+                }
                 PluginsChanged?.Invoke(this, EventArgs.Empty);
             }
+            if (result.Ok)
+                _ = LauncherWorkshopClient.ReportDownloadAsync(pluginItem.Id, "plugin", CancellationToken.None);
             ReloadLocalState();
+            await RecountModUpdatesAsync();
         }
 
         return result;
@@ -737,7 +737,7 @@ public sealed partial class WorkshopPane : UserControl
         IReadOnlyDictionary<string, IReadOnlyList<string>> removedModCompanions,
         Action<string>? sound = null)
     {
-        if (_pluginHost is not { } host || removedModIds.Count == 0 || _lifetime.IsCancellationRequested)
+        if (_pluginHost is null || removedModIds.Count == 0 || _lifetime.IsCancellationRequested)
             return;
 
         var records = LauncherWorkshopRegistry.Default().Load();
@@ -749,11 +749,13 @@ public sealed partial class WorkshopPane : UserControl
             removedModCompanions,
             BuiltInPluginIds(),
             language);
-        if (candidates.Count == 0)
+        var available = candidates.Where(c => LauncherWorkshopStore.GetPendingPluginOperation(c.PluginId) ==
+            PendingPluginOperation.None).ToArray();
+        if (available.Length == 0)
             return;
 
         var toRemove = await WorkshopModDialogs.ShowCompanionUninstallDialogAsync(
-            root, theme, candidates, language, loc, sound).ConfigureAwait(true);
+            root, theme, available, language, loc, sound).ConfigureAwait(true);
         if (toRemove.Count == 0 || _lifetime.IsCancellationRequested)
             return;
 
@@ -762,6 +764,7 @@ public sealed partial class WorkshopPane : UserControl
         var stillUnused = LauncherWorkshopStore.FindOrphanCompanionsAfterModRemoval(
             removedModIds, registry.Load(), catalog, removedModCompanions, BuiltInPluginIds(), language);
         var removedNames = new List<string>(toRemove.Count);
+        var notices = new List<string>();
         foreach (var cand in toRemove)
         {
             if (!stillUnused.Any(c => c.PluginId.Equals(cand.PluginId, StringComparison.OrdinalIgnoreCase) &&
@@ -769,25 +772,21 @@ public sealed partial class WorkshopPane : UserControl
                 c.PluginRecord.Sha256 == cand.PluginRecord.Sha256))
                 continue;
 
-            if (host.Plugins.Any(p => p.Manifest.Id.Equals(cand.PluginId, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (!host.Remove(cand.PluginId).Ok) continue;
-                registry.Remove("plugin", cand.PluginId);
-            }
-            else if (!LauncherWorkshopStore.UninstallExtension("plugin", cand.PluginId, language: language).Ok)
-                continue;
-            removedNames.Add(cand.DisplayName);
+            var result = RemoveWorkshopPlugin(cand.PluginId, language);
+            if (!result.Ok || LauncherWorkshopStore.GetPendingPluginOperation(cand.PluginId) != PendingPluginOperation.None)
+                notices.Add($"{cand.DisplayName} · {result.Message}");
+            else removedNames.Add(cand.DisplayName);
         }
 
-        if (removedNames.Count > 0)
+        if (removedNames.Count > 0 || notices.Count > 0)
         {
             PluginsChanged?.Invoke(this, EventArgs.Empty);
-            ReloadLocalState();
-            if (_loadedOnce)
-                RenderList();
-            StatusText.Text = string.Format(CultureInfo.CurrentCulture,
-                loc("workshopCompanionRemovedStatus", "已同时移除配套插件：{0}"),
-                string.Join(" / ", removedNames));
+            RefreshLocalStateIfLoaded();
+            if (removedNames.Count > 0)
+                notices.Insert(0, string.Format(CultureInfo.CurrentCulture,
+                    loc("workshopCompanionRemovedStatus", "已同时移除配套插件：{0}"),
+                    string.Join(" / ", removedNames)));
+            StatusText.Text = string.Join("\n", notices);
         }
     }
 
@@ -827,7 +826,8 @@ public sealed partial class WorkshopPane : UserControl
             if (_kindFilter != "all" && !string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase))
                 return false;
             var state = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds);
-            if (_installedOnly && state is not (WorkshopInstallState.Installed or WorkshopInstallState.UpdateAvailable or WorkshopInstallState.BuiltIn))
+            if (_installedOnly && state is not (WorkshopInstallState.Installed or WorkshopInstallState.UpdateAvailable or WorkshopInstallState.BuiltIn) &&
+                !(item.Kind == "plugin" && IsManualPlugin(item.Id, _installedRecords)))
                 return false;
             if (!string.IsNullOrEmpty(q))
             {
@@ -868,6 +868,9 @@ public sealed partial class WorkshopPane : UserControl
         foreach (var item in filtered)
         {
             var installState = LauncherWorkshopStore.ComputeState(item, _installedRecords, builtIns, _themeRecordMap, _installedThemeIds);
+            if (item.Kind == "plugin" && installState == WorkshopInstallState.UpdateAvailable &&
+                PluginUpdateSource(item, _installedRecords) is null)
+                installState = WorkshopInstallState.Installed;
             var card = BuildCard(item, installState, selection);
             LauncherCornerStyle.Sweep(card, _rounded);
             ItemsHost.Children.Add(card);
@@ -1100,15 +1103,26 @@ public sealed partial class WorkshopPane : UserControl
         var actions = new StackPanel { Spacing = 4 };
         bool busy = rowState?.Busy == true;
 
-        if (state == WorkshopInstallState.BuiltIn)
+        var pending = item.Kind == "plugin" ? LauncherWorkshopStore.GetPendingPluginOperation(item.Id) : PendingPluginOperation.None;
+        if (pending != PendingPluginOperation.None)
         {
-            actions.Children.Add(new Border
+            actions.Children.Add(CreateActionButton(PendingPluginLabel(pending), primary: false, enabled: false,
+                $"WorkshopPendingPlugin_{item.Id}"));
+        }
+        else if (state == WorkshopInstallState.BuiltIn || (item.Kind == "plugin" && IsManualPlugin(item.Id, _installedRecords)))
+        {
+            if (state == WorkshopInstallState.BuiltIn)
+                actions.Children.Add(new Border
+                {
+                    Background = _accentSoftBrush,
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(10, 5, 10, 5),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = T("workshopBuiltIn", "随启动器内置"), FontSize = 12, Foreground = _onAccentSoftBrush },
+                });
+            else root.Children.Add(new TextBlock
             {
-                Background = _accentSoftBrush,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(10, 5, 10, 5),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = T("workshopBuiltIn", "随启动器内置"), FontSize = 12, Foreground = _onAccentSoftBrush },
+                Text = ManualPluginNotice, TextWrapping = TextWrapping.Wrap, Foreground = _mutedBrush, FontSize = 11.5,
             });
             var manageBtn = CreateActionButton(T("workshopOpenPlugins", "前往插件管理"), primary: true, enabled: !busy, $"WorkshopOpenPlugins_{item.Id}");
             manageBtn.Click += (_, _) =>
@@ -1189,13 +1203,22 @@ public sealed partial class WorkshopPane : UserControl
                 ? T("workshopUpdate", "更新")
                 : T("workshopInstall", "安装");
             var installBtn = CreateActionButton(label, primary: true, enabled: !busy && compatible, $"WorkshopInstall_{item.Kind}_{item.Id}");
-            installBtn.Click += (_, _) => _ = InstallItemAsync(item);
+            installBtn.Click += (_, _) =>
+            {
+                if (item.Kind == "plugin" && state == WorkshopInstallState.UpdateAvailable)
+                    _ = UpdateWorkshopPluginAsync(item);
+                else
+                {
+                    SoundRequested?.Invoke(this, "selected");
+                    _ = InstallItemAsync(item);
+                }
+            };
             actions.Children.Add(installBtn);
 
             if (state == WorkshopInstallState.UpdateAvailable)
             {
                 var removeBtn = CreateActionButton(T("workshopUninstall", "卸载"), primary: false, enabled: !busy, $"WorkshopUninstall_{item.Kind}_{item.Id}");
-                removeBtn.Click += (_, _) => UninstallItem(item);
+                removeBtn.Click += (_, _) => _ = UninstallItemAsync(item);
                 actions.Children.Add(removeBtn);
             }
         }
@@ -1233,7 +1256,7 @@ public sealed partial class WorkshopPane : UserControl
             }
 
             var uninstallBtn = CreateActionButton(T("workshopUninstall", "卸载"), primary: false, enabled: !busy, $"WorkshopUninstall_{item.Kind}_{item.Id}");
-            uninstallBtn.Click += (_, _) => UninstallItem(item);
+            uninstallBtn.Click += (_, _) => _ = UninstallItemAsync(item);
             actions.Children.Add(uninstallBtn);
         }
 
@@ -1794,7 +1817,11 @@ public sealed partial class WorkshopPane : UserControl
 
                     var compRes = await InstallOrUpdatePluginWithHostAsync(comp, extProgress, cancellation)
                         .ConfigureAwait(true);
-                    if (compRes.Ok)
+                    if (compRes.Ok && compRes.PendingRestart)
+                    {
+                        message += $"\n{compTitle} · {compRes.Message}";
+                    }
+                    else if (compRes.Ok)
                     {
                         readyNames.Add(compTitle);
                     }
@@ -1933,16 +1960,19 @@ public sealed partial class WorkshopPane : UserControl
         return result;
     }
 
-    private async Task InstallItemAsync(WorkshopItem item)
+    private async Task<(bool Ok, string Message)> InstallItemAsync(WorkshopItem item)
     {
         if (item.IsThemeBlocked(LauncherThemeSupport.IsSupported)
             || !LauncherVersionRequirement.Allows(item.MinLauncherVersion))
-            return;
-        SoundRequested?.Invoke(this, "selected");
+            return (false, LauncherVersionRequirement.Label(item.MinLauncherVersion, _language));
         string key = ItemKey(item.Kind, item.Id);
         var state = _states.TryGetValue(key, out var existing) ? existing : new RowState();
-        if (state.Busy)
-            return;
+        using var operation = item.Kind == "plugin" ? LauncherRuntime.PortOperation.TryEnter() : null;
+        if (state.Busy || (item.Kind == "plugin" && operation is null))
+        {
+            StatusText.Text = T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。");
+            return (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"));
+        }
         using var transfer = StartTransfer();
         transfer.Stage(item.LocalizedTitle(_language));
         state.Activity = transfer;
@@ -1964,7 +1994,7 @@ public sealed partial class WorkshopPane : UserControl
                 {
                     state.IsError = true;
                     state.Message = T("workshopThemeUnavailable", "主题包商店暂不可用。");
-                    return;
+                    return (false, state.Message);
                 }
                 string cacheDir = LauncherPaths.EnsureDir(Path.Combine(LauncherPaths.CacheDir, "theme-packs"));
                 var progress = new InlineProgress<LauncherThemeDownloadProgress>(p =>
@@ -1991,7 +2021,7 @@ public sealed partial class WorkshopPane : UserControl
                 state.Message = T("workshopInstalledOk", "安装完成！");
                 ReloadLocalState();
                 ThemePackInstalled?.Invoke(this, EventArgs.Empty);
-                return;
+                return (true, state.Message);
             }
 
             var extProgress = new InlineProgress<double>(p => ReportRowProgress(state, p));
@@ -2022,12 +2052,14 @@ public sealed partial class WorkshopPane : UserControl
         }
         catch (OperationCanceledException)
         {
-            state.Message = string.Empty;
+            state.Message = T("consoleStateCancelled", "已取消");
+            return (false, state.Message);
         }
         catch (Exception ex)
         {
             state.IsError = true;
-            state.Message = ex.Message;
+            LauncherLog.Write("workshop", $"Install failed: {ex.Message}");
+            state.Message = item.Kind == "plugin" ? T("updatesActionFailed", "更新未完成，请重新检查后重试。") : ex.Message;
         }
         finally
         {
@@ -2036,6 +2068,7 @@ public sealed partial class WorkshopPane : UserControl
             state.ProgressBar = null;
             RenderList();
         }
+        return (!state.IsError, state.Message);
     }
 
     private void ReportRowProgress(RowState state, double progress)
@@ -2083,7 +2116,7 @@ public sealed partial class WorkshopPane : UserControl
         }
     }
 
-    private void UninstallItem(WorkshopItem item)
+    private async Task UninstallItemAsync(WorkshopItem item)
     {
         if (item.Kind == "mod")
         {
@@ -2114,17 +2147,36 @@ public sealed partial class WorkshopPane : UserControl
             }
             else
             {
-                if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase) && _pluginHost is not null)
+                if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
                 {
-                    var (ok, msg) = _pluginHost.Remove(item.Id);
-                    if (ok) LauncherWorkshopRegistry.Default().Remove("plugin", item.Id);
+                    var selected = _installedRecords.FirstOrDefault(r => r.Kind == "plugin" &&
+                        r.Id.Equals(item.Id, StringComparison.OrdinalIgnoreCase));
+                    if (state.Busy || XamlRoot is null || _pluginHost is not { } host || _text is null ||
+                        !await PluginsPane.ConfirmRemoveAsync(host, item.LocalizedTitle(_language), XamlRoot,
+                            DialogTheme, _text.Get, () => SoundRequested?.Invoke(this, "back")) ||
+                        _lifetime.IsCancellationRequested)
+                        return;
+                    using var operation = LauncherRuntime.PortOperation.TryEnter();
+                    var current = LauncherWorkshopRegistry.Default().Find("plugin", item.Id);
+                    if (selected is null || current is null || selected.InstalledAt != current.InstalledAt ||
+                        selected.Sha256 != current.Sha256 ||
+                        !LauncherWorkshopRegistry.SameNormalizedPath(selected.InstalledPath, current.InstalledPath))
+                    {
+                        RefreshLocalStateIfLoaded();
+                        StatusText.Text = T("workshopModUpdateChanged", "安装状态已改变，请重新检查更新。");
+                        return;
+                    }
+                    var (ok, msg) = operation is null
+                        ? (false, T("repoAdoptBusy", "启动或安装操作正在进行，请稍后再试。"))
+                        : RemoveWorkshopPlugin(item.Id, _language);
                     state.IsError = !ok;
                     state.Message = msg;
                     PluginsChanged?.Invoke(this, EventArgs.Empty);
+                    await RecountModUpdatesAsync();
                 }
                 else
                 {
-                    var res = LauncherWorkshopStore.UninstallExtension(item.Kind, item.Id);
+                    var res = LauncherWorkshopStore.UninstallExtension(item.Kind, item.Id, language: _language);
                     state.IsError = !res.Ok;
                     state.Message = res.Message;
                 }

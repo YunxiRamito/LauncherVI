@@ -61,7 +61,17 @@ public sealed partial class SettingsPane
         remove => WorkshopControl.ModUpdateCountChanged -= value;
     }
 
-    internal Task CheckModUpdatesAsync(CancellationToken cancellation) => WorkshopControl.CheckModUpdatesAsync(cancellation);
+    internal async Task CheckModUpdatesAsync(CancellationToken cancellation)
+    {
+        _workshopChecks++;
+        SetUpdateCheckActivity();
+        try { await WorkshopControl.CheckModUpdatesAsync(cancellation); }
+        finally
+        {
+            _workshopChecks--;
+            SetUpdateCheckActivity();
+        }
+    }
     internal Task ShowModUpdatesAsync(XamlRoot root) => WorkshopControl.ShowModUpdatesAsync(root);
 
     internal void NotifyAccountStateChanged() => AiIntegrationControl.NotifyAccountStateChanged();

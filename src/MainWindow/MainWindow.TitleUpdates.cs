@@ -12,7 +12,7 @@ namespace LauncherVI;
 public sealed partial class MainWindow
 {
     private LauncherTitleUpdates _titleUpdates = null!;
-    private int _pendingPorts, _pendingMods;
+    private int _pendingPorts, _pendingMods, _pendingPlugins;
     private bool _titleUpdateBusy;
 
     private void InitializeTitleUpdates()
@@ -33,6 +33,11 @@ public sealed partial class MainWindow
             _titleUpdates.Layout(TitleBarContent.ActualWidth - TitleBrand.ActualWidth - TitleBarContent.ColumnSpacing - 44);
             UpdateTitleHitRegions();
         }
+        PreferencesPane.PluginUpdateCountChanged += count =>
+        {
+            _pendingPlugins = count;
+            RefreshTitleUpdates();
+        };
         PreferencesPane.ModUpdateCountChanged += count =>
         {
             _pendingMods = count;
@@ -85,7 +90,7 @@ public sealed partial class MainWindow
             && _lastUpdateSnapshot.BackgroundDownload;
         bool ready = _lastUpdateSnapshot.Activity == Updates.UpdateUiActivity.ReadyToInstall;
         double? progress = downloading ? (_lastUpdateSnapshot.ProgressPercent ?? 0) : null;
-        _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods, progress, ready);
+        _titleUpdates.Refresh(_text, PendingLauncherVersion, _pendingPorts, _pendingMods, progress, ready, _pendingPlugins);
     }
 
     private async Task CheckWorkshopUpdatesAsync(bool startup = false)
@@ -133,6 +138,11 @@ public sealed partial class MainWindow
                             if (!_closed) PublishUpdateState(_lastUpdateSnapshot);
                         }
                     }
+                    break;
+                case TitleUpdateKind.Plugins:
+                    if (!PreferencesPane.IsOpen)
+                        SettingsButton_Click(SettingsButton, new RoutedEventArgs());
+                    PreferencesPane.SelectPluginUpdates();
                     break;
                 case TitleUpdateKind.Repositories:
                     await ShowPortUpdatesDialogAsync();

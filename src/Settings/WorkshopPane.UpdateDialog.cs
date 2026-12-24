@@ -38,7 +38,7 @@ public sealed partial class WorkshopPane
         panel.Children.Add(all);
         panel.Children.Add(scroll);
         var dialog = LauncherDialog.Create(root, theme, title, panel, primaryButtonText: T("workshopUpdate", "更新"),
-            closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Primary);
+            closeButtonText: T("cancel", "取消"), defaultButton: ContentDialogButton.Primary, useNativeTitle: true);
         dialog.Resources["ContentDialogMaxWidth"] = 580d;
         AutomationProperties.SetAutomationId(dialog, "WorkshopModUpdateDialog");
 

@@ -56,6 +56,26 @@ internal static partial class LauncherWorkshopStore
         }
     }
 
+    // Companion declarations describe a relationship, not a minimum compatible version.
+    // Only the exact pair confirmed by the author gets a version recommendation.
+    internal static IEnumerable<(WorkshopItem Other, bool Recommended)> UpdateCompanions(
+        WorkshopItem item, IReadOnlyList<WorkshopItem> catalog)
+    {
+        if (item.Kind is not ("plugin" or "mod")) yield break;
+        foreach (var other in catalog.DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase))
+        {
+            var mod = item.Kind == "mod" ? item : other;
+            var plugin = item.Kind == "plugin" ? item : other;
+            if (mod.Kind != "mod" || plugin.Kind != "plugin" || plugin.PackageMode == "builtin" ||
+                !LauncherVersionRequirement.Allows(plugin.MinLauncherVersion) ||
+                !other.TryPackage(out _) || !HostedDownloads.Digest(other.PackageSha256)) continue;
+            bool radio = mod.Id == "better-radio" && plugin.Id == "com.betterradio.quick" &&
+                mod.Version == "2.0.6" && plugin.Version == "2.4.0";
+            if (radio || mod.CompanionPlugins.Any(c => c.Id.Equals(plugin.Id, StringComparison.OrdinalIgnoreCase)))
+                yield return (other, radio);
+        }
+    }
+
     private static readonly Regex s_pluginVersion = new(
         @"^v?([0-9]+(?:\.[0-9]+){0,3})(?:[-.]?(alpha|beta|rc)[.-]?([0-9]*))?(?:\+[a-z0-9.-]+)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);

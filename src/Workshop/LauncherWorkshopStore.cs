@@ -73,6 +73,10 @@ internal sealed class WorkshopInstalledRecord
     [JsonPropertyName("fileHashes")]
     public Dictionary<string, string> FileHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    [JsonPropertyName("pluginRollbackHash")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PluginRollbackHash { get; set; }
+
     // Remember preserved configuration even if a subsequent package drops its menu.
     [JsonPropertyName("playerConfigs")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -122,7 +126,8 @@ internal sealed record WorkshopOperationResult(
     string? InstalledPath = null,
     WorkshopInstalledRecord? Record = null,
     bool ProxyConflict = false,
-    bool ProcessLocked = false);
+    bool ProcessLocked = false,
+    bool PendingRestart = false);
 
 internal sealed record ModRepoOperationDetail(
     string Repo,
@@ -1261,7 +1266,8 @@ internal static partial class LauncherWorkshopStore
         "Manage the built-in danmaku widget in Settings.",
         "内蔵の弾幕ウィジェットは設定から管理してください。"));
 
-    private static string? ReadPluginId(string extracted)
+    internal static string? ReadPluginId(string extracted, string? expectedVersion = null,
+        IReadOnlyList<string>? expectedCapabilities = null)
     {
         string path = Path.Combine(extracted, "plugin.json");
         if (!File.Exists(path)) return null;
@@ -1273,6 +1279,33 @@ internal static partial class LauncherWorkshopStore
                 AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip,
             });
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            if (expectedCapabilities is not null)
+            {
+                var fields = doc.RootElement.EnumerateObject().Where(p => p.Name.Equals("capabilities", StringComparison.OrdinalIgnoreCase))
+                    .Select(p => p.Value).Take(2).ToArray();
+                if (fields.Length > 1 || fields.Length == 1 && fields[0].ValueKind != JsonValueKind.Array) return null;
+                var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (fields.Length == 1)
+                    foreach (var entry in fields[0].EnumerateArray())
+                    {
+                        if (entry.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(entry.GetString())) return null;
+                        declared.Add(entry.GetString()!);
+                    }
+                if (!declared.SetEquals(expectedCapabilities)) return null;
+            }
+            if (!string.IsNullOrEmpty(expectedVersion))
+            {
+                var versions = doc.RootElement.EnumerateObject().Where(p => p.Name.Equals("version", StringComparison.OrdinalIgnoreCase))
+                    .Select(p => p.Value).Take(2).ToArray();
+                string? actual = versions switch
+                {
+                    [] => "1.0.0", // PluginManifest.Version default
+                    [{ ValueKind: JsonValueKind.String } version] => version.GetString(),
+                    _ => null,
+                };
+                if (HasPluginUpdate(actual, expectedVersion) || HasPluginUpdate(expectedVersion, actual))
+                    return null;
+            }
             var ids = doc.RootElement.EnumerateObject().Where(p => p.Name.Equals("id", StringComparison.OrdinalIgnoreCase))
                 .Select(p => p.Value).Take(2).ToArray();
             return ids is [{ ValueKind: JsonValueKind.String } value] ? value.GetString() : null;
@@ -1324,9 +1357,7 @@ internal static partial class LauncherWorkshopStore
             if (string.Equals(item.Kind, "plugin", StringComparison.OrdinalIgnoreCase))
             {
                 string pluginsRoot = LauncherPaths.EnsureDir(userPluginsRootOverride ?? LauncherPluginHost.UserPluginRoot());
-                string targetDir = Path.Combine(pluginsRoot, LauncherPaths.SafeSegment(item.Id));
-                if (!LauncherPaths.TryResolveInside(pluginsRoot, targetDir, out string resolvedTarget))
-                    return new WorkshopOperationResult(false, "插件目标路径校验失败。");
+                string resolvedTarget = ResolvePluginTarget(pluginsRoot, item.Id, item.Id);
 
                 string extractTemp = Path.Combine(stagingDir, $"extract-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(extractTemp);
@@ -1336,7 +1367,7 @@ internal static partial class LauncherWorkshopStore
                 try
                 {
                     var trackedFiles = ExtractZipSafely(tempFile, extractTemp);
-                    string? manifestId = ReadPluginId(extractTemp);
+                    string? manifestId = ReadPluginId(extractTemp, item.Version, item.Capabilities);
                     if (manifestId != null && IsBundledWidgetId(manifestId)) return BundledWidgetNotice(language);
                     if (!string.Equals(manifestId, item.Id, StringComparison.OrdinalIgnoreCase))
                         return new(false, Loc(language, "插件清单与工坊条目不匹配。", "外掛清單與工坊項目不符。",
@@ -1352,10 +1383,11 @@ internal static partial class LauncherWorkshopStore
                         Id = item.Id, Kind = "plugin", SourceType = "workshop",
                         DisplayName = title, Version = item.Version, Sha256 = actualHash,
                         InstalledPath = resolvedTarget, Files = trackedFiles,
-                        Enabled = !preparedReplace || restoreEnabled,
+                        Enabled = preparedReplace ? restoreEnabled : reg.Find("plugin", item.Id)?.Enabled ?? true,
                         InstalledAt = DateTimeOffset.UtcNow.ToString("O"),
                     };
-                    LauncherPaths.ReplaceDirectory(extractTemp, resolvedTarget, () => reg.Upsert(record));
+                    var pending = ChangePlugin(pluginsRoot, item.Id, resolvedTarget, reg, language, record, extractTemp, tempFile);
+                    if (pending is not null) return pending;
                 }
                 finally
                 {
@@ -1419,9 +1451,15 @@ internal static partial class LauncherWorkshopStore
             }
             return res;
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         {
             LauncherLog.Write("workshop", $"Install failed for {item.Id}: {error.Message}");
+            if (item.Kind.Equals("plugin", StringComparison.OrdinalIgnoreCase))
+                return new(false, Loc(language,
+                    "插件下载或安装未完成，请检查网络、插件版本和文件权限后重试。",
+                    "外掛下載或安裝未完成，請檢查網路、外掛版本和檔案權限後重試。",
+                    "Could not download or install the plugin. Check your connection, plugin version and file permissions, then try again.",
+                    "プラグインのダウンロードまたはインストールに失敗しました。接続、プラグインのバージョン、ファイルのアクセス権を確認してから、もう一度お試しください。"));
             return new WorkshopOperationResult(false, $"安装失败：{error.Message}");
         }
         finally
@@ -1669,18 +1707,7 @@ internal static partial class LauncherWorkshopStore
         {
             if (IsBundledWidgetId(id)) return BundledWidgetNotice(language);
             string pluginsRoot = userPluginsRootOverride ?? LauncherPluginHost.UserPluginRoot();
-            string candidate = Path.Combine(pluginsRoot, LauncherPaths.SafeSegment(id));
-            if (LauncherPaths.TryResolveInside(pluginsRoot, candidate, out string resolved) && Directory.Exists(resolved))
-            {
-                LauncherPaths.DeleteTree(resolved);
-            }
-            reg.Remove("plugin", id);
-            LauncherLog.Write("workshop", $"Uninstalled plugin {id}");
-            return new WorkshopOperationResult(true, Loc(language,
-                $"已卸载插件「{id}」。",
-                $"已解除安裝外掛「{id}」。",
-                $"Uninstalled plugin \"{id}\".",
-                $"プラグイン「{id}」をアンインストールしました。"));
+            return RemovePlugin(pluginsRoot, id, id, reg, language, allowManual: false);
         }
 
         var records = reg.FindAll("mod", id);

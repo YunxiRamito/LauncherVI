@@ -63,15 +63,15 @@ public sealed partial class SettingsPane
         SelectInterval(settings.IntervalMinutes);
         _portUpdateReady = true;
 
-        PortUpdateRing.IsActive = working;
-        PortUpdateRing.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
-        PortCheckNowButton.IsEnabled = !working;
+        SetUpdateCheckActivity();
         PortUpdateProgressBar.Visibility = progressPercent is null ? Visibility.Collapsed : Visibility.Visible;
         if (progressPercent is { } percent)
             PortUpdateProgressBar.Value = Math.Clamp(percent, 0, 100);
 
         int count = result?.Updates.Count ?? 0;
-        PortUpdateAllButton.Visibility = count > 0 && !working ? Visibility.Visible : Visibility.Collapsed;
+        _repositoryUpdateCount = count;
+        RefreshUpdateFilters();
+        PortUpdateAllButton.Visibility = count > 1 && !working ? Visibility.Visible : Visibility.Collapsed;
         PortUpdateAllButton.IsEnabled = count > 0 && !working;
 
         string summary = progressNote ?? string.Empty;
@@ -112,12 +112,21 @@ public sealed partial class SettingsPane
 
     private FrameworkElement BuildPortUpdateRow(UpdateCandidate update, bool working)
     {
+        string title = update.Title.Length > 0 ? update.Title : update.Repo;
+        string current = update.CurrentLabel.Length > 0 ? update.CurrentLabel : update.CurrentVersion;
+        string latest = update.LatestLabel.Length > 0 ? update.LatestLabel : update.LatestVersion;
+        return BuildContentUpdateRow(title, current, latest, update.AssetSize, update.Repo,
+            "RepoUpdate_" + update.Repo, !working, () => PortUpdateApplyRequested?.Invoke(update.Repo));
+    }
+
+    private FrameworkElement BuildContentUpdateRow(string title, string currentText, string latestText,
+        long size, string context, string id, bool enabled, Action onApply, string companion = "")
+    {
         var grid = new Grid { ColumnSpacing = 10 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        string title = update.Title.Length > 0 ? update.Title : update.Repo;
         text.Children.Add(new TextBlock
         {
             Text = title,
@@ -126,13 +135,11 @@ public sealed partial class SettingsPane
             Foreground = RowBrush(_portRowText, "TextBrush", Windows.UI.Color.FromArgb(255, 0x30, 0x21, 0x2D)),
             TextWrapping = TextWrapping.Wrap,
         });
-        string currentText = update.CurrentLabel.Length > 0 ? update.CurrentLabel : update.CurrentVersion;
-        string latestText = update.LatestLabel.Length > 0 ? update.LatestLabel : update.LatestVersion;
         string versions = latestText.Length > 0
             ? string.Format(_text("portUpdateVersionFormat"), currentText, latestText)
             : currentText;
-        if (update.AssetSize > 0)
-            versions += " · " + LauncherPaths.FormatBytes(update.AssetSize);
+        if (size > 0)
+            versions += " · " + LauncherPaths.FormatBytes(size);
         text.Children.Add(new TextBlock
         {
             Text = versions,
@@ -142,13 +149,22 @@ public sealed partial class SettingsPane
         });
         text.Children.Add(new TextBlock
         {
-            Text = update.Repo,
-            FontSize = 10,
+            Text = context,
+            FontSize = 11,
+            Visibility = string.IsNullOrEmpty(context) ? Visibility.Collapsed : Visibility.Visible,
             Opacity = 0.75,
             Foreground = RowBrush(_portRowMuted, "MutedBrush", Windows.UI.Color.FromArgb(255, 0x73, 0x58, 0x69)),
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
+        if (companion.Length != 0)
+            text.Children.Add(new TextBlock
+            {
+                Text = companion,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["AccentStrongBrush"],
+                FontSize = 12, Margin = new Thickness(0, 2, 0, 0)
+            });
         Grid.SetColumn(text, 0);
         grid.Children.Add(text);
 
@@ -164,12 +180,12 @@ public sealed partial class SettingsPane
             Foreground = RowBrush(_portRowAccent, "OnAccentSoftBrush", Windows.UI.Color.FromArgb(255, 0x30, 0x21, 0x2D)),
             FontSize = 12.5,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            IsEnabled = !working,
+            IsEnabled = enabled,
             VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(apply, $"{_text("portUpdateApply")} · {title}");
-        string repo = update.Repo;
-        apply.Click += (_, _) => PortUpdateApplyRequested?.Invoke(repo);
+        AutomationProperties.SetAutomationId(apply, id);
+        apply.Click += (_, _) => onApply();
         Grid.SetColumn(apply, 1);
         grid.Children.Add(apply);
 
@@ -186,6 +202,7 @@ public sealed partial class SettingsPane
         // 按钮还没进可视树，Sweep 可能走不到它，所以单独登记一次。
         LauncherCornerStyle.Apply(apply, Control.CornerRadiusProperty, new CornerRadius(6));
         LauncherCornerStyle.Sweep(card);
+        if (!_reduceMotion) LauncherButtonMotion.AttachFade(card);
         return card;
     }
 
@@ -225,7 +242,7 @@ public sealed partial class SettingsPane
         PortAutoCheckLabel.Text = _text("portAutoCheck");
         PortAutoApplyLabel.Text = _text("portAutoApply");
         PortIntervalLabel.Text = _text("portCheckInterval");
-        PortUpdateListLabel.Text = _text("portUpdateList");
+        PortUpdateListLabel.Text = _text("updatesContentTitle");
         PortCheckNowText.Text = _text("portCheckNow");
         PortUpdateAllText.Text = _text("portUpdateAll");
         for (int i = 0; i < PortIntervalComboBox.Items.Count; i++)
