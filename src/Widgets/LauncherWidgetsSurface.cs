@@ -683,6 +683,8 @@ internal sealed class LauncherWidgetsSurface : Grid
         if (entry.View is not { } old)
             return;
         entry.View = null;
+        entry.MenuClip?.Dispose();
+        entry.MenuClip = null;
         entry.Body.Children.Clear();
         entry.Card.BorderThickness = new Thickness(1);
         LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, new CornerRadius(10));
@@ -717,10 +719,13 @@ internal sealed class LauncherWidgetsSurface : Grid
             };
             if (!view.Update(node, context))
                 return false;
-            if (entry.Body.Children.Count != 1 || !ReferenceEquals(entry.Body.Children[0], view.Root))
+            var root = view.Root;
+            if (entry.Body.Children.Count != 1 || !ReferenceEquals(entry.Body.Children[0], root))
             {
+                entry.MenuClip?.Dispose();
+                entry.MenuClip = c.PluginId == "com.betterradio.quick" ? BetterRadioMenuClip.Attach(view, root) : null;
                 entry.Body.Children.Clear();
-                entry.Body.Children.Add(view.Root);
+                entry.Body.Children.Add(root);
             }
             // A rounded Border clips the child hit-test region even if the web surface paints below it.
             LauncherCornerStyle.Apply(entry.Card, Border.CornerRadiusProperty, default);
@@ -1045,6 +1050,7 @@ internal sealed class LauncherWidgetsSurface : Grid
         public StackPanel Body { get; }
         public HostWidgetContribution Contribution { get; set; }
         public IWidgetView? View { get; set; }
+        public BetterRadioMenuClip? MenuClip { get; set; }
         public bool Failed { get; set; }
 
         public PluginCardEntry(string key, Border card, StackPanel body, HostWidgetContribution contribution)
