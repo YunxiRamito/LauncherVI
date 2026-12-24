@@ -13,6 +13,18 @@ internal static class LeonidaSubChecks
 // Keep the fixture pins, alternate manifests and test transport out of the application build.
 internal static partial class LauncherWorkshopStore
 {
+    // Offline preflight for the workshop maintainer. Use the candidate catalog and the final
+    // repacked VISE archive, never the author's standalone download.
+    internal static void CheckLeonidaRelease(string catalog, string package)
+    {
+        var item = LauncherWorkshopCatalogParser.ParseExtensionsJson(File.ReadAllText(catalog)).Items
+            .Single(i => i.Id == "community.leonidasub");
+        using var file = File.OpenRead(package);
+        if (!IsLeonidaPackage(item) || file.Length != item.SizeBytes ||
+            !Convert.ToHexString(SHA256.HashData(file)).Equals(item.PackageSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Unverified LeonidaSub {item.Version} workshop archive or subtitle mapping.");
+    }
+
     private sealed class LibraryMeter : IProgress<double>
     {
         internal readonly List<double> Values = [];
@@ -74,10 +86,25 @@ internal static partial class LauncherWorkshopStore
             {"items":[{"id":"unrelated","kind":"mod","version":"0.2.1"}]}
             """).Items.Single();
         var meter = new LibraryMeter();
-        var review = item with { Id = "community.leonidasub", InstallLayout = "vise-plugins",
-            PackageMode = "mod-package", Version = "0.2.2", PackageSha256 = Leonida022Sha256 };
-        Expect(IsLeonidaPackage(review) && !IsLeonidaPackage(review with { Version = "0.2.1" }) &&
-               !IsLeonidaPackage(review with { Version = "0.2.3" }), "Only the matching release may attach libraries");
+        var review = LauncherWorkshopCatalogParser.ParseExtensionsJson("""
+            {"items":[{"id":"community.leonidasub","kind":"mod","version":"0.2.9","packageMode":"mod-package",
+              "installLayout":"vise-plugins","dependencies":["community.vise"],
+              "visePackage":{"sizeBytes":1708047,"sha256":"54faeebe1b2fee9b5fdea89bf53c934fb4c1c132553eea3263d299895e18d7b3"}}]}
+            """).Items.Single();
+        Expect(IsLeonidaPackage(review), "Current VISE catalog entry must accept the reviewed libraries");
+        foreach (var (version, hash) in new[] {
+            ("0.2.1", Leonida021Sha256), ("0.2.2", Leonida022Sha256),
+            ("0.2.7", Leonida027Sha256), ("0.2.8", Leonida028Sha256), ("0.2.9", Leonida029Sha256) })
+        {
+            var release = review with { Version = version, PackageSha256 = hash.ToUpperInvariant() };
+            Expect(IsLeonidaPackage(release) && !IsLeonidaPackage(release with { Version = "0.2.3" }) &&
+                   !IsLeonidaPackage(release with { PackageSha256 = new string('0', 64) }),
+                   $"Expected an exact program and subtitle pairing for {version}");
+        }
+        Expect(!IsLeonidaPackage(review with { Version = "0.2.7" }) &&
+               !IsLeonidaPackage(review with { InstallLayout = "mods-dir" }) &&
+               !IsLeonidaPackage(review with { Id = "unrelated" }) &&
+               !IsLeonidaPackage(review with { PackageSha256 = null }), "Rejected pairing accepted");
         Expect(ReferenceEquals(LeonidaProgramProgress(item, meter), meter), "Other Mods must keep their progress");
         LeonidaProgramProgress(item with { Id = "community.leonidasub" }, meter)!.Report(1);
         Expect(meter.Values.Single() == 0.01, "Program download should occupy one percent");
@@ -85,7 +112,7 @@ internal static partial class LauncherWorkshopStore
         try
         {
             await AppendLeonidaSubAsync(item with { Id = "community.leonidasub", Version = "0.2.2",
-                InstallLayout = "vise-plugins", PackageMode = "mod-package", PackageSha256 = LeonidaProgramSha256 },
+                InstallLayout = "vise-plugins", PackageMode = "mod-package", PackageSha256 = Leonida021Sha256 },
                 path, null, default, http, "en");
             throw new InvalidOperationException("Unreviewed version accepted");
         }

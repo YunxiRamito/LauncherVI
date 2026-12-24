@@ -1109,10 +1109,16 @@ try
         Check("Xbox trigger verified SDL replacement", () => XboxTriggerChecks.Run(testRoot, fixtures));
         return failed == 0 ? 0 : 1;
     }
-    if (args is ["--leonidasub"])
+    if (args is ["--leonidasub", var subtitleCatalog, var subtitlePackage])
+    {
+        Check("LeonidaSub workshop release pairing",
+            () => LauncherWorkshopStore.CheckLeonidaRelease(subtitleCatalog, subtitlePackage));
+        return failed == 0 ? 0 : 1;
+    }
+    if (args.Length == 0 || args is ["--leonidasub"])
     {
         Check("LeonidaSub subtitle download and validation", () => LeonidaSubChecks.Run(testRoot));
-        return failed == 0 ? 0 : 1;
+        if (args.Length != 0) return failed == 0 ? 0 : 1;
     }
 
     Check("AI Mod discovery only offers shallow, permitted mods directories in stable order", () =>

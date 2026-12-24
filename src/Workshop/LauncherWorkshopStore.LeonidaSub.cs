@@ -7,8 +7,11 @@ namespace LauncherVI;
 internal static partial class LauncherWorkshopStore
 {
     // Pair each reviewed program archive with its version before requesting subtitle assets.
-    private const string LeonidaProgramSha256 = "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787";
+    private const string Leonida021Sha256 = "2df9e0ba6ad54fe5b0d5078b455893f4c321d8de1bc95702dbeac51d619d4787";
     private const string Leonida022Sha256 = "86c8692f72a99c504227a4b47ec9770b7d2ea082fd88deca80421ed441e53ac5";
+    private const string Leonida027Sha256 = "32d317249f95089f114e45f0adb8455bd4ebcfeba3556794feb2837d8583a47f";
+    private const string Leonida028Sha256 = "20fe630a96b66d15a920b35c76980cb8f0ecbd0dfffe81b4110091282248c2cb";
+    private const string Leonida029Sha256 = "54faeebe1b2fee9b5fdea89bf53c934fb4c1c132553eea3263d299895e18d7b3";
     private const string LeonidaRelease =
         "https://dl.ramirinko.top/workshop/data/leonidasub/2026.12.7/";
     private const string LeonidaDbRoot = "plugins/LeonidaSub/db/";
@@ -22,7 +25,7 @@ internal static partial class LauncherWorkshopStore
 
     private sealed record LeonidaArchive(string Channel, long Bytes, string Digest, (string File, long Bytes)[] Members);
 
-    // v0.2.1 and v0.2.2 ship the same crates/leonida-pack/subtitles.json manifest.
+    // All reviewed versions below share the 2026.12.7 crates/leonida-pack/subtitles.json manifest.
     // Pin the whole release assets, including their ZIP metadata, before reading any entry.
     // leonida-db/src/npc.rs also accepts the original fingerprints.sqlite as its tracks source.
     private static readonly LeonidaArchive[] LeonidaLibraries =
@@ -36,10 +39,12 @@ internal static partial class LauncherWorkshopStore
     ];
 
     private static bool IsLeonidaPackage(WorkshopItem item) =>
+        string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase) &&
         item.Kind == "mod" && item.PackageMode == "mod-package" &&
         item.InstallLayout == LauncherWorkshopCatalogParser.LayoutVisePlugins &&
         (item.Version, item.PackageSha256?.ToLowerInvariant()) is
-            ("0.2.1", LeonidaProgramSha256) or ("0.2.2", Leonida022Sha256);
+            ("0.2.1", Leonida021Sha256) or ("0.2.2", Leonida022Sha256) or
+            ("0.2.7", Leonida027Sha256) or ("0.2.8", Leonida028Sha256) or ("0.2.9", Leonida029Sha256);
 
     internal static async Task AppendLeonidaSubAsync(WorkshopItem item, string tempFile, IProgress<double>? progress,
         CancellationToken cancellation, HttpClient? httpClientOverride, string language)
@@ -47,9 +52,10 @@ internal static partial class LauncherWorkshopStore
         if (!string.Equals(item.Id, "community.leonidasub", StringComparison.OrdinalIgnoreCase)) return;
         if (!IsLeonidaPackage(item))
             throw new InvalidDataException(Loc(language,
-                "此版本的 LeonidaSub 与字幕库不匹配。", "此版本的 LeonidaSub 與字幕庫不相符。",
-                "This LeonidaSub release does not match the subtitle libraries.",
-                "この LeonidaSub は字幕ライブラリに対応していません。"));
+                "当前启动器尚未确认此 LeonidaSub 安装包与字幕库兼容。请检查启动器更新。",
+                "目前的啟動器尚未確認此 LeonidaSub 安裝套件與字幕庫相容。請檢查啟動器更新。",
+                "This launcher has not verified this LeonidaSub package against the subtitle libraries. Check for launcher updates.",
+                "このランチャーでは、今回の LeonidaSub パッケージと字幕データの互換性が未確認です。ランチャーの更新をご確認ください。"));
 
         await MergeLeonidaLibrariesAsync(tempFile, item.PackageSha256!, LeonidaLibraries, progress,
             cancellation, httpClientOverride, language).ConfigureAwait(false);
