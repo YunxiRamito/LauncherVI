@@ -230,7 +230,7 @@
                                             <TextBlock x:Name="LanguageLabel" Style="{StaticResource AppearanceLabelStyle}"/>
                                             <TextBlock x:Name="LanguageDescription" Style="{StaticResource PreviewLocationValueStyle}"/>
                                         </StackPanel>
-                                        <ComboBox x:Name="LanguageSelector" Grid.Row="0" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                        <local:LauncherComboBox x:Name="LanguageSelector" Grid.Row="0" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   SelectionChanged="LanguageSelector_SelectionChanged"
                                                   AutomationProperties.AutomationId="LanguageSelector"/>
                                     </Grid>
@@ -275,13 +275,13 @@
                                         <StackPanel Spacing="4" VerticalAlignment="Center">
                                             <TextBlock x:Name="TrayCloseLabel" Style="{StaticResource AppearanceLabelStyle}" />
                                         </StackPanel>
-                                        <ComboBox x:Name="TrayCloseComboBox" Grid.Column="1" MinWidth="168"
+                                        <local:LauncherComboBox x:Name="TrayCloseComboBox" Grid.Column="1" MinWidth="168"
                                                   SelectionChanged="TrayCloseSelection_Changed"
                                                   AutomationProperties.AutomationId="TrayCloseComboBox">
                                             <ComboBoxItem x:Name="TrayCloseOptionAsk" Tag="ask" />
                                             <ComboBoxItem x:Name="TrayCloseOptionTray" Tag="tray" />
                                             <ComboBoxItem x:Name="TrayCloseOptionExit" Tag="exit" />
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="WindowRatioCard" Style="{StaticResource AppearanceCardStyle}">
@@ -289,12 +289,12 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <TextBlock x:Name="WindowRatioLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                        <ComboBox x:Name="WindowRatioComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                        <local:LauncherComboBox x:Name="WindowRatioComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   SelectionChanged="WindowRatioComboBox_SelectionChanged" AutomationProperties.AutomationId="WindowRatioComboBox">
                                             <ComboBoxItem Tag="Ratio16x9" Content="16:9"/>
                                             <ComboBoxItem Tag="Ratio16x10" Content="16:10"/>
                                             <ComboBoxItem x:Name="WindowRatioFreeItem" Tag="Free" Content="自由"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="RememberWindowBoundsCard" Style="{StaticResource AppearanceCardStyle}">
@@ -326,10 +326,10 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <TextBlock x:Name="ScaleLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                        <ComboBox x:Name="UiScaleModeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                        <local:LauncherComboBox x:Name="UiScaleModeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   SelectionChanged="UiScaleModeComboBox_SelectionChanged" AutomationProperties.AutomationId="UiScaleModeComboBox">
                                             <ComboBoxItem Tag="System"/><ComboBoxItem Tag="Adaptive"/><ComboBoxItem Tag="Custom"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                         <Grid x:Name="ScaleValuePanel" Grid.Row="1" Grid.Column="1" ColumnSpacing="6" Margin="0,6,0,0" Visibility="Collapsed">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <NumberBox x:Name="UiScaleNumberBox" Value="100" IsEnabled="False" SpinButtonPlacementMode="Inline"
@@ -414,7 +414,7 @@
                                             <Ellipse Width="16" Height="16" Fill="{StaticResource AccentBrush}" Stroke="{StaticResource LineBrush}"
                                                      StrokeThickness="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
                                             <TextBlock x:Name="AccountLauncherAccentLabel" Grid.Column="1" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <ComboBox x:Name="AccountLauncherAccentComboBox" Grid.Row="1" Grid.ColumnSpan="2" CornerRadius="6" HorizontalAlignment="Left" MinWidth="320"
+                                            <local:LauncherComboBox x:Name="AccountLauncherAccentComboBox" Grid.Row="1" Grid.ColumnSpan="2" CornerRadius="6" HorizontalAlignment="Left" MinWidth="320"
                                                       Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id"
                                                       SelectionChanged="ThemeColorComboBox_SelectionChanged"
                                                       AutomationProperties.AutomationId="AccountLauncherAccentComboBox" />
@@ -458,9 +458,9 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.2*"/></Grid.ColumnDefinitions>
                                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                             <TextBlock x:Name="AccountColorLabel" Grid.Row="0" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <ComboBox x:Name="AccountColorComboBox" Grid.Row="0" Grid.Column="1" MinWidth="190" Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="AccountPreference_SelectionChanged" AutomationProperties.AutomationId="AccountColorComboBox" />
+                                            <local:LauncherComboBox x:Name="AccountColorComboBox" Grid.Row="0" Grid.Column="1" MinWidth="190" Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="AccountPreference_SelectionChanged" AutomationProperties.AutomationId="AccountColorComboBox" />
                                             <TextBlock x:Name="AccountTitleLabel" Grid.Row="1" Style="{StaticResource AppearanceLabelStyle}" />
-                                            <ComboBox x:Name="AccountTitleModeComboBox" Grid.Row="1" Grid.Column="1" MinWidth="190" Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="AccountTitleMode_SelectionChanged" AutomationProperties.AutomationId="AccountTitleModeComboBox" />
+                                            <local:LauncherComboBox x:Name="AccountTitleModeComboBox" Grid.Row="1" Grid.Column="1" MinWidth="190" Style="{StaticResource AppearanceComboBoxStyle}" DisplayMemberPath="Label" SelectedValuePath="Id" SelectionChanged="AccountTitleMode_SelectionChanged" AutomationProperties.AutomationId="AccountTitleModeComboBox" />
                                         </Grid>
                                         <TextBlock x:Name="AccountTitleHint" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                         <ListView x:Name="AccountTitleListView" ItemTemplate="{StaticResource LauncherRankBadgeTemplate}"
@@ -640,10 +640,10 @@
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                             <TextBlock x:Name="PortIntervalLabel" FontSize="13" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                            <ComboBox x:Name="PortIntervalComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                            <local:LauncherComboBox x:Name="PortIntervalComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                       SelectionChanged="PortIntervalComboBox_SelectionChanged" AutomationProperties.AutomationId="PortIntervalComboBox">
                                                 <ComboBoxItem Tag="15"/><ComboBoxItem Tag="60"/><ComboBoxItem Tag="180"/><ComboBoxItem Tag="720"/>
-                                            </ComboBox>
+                                            </local:LauncherComboBox>
                                         </Grid>
                                     </StackPanel>
                                 </Border>
@@ -991,7 +991,7 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                             <Ellipse x:Name="ThemeColorSwatch" Width="16" Height="16" Stroke="{StaticResource LineBrush}"
                                                      StrokeThickness="1" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
-                                            <ComboBox x:Name="ThemeColorComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                            <local:LauncherComboBox x:Name="ThemeColorComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                       DisplayMemberPath="Label" SelectedValuePath="Id"
                                                       SelectionChanged="ThemeColorComboBox_SelectionChanged"
                                                       AutomationProperties.AutomationId="ThemeColorComboBox" />
@@ -1003,9 +1003,9 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <TextBlock x:Name="ThemeLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                        <ComboBox x:Name="ThemeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="ThemeComboBox_SelectionChanged" AutomationProperties.AutomationId="ThemeComboBox">
+                                        <local:LauncherComboBox x:Name="ThemeComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="ThemeComboBox_SelectionChanged" AutomationProperties.AutomationId="ThemeComboBox">
                                             <ComboBoxItem Tag="Light"/><ComboBoxItem Tag="Dark"/><ComboBoxItem Tag="System"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="WindowStyleCard" Style="{StaticResource AppearanceCardStyle}">
@@ -1013,9 +1013,9 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <TextBlock x:Name="WindowStyleLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                        <ComboBox x:Name="WindowStyleComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="WindowStyleComboBox_SelectionChanged" AutomationProperties.AutomationId="WindowStyleComboBox">
+                                        <local:LauncherComboBox x:Name="WindowStyleComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="WindowStyleComboBox_SelectionChanged" AutomationProperties.AutomationId="WindowStyleComboBox">
                                             <ComboBoxItem Tag="Windows10"/><ComboBoxItem Tag="Windows11"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="MotionEffectsCard" Style="{StaticResource AppearanceCardStyle}">
@@ -1026,11 +1026,11 @@
                                             <TextBlock x:Name="MotionEffectsLabel" Style="{StaticResource AppearanceLabelStyle}"/>
                                             <TextBlock x:Name="MotionEffectsDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <ComboBox x:Name="MotionEffectsComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
+                                        <local:LauncherComboBox x:Name="MotionEffectsComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   SelectionChanged="MotionEffectsComboBox_SelectionChanged"
                                                   AutomationProperties.AutomationId="MotionEffectsSelector">
                                             <ComboBoxItem Tag="Full"/><ComboBoxItem Tag="Speed"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="MaterialCard" Style="{StaticResource AppearanceCardStyle}">
@@ -1038,9 +1038,9 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="168"/></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <TextBlock x:Name="MaterialLabel" Style="{StaticResource AppearanceLabelStyle}"/>
-                                        <ComboBox x:Name="MaterialComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="MaterialComboBox_SelectionChanged" AutomationProperties.AutomationId="MaterialComboBox">
+                                        <local:LauncherComboBox x:Name="MaterialComboBox" Grid.Column="1" Style="{StaticResource AppearanceComboBoxStyle}" SelectionChanged="MaterialComboBox_SelectionChanged" AutomationProperties.AutomationId="MaterialComboBox">
                                             <ComboBoxItem Tag="Mica"/><ComboBoxItem Tag="MicaAlt"/><ComboBoxItem Tag="AcrylicThin"/><ComboBoxItem Tag="AcrylicBase"/><ComboBoxItem Tag="Solid"/>
-                                        </ComboBox>
+                                        </local:LauncherComboBox>
                                     </Grid>
                                 </Border>
                                 <Border x:Name="ThemeSoundCard" Style="{StaticResource AppearanceCardStyle}">
@@ -1049,7 +1049,7 @@
                                             <TextBlock x:Name="ThemeKeySoundLabel" Style="{StaticResource AppearanceLabelStyle}" />
                                             <TextBlock x:Name="ThemeSoundDescription" FontSize="12" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" />
                                         </StackPanel>
-                                        <ComboBox x:Name="ThemeKeySoundComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
+                                        <local:LauncherComboBox x:Name="ThemeKeySoundComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
                                                   DisplayMemberPath="Label" SelectedValuePath="Id" IsEnabled="False"
                                                   SelectionChanged="ThemeKeySoundComboBox_SelectionChanged"
                                                   AutomationProperties.AutomationId="ThemeKeySoundComboBox" />
@@ -1063,7 +1063,7 @@
                                         </StackPanel>
                                         <StackPanel Spacing="6">
                                             <TextBlock x:Name="ThemePackLabel" FontSize="12" Foreground="{StaticResource MutedBrush}" />
-                                            <ComboBox x:Name="ActiveThemePackComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
+                                            <local:LauncherComboBox x:Name="ActiveThemePackComboBox" Style="{StaticResource AppearanceComboBoxStyle}"
                                                       DisplayMemberPath="Label" SelectedValuePath="Id"
                                                       SelectionChanged="ActiveThemePackComboBox_SelectionChanged"
                                                       AutomationProperties.AutomationId="ActiveThemePackComboBox" />

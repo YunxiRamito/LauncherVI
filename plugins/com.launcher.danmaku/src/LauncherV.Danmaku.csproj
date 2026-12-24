@@ -26,6 +26,7 @@
   <ItemGroup>
     <!-- Reference-only: the compiler needs the types, the output must not carry them. -->
     <Compile Include="../../../src/Widgets/WidgetHoldGesture.cs" Link="WidgetHoldGesture.cs" />
+    <Compile Include="../../../src/Shared/LauncherComboBox.cs" Link="LauncherComboBox.cs" />
     <Compile Include="../../../src/Theme/SponsorBadgePreference.cs" Link="SponsorBadgePreference.cs" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260710003"
                       ExcludeAssets="runtime" PrivateAssets="all" />

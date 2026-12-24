@@ -4688,7 +4688,7 @@ internal sealed class DanmakuOverlay : IDisposable
         });
 
         int current = (int)Math.Clamp(_context.Settings.GetNumber(DanmakuSettings.KeyGroupTag, 0), 0, 8);
-        var combo = new ComboBox
+        var combo = new LauncherVI.LauncherComboBox
         {
             MinWidth = 140,
             FontSize = 12,

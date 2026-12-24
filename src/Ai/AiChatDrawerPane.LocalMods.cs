@@ -135,7 +135,7 @@ public sealed partial class AiChatDrawerPane
                 var found = await Task.Run(() => LocalModMigration.FindModFolders(source, policy, ct), ct);
                 if (!Active()) return ModError("cancelled");
                 if (found.Folders.Length == 0) return ModError("no_mod_folders");
-                var choices = new ComboBox
+                var choices = new LauncherComboBox
                 {
                     PlaceholderText = T("aiModChoose", "选择 Mod 来源文件夹"),
                     HorizontalAlignment = HorizontalAlignment.Stretch,
