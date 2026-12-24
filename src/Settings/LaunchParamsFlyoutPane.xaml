@@ -154,7 +154,7 @@
                           Visibility="Collapsed" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto"
                           ColumnSpacing="6" SizeChanged="FlyoutToolbar_SizeChanged"
                           AutomationProperties.AutomationId="ParamsFlyoutProfileNav">
-                        <ComboBox x:Name="FlyoutCategory" Style="{StaticResource FpComboStyle}" MinWidth="0"
+                        <local:LauncherComboBox x:Name="FlyoutCategory" Style="{StaticResource FpComboStyle}" MinWidth="0"
                                   SelectionChanged="FlyoutCategory_Changed" MaxDropDownHeight="360"
                                   AutomationProperties.AutomationId="ParamsFlyoutCategory" />
                         <TextBox x:Name="FlyoutSearch" Grid.Column="1" MinWidth="0" FontSize="13"
@@ -230,7 +230,7 @@
                         <!-- 分辨率 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="ResLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="ResSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="ResSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="Res_Changed"
                                       AutomationProperties.AutomationId="ParamsResolution" />
                         </StackPanel>
@@ -238,7 +238,7 @@
                         <!-- DLSS / 超分辨率模式 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="DlssLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="DlssSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="DlssSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="Dlss_Changed"
                                       AutomationProperties.AutomationId="ParamsDlss" />
                             <TextBlock x:Name="DlssHint" Style="{StaticResource FpHintStyle}" Visibility="Collapsed" />
@@ -247,7 +247,7 @@
                         <!-- 光线追踪 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="RayTracingLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="RayTracingSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="RayTracingSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="RayTracing_Changed"
                                       AutomationProperties.AutomationId="ParamsRayTracing" />
                         </StackPanel>
@@ -255,7 +255,7 @@
                         <!-- 纹理质量 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="TextureQualityLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="TextureQualitySelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="TextureQualitySelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="TextureQuality_Changed"
                                       AutomationProperties.AutomationId="ParamsTextureQuality" />
                         </StackPanel>
@@ -263,7 +263,7 @@
                         <!-- 垂直同步 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="VSyncLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="VSyncSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="VSyncSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="VSync_Changed"
                                       AutomationProperties.AutomationId="ParamsVSync" />
                         </StackPanel>
@@ -271,7 +271,7 @@
                         <!-- 帧生成技术 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="FgTypeLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="FgTypeSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="FgTypeSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="FgType_Changed"
                                       AutomationProperties.AutomationId="ParamsFgType" />
                             <TextBlock x:Name="FgTypeHint" Style="{StaticResource FpHintStyle}" Visibility="Collapsed" />
@@ -281,7 +281,7 @@
                              其它卡仍可调，但会显示兼容性提示。 -->
                         <StackPanel Spacing="6">
                             <TextBlock x:Name="FramegenLabel" Style="{StaticResource FpLabelStyle}" />
-                            <ComboBox x:Name="FramegenSelector" Style="{StaticResource FpComboStyle}"
+                            <local:LauncherComboBox x:Name="FramegenSelector" Style="{StaticResource FpComboStyle}"
                                       SelectionChanged="Framegen_Changed"
                                       AutomationProperties.AutomationId="ParamsFramegen" />
                             <TextBlock x:Name="FramegenHint" Style="{StaticResource FpHintStyle}" />

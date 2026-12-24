@@ -542,7 +542,7 @@ public sealed partial class ModsPane
                     control = slider;
                     break;
                 case "choice":
-                    var combo = new ComboBox { Header = Header(label), ItemsSource = field.Choices,
+                    var combo = new LauncherComboBox { Header = Header(label), ItemsSource = field.Choices,
                         SelectedItem = current.GetString(), HorizontalAlignment = HorizontalAlignment.Stretch };
                     readers[field.Key] = () => JsonSerializer.SerializeToElement(combo.SelectedItem as string);
                     writers[field.Key] = next => combo.SelectedItem = next.GetString();

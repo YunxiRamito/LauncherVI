@@ -41,7 +41,7 @@ foreach ($node in $xaml.SelectNodes('//*')) {
             }
         }
     }
-    if ($node.LocalName -in 'Button','ToggleSwitch','RadioButton','TextBox','ComboBox','PasswordBox','CheckBox','ListView') {
+    if ($node.LocalName -in 'Button','ToggleSwitch','RadioButton','TextBox','ComboBox','LauncherComboBox','PasswordBox','CheckBox','ListView') {
         if (!$name) { throw "Unnamed interactive control: $($node.LocalName)" }
         if ($focusBlock -notmatch "\b$name\b") { throw "FocusStops() missing control: $name" }
     }

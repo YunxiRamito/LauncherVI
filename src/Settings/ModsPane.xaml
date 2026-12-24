@@ -191,7 +191,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="FolderComboBox"
+                            <local:LauncherComboBox x:Name="FolderComboBox"
                                       HorizontalAlignment="Stretch"
                                       SelectionChanged="FolderComboBox_SelectionChanged"
                                       AutomationProperties.AutomationId="ModsFolderComboBox" />

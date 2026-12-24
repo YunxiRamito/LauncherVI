@@ -41,7 +41,7 @@ public sealed partial class WorkshopPane
 
     private ComboBox SaveCombo(string id, string label, IEnumerable<string> items, int selected)
     {
-        var combo = new ComboBox
+        var combo = new LauncherComboBox
         {
             Header = label, ItemsSource = items.ToArray(), SelectedIndex = selected,
             HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = 280,

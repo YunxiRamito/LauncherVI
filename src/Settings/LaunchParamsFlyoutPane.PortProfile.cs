@@ -475,7 +475,7 @@ public sealed partial class LaunchParamsFlyoutPane
                 sync = value => numberBox.Value = Number(value);
                 break;
             case "select" or "radio" when option.Choices.Count > 0:
-                var combo = new ComboBox { Style = comboStyle, MinWidth = 0, Padding = new Thickness(7, 4, 6, 4) };
+                var combo = new LauncherComboBox { Style = comboStyle, MinWidth = 0, Padding = new Thickness(7, 4, 6, 4) };
                 combo.SelectionChanged += (_, _) => ToolTipService.SetToolTip(combo, (combo.SelectedItem as ComboBoxItem)?.Content);
                 var choices = console ? VodkaConsolePreset.Choices(option) : option.Choices;
                 foreach (var choice in choices)

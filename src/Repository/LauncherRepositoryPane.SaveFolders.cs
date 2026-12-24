@@ -657,7 +657,7 @@ public sealed partial class LauncherRepositoryPane
             }
             else
             {
-                var picker = new ComboBox
+                var picker = new LauncherComboBox
                 {
                     HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     PlaceholderText = Get("savesSlotChoose"), IsEnabled = options.Count > 0,

@@ -26,7 +26,7 @@ internal static class VodkaAspectEditor
 
     internal static ComboBox Attach(ComboBox resolution, string repo, string locale)
     {
-        var aspect = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var aspect = new LauncherComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(aspect, "PortOption_aspectRatio");
         AutomationProperties.SetName(aspect, Label(locale));
         aspect.SetBinding(Control.IsEnabledProperty, new Binding

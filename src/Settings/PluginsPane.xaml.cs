@@ -612,7 +612,7 @@ public sealed partial class PluginsPane : UserControl
 
             case PluginSettingTypes.Enum:
             {
-                var combo = new ComboBox { MinWidth = 170, IsEnabled = usable };
+                var combo = new LauncherComboBox { MinWidth = 170, IsEnabled = usable };
                 AutomationProperties.SetAutomationId(combo, automationId);
                 int selected = -1;
                 int index = 0;

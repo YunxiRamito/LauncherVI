@@ -74,7 +74,7 @@ public sealed partial class RepositoryManagePane
             Foreground = new SolidColorBrush(theme.Muted),
         };
 
-        var candidateBox = new ComboBox
+        var candidateBox = new LauncherComboBox
         {
             Header = _loc("repoAdoptFoundFolders"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -97,7 +97,7 @@ public sealed partial class RepositoryManagePane
             Visibility = Visibility.Collapsed,
         };
 
-        var repoBox = new ComboBox
+        var repoBox = new LauncherComboBox
         {
             Header = _loc("repoAdoptRepoLabel"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -115,7 +115,7 @@ public sealed partial class RepositoryManagePane
             Visibility = Visibility.Collapsed,
         };
 
-        var exeBox = new ComboBox
+        var exeBox = new LauncherComboBox
         {
             Header = _loc("repoAdoptExeLabel"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
