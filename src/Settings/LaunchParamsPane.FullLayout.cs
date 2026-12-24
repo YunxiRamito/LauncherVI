@@ -429,7 +429,7 @@ public sealed partial class LaunchParamsPane
             int inGroup = 0;
             foreach (var item in group.Items)
             {
-                bool modified = item.Binding.ModifiedDot?.Visibility == Visibility.Visible;
+                bool modified = LauncherPortProfiles.IsModified(_activeProfile, item.Option, stored, _settingsIni, _controlsIni);
                 if (modified) modifiedCount++;
                 bool match = !_advancedModifiedOnly || modified;
                 if (match && tokens.Length > 0)
