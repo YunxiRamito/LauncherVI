@@ -20,99 +20,151 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Visible" HorizontalScrollMode="Disabled"
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
                   HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,0" IsTabStop="False">
-        <StackPanel Spacing="14" Padding="3,4,12,18">
-            <Border Style="{StaticResource PluginCardStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock x:Name="HeadingText" FontSize="14" FontWeight="SemiBold"
-                               Foreground="{StaticResource PluginTextBrush}" />
-                    <TextBlock x:Name="HintText" FontSize="12" TextWrapping="Wrap"
-                               Foreground="{StaticResource PluginMutedBrush}" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="InstallButton" MinHeight="32" Padding="12,4" CornerRadius="6"
-                                BorderThickness="0" Background="{StaticResource PluginAccentSoftBrush}"
-                                Foreground="{StaticResource PluginAccentBrush}" Click="InstallButton_Click"
-                                AutomationProperties.AutomationId="PluginsInstallButton" />
-                        <Button x:Name="OpenFolderButton" MinHeight="32" Padding="12,4" CornerRadius="6"
-                                BorderThickness="0" Background="{StaticResource PluginAccentSoftBrush}"
-                                Foreground="{StaticResource PluginAccentBrush}" Click="OpenFolderButton_Click"
-                                AutomationProperties.AutomationId="PluginsOpenFolderButton" />
-                    </StackPanel>
-                    <TextBlock x:Name="StatusText" FontSize="11" TextWrapping="Wrap"
-                               Foreground="{StaticResource PluginMutedBrush}"
-                               AutomationProperties.LiveSetting="Polite"
-                               AutomationProperties.AutomationId="PluginsStatus" />
+        <StackPanel Spacing="10" Padding="3,4,8,18">
+            <Grid x:Name="PluginHeader" ColumnSpacing="6" SizeChanged="PluginHeader_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                    <TextBlock x:Name="HeadingText" FontSize="16" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Foreground="{StaticResource PluginTextBrush}" />
+                    <TextBlock x:Name="PluginCount" FontSize="14" VerticalAlignment="Center"
+                               Foreground="{StaticResource PluginMutedBrush}" AutomationProperties.AutomationId="PluginsCount" />
                 </StackPanel>
-            </Border>
-            <Border x:Name="PermissionsCard" Style="{StaticResource PluginCardStyle}">
-                <StackPanel Spacing="10">
-                    <StackPanel Spacing="4">
-                        <TextBlock x:Name="PermissionsHeading" FontSize="13" FontWeight="SemiBold"
+                <Button x:Name="InstallButton" Grid.Column="1" MinHeight="32" MinWidth="32" Padding="10,5"
+                        CornerRadius="6" BorderThickness="0" Background="{StaticResource PluginAccentSoftBrush}"
+                        Foreground="{StaticResource PluginAccentBrush}" Click="InstallButton_Click"
+                        AutomationProperties.AutomationId="PluginsInstallButton">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" />
+                        <TextBlock x:Name="InstallLabel" FontSize="13" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="OpenFolderButton" Grid.Column="2" MinHeight="32" MinWidth="32" Padding="9,5"
+                        CornerRadius="6" Background="Transparent" BorderThickness="0"
+                        Foreground="{StaticResource PluginTextBrush}" Click="OpenFolderButton_Click"
+                        AutomationProperties.AutomationId="PluginsOpenFolderButton">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                        <TextBlock x:Name="OpenFolderLabel" FontSize="13" />
+                    </StackPanel>
+                </Button>
+            </Grid>
+            <TextBlock x:Name="StatusText" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{StaticResource PluginMutedBrush}" AutomationProperties.LiveSetting="Polite"
+                       AutomationProperties.AutomationId="PluginsStatus" />
+            <Border x:Name="PolicyAlertBanner" Padding="12,10" CornerRadius="6"
+                    BorderThickness="1" BorderBrush="{StaticResource PluginAccentBrush}"
+                    Background="{StaticResource PluginAccentSoftBrush}"
+                    Visibility="Collapsed"
+                    AutomationProperties.LiveSetting="Polite"
+                    AutomationProperties.AutomationId="PluginsPolicyAlert">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon x:Name="PolicyAlertIcon" Glyph="&#xE7BA;"
+                              FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                              FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0"
+                              Foreground="{StaticResource PluginAccentBrush}" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock x:Name="PolicyAlertTitle" FontSize="12" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}" />
+                        <TextBlock x:Name="PolicyAlertBody" FontSize="11" TextWrapping="Wrap"
                                    Foreground="{StaticResource PluginTextBrush}" />
-                        <TextBlock x:Name="PermissionsHint" FontSize="11" TextWrapping="Wrap"
-                                   Foreground="{StaticResource PluginMutedBrush}" />
                     </StackPanel>
-                    <Border x:Name="NonSandboxBanner" Padding="12,10" CornerRadius="6"
-                            BorderThickness="1" BorderBrush="{StaticResource PluginLineBrush}"
-                            Background="{StaticResource PluginAccentSoftBrush}"
-                            AutomationProperties.AutomationId="PluginsNotSandboxNotice">
+                </Grid>
+            </Border>
+            <Border x:Name="PluginListFrame" Style="{StaticResource PluginCardStyle}" Padding="0">
+                <StackPanel x:Name="PluginList" />
+            </Border>
+            <TextBlock x:Name="EmptyText" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"
+                       Margin="0,16,0,16" Foreground="{StaticResource PluginMutedBrush}"
+                       AutomationProperties.AutomationId="PluginsEmpty" />
+            <Border x:Name="PermissionsCard" Style="{StaticResource PluginCardStyle}" Padding="0">
+                <StackPanel>
+                    <Button x:Name="PolicyToggle" Background="Transparent" BorderThickness="0" Padding="14,11"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                            Click="PolicyToggle_Click" AutomationProperties.AutomationId="PluginsPolicyToggle">
                         <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon Glyph="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                      FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0"
-                                      Foreground="{StaticResource PluginAccentBrush}" />
-                            <StackPanel Grid.Column="1" Spacing="2">
-                                <TextBlock x:Name="NonSandboxTitle" FontSize="12" FontWeight="SemiBold"
-                                           TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}" />
-                                <TextBlock x:Name="NonSandboxBody" FontSize="11" TextWrapping="Wrap"
-                                           Opacity="0.88" Foreground="{StaticResource PluginTextBrush}" />
-                            </StackPanel>
-                        </Grid>
-                    </Border>
-                    <Border x:Name="PolicyAlertBanner" Padding="12,10" CornerRadius="6"
-                            BorderThickness="1" BorderBrush="{StaticResource PluginAccentBrush}"
-                            Background="{StaticResource PluginAccentSoftBrush}"
-                            Visibility="Collapsed"
-                            AutomationProperties.LiveSetting="Polite"
-                            AutomationProperties.AutomationId="PluginsPolicyAlert">
-                        <Grid ColumnSpacing="10">
-                            <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <FontIcon x:Name="PolicyAlertIcon" Glyph="&#xE7BA;"
+                            <FontIcon Glyph="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                      FontSize="15" Foreground="{StaticResource PluginMutedBrush}" />
+                            <TextBlock x:Name="PermissionsHeading" Grid.Column="1" FontSize="13" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}" />
+                            <FontIcon x:Name="PolicyChevron" Grid.Column="2" Glyph="&#xE70D;" FontSize="11"
                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                      FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0"
-                                      Foreground="{StaticResource PluginAccentBrush}" />
-                            <StackPanel Grid.Column="1" Spacing="2">
-                                <TextBlock x:Name="PolicyAlertTitle" FontSize="12" FontWeight="SemiBold"
-                                           TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}" />
-                                <TextBlock x:Name="PolicyAlertBody" FontSize="11" TextWrapping="Wrap"
-                                           Foreground="{StaticResource PluginTextBrush}" />
-                            </StackPanel>
+                                      Foreground="{StaticResource PluginMutedBrush}" />
                         </Grid>
-                    </Border>
-                    <StackPanel Spacing="6">
-                        <ToggleSwitch x:Name="AllowModsToggle" MinWidth="0" OnContent="" OffContent=""
-                                      Toggled="AllowModsToggle_Toggled"
-                                      AutomationProperties.AutomationId="PluginsAllowMods" />
-                        <ToggleSwitch x:Name="AllowThemeToggle" MinWidth="0" OnContent="" OffContent=""
-                                      Toggled="AllowThemeToggle_Toggled"
-                                      AutomationProperties.AutomationId="PluginsAllowTheme" />
-                        <ToggleSwitch x:Name="AllowStorageToggle" MinWidth="0" OnContent="" OffContent=""
-                                      Toggled="AllowStorageToggle_Toggled"
-                                      AutomationProperties.AutomationId="PluginsAllowStorage" />
+                    </Button>
+                    <StackPanel x:Name="PolicyBody" Spacing="8" Padding="14,1,14,14" Visibility="Collapsed">
+                        <TextBlock x:Name="PermissionsHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{StaticResource PluginMutedBrush}" />
+                        <Grid ColumnSpacing="12" MinHeight="36">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AllowModsLabel" FontSize="13" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" Foreground="{StaticResource PluginTextBrush}" />
+                            <ToggleSwitch x:Name="AllowModsToggle" Grid.Column="1" MinWidth="0" OnContent="" OffContent=""
+                                          Toggled="AllowModsToggle_Toggled"
+                                          AutomationProperties.AutomationId="PluginsAllowMods" />
+                        </Grid>
+                        <Grid ColumnSpacing="12" MinHeight="36">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AllowThemeLabel" FontSize="13" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" Foreground="{StaticResource PluginTextBrush}" />
+                            <ToggleSwitch x:Name="AllowThemeToggle" Grid.Column="1" MinWidth="0" OnContent="" OffContent=""
+                                          Toggled="AllowThemeToggle_Toggled"
+                                          AutomationProperties.AutomationId="PluginsAllowTheme" />
+                        </Grid>
+                        <Grid ColumnSpacing="12" MinHeight="36">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="AllowStorageLabel" FontSize="13" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" Foreground="{StaticResource PluginTextBrush}" />
+                            <ToggleSwitch x:Name="AllowStorageToggle" Grid.Column="1" MinWidth="0" OnContent="" OffContent=""
+                                          Toggled="AllowStorageToggle_Toggled"
+                                          AutomationProperties.AutomationId="PluginsAllowStorage" />
+                        </Grid>
+                        <Border x:Name="NonSandboxBanner" Padding="12,10" CornerRadius="6"
+                                BorderThickness="1" BorderBrush="{StaticResource PluginLineBrush}"
+                                Background="{StaticResource PluginAccentSoftBrush}"
+                                AutomationProperties.AutomationId="PluginsNotSandboxNotice">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Glyph="&#xE946;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                          FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0"
+                                          Foreground="{StaticResource PluginAccentBrush}" />
+                                <StackPanel Grid.Column="1" Spacing="2">
+                                    <TextBlock x:Name="NonSandboxTitle" FontSize="12" FontWeight="SemiBold"
+                                               TextWrapping="Wrap" Foreground="{StaticResource PluginTextBrush}" />
+                                    <TextBlock x:Name="NonSandboxBody" FontSize="11" TextWrapping="Wrap"
+                                               Opacity="0.88" Foreground="{StaticResource PluginTextBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
                     </StackPanel>
                 </StackPanel>
             </Border>
-            <StackPanel x:Name="PluginList" Spacing="8" />
-            <TextBlock x:Name="EmptyText" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed"
-                       Foreground="{StaticResource PluginMutedBrush}"
-                       AutomationProperties.AutomationId="PluginsEmpty" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

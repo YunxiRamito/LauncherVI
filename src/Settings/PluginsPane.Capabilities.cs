@@ -144,7 +144,8 @@ public sealed partial class PluginsPane
         PolicyAlertTitle.Text = title;
         PolicyAlertBody.Text = body;
         PolicyAlertBanner.BorderBrush = urgent ? _accentBrush : _lineBrush;
-        PolicyAlertBanner.Visibility = Visibility.Visible;
+        PolicyAlertBanner.Visibility = urgent || PolicyBody.Visibility == Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private bool ShouldShowUpgradeConsentBanner(IReadOnlyList<LoadedPlugin> plugins)
@@ -293,6 +294,7 @@ public sealed partial class PluginsPane
         header.Children.Add(new TextBlock
         {
             Text = _text("pluginsCapSectionTitle"),
+            TextWrapping = TextWrapping.Wrap,
             FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             Foreground = _mutedBrush,
@@ -300,6 +302,7 @@ public sealed partial class PluginsPane
         });
 
         var pill = BuildBadgePill(badgeText, emphasized);
+        pill.MaxWidth = 188;
         Grid.SetColumn(pill, 1);
         header.Children.Add(pill);
         return header;
@@ -317,6 +320,7 @@ public sealed partial class PluginsPane
         {
             Text = text,
             FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
             FontWeight = FontWeights.SemiBold,
             Foreground = emphasized ? _accentBrush : _mutedBrush,
         },
@@ -394,16 +398,30 @@ public sealed partial class PluginsPane
         rowGrid.Children.Add(icon);
 
         var meta = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var titleLine = new Grid { ColumnSpacing = 6, RowSpacing = 2 };
+        titleLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        titleLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        titleLine.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        titleLine.RowDefinitions.Add(new() { Height = GridLength.Auto });
         titleLine.Children.Add(new TextBlock
         {
             Text = shortLabel,
+            TextWrapping = TextWrapping.Wrap,
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = _textBrush,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        titleLine.Children.Add(BuildBadgePill(stateText, emphasized: globalOn && granted));
+        var badge = BuildBadgePill(stateText, emphasized: globalOn && granted);
+        badge.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(badge, 1);
+        titleLine.Children.Add(badge);
+        titleLine.SizeChanged += (_, args) =>
+        {
+            bool stack = args.NewSize.Width < 260;
+            Grid.SetColumn(badge, stack ? 0 : 1);
+            Grid.SetRow(badge, stack ? 1 : 0);
+        };
         meta.Children.Add(titleLine);
 
         if (subtitle.Length > 0)
@@ -534,8 +552,7 @@ public sealed partial class PluginsPane
         DispatcherQueue.TryEnqueue(() =>
         {
             var match = _focusStops.FirstOrDefault(control =>
-                control.Visibility == Visibility.Visible &&
-                control.IsEnabled &&
+                IsFocusable(control) &&
                 string.Equals(AutomationProperties.GetAutomationId(control), automationId, StringComparison.Ordinal));
             match?.Focus(FocusState.Programmatic);
         });

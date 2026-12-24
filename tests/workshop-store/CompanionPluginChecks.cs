@@ -172,6 +172,24 @@ internal static class CompanionPluginChecks
         var pNewerLocal = MakePlugin("com.comp.newer", "2.1.0");
         var pTooNew = MakePlugin("com.comp.toonew", "1.0.0", minLauncher: "99.0.0");
         var pUntrustedUrl = MakePlugin("com.comp.badurl", "1.0.0", url: "https://evil.example/plugin.zip");
+        var radioUpdate = MakePlugin("better-radio", "2.0.6", kind: "mod") with
+        {
+            PackageMode = "mod-package",
+            PackageUrl = "https://dl.ramirinko.top/workshop/mods/better-radio/2.0.6/radio.zip",
+        };
+        var quickUpdate = MakePlugin("com.betterradio.quick", "2.4.0");
+        Require(LauncherWorkshopStore.UpdateCompanions(radioUpdate, [quickUpdate]).Single() == (quickUpdate, true) &&
+            LauncherWorkshopStore.UpdateCompanions(quickUpdate, [radioUpdate]).Single() == (radioUpdate, true),
+            "Both update rows show the author-confirmed pairing");
+        Require(!LauncherWorkshopStore.UpdateCompanions(radioUpdate, [quickUpdate with { Version = "2.5.0" }]).Any(),
+            "Do not imply unconfirmed version compatibility");
+        var pairedMod = radioUpdate with
+        {
+            Id = "custom-radio", CompanionPlugins = [new(quickUpdate.Id, false, new Dictionary<string, string>())]
+        };
+        Require(LauncherWorkshopStore.UpdateCompanions(pairedMod, [quickUpdate]).Single() == (quickUpdate, false),
+            "A catalog link alone never promises version compatibility");
+
         var pWrongKind = MakePlugin("com.comp.ismod", "1.0.0", kind: "mod");
         var pBundled = MakePlugin("com.launcher.danmaku", "1.0.0");
         var pBuiltIn = MakePlugin("com.comp.builtin", "1.0.0", packageMode: "builtin");
@@ -443,6 +461,10 @@ internal static class CompanionPluginChecks
             completePluginReplace: (id, restore) => { events.Add($"complete:{restore}"); }).GetAwaiter().GetResult();
         Require(disabledUpdateRes.Ok && events.SequenceEqual(["prepare", "complete:False"]),
             "disabled plugin replace must preserve restoreEnabled=false");
+        string? Previous() => LauncherWorkshopStore.GetPluginRollbackVersion(replaceItemV1.Id, replaceReg, userPluginsDir);
+        WorkshopOperationResult Rollback() => LauncherWorkshopStore.RollbackPlugin(replaceItemV1.Id,
+            registry: replaceReg, userPluginsRootOverride: userPluginsDir);
+        Require(Previous() == replaceItemV1.Version, "same-version install replaced the previous version");
 
         // SHA-256 mismatch must abort BEFORE calling preparePluginReplace
         events.Clear();
@@ -477,30 +499,137 @@ internal static class CompanionPluginChecks
         // Force a registry commit failure after the directory swap. The old payload must already
         // be back when the host reloads the plugin.
         activeZip = pluginV1Zip;
-        var badRegistry = new LauncherWorkshopRegistry(Directory.CreateDirectory(Path.Combine(dir, "blocked-registry")).FullName);
+        string blockedPath = Path.Combine(dir, "blocked-registry.json");
+        File.Copy(replaceRegPath, blockedPath);
+        var badRegistry = new LauncherWorkshopRegistry(blockedPath);
+        using var pluginRegistryLock = File.Open(blockedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var failedCommit = LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
             replaceItemV1, null, null, default, registry: badRegistry, userPluginsRootOverride: userPluginsDir,
             httpClientOverride: http, preparePluginReplace: _ => { events.Add("prepare"); return false; },
             completePluginReplace: (id, enabled) => events.Add($"{enabled}:{File.ReadAllText(Path.Combine(userPluginsDir, id, "payload.txt"))}"))
             .GetAwaiter().GetResult();
-        Require(!failedCommit.Ok && events.SequenceEqual(["prepare", "False:v2"]), "plugin registry rollback");
+        Require(!failedCommit.Ok && !failedCommit.PendingRestart && events.SequenceEqual(["prepare", "False:v2"]),
+            "plugin registry rollback");
+        pluginRegistryLock.Dispose();
 
-        // Failure during ReplaceDirectory (locked target file) MUST still invoke completePluginReplace(id, restoreEnabled)
+        // A locked target must leave the live copy in place, including user data and disabled state.
         activeZip = pluginV1Zip;
         events.Clear();
         string lockedFile = Path.Combine(userPluginsDir, "com.test.replace", "payload.txt");
+        string dataDir = Directory.CreateDirectory(Path.Combine(userPluginsDir, "com.test.replace", "data", "state")).FullName;
+        string dataFile = Path.Combine(dataDir, "settings.ini");
+        File.WriteAllText(dataFile, "preserve");
+        PendingPluginOperation Pending() => LauncherWorkshopStore.GetPendingPluginOperation(replaceItemV1.Id, userPluginsDir);
+        var appliedUpdates = new List<WorkshopInstalledRecord>();
+        void Restart() => LauncherWorkshopStore.ApplyPendingPluginOperations(userPluginsDir,
+            new LauncherWorkshopRegistry(replaceRegPath), appliedUpdates);
+        WorkshopOperationResult Remove() => LauncherWorkshopStore.UninstallExtension("plugin", replaceItemV1.Id, replaceReg, userPluginsDir);
+        WorkshopOperationResult Update() => LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
+            replaceItemV1, null, null, default, replaceReg, userPluginsDir, httpClientOverride: http).GetAwaiter().GetResult();
         using (var lockStream = new FileStream(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             var lockedRes = LauncherWorkshopStore.InstallOrUpdateExtensionAsync(
                 replaceItemV1, null, null, CancellationToken.None,
                 registry: replaceReg, userPluginsRootOverride: userPluginsDir, httpClientOverride: http,
-                preparePluginReplace: id => { events.Add($"prepare:{id}"); return true; },
+                preparePluginReplace: id => { events.Add($"prepare:{id}"); return false; },
                 completePluginReplace: (id, restore) => { events.Add($"recover:{id}:{restore}"); }).GetAwaiter().GetResult();
-            Require(!lockedRes.Ok, "locked target plugin file should fail replacement");
-            Require(events.SequenceEqual(["prepare:com.test.replace", "recover:com.test.replace:True"]),
-                $"failed directory replace must invoke completePluginReplace recovery, got: {string.Join(" | ", events)}");
+            Require(lockedRes.Ok && lockedRes.PendingRestart && Pending() == PendingPluginOperation.Update,
+                $"locked plugin update should be queued: {lockedRes.Message}");
+            Require(events.SequenceEqual(["prepare:com.test.replace", "recover:com.test.replace:False"]),
+                $"pending update must restore the live plugin, got: {string.Join(" | ", events)}");
+            Require(!Remove().Ok && Pending() == PendingPluginOperation.Update, "cannot replace pending update with removal");
+            Restart();
+            Require(Pending() == PendingPluginOperation.Update && replaceReg.Find("plugin", replaceItemV1.Id)?.Version == "2.0.0",
+                "a second lock must keep the update pending and ledger unchanged");
         }
-        Require(File.ReadAllText(lockedFile) == "v2", "failed replace must keep existing v2 payload intact");
+        Require(File.ReadAllText(lockedFile) == "v2", "deferred replace must keep existing v2 payload intact");
+        File.WriteAllText(dataFile, "last edit");
+        string installedDir = Path.GetDirectoryName(lockedFile)!;
+        Directory.Move(installedDir, installedDir + $".rollback-{Guid.NewGuid():N}");
+        Restart();
+        Require(Pending() == PendingPluginOperation.None && File.ReadAllText(lockedFile) == "v1" &&
+            File.ReadAllText(dataFile) == "last edit" &&
+            replaceReg.Find("plugin", replaceItemV1.Id) is { Version: "1.0.0", Enabled: false }, "restart update lost data or state");
+        Require(Previous() == replaceItemV2.Version, "deferred update failed to retain previous version");
+        Require(appliedUpdates is [{ Version: "1.0.0", Enabled: false }], "startup recovery should track only committed updates");
+        string oldPayload = Path.Combine(userPluginsDir, ".previous-" + replaceItemV1.Id, "files", "payload.txt");
+        File.WriteAllText(oldPayload, "altered");
+        Require(!Rollback().Ok && File.ReadAllText(lockedFile) == "v1", "modified backup restored");
+        File.WriteAllText(oldPayload, "v2");
+        using (var lockStream = File.Open(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Require(Rollback() is { Ok: true, PendingRestart: true } && Pending() == PendingPluginOperation.Rollback,
+                "locked rollback was not queued");
+            Require(replaceReg.Find("plugin", replaceItemV1.Id)?.Version == "1.0.0", "pending rollback changed ledger");
+        }
+        File.WriteAllText(dataFile, "edited while pending");
+        Restart();
+        Require(Previous() is null && File.ReadAllText(lockedFile) == "v2" &&
+            File.ReadAllText(dataFile) == "edited while pending" &&
+            replaceReg.Find("plugin", replaceItemV1.Id) is { Version: "2.0.0", Enabled: false },
+            "restart rollback lost data, previous files or disabled state");
+        Require(appliedUpdates.Count == 1, "startup rollback must not trigger another automatic rollback");
+        Require(Update().Ok && Previous() == "2.0.0", "missing previous version for direct rollback");
+        bool restoredEnabled = false;
+        var automatic = LauncherWorkshopStore.RollbackPlugin(replaceItemV1.Id, preparePluginReplace: _ => false,
+            completePluginReplace: (_, enabled) => restoredEnabled = enabled, restoreEnabled: true,
+            registry: replaceReg, userPluginsRootOverride: userPluginsDir);
+        Require(automatic.Ok && restoredEnabled && automatic.Record is { Version: "2.0.0", Enabled: true } &&
+            File.ReadAllText(lockedFile) == "v2" && Previous() is null, "failed-load recovery did not restore original state");
+        Require(LauncherWorkshopStore.InstallOrUpdateExtensionAsync(replaceItemV1, null, null, default,
+            replaceReg, userPluginsDir, httpClientOverride: http, preparePluginReplace: _ => false).GetAwaiter().GetResult().Ok,
+            "setup for stale package check failed");
+        File.WriteAllText(dataFile, "last edit");
+
+        using (var lockStream = File.Open(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Require(Update().PendingRestart, "expected another deferred update");
+            string zip = Directory.GetFiles(userPluginsDir, "package.zip", SearchOption.AllDirectories).Single();
+            File.AppendAllText(zip, "tampered");
+        }
+        Restart();
+        Require(Pending() == PendingPluginOperation.None && File.ReadAllText(lockedFile) == "v1" &&
+            replaceReg.Find("plugin", replaceItemV1.Id)?.Enabled == false, "tampered update changed the active plugin");
+        using (var lockStream = File.Open(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Require(Remove() is { Ok: true, PendingRestart: true } && Pending() == PendingPluginOperation.Remove,
+                "locked uninstall should be queued");
+            Require(replaceReg.Find("plugin", replaceItemV1.Id) is not null && File.Exists(dataFile),
+                "pending uninstall removed the ledger or plugin data");
+        }
+        Restart();
+        Require(!File.Exists(lockedFile) && File.ReadAllText(dataFile) == "last edit" &&
+            replaceReg.Find("plugin", replaceItemV1.Id) is null && Pending() == PendingPluginOperation.None,
+            "restart should remove only plugin payload and ledger");
+        Require(!File.Exists(oldPayload) && Previous() is null, "uninstall retained rollback payload");
+        Require(Update().Ok && File.ReadAllText(dataFile) == "last edit", "reinstallation lost data");
+        using (var lockStream = File.Open(lockedFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Require(Remove().PendingRestart, "expected deferred removal");
+        string installedManifest = Path.Combine(installedDir, "plugin.json");
+        File.AppendAllText(installedManifest, " ");
+        Restart();
+        Require(Pending() == PendingPluginOperation.None && File.Exists(lockedFile) &&
+            replaceReg.Find("plugin", replaceItemV1.Id) is not null, "stale removal deleted a changed plugin");
+        Require(!LauncherWorkshopStore.InstallOrUpdateExtensionAsync(replaceItemV1 with { Version = "4.0.0" },
+            null, null, default, replaceReg, userPluginsDir, httpClientOverride: http).GetAwaiter().GetResult().Ok,
+            "mismatched manifest version must not change the installed plugin");
+        Require(!LauncherWorkshopStore.InstallOrUpdateExtensionAsync(replaceItemV1 with { Capabilities = ["window.notify"] },
+            null, null, default, replaceReg, userPluginsDir, httpClientOverride: http).GetAwaiter().GetResult().Ok,
+            "mismatched manifest capabilities must not change the installed plugin");
+        var registered = replaceReg.Find("plugin", replaceItemV1.Id)!;
+        replaceReg.Remove("plugin", registered.Id);
+        Require(!Update().Ok && !Remove().Ok && File.Exists(lockedFile), "unregistered plugin was overwritten");
+        registered.SourceType = "local";
+        replaceReg.Upsert(registered);
+        Require(!Update().Ok && !Remove().Ok && File.Exists(lockedFile), "local plugin was overwritten");
+        registered.SourceType = "workshop";
+        registered.Version = "3.0.0";
+        replaceReg.Upsert(registered);
+        Require(!Update().Ok && !Remove().Ok && File.Exists(lockedFile), "plugin with a stale ledger was overwritten");
+        registered.Version = replaceItemV1.Version;
+        replaceReg.Upsert(registered);
+        Require(Remove() is { Ok: true, PendingRestart: false } && File.ReadAllText(dataFile) == "last edit",
+            "unlocked uninstall lost data");
 
         // SyncModAcrossReposAsync persists CompanionPlugins on ledger record
         byte[] modZip = MakeZip(("mods/radio.dll", "MZ-RADIO"u8.ToArray()));

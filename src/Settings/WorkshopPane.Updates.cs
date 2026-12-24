@@ -11,6 +11,8 @@ public sealed partial class WorkshopPane
     private bool _showingModUpdates;
 
     internal event Action<int>? ModUpdateCountChanged;
+    internal event Action<string>? WorkshopCheckFailed;
+    internal event Action<IReadOnlyList<WorkshopPluginUpdate>>? PluginUpdatesChanged;
     internal event Action<WorkshopModUpdate, ModUpdatePhase, double, string>? ModUpdateProgressChanged;
 
     private void ReportUpdate(WorkshopModUpdate update, ModUpdatePhase phase, double ratio = 0, string message = "")
@@ -27,6 +29,14 @@ public sealed partial class WorkshopPane
     internal Task RefreshUpdatesAsync() =>
         RecountModUpdatesAsync(refresh: true, cancellation: _lifetime, interactive: true);
 
+    private static List<WorkshopInstalledRecord> ReadUpdateInventory()
+    {
+        // The normal display path can tolerate a damaged ledger. Update checks must not
+        // mistake an unreadable ledger for a successful check with nothing installed.
+        lock (LauncherWorkshopRegistry.MutationGate)
+            return LauncherWorkshopRegistry.Default().ReadInventory();
+    }
+
     private async Task<IReadOnlyList<WorkshopModUpdate>> RecountModUpdatesAsync(
         bool refresh = false, CancellationToken cancellation = default, bool interactive = false)
     {
@@ -35,22 +45,34 @@ public sealed partial class WorkshopPane
         int generation = ++_modCheckGeneration;
         try
         {
-            var records = await Task.Run(() => LauncherWorkshopRegistry.Default().Load(), cancellation);
+            var records = await Task.Run(ReadUpdateInventory, cancellation);
             IReadOnlyList<WorkshopModUpdate> updates = [];
-            if (records.Any(r => r.Kind == "mod" && r.SourceType == "workshop"))
+            bool hasMods = records.Any(r => r.Kind == "mod" && r.SourceType == "workshop");
+            bool fetch = refresh && (hasMods || records.Any(IsWorkshopPlugin));
+            if (fetch)
+                catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(cancellation)).Items;
+            if (hasMods)
             {
                 if (refresh)
-                {
-                    catalog = (await LauncherWorkshopClient.FetchExtensionsAsync(cancellation)).Items;
                     await Task.Run(() => LauncherWorkshopRegistry.Default().UpgradeDependencies(catalog), cancellation);
-                }
                 updates = await Task.Run(() => LauncherWorkshopStore.FindModUpdates(catalog, records,
                     LauncherWorkshopStore.LoadDeployedBuilds()), cancellation);
             }
             if (generation != _modCheckGeneration || cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested)
                 return [];
             _modUpdateCatalog = catalog;
+            var plugins = FindPluginUpdates(catalog, records);
+            if (fetch && _loadedOnce && !_loading)
+            {
+                // Keep the workshop buttons on the same package as the update center.
+                _items = [.. catalog, .. _items.Where(item => item.Kind == "theme")];
+                _extensionsUnavailable = false;
+                _catalogNotice = null;
+                _installedRecords = records;
+                RenderList();
+            }
             CatalogChecked?.Invoke(catalog, updates);
+            PluginUpdatesChanged?.Invoke(plugins);
             ModUpdateCountChanged?.Invoke(WorkshopModUpdate.ModCount(updates));
             return updates;
         }
@@ -60,7 +82,10 @@ public sealed partial class WorkshopPane
         }
         catch (Exception error)
         {
-            LauncherLog.Write("workshop", $"Mod update check failed: {error.Message}");
+            LauncherLog.Write("workshop", $"Workshop update check failed: {error.Message}");
+            if (generation != _modCheckGeneration || cancellation.IsCancellationRequested || _lifetime.IsCancellationRequested)
+                return [];
+            WorkshopCheckFailed?.Invoke(T("workshopExtensionsLoadFailed", "无法加载 Mod 和插件目录，请检查网络或代理设置后重试。"));
             if (interactive) throw;
             return [];
         }
@@ -76,7 +101,7 @@ public sealed partial class WorkshopPane
             LauncherDialog.Create(root, theme, title, LauncherDialog.Scroll(new TextBlock
             {
                 Text = message, TextWrapping = TextWrapping.Wrap,
-            }), closeButtonText: T("close", "关闭"), defaultButton: ContentDialogButton.Close), "workshop");
+            }), closeButtonText: T("close", "关闭"), defaultButton: ContentDialogButton.Close, useNativeTitle: true), "workshop");
 
         _showingModUpdates = true;
         try

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using LauncherVI.Engine;
 using LauncherVI.Plugins;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -19,6 +20,7 @@ namespace LauncherVI;
 /// </summary>
 public sealed partial class PluginsPane : UserControl
 {
+    internal LauncherDialogTheme DialogTheme { get; set; }
     internal Button InstallButtonControl => InstallButton;
     internal Button OpenFolderButtonControl => OpenFolderButton;
     /// <summary>Raised when a plugin was enabled, disabled, installed or removed.</summary>
@@ -48,6 +50,11 @@ public sealed partial class PluginsPane : UserControl
     public PluginsPane()
     {
         InitializeComponent();
+        InitializeListMotion();
+        Loaded += (_, _) => FocusButtonCreated?.Invoke(PolicyToggle);
+        Unloaded += (_, _) => FocusButtonRemoved?.Invoke(PolicyToggle);
+        StatusText.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            StatusText.Visibility = string.IsNullOrWhiteSpace(StatusText.Text) ? Visibility.Collapsed : Visibility.Visible);
     }
 
     internal void ApplyLocalization(LauncherText text)
@@ -55,17 +62,25 @@ public sealed partial class PluginsPane : UserControl
         _textSource = text;
         _text = text.Get;
         HeadingText.Text = _text("pluginsHeading");
-        HintText.Text = _text("pluginsHint");
-        InstallButton.Content = _text("pluginsInstall");
-        OpenFolderButton.Content = _text("pluginsOpenFolder");
+        InstallLabel.Text = _text("pluginsInstall");
+        OpenFolderLabel.Text = _text("pluginsOpenFolder");
+        AutomationProperties.SetName(InstallButton, InstallLabel.Text);
+        AutomationProperties.SetName(OpenFolderButton, OpenFolderLabel.Text);
+        ToolTipService.SetToolTip(InstallButton, InstallLabel.Text);
+        ToolTipService.SetToolTip(OpenFolderButton, OpenFolderLabel.Text);
+        ArrangeCommands(PluginHeader.ActualWidth);
         EmptyText.Text = _text("pluginsEmpty");
         PermissionsHeading.Text = _text("pluginsPermissionsHeading");
         PermissionsHint.Text = _text("pluginsPermissionsHint");
         NonSandboxTitle.Text = _text("pluginsNotSandboxTitle");
         NonSandboxBody.Text = _text("pluginsNotSandboxBody");
-        AllowModsToggle.Header = _text("pluginsAllowMods");
-        AllowThemeToggle.Header = _text("pluginsAllowTheme");
-        AllowStorageToggle.Header = _text("pluginsAllowStorage");
+        AllowModsLabel.Text = _text("pluginsAllowMods");
+        AllowThemeLabel.Text = _text("pluginsAllowTheme");
+        AllowStorageLabel.Text = _text("pluginsAllowStorage");
+        AutomationProperties.SetName(AllowModsToggle, AllowModsLabel.Text);
+        AutomationProperties.SetName(AllowThemeToggle, AllowThemeLabel.Text);
+        AutomationProperties.SetName(AllowStorageToggle, AllowStorageLabel.Text);
+        AutomationProperties.SetName(PolicyToggle, PermissionsHeading.Text);
         Refresh();
     }
 
@@ -116,13 +131,15 @@ public sealed partial class PluginsPane : UserControl
         if (PluginList is null)
             return;
 
+        string? restore = XamlRoot is { } root && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root) is Control focused &&
+            _focusStops.Contains(focused) ? AutomationProperties.GetAutomationId(focused) : null;
         foreach (var button in _focusStops.OfType<Button>())
             FocusButtonRemoved?.Invoke(button);
         PluginList.Children.Clear();
         _focusStops.Clear();
 
         var plugins = _host?.Plugins.Where(plugin => !plugin.IsDanmakuWidget).ToList() ?? [];
-        EmptyText.Visibility = plugins.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _expanded.RemoveWhere(id => !plugins.Any(p => p.Manifest.Id.Equals(id, StringComparison.OrdinalIgnoreCase)));
         SyncPermissions();
         UpdatePolicyBanner(plugins);
 
@@ -131,21 +148,29 @@ public sealed partial class PluginsPane : UserControl
         {
             foreach (var plugin in plugins)
                 PluginList.Children.Add(BuildRow(plugin));
+            if (_host is not null) AddUnloadedRollbackRows(_host);
+            int count = PluginList.Children.Count;
+            PluginCount.Text = count.ToString(CultureInfo.CurrentCulture);
+            EmptyText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            PluginListFrame.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (PluginList.Children.LastOrDefault() is Border last) last.BorderThickness = new Thickness(0);
         }
         finally
         {
             _syncingPermissions = false;
         }
         LauncherCornerStyle.Sweep(PermissionsCard);
+        if (!string.IsNullOrEmpty(restore)) RestoreFocusByAutomationId(restore);
     }
 
     internal Control[] FocusStops()
     {
-        var controls = new List<Control> { InstallButton, OpenFolderButton, AllowModsToggle, AllowThemeToggle, AllowStorageToggle };
+        var controls = new List<Control> { InstallButton, OpenFolderButton };
         controls.AddRange(_focusStops);
-        return controls.Where(control => control.Visibility == Visibility.Visible && control.IsEnabled)
-            .Distinct()
-            .ToArray();
+        controls.Add(PolicyToggle);
+        if (PolicyBody.Visibility == Visibility.Visible)
+            controls.AddRange([AllowModsToggle, AllowThemeToggle, AllowStorageToggle]);
+        return controls.Where(IsFocusable).Distinct().ToArray();
     }
 
     private T RegisterFocusStop<T>(T control) where T : Control
@@ -202,106 +227,23 @@ public sealed partial class PluginsPane : UserControl
         PluginsChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private FrameworkElement BuildRow(LoadedPlugin plugin)
+    private ToggleSwitch BuildToggle(LoadedPlugin plugin, string displayName, bool editable)
     {
-        var manifest = plugin.Manifest;
-        string displayName = manifest.Name.Length > 0 ? manifest.Name : manifest.Id;
-
-        var card = new Border
-        {
-            Padding = new Thickness(14, 12, 14, 12),
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = _lineBrush,
-            Background = _cardBrush,
-        };
-
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var info = new StackPanel { Spacing = 3 };
-        info.Children.Add(new TextBlock
-        {
-            Text = displayName,
-            FontSize = 13,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = _textBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-        });
-
-        string meta = string.Format(CultureInfo.CurrentCulture, "{0} · v{1}", manifest.Id,
-            manifest.Version.Length > 0 ? manifest.Version : "1.0.0");
-        if (manifest.Author.Length > 0)
-            meta += $" · {manifest.Author}";
-        if (plugin.IsBuiltIn)
-            meta += $" · {_text("pluginsBuiltInBadge")}";
-        info.Children.Add(new TextBlock
-        {
-            Text = meta,
-            FontSize = 11,
-            Foreground = _mutedBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = 1,
-        });
-
-        if (manifest.Mods.Count > 0)
-        {
-            info.Children.Add(new TextBlock
-            {
-                Text = string.Format(CultureInfo.CurrentCulture, _text("pluginsModCountFormat"), manifest.Mods.Count),
-                FontSize = 11,
-                Foreground = _accentBrush,
-                TextWrapping = TextWrapping.Wrap,
-                MaxLines = 2,
-            });
-        }
-
-        if (manifest.Description.Length > 0)
-        {
-            info.Children.Add(new TextBlock
-            {
-                Text = manifest.Description,
-                FontSize = 11,
-                Foreground = _mutedBrush,
-                TextWrapping = TextWrapping.Wrap,
-                MaxLines = 2,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-        }
-
-        info.Children.Add(new TextBlock
-        {
-            Text = DescribeState(plugin),
-            FontSize = 11,
-            Foreground = plugin.Enabled ? _accentBrush : _mutedBrush,
-            TextWrapping = TextWrapping.Wrap,
-        });
-        grid.Children.Add(info);
-
-        var actions = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
         var toggle = RegisterFocusStop(new ToggleSwitch
         {
             IsOn = plugin.Enabled,
             MinWidth = 0,
             OnContent = string.Empty,
             OffContent = string.Empty,
-            IsEnabled = !_busy,
+            IsEnabled = editable,
         });
-        AutomationProperties.SetAutomationId(toggle, $"PluginToggle_{manifest.Id}");
+        AutomationProperties.SetAutomationId(toggle, $"PluginToggle_{plugin.Manifest.Id}");
         AutomationProperties.SetName(toggle,
             string.Format(CultureInfo.CurrentCulture, _text("pluginsToggle"), displayName));
-        string pluginId = manifest.Id;
+        string pluginId = plugin.Manifest.Id;
         toggle.Toggled += (_, _) =>
         {
-            if (_busy || _host is null)
+            if (_busy || _host is null || _syncingPermissions)
                 return;
             SoundRequested?.Invoke(this, "toggle");
             _busy = true;
@@ -319,9 +261,12 @@ public sealed partial class PluginsPane : UserControl
             Refresh();
             PluginsChanged?.Invoke(this, EventArgs.Empty);
         };
-        actions.Children.Add(RegisterFocusStop(BuildMoreButton(plugin, displayName)));
-        actions.Children.Add(toggle);
+        return toggle;
+    }
 
+    private Button BuildRemoveButton(LoadedPlugin plugin, string displayName)
+    {
+        string pluginId = plugin.Manifest.Id;
         var remove = RegisterFocusStop(new Button
         {
             Content = _text("pluginsRemove"),
@@ -333,11 +278,10 @@ public sealed partial class PluginsPane : UserControl
             Background = _softBrush,
             Foreground = _accentBrush,
             IsEnabled = !_busy,
-            Visibility = plugin.IsBuiltIn ? Visibility.Collapsed : Visibility.Visible,
         });
-        AutomationProperties.SetAutomationId(remove, $"PluginRemove_{manifest.Id}");
+        AutomationProperties.SetAutomationId(remove, $"PluginRemove_{pluginId}");
         AutomationProperties.SetName(remove,
-            string.Format(CultureInfo.CurrentCulture, _text("pluginsRemove"), displayName));
+            _text("pluginsRemove") + " · " + displayName);
         remove.Click += async (_, _) =>
         {
             // async void: anything that escapes here terminates the process, so the whole
@@ -345,9 +289,17 @@ public sealed partial class PluginsPane : UserControl
             SoundRequested?.Invoke(this, "selected");
             try
             {
-                if (_host is null || !await ConfirmRemoveAsync(_host, displayName))
+                if (_host is null || XamlRoot is null ||
+                    !await ConfirmRemoveAsync(_host, displayName, XamlRoot, DialogTheme, _text,
+                        () => SoundRequested?.Invoke(this, "back")))
                     return;
-                var (_, message) = _host.Remove(pluginId);
+                using var operation = LauncherRuntime.PortOperation.TryEnter();
+                if (operation is null || !_host.Plugins.Contains(plugin))
+                {
+                    StatusText.Text = _text(operation is null ? "repoAdoptBusy" : "workshopModUpdateChanged");
+                    return;
+                }
+                var (_, message) = _host.Remove(pluginId, UiLanguage);
                 StatusText.Text = message;
                 Refresh();
                 PluginsChanged?.Invoke(this, EventArgs.Empty);
@@ -357,26 +309,14 @@ public sealed partial class PluginsPane : UserControl
                 StatusText.Text = error.Message;
             }
         };
-        actions.Children.Add(remove);
-
-        Grid.SetColumn(actions, 1);
-        grid.Children.Add(actions);
-
-        var body = new StackPanel { Spacing = 10 };
-        body.Children.Add(grid);
-        if (BuildCapabilitiesSection(plugin, displayName) is { } capabilitySection)
-            body.Children.Add(capabilitySection);
-
-        card.Child = body;
-        LauncherCornerStyle.Sweep(card);
-        return card;
+        return remove;
     }
 
     /// <summary>当前界面语言，用于选插件清单里的本地化标签。</summary>
     private string UiLanguage => _textSource?.Language ?? "zh-CN";
 
     /// <summary>
-    /// 插件行右侧的「⋯」。菜单内容全部由清单决定：
+    /// 插件详情中的设置入口。菜单内容由清单决定：
     /// <list type="bullet">
     /// <item>清单声明了 <c>settings</c> → 插件自己的表单；</item>
     /// <item>没有声明 → 只有通用项（打开目录 / 启停 / 重新加载），不显示空表单。</item>
@@ -387,16 +327,9 @@ public sealed partial class PluginsPane : UserControl
     {
         var button = new Button
         {
-            Content = new FontIcon
-            {
-                Glyph = "\uE712",
-                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
-                FontSize = 15,
-            },
-            Width = 34,
-            Height = 30,
-            MinWidth = 0,
-            Padding = new Thickness(0),
+            Content = _text("pluginsSettings"),
+            MinHeight = 30, MinWidth = 0, Padding = new Thickness(10, 5, 10, 5),
+            FontSize = 12, CornerRadius = new CornerRadius(6),
             BorderThickness = new Thickness(0),
             Background = _softBrush,
             Foreground = _accentBrush,
@@ -404,11 +337,16 @@ public sealed partial class PluginsPane : UserControl
         };
         AutomationProperties.SetAutomationId(button, $"PluginsMore_{plugin.Manifest.Id}");
         AutomationProperties.SetName(button,
-            string.Format(CultureInfo.CurrentCulture, _text("pluginsMore"), displayName));
+            _text("pluginsSettings") + " · " + displayName);
 
         var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
         // 每次打开都重建：设置值可能被手改过 settings.json，缓存表单会显示旧值。
-        flyout.Opening += (_, _) => flyout.Content = BuildMoreMenu(plugin, displayName);
+        flyout.Opening += (_, _) =>
+        {
+            flyout.Content = LauncherDialog.Scroll(BuildMoreMenu(plugin, displayName),
+                Math.Clamp((XamlRoot?.Size.Height ?? 560) - 120, 160, 520));
+            LauncherDialog.ApplyFlyoutPalette(flyout, DialogTheme);
+        };
         // 弹出层不在主可视树上，打开后补一次圆角扫描（agent.md 第 2 节）。
         flyout.Opened += (_, _) => LauncherCornerStyle.Sweep(flyout.Content as DependencyObject);
         button.Flyout = flyout;
@@ -572,20 +510,20 @@ public sealed partial class PluginsPane : UserControl
         var body = new StackPanel { Spacing = 14, Padding = new Thickness(0, 0, 12, 0) };
         var status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
         foreach (var field in settings.UsableFields())
-            body.Children.Add(BuildSettingRow(widget, field, status, registerFocus: false));
+            body.Children.Add(BuildSettingRow(widget, field, status));
         body.Children.Add(status);
         LauncherCornerStyle.Sweep(body);
         var theme = LauncherDialogTheme.FromBrushes(_cardBrush, _lineBrush, _textBrush, _textBrush, _mutedBrush,
             _accentBrush, LauncherDialogTheme.RoundedFromResources());
         var dialog = LauncherDialog.Create(root, theme, settings.TitleFor(UiLanguage),
             LauncherDialog.Scroll(body, Math.Clamp(root.Size.Height - 196, 150, 490)),
-            closeButtonText: _text("close"), defaultButton: ContentDialogButton.Close);
+            closeButtonText: _text("close"), defaultButton: ContentDialogButton.Close, useNativeTitle: true);
         AutomationProperties.SetAutomationId(dialog, "WidgetDanmakuSettings");
         await LauncherDialog.ShowSerializedAsync(dialog, "widgets");
     }
 
     /// <summary>一行：标签 + 控件（+ 提示）。控件直接写 <c>settings.json</c>，没有确认按钮。</summary>
-    private FrameworkElement BuildSettingRow(LoadedPlugin plugin, PluginSettingDefinition field, TextBlock status, bool registerFocus = true)
+    private FrameworkElement BuildSettingRow(LoadedPlugin plugin, PluginSettingDefinition field, TextBlock status)
     {
         string language = UiLanguage;
         string current = _host?.SettingsFor(plugin.Manifest.Id).Get(field.Key, field.DefaultText())
@@ -600,11 +538,9 @@ public sealed partial class PluginsPane : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
 
-        // 动态控件同样要进焦点链：外框的焦点霜化与方向键顺序只认 RegisterFocusStop 过的控件。
+        // Flyouts and dialogs have a separate focus scope. Do not keep their inputs in the page.
         var control = BuildSettingControl(plugin, field, current, status, language);
         AutomationProperties.SetName(control, field.LabelFor(language));
-        if (registerFocus && control is Control focusable)
-            RegisterFocusStop(focusable);
         stack.Children.Add(control);
 
         string hint = field.HintFor(language);
@@ -760,7 +696,8 @@ public sealed partial class PluginsPane : UserControl
         }
     }
 
-    private string DescribeState(LoadedPlugin plugin)    {
+    private string DescribeState(LoadedPlugin plugin)
+    {
         // 类型标签独立于启停状态：一个默认关闭的浮层插件，列表里也得看得出它是浮层，
         // 而不是只写一句「已停用」。停用的插件不会被实例化，所以类型只有清单说得出来。
         bool overlay = plugin.OverlayProvider is not null || plugin.Manifest.Overlay;
@@ -790,16 +727,14 @@ public sealed partial class PluginsPane : UserControl
     /// Ask before removing a plugin. The dialog explains that the files may outlive the
     /// session, and can be told to stop asking.
     /// </summary>
-    private async Task<bool> ConfirmRemoveAsync(LauncherPluginHost host, string pluginName)
+    internal static async Task<bool> ConfirmRemoveAsync(LauncherPluginHost host, string pluginName, XamlRoot root,
+        LauncherDialogTheme theme, Func<string, string> text, Action cancelled)
     {
         if (host.GetPreference(LauncherPluginHost.SkipRemoveWarningKey, false))
             return true;
-        if (XamlRoot is null)
-            return true;
-
         var checkbox = new CheckBox
         {
-            Content = _text("pluginsRemoveDontAsk"),
+            Content = text("pluginsRemoveDontAsk"),
             FontSize = 12,
             Margin = new Thickness(0, 6, 0, 0),
         };
@@ -807,21 +742,17 @@ public sealed partial class PluginsPane : UserControl
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(new TextBlock
         {
-            Text = string.Format(CultureInfo.CurrentCulture, _text("pluginsRemoveBody"), pluginName),
+            Text = string.Format(CultureInfo.CurrentCulture, text("pluginsRemoveBody"), pluginName),
             TextWrapping = TextWrapping.Wrap,
             FontSize = 13,
         });
         body.Children.Add(checkbox);
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = _text("pluginsRemoveTitle"),
-            Content = body,
-            PrimaryButtonText = _text("pluginsRemove"),
-            CloseButtonText = _text("cancel"),
-            DefaultButton = ContentDialogButton.Close,
-        };
+        AutomationProperties.SetAutomationId(checkbox, "PluginRemoveDontAsk");
+        var dialog = LauncherDialog.Create(root, theme, text("pluginsRemoveTitle"), body,
+            primaryButtonText: text("pluginsRemove"), closeButtonText: text("cancel"),
+            defaultButton: ContentDialogButton.Close, useNativeTitle: true);
+        AutomationProperties.SetAutomationId(dialog, "PluginRemoveConfirm");
 
         var shown = await LauncherDialog.TryShowSerializedAsync(dialog, "plugins");
         if (shown is not { } result)
@@ -829,7 +760,7 @@ public sealed partial class PluginsPane : UserControl
 
         if (result != ContentDialogResult.Primary)
         {
-            SoundRequested?.Invoke(this, "back");
+            cancelled();
             return false;
         }
 

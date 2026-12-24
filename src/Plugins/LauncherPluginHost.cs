@@ -398,18 +398,26 @@ internal sealed class LauncherPluginHost
 
             string userRoot = UserPluginRoot();
             string name = Path.GetFileName(root);
-            if (DanmakuWidgetPackage.ReservedId(name))
+            if (name.StartsWith('.') || DanmakuWidgetPackage.ReservedId(name))
                 return (false, $"与内置组件 {name} 冲突，无法覆盖内置组件");
             string target = Path.Combine(userRoot, name);
-            if (Directory.Exists(target))
+            if (LauncherPaths.HasReparsePoint(userRoot, target) ||
+                (Directory.Exists(target) && !LauncherWorkshopStore.IsPluginDataOnly(target)))
                 return (false, $"已存在同名插件目录：{name}");
 
             Directory.CreateDirectory(userRoot);
-            CopyTree(root, target);
+            string stage = Path.Combine(userRoot, $".removed-{Guid.NewGuid():N}");
+            try
+            {
+                CopyTree(root, stage);
+                LauncherWorkshopStore.PreservePluginData(target, stage);
+                LauncherPaths.ReplaceDirectory(stage, target);
+            }
+            finally { LauncherPaths.DeleteTree(stage); }
             ScanForNew();
             return (true, $"已安装：{Path.GetFileName(target)}");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
             return (false, error.Message);
         }
@@ -442,12 +450,9 @@ internal sealed class LauncherPluginHost
     }
 
     /// <summary>
-    /// Remove a plugin from disk.
-    ///
-    /// A loaded assembly cannot be deleted on Windows, so the folder is renamed out of
-    /// the scan path and deleted on the next start. The entry disappears immediately.
+    /// Keep the live plugin and its preferences until a locked removal actually succeeds.
     /// </summary>
-    internal (bool Ok, string Message) Remove(string pluginId)
+    internal (bool Ok, string Message) Remove(string pluginId, string language = "zh-CN")
     {
         var plugin = _plugins.FirstOrDefault(candidate =>
             string.Equals(candidate.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase));
@@ -458,39 +463,19 @@ internal sealed class LauncherPluginHost
 
         try
         {
-            string folder = plugin.Folder;
-            string marker = Path.Combine(Path.GetDirectoryName(folder)!, $".removed-{Guid.NewGuid():N}");
             bool wasEnabled = PreparePluginReplace(pluginId);
-            try
-            {
-                // Rename the entire directory before deleting anything. A locked file must not
-                // leave a half-deleted plugin or cause us to forget its Workshop record.
-                if (Directory.Exists(folder))
-                    Directory.Move(folder, marker);
-            }
-            catch
+            var result = LauncherWorkshopStore.RemovePlugin(UserPluginRoot(), pluginId,
+                Path.GetFileName(plugin.Folder), LauncherWorkshopRegistry.Default(), language);
+            if (!result.Ok || result.PendingRestart)
             {
                 CompletePluginReplace(pluginId, wasEnabled);
-                throw;
+                return (result.Ok, result.Message);
             }
 
             _replacing.Remove(pluginId);
-            _disabled.Remove(pluginId);
-            SaveDisabledList();
             _settings.Remove(pluginId);
             WidgetRefreshRequested?.Invoke(this, pluginId);
-            if (Directory.Exists(marker))
-            {
-                try
-                {
-                    Directory.Delete(marker, recursive: true);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    return (true, "已移除（文件将在下次启动时清理）");
-                }
-            }
-            return (true, "已移除");
+            return (true, result.Message);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -632,8 +617,18 @@ internal sealed class LauncherPluginHost
         if (_started)
             return;
         _started = true;
+        var updated = new List<WorkshopInstalledRecord>();
+        LauncherWorkshopStore.ApplyPendingPluginOperations(UserPluginRoot(), LauncherWorkshopRegistry.Default(), updated);
         CleanupRetiredPlugins();
         var discovered = ScanForNew(initiallyDisabled: !_disabledListExisted);
+        foreach (var item in updated)
+        {
+            var plugin = FindPlugin(item.Id);
+            if (!item.Enabled || plugin is { IsBuiltIn: true } or { UserDisabled: true } or { Enabled: true }) continue;
+            var result = LauncherWorkshopStore.RollbackPlugin(item.Id, preparePluginReplace: PreparePluginReplace,
+                completePluginReplace: CompletePluginReplace, restoreEnabled: true);
+            LauncherLog.Write("plugins", $"{item.Id}：更新后加载失败，{result.Message}");
+        }
         if (!_disabledListExisted && discovered.Count > 0)
             SaveDisabledList();
         // A health probe can start before the updater writes its pending marker.
@@ -702,7 +697,11 @@ internal sealed class LauncherPluginHost
             foreach (string folder in folders)
             {
                 if (DanmakuWidgetPackage.ReservedId(Path.GetFileName(folder))) continue;
-                if (Path.GetFileName(folder).StartsWith(".removed-", StringComparison.OrdinalIgnoreCase))
+                string name = Path.GetFileName(folder);
+                if (name.StartsWith(".removed-", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".previous-", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".pending-", StringComparison.OrdinalIgnoreCase) ||
+                    LauncherWorkshopStore.IsPluginBackup(name))
                     continue;
                 int before = _plugins.Count;
                 if (IsAlreadyLoaded(folder))

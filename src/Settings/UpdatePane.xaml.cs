@@ -60,7 +60,9 @@ public sealed partial class UpdatePane : UserControl
         if (HeroHeaderGrid is null)
             return;
 
-        bool stacked = ActualWidth > 0 && ActualWidth < 430;
+        bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 680 : 485);
+        ChannelPill.Visibility = ActualWidth >= 590 || stacked ? Visibility.Visible : Visibility.Collapsed;
+        HeroIconBadge.Visibility = ActualWidth is > 0 and < 570 ? Visibility.Collapsed : Visibility.Visible;
         if (stacked)
         {
             HeroCol0.Width = new GridLength(1, GridUnitType.Star);
@@ -96,6 +98,7 @@ public sealed partial class UpdatePane : UserControl
         _loc = text.Get;
         VersionTitle.Text = "Launcher VI";
         SourceLabel.Text = _loc("updateSource");
+        RefreshOptionsLabel();
         string autoProbeLabel = TextOr("updateAutoProbeLabel", "自动测速");
         AutoProbeLabel.Text = autoProbeLabel;
         string autoProbeTip = TextOr("updateAutoProbeTooltip", "开启后每次检查更新都会并发测速并选用最快源；关闭后直接使用下方选定的固定源（失败时仍会自动回退）");
@@ -198,6 +201,7 @@ public sealed partial class UpdatePane : UserControl
         NotesVersionPill.CornerRadius = pill;
 
         CheckButton.CornerRadius = radius;
+        OptionsButton.CornerRadius = radius;
         InstallButton.CornerRadius = radius;
         InstallAnywayButton.CornerRadius = radius;
         NotesToggleButton.CornerRadius = radius;
@@ -223,15 +227,21 @@ public sealed partial class UpdatePane : UserControl
 
     internal Control[] FocusStops()
     {
-        Control[] stops = [CheckButton, InstallButton, InstallAnywayButton, UpdateModeComboBox, AutoProbeToggle, NotesToggleButton];
+        Control[] stops = [CheckButton, InstallButton, OptionsButton, InstallAnywayButton,
+            .. LauncherOptions.Visibility == Visibility.Visible
+                ? new Control[] { UpdateModeComboBox, AutoProbeToggle }.Concat(MirrorPillsGrid.Children.OfType<Control>())
+                : Enumerable.Empty<Control>(), NotesToggleButton];
         return stops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible).ToArray();
     }
 
     /// <summary>同一行里的水平相邻站位（检查更新 ↔ 立即安装）。</summary>
     internal Control? FindHorizontalStop(Control focused, int direction)
     {
-        Control[] row = [CheckButton, InstallButton];
-        int index = Array.IndexOf(row, focused) + direction;
+        Control[] row = new[] { CheckButton, InstallButton, OptionsButton }
+            .Where(button => button.Visibility == Visibility.Visible && button.IsEnabled).ToArray();
+        int from = Array.IndexOf(row, focused);
+        if (from < 0) return null;
+        int index = from + direction;
         if (index < 0 || index >= row.Length)
             return null;
         Control next = row[index];
@@ -283,6 +293,7 @@ public sealed partial class UpdatePane : UserControl
         CheckButton.Style = (Style)Resources[showInstall ? "PaneSecondaryButtonStyle" : "PanePrimaryButtonStyle"];
         InstallButton.Visibility = showInstall ? Visibility.Visible : Visibility.Collapsed;
         InstallButton.IsEnabled = showInstall && !working;
+        UpdateResponsiveLayout();
         string installText = snapshot.Activity == UpdateUiActivity.ReadyToInstall
             ? TextOr("updateDialogRestartInstall", "重启并更新")
             : _loc("updateDialogInstall");
@@ -821,6 +832,22 @@ public sealed partial class UpdatePane : UserControl
         return whiteContrast >= inkContrast ? Colors.White : ink;
     }
 
+    private void Options_Click(object sender, RoutedEventArgs args)
+    {
+        LauncherOptions.Visibility = LauncherOptions.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        RefreshOptionsLabel();
+        UpdateResponsiveLayout();
+    }
+
+    private void RefreshOptionsLabel()
+    {
+        bool expanded = LauncherOptions.Visibility == Visibility.Visible;
+        OptionsIcon.Glyph = expanded ? "\uE70E" : "\uE70D";
+        string hint = _loc(expanded ? "updatesHideSources" : "updatesShowSources");
+        AutomationProperties.SetName(OptionsButton, hint);
+        ToolTipService.SetToolTip(OptionsButton, hint);
+    }
+
     private void Check_Click(object sender, RoutedEventArgs args) => CheckRequested?.Invoke(this, EventArgs.Empty);
 
     private void Install_Click(object sender, RoutedEventArgs args) => InstallRequested?.Invoke(this, EventArgs.Empty);
@@ -835,8 +862,15 @@ public sealed partial class UpdatePane : UserControl
             NotesScroller.ChangeView(null, 0, null, true);
     }
 
+    private bool _optionsMotionAttached;
+
     internal void AnimateEntrance(bool reduceMotion)
     {
+        if (!reduceMotion && !_optionsMotionAttached)
+        {
+            LauncherButtonMotion.AttachFade(LauncherOptions);
+            _optionsMotionAttached = true;
+        }
         _entranceStoryboard?.Stop();
         _entranceStoryboard = null;
         if (reduceMotion)

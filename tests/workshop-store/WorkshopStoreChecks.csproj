@@ -40,6 +40,8 @@
     <Compile Include="..\..\src\Theme\LauncherThemePackStore.cs" Link="LauncherThemePackStore.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopCatalog.cs" Link="LauncherWorkshopCatalog.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.cs" Link="LauncherWorkshopStore.cs" />
+    <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Plugins.cs" Link="LauncherWorkshopStore.Plugins.cs" />
+    <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.PluginRollback.cs" Link="LauncherWorkshopStore.PluginRollback.cs" />
     <Compile Include="..\..\src\Workshop\LauncherWorkshopStore.Companions.cs" Link="LauncherWorkshopStore.Companions.cs" />
     <Compile Include="CompanionPluginChecks.cs" />
     <Compile Include="../../LauncherVI.PluginApi/ModBridge.cs" Link="ModBridge.cs" />

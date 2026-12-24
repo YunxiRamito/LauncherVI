@@ -239,7 +239,9 @@ public sealed partial class WorkshopPane
                                 var stepProgress = transfer.StartStep(stepLabel, offset, count);
                                 var compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, transfer.Token)
                                     .ConfigureAwait(true);
-                                companionLines.Add(compRes.Ok
+                                companionLines.Add(compRes.Ok && compRes.PendingRestart
+                                    ? $"{compTitle} · {compRes.Message}"
+                                    : compRes.Ok
                                     ? string.Format(T("workshopCompanionInstalledSummary", "配套插件已就绪：{0}"), compTitle)
                                     : string.Format(T("workshopCompanionFailed", "配套插件「{0}」安装失败：{1}"), compTitle, compRes.Message));
                             }

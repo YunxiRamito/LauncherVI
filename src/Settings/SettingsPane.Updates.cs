@@ -19,29 +19,41 @@ public sealed partial class SettingsPane
         UpdateControl.SetState(snapshot);
     }
 
-    /// <summary>「更新」分类页里的焦点站（启动器更新 + 仓库更新）；面板没选中时为空（键盘不会飘到隐藏页）。</summary>
     private Control[] UpdateFocusStops()
     {
-        if (_selectedIndex != Array.IndexOf(_categories, UpdatesButton))
-            return [];
+        if (_selectedIndex != Array.IndexOf(_categories, UpdatesButton)) return [];
 
-        Control[] repoStops = [PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox, PortCheckNowButton, PortUpdateAllButton];
-        return UpdateControl.FocusStops()
-            .Concat(repoStops.Where(control => control.IsEnabled && control.Visibility == Visibility.Visible))
-            .ToArray();
+        static IEnumerable<Control> Actions(StackPanel section)
+        {
+            if (section.Visibility != Visibility.Visible) yield break;
+            foreach (var child in section.Children)
+            {
+                if (child is Button action) yield return action;
+                if (child is Border { Child: Grid row })
+                    foreach (var button in row.Children.OfType<Button>()) yield return button;
+            }
+        }
+
+        var stops = new List<Control>(UpdateControl.FocusStops()) { PortCheckNowButton };
+        stops.AddRange(_contentFilters);
+        if (RepositorySection.Visibility == Visibility.Visible)
+        {
+            stops.Add(PortUpdateAllButton);
+            stops.AddRange(Actions(PortUpdatesPanel));
+        }
+        stops.AddRange(Actions(PluginSection));
+        stops.AddRange(Actions(ModSection));
+        stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
+        return stops.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible).ToArray();
     }
 
-    /// <summary>更新页里同一行的水平相邻按钮（启动器检查/安装 或 仓库立即检查/全部更新）。</summary>
     private Control? FindUpdateHorizontalStop(Control focused, int direction)
     {
         if (UpdateControl.FindHorizontalStop(focused, direction) is { } launcherStop)
             return launcherStop;
-
-        Control[] portRow = [PortCheckNowButton, PortUpdateAllButton];
-        int index = Array.IndexOf(portRow, focused) + direction;
-        if (index < 0 || index >= portRow.Length)
-            return null;
-        Control next = portRow[index];
-        return next.IsEnabled && next.Visibility == Visibility.Visible ? next : null;
+        if (focused is not Button button || !_contentFilters.Contains(button)) return null;
+        int next = _contentFilters.IndexOf(button) + direction;
+        return next >= 0 && next < _contentFilters.Count &&
+            Grid.GetRow(button) == Grid.GetRow(_contentFilters[next]) ? _contentFilters[next] : null;
     }
 }

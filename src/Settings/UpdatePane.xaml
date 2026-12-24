@@ -262,26 +262,24 @@
                                     </Border>
                                 </StackPanel>
 
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Border x:Name="StatusBadge" Background="{StaticResource PaneSurfaceBrush}"
-                                            BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                            CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
-                                                     Fill="{StaticResource PaneMutedBrush}"
-                                                     AutomationProperties.AccessibilityView="Raw" />
-                                            <ProgressRing x:Name="StatusRing" Width="13" Height="13"
-                                                          IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="StatusValue" FontSize="12.5" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
-                                                       AutomationProperties.LiveSetting="Polite"
-                                                       AutomationProperties.AutomationId="UpdateStatusValue" />
-                                        </StackPanel>
-                                    </Border>
-                                    <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}"
-                                               VerticalAlignment="Center" Visibility="Collapsed"
-                                               AutomationProperties.AutomationId="UpdateStatusDetail" />
-                                </StackPanel>
+                                <Border x:Name="StatusBadge" HorizontalAlignment="Left" Background="{StaticResource PaneSurfaceBrush}"
+                                        BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
+                                        CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
+                                                 Fill="{StaticResource PaneMutedBrush}"
+                                                 AutomationProperties.AccessibilityView="Raw" />
+                                        <ProgressRing x:Name="StatusRing" Width="13" Height="13"
+                                                      IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="StatusValue" FontSize="12.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                                   AutomationProperties.LiveSetting="Polite"
+                                                   AutomationProperties.AutomationId="UpdateStatusValue" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock x:Name="StatusDetail" Style="{StaticResource PaneHintStyle}"
+                                           VerticalAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
+                                           AutomationProperties.AutomationId="UpdateStatusDetail" />
                             </StackPanel>
                         </Grid>
 
@@ -303,6 +301,11 @@
                                               Glyph="&#xE896;" FontSize="12.5" VerticalAlignment="Center" />
                                     <TextBlock x:Name="InstallButtonText" VerticalAlignment="Center" />
                                 </StackPanel>
+                            </Button>
+                            <Button x:Name="OptionsButton" Style="{StaticResource PaneSecondaryButtonStyle}" Padding="9,6" MinWidth="34"
+                                    Click="Options_Click" AutomationProperties.AutomationId="LauncherUpdateOptions">
+                                <FontIcon x:Name="OptionsIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                          Glyph="&#xE70D;" FontSize="12"/>
                             </Button>
                         </StackPanel>
                     </Grid>
@@ -327,82 +330,84 @@
                         </Grid>
                     </Border>
 
-                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+                    <StackPanel x:Name="LauncherOptions" Spacing="12" Visibility="Collapsed">
+                        <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
 
-                    <!-- 更新方式：默认静默下载并在退出时自动应用（启动时兜底） -->
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2" VerticalAlignment="Center">
-                            <TextBlock x:Name="UpdateModeLabel" FontSize="12.5" FontWeight="SemiBold"
-                                       Foreground="{StaticResource PaneTextBrush}" />
-                            <TextBlock x:Name="UpdateModeHint" Style="{StaticResource PaneHintStyle}" />
-                        </StackPanel>
-                        <ComboBox x:Name="UpdateModeComboBox" Grid.Column="1" MinWidth="220"
-                                  VerticalAlignment="Center" SelectionChanged="UpdateModeComboBox_SelectionChanged"
-                                  AutomationProperties.AutomationId="UpdateModeComboBox">
-                            <ComboBoxItem x:Name="UpdateModeSilentItem" Tag="silent" />
-                            <ComboBoxItem x:Name="UpdateModePromptItem" Tag="prompt" />
-                            <ComboBoxItem x:Name="UpdateModeManualItem" Tag="manual" />
-                        </ComboBox>
-                    </Grid>
-
-                    <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
-
-                    <!-- 更新源列表：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
-                    <StackPanel Spacing="7">
-                        <Grid x:Name="SourceHeaderGrid" ColumnSpacing="10" RowSpacing="4">
+                        <!-- 更新方式：默认静默下载并在退出时自动应用（启动时兜底） -->
+                        <Grid ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Grid Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE774;" FontSize="12"
-                                          Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
-                                <TextBlock x:Name="SourceLabel" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
-                                <TextBlock Grid.Column="2" Text="·" FontSize="12" Foreground="{StaticResource PaneMutedBrush}" Opacity="0.6"
-                                           VerticalAlignment="Center" />
-                                <TextBlock x:Name="SourceValue" Grid.Column="3" FontSize="12"
-                                           Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"
-                                           AutomationProperties.AutomationId="UpdateSourceValue" />
-                            </Grid>
-                            <StackPanel x:Name="AutoProbePanel" Grid.Column="1" Orientation="Horizontal"
-                                        Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                <TextBlock x:Name="AutoProbeLabel" FontSize="12"
-                                           Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
-                                <ToggleSwitch x:Name="AutoProbeToggle" OnContent="" OffContent="" MinWidth="0"
-                                              IsOn="True" VerticalAlignment="Center"
-                                              Toggled="AutoProbeToggle_Toggled"
-                                              AutomationProperties.AutomationId="UpdateAutoProbeToggle" />
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock x:Name="UpdateModeLabel" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PaneTextBrush}" />
+                                <TextBlock x:Name="UpdateModeHint" Style="{StaticResource PaneHintStyle}" />
                             </StackPanel>
+                            <ComboBox x:Name="UpdateModeComboBox" Grid.Column="1" MinWidth="220"
+                                      VerticalAlignment="Center" SelectionChanged="UpdateModeComboBox_SelectionChanged"
+                                      AutomationProperties.AutomationId="UpdateModeComboBox">
+                                <ComboBoxItem x:Name="UpdateModeSilentItem" Tag="silent" />
+                                <ComboBoxItem x:Name="UpdateModePromptItem" Tag="prompt" />
+                                <ComboBoxItem x:Name="UpdateModeManualItem" Tag="manual" />
+                            </ComboBox>
                         </Grid>
-                        <Grid x:Name="MirrorPillsGrid" ColumnSpacing="6" RowSpacing="6"
-                              AutomationProperties.AutomationId="UpdateMirrorPillsGrid" />
-                    </StackPanel>
 
-                    <!-- 底部签名校验提示：自然收进主卡页脚，不再悬浮占高 -->
-                    <Grid ColumnSpacing="6" Margin="0,1,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xEA18;" FontSize="11.5"
-                                  Foreground="{StaticResource PaneMutedBrush}" Opacity="0.85" VerticalAlignment="Center" />
-                        <TextBlock x:Name="SafetyNote" Grid.Column="1" FontSize="11.5"
-                                   Foreground="{StaticResource PaneMutedBrush}" Opacity="0.88"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"
-                                   AutomationProperties.AutomationId="UpdateSafetyNote" />
-                    </Grid>
+                        <Border Height="1" Background="{StaticResource PaneLineBrush}" Opacity="0.55" />
+
+                        <!-- 更新源列表：支持「自动测速」开关，关闭后不再每次测速并可固定首选源 -->
+                        <StackPanel Spacing="7">
+                            <Grid x:Name="SourceHeaderGrid" ColumnSpacing="10" RowSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Grid.Column="0" ColumnSpacing="6" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Grid.Column="0" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE774;" FontSize="12"
+                                              Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SourceLabel" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="·" FontSize="12" Foreground="{StaticResource PaneMutedBrush}" Opacity="0.6"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SourceValue" Grid.Column="3" FontSize="12"
+                                               Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               AutomationProperties.AutomationId="UpdateSourceValue" />
+                                </Grid>
+                                <StackPanel x:Name="AutoProbePanel" Grid.Column="1" Orientation="Horizontal"
+                                            Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <TextBlock x:Name="AutoProbeLabel" FontSize="12"
+                                               Foreground="{StaticResource PaneMutedBrush}" VerticalAlignment="Center" />
+                                    <ToggleSwitch x:Name="AutoProbeToggle" OnContent="" OffContent="" MinWidth="0"
+                                                  IsOn="True" VerticalAlignment="Center"
+                                                  Toggled="AutoProbeToggle_Toggled"
+                                                  AutomationProperties.AutomationId="UpdateAutoProbeToggle" />
+                                </StackPanel>
+                            </Grid>
+                            <Grid x:Name="MirrorPillsGrid" ColumnSpacing="6" RowSpacing="6"
+                                  AutomationProperties.AutomationId="UpdateMirrorPillsGrid" />
+                        </StackPanel>
+
+                        <!-- 底部签名校验提示：自然收进主卡页脚，不再悬浮占高 -->
+                        <Grid ColumnSpacing="6" Margin="0,1,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xEA18;" FontSize="11.5"
+                                      Foreground="{StaticResource PaneMutedBrush}" Opacity="0.85" VerticalAlignment="Center" />
+                            <TextBlock x:Name="SafetyNote" Grid.Column="1" FontSize="11.5"
+                                       Foreground="{StaticResource PaneMutedBrush}" Opacity="0.88"
+                                       TextWrapping="Wrap" VerticalAlignment="Center"
+                                       AutomationProperties.AutomationId="UpdateSafetyNote" />
+                        </Grid>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
