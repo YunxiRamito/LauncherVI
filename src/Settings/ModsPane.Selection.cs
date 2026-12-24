@@ -190,6 +190,11 @@ public sealed partial class ModsPane
                     return (failures, skipped);
                 });
                 if (action == "repair") { Refresh(); ModsChanged?.Invoke(this, EventArgs.Empty); }
+                if (results.failures.Count == 0)
+                {
+                    StatusText.Text = string.Format(T("modsBulkSummary", ""), selection.Length - results.skipped, results.skipped, 0);
+                    return;
+                }
                 await Report(string.Format(T("modsBulkSummary", "已完成 {0} 项，跳过 {1} 项，失败 {2} 项。"),
                     selection.Length - results.failures.Count - results.skipped, results.skipped, results.failures.Count)
                     + (results.failures.Count == 0 ? "" : "\n" + string.Join("\n", results.failures)));

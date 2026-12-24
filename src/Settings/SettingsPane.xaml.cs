@@ -211,6 +211,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.ModUpdateProgressChanged += ModsControl.ShowUpdateProgress;
         ModsControl.RefreshUpdatesAsync = WorkshopControl.RefreshUpdatesAsync;
         WorkshopControl.TransferChanged += ModsControl.ShowTransfer;
+        WorkshopControl.TransferResult += ModsControl.ShowTransferResult;
         WorkshopControl.TransferChanged += activity => WorkshopTransferChanged?.Invoke(activity);
         ModsControl.CheckSelectedAsync = selected => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, selection: selected);
         ModsControl.CheckUpdateAsync = mod => WorkshopControl.ShowModUpdatesAsync(ModsControl.XamlRoot, mod);
@@ -257,7 +258,6 @@ public sealed partial class SettingsPane : UserControl
         PluginsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
-        _focusFrost.Attach(WorkshopControl.McpServiceButton);
         _focusFrost.Attach(LaunchParamsControl.SharePresetButton);
         foreach (var button in WorkshopControl.PresetButtons) _focusFrost.Attach(button);
         foreach (var control in WorkshopControl.SaveButtons) _focusFrost.Attach(control);
@@ -672,7 +672,6 @@ public sealed partial class SettingsPane : UserControl
         var previousNickname = _nickname;
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
         // Only the active account supplies a UID. The browser handles its own session.
-        WorkshopControl.SetMcpAccess(_uid is not null);
         WorkshopControl.SetPresetAccount(_uid);
         WorkshopControl.SetSaveAccount(_uid);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);

@@ -20,6 +20,9 @@ internal static class WorkshopPresetsClient
     private const string Route = "/api/launcher/presets";
     private const int UploadLimit = 64 * 1024;
     private sealed record Acknowledgement(bool Ok);
+    private sealed record LikeReceipt(bool Ok, LikeState? Item);
+    internal sealed record LikeState(string Id, [property: System.Text.Json.Serialization.JsonRequired] bool Liked,
+        [property: System.Text.Json.Serialization.JsonRequired] int Likes);
     private static readonly JsonSerializerOptions UploadJson = new(JsonSerializerDefaults.Web)
     {
         // The payload goes straight to a JSON API. Count the same UTF-8 bytes the server receives.
@@ -127,8 +130,15 @@ internal static class WorkshopPresetsClient
     internal static Task DeleteAsync(WorkshopPreset item, CancellationToken ct = default) =>
         SubmitAsync(item.Id, "delete", new { item.Revision }, ct);
 
-    internal static Task LikeAsync(string id, bool enabled, CancellationToken ct = default) =>
-        SubmitAsync(id, "like", new { enabled }, ct);
+    internal static async Task<LikeState> LikeAsync(string id, bool enabled, CancellationToken ct = default)
+    {
+        if (!ValidId(id)) throw new InvalidDataException("Invalid workshop preset ID.");
+        byte[] bytes = await SendAsync($"/{id}/like", true, new { enabled }, ct).ConfigureAwait(false);
+        var receipt = JsonSerializer.Deserialize<LikeReceipt>(bytes, LauncherData.Json);
+        if (receipt is not { Ok: true, Item: { Likes: >= 0 } state } || state.Id != id || state.Liked != enabled)
+            throw new InvalidDataException("Invalid preset like receipt.");
+        return state;
+    }
 
     internal static Task FavoriteAsync(string id, bool enabled, CancellationToken ct = default) =>
         SubmitAsync(id, "favorite", new { enabled }, ct);

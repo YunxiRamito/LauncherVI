@@ -81,7 +81,12 @@
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
                                         <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Opacity" To="0.48" Duration="0" />
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Background">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneSurfaceBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
+                                            <ObjectAnimationUsingKeyFrames Storyboard.TargetName="ContentPresenter" Storyboard.TargetProperty="Foreground">
+                                                <DiscreteObjectKeyFrame KeyTime="0" Value="{StaticResource PaneMutedBrush}" />
+                                            </ObjectAnimationUsingKeyFrames>
                                         </Storyboard>
                                     </VisualState>
                                 </VisualStateGroup>
@@ -214,10 +219,10 @@
             <StackPanel.RenderTransform><TranslateTransform x:Name="PaneMotion" /></StackPanel.RenderTransform>
 
             <!-- 一、启动器更新主卡：版本/渠道、实时状态与操作、更新源延迟测速栏、完整性说明统一收口。 -->
-            <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}">
-                <StackPanel Spacing="12">
+            <Border x:Name="HeroCard" Style="{StaticResource PaneCardStyle}" Padding="14,10">
+                <StackPanel Spacing="8">
                     <!-- 顶行：图标徽章 + Launcher VI 版本/渠道 + 实时状态徽章 | 右侧主操作按钮 -->
-                    <Grid x:Name="HeroHeaderGrid" ColumnSpacing="14" RowSpacing="10">
+                    <Grid x:Name="HeroHeaderGrid" ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition x:Name="HeroCol0" Width="*" />
                             <ColumnDefinition x:Name="HeroCol1" Width="Auto" />
@@ -243,7 +248,7 @@
                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
 
-                            <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center" MinWidth="0">
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center" MinWidth="0">
                                 <StackPanel Orientation="Horizontal" Spacing="7">
                                     <TextBlock x:Name="VersionTitle" Text="Launcher VI" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{StaticResource PaneTextBrush}" VerticalAlignment="Center"
@@ -265,7 +270,7 @@
 
                                 <Border x:Name="StatusBadge" HorizontalAlignment="Left" Background="{StaticResource PaneSurfaceBrush}"
                                         BorderBrush="{StaticResource PaneLineBrush}" BorderThickness="1"
-                                        CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+                                        CornerRadius="5" Padding="6,1" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <Ellipse x:Name="StatusDot" Width="6" Height="6" VerticalAlignment="Center"
                                                  Fill="{StaticResource PaneMutedBrush}"

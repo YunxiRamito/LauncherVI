@@ -46,11 +46,7 @@ public sealed partial class WorkshopPane
             return;
         }
         bool saves = _kindFilter == "save";
-        InstalledOnlyCheckBox.Visibility = saves ? Visibility.Collapsed : Visibility.Visible;
         SaveActions.Visibility = saves ? Visibility.Visible : Visibility.Collapsed;
-        SubmitWebButton.Visibility = saves ? Visibility.Collapsed : Visibility.Visible;
-        DocsWebButton.Visibility = saves ? Visibility.Collapsed : Visibility.Visible;
-        McpServiceButton.Visibility = !saves && _saveAccount is not null ? Visibility.Visible : Visibility.Collapsed;
         SearchBox.PlaceholderText = saves ? S("Search") : T("workshopSearchPlaceholder", "");
         ToolTipService.SetToolTip(SearchBox, SearchBox.PlaceholderText);
         if (!saves)
@@ -63,6 +59,7 @@ public sealed partial class WorkshopPane
         MySavesText.Text = S(_mySaves ? "Public" : "Mine");
         AutomationProperties.SetName(MySavesButton, MySavesText.Text);
         ShareSaveButton.IsEnabled = MySavesButton.IsEnabled = SaveFilterButton.IsEnabled = !_saveBusy;
+        RefreshButton.IsEnabled = !_saveBusy && !_saveLoading;
         var count = (_saveCategory > 0 ? 1 : 0) + (_saveRange > 0 ? 1 : 0) +
             (_saveTag > 0 ? 1 : 0) + (_hideSaveSpoilers ? 1 : 0);
         SaveFilterText.Text = count > 0 ? $"{S("Filter")} ({count})" : S("Filter");
@@ -198,11 +195,15 @@ public sealed partial class WorkshopPane
 
     private Border BuildSaveCard(WorkshopSave item)
     {
-        var body = new StackPanel { Spacing = 6 };
+        var body = new StackPanel { Spacing = 5 };
+        var layout = new Grid { RowSpacing = 7 };
+        layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        layout.Children.Add(body);
         var card = new Border
         {
             Background = _cardBrush, BorderBrush = _lineBrush, BorderThickness = new Thickness(1),
-            Padding = new Thickness(12), Child = body,
+            Padding = new Thickness(12, 8, 12, 8), Child = layout,
         };
         LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, new CornerRadius(8), _rounded);
         AutomationProperties.SetAutomationId(card, $"WorkshopSave_{item.Id}");
@@ -234,25 +235,25 @@ public sealed partial class WorkshopPane
         Label(SaveMetadata(item));
         Label(string.Join(" · ", SaveTags.Where(item.Tags.Contains).Select(t => S("Tag_" + t))
             .Prepend(S("Category_" + (SaveCategories.Contains(item.Category) ? item.Category : "other")))));
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        void Action(string name, bool primary, Func<Task> task)
+        Button Action(string name, bool primary, Func<Task> task)
         {
             var button = CreateActionButton(S(name), primary, !_saveBusy, $"WorkshopSave{name}_{item.Id}");
             if (_animateDetails) LauncherButtonMotion.AttachFade(button);
             button.Click += (_, _) => _ = SaveActionAsync(task);
-            actions.Children.Add(button);
+            return button;
         }
         if (_mySaves)
         {
-            if (item.Status is "published" or "rejected") Action("Edit", true, () => EditSaveAsync(item));
-            if (item.Status != "withdrawn") Action("Withdraw", false, () => WithdrawSaveAsync(item));
+            if (item.Status != "withdrawn")
+                AddCardActions(layout,
+                    item.Status is "published" or "rejected" ? Action("Edit", true, () => EditSaveAsync(item)) : null,
+                    Action("Withdraw", false, () => WithdrawSaveAsync(item)));
         }
         else
         {
-            Action("Import", true, () => ImportSaveAsync(item));
-            Action("Report", false, () => ReportSaveAsync(item));
+            AddCardActions(layout, Action("Import", true, () => ImportSaveAsync(item)),
+                Action("Report", false, () => ReportSaveAsync(item)));
         }
-        if (actions.Children.Count > 0) body.Children.Add(actions);
         LauncherCornerStyle.Sweep(card, _rounded);
         return card;
     }

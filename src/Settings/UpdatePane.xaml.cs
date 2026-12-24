@@ -61,6 +61,7 @@ public sealed partial class UpdatePane : UserControl
             return;
 
         bool stacked = ActualWidth > 0 && ActualWidth < (InstallButton.Visibility == Visibility.Visible ? 680 : 485);
+        HeroHeaderGrid.RowSpacing = stacked ? 8 : 0;
         ChannelPill.Visibility = ActualWidth >= 590 || stacked ? Visibility.Visible : Visibility.Collapsed;
         HeroIconBadge.Visibility = ActualWidth is > 0 and < 570 ? Visibility.Collapsed : Visibility.Visible;
         if (stacked)
@@ -279,6 +280,7 @@ public sealed partial class UpdatePane : UserControl
         bool working = snapshot.IsWorking;
 
         StatusValue.Text = _loc(snapshot.StatusKey);
+        ToolTipService.SetToolTip(StatusBadge, snapshot.SourceConfigured ? null : _loc("updateNotConfiguredHint"));
         ApplyStatusVisuals(snapshot.Activity, working);
 
         ProgressBar.Visibility = progress is null ? Visibility.Collapsed : Visibility.Visible;
@@ -766,7 +768,6 @@ public sealed partial class UpdatePane : UserControl
                     LauncherBuildInfo.DisplayVersion, version), Visibility.Visible),
             UpdateUiActivity.Downloading when progress is { } percent =>
                 (string.Format(CultureInfo.CurrentCulture, "{0}%", (int)Math.Clamp(percent, 0, 100)), Visibility.Visible),
-            UpdateUiActivity.NotConfigured => (_loc("updateNotConfiguredHint"), Visibility.Visible),
             UpdateUiActivity.Failed => (_loc("updateRetryHint"), Visibility.Visible),
             _ => (string.Empty, Visibility.Collapsed),
         };

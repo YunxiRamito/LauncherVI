@@ -68,6 +68,7 @@ public sealed partial class LaunchParamsPane : UserControl
         Unloaded += (_, _) =>
         {
             GameSettingsSession.Changed -= SessionChanged;
+            CancelPendingProfileRows();
             CancelKeybindCapture(playSound: false);
         };
         SizeChanged += (_, _) => UpdatePortProfileResponsiveLayout();
@@ -266,6 +267,9 @@ public sealed partial class LaunchParamsPane : UserControl
 
     internal void Refresh()
     {
+        // The settings host localizes and loads every category. It calls Refresh
+        // again after making this category visible, with the current selection.
+        if (Visibility != Visibility.Visible) return;
         UpdateRepositoryOptionsState();
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;

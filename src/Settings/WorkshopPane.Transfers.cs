@@ -15,6 +15,7 @@ public sealed partial class WorkshopPane
     internal Func<bool>? CanShowSummary { get; set; }
 
     private string? _pendingTransferResult;
+    internal event Action<string>? TransferResult;
 
     private bool PresentTransferResult(string result)
     {
@@ -22,6 +23,7 @@ public sealed partial class WorkshopPane
         bool visible = CanShowSummary?.Invoke() == true;
         _pendingTransferResult = visible ? null : result;
         StatusText.Text = result;
+        if (visible) TransferResult?.Invoke(result);
         return visible;
     }
 

@@ -70,7 +70,6 @@ public sealed partial class SettingsPane
 
         int count = result?.Updates.Count ?? 0;
         _repositoryUpdateCount = count;
-        RefreshUpdateFilters();
         PortUpdateAllButton.Visibility = count > 1 && !working ? Visibility.Visible : Visibility.Collapsed;
         PortUpdateAllButton.IsEnabled = count > 0 && !working;
 
@@ -81,7 +80,7 @@ public sealed partial class SettingsPane
         PortUpdateSummaryText.Text = summary;
 
         PortUpdatesPanel.Children.Clear();
-        PortUpdateEmptyText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PortUpdateEmptyText.Visibility = count == 0 && (!working || summary.Length == 0) ? Visibility.Visible : Visibility.Collapsed;
         if (count == 0)
         {
             PortUpdateEmptyText.Text = working
@@ -89,11 +88,13 @@ public sealed partial class SettingsPane
                 : result is null
                     ? _text("portUpdateNeverChecked")
                     : result.EmptySummary(_text);
-            return;
         }
-
-        foreach (var update in result!.Updates)
-            PortUpdatesPanel.Children.Add(BuildPortUpdateRow(update, working));
+        else
+        {
+            foreach (var update in result!.Updates)
+                PortUpdatesPanel.Children.Add(BuildPortUpdateRow(update, working));
+        }
+        RefreshUpdateFilters();
     }
 
     /// <summary>Show live progress while a silent update pass is redeploying ports.</summary>
@@ -242,7 +243,8 @@ public sealed partial class SettingsPane
         PortAutoCheckLabel.Text = _text("portAutoCheck");
         PortAutoApplyLabel.Text = _text("portAutoApply");
         PortIntervalLabel.Text = _text("portCheckInterval");
-        PortUpdateListLabel.Text = _text("updatesContentTitle");
+        AutomationProperties.SetName(ContentFilters, _text("updatesContentTitle"));
+        UpdatePortOptionsLabel();
         PortCheckNowText.Text = _text("portCheckNow");
         PortUpdateAllText.Text = _text("portUpdateAll");
         for (int i = 0; i < PortIntervalComboBox.Items.Count; i++)
@@ -281,8 +283,13 @@ public sealed partial class SettingsPane
         PortIntervalChanged?.Invoke(minutes);
     }
 
-    private void PortCheckNowButton_Click(object sender, RoutedEventArgs args) =>
+    private void PortCheckNowButton_Click(object sender, RoutedEventArgs args)
+    {
+        _operationMessage = "";
+        _workshopFailure = "";
+        RenderUpdateCenter();
         PortUpdateCheckRequested?.Invoke(this, EventArgs.Empty);
+    }
 
     private void PortUpdateAllButton_Click(object sender, RoutedEventArgs args) =>
         PortUpdateApplyAllRequested?.Invoke(this, EventArgs.Empty);

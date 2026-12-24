@@ -72,11 +72,13 @@ public sealed partial class SettingsPane
     {
         _workshopChecks++;
         SetUpdateCheckActivity();
+        RefreshUpdateFilters();
         try { await WorkshopControl.CheckModUpdatesAsync(cancellation); }
         finally
         {
             _workshopChecks--;
             SetUpdateCheckActivity();
+            RefreshUpdateFilters();
         }
     }
     internal Task ShowModUpdatesAsync(XamlRoot root) => WorkshopControl.ShowModUpdatesAsync(root);
@@ -103,7 +105,7 @@ public sealed partial class SettingsPane
     private void RefreshModsCategory()
     {
         // A protocol open of a closed drawer selects the category during Open and
-        // again immediately afterward. Refresh once while keeping the first render synchronous.
+        // again immediately afterward. Coalesce both before scheduling the background inventory.
         if (_modsRefreshedThisDispatch)
             return;
         _modsRefreshedThisDispatch = DispatcherQueue.TryEnqueue(() => _modsRefreshedThisDispatch = false);
