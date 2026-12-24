@@ -32,6 +32,88 @@ void Check(bool condition, string name)
     Console.Error.WriteLine($"FAIL {name}");
 }
 
+if (args is ["--catalog-routes"])
+{
+    try
+    {
+        const string body = """
+            [{"repo":"owner/demo","versions":[{"name":"v1","builds":[{"id":"u","executable":{
+             "assetId":"a1","fileName":"a.exe","sizeBytes":10,
+             "sha256":"59ec4f75bcd2c1dd2988b60b935fb902dc4fbc608e2739e91c335b403ef76f9b"}}]}]},
+             {"repo":"owner/soon","previewOnly":true,"versions":[]}]
+            """;
+        var requests = new List<(Uri Route, string? Etag)>();
+        string mode = "tls";
+        using var client = new HttpClient(new FixtureHttpHandler(async (request, token) =>
+        {
+            var route = request.RequestUri!;
+            requests.Add((route, request.Headers.IfNoneMatch.FirstOrDefault()?.Tag));
+            if (mode == "invalid")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") };
+            if (mode == "offline")
+                throw new HttpRequestException(HttpRequestError.NameResolutionError);
+            if (route.AbsoluteUri == RepositoryDownloader.CatalogUrl)
+            {
+                if (mode == "slow")
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                if (mode == "bad")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>") };
+                if (mode == "unexpected304")
+                    return new HttpResponseMessage(HttpStatusCode.NotModified);
+                if (mode == "duplicate")
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"repos":[],"repos":[]}""") };
+                throw new HttpRequestException(HttpRequestError.SecureConnectionError);
+            }
+            if (request.Headers.IfNoneMatch.Any())
+                return new HttpResponseMessage(HttpStatusCode.NotModified);
+            var ok = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+            ok.Headers.ETag = new("\"mirror\"");
+            return ok;
+        }));
+        var api = new RepositoryDownloader(client);
+        Check(api.LoadListing() is null, "first run has no listing cache");
+        var live = await api.FetchCatalogAsync(CancellationToken.None, allowOffline: false);
+        Check(requests.Count == 2 && requests[1].Route.AbsolutePath == "/api/launcher/catalog/repos" &&
+              live.Find("owner/demo") is not null, "first run succeeds via mirror after TLS failure");
+        Check(api.LoadListing() is { Repositories.Count: 1, Previews.Count: 1 } &&
+              LauncherRepositoryContractCache.LoadOffline() is null, "complete listing is separate from launch contracts");
+        var refreshed = await api.RefreshCatalogIfChangedAsync(live, CancellationToken.None);
+        Check(refreshed.NotModified && !refreshed.UsedFallback && requests[^2].Etag is null &&
+              requests[^1].Etag == "\"mirror\"", "ETag is only sent to its issuing origin");
+        foreach (string issue in new[] { "bad", "unexpected304", "duplicate", "slow" })
+        {
+            mode = issue;
+            int requestCount = requests.Count;
+            await api.FetchCatalogAsync(CancellationToken.None, timeout: TimeSpan.FromSeconds(1));
+            Check(requests.Count == requestCount + 2, issue + " primary leaves time for a mirror");
+        }
+        using var cancel = new CancellationTokenSource(50);
+        int started = requests.Count;
+        try { await api.FetchCatalogAsync(cancel.Token); Check(false, "caller cancellation propagated"); }
+        catch (OperationCanceledException) { Check(requests.Count == started + 1, "no retry on cancellation"); }
+        mode = "invalid";
+        try { await api.FetchCatalogAsync(CancellationToken.None); Check(false, "empty catalog rejected"); }
+        catch (InvalidDataException) { Check(api.LoadListing() is not null, "empty catalog cannot evict listing"); }
+        mode = "offline";
+        try { await api.FetchCatalogAsync(CancellationToken.None, allowOffline: false); Check(false, "no deployments from cache"); }
+        catch (HttpRequestException) { Check(api.LoadListing() is not null, "live-only request cannot use a cached catalog"); }
+        var down = await api.RefreshCatalogIfChangedAsync(null, CancellationToken.None);
+        Check(down.UsedFallback && down.Catalog is null, "browse-only listing never serves as launch contract");
+        var custom = new RepositoryDownloader(client, catalogUrl: "https://fixture.test/catalog");
+        started = requests.Count;
+        try { await custom.FetchCatalogAsync(CancellationToken.None); Check(false, "custom request cannot escape"); }
+        catch (HttpRequestException) { Check(requests.Count == started + 1 && custom.LoadListing() is null, "custom endpoint isolated"); }
+        string file = RepositoryDownloader.ListingFile;
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-8));
+        Check(api.LoadListing() is null, "expired listing rejected");
+        File.AppendAllText(file, " ");
+        Check(api.LoadListing() is null, "corrupt listing rejected");
+        Console.WriteLine($"Repository catalog routes: {passed} passed, {failures} failed");
+        return failures == 0 ? 0 : 1;
+    }
+    finally { Directory.Delete(removalRoot, recursive: true); }
+}
+
 if (args is ["--game-setting-pins"])
 {
     try

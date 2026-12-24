@@ -11,6 +11,8 @@
     <EmbeddedResource Include="../../docs/examples/community.layout.vi-menu.json" LogicalName="WorkshopMenuLayoutExample" />
     <EmbeddedResource Include="../../docs/examples/community.appearance.vi-menu.json" LogicalName="community.appearance.vi-menu.json" />
     <EmbeddedResource Include="../../docs/examples/community.actions.vi-menu.json" LogicalName="community.actions.vi-menu.json" />
+    <Compile Include="../../src/Connection/LauncherCatalogRoutes.cs" Link="LauncherCatalogRoutes.cs" />
+    <Compile Include="../CatalogSiteRoutesStub.cs" Link="CatalogSiteRoutesStub.cs" />
     <Compile Include="../../src/Engine/DownloadPackageCache.cs" Link="DownloadPackageCache.cs" />
     <Compile Include="../../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="../../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />

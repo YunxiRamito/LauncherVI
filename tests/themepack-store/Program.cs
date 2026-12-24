@@ -4,6 +4,16 @@ using System.Text.Json;
 
 namespace LauncherVI;
 
+internal static partial class RepositoryDownloadRoutes
+{
+    internal static Func<HttpMessageHandler>? TestMirror;
+    static partial void Configure(ref bool useCc, ref bool automatic, ref Func<HttpMessageHandler>? handler)
+    {
+        automatic = TestMirror != null;
+        handler = TestMirror;
+    }
+}
+
 internal static class Program
 {
     private static void CheckWelcomeCovers()
@@ -96,6 +106,10 @@ internal static class Program
 
         try
         {
+            if (args.Length == 0 || args.Contains("--catalog-routes"))
+                await CheckCatalogRoutesAsync(testRoot);
+            if (args.Contains("--catalog-routes"))
+                return 0;
             if (!args.Contains("--welcome"))
                 await CheckLoadingVideoAsync(testRoot);
             if (args.Contains("--loading-video"))
@@ -649,6 +663,82 @@ internal static class Program
                new LauncherThemeInstallRecords(Path.Combine(cache, "installed.json")).Version("second") == "test",
             "retry installs only the selected second pack");
         Console.WriteLine("PASS welcome theme selection, partial failure, retry, version and cache cleanup");
+    }
+
+    private sealed class RouteHandler(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(reply(request));
+        }
+    }
+
+    private static async Task CheckCatalogRoutesAsync(string root)
+    {
+        const string key = "theme-packs/demo/1/demo.vitheme";
+        const string ticket = "theme-package-test-ticket";
+        byte[] bytes = "theme fixture"u8.ToArray();
+        string sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        var pack = new { id = "demo", displayName = "Demo", gameVariant = "vi", version = "1",
+            sizeBytes = bytes.Length, url = key, sha256 };
+        static HttpResponseMessage Json(object value) => new() { Content = new StringContent(JsonSerializer.Serialize(value)) };
+        using var cancel = new CancellationTokenSource();
+        string mode = "tls";
+        int origins = 0, mirrors = 0, quota = 0, tickets = 0, downloads = 0;
+        using var client = new HttpClient(new RouteHandler(request =>
+        {
+            Assert(request.Headers.Authorization == null && !request.Headers.Contains("X-Repository-Ticket") &&
+                !request.Headers.Contains("Cookie"), "catalogue and R2 are anonymous");
+            if (request.RequestUri!.AbsoluteUri == "https://vi.ramirinko.top/api/launcher/catalog/themes.json")
+            {
+                mirrors++;
+                return Json(new { packs = new[] { pack, pack with { id = "bad", url = "https://vi.ramirinko.top/theme-packs/bad/1/a.vitheme" } } });
+            }
+            origins++;
+            if (mode == "invalid") return Json(new { invalid = true });
+            if (mode == "cancel") cancel.Cancel();
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError, "TLS reset");
+        }));
+        var official = new LauncherThemeCatalogClient(client, LauncherThemeCatalog.DefaultUrl);
+        var catalog = await official.FetchAsync(default);
+        var entry = catalog.Packs.Single();
+        Assert(entry.Url.AbsoluteUri == RepositoryDownloadRoutes.R2Root + key && catalog.Skipped == 1,
+            "the fallback preserves R2 relative keys and rejects mirror-owned pack URLs");
+        RepositoryDownloadRoutes.TestMirror = () => new RouteHandler(request =>
+        {
+            Assert(request.RequestUri!.Host == RepositoryDownloadRoutes.EdgeHost &&
+                !request.Headers.Contains("X-Repository-Grant"), "direct IP uses guest quota");
+            switch (request.RequestUri.AbsolutePath)
+            {
+                case "/api/repository/quota":
+                    quota++;
+                    return Json(new { usedBytes = 0, limitBytes = 1500000000, remainingBytes = 1500000000, resetAt = DateTimeOffset.UtcNow });
+                case "/api/repository/ticket":
+                    tickets++;
+                    Assert(request.Method == HttpMethod.Post, "ticket requested before transfer");
+                    return Json(new { ticket });
+                default:
+                    downloads++;
+                    Assert(request.RequestUri.AbsoluteUri == RepositoryDownloadRoutes.CcRoot + key &&
+                        request.Headers.GetValues("X-Repository-Ticket").Single() == ticket, "ticket sent to the matching CC file");
+                    return new() { Content = new ByteArrayContent(bytes) };
+            }
+        });
+        try
+        {
+            string file = await official.DownloadAsync(entry, root, null, default);
+            Assert(File.ReadAllBytes(file).SequenceEqual(bytes) && origins == 2 && quota == 1 && tickets == 1 && downloads == 1,
+                "TLS failures on both catalogue and package fall back to a verified CC download");
+        }
+        finally { RepositoryDownloadRoutes.TestMirror = null; }
+        mode = "invalid";
+        await official.FetchAsync(default);
+        var custom = new LauncherThemeCatalogClient(client, LauncherThemeCatalog.DefaultUrl + "?custom=1");
+        await AssertThrowsAsync<LauncherThemeCatalogException>(() => custom.FetchAsync(default), "custom URL stays isolated");
+        mode = "cancel";
+        await AssertThrowsAsync<OperationCanceledException>(() => official.FetchAsync(cancel.Token), "caller cancellation stops the route loop");
+        Assert(mirrors == 2 && origins == 5, "invalid official document retries, custom and cancelled requests do not");
     }
 
     private sealed class ThemeServer(byte[] bytes) : HttpMessageHandler

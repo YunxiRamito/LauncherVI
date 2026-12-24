@@ -28,6 +28,7 @@ public sealed partial class ConnectionPane : UserControl
     private bool _customPanelPresented;
     private bool _probeFailed;
     private bool _siteProbeFailed;
+    private string[]? _catalogStatusKeys;
 
     public ConnectionPane()
     {
@@ -334,6 +335,9 @@ public sealed partial class ConnectionPane : UserControl
         {
             var available = LauncherConnectionRuntime.LastSiteProbeResults.Values.Count(result => result.State == LauncherProbeState.Reachable);
             SiteTestStatus.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture, Text("siteTestComplete"), available, LauncherSiteRoutes.All.Count);
+            if (_catalogStatusKeys is { Length: 3 } keys)
+                SiteTestStatus.Text += Environment.NewLine + string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    Text("catalogStatus"), Text(keys[0]), Text(keys[1]), Text(keys[2]));
             SiteTestStatus.Visibility = Visibility.Visible;
         }
         else
@@ -662,8 +666,10 @@ public sealed partial class ConnectionPane : UserControl
                 _probeCancellation?.Cancel();
                 _probeFailed = false;
             }
-            if (siteProbeTransportChanged)
+            if (siteProbeTransportChanged || probeTransportChanged || candidate.AutomaticSiteSource != current.AutomaticSiteSource ||
+                candidate.ManualSiteSource != current.ManualSiteSource)
             {
+                _catalogStatusKeys = null;
                 _siteProbeCancellation?.Cancel();
                 _siteProbeFailed = false;
             }
@@ -726,11 +732,32 @@ public sealed partial class ConnectionPane : UserControl
             return;
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(network);
         var measuredSettings = _settings;
+        _catalogStatusKeys = null;
         _siteProbeCancellation = cancellation;
         _siteProbeFailed = false;
         SiteLatencyButton.IsEnabled = false;
         UpdateSiteTestStatus();
         _siteProbeTask = RunSiteLatencyProbeAsync(cancellation, measuredSettings);
+    }
+
+    // User-initiated only. Exercise the actual clients, without accepting a local snapshot as a live response.
+    private static async Task<string> CheckCatalogAsync(Func<CancellationToken, Task> fetch, CancellationToken cancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            await fetch(deadline.Token).ConfigureAwait(false);
+            return "catalogReachable";
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+        {
+            return "testTimeout";
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return "testUnavailable";
+        }
     }
 
     private async Task RunSiteLatencyProbeAsync(CancellationTokenSource cancellation, LauncherConnectionSettings measuredSettings)
@@ -742,6 +769,15 @@ public sealed partial class ConnectionPane : UserControl
             if (cancellation.IsCancellationRequested || !HasSameSiteProbeTransport(currentSettings, measuredSettings))
                 return;
             LauncherConnectionRuntime.PublishSiteProbeResults(currentSettings, results);
+            RefreshSiteSourceOptions();
+            var token = cancellation.Token;
+            var statuses = await Task.WhenAll(
+                CheckCatalogAsync(ct => new Engine.RepositoryDownloader(Engine.LauncherHttpAccess.Client)
+                    .FetchCatalogAsync(ct, allowOffline: false), token),
+                CheckCatalogAsync(LauncherWorkshopClient.FetchExtensionsAsync, token),
+                CheckCatalogAsync(ct => new LauncherThemeCatalogClient(Engine.LauncherHttpAccess.Client).FetchAsync(ct), token));
+            if (token.IsCancellationRequested) return;
+            _catalogStatusKeys = statuses;
             RefreshSiteSourceOptions();
             UpdateSiteTestStatus();
         }

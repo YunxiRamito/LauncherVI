@@ -1,5 +1,7 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/LauncherCatalogRoutes.cs" Link="LauncherCatalogRoutes.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)CatalogSiteRoutesStub.cs" Link="CatalogSiteRoutesStub.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Engine/DownloadPackageCache.cs" Link="DownloadPackageCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/OnlineOperation.cs" Link="OnlineOperation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Connection/RepositoryDownloadRoutes.cs" Link="RepositoryDownloadRoutes.cs" />

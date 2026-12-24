@@ -457,6 +457,15 @@ try
     LauncherConnectionRuntime.Apply(defaults with { AutomaticSiteSource = false, ManualSiteSource = LauncherSiteSource.IpDirect });
     Check(OnlyCatalogUsesIp() && LauncherSiteRoutes.OrderedWorkshopOrigins(devOrigin, anonymousCatalog: true).SequenceEqual([devOrigin]),
         "Manual IP only affects anonymous Workshop catalog reads and leaves local fixtures isolated");
+    var repositoryRoutes = LauncherCatalogRoutes.Repositories(LauncherCatalogRoutes.RepositoryUrl);
+    var themeRoutes = LauncherCatalogRoutes.Themes(new Uri(LauncherCatalogRoutes.ThemeUrl));
+    Check(repositoryRoutes[0] == new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}/api/launcher/catalog/repos") &&
+          themeRoutes[0] == new Uri($"https://{LauncherConnectionHttp.DirectEdgeIpHost}/api/launcher/catalog/themes.json") &&
+          repositoryRoutes[1].AbsoluteUri == LauncherCatalogRoutes.RepositoryUrl && themeRoutes[1].AbsoluteUri == LauncherCatalogRoutes.ThemeUrl,
+        "Restricted direct IP serves anonymous catalogs first and preserves the canonical fallback");
+    Check(LauncherCatalogRoutes.Repositories(LauncherCatalogRoutes.RepositoryUrl + "?test").Count == 1 &&
+          LauncherCatalogRoutes.Themes(new Uri("https://custom.test/theme-packs/themes.json")).Count == 1,
+        "Never mirror catalog overrides or queries");
     Check(LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins(authTop, authTop).Count == 0 &&
           LauncherSiteRoutes.OrderedAuthOrigins(devOrigin, authCc).Count == 0,
         "Manual IP disables account routes even with a known CC gateway or development override");
@@ -481,6 +490,9 @@ try
         "Automatic login through CC keeps its session on CC before the first measurement");
     Check(!HasIp(LauncherSiteRoutes.OrderedAuthOrigins()) && !HasIp(LauncherSiteRoutes.OrderedSiteOrigins()) && !HasIp(CatalogOrigins()),
         "Automatic business routes exclude IP before the first full measurement");
+    Check(!HasIp(LauncherCatalogRoutes.Repositories(LauncherCatalogRoutes.RepositoryUrl)) &&
+          !HasIp(LauncherCatalogRoutes.Themes(new Uri(LauncherCatalogRoutes.ThemeUrl))),
+        "Hostname mode never appends a direct IP for anonymous catalogs");
     Check(await Recheck(resets) && OnlyCatalogUsesIp() && LauncherOnlineStatus.AccountsDisabled && LauncherSiteRoutes.OrderedAuthOrigins().Count == 0 &&
           LauncherSiteRoutes.OrderedSiteOrigins()[0].Host == LauncherConnectionHttp.DirectEdgeIpHost,
         "Automatic IP fallback disables authentication while preserving public content");

@@ -375,6 +375,7 @@ internal sealed class RepositoryCatalog
 
     /// <summary>服务端响应头 ETag，用于启动前发送 If-None-Match 轻量对比云端契约。</summary>
     internal string? Etag { get; set; }
+    internal Uri? EtagSource { get; set; }
 
     /// <summary>原始目录 JSON 的 SHA-256，代理省略 ETag 时仍可判断是否发生变更。</summary>
     internal string? ContentHash { get; set; }
@@ -1288,7 +1289,7 @@ internal readonly record struct CatalogRefreshResult(
 internal sealed class RepositoryDownloader
 {
     internal const string ConsoleBase = "https://console.ramirinko.top";
-    internal const string CatalogUrl = "https://api.ramirinko.top/repos";
+    internal const string CatalogUrl = LauncherCatalogRoutes.RepositoryUrl;
 
     /// <summary>启动前云端契约轻量对比的默认超时：慢网或断网时迅速回退本地，绝不拖慢游戏启动。</summary>
     internal static readonly TimeSpan DefaultLaunchRefreshTimeout = TimeSpan.FromSeconds(4);
@@ -1354,30 +1355,137 @@ internal sealed class RepositoryDownloader
         return RepositoryQuota.Parse(body);
     }
 
+    // Only the picker may read this file. A cached listing must never authorize a deployment,
+    // replace the installed contracts or be treated as a successful online update.
+    internal static string ListingFile => Path.Combine(LauncherPaths.DataDir, "repo-listing-cache.txt");
+
+    private static void SaveListing(string body, string hash)
+    {
+        try
+        {
+            LauncherPaths.WriteAllTextAtomic(ListingFile, hash + "\n" + body);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            LauncherLog.Write("repository", $"写入仓库浏览缓存失败：{error.Message}");
+        }
+    }
+
+    internal RepositoryCatalog? LoadListing()
+    {
+        if (_catalogUrl != CatalogUrl)
+            return null;
+        try
+        {
+            var file = new FileInfo(ListingFile);
+            if (!file.Exists || file.Length is <= 65 or > 16 * 1024 * 1024)
+                return null;
+            TimeSpan age = DateTime.UtcNow - file.LastWriteTimeUtc;
+            if (age < TimeSpan.Zero || age > TimeSpan.FromDays(7))
+                return null;
+            string content = File.ReadAllText(file.FullName);
+            if (content.Length <= 65 || content[64] != '\n')
+                return null;
+            string body = content[65..];
+            if (!string.Equals(content[..64], HashCatalogBody(body), StringComparison.Ordinal))
+                return null;
+            var listing = RepositoryCatalog.Parse(body);
+            return listing.Repositories.Count == 0 ? null : listing;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                                      or JsonException or InvalidOperationException or ArgumentException)
+        {
+            LauncherLog.Write("repository", $"读取仓库浏览缓存失败：{error.Message}");
+            return null;
+        }
+    }
+
+    private async Task<RepositoryCatalog> ReadOnlineAsync(RepositoryCatalog? current, TimeSpan timeout,
+        CancellationToken cancellation)
+    {
+        using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
+        var routes = LauncherCatalogRoutes.Repositories(_catalogUrl);
+        var client = _catalogUrl == CatalogUrl ? RepositoryDownloadRoutes.PackageClient(_client) : _client;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeout);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        for (int index = 0; index < routes.Count; index++)
+        {
+            var route = routes[index];
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            // A stalled primary must leave time for the other routes within the caller's budget.
+            if (index + 1 < routes.Count && timeout != Timeout.InfiniteTimeSpan)
+            {
+                double remaining = (timeout - timer.Elapsed).TotalMilliseconds;
+                // A complete compressed listing can take over ten seconds on the edge.
+                // Reserve a second full attempt, and roll unused time forward after a reset.
+                double slice = Math.Min(remaining, timeout.TotalMilliseconds / 2);
+                attempt.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, slice)));
+            }
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, route);
+                bool conditional = current?.EtagSource == route && !string.IsNullOrWhiteSpace(current.Etag);
+                if (conditional)
+                    request.Headers.TryAddWithoutValidation("If-None-Match", current!.Etag);
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead,
+                    attempt.Token).ConfigureAwait(false);
+                string? etag = response.Headers.ETag?.ToString();
+                if (response.StatusCode == HttpStatusCode.NotModified && conditional)
+                {
+                    current!.Etag = etag ?? current.Etag;
+                    online.Complete(true);
+                    return current;
+                }
+                if (response.StatusCode != HttpStatusCode.OK)
+                    throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
+                string body = await response.Content.ReadAsStringAsync(attempt.Token).ConfigureAwait(false);
+                string hash = HashCatalogBody(body);
+                bool unchanged = current is not null && current.ContentHash == hash;
+                RepositoryCatalog live;
+                try
+                {
+                    live = unchanged ? current! : RepositoryCatalog.Parse(body);
+                }
+                catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException)
+                {
+                    throw new InvalidDataException("无效的仓库目录", error);
+                }
+                if (_catalogUrl == CatalogUrl && live.Repositories.Count == 0)
+                    throw new InvalidDataException("仓库目录没有可用仓库");
+                cancellation.ThrowIfCancellationRequested();
+                if (_catalogUrl == CatalogUrl)
+                    SaveListing(body, hash);
+                var merged = unchanged ? live : LauncherRepositoryContractCache.Apply(live);
+                merged.Etag = etag;
+                merged.EtagSource = route;
+                merged.ContentHash = hash;
+                online.Complete(true);
+                return merged;
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
+                                            or OperationCanceledException)
+            {
+                online.Complete(false);
+                cancellation.ThrowIfCancellationRequested();
+                if (index + 1 == routes.Count || deadline.IsCancellationRequested || OnlineOperation.SessionToken.IsCancellationRequested)
+                    throw;
+                LauncherLog.Write("repository", $"仓库目录第 {index + 1} 条线路失败，尝试备用线路：{error.Message}");
+            }
+        }
+        throw new InvalidDataException("没有可用的仓库目录地址");
+    }
+
     internal async Task<RepositoryCatalog> FetchCatalogAsync(CancellationToken cancellation, bool allowOffline = true,
         TimeSpan? timeout = null)
     {
-        using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
-        string body;
-        string? etag;
-        RepositoryCatalog live;
         try
         {
-            // 共享客户端为大文件下载关闭了总超时。目录请求单独限制等待响应头和读完正文的总时长。
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(15));
-            using var response = await _client.GetAsync(_catalogUrl, deadline.Token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
-            etag = response.Headers.ETag?.ToString();
-            body = await response.Content.ReadAsStringAsync(deadline.Token).ConfigureAwait(false);
-            online.Complete(false);
-            live = RepositoryCatalog.Parse(body);
-            online.Complete(true);
+            return await ReadOnlineAsync(null, timeout ?? TimeSpan.FromSeconds(30), cancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (allowOffline && !cancellation.IsCancellationRequested
                                       && (error is HttpRequestException or IOException or InvalidDataException
-                                          or TaskCanceledException))
+                                          or OperationCanceledException))
         {
             // 目录 404 / 服务器不可用 / 断网：已装版本用本地契约快照照常启动，仓库列表里也还看得到。
             var offline = LauncherRepositoryContractCache.LoadOffline();
@@ -1386,12 +1494,6 @@ internal sealed class RepositoryDownloader
             LauncherLog.Write("repository", $"仓库目录拉取失败（{error.Message}），改用本地启动契约快照：{offline.Repositories.Count} 个仓库");
             return offline;
         }
-
-        // 线上还在的版本以线上契约为准并刷新快照；线上已经没有、本机还装着的版本用快照补回。
-        var merged = LauncherRepositoryContractCache.Apply(live);
-        merged.Etag = etag;
-        merged.ContentHash = HashCatalogBody(body);
-        return merged;
     }
 
     /// <summary>
@@ -1402,54 +1504,14 @@ internal sealed class RepositoryDownloader
     internal async Task<CatalogRefreshResult> RefreshCatalogIfChangedAsync(RepositoryCatalog? current,
         CancellationToken cancellation, TimeSpan? timeout = null)
     {
-        using var online = new OnlineOperation(OnlineFeature.Repository, cancellation);
-        using var timeoutCts = timeout is { } limit && limit > TimeSpan.Zero
-            ? new CancellationTokenSource(limit)
-            : null;
-        using var linked = timeoutCts is not null
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeoutCts.Token)
-            : null;
-        CancellationToken requestToken = linked?.Token ?? cancellation;
-
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, _catalogUrl);
-            if (current is not null && !string.IsNullOrWhiteSpace(current.Etag))
-                request.Headers.TryAddWithoutValidation("If-None-Match", current.Etag);
-
-            using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseContentRead, requestToken)
-                .ConfigureAwait(false);
-
-            if (response.StatusCode == HttpStatusCode.NotModified && current is not null)
-            {
-                LauncherRepositoryContractCache.Backfill(current);
-                if (response.Headers.ETag is { } freshEtag)
-                    current.Etag = freshEtag.ToString();
-                return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
-            }
-
-            if (!response.IsSuccessStatusCode)
-                throw new HttpRequestException($"仓库目录不可用 HTTP {(int)response.StatusCode}", null, response.StatusCode);
-
-            string? etag = response.Headers.ETag?.ToString();
-            string body = await response.Content.ReadAsStringAsync(requestToken).ConfigureAwait(false);
-            string hash = HashCatalogBody(body);
-
-            if (current is not null && string.Equals(current.ContentHash, hash, StringComparison.Ordinal))
-            {
-                LauncherRepositoryContractCache.Backfill(current);
-                if (!string.IsNullOrWhiteSpace(etag))
-                    current.Etag = etag;
-                return new CatalogRefreshResult(current, Updated: false, NotModified: true, UsedFallback: false, Error: null);
-            }
-
-            online.Complete(false);
-            RepositoryCatalog live = RepositoryCatalog.Parse(body);
-            online.Complete(true);
-            RepositoryCatalog merged = LauncherRepositoryContractCache.Apply(live);
-            merged.Etag = etag;
-            merged.ContentHash = hash;
-            return new CatalogRefreshResult(merged, Updated: true, NotModified: false, UsedFallback: false, Error: null);
+            var budget = timeout is { } limit && limit > TimeSpan.Zero ? limit : DefaultLaunchRefreshTimeout;
+            var merged = await ReadOnlineAsync(current, budget, cancellation).ConfigureAwait(false);
+            bool same = ReferenceEquals(current, merged);
+            if (same)
+                LauncherRepositoryContractCache.Backfill(merged);
+            return new CatalogRefreshResult(merged, Updated: !same, NotModified: same, UsedFallback: false, Error: null);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

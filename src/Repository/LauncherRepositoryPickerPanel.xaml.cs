@@ -44,6 +44,10 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     private Level _level = Level.Repositories;
     private string _versionRepo = string.Empty;
     private bool _fetching;
+    private Exception? _refreshFailure;
+    private bool _cachedListing;
+    private bool _installedOnly;
+    private bool HasListing => _repositories.Count > 0 || _previews.Count > 0;
 
     /// <summary>刷新开始前焦点是否停在刷新按钮上：禁用会把它挤走，刷新完再还回去。</summary>
     private bool _refreshHadFocus;
@@ -567,33 +571,46 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
     /// 比原来的列表更容易被当成数据丢失。
     /// </para>
     /// </summary>
-    /// <returns>失败原因的文案；成功是 null。</returns>
-    private async Task<string?> FetchRepositoriesAsync()
+    private async Task FetchRepositoriesAsync()
     {
         if (_fetching)
-            return null;
+            return;
         _fetching = true;
         SetRefreshBusy(true);
-        string? failure = null;
-        bool fetched = false;
+        if (!HasListing && _text is not null)
+            EmptyText.Text = _text.Get("repositoryApiLoading");
+        var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
         try
         {
-            var downloader = new RepositoryDownloader(LauncherHttpAccess.Client);
-            // 有列表时刷新失败应保留它，避免只含已装版本的离线快照替换完整目录。
-            var catalog = await downloader.FetchCatalogAsync(CancellationToken.None,
-                allowOffline: _repositories.Count == 0 && _previews.Count == 0).ConfigureAwait(true);
+            var catalog = await downloader.FetchCatalogAsync(CancellationToken.None, allowOffline: false).ConfigureAwait(true);
+            _refreshFailure = null;
+            _cachedListing = _installedOnly = false;
             LauncherRuntime.RepositoryCatalog = catalog;
             _repositories.Clear();
             _repositories.AddRange(catalog.Repositories);
             _previews = catalog.Previews;
             ReconcileUnreadRepositories();
-            fetched = true;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException
-                                          or TaskCanceledException or UnauthorizedAccessException)
+                                          or OperationCanceledException or UnauthorizedAccessException)
         {
-            failure = DescribeFetchFailure(error);
+            _refreshFailure = error;
             LauncherLog.Write("repository", $"仓库面板读取失败：{error.Message}");
+            // Keep an existing list intact. A disk listing is display-only and never enters LauncherRuntime.
+            if (!HasListing)
+            {
+                var listing = await Task.Run(downloader.LoadListing);
+                var offline = LauncherRepositoryContractCache.LoadOffline(listing);
+                _cachedListing = listing is not null;
+                _installedOnly = !_cachedListing && offline is not null;
+                if (offline is not null)
+                {
+                    _repositories.AddRange(offline.Repositories);
+                    _previews = offline.Previews;
+                    if (_installedOnly)
+                        LauncherRuntime.RepositoryCatalog = offline;
+                }
+            }
         }
         finally
         {
@@ -601,14 +618,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             SetRefreshBusy(false);
         }
 
-        if (!fetched)
+        if (_refreshFailure is not null)
         {
-            // 本来就没数据（首次加载就失败）时补一次空表绘制，空态说明才会出现；
-            // 已经有列表就原样保留，别把用户手上的结果清掉。
-            if (_repositories.Count == 0 && _previews.Count == 0)
+            if (!HasListing || _cachedListing || _installedOnly)
                 Rebuild();
-            ShowRefreshFailure(failure ?? _text?.Get("repositoryPickerRefreshFailed") ?? string.Empty);
-            return failure;
+            else
+                UpdateFooter();
+            return;
         }
 
         // 图标不在本地就异步补下来，回来后再重画一次（缺图标只是观感，失败不拦）。
@@ -634,7 +650,6 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         Rebuild();
         RestoreSelection(previous);
         ApplyPendingFocus();
-        return null;
     }
 
     /// <summary>把异常翻成一句人话：能认出来的（断网、超时、返回不是目录）说清楚，认不出的带上原文。</summary>
@@ -649,12 +664,25 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             TaskCanceledException or OperationCanceledException => _text?.Get("repositoryPickerRefreshFailedTimeout")
                                                                    ?? empty,
             InvalidDataException => _text?.Get("repositoryPickerRefreshFailedFormat") ?? empty,
+            _ when error.GetBaseException() is System.Net.Sockets.SocketException
+                { SocketErrorCode: System.Net.Sockets.SocketError.ConnectionReset or System.Net.Sockets.SocketError.ConnectionAborted }
+                => _text?.Get("repositoryPickerRefreshFailedReset") ?? empty,
+            HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError }
+                => _text?.Get("repositoryPickerRefreshFailedDns") ?? empty,
+            HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+                => _text?.Get("repositoryPickerRefreshFailedTls") ?? empty,
+            HttpRequestException { HttpRequestError: HttpRequestError.ProxyTunnelError }
+                => _text?.Get("repositoryPickerRefreshFailedProxy") ?? empty,
             HttpRequestException => _text?.Get("repositoryPickerRefreshFailedNetwork") ?? empty,
             _ => error.Message,
         };
         if (reason.Length == 0)
             reason = error.Message;
-        return string.Format(CultureInfo.CurrentCulture, _text?.Get("repositoryPickerRefreshFailed") ?? "{0}", reason);
+        string key = !HasListing ? "repositoryPickerFirstLoadFailed"
+            : _cachedListing ? "repositoryPickerCachedListing"
+            : _installedOnly ? "repositoryPickerInstalledOnly"
+            : "repositoryPickerRefreshFailed";
+        return string.Format(CultureInfo.CurrentCulture, _text?.Get(key) ?? "{0}", reason);
     }
 
     /// <summary>失败提示写在左下角那行说明里（红字，可读性由调色板保证），下一次成功刷新自动复原。</summary>
@@ -664,6 +692,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         SummaryText.Foreground = _newBadgeBrush;
         SummaryText.Text = message;
+        ToolTipService.SetToolTip(SummaryText, message);
         LogListScrollState("刷新失败");
     }
 
@@ -829,7 +858,9 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             _rebuilding = false;
         }
 
-        EmptyText.Text = _level == Level.Versions && query.Length == 0 && (activeVersionRepo?.Versions.Count ?? 0) > 0
+        EmptyText.Text = !HasListing && _fetching ? _text.Get("repositoryApiLoading")
+            : !HasListing && _refreshFailure is not null ? _text.Get("repositoryPickerRetry")
+            : _level == Level.Versions && query.Length == 0 && (activeVersionRepo?.Versions.Count ?? 0) > 0
             ? _text.Get("repositoryNoCompatibleVersions")
             : _text.Get("repositoryPickerEmpty");
         EmptyText.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -990,7 +1021,13 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
         if (_text is null)
             return;
 
-        // 刷新失败时这一行是红色的错误说明，成功的刷新 / 重建把它复原成常规说明色。
+        // 换层、切换语言和筛选不能抹掉离线提示。只有在线刷新成功才解除。
+        if (_refreshFailure is not null)
+        {
+            ShowRefreshFailure(DescribeFetchFailure(_refreshFailure));
+            return;
+        }
+        ToolTipService.SetToolTip(SummaryText, null);
         if (!ReferenceEquals(SummaryText.Foreground, _mutedBrush))
             SummaryText.Foreground = _mutedBrush;
 
@@ -1028,7 +1065,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             .FirstOrDefault(version => isInstalled(repository.Repo, version.Name));
         bool installed = installedVersion is not null;
         bool retired = installedVersion?.Retired == true;
-        bool deployable = HasDeployableBuild(repository);
+        bool deployable = !_cachedListing && HasDeployableBuild(repository);
         string status = previewOnly ? _text.Get("repositoryRowPreview") : installed
             ? string.Format(CultureInfo.CurrentCulture,
                 _text.Get(retired ? "repositoryRowRetired" : "repositoryRowInstalled"),
@@ -1096,7 +1133,7 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
 
     private LauncherRepositoryPickerItem CreateVersionItem(RepositoryVersion version, bool installed)
     {
-        bool deployable = !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
+        bool deployable = !_cachedListing && !version.Retired && version.Builds.Any(build => build.Asset.IsUsable);
         string status = installed
             ? string.Format(CultureInfo.CurrentCulture,
                 _text.Get(version.Retired ? "repositoryRowRetired" : "repositoryRowInstalled"), version.DisplayName)
@@ -2057,6 +2094,11 @@ public sealed partial class LauncherRepositoryPickerPanel : UserControl
             return;
         }
 
+        if (_cachedListing && !item.Installed)
+        {
+            UpdateFooter();
+            return;
+        }
         if (_committed)
             return;
         _committed = true;
