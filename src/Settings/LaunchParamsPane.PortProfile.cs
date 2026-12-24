@@ -664,6 +664,7 @@ public sealed partial class LaunchParamsPane
                     Foreground = (Brush)Resources["PaneTextBrush"],
                     TextWrapping = TextWrapping.Wrap,
                 }, aspect));
+                aspect.Padding = combo.Padding;
                 rowStack.Children.Add(new Border { Height = 1, Background = (Brush)Resources["PaneLineBrush"], Opacity = 0.5 });
                 _profileComboBoxes.Add(aspect);
                 _subPageFocusStops.Add(aspect);

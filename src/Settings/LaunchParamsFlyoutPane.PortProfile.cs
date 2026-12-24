@@ -486,6 +486,7 @@ public sealed partial class LaunchParamsFlyoutPane
                 {
                     aspect = VodkaAspectEditor.Attach(combo, _activeFlyoutRepo, locale);
                     aspect.Style = comboStyle;
+                    aspect.Padding = combo.Padding;
                     aspect.MinWidth = 0;
                     aspect.GotFocus += FocusStop_GotFocus;
                     row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

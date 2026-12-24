@@ -127,8 +127,8 @@ public sealed partial class LaunchParamsPane
         bool wideInput = false)
     {
         var row = new Grid { ColumnSpacing = 7 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(7, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4, GridUnitType.Star), MinWidth = 182 });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(182) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
         row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -149,9 +149,14 @@ public sealed partial class LaunchParamsPane
             if (grid.ColumnSpacing != (narrow ? 4 : 7))
             {
                 grid.ColumnSpacing = narrow ? 4 : 7;
-                grid.ColumnDefinitions[1].MinWidth = narrow ? 154 : 182;
                 grid.ColumnDefinitions[2].Width = new GridLength(narrow ? 24 : 30);
             }
+            // Long wrapping captions can displace a star column constrained by MinWidth.
+            // Compute the same value width for every row and the table header.
+            double available = args.NewSize.Width - grid.ColumnSpacing * 2 - grid.ColumnDefinitions[2].Width.Value;
+            double valueWidth = stack ? 0 : Math.Max(narrow ? 154 : 182, Math.Round(available * 4 / 11));
+            if (grid.ColumnDefinitions[1].Width.Value != valueWidth)
+                grid.ColumnDefinitions[1].Width = new GridLength(valueWidth);
             if (stack == (Grid.GetRow(input) == 1)) return;
             Grid.SetColumnSpan(heading, stack ? 2 : 1);
             Grid.SetRow(input, stack ? 1 : 0);
