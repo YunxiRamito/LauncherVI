@@ -39,6 +39,15 @@ internal sealed class LauncherAdapter
 
 internal sealed class LauncherSettings
 {
+    private readonly Dictionary<string, Dictionary<string,string>> _options = new();
+    internal IReadOnlyDictionary<string,string> PortProfileValuesFor(string repo) =>
+        _options.GetValueOrDefault(repo) ?? new Dictionary<string,string>();
+    internal void SetPortProfileValue(string repo, string key, string? value)
+    {
+        if (!_options.TryGetValue(repo, out var values)) _options.Add(repo, values = new());
+        if (value is null) values.Remove(key);
+        else values[key] = value;
+    }
     internal SaveSettings Saves { get; } = new();
     internal UiSettings Ui { get; } = new();
     internal Dictionary<string, InstalledPort> Installed { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -50,18 +59,22 @@ internal sealed class LauncherSettings
 
 internal static class LauncherSettingsStore
 {
+    internal static bool FailSave { get; set; }
+    internal static bool Save(LauncherSettings settings) => !FailSave;
     internal static LauncherSettings Current { get; } = new();
     internal static void SaveInstallation(InstalledPort port) => Current.Installed[port.Repo] = port;
 }
 
 internal sealed class UiSettings
 {
+    internal string SelectedVersion { get; set; } = string.Empty;
     internal string SelectedRepo { get; set; } = string.Empty;
     internal bool LogMode { get; set; }
 }
 
 internal static class LauncherRuntime
 {
+    internal static RepositoryCatalog? RepositoryCatalog { get; set; }
     internal static LauncherPortOperation PortOperation { get; } = new();
     internal static LauncherSettings Settings { get; } = new();
     internal static LauncherAdapter? AdapterFor(string repo) => null;

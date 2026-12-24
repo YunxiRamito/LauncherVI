@@ -191,6 +191,13 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.OpenPluginsRequested += (_, _) => SelectPluginsCategory();
         WorkshopControl.OpenRepositoryPickerRequested += repo => WorkshopRepositoryPickerRequested?.Invoke(repo);
         WorkshopControl.ModsChanged += (_, _) => ModsControl.Refresh();
+        WorkshopControl.PresetApplied += (_, _) => LaunchParamsControl.Refresh();
+        LaunchParamsControl.SharePresetRequested += async (_, _) =>
+        {
+            if (!IsOpenAndActive || LaunchParamsControl.Visibility != Visibility.Visible) return;
+            OpenWorkshopCategoryFiltered("preset");
+            await WorkshopControl.OpenPresetPublishAsync();
+        };
         RepositorySettingsControl.ShareSaveRequested += (root, directory) =>
         {
             OpenWorkshopCategoryFiltered("save");
@@ -251,6 +258,8 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         WorkshopControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
         _focusFrost.Attach(WorkshopControl.McpServiceButton);
+        _focusFrost.Attach(LaunchParamsControl.SharePresetButton);
+        foreach (var button in WorkshopControl.PresetButtons) _focusFrost.Attach(button);
         foreach (var control in WorkshopControl.SaveButtons) _focusFrost.Attach(control);
         ModsControl.FocusButtonCreated += button => _focusFrost.Attach(button);
         ModsControl.FocusButtonRemoved += button => _focusFrost.Detach(button);
@@ -538,6 +547,7 @@ public sealed partial class SettingsPane : UserControl
         WorkshopControl.DialogTheme = dialogTheme;
         PluginsControl.DialogTheme = dialogTheme;
         RenderUpdateCenter();
+        LaunchParamsControl.DialogTheme = dialogTheme;
         GameDirectoryControl.ApplyPalette((Brush)Resources["CardBrush"], (Brush)Resources["LineBrush"],
             (Brush)Resources["TextBrush"], (Brush)Resources["MutedBrush"],
             (Brush)Resources["AccentStrongBrush"], (Brush)Resources["AccentSoftBrush"]);
@@ -663,6 +673,7 @@ public sealed partial class SettingsPane : UserControl
         _nickname = Clean(nickname); _username = Clean(username); _uid = Clean(uid); _avatar = avatar;
         // Only the active account supplies a UID. The browser handles its own session.
         WorkshopControl.SetMcpAccess(_uid is not null);
+        WorkshopControl.SetPresetAccount(_uid);
         WorkshopControl.SetSaveAccount(_uid);
         if (previousNickname is not null && _nickname is null) AccountPreferencesSignOutRequested?.Invoke(this, EventArgs.Empty);
         _pending = pending; _statusKey = Clean(statusKey); _statusTextOverride = Clean(statusTextOverride); _expiresText = Clean(expiresText);

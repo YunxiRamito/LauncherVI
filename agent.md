@@ -36,6 +36,12 @@ var line = (Brush)Root.Resources["LineBrush"];
 
 **弹窗和浮层需要单独传主题**。WinUI 的 Popup 有独立的资源查找范围，单设 RequestedTheme 只能切换明暗。设置页把当前 LauncherPalette 和窗口风格交给 LauncherDialogTheme.FromPalette，弹窗统一用 LauncherDialog.Create。强调文字用 Accent，实色控件用 ControlAccent 和 OnAccent 配对，避免用半透明卡片反推背景。Flyout 和 MenuFlyout 在 Opening 中准备好内容后调用 LauncherDialog.ApplyFlyoutPalette。新增控件的模板资源在共用工厂补齐，避免在某个业务面板单独覆盖。
 
+使用原生滚动表单时，将标题字符串传给 `LauncherDialog.Create` 并指定 `useNativeTitle: true`，让 WinUI 管理标题和滚动区域。正文直接传入表单容器，不要再嵌套 `ScrollViewer`。需要显示结果时走现有的 `LauncherDialog.ShowSerializedAsync` 或 `TryShowSerializedAsync`，避免多个弹窗争用同一个窗口。
+
+**构建检查 VI0001**。主项目在 `PrepareForBuild` 之前运行 `tools/Test-DialogTheme.ps1`，设计器加载时跳过。在启动器检出根目录执行 `pwsh -NoProfile -File tools/Test-DialogTheme.ps1` 可单独复查。脚本扫描 `src/` 下的 C# 和 XAML，拦截常见的直接构造、显式类型的 `new()` 和 `<ContentDialog>` 标签。遇到 VI0001 时，按报错文件和行号将创建逻辑移到共用工厂，并确认传入的是当前窗口的调色板。
+
+现有例外只覆盖工厂自身、使用独立调色板的 AI 弹窗，以及删除存档时遇到 COM 异常的系统确认框。脚本同时核对例外的数量与调用路径。迁移旧弹窗时同步收紧脚本中的对应条目。脚本做静态文本检查，无法验证运行时资源、控件状态和间接创建的弹窗。
+
 验收时将 Windows 强调色和启动器自选色设成明显不同的颜色，实际打开弹窗和二级浮层。分别在深浅色下核对底色、主次按钮、勾选及半选、悬停与按下，换色后重新打开，再核对方角、圆角和系统高对比度。只看页面截图或网页预览无法验收原生弹窗。
 
 **AutomationId 必须给**，且要稳定：

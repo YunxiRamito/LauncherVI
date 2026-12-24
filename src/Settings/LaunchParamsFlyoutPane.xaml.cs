@@ -23,7 +23,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 {
     private const double MinPaneWidth = 340;
     private const double DefaultClassicWidth = 420;
-    private const double DefaultProfileWidth = 520;
+    private const double DefaultProfileWidth = 468;
     private double _paneWidth = DefaultClassicWidth;
 
     // 选项集统一来自 LauncherOptionSets：与 Normalize 白名单、adapters.json 契约同源。
@@ -52,6 +52,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private int _animationGeneration;
     private Func<string, string> _text = key => key;
     private Control? _returnFocus;
+    private string? _openFullPage;
 
     private readonly Control[] _focusStops;
     private readonly LauncherOverlayBlur _overlayBlur;
@@ -76,9 +77,12 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
             SeriesSToggle, ApplyButton];
         foreach (Control stop in _focusStops)
             stop.GotFocus += FocusStop_GotFocus;
+        FlyoutCategory.DropDownOpened += (_, _) => LauncherCornerStyle.Sweep(FlyoutCategory);
+        FlyoutModifiedOnly.SizeChanged += (_, _) => ArrangeFlyoutToolbar(FlyoutProfileNav.ActualWidth);
     }
 
     internal event EventHandler? Dismissed;
+    internal event Action<string>? FullSettingsRequested;
     /// <summary>参数被改动并落盘后触发，外壳据此刷新主页的启动参数摘要。</summary>
     internal event EventHandler? ParamsChanged;
 
@@ -112,6 +116,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         SeriesSHint.Text = Text("launchParamsSeriesSHint");
         ApplyHint.Text = Text("paramsFlyoutApplyHint");
         ApplyButton.Content = Text("paramsFlyoutApply");
+        FlyoutFullText.Text = Text("paramsFlyoutFull");
+        AutomationProperties.SetName(FlyoutFullButton, FlyoutFullText.Text);
+        AutomationProperties.SetName(FlyoutCategory, Text("paramsFlyoutCategory"));
         AutomationProperties.SetName(OverrideGameSettingsToggle, Text("launchParamsOverrideTitle"));
         AutomationProperties.SetName(PerRepoToggle, Text("launchParamsPerRepoTitle"));
         AutomationProperties.SetName(CloseButton, Text("close"));
@@ -141,6 +148,8 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         // DetailAccent 三态 + DetailOnAccent 圆点，这里取同一来源，两处组件颜色才对得上。
         Color accentColor = (accent as SolidColorBrush)?.Color ?? Colors.Transparent;
         Color elevated = (surface as SolidColorBrush)?.Color ?? Colors.Transparent;
+        SetBrushColor("FpListBrush", new SolidColorBrush(highContrast ? elevated :
+            LauncherPalette.Mix(elevated, isDark ? Colors.White : Colors.Black, isDark ? 0.048 : 0.032)));
         Color backdropColor = (backdrop as SolidColorBrush)?.Color ?? elevated;
         SetBrushColor("FpControlAccent", accent);
         SetBrushColor("FpControlAccentHover", new SolidColorBrush(LauncherPalette.Mix(accentColor, elevated, 0.10)));
@@ -259,20 +268,21 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     internal void SetReduceMotion(bool reduceMotion) => _reduceMotion = reduceMotion;
 
-    internal void Open(Control? returnFocus, bool reduceMotion)
+    internal void Open(Control? returnFocus, bool reduceMotion, string? pageId = null)
     {
+        _openFullPage = null;
         _returnFocus = returnFocus;
         _reduceMotion = reduceMotion;
         if (_isOpen && !_isClosing)
         {
-            Refresh();
+            Refresh(pageId);
             return;
         }
 
         _isClosing = false;
         _isOpen = true;
         _animationGeneration++;
-        Refresh();
+        Refresh(pageId);
         Visibility = Visibility.Visible;
         RestoreBackdropBrush();
         ApplySurfaceEffects();
@@ -280,7 +290,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         Backdrop.Opacity = 0;
         PaneTranslation.X = _paneWidth;
         Animate(opening: true, _animationGeneration);
-        DeferFocus(CloseButton);
+        DeferFocus(_activeFlyoutProfile is not null && FlyoutCategory.Items.Count > 0 ? FlyoutCategory : CloseButton);
     }
 
     /// <summary>
@@ -299,6 +309,7 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     {
         if (!_isOpen || _isClosing)
             return;
+        _flyoutEditor?.CancelCapture();
         if (_activeFlyoutProfile is not null && IsLoaded && XamlRoot is { } root &&
             FocusManager.GetFocusedElement(root) is TextBox)
             CloseButton.Focus(FocusState.Programmatic);
@@ -373,8 +384,13 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         _isClosing = false;
         _activeStoryboard = null;
         Visibility = Visibility.Collapsed;
+        var page = _openFullPage;
+        _openFullPage = null;
         Dismissed?.Invoke(this, EventArgs.Empty);
-        _returnFocus?.Focus(FocusState.Programmatic);
+        if (page is not null && FullSettingsRequested is { } openFull)
+            openFull(page);
+        else
+            _returnFocus?.Focus(FocusState.Programmatic);
     }
 
     /// <summary>
@@ -430,11 +446,11 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     }
 
     /// <summary>从运行时设置回填控件；调用方保证在 UI 线程。</summary>
-    internal void Refresh()
+    internal void Refresh(string? pageId = null)
     {
         var settings = LauncherRuntime.Settings;
         string repo = settings.Ui.SelectedRepo;
-        if (RefreshPortProfileMode(repo))
+        if (RefreshPortProfileMode(repo, pageId))
         {
             UpdateAdaptivePaneWidth();
             return;
@@ -630,6 +646,15 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     private void ApplyButton_Click(object sender, RoutedEventArgs args) => ConfirmFlyout();
 
+    private void FlyoutFull_Click(object sender, RoutedEventArgs args)
+    {
+        if (!_isOpen || _isClosing || _activeFlyoutProfile is null || !ApplyButton.IsEnabled)
+            return;
+        _openFullPage = _activeFlyoutPageId;
+        SoundRequested?.Invoke(this, "selected");
+        Dismiss();
+    }
+
     private void ApplyButton_KeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key is VirtualKey.Enter or VirtualKey.GamepadA or VirtualKey.Space)
@@ -654,7 +679,10 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
 
     private void Pane_PreviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (_isClosing)
+        if (_isClosing || args.Handled || _flyoutEditor?.TryHandleCaptureKeyDown(args) == true)
+            return;
+        if (FlyoutCategory.IsDropDownOpen || _flyoutBindings.Any(e =>
+                e.InputControl is ComboBox { IsDropDownOpen: true } || e.Aspect is { IsDropDownOpen: true }))
             return;
         if (args.Key == VirtualKey.Escape)
         {
@@ -675,8 +703,14 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
     private void MoveFocusStop(int delta)
     {
         Control[] stops = _activeFlyoutProfile is not null ? BuildProfileFocusStops() : _focusStops;
-        object? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
-        int index = Array.IndexOf(stops, focused as Control);
+        // NumberBox gives focus to an inner TextBox. Continue from its owning row.
+        DependencyObject? focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        int index = -1;
+        while (focused is not null && !ReferenceEquals(focused, this))
+        {
+            if (focused is Control control && (index = Array.IndexOf(stops, control)) >= 0) break;
+            focused = VisualTreeHelper.GetParent(focused);
+        }
         int start = index < 0 ? (delta > 0 ? -1 : stops.Length) : index;
         for (int step = 0; step < stops.Length; step++)
         {
@@ -707,9 +741,9 @@ public sealed partial class LaunchParamsFlyoutPane : UserControl
         }
         else
         {
-            double maxAllowed = Math.Max(MinPaneWidth, hostWidth - 56);
+            double maxAllowed = Math.Min(hostWidth, Math.Max(MinPaneWidth, hostWidth - 56));
             double preferred = isProfile
-                ? Math.Clamp(hostWidth * 0.45, 440, 580)
+                ? Math.Clamp(hostWidth * 0.46, 420, DefaultProfileWidth)
                 : Math.Clamp(hostWidth * 0.35, 390, 460);
             target = Math.Min(preferred, maxAllowed);
         }

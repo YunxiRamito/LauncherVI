@@ -21,6 +21,13 @@ public sealed partial class SettingsPane
     internal void SelectConnectionCategory() => OpenProtocolCategory(ConnectionButton);
     internal void SelectGameDirectoryCategory() => OpenProtocolCategory(GameDirectoryButton);
     internal void SelectLaunchParamsCategory() => OpenProtocolCategory(LaunchParamsButton);
+    internal void PrepareLaunchProfilePage(string pageId) => LaunchParamsControl.PrepareProfilePage(pageId);
+
+    internal event Action<string> QuickSettingsRequested
+    {
+        add => LaunchParamsControl.QuickSettingsRequested += value;
+        remove => LaunchParamsControl.QuickSettingsRequested -= value;
+    }
     internal void SelectSavesCategory() => OpenProtocolCategory(SavesButton);
     internal void SelectRepositoryCategory() => OpenProtocolCategory(RepositoryButton);
     internal void SelectPrecompileCategory() => OpenProtocolCategory(PrecompileButton);

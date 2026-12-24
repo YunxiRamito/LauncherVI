@@ -33,25 +33,8 @@ public sealed partial class WorkshopPane
         }
     }
 
-    private ContentDialog SaveDialog(string id, string title, StackPanel body, string primary)
-    {
-        // Let the dialog template own its scroll viewer and create the title presenter.
-        // A single visual must never be shared by multiple presenters during layout.
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            RequestedTheme = ActualTheme,
-            Title = title,
-            Content = body,
-            PrimaryButtonText = primary,
-            CloseButtonText = T("cancel", ""),
-            DefaultButton = ContentDialogButton.Close,
-            CornerRadius = new CornerRadius(_rounded ? 10 : 0),
-        };
-        AutomationProperties.SetAutomationId(dialog, "WorkshopSave" + id);
-        LauncherCornerStyle.Sweep(body, _rounded);
-        return dialog;
-    }
+    private ContentDialog SaveDialog(string id, string title, StackPanel body, string primary) =>
+        WorkshopForm("WorkshopSave" + id, title, body, primary);
 
     private static Task<ContentDialogResult> ShowSaveDialogAsync(ContentDialog dialog) =>
         LauncherDialog.ShowSerializedAsync(dialog, "workshop");
@@ -102,6 +85,7 @@ public sealed partial class WorkshopPane
         var hide = SaveCheck("HideSpoilers", S("HideSpoilers"), _hideSaveSpoilers);
         var panel = new StackPanel { Spacing = 10, Children = { category, progress, tag, hide } };
         var dialog = SaveDialog("FilterDialog", S("Filter"), panel, S("Apply"));
+        dialog.DefaultButton = ContentDialogButton.Primary;
         dialog.SecondaryButtonText = S("Reset");
         var result = await ShowSaveDialogAsync(dialog);
         if (result == ContentDialogResult.None) return;

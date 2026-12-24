@@ -9,6 +9,12 @@
   <Import Project="../EngineShared.projitems" />
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="PresetChecks.cs" />
+    <Compile Include="PresetClientChecks.cs" />
+    <Compile Include="../../src/Workshop/WorkshopPresetsClient.cs" Link="WorkshopPresetsClient.cs" />
+    <Compile Include="../../src/Engine/LauncherPresets*.cs" />
+    <Compile Include="../../src/Engine/PresetData.cs" />
+    <EmbeddedResource Include="../../launch-profiles.json" LogicalName="LauncherVI.PortProfiles" />
     <Compile Include="SaveFolderChecks.cs" />
     <Compile Include="WorkshopSaveChecks.cs" />
     <Compile Include="../../src/Engine/LauncherSaves.Workshop.cs" Link="LauncherSaves.Workshop.cs" />

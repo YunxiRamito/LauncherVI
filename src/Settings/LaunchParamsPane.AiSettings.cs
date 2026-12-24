@@ -21,11 +21,11 @@ public sealed partial class LaunchParamsPane
         if (page is null || IsCapturingKeybind) return;
         _activeProfilePageId = page.Id;
         _advancedModifiedOnly = false;
-        _advancedSearchQuery = _keybindsFilterQuery = string.Empty;
+        _advancedSearchQuery = string.Empty;
         if (!IsLoaded || Visibility != Visibility.Visible) return;
         Refresh();
         FrameworkElement? target = binding
-            ? _keybindRows.FirstOrDefault(row => row.Action.Key == key)?.RowContainer
+            ? _keybindEditor?.Find(key)
             : _activeOptionBindings.FirstOrDefault(row => row.Option.Key == key)?.RowRoot;
         if (target != null) DispatcherQueue.TryEnqueue(() =>
         {

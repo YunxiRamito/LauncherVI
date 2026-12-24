@@ -77,7 +77,15 @@ public sealed partial class SettingsPane
             if (_contentFilter != ContentFilter.Plugins || UpdatesPageScrollViewer.Visibility != Visibility.Visible) return;
             var row = PluginSection.Children.OfType<FrameworkElement>().FirstOrDefault(child =>
                 child.Tag is string id && (pluginId is null || id.Equals(pluginId, StringComparison.OrdinalIgnoreCase)));
-            (row ?? PortUpdateListCard).StartBringIntoView(new BringIntoViewOptions { AnimationDesired = !_reduceMotion });
+            UpdatesPageScrollViewer.UpdateLayout();
+            var viewer = UpdatesPageScrollViewer;
+            var target = row ?? PortUpdateListCard;
+            double top = target.TransformToVisual(viewer).TransformPoint(default).Y;
+            if (top < 0 || top + target.ActualHeight > viewer.ViewportHeight)
+            {
+                double offset = viewer.VerticalOffset + top - Math.Max(0, (viewer.ViewportHeight - target.ActualHeight) * 0.65);
+                viewer.ChangeView(null, Math.Clamp(offset, 0, viewer.ScrollableHeight), null, true);
+            }
         });
     }
 
