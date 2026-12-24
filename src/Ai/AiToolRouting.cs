@@ -133,6 +133,9 @@ internal sealed class AiToolRouting
         else if (!focusedMigration && (modSubject || unspecifiedMigration))
             Include("list_saves_and_mods", "scan_local_mods", "import_local_mods", "set_mod_enabled",
                 "site_search_workshop", "file_list", "list_repositories");
+        if (Has("游戏目录", "遊戲目錄", "游戏文件", "遊戲檔案", "归档", "歸檔", ".rpf", ".dll",
+            "game folder", "game directory", "game files", "ゲームフォルダ", "ゲームファイル"))
+            Include("get_diagnostics");
         if (topic is "aiTopicError" or "aiTopicShader" or "aiTopicIssue" ||
             Has("故障", "闪退", "閃退", "错误", "錯誤", "退出码", "退出碼", "0x", "crash", "error", "エラー", "诊断", "診斷",
                 "404", "下载失败", "下載失敗", "下载不了", "下載不了", "下载出错", "下載出錯", "下载异常", "下載異常",

@@ -42,18 +42,14 @@ public sealed partial class MainWindow
         // Window.VisibilityChanged 才是专门为这个状态开的。
         VisibilityChanged += (_, args) =>
         {
-            Engine.LauncherLog.Write("theme",
-                $"窗口可见性变化：visible={args.Visible} {WindowStateText()} 场景层已挂起={_themeSurfaceSuspended}");
             ApplyThemeSurfaceState(args.Visible ? "可见性事件：显示" : "可见性事件：隐藏");
         };
         // 兜底二：窗口被激活说明它确实在屏幕上（最小化时不会走到这里），把场景层对一遍。
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated)
+            if (_closed || args.WindowActivationState == WindowActivationState.Deactivated)
                 return;
-            Engine.LauncherLog.Write("theme", $"窗口激活：{WindowStateText()}");
             ApplyThemeSurfaceState("窗口激活");
-            EnsureThemeSurfaceVisible("窗口激活");
         };
         // 兜底三：布局从 0 恢复成真实尺寸时同理 —— 有些恢复路径只报尺寸不报可见性。
         Root.SizeChanged += (_, args) =>
@@ -61,7 +57,6 @@ public sealed partial class MainWindow
             if (args.NewSize.Width <= 0 || args.NewSize.Height <= 0)
                 return;
             ApplyThemeSurfaceState("窗口尺寸恢复");
-            EnsureThemeSurfaceVisible("窗口尺寸恢复");
         };
         Engine.LauncherLog.Write("theme", "已装好最小化暂停钩子");
     }
@@ -78,7 +73,8 @@ public sealed partial class MainWindow
     /// </summary>
     private void ApplyThemeSurfaceState(string reason)
     {
-        bool minimized = IsWindowMinimized();
+        if (ReadMinimizedState() is not bool minimized)
+            return;
         SyncHomeMotionWithWindow(minimized);
         SetThemeSurfaceSuspended(minimized, $"{reason}·最小化={minimized}");
     }
@@ -87,22 +83,29 @@ public sealed partial class MainWindow
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(nint hwnd);
 
-    private bool IsWindowMinimized()
+    // 关闭过程中，最后一次可见性通知可能早于 Closed 到达，此时 WinUI
+    // 已无法提供 AppWindow。状态未知时跳过渲染操作，不要误判为恢复。
+    private bool? ReadMinimizedState()
     {
-        // Presenter 状态是 WinUI 侧对窗口状态的权威描述；自绘标题栏时这个 Presenter 一直还在。
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-            return presenter.State == OverlappedPresenterState.Minimized;
-
-        // 极端情况下（Presenters 换过）退到 HWND 状态：IsIconic 只认真正的 WS_MINIMIZE。
-        return IsIconic(Win32Interop.GetWindowFromWindowId(AppWindow.Id));
+        if (_closed)
+            return null;
+        try
+        {
+            var window = AppWindow;
+            if (window is null)
+                return null;
+            return window.Presenter is OverlappedPresenter presenter
+                ? presenter.State == OverlappedPresenterState.Minimized
+                : IsIconic(Win32Interop.GetWindowFromWindowId(window.Id));
+        }
+        catch (Exception error) when (error is ArgumentException or ObjectDisposedException ||
+            error is COMException { HResult: unchecked((int)0x80000013) }) // RO_E_CLOSED
+        {
+            return null;
+        }
     }
 
-    private string WindowStateText()
-    {
-        string presenterState = AppWindow.Presenter is OverlappedPresenter presenter ? presenter.State.ToString() : "(非 Overlapped)";
-        return $"presenter={presenterState} appWindowVisible={AppWindow.IsVisible} " +
-            $"size={Root.ActualWidth:0}x{Root.ActualHeight:0}";
-    }
+    private bool IsWindowMinimized() => ReadMinimizedState() != false;
 
     private void SetThemeSurfaceSuspended(bool suspended, string reason)
     {
@@ -121,6 +124,8 @@ public sealed partial class MainWindow
         // 来源（Presenter.State + IsIconic 兜底），插件再自己 P/Invoke 一遍只会得出不一样的答案。
         _hostWindowState.SetMinimized(suspended);
         ApplyOverlayVisibility();
+        if (!suspended)
+            ThemePlayback.EnsureSurfaceVisible(reason);
         Engine.LauncherLog.Write("theme",
             suspended
                 ? $"窗口最小化，已停止主题画布渲染（音乐继续）：{reason}"
@@ -132,7 +137,7 @@ public sealed partial class MainWindow
     {
         if (_closed)
             return;
-        if (_themeSurfaceSuspended && IsWindowMinimized())
+        if (IsWindowMinimized())
             return;
         // 走到这里说明窗口是真在屏幕上的：哪怕挂起标记还是 true（例如某次假隐藏留下的），
         // 也得放开 —— 折叠着的场景层等于把渲染器关在盒子外面。

@@ -95,6 +95,8 @@ internal static partial class AiErrorContextFormatter
         }
         sb.AppendLine($"- 错误标题：{SanitizeText(context.Title, 160)}");
         sb.AppendLine($"- 发生阶段：{SanitizeText(context.Stage, 64)}");
+        if (context.Stage == "launcher_error" && context.ExitCode is null)
+            sb.AppendLine("- 未提供游戏进程退出码。请根据标题和摘要核对发生在哪一步，不要套用历史退出码。线索不足时先询问出错前的具体操作。");
         if (context.ExitCode is int code)
             sb.AppendLine($"- 退出码：0x{code:X8} ({code})");
         if (publicRepoName is null && !string.IsNullOrWhiteSpace(context.RepoId))

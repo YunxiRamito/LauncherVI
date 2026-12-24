@@ -496,7 +496,7 @@ internal sealed class AiChatOrchestrator
         if (bundledDiagnostic)
         {
             diagnosticEvidence = await AiDiagnosticEvidence.CollectAsync(callbacks.Diagnostic!, settings, localCapabilities,
-                fileSession, ct).ConfigureAwait(false);
+                ct).ConfigureAwait(false);
             if (turnSession != SessionId) throw new OperationCanceledException(ct);
             launcherContext!["finalAnswerOnly"] = true;
             launcherContext.Remove("launcherActions");
@@ -595,10 +595,11 @@ internal sealed class AiChatOrchestrator
                 outbound = [history[^1]];
             else if (official)
                 outbound = SelectAttachments(history, trimmed);
-            var requestHistory = callbacks.Memory?.ForRequest(outbound, outbound.FindLastIndex(m => m.Role == "user"), official) ?? outbound;
+            // Strip the generated log before appending the preferences trailer.
+            // WithoutCompletedLog deliberately checks the exact end of the original prompt.
             if (diagnosticEvidence is not null || operation?.RetestContext is not null)
             {
-                var enriched = requestHistory.ToList();
+                var enriched = outbound.ToList();
                 int userIndex = enriched.FindLastIndex(m => m.Role == "user");
                 if (userIndex >= 0)
                 {
@@ -608,8 +609,9 @@ internal sealed class AiChatOrchestrator
                     if (operation?.RetestContext is { } retest) question += "\n\n" + retest;
                     enriched[userIndex] = enriched[userIndex] with { Content = question };
                 }
-                requestHistory = enriched;
+                outbound = enriched;
             }
+            var requestHistory = callbacks.Memory?.ForRequest(outbound, outbound.FindLastIndex(m => m.Role == "user"), official) ?? outbound;
             if (streamOverride is not null)
             {
                 await streamOverride(requestHistory, roundTools, HandleEvent, ct).ConfigureAwait(false);
@@ -994,6 +996,10 @@ internal sealed class AiChatOrchestrator
         // Compiled local MCP tools keep their existing execution whitelist and safety guards.
         if (!settings.AllowLauncherTools || !McpToolDefinitions.IsKnownTool(toolName))
             return (false, "{\"ok\":false,\"error\":\"tool_disabled_or_unknown\"}", "工具未启用或未知");
+
+        if (toolName == "get_diagnostics" && args.ContainsKey("gameAssetsOnly") &&
+            !LauncherAiSettingsStore.Load().AllowLauncherTools)
+            return (false, """{"ok":false,"error":"launcher_tools_disabled"}""", "Local tools disabled");
 
         // In-process GUI protocol actions (NEVER bypass native ContentDialog confirmation for delete_repository!)
         if (LocalProtocolDispatch is not null)

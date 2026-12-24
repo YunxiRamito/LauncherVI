@@ -14,6 +14,9 @@
     <Compile Include="../../src/Mcp/McpMachineLoad.cs" Link="McpMachineLoad.cs" />
     <Compile Include="../../src/Plugins/SystemMonitor.cs" Link="SystemMonitor.cs" />
     <Compile Include="LocalFileChecks.cs" />
+    <Compile Include="../../src/Mcp/McpLauncherFilePolicy.cs" Link="McpLauncherFilePolicy.cs" />
+    <Compile Include="../../src/Mcp/McpGameAssets.cs" Link="McpGameAssets.cs" />
+    <Compile Include="../../src/Engine/LauncherGameAssets.cs" Link="LauncherGameAssets.cs" />
     <Compile Include="../../src/Mcp/McpDiagnosticLog.cs" Link="McpDiagnosticLog.cs" />
     <Compile Include="../../src/Mcp/LocalHardwareReader.cs" Link="LocalHardwareReader.cs" />
     <Compile Include="../../src/Mcp/McpToolDefinitions.cs" Link="McpToolDefinitions.cs" />

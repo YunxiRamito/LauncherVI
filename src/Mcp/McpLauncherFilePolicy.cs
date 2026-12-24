@@ -11,13 +11,18 @@ internal static class McpLauncherFilePolicy
     private static readonly string[] ReadableConfigFiles = ["appearance.json", "window-bounds.json", "widgets.json", "repository-filter.json"];
     private static readonly string[] GameSubdirectories = ["repo", "cache", "shaders", "saves"];
 
-    internal static McpFilePolicy Load()
-    {
-        string defaultData = LauncherPaths.DefaultDataDir;
-        string[] blocked = [Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+    private static string[] BlockedRoots() =>
+        [Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), AppContext.BaseDirectory.TrimEnd('\\'),
             .. BuiltInPrivatePaths()];
+
+    internal static McpFilePolicy ProtectedPaths() => new([], protectedTrees: BlockedRoots());
+
+    internal static McpFilePolicy Load()
+    {
+        string defaultData = LauncherPaths.DefaultDataDir;
+        var blocked = BlockedRoots();
         var pinnedPolicy = new McpFilePolicy([], protectedTrees: blocked);
         McpLocalPath? root = TryParse(Environment.GetEnvironmentVariable("LAUNCHER_VI_DATA")?.Trim());
         // Use the same fixed anchor as LauncherPaths, but read via our local handle rules.
@@ -101,7 +106,7 @@ internal static class McpLauncherFilePolicy
         if (roaming.Length > 3) yield return Path.Combine(roaming, "Microsoft");
     }
 
-    private static bool IsBroadRoot(McpLocalPath root)
+    internal static bool IsBroadRoot(McpLocalPath root)
     {
         string[] broad = [Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
