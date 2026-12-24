@@ -171,14 +171,11 @@ internal static class LauncherWorkshopCatalogParser
     internal const string ExtensionsCatalogPath = "/api/launcher/extensions";
     internal const string ExtensionsDownloadReportPath = "/api/launcher/extensions/download";
     internal const string WebWorkshopSubmitPath = "/workshop/#submit";
-    internal const string WebWorkshopDocsPath = "/workshop/docs/";
 
     internal const string ExtensionsCatalogUrl = "https://vi.ramirinko.top/api/launcher/extensions";
     internal const string ExtensionsDownloadReportUrl = "https://vi.ramirinko.top/api/launcher/extensions/download";
     internal const string PublicAssetsBaseUrl = "https://dl.ramirinko.top/";
     internal const string WebWorkshopSubmitUrl = "https://vi.ramirinko.top/workshop/#submit";
-    internal const string WebWorkshopDocsUrl = "https://vi.ramirinko.top/workshop/docs/";
-    internal const string WorkshopMcpClientUrl = "https://console.ramirinko.top/api/admin/launcher/workshop-mcp/client";
 
     internal const string LayoutModsDir = "mods-dir";
     internal const string LayoutAutoLarp = "auto-larp";

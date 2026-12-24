@@ -24,12 +24,18 @@ public sealed partial class LaunchParamsPane
         _advancedSearchQuery = string.Empty;
         if (!IsLoaded || Visibility != Visibility.Visible) return;
         Refresh();
+        RevealRenderedOption(key, binding, page.Id);
+    }
+
+    private void RevealRenderedOption(string key, bool binding, string pageId)
+    {
         FrameworkElement? target = binding
             ? _keybindEditor?.Find(key)
             : _activeOptionBindings.FirstOrDefault(row => row.Option.Key == key)?.RowRoot;
+        _pendingOptionReveal = target is null && !binding && _pendingProfileRows is not null ? key : null;
         if (target != null) DispatcherQueue.TryEnqueue(() =>
         {
-            if (target.IsLoaded && _activeProfilePageId == page.Id) target.StartBringIntoView();
+            if (target.IsLoaded && _activeProfilePageId == pageId) target.StartBringIntoView();
         });
     }
 }

@@ -192,117 +192,106 @@
         <StackPanel Spacing="10" Padding="3,4,12,18">
             <Border x:Name="HeaderCard">
                 <StackPanel Spacing="9">
-                    <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
-                        <StackPanel x:Name="HeaderActions" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <StackPanel.Transitions>
+                    <Grid x:Name="HeaderGrid" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto"
+                          ColumnSpacing="8" SizeChanged="HeaderGrid_SizeChanged">
+                        <Grid x:Name="SearchTools" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                            <TextBox x:Name="SearchBox" MinWidth="0" TextChanged="SearchBox_TextChanged"
+                                     PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
+                                     AutomationProperties.AutomationId="WorkshopSearchBox" />
+                            <Button x:Name="RefreshButton" Grid.Column="1" Width="34" Padding="0"
+                                    Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                    Click="RefreshButton_Click"
+                                    AutomationProperties.AutomationId="WorkshopRefreshButton">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="RefreshButtonText" Visibility="Collapsed" Text="刷新" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <Grid x:Name="HeaderActions" Grid.Column="1" MinWidth="124" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <Grid.Transitions>
                                 <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
-                            </StackPanel.Transitions>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button x:Name="RefreshButton" Width="34" Padding="0"
-                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                        Click="RefreshButton_Click"
-                                        AutomationProperties.AutomationId="WorkshopRefreshButton">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                        <TextBlock x:Name="RefreshButtonText" Visibility="Collapsed" Text="刷新" FontSize="12" />
-                                    </StackPanel>
-                                </Button>
-                                <Button x:Name="SubmitWebButton"
-                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                        Click="SubmitWebButton_Click"
-                                        AutomationProperties.AutomationId="WorkshopSubmitWebButton">
-                                    <TextBlock x:Name="SubmitWebButtonText" Text="前往投稿" FontSize="12" />
-                                </Button>
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <Button x:Name="DocsWebButton"
-                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                        Click="DocsWebButton_Click"
-                                        AutomationProperties.AutomationId="WorkshopDocsWebButton">
-                                    <TextBlock x:Name="DocsWebButtonText" Text="编写文档" FontSize="12" />
-                                </Button>
-                                <Button x:Name="McpServiceButton" Visibility="Collapsed"
-                                        x:FieldModifier="internal"
-                                        Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                        PreviewKeyDown="McpServiceButton_PreviewKeyDown"
-                                        Click="McpServiceButton_Click"
-                                        AutomationProperties.AutomationId="WorkshopMcpServiceButton">
-                                    <TextBlock x:Name="McpServiceButtonText" Text="MCP 服务" FontSize="12" />
-                                </Button>
-                            </StackPanel>
-                        </StackPanel>
-
-                        <TextBox x:Name="SearchBox"
-                                 TextChanged="SearchBox_TextChanged"
-                                 PlaceholderText="搜索插件、Mod、主题、作者或仓库…"
-                                 AutomationProperties.AutomationId="WorkshopSearchBox" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
-                        <CheckBox x:Name="InstalledOnlyCheckBox"
-                                  Grid.Column="1"
-                                  Content="仅看已安装"
-                                  Checked="InstalledOnlyCheckBox_Changed"
-                                  Unchecked="InstalledOnlyCheckBox_Changed"
-                                  VerticalAlignment="Center"
-                                  AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
-                    <local:LauncherRankBadgeWrapPanel x:Name="KindButtons">
-                        <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
-                        <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
-                        <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />
-                        <Button x:Name="FilterThemeButton" Tag="theme" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterTheme" />
-                        <Button x:Name="FilterSaveButton" Tag="save" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterSave">
-                            <TextBlock x:Name="FilterSaveText" VerticalAlignment="Center" />
-                        </Button>
-                        <Button x:Name="FilterPresetButton" Tag="preset" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPreset">
-                            <TextBlock x:Name="FilterPresetText" VerticalAlignment="Center" />
-                        </Button>
-                    </local:LauncherRankBadgeWrapPanel>
-                    </Grid>
-                    <StackPanel x:Name="SaveActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
-                        <Button x:Name="ShareSaveButton" Style="{StaticResource WorkshopAccentButtonStyle}"
-                                Click="ShareSave_Click" AutomationProperties.AutomationId="WorkshopShareSave">
-                            <TextBlock x:Name="ShareSaveText" VerticalAlignment="Center" />
-                        </Button>
-                        <Button x:Name="MySavesButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                Click="MySaves_Click" AutomationProperties.AutomationId="WorkshopMySaves">
-                            <TextBlock x:Name="MySavesText" VerticalAlignment="Center" />
-                        </Button>
-                        <Button x:Name="SaveFilterButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
-                                Click="SaveFilter_Click" AutomationProperties.AutomationId="WorkshopSaveFilters">
-                            <TextBlock x:Name="SaveFilterText" VerticalAlignment="Center" />
-                        </Button>
-                    </StackPanel>
-                    <StackPanel x:Name="PresetTools" Visibility="Collapsed" Spacing="8">
-                        <Border Height="1" Background="{StaticResource WorkshopLineBrush}" />
-                        <local:LauncherRankBadgeWrapPanel>
-                            <Button x:Name="PresetScopeButton" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetScope_Click" AutomationProperties.AutomationId="WorkshopPresetScope">
+                            </Grid.Transitions>
+                            <Button x:Name="SubmitWebButton" Style="{StaticResource WorkshopAccentButtonStyle}" HorizontalAlignment="Stretch"
+                                    Click="SubmitWebButton_Click" AutomationProperties.AutomationId="WorkshopSubmitWebButton">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <TextBlock x:Name="PresetScopeText" VerticalAlignment="Center" />
-                                    <FontIcon Glyph="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="SubmitWebButtonText" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="PresetFilterButton" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetFilter_Click" AutomationProperties.AutomationId="WorkshopPresetFilter">
+                            <Button x:Name="ShareSaveButton" Style="{StaticResource WorkshopAccentButtonStyle}" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                    Click="ShareSave_Click" AutomationProperties.AutomationId="WorkshopShareSave">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE71C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="PresetFilterText" VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    <TextBlock x:Name="ShareSaveText" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="PresetSaveButton" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetSave_Click" AutomationProperties.AutomationId="WorkshopPresetSave">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE74E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
-                                    <TextBlock x:Name="PresetSaveText" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="PresetPublishButton" Style="{StaticResource WorkshopAccentButtonStyle}" Click="PresetPublish_Click" AutomationProperties.AutomationId="WorkshopPresetPublish">
+                            <Button x:Name="PresetPublishButton" Style="{StaticResource WorkshopAccentButtonStyle}" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                    Click="PresetPublish_Click" AutomationProperties.AutomationId="WorkshopPresetPublish">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <FontIcon Glyph="&#xE72D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
                                     <TextBlock x:Name="PresetPublishText" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
+                        </Grid>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
+                        <local:LauncherRankBadgeWrapPanel x:Name="KindButtons">
+                            <Button x:Name="FilterAllButton" Tag="all" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterAll" />
+                            <Button x:Name="FilterPluginButton" Tag="plugin" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPlugin" />
+                            <Button x:Name="FilterModButton" Tag="mod" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterMod" />
+                            <Button x:Name="FilterThemeButton" Tag="theme" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterTheme" />
+                            <Button x:Name="FilterSaveButton" Tag="save" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterSave">
+                                <TextBlock x:Name="FilterSaveText" VerticalAlignment="Center" />
+                            </Button>
+                            <Button x:Name="FilterPresetButton" Tag="preset" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="KindFilter_Click" MinHeight="28" Padding="12,4" AutomationProperties.AutomationId="WorkshopFilterPreset">
+                                <TextBlock x:Name="FilterPresetText" VerticalAlignment="Center" />
+                            </Button>
                         </local:LauncherRankBadgeWrapPanel>
-                        <TextBlock x:Name="PresetTargetText" TextWrapping="Wrap" Foreground="{StaticResource WorkshopMutedBrush}" FontSize="12"
-                                   AutomationProperties.AutomationId="WorkshopPresetTarget" />
-                    </StackPanel>
+                        <Grid x:Name="SecondaryActions" Grid.Column="1" VerticalAlignment="Center">
+                            <Grid.Transitions>
+                                <TransitionCollection><RepositionThemeTransition /></TransitionCollection>
+                            </Grid.Transitions>
+                            <CheckBox x:Name="InstalledOnlyCheckBox" MinWidth="0" Content="仅看已安装"
+                                      Checked="InstalledOnlyCheckBox_Changed" Unchecked="InstalledOnlyCheckBox_Changed"
+                                      VerticalAlignment="Center" AutomationProperties.AutomationId="WorkshopInstalledOnlyCheckBox" />
+                            <local:LauncherRankBadgeWrapPanel x:Name="SaveActions" Visibility="Collapsed">
+                                <Button x:Name="MySavesButton" MinWidth="116" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                        Click="MySaves_Click" AutomationProperties.AutomationId="WorkshopMySaves">
+                                    <TextBlock x:Name="MySavesText" VerticalAlignment="Center" />
+                                </Button>
+                                <Button x:Name="SaveFilterButton" Style="{StaticResource WorkshopSecondaryButtonStyle}"
+                                        Click="SaveFilter_Click" AutomationProperties.AutomationId="WorkshopSaveFilters">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE71C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                        <TextBlock x:Name="SaveFilterText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </local:LauncherRankBadgeWrapPanel>
+                            <local:LauncherRankBadgeWrapPanel x:Name="PresetTools" Visibility="Collapsed">
+                                <Button x:Name="PresetScopeButton" MinWidth="116" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetScope_Click" AutomationProperties.AutomationId="WorkshopPresetScope">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock x:Name="PresetScopeText" VerticalAlignment="Center" />
+                                        <FontIcon Glyph="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="PresetFilterButton" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetFilter_Click" AutomationProperties.AutomationId="WorkshopPresetFilter">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE71C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                        <TextBlock x:Name="PresetFilterText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="PresetSaveButton" Style="{StaticResource WorkshopSecondaryButtonStyle}" Click="PresetSave_Click" AutomationProperties.AutomationId="WorkshopPresetSave">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon Glyph="&#xE74E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                        <TextBlock x:Name="PresetSaveText" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </local:LauncherRankBadgeWrapPanel>
+                        </Grid>
+                    </Grid>
+                    <TextBlock x:Name="PresetTargetText" TextWrapping="Wrap" Foreground="{StaticResource WorkshopMutedBrush}"
+                               FontSize="12" Visibility="Collapsed" AutomationProperties.AutomationId="WorkshopPresetTarget" />
                 </StackPanel>
             </Border>
 

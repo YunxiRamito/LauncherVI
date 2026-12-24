@@ -20,8 +20,6 @@ public sealed partial class WorkshopPane
         _pendingUpdateCompanions.Clear();
         bool single = updates.Count == 1;
         var choices = new List<(CheckBox Box, WorkshopModUpdate Update)>();
-        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13 };
-        AutomationProperties.SetAutomationId(summary, "WorkshopModUpdateSelection");
         var all = new CheckBox { MinWidth = 0, Visibility = single ? Visibility.Collapsed : Visibility.Visible };
         AutomationProperties.SetAutomationId(all, "WorkshopModUpdateSelectAll");
         var rows = new StackPanel { Spacing = 6, Padding = new Thickness(0, 0, 8, 2) };
@@ -29,12 +27,10 @@ public sealed partial class WorkshopPane
             rows.ChildrenTransitions = new TransitionCollection { new EntranceThemeTransition { FromVerticalOffset = 6 } };
         var panel = new Grid { RowSpacing = 6 };
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         var scroll = LauncherDialog.Scroll(rows);
-        Grid.SetRow(all, 1);
-        Grid.SetRow(scroll, 2);
-        panel.Children.Add(summary);
+        Grid.SetRow(all, 0);
+        Grid.SetRow(scroll, 1);
         panel.Children.Add(all);
         panel.Children.Add(scroll);
         var dialog = LauncherDialog.Create(root, theme, title, panel, primaryButtonText: T("workshopUpdate", "更新"),
@@ -64,9 +60,6 @@ public sealed partial class WorkshopPane
                 }
                 companionSection.Root.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
             }
-            int mods = WorkshopModUpdate.ModCount(selected);
-            summary.Text = string.Format(T("workshopModUpdatePrompt", "已选 {0} 个模组，涉及 {1} 份安装。未勾选的安装将保持原样。"),
-                mods, selected.Length);
             dialog.IsPrimaryButtonEnabled = selected.Length > 0;
             if (single) return;
             all.IsChecked = selected.Length == 0 ? false : selected.Length == choices.Count ? true : null;
@@ -85,9 +78,6 @@ public sealed partial class WorkshopPane
         bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
         var muted = new SolidColorBrush(theme.Muted);
         var accent = new SolidColorBrush(theme.Accent);
-        var line = new SolidColorBrush(theme.Line);
-        var fill = new SolidColorBrush(LauncherPalette.Mix(theme.Surface, theme.Text, 0.035));
-        if (!highContrast) summary.Foreground = muted;
         foreach (var group in updates.GroupBy(u => u.Build))
         {
             var build = group.Key;
@@ -136,15 +126,7 @@ public sealed partial class WorkshopPane
                     RefreshSelection();
                 };
                 choices.Add((option, update));
-                var card = new Border { Child = option, Padding = new Thickness(10, 5, 10, 5) };
-                if (!highContrast)
-                {
-                    card.Background = fill;
-                    card.BorderBrush = line;
-                    card.BorderThickness = new Thickness(1);
-                    LauncherCornerStyle.Apply(card, Border.CornerRadiusProperty, new CornerRadius(6), theme.Rounded);
-                }
-                rows.Children.Add(card);
+                rows.Children.Add(option);
             }
         }
         var updatedMods = updates.Select(u => u.Item)

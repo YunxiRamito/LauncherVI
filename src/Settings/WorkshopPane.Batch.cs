@@ -17,7 +17,7 @@ internal static class WorkshopBatch
 
     internal static async Task<string> InstallAsync(IReadOnlyList<WorkshopItem> selection, ModTargetBuild target,
         IReadOnlyList<WorkshopItem> catalog, LauncherText text, Action<string> status, CancellationToken token,
-        Func<string, int, IProgress<double>>? onStep = null)
+        Func<string, int, IProgress<double>>? onStep = null, Action<int, int, int>? onCompleted = null)
     {
         using var cache = DownloadPackageCache.BeginBatch();
         string language = text.Language;
@@ -88,6 +88,7 @@ internal static class WorkshopBatch
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error) { failures.Add(title + " · " + error.Message); }
         }
+        onCompleted?.Invoke(done, skipped, failures.Count);
         return string.Format(text.Get("modsBulkSummary"), done, skipped, failures.Count)
             + (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures));
     }
@@ -186,6 +187,8 @@ public sealed partial class WorkshopPane
             if (await LauncherDialog.ShowSerializedAsync(confirm, "workshop") != ContentDialogResult.Primary) return;
             var selectedCompanions = companionSection?.GetSelectedPlugins() ?? [];
             var messages = new List<string>();
+            bool needsAttention = false;
+            int installed = 0;
             using (var operation = LauncherRuntime.PortOperation.TryEnter())
             {
                 if (operation == null) { StatusText.Text = T("repoAdoptBusy", ""); return; }
@@ -204,7 +207,12 @@ public sealed partial class WorkshopPane
                             transfer.Stage(build.Repo + " · " + build.Version, offset + 1, count);
                             messages.Add($"{build.Repo} · {build.Version}\n" + await WorkshopBatch.InstallAsync(
                                 compatible, build, catalog, text, note => StatusText.Text = note, transfer.Token,
-                                (caption, index) => transfer.StartStep($"{caption} · {build.Version}", offset + index, count)));
+                                (caption, index) => transfer.StartStep($"{caption} · {build.Version}", offset + index, count),
+                                (done, skipped, failed) =>
+                                {
+                                    installed += done;
+                                    needsAttention |= skipped != 0 || failed != 0;
+                                }));
                             offset += compatible.Length;
                         }
 
@@ -229,6 +237,8 @@ public sealed partial class WorkshopPane
                                     m.CompanionPlugins.Any(c => string.Equals(c.Id, companion.Id, StringComparison.OrdinalIgnoreCase)));
                                 if (!anyRequestingModInstalled)
                                 {
+                                    needsAttention = true;
+                                    companionLines.Add(companion.LocalizedTitle(_language) + " · " + T("workshopModUpdateDependency", ""));
                                     offset++;
                                     continue;
                                 }
@@ -239,6 +249,7 @@ public sealed partial class WorkshopPane
                                 var stepProgress = transfer.StartStep(stepLabel, offset, count);
                                 var compRes = await InstallOrUpdatePluginWithHostAsync(companion, stepProgress, transfer.Token)
                                     .ConfigureAwait(true);
+                                needsAttention |= !compRes.Ok || compRes.PendingRestart;
                                 companionLines.Add(compRes.Ok && compRes.PendingRestart
                                     ? $"{compTitle} · {compRes.Message}"
                                     : compRes.Ok
@@ -257,8 +268,8 @@ public sealed partial class WorkshopPane
                     }
                 }
             }
-            string results = string.Join("\n\n", messages);
-            if (PresentTransferResult(results))
+            string results = needsAttention ? string.Join("\n\n", messages) : $"{T("workshopInstalledOk", "安装完成")} · {installed}";
+            if (PresentTransferResult(results) && needsAttention)
                 await LauncherDialog.ShowSerializedAsync(LauncherDialog.Create(root, theme, T("workshopInstall", "安装"),
                     LauncherDialog.Scroll(LauncherDialog.Text(results, theme)),
                     closeButtonText: T("close", "关闭")), "workshop");

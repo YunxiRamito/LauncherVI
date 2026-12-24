@@ -186,6 +186,8 @@ public sealed partial class LaunchParamsPane
         TriggerCloudProfileRefresh(force: false);
         if (profile is null)
         {
+            CancelPendingProfileRows();
+            _renderedPage = null;
             CancelKeybindCapture(playSound: false);
             _activeProfile = null;
             _activeRepo = repo;
@@ -194,6 +196,7 @@ public sealed partial class LaunchParamsPane
             _subPageTabs.Clear();
             SubPageNavRows.Children.Clear();
             _activeOptionBindings.Clear();
+            _pinButtons.Clear();
             _profileComboBoxes.Clear();
             _subPageFocusStops.Clear();
             _searchableSections.Clear();
@@ -209,6 +212,8 @@ public sealed partial class LaunchParamsPane
             return;
         }
 
+        bool sameLayout = ReferenceEquals(_activeProfile, profile) && _activeRepo == repo
+            && _renderedLocale == CurrentLocale && _renderedRounded == _rounded;
         bool profileChanged = _activeProfile is null
             || !string.Equals(_activeProfile.Id, profile.Id, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(_activeRepo, repo, StringComparison.OrdinalIgnoreCase);
@@ -249,7 +254,13 @@ public sealed partial class LaunchParamsPane
         }
 
         UpdateProfileHeader(profile, repo);
-        RebuildSubPageNav(profile);
+        if (sameLayout && _subPageTabs.Count == profile.Pages.Count)
+            UpdateSubPageNavVisuals();
+        else
+        {
+            _renderedPage = null;
+            RebuildSubPageNav(profile);
+        }
         RenderActiveSubPage();
         UpdatePortProfileResponsiveLayout();
     }
@@ -388,6 +399,18 @@ public sealed partial class LaunchParamsPane
     private void RenderActiveSubPage()
     {
         CancelKeybindCapture(playSound: false);
+        var page = _activeProfile?.Pages.FirstOrDefault(p =>
+            string.Equals(p.Id, _activeProfilePageId, StringComparison.OrdinalIgnoreCase))
+            ?? _activeProfile?.Pages.FirstOrDefault();
+        if (_activeProfile is not null && page is not null && ReferenceEquals(page, _renderedPage)
+            && _renderedVersion == LauncherRuntime.Settings.Ui.SelectedVersion
+            && _renderedInstallDir == CurrentProfileInstallDir())
+        {
+            SyncRenderedRows(_activeProfile);
+            return;
+        }
+        CancelPendingProfileRows();
+        _renderedPage = null;
         SubPageContentHost.Children.Clear();
         _pinButtons.Clear();
         _activeOptionBindings.Clear();
@@ -403,15 +426,13 @@ public sealed partial class LaunchParamsPane
         _filterBar = null;
         _filterSearch = null;
 
-        if (_activeProfile is null)
+        if (_activeProfile is null || page is null)
             return;
 
-        PortProfilePage? page = _activeProfile.Pages.FirstOrDefault(p =>
-            string.Equals(p.Id, _activeProfilePageId, StringComparison.OrdinalIgnoreCase))
-            ?? _activeProfile.Pages.FirstOrDefault();
-        if (page is null)
-            return;
-
+        _renderedLocale = CurrentLocale;
+        _renderedRounded = _rounded;
+        _renderedVersion = LauncherRuntime.Settings.Ui.SelectedVersion;
+        _renderedInstallDir = CurrentProfileInstallDir();
         _profileLoading = true;
         try
         {
@@ -421,6 +442,7 @@ public sealed partial class LaunchParamsPane
             }
             else
             {
+                _renderedPage = page;
                 RenderSearchablePage(_activeProfile, page);
             }
         }
@@ -1212,6 +1234,7 @@ public sealed partial class LaunchParamsPane
 
     private void ResetSearchablePageToDefaults(PortLaunchProfile profile)
     {
+        if (_pendingProfileRows is not null) return;
         if (GameSettingsSession.IsRunning || profile != _activeProfile || _activeRepo != LauncherRuntime.Settings.Ui.SelectedRepo) return;
         SoundRequested?.Invoke(this, "selected");
         var settings = LauncherRuntime.Settings;
@@ -1292,10 +1315,11 @@ public sealed partial class LaunchParamsPane
             binding.ResetButton.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void RefreshDependsOnStates()
+    private void RefreshDependsOnStates(int first = 0)
     {
         if (_activeProfile is null) return;
-        GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, _activeProfile, CurrentLocale, _loc);
+        if (first == 0)
+            GameSettingControls.Summary(ProfilePinNote, ProfilePins, ProfilePinCount, _activeRepo, _activeProfile, CurrentLocale, _loc);
 
         var stored = LauncherRuntime.Settings.PortProfileValuesFor(_activeRepo);
         string Lookup(string key)
@@ -1306,8 +1330,9 @@ public sealed partial class LaunchParamsPane
             return LauncherPortProfiles.ResolveEffectiveValue(_activeProfile, opt, stored, _settingsIni, _controlsIni);
         }
 
-        foreach (OptionBinding binding in _activeOptionBindings)
+        for (int index = first; index < _activeOptionBindings.Count; index++)
         {
+            OptionBinding binding = _activeOptionBindings[index];
             bool readOnly = GameSettingControls.ReadOnly(binding.Option) || (GameSettingsSession.IsRunning
                 && VodkaConsolePreset.Supports(_activeRepo, _activeProfile, binding.Option));
             bool enabled = !readOnly && LauncherPortProfiles.EvaluateCondition(binding.Option.DependsOn, Lookup);

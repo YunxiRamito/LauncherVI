@@ -34,8 +34,9 @@ public sealed partial class SettingsPane
             }
         }
 
-        var stops = new List<Control>(UpdateControl.FocusStops()) { PortCheckNowButton };
+        var stops = new List<Control>(UpdateControl.FocusStops());
         stops.AddRange(_contentFilters);
+        stops.Add(PortCheckNowButton);
         if (RepositorySection.Visibility == Visibility.Visible)
         {
             stops.Add(PortUpdateAllButton);
@@ -43,7 +44,9 @@ public sealed partial class SettingsPane
         }
         stops.AddRange(Actions(PluginSection));
         stops.AddRange(Actions(ModSection));
-        stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
+        stops.Add(PortOptionsButton);
+        if (PortUpdateOptionsCard.Visibility == Visibility.Visible)
+            stops.AddRange([PortAutoCheckToggle, PortAutoApplyToggle, PortIntervalComboBox]);
         return stops.Where(c => c.IsEnabled && c.Visibility == Visibility.Visible).ToArray();
     }
 

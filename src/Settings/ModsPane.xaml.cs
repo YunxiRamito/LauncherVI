@@ -46,7 +46,12 @@ public sealed partial class ModsPane : UserControl
     {
         InitializeComponent();
         Loaded += (_, _) => { GameSettingsSession.Changed += ShowSessionMode; ShowSessionMode(); };
-        Unloaded += (_, _) => GameSettingsSession.Changed -= ShowSessionMode;
+        Unloaded += (_, _) =>
+        {
+            GameSettingsSession.Changed -= ShowSessionMode;
+            _refreshGeneration++;
+            _filesGeneration++;
+        };
         if (ModMotionEnabled) LauncherButtonMotion.AttachFade(SafeModeNote);
         if (ModMotionEnabled)
             WorkshopModsHost.ChildrenTransitions = new TransitionCollection
@@ -175,21 +180,67 @@ public sealed partial class ModsPane : UserControl
         ModSearch.Text = "";
         LocalFilesExpander.IsExpanded = false;
         _syncingCombo = false;
-        RefreshView(resetScope: true);
+        QueueRefresh(resetScope: true);
     }
 
-    internal void Refresh() => RefreshView(resetScope: false);
+    private int _refreshGeneration, _filesGeneration;
+    private bool _refreshQueued, _resetScope;
+    private (string Id, string Title, ModMenu Menu)[] _extras = [];
 
-    private void RefreshView(bool resetScope)
+    internal void Refresh() => QueueRefresh(resetScope: false);
+
+    private void QueueRefresh(bool resetScope)
     {
-        RebuildFolderOptions(resetScope);
-        var records = LauncherWorkshopRegistry.Default().Load();
-        _inventory = records.Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
-        ReadInstalledPlugins(records);
-        ResolveCompanionHints();
-        _menusByInstall = ModMenu.ResolveRows(_inventory);
-        _health.Clear();
-        RenderScope();
+        if (Visibility != Visibility.Visible) return;
+        _refreshGeneration++;
+        _resetScope |= resetScope;
+        if (_refreshQueued) return;
+        _refreshQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _refreshQueued = false;
+            bool reset = _resetScope;
+            _resetScope = false;
+            if (Visibility == Visibility.Visible && IsLoaded) _ = ReadInventoryAsync(_refreshGeneration, reset);
+        });
+    }
+
+    // Never touch XAML, the live plugin host or user settings on a worker.
+    // Keep the previous view until the latest request owns a complete snapshot.
+    private async Task ReadInventoryAsync(int generation, bool reset)
+    {
+        bool Current() => generation == _refreshGeneration && IsLoaded && Visibility == Visibility.Visible;
+        try
+        {
+            string? gameDir = LauncherRuntime.Settings.GameDir;
+            var data = await Task.Run(() =>
+            {
+                var builds = LauncherInstalledBuilds.Load();
+                var available = builds.Where(b => !string.IsNullOrWhiteSpace(b.Directory) && Directory.Exists(b.Directory)).ToArray();
+                var records = LauncherWorkshopRegistry.Default().Load();
+                var mods = records.Where(r => string.Equals(r.Kind, "mod", StringComparison.OrdinalIgnoreCase)).ToList();
+                var menus = ModMenu.ResolveRows(mods);
+                var extras = ModMenu.ExtraMenus(builds).ToArray();
+                var health = new Dictionary<WorkshopInstalledRecord, ModHealth>();
+                foreach (var mod in mods) health[mod] = LauncherWorkshopStore.GetModHealth(mod);
+                return (available, records, mods, menus, extras, health, game: Directory.Exists(gameDir) ? gameDir : null);
+            });
+            if (!Current()) return;
+            RebuildFolderOptions(reset, data.available, data.game);
+            _inventory = data.mods;
+            ReadInstalledPlugins(data.records);
+            ResolveCompanionHints();
+            _menusByInstall = data.menus;
+            _extras = data.extras;
+            _health.Clear();
+            foreach (var pair in data.health) _health[pair.Key] = pair.Value;
+            RenderScope();
+        }
+        catch (Exception error)
+        {
+            if (!Current()) return;
+            StatusText.Text = T("modsCheckFailed", "无法核对模组状态，请稍后重试。");
+            LauncherLog.Write("mods", $"Inventory unavailable: {error.GetType().Name}");
+        }
     }
 
     private void RenderScope()
@@ -217,7 +268,7 @@ public sealed partial class ModsPane : UserControl
             .OrderBy(repo => repo, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        foreach (var (id, legacyTitle, menu) in ModMenu.ExtraMenus(LauncherInstalledBuilds.Load()))
+        foreach (var (id, legacyTitle, menu) in _extras)
         {
             string title = WorkshopTitle(id, legacyTitle);
             var button = CreateActionButton($"{title} · {T("modsMenu", "菜单")}",
@@ -286,25 +337,22 @@ public sealed partial class ModsPane : UserControl
         return string.IsNullOrWhiteSpace(val) || string.Equals(val, key, StringComparison.Ordinal) ? fallback : val;
     }
 
-    private void RebuildFolderOptions(bool resetScope)
+    private void RebuildFolderOptions(bool resetScope, IReadOnlyList<InstalledBuild> builds, string? gameDir)
     {
         string? previousPath = resetScope ? null : SelectedFolder()?.Path;
         _folders.Clear();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1. Deployed ports' mods/ directories
-        foreach (var build in LauncherInstalledBuilds.Load())
+        foreach (var build in builds)
         {
-            if (string.IsNullOrWhiteSpace(build.Directory) || !Directory.Exists(build.Directory))
-                continue;
             string modsDir = Path.Combine(build.Directory, "mods");
             if (seen.Add(modsDir))
                 _folders.Add(new ModFolderOption($"{build.Repo} ({build.Version})", modsDir, build));
         }
 
         // 2. Game directory mods/ folder if configured
-        string? gameDir = LauncherRuntime.Settings.GameDir;
-        if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
+        if (!string.IsNullOrWhiteSpace(gameDir))
         {
             string gameModsDir = Path.Combine(gameDir, "mods");
             if (seen.Add(gameModsDir))
@@ -548,8 +596,11 @@ public sealed partial class ModsPane : UserControl
         return card;
     }
 
-    private void RenderLocalFiles()
+    private void RenderLocalFiles() => _ = RenderLocalFilesAsync(++_filesGeneration);
+
+    private async Task RenderLocalFilesAsync(int generation)
     {
+        bool Current() => generation == _filesGeneration && IsLoaded && Visibility == Visibility.Visible;
         // 本地条目的按钮每重建一次就换一批：先把旧按钮从焦点链里摘掉，再清列表，
         // 否则切换目标文件夹后 _localModButtons 会一直涨，Tab 顺序也会指到已移除的控件。
         foreach (var button in _localModButtons)
@@ -568,7 +619,12 @@ public sealed partial class ModsPane : UserControl
         ToolTipService.SetToolTip(FolderComboBox, folder.Path);
         try
         {
-            var entries = LocalEntries();
+            var roots = _folders.Where(f => f.Path.Length != 0 && (_showAllBuilds || f == folder))
+                .Select(f => (f.Path, f.Build)).ToArray();
+            var inventory = _inventory.ToArray();
+            var entries = await Task.Run(() => LauncherLocalMods.DiscoverInstalled(roots, inventory, includeArchives: true)
+                .Select(f => (Root: Path.GetDirectoryName(f.Path)!, f.Path)).ToList());
+            if (!Current()) return;
             if (entries.Count == 0) return;
             LocalFilesSectionTitle.Text = string.Format(T("modsLooseCount", "本地文件（{0}）"), entries.Count);
             LocalFilesExpander.Visibility = Visibility.Visible;
@@ -588,6 +644,7 @@ public sealed partial class ModsPane : UserControl
         }
         catch (Exception ex)
         {
+            if (!Current()) return;
             LocalFilesExpander.Visibility = Visibility.Visible;
             LocalFilesHost.Children.Add(new TextBlock
             {

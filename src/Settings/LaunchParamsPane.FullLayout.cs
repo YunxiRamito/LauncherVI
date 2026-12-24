@@ -167,7 +167,10 @@ public sealed partial class LaunchParamsPane
             // Long wrapping captions can displace a star column constrained by MinWidth.
             // Compute the same value width for every row and the table header.
             double available = args.NewSize.Width - grid.ColumnSpacing * 2 - grid.ColumnDefinitions[2].Width.Value;
-            double valueWidth = stack ? 0 : Math.Max(narrow ? 154 : 182, Math.Round(available * 4 / 11));
+            // At 150% scale, leave room for the localized desktop resolution and
+            // default suffix without taking more than half of a compact row.
+            double minimum = narrow ? 154 : Math.Clamp(Math.Floor(available / 2), 182, 208);
+            double valueWidth = stack ? 0 : Math.Max(minimum, Math.Round(available * 4 / 11));
             if (grid.ColumnDefinitions[1].Width.Value != valueWidth)
                 grid.ColumnDefinitions[1].Width = new GridLength(valueWidth);
             if (stack == (Grid.GetRow(input) == 1)) return;
@@ -319,6 +322,13 @@ public sealed partial class LaunchParamsPane
         caption.Margin = new Thickness(12, 0, 12, -3);
         SubPageContentHost.Children.Add(caption);
 
+        _searchableEmptyCard = CreateProfileEmptyState();
+        _pendingProfileRows = BuildSearchableRows(profile, page, locale).GetEnumerator();
+        AppendProfileRows(_pendingProfileRows, initial: true);
+    }
+
+    private IEnumerable<OptionBinding> BuildSearchableRows(PortLaunchProfile profile, PortProfilePage page, string locale)
+    {
         foreach (var section in page.Sections)
         {
             var options = section.Options.Where(o => !o.Kind.Equals("keybinds", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -389,13 +399,17 @@ public sealed partial class LaunchParamsPane
                 Card = card, Body = body, Expander = expander, SectionId = section.Id,
                 InitiallyExpanded = !collapsible || section.DefaultExpanded, Items = [],
             };
+            if (collapsible && !_sectionExpandedState.GetValueOrDefault(section.Id, group.InitiallyExpanded))
+                body.Visibility = Visibility.Collapsed;
             _searchableSections.Add(group);
+            SubPageContentHost.Children.Add(card);
             foreach (var option in options)
             {
                 OptionBinding binding = BuildOptionRow(profile, option, locale, page.Searchable);
                 _activeOptionBindings.Add(binding);
                 if (binding.ResetButton is { } resetItem) _subPageFocusStops.Add(resetItem);
                 var divider = new Border { Height = 1, Background = (Brush)Resources["PaneLineBrush"], Opacity = 0.6 };
+                if (group.Items.Count == 0) divider.Visibility = Visibility.Collapsed;
                 var row = new StackPanel();
                 if (_profileMotion) LauncherButtonMotion.AttachFade(row);
                 row.Children.Add(divider);
@@ -408,12 +422,9 @@ public sealed partial class LaunchParamsPane
                 {
                     Option = option, Binding = binding, Container = row, Divider = divider, SearchText = text,
                 });
+                yield return binding;
             }
-            SubPageContentHost.Children.Add(card);
         }
-        _searchableEmptyCard = CreateProfileEmptyState();
-        SubPageContentHost.Children.Add(_searchableEmptyCard);
-        ApplyAdvancedFilter();
     }
 
     private void ApplyAdvancedFilter()
@@ -462,7 +473,7 @@ public sealed partial class LaunchParamsPane
         _optionCountLabel.Text = string.Format(CultureInfo.CurrentCulture, TextOr("paramsFlyoutOptionCountFormat", "选项 · {0}"), visible);
         UpdateProfileFilterCount(modifiedCount);
         if (_searchableResetAllButton is not null)
-            _searchableResetAllButton.IsEnabled = modifiedCount > 0 && !GameSettingsSession.IsRunning;
+            _searchableResetAllButton.IsEnabled = _pendingProfileRows is null && modifiedCount > 0 && !GameSettingsSession.IsRunning;
         _searchableEmptyCard.Visibility = visible == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 }

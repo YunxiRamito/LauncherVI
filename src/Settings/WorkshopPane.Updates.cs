@@ -68,6 +68,7 @@ public sealed partial class WorkshopPane
                 _items = [.. catalog, .. _items.Where(item => item.Kind == "theme")];
                 _extensionsUnavailable = false;
                 _catalogNotice = null;
+                _inventoryGeneration++;
                 _installedRecords = records;
                 RenderList();
             }
@@ -130,6 +131,7 @@ public sealed partial class WorkshopPane
             // Keep one operation lease for every selected build, but release it before the result is dismissed.
             using var cacheBatch = DownloadPackageCache.BeginBatch();
             string summary;
+            bool complete;
             using (var operation = LauncherRuntime.PortOperation.TryEnter())
             {
                 if (operation == null)
@@ -171,7 +173,9 @@ public sealed partial class WorkshopPane
                         T("workshopModUpdateDependency", "前置依赖缺失或已变更，请在创意工坊中核对。"), ApplyOne, transfer.Token);
                     if (_lifetime.IsCancellationRequested) return;
                     int done = results.Count(r => r.Ok);
-                    summary = string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
+                    complete = done == selected.Length && !transfer.Token.IsCancellationRequested;
+                    summary = complete ? $"{T("modsUpdateDone", "已更新")} · {done}" :
+                        string.Format(T("workshopModUpdateSummary", "已更新 {0} 项，失败 {1} 项，未完成 {2} 项。"),
                         done, results.Count - done, selected.Length - results.Count);
                     if (transfer.Token.IsCancellationRequested) summary = T("consoleStateCancelled", "已取消") + "\n" + summary;
                     foreach (var (update, _, message) in results.Where(r => !r.Ok))
@@ -187,7 +191,7 @@ public sealed partial class WorkshopPane
                     _ = RecountModUpdatesAsync();
                 }
             }
-            if (PresentTransferResult(summary)) await Notice(summary);
+            if (PresentTransferResult(summary) && !complete) await Notice(summary);
         }
         catch (OperationCanceledException) { PresentTransferResult(T("consoleStateCancelled", "已取消")); }
         catch (Exception error)
